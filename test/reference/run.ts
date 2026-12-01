@@ -6,7 +6,7 @@ import { constants as osConstants } from "node:os";
 import { dirname, join } from "node:path";
 import { command, spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
-import { cache, prepare } from "@/test/reference/prepare";
+import { prepare, workspace } from "@/test/reference/prepare";
 import { startReceiver } from "@/test/reference/webhook";
 import { asBody, readJson } from "@/test/read-body";
 
@@ -176,7 +176,7 @@ async function run(args: Array<string>): Promise<number> {
   }
   const id = randomUUID();
   const name = `iglo-reference-${id}`;
-  const directory = join(cache, "runs", id);
+  const directory = join(workspace, "runs", id);
   const controller = new AbortController();
   let receivedSignal: NodeJS.Signals | undefined;
   let listmonk: GroupChild | undefined;
@@ -268,7 +268,7 @@ async function run(args: Array<string>): Promise<number> {
   try {
     const binaries = await prepare(controller.signal);
     controller.signal.throwIfAborted();
-    await mkdir(join(cache, "runs"), { recursive: true, mode: 0o700 });
+    await mkdir(join(workspace, "runs"), { recursive: true, mode: 0o700 });
     await mkdir(directory, { mode: 0o700 });
     ownsDirectory = true;
     // The pinned filesystem media driver expects its upload directory to exist.
@@ -575,7 +575,7 @@ async function run(args: Array<string>): Promise<number> {
         // The run directory is removed next. A failed run keeps upstream's log, because a boot
         // exit or a reload error there is the only record of the write that caused it.
         const source = join(directory, "listmonk.log");
-        const kept = join(cache, "failed-logs", `${id}-listmonk.log`);
+        const kept = join(workspace, "failed-logs", `${id}-listmonk.log`);
         try {
           await mkdir(dirname(kept), { recursive: true, mode: 0o700 });
           await copyFile(source, kept);
