@@ -1,6 +1,7 @@
 // Adapted from listmonk static/admin/assets/js/views/settings.js at 6fcd95f. The settings come from
 // the API, and a save is that same object with the shown fields edited: PUT /api/settings replaces
-// everything, so a key the form does not show is sent back as it was read. A masked secret goes
+// everything, so a key the form does not show is sent back as it was read, except the
+// instance-authored public custom CSS and JS, which are left out (B173, D202). A masked secret goes
 // back empty, which the API reads as "keep the stored value". After a save the form is read again,
 // so a secret just typed is masked and a new server has its UUID. A save takes effect at once; only
 // the root URL, a read-only flag, needs a restart. B139 (D154): the same page serves a project's keys
@@ -515,6 +516,12 @@ function component() {
       }
       const form = JSON.parse(JSON.stringify(this.form));
       let dummy = '';
+
+      // B173 (D202): the public custom CSS and JS are the instance admin's (D201); this page shows
+      // no editor for them. Left out, the API keeps the stored values, so a change the instance made
+      // while the page was open neither refuses this save nor is undone by it.
+      delete form['appearance.public.custom_css'];
+      delete form['appearance.public.custom_js'];
 
       // B56: the API refuses two items of one list with the same uuid. A later duplicate (only a
       // row saved before that rule can hold one) goes as a new item, so it takes no stored secret.

@@ -20,6 +20,7 @@ import {
   ORIGIN,
   api,
   createUser,
+  instanceCall,
   login,
   mailFor,
   signInInstance,
@@ -851,6 +852,43 @@ test("saves the admin appearance on the instance and the public code on its Proj
   await signedOut.close();
 });
 
+test("a project Settings save after the instance admin changed the public custom code keeps it (B173, D202)", async ({
+  page,
+}) => {
+  // The page is open with the public custom code as it was read. The instance admin then changes
+  // it on the instance Projects page (here its API); a save of an unrelated field still works.
+  await expect(page.locator('[name="app.site_name"]')).toBeVisible();
+  const projects = await instanceCall(page, "/api/instance/projects", "GET");
+  const { slug } = projects.body.data.find((project) => project.primary);
+  const appearance = `/api/instance/projects/${slug}/appearance`;
+  const changed = await instanceCall(page, appearance, "PUT", {
+    custom_css: "/* changed while open */",
+    custom_js: "window.changedWhileOpen = 1;",
+  });
+  expect(changed.status).toBe(200);
+  try {
+    await page.locator('[name="app.site_name"]').fill("Changed while open");
+    const request = page.waitForRequest(sentPut);
+    await save(page);
+    const sent = (await request).postDataJSON();
+    // The page sends neither instance-authored key, so the route keeps the instance's values.
+    expect(Object.hasOwn(sent, "appearance.public.custom_css")).toBe(false);
+    expect(Object.hasOwn(sent, "appearance.public.custom_js")).toBe(false);
+    expect(await settings(page)).toMatchObject({
+      "app.site_name": "Changed while open",
+      "appearance.public.custom_css": "/* changed while open */",
+      "appearance.public.custom_js": "window.changedWhileOpen = 1;",
+    });
+  } finally {
+    // afterEach puts the site name back; the public code goes back only through its own route.
+    const restored = await instanceCall(page, appearance, "PUT", {
+      custom_css: before["appearance.public.custom_css"],
+      custom_js: before["appearance.public.custom_js"],
+    });
+    expect(restored.status).toBe(200);
+  }
+});
+
 test("a save without edits leaves unshown values and untouched secrets alone", async ({ page }) => {
   const { privateKey } = generateKeyPairSync("rsa", {
     modulusLength: 2048,
@@ -918,7 +956,9 @@ test("a save without edits leaves unshown values and untouched secrets alone", a
     expect(shared["security.oidc"].client_secret).toBe("");
     expect(project["privacy.exportable"]).toEqual(["profile"]);
     expect(Object.keys(project).some((key) => Object.hasOwn(shared, key))).toBe(false);
-    expect([...Object.keys(project), ...Object.keys(shared)].sort()).toEqual(
+    // B173 (D202): the instance-authored public code is the one pair neither page sends back.
+    const instanceAuthored = ["appearance.public.custom_css", "appearance.public.custom_js"];
+    expect([...Object.keys(project), ...Object.keys(shared), ...instanceAuthored].sort()).toEqual(
       Object.keys(stored).sort(),
     );
   } finally {

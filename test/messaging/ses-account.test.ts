@@ -107,22 +107,42 @@ function setup(options: { credentials?: boolean; rate?: number } = {}) {
   const attention: Array<string> = [];
   /** The hold at each `onChange`. */
   const changes: Array<boolean> = [];
-  const account = createSesAccount({
+  /** Per read started, whether the account had been stopped by then. */
+  const started: Array<boolean> = [];
+  let stopped = false;
+  const created = createSesAccount({
     clock,
     settings: settings.reader,
-    endpoint: () => `http://127.0.0.1:${server.port}`,
+    endpoint: () => {
+      // Called once as each read starts, before its request: a read started after stop() shows
+      // here even when its aborted request never reaches the server.
+      started.push(stopped);
+      return `http://127.0.0.1:${server.port}`;
+    },
     attention: (line) => attention.push(line),
     onChange: () => {
       changes.push(account.held());
     },
   });
+  const account: typeof created = {
+    ...created,
+    async stop() {
+      stopped = true;
+      await created.stop();
+    },
+  };
   open.push(account);
   /** Moves the clock and waits for the loop to sleep again: a read it started is finished. */
   const step = async (ms: number) => {
     clock.advance(ms);
     await clock.whenSleeping();
   };
-  return { clock, settings, account, attention, changes, step };
+  /** Closes the instance's settings store as the instance does once the account has stopped. */
+  const close = () => {
+    stores.splice(stores.indexOf(settings), 1);
+    settings.close();
+  };
+  return { clock, settings, account, attention, changes, step, started, close };
 }
 
 test("GetAccount is signed with SigV4 for ses in the instance's region, and its five fields are read", async () => {
@@ -587,4 +607,50 @@ test("guard: removing the API keys ends a hold, with its line; a rate change wak
     "SES quota guard: resuming marketing and campaign sends: the SES API keys changed",
   );
   expect(attention.filter((line) => line.startsWith("SES quota guard"))).toHaveLength(2);
+});
+
+test("stop: a check waiting on a read in flight starts no read after the stop, and the settings close after it (B173, D202)", async () => {
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  answer = { ...quota(50_000, 100), gate };
+  const { account, attention, started, close } = setup();
+  const first = account.fresh();
+  while (calls.length === 0) {
+    await Bun.sleep(1);
+  }
+  // The check button waits for the read in flight, then would read again.
+  const checked = account.check();
+  const stopping = account.stop();
+  release();
+  await stopping;
+  // The instance closes its settings store once the account has stopped.
+  close();
+  await first;
+  const state = await checked;
+  expect(state.configured).toBe(true);
+  expect(started).toEqual([false]);
+  expect(account.current().configured).toBe(true);
+  expect(attention).toEqual([]);
+});
+
+test("stop: a forecast chained after a key change starts no read after the stop, and the settings close after it (B173, D202)", async () => {
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  answer = { ...quota(50_000, 100), gate };
+  const { account, attention, settings, started, close } = setup();
+  const first = account.fresh();
+  while (calls.length === 0) {
+    await Bun.sleep(1);
+  }
+  // New keys while the read is in flight: the forecast waits for it, then reads with them.
+  settings.update((current) => ({ ...current, "ses.api_access_key_id": "AKIAIOSFODNN7EXAMPLF" }));
+  const second = account.fresh();
+  const stopping = account.stop();
+  release();
+  await stopping;
+  close();
+  await first;
+  const state = await second;
+  expect(state.configured).toBe(true);
+  expect(started).toEqual([false]);
+  expect(account.current()).toEqual({ configured: true, snapshot: null, error: null });
+  expect(attention).toEqual([]);
 });

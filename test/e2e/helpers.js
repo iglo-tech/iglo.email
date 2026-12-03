@@ -234,7 +234,7 @@ export function signInInstance(page, origin = "") {
 
 // An instance call with the page's instance session; a session the page lost (its cookies cleared)
 // logs in again once.
-async function instanceCall(page, path, method, body) {
+export async function instanceCall(page, path, method, body) {
   await signInInstance(page);
   let response = await pageCall(page, path, method, body, "instance_csrf");
   if (response.status === 401) {
