@@ -11,6 +11,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { TLSSocket } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
@@ -105,7 +106,46 @@ async function primaryAppearance(page) {
   const { slug } = projects.body.data.find((project) => project.primary);
   return `/api/instance/projects/${slug}/appearance`;
 }
-const INSTANCE_AUTHORED = ["appearance.public.custom_css", "appearance.public.custom_js"];
+const INSTANCE_AUTHORED = new Set(["appearance.public.custom_css", "appearance.public.custom_js"]);
+
+/** The primary project's public custom CSS and JS and the JS's D201 hold, as its route reads them. */
+async function appearanceOf(page) {
+  const res = await instanceCall(page, await primaryAppearance(page), "GET");
+  expect(res.status).toBe(200);
+  return res.body.data;
+}
+
+/**
+ * Puts back the public custom CSS and JS that differ from `was`, and only those (B182): a write of
+ * the JS is the instance admin's review and releases a D201 hold, so an unchanged held script is
+ * never sent. A hold the test released cannot be put back, so it is reported. Returns the failures.
+ */
+async function restoreAppearance(page, was) {
+  const route = await primaryAppearance(page);
+  const read = await instanceCall(page, route, "GET");
+  if (read.status !== 200) {
+    return [`public custom code read: ${read.status}`];
+  }
+  const now = read.body.data;
+  const failures = [];
+  if (was.custom_js_held && !now.custom_js_held) {
+    failures.push("the held public custom JS was released and cannot be held again");
+  }
+  const change = {};
+  for (const key of ["custom_css", "custom_js"]) {
+    if (now[key] !== was[key]) {
+      change[key] = was[key];
+    }
+  }
+  if (Object.keys(change).length === 0) {
+    return failures;
+  }
+  const res = await instanceCall(page, route, "PUT", change);
+  if (res.status !== 200) {
+    failures.push(`public custom code: ${res.status}`);
+  }
+  return failures;
+}
 
 async function remove(page, item, accept = true) {
   await item.getByRole("button", { name: "Delete", exact: true }).click();
@@ -116,29 +156,23 @@ async function remove(page, item, accept = true) {
 }
 
 let before;
+let beforeAppearance;
 test.beforeEach(async ({ page }) => {
   await login(page, ADMIN.user, ADMIN.password, SETTINGS);
   before = await settings(page);
+  beforeAppearance = await appearanceOf(page);
 });
 // The next spec needs the sink and the trusted proxy: put back each key this test changed. The
 // public custom CSS and JS are refused on the project's key route (D201), so they go back through
-// the instance's route for the primary project; every key is tried before a failure is raised.
+// the instance's route for the primary project, each only if it changed (B182); every key is tried
+// before a failure is raised.
 test.afterEach(async ({ page }) => {
   await page.goto("/admin");
+  const failures = await restoreAppearance(page, beforeAppearance);
   const now = await settings(page);
   const same = (key) => JSON.stringify(now[key]) === JSON.stringify(before[key]);
-  const failures = [];
-  if (!INSTANCE_AUTHORED.every(same)) {
-    const res = await instanceCall(page, await primaryAppearance(page), "PUT", {
-      custom_css: before["appearance.public.custom_css"],
-      custom_js: before["appearance.public.custom_js"],
-    });
-    if (res.status !== 200) {
-      failures.push(`public custom code: ${res.status}`);
-    }
-  }
   for (const [key, value] of Object.entries(before)) {
-    if (key === "app.root_url" || INSTANCE_AUTHORED.includes(key) || same(key)) {
+    if (key === "app.root_url" || INSTANCE_AUTHORED.has(key) || same(key)) {
       continue;
     }
     const res = await api(page, `/api/settings/${key}`, "PUT", value);
@@ -915,6 +949,42 @@ test("a project Settings save after the instance admin changed the public custom
     const restored = await instanceCall(page, appearance, "PUT", {
       custom_css: before["appearance.public.custom_css"],
       custom_js: before["appearance.public.custom_js"],
+    });
+    expect(restored.status).toBe(200);
+  }
+});
+
+test("the cleanup puts back only the public code a test changed, so a held script stays held (B182, D201)", async ({
+  page,
+}) => {
+  const route = await primaryAppearance(page);
+  // A stored script under the D201 mark, as migration 39 leaves one from before the instance admin
+  // alone wrote it: the mark is a settings row no API writes.
+  const script = await instanceCall(page, route, "PUT", { custom_js: "window.heldScript = 1;" });
+  expect(script.status).toBe(200);
+  try {
+    const db = new DatabaseSync(
+      join(process.env.E2E_DATA_DIR, "projects", "main", "iglo-email.db"),
+      { timeout: 5000 },
+    );
+    try {
+      db.prepare("INSERT INTO settings (key, value) VALUES (?, 'true')").run(
+        "appearance.public.custom_js_unreviewed",
+      );
+    } finally {
+      db.close();
+    }
+    const held = await appearanceOf(page);
+    expect(held).toMatchObject({ custom_js: "window.heldScript = 1;", custom_js_held: true });
+    // A test changes only the CSS; the cleanup puts it back and leaves the held script alone.
+    const css = await instanceCall(page, route, "PUT", { custom_css: "/* changed by a test */" });
+    expect(css.status).toBe(200);
+    expect(await restoreAppearance(page, held)).toEqual([]);
+    expect(await appearanceOf(page)).toEqual(held);
+  } finally {
+    // The instance admin's save of the script ends the hold; afterEach then finds the code as it was.
+    const restored = await instanceCall(page, route, "PUT", {
+      custom_js: beforeAppearance.custom_js,
     });
     expect(restored.status).toBe(200);
   }
