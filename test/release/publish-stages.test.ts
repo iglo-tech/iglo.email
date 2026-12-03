@@ -13,6 +13,8 @@ import { checkout, passingRecord } from "@/test/release/git-fixture";
 import type { Checkout } from "@/test/release/git-fixture";
 
 const image = "ghcr.io/iglo-tech/iglo.email";
+// The digest the image of the version has when --publish reads it.
+const verified = `sha256:${"ab".repeat(32)}`;
 
 let repo: Checkout;
 let calls: Array<Array<string>>;
@@ -65,7 +67,7 @@ function answer(command: Array<string>): RunResult {
     ["gh api /user --jq .login", "releaser"],
     ["gh release view --json tagName", "v1.0.0"],
     ["gh release view", "https://example.invalid/r"],
-    ["docker buildx imagetools inspect", '"sha256:0123"'],
+    ["docker buildx imagetools inspect", JSON.stringify(verified)],
   ];
   return ok(fixed.find(([prefix]) => line.startsWith(prefix))?.[1] ?? "");
 }
@@ -128,7 +130,10 @@ test("the release pushes only :<version>; --publish moves :latest after publishi
   const published = await run(["--publish"]);
   expect(published.code).toBe(0);
   const edit = index("gh release edit v1.0.0 --draft=false --latest");
-  const latest = index(`docker buildx imagetools create --tag ${image}:latest ${image}:1.0.0`);
+  // :latest is the digest read and verified, not whatever :1.0.0 names when it moves.
+  const latest = index(
+    `docker buildx imagetools create --tag ${image}:latest ${image}@${verified}`,
+  );
   expect({ edit: edit !== -1, latest: latest !== -1 }).toEqual({ edit: true, latest: true });
   expect(edit).toBeLessThan(latest);
 });
@@ -159,6 +164,20 @@ test("--publish refuses while the image of the version cannot be read", async ()
   expect(result.code).toBe(1);
   expect(result.output).toContain(`refused: ${image}:1.0.0 cannot be read`);
   expect(ran("gh release edit")).toBe(false);
+});
+
+test("--publish refuses an image whose digest it cannot read, before publishing", async () => {
+  expect((await repo.git("tag", "-a", "v1.0.0", "-m", "1.0.0")).code).toBe(0);
+  expect((await repo.git("push", "-q", "origin", "refs/tags/v1.0.0")).code).toBe(0);
+  draft = "draft";
+  answers.push(["docker buildx imagetools inspect", ok("")]);
+  const result = await run(["--publish"]);
+  expect(result.code).toBe(1);
+  expect(result.output).toContain(`refused: ${image}:1.0.0 has no readable digest`);
+  expect({ edit: ran("gh release edit"), latest: ran("docker buildx imagetools create") }).toEqual({
+    edit: false,
+    latest: false,
+  });
 });
 
 for (const [name, stub, message] of [

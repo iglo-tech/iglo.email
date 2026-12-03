@@ -15,8 +15,16 @@
 //
 // The gate runs only the gated commit's own steps: it refuses to start, and refuses again before
 // it writes the record, unless every file the running gate is loaded from (this script and its
-// local imports, package.json, tsconfig.json) is byte-identical to that file in the commit.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+// local imports through any tsconfig.json alias, package.json, tsconfig.json, bunfig.toml) is
+// byte-identical to that file in the commit.
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { chmod, mkdir, readFile, readlink, rm, stat } from "node:fs/promises";
 import { cpus, homedir, hostname, loadavg, release } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
@@ -58,7 +66,7 @@ type StepContext = {
 };
 
 /** What the gate needs before it can list or run its steps. */
-type Plan = {
+export type Plan = {
   gate: string;
   version: string;
   commit: string;
@@ -610,40 +618,74 @@ function expect(name: string, actual: unknown, expected: unknown, exact = false)
 /** The checkout the running gate was loaded from, which may differ from the commit it gates. */
 const runningRoot = resolve(import.meta.dir, "..");
 
+/** tsconfig.json's `paths` in `root`, longest prefix first, as TypeScript and Bun match them. */
+function aliases(
+  root: string,
+): Array<{ prefix: string; wildcard: boolean; targets: Array<string> }> {
+  const config: unknown = JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf-8"));
+  const paths = objectAt(objectAt(config, "compilerOptions"), "paths") ?? {};
+  return Object.entries(paths)
+    .map(([pattern, targets]: [string, unknown]) => ({
+      prefix: pattern.replace(/\*$/, ""),
+      wildcard: pattern.endsWith("*"),
+      targets: Array.isArray(targets)
+        ? targets.filter((target): target is string => typeof target === "string")
+        : [],
+    }))
+    .sort((a, b) => b.prefix.length - a.prefix.length);
+}
+
 /** The root-relative file a local import names, or undefined for node: and package imports. */
 function localImport(root: string, from: string, specifier: string): string | undefined {
-  let base: string;
-  if (specifier.startsWith("@/test/")) {
-    base = specifier.slice(2);
-  } else if (specifier.startsWith("@/")) {
-    base = normalize(join("src", specifier.slice(2)));
+  let bases: Array<string>;
+  const alias = aliases(root).find((entry) =>
+    entry.wildcard ? specifier.startsWith(entry.prefix) : specifier === entry.prefix,
+  );
+  if (alias !== undefined) {
+    const rest = specifier.slice(alias.prefix.length);
+    bases = alias.targets.map((target) => normalize(target.replace(/\*$/, rest)));
   } else if (specifier.startsWith(".")) {
-    base = normalize(join(dirname(from), specifier));
+    bases = [normalize(join(dirname(from), specifier))];
   } else {
     return undefined;
   }
-  const found = [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")].find((candidate) =>
-    existsSync(join(root, candidate)),
-  );
+  const found = bases
+    .flatMap((base) => [
+      base,
+      `${base}.ts`,
+      `${base}.tsx`,
+      `${base}.js`,
+      `${base}.json`,
+      join(base, "index.ts"),
+    ])
+    .find((candidate) => existsSync(join(root, candidate)) && !isDirectory(join(root, candidate)));
   if (found === undefined) {
     throw new Error(`${from} imports ${specifier}, which is not in ${root}`);
   }
   return found;
 }
 
+function isDirectory(path: string): boolean {
+  return statSync(path).isDirectory();
+}
+
 /**
  * The files the running gate is made of, relative to its checkout: this script, every local module
- * it imports (transitively), and the package.json and tsconfig.json that decide how it resolves.
+ * it imports (transitively, through every tsconfig.json alias and relative path), and the
+ * package.json, tsconfig.json and bunfig.toml that decide how it and its `bun` steps resolve.
  */
 export function gateSources(root = runningRoot): Array<string> {
   const transpiler = new Bun.Transpiler({ loader: "tsx" });
-  const files = new Set(["package.json", "tsconfig.json"]);
+  const files = new Set(["package.json", "tsconfig.json", "bunfig.toml"]);
   const pending = ["scripts/release-gate.ts"];
   for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
     if (files.has(file)) {
       continue;
     }
     files.add(file);
+    if (!/\.(ts|tsx|js)$/.test(file)) {
+      continue;
+    }
     for (const { path } of transpiler.scanImports(readFileSync(join(root, file), "utf-8"))) {
       const local = localImport(root, file, path);
       if (local !== undefined) {
@@ -897,7 +939,41 @@ function table(steps: Array<GateStep>, progress: Progress | undefined): string {
   return [line(["step", "result", "time", "log"]), ...rows.map(line)].join("\n");
 }
 
-async function main(args: Array<string>): Promise<number> {
+/**
+ * How a run executes its setup commands and its steps. The real one runs them; the gate's tests
+ * replace both, so a whole run, record included, takes no time and touches nothing outside the
+ * fixture.
+ */
+export type GateRunner = {
+  command: (
+    command: string,
+    cwd: string,
+    log: string,
+    env: Record<string, string>,
+    commit: string,
+  ) => Promise<{ code: number; output: string }>;
+  step: (step: GateStep, plan: Plan, gate: string, env: Record<string, string>) => Promise<boolean>;
+};
+
+const realRunner: GateRunner = { command: runLogged, step: runStep };
+
+/** The command: its exit code, with a refusal printed instead of thrown. */
+export async function releaseGate(
+  args: Array<string>,
+  runner: GateRunner = realRunner,
+): Promise<number> {
+  try {
+    return await main(args, runner);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "Refusal") {
+      throw error;
+    }
+    console.error(`release:gate refused: ${error.message}`);
+    return 1;
+  }
+}
+
+async function main(args: Array<string>, runner: GateRunner): Promise<number> {
   const options = parse(args);
   const commit = git(["rev-parse", "--verify", `${options.commit}^{commit}`]);
   const tree = git(["rev-parse", `${commit}^{tree}`]);
@@ -982,7 +1058,7 @@ async function main(args: Array<string>): Promise<number> {
         "bun install --frozen-lockfile",
         ...setupScripts.map((script) => run(script)),
       ]) {
-        const { code } = await runLogged(command, directory, setupLog, env, commit);
+        const { code } = await runner.command(command, directory, setupLog, env, commit);
         if (code !== 0) {
           console.error(`Setup failed in ${directory}: ${command} (see ${setupLog})`);
           return 1;
@@ -1020,7 +1096,7 @@ async function main(args: Array<string>): Promise<number> {
     process.stdout.write(`${step.name} … `);
     let passed = false;
     try {
-      passed = await runStep(step, plan, gate, env);
+      passed = await runner.step(step, plan, gate, env);
     } catch (error) {
       appendFileSync(
         join(gate, "logs", `${step.name}.log`),
@@ -1140,13 +1216,5 @@ async function runStep(
 }
 
 if (import.meta.main) {
-  try {
-    process.exitCode = await main(process.argv.slice(2));
-  } catch (error) {
-    if (!(error instanceof Error) || error.name !== "Refusal") {
-      throw error;
-    }
-    console.error(`release:gate refused: ${error.message}`);
-    process.exitCode = 1;
-  }
+  process.exitCode = await releaseGate(process.argv.slice(2));
 }

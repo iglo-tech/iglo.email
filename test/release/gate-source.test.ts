@@ -3,10 +3,11 @@
 // it lists, runs or records anything. The gate's files are copied into a throwaway git checkout and
 // run there with bun; no step runs and nothing touches the network.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { gateSources } from "@/../scripts/release-gate";
+import { gateSources, gateSteps } from "@/../scripts/release-gate";
 import { checkout } from "@/test/release/git-fixture";
 import type { Checkout } from "@/test/release/git-fixture";
 
@@ -93,4 +94,110 @@ test("--commit naming a commit whose gate differs from the running one is refuse
   expect(result.stderr).toContain(`differs from commit ${gated} in ${script}`);
   // The same gate on its own commit is accepted.
   expect((await gate("--dry-run")).code).toBe(0);
+});
+
+/** A whole run with the injected runner (test/release/gate-driver.ts): no step really runs. */
+async function drive(editAt: string, ...args: Array<string>) {
+  // Beside the copied gate, untracked: its import resolves to the fixture's gate.
+  const driver = join(repo.work, "test/release/gate-driver.ts");
+  await mkdir(dirname(driver), { recursive: true });
+  await copyFile(join(import.meta.dir, "gate-driver.ts"), driver);
+  const child = Bun.spawn(["bun", driver, editAt, ...args], {
+    cwd: repo.work,
+    env: repo.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
+}
+
+const records = () => {
+  const directory = join(repo.work, ".git", "iglo-release");
+  return existsSync(directory) ? readdirSync(directory) : [];
+};
+
+test("a run whose steps all pass writes the record for the commit's tree", async () => {
+  const tree = (await repo.git("rev-parse", "HEAD^{tree}")).stdout.trim();
+  const result = await drive("-", "--dir", join(repo.root, "gate"));
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain(" … ran e2e\n");
+  expect(records()).toEqual([`${tree}.json`]);
+});
+
+test("a gate edited while it runs writes no record, though every step passed", async () => {
+  const last = gateSteps({
+    gate: "/gate",
+    version: "0.0.0",
+    commit: "0",
+    previous: "",
+    oneCore: [],
+  }).at(-1)?.name;
+  expect(last).toBeDefined();
+  const result = await drive(last ?? "", "--dir", join(repo.root, "gate"));
+  // Every step ran and passed; only the check before the record stops it.
+  expect(result.stdout).toContain(` … ran ${last}\n`);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(`release:gate refused: the running gate in ${repo.work}`);
+  expect(result.stderr).toContain(`differs from commit`);
+  expect(result.stderr).toContain(script);
+  expect(records()).toEqual([]);
+});
+
+/** A checkout holding only `files` (path to contents), with the repository's tsconfig.json. */
+async function tree(files: Record<string, string>): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), "iglo-email-gate-sources-"));
+  await copyFile(join(root, "tsconfig.json"), join(directory, "tsconfig.json"));
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(directory, path)), { recursive: true });
+    await writeFile(join(directory, path), text);
+  }
+  return directory;
+}
+
+test("the gate's files include modules reached through every tsconfig alias, and bunfig.toml", async () => {
+  const directory = await tree({
+    "package.json": "{}\n",
+    "bunfig.toml": "",
+    "scripts/release-gate.ts": [
+      'import "@/server/a";',
+      'import "@/test/b";',
+      'import "@/migrations/c";',
+      'import "@/assets/d";',
+      'import "@locale/en.json";',
+      'import "@/../scripts/e";',
+      'import "./f";',
+      'import "node:fs";',
+      'import "liquidjs";',
+    ].join("\n"),
+    "src/server/a.ts": "export {};\n",
+    "test/b.ts": 'import "@/migrations/c";\n',
+    "migrations/c.ts": "export {};\n",
+    "assets/d.ts": "export {};\n",
+    "i18n/en.json": "{}\n",
+    "scripts/e.ts": "export {};\n",
+    "scripts/f.tsx": "export {};\n",
+  });
+  try {
+    expect(gateSources(directory)).toEqual([
+      "assets/d.ts",
+      "bunfig.toml",
+      "i18n/en.json",
+      "migrations/c.ts",
+      "package.json",
+      "scripts/e.ts",
+      "scripts/f.tsx",
+      "scripts/release-gate.ts",
+      "src/server/a.ts",
+      "test/b.ts",
+      "tsconfig.json",
+    ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
