@@ -115,7 +115,9 @@
     "perf:mixed": "bun run build && bun test/perf/m61/mixed.ts",
     "worked-example": "bun run build && bun test/worked-example/run.ts",
     "release:verify": "bun scripts/release.ts verify dist/iglo.email",
-    "release:package": "bun scripts/release.ts package dist/iglo.email dist/release"
+    "release:package": "bun scripts/release.ts package dist/iglo.email dist/release",
+    "release:gate": "bun scripts/release-gate.ts",
+    "release:publish": "bun scripts/release-publish.ts"
   },
   "dependencies": {
     "liquidjs": "10.30.0",
