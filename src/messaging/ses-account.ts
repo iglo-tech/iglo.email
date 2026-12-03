@@ -307,7 +307,19 @@ export function createSesAccount(deps: {
   const lifetime = new AbortController();
 
   const credentials = () => sesCredentials(deps.settings.read());
-  const rate = () => effectiveRate(sendRateSetting(deps.settings.read()), snapshot);
+  /**
+   * `messaging.max_send_rate` as last read; kept from the stop on (B182, D202): a request the HTTP
+   * drain cut at its limit may still ask for it after the instance closed the settings store. Every
+   * settings change reads it again through `evaluate()`, so the kept value is the current one.
+   */
+  let lastSetting = 0;
+  const setting = (): number => {
+    if (!stopped) {
+      lastSetting = sendRateSetting(deps.settings.read());
+    }
+    return lastSetting;
+  };
+  const rate = () => effectiveRate(setting(), snapshot);
   /** The guard (B145b, D161): true while the latest snapshot is at or below the hold line. */
   let holding = false;
   /** The effective rate as of the last change handed to `onChange`. */
@@ -500,12 +512,12 @@ export function createSesAccount(deps: {
       }
       return state();
     },
-    /** The effective rate now: the setting and the latest snapshot. */
+    /** The effective rate now: the setting and the latest snapshot; the last known after stop(). */
     rate,
-    /** The guard: marketing and campaign starts wait while this is true (B145b). */
+    /** The guard: marketing and campaign starts wait while this is true (B145b); reads no settings. */
     held: () => holding,
-    /** `messaging.max_send_rate` as set. */
-    setting: () => sendRateSetting(deps.settings.read()),
+    /** `messaging.max_send_rate` as set; the last known after stop() (B182). */
+    setting,
   };
 }
 export type SesAccount = ReturnType<typeof createSesAccount>;

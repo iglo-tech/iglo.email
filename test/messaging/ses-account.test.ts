@@ -654,3 +654,22 @@ test("stop: a forecast chained after a key change starts no read after the stop,
   expect(account.current()).toEqual({ configured: true, snapshot: null, error: null });
   expect(attention).toEqual([]);
 });
+
+test("stop: the rate, the setting and the hold keep their last values once the settings store is closed (B182, D202)", async () => {
+  answer = quota(10_000, 9160, 20);
+  const { account, attention, settings, step, close } = setup({ rate: 14 });
+  account.start();
+  await step(0);
+  expect([account.setting(), account.rate(), account.held()]).toEqual([14, 14, true]);
+  // A setting changed just before the shutdown is the one kept.
+  settings.update((current) => ({ ...current, "messaging.max_send_rate": 15 }));
+  // The instance stops the account, then closes its settings store; a request the HTTP drain cut at
+  // its limit may still ask the account afterwards.
+  await account.stop();
+  close();
+  expect(() => settings.reader.read()).toThrow();
+  expect([account.setting(), account.rate(), account.held()]).toEqual([15, 15, true]);
+  expect((await account.fresh()).configured).toBe(true);
+  expect((await account.check()).configured).toBe(true);
+  expect(attention).toHaveLength(1);
+});

@@ -17,7 +17,6 @@ import {
   adminCredentials,
   api,
   createApiUser,
-  logIn,
   prepareExecutable,
   registerProjects,
   request,
@@ -77,14 +76,23 @@ const users = async (host: string, session: Session) =>
     )
   ).data;
 
-/** The project login, one attempt: where it sends the browser, or "" when it refused. */
-async function projectLogin(host: string, credentials: Credentials): Promise<string> {
-  const page = await request(port, host, "/admin/login");
+/**
+ * The project login on `host`, one attempt, from the running test's own address. A project's login
+ * allows 20 attempts a minute from one address too, so project logins send `X-Forwarded-For` as the
+ * instance's do: no test's logins count against another's (B182).
+ */
+async function projectLoginResponse(host: string, credentials: Credentials): Promise<Response> {
+  const forwarded = { "x-forwarded-for": peer };
+  const page = await request(port, host, "/admin/login", { headers: forwarded });
   const nonceCookie = page.headers.getSetCookie()[0]?.split(";")[0] ?? "";
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-  const response = await request(port, host, "/admin/login", {
+  return request(port, host, "/admin/login", {
     method: "POST",
-    headers: { cookie: nonceCookie, "content-type": "application/x-www-form-urlencoded" },
+    headers: {
+      ...forwarded,
+      cookie: nonceCookie,
+      "content-type": "application/x-www-form-urlencoded",
+    },
     body: new URLSearchParams({
       nonce,
       username: credentials.user,
@@ -92,7 +100,23 @@ async function projectLogin(host: string, credentials: Credentials): Promise<str
       next: "/admin",
     }).toString(),
   });
+}
+
+/** The project login, one attempt: where it sends the browser, or "" when it refused. */
+async function projectLogin(host: string, credentials: Credentials): Promise<string> {
+  const response = await projectLoginResponse(host, credentials);
   return response.status === 302 ? (response.headers.get("location") ?? "") : "";
+}
+
+/** A project session on `host`, from the running test's own address. */
+async function projectSignIn(host: string, credentials: Credentials): Promise<Session> {
+  const response = await projectLoginResponse(host, credentials);
+  if (response.status !== 302) {
+    throw new Error(`Login on ${host} answered ${response.status}`);
+  }
+  const cookies = response.headers.getSetCookie().map((value) => value.split(";")[0] ?? "");
+  const csrf = cookies.find((value) => value.startsWith("csrf="))?.slice("csrf=".length) ?? "";
+  return { cookie: cookies.filter((value) => value.includes("=")).join("; "), csrf };
 }
 
 /** A cookie's attributes as a response set it, without its value. */
@@ -234,7 +258,7 @@ test("instance_session has the project session's attributes, and both live on th
 });
 
 test("instance routes never accept API credentials, and belong to the project on its own host", async () => {
-  const session = await logIn(port, PRIMARY, admin);
+  const session = await projectSignIn(PRIMARY, admin);
   const key = await createApiUser(port, PRIMARY, session, "primary-key");
   shared = (await signIn(admin)).session!;
   const instance = shared;
@@ -354,7 +378,7 @@ test("the admin's credentials log in on every project host, as a normal user row
 });
 
 test("the copy cannot be deleted, disabled, renamed or have its role or password login changed", async () => {
-  const session = await logIn(port, A, admin);
+  const session = await projectSignIn(A, admin);
   const headers = sessionHeaders(session);
   // A second human Super Admin, so the last-admin rule is not what answers.
   const second = await readJson<{ data: UserBody }>(
@@ -444,7 +468,7 @@ test("the copy cannot be deleted, disabled, renamed or have its role or password
 });
 
 test("only the copy itself changes its password or email: another Super Admin or an API user gets 403", async () => {
-  const session = await logIn(port, A, admin);
+  const session = await projectSignIn(A, admin);
   const headers = sessionHeaders(session);
   const token = await createApiUser(port, A, session, "automation-a");
   const other: Credentials = { user: "other-admin-of-a", password: "other-admin-password" };
@@ -463,7 +487,7 @@ test("only the copy itself changes its password or email: another Super Admin or
     }),
   });
   expect(created.status).toBe(200);
-  const otherSession = await logIn(port, A, other);
+  const otherSession = await projectSignIn(A, other);
   const copy = (await users(A, session)).find((user) => user.username === admin.user)!;
   const base = {
     username: admin.user,
@@ -506,7 +530,7 @@ test("only the copy itself changes its password or email: another Super Admin or
 });
 
 test("a name-only edit of the copy by another user works when the admin stored a mixed-case email (B149d)", async () => {
-  const session = await logIn(port, A, admin);
+  const session = await projectSignIn(A, admin);
   const copy = (await users(A, session)).find((user) => user.username === admin.user)!;
   const own = await request(port, A, "/api/profile", {
     method: "PUT",
@@ -514,7 +538,7 @@ test("a name-only edit of the copy by another user works when the admin stored a
     body: JSON.stringify({ name: "The Admin", email: "Initial-Admin@Localhost.Invalid" }),
   });
   expect(own.status).toBe(200);
-  const other = await logIn(port, A, {
+  const other = await projectSignIn(A, {
     user: "other-admin-of-a",
     password: "other-admin-password",
   });
@@ -558,7 +582,7 @@ test("a name-only edit of the copy by another user works when the admin stored a
 });
 
 test("the admin's own PUT /api/users/<own id> changes its password everywhere (B149d)", async () => {
-  const onA = await logIn(port, A, admin);
+  const onA = await projectSignIn(A, admin);
   const copy = (await users(A, onA)).find((user) => user.username === admin.user)!;
   const next = { user: admin.user, password: "self-edit-password-1" };
   const edited = await request(port, A, `/api/users/${copy.id}`, {
@@ -586,7 +610,7 @@ test("the admin's own PUT /api/users/<own id> changes its password everywhere (B
   expect((await signIn(old)).session).toBeUndefined();
   expect(await projectLogin(B, admin)).toBe("/admin");
   expect(await projectLogin(B, old)).toBe("");
-  const onANow = await logIn(port, A, admin);
+  const onANow = await projectSignIn(A, admin);
   const restored = await request(port, A, "/api/profile", {
     method: "PUT",
     headers: sessionHeaders(onANow),
@@ -600,7 +624,7 @@ test("the admin's own PUT /api/users/<own id> changes its password everywhere (B
 });
 
 test("the admin's username is reserved in every project: 409, nothing written", async () => {
-  const session = await logIn(port, B, admin);
+  const session = await projectSignIn(B, admin);
   const headers = sessionHeaders(session);
   const taken = await request(port, B, "/api/users", {
     method: "POST",
@@ -649,7 +673,7 @@ test("the admin's username is reserved in every project: 409, nothing written", 
 test("a password change on the instance Account page reaches every project", async () => {
   const instance = (await signIn(admin)).session!;
   const other = (await signIn(admin)).session!;
-  const onA = await logIn(port, A, admin);
+  const onA = await projectSignIn(A, admin);
   const wrong = await instanceCall(
     port,
     PRIMARY,
@@ -690,8 +714,8 @@ test("a password change on the instance Account page reaches every project", asy
 });
 
 test("a password change from a project's profile reaches the instance and the other projects", async () => {
-  const onB = await logIn(port, B, admin);
-  const onA = await logIn(port, A, admin);
+  const onB = await projectSignIn(B, admin);
+  const onA = await projectSignIn(A, admin);
   const instance = (await signIn(admin)).session!;
   const profile = await request(port, B, "/api/profile", {
     method: "PUT",
@@ -754,7 +778,7 @@ test("a password reset by email in one project reaches the instance and the othe
   expect(saved.status).toBe(200);
   // The copy's email is the project's own field.
   const mailbox = "admin-of-a@example.test";
-  const fresh = await logIn(port, A, admin);
+  const fresh = await projectSignIn(A, admin);
   const email = await request(port, A, "/api/profile", {
     method: "PUT",
     headers: sessionHeaders(fresh),
