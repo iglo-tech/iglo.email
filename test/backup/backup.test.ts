@@ -626,6 +626,37 @@ test("a --project backup whose project is deleted before its snapshot is sealed 
   expect(names(base)).toEqual(["data"]);
 });
 
+test("a whole backup whose project is deleted before its snapshot is sealed says the projects changed, not its upload path (B180)", async () => {
+  base = temporaryDirectory();
+  dataDir = join(base, "data");
+  registerProjects(dataDir, [
+    { slug: "main", name: "Main", hostname: "127.0.0.1", primary: true },
+    { slug: "b", name: "B", hostname: "b.example.test" },
+  ]);
+  server = await startServer(executable, dataDir);
+  await stopped();
+  const whole = join(base, "whole");
+  // b's rows and directory go as the instance deletes a project, before the first snapshot is
+  // sealed: b's upload path is gone by the time its uploads would be copied (D164 item 8).
+  const failed = await publishing(
+    "seal:delete",
+    join(dataDir, "projects", "b"),
+    "--data-dir",
+    dataDir,
+    "--output",
+    whole,
+  );
+  expect(failed.exitCode, failed.stdout).toBe(1);
+  const [headline] = failed.stderr.split("\n");
+  expect(headline).toBe("The registered projects changed while the backup ran; run it again");
+  expect(existsSync(whole)).toBe(false);
+  expect(names(base)).toEqual(["data"]);
+  // The rerun is whole.
+  expect((await runBackup(executable, ["--data-dir", dataDir, "--output", whole])).exitCode).toBe(
+    0,
+  );
+});
+
 test("a pre-migration snapshot is held, and the install it came from is not", async () => {
   base = temporaryDirectory();
   dataDir = join(base, "data");
