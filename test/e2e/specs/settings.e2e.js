@@ -88,6 +88,25 @@ async function saveQuietly(page) {
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
 }
 
+// The instance Projects page's edit dialog writes, then reloads the page and shows "Done" from the
+// reloaded page (instance-projects.js). A read started before that reload lands runs in the page
+// being replaced and is destroyed with it (B175), so wait for the reloaded page before reading.
+async function saveProject(page) {
+  const reloaded = page.waitForEvent("load");
+  await page.getByTestId("project-save").click();
+  await reloaded;
+  await expect(page.getByText("Done", { exact: true }).first()).toBeVisible();
+}
+
+// The primary project's public custom CSS and JS route (D201): only the instance admin writes them.
+async function primaryAppearance(page) {
+  const projects = await instanceCall(page, "/api/instance/projects", "GET");
+  expect(projects.status).toBe(200);
+  const { slug } = projects.body.data.find((project) => project.primary);
+  return `/api/instance/projects/${slug}/appearance`;
+}
+const INSTANCE_AUTHORED = ["appearance.public.custom_css", "appearance.public.custom_js"];
+
 async function remove(page, item, accept = true) {
   await item.getByRole("button", { name: "Delete", exact: true }).click();
   await page
@@ -101,17 +120,33 @@ test.beforeEach(async ({ page }) => {
   await login(page, ADMIN.user, ADMIN.password, SETTINGS);
   before = await settings(page);
 });
-// The next spec needs the sink and the trusted proxy: put back each key this test changed.
+// The next spec needs the sink and the trusted proxy: put back each key this test changed. The
+// public custom CSS and JS are refused on the project's key route (D201), so they go back through
+// the instance's route for the primary project; every key is tried before a failure is raised.
 test.afterEach(async ({ page }) => {
   await page.goto("/admin");
   const now = await settings(page);
+  const same = (key) => JSON.stringify(now[key]) === JSON.stringify(before[key]);
+  const failures = [];
+  if (!INSTANCE_AUTHORED.every(same)) {
+    const res = await instanceCall(page, await primaryAppearance(page), "PUT", {
+      custom_css: before["appearance.public.custom_css"],
+      custom_js: before["appearance.public.custom_js"],
+    });
+    if (res.status !== 200) {
+      failures.push(`public custom code: ${res.status}`);
+    }
+  }
   for (const [key, value] of Object.entries(before)) {
-    if (key === "app.root_url" || JSON.stringify(now[key]) === JSON.stringify(value)) {
+    if (key === "app.root_url" || INSTANCE_AUTHORED.includes(key) || same(key)) {
       continue;
     }
     const res = await api(page, `/api/settings/${key}`, "PUT", value);
-    expect(res.status, key).toBe(200);
+    if (res.status !== 200) {
+      failures.push(`${key}: ${res.status}`);
+    }
   }
+  expect(failures).toEqual([]);
 });
 
 test("validates sender defaults and offers the configured senders to a campaign", async ({
@@ -804,10 +839,7 @@ test("saves the admin appearance on the instance and the public code on its Proj
   await page.getByTestId("project-edit").first().click();
   await page.getByTestId("project-custom-css").fill("/* public settings test */");
   await page.getByTestId("project-custom-js").fill("window.publicCustom = 1;");
-  await page.getByTestId("project-save").click();
-  await expect
-    .poll(async () => (await settings(page))["appearance.public.custom_js"])
-    .toBe("window.publicCustom = 1;");
+  await saveProject(page);
   expect(await settings(page)).toMatchObject({
     "appearance.admin.custom_css": "/* admin settings test */",
     "appearance.admin.custom_js": "window.adminCustom = 1;",
@@ -838,10 +870,11 @@ test("saves the admin appearance on the instance and the public code on its Proj
   await page.getByTestId("project-edit").first().click();
   await page.getByTestId("project-custom-css").fill(before["appearance.public.custom_css"]);
   await page.getByTestId("project-custom-js").fill(before["appearance.public.custom_js"]);
-  await page.getByTestId("project-save").click();
-  await expect
-    .poll(async () => (await settings(page))["appearance.public.custom_js"])
-    .toBe(before["appearance.public.custom_js"]);
+  await saveProject(page);
+  expect(await settings(page)).toMatchObject({
+    "appearance.public.custom_css": before["appearance.public.custom_css"],
+    "appearance.public.custom_js": before["appearance.public.custom_js"],
+  });
   await page.goto("/admin/nothing-here");
   const signedOut = await page.context().browser().newContext();
   const stranger = await signedOut.newPage();
@@ -858,9 +891,7 @@ test("a project Settings save after the instance admin changed the public custom
   // The page is open with the public custom code as it was read. The instance admin then changes
   // it on the instance Projects page (here its API); a save of an unrelated field still works.
   await expect(page.locator('[name="app.site_name"]')).toBeVisible();
-  const projects = await instanceCall(page, "/api/instance/projects", "GET");
-  const { slug } = projects.body.data.find((project) => project.primary);
-  const appearance = `/api/instance/projects/${slug}/appearance`;
+  const appearance = await primaryAppearance(page);
   const changed = await instanceCall(page, appearance, "PUT", {
     custom_css: "/* changed while open */",
     custom_js: "window.changedWhileOpen = 1;",
