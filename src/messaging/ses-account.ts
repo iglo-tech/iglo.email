@@ -338,6 +338,11 @@ export function createSesAccount(deps: {
    * new keys at once (B149b), so neither the loop nor a forecast waits a refresh for them.
    */
   function read(): Promise<void> {
+    // Stopped: no read starts, not even one chained after a read in flight (B173, D202). stop()
+    // awaits only the read in flight, and the instance closes the settings store after it.
+    if (stopped) {
+      return Promise.resolve();
+    }
     if (reading) {
       return readingGeneration === generation ? reading : reading.then(read);
     }
@@ -387,11 +392,15 @@ export function createSesAccount(deps: {
     return reading;
   }
 
-  const state = (): SesAccountState => ({
-    configured: credentials() !== null,
-    snapshot,
-    error,
-  });
+  /** Whether the keys were set when last asked; kept from the stop on (B173, D202). */
+  let configured = false;
+  /** After stop() the settings store may be closed: the last known `configured` is kept. */
+  const state = (): SesAccountState => {
+    if (!stopped) {
+      configured = credentials() !== null;
+    }
+    return { configured, snapshot, error };
+  };
 
   const unsubscribe = deps.settings.subscribe((next, current) => {
     if (!sameCredentials(sesCredentials(next), sesCredentials(current))) {
@@ -455,6 +464,9 @@ export function createSesAccount(deps: {
       running ??= loop();
     },
     async stop(): Promise<void> {
+      if (!stopped) {
+        configured = credentials() !== null;
+      }
       stopped = true;
       unsubscribe();
       lifetime.abort();
@@ -481,7 +493,10 @@ export function createSesAccount(deps: {
     async check(): Promise<SesAccountState> {
       if (!stopped) {
         await reading;
-        await read();
+        // stop() may have come while it waited (B173, D202).
+        if (!stopped) {
+          await read();
+        }
       }
       return state();
     },
