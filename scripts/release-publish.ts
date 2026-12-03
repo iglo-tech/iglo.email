@@ -2,7 +2,8 @@
 // what .github/workflows/release.yml did apart from the tests, which `bun run release:gate` runs.
 //
 //   bun run release:publish --notes <file>   build, tag, push the tag, draft release, image :<version>
-//   bun run release:publish --publish        publish the draft and move :latest to that image
+//   bun run release:publish --publish        publish the draft and move :latest to that image's
+//                                            digest, as read before publishing
 //
 // It refuses unless a passing release gate record exists for HEAD's tree and package.json's
 // version, made with the Bun version that is running now (the executables it builds are then the
@@ -81,6 +82,16 @@ export const spawnRunner: Runner = async (command, options = {}) => {
 /** A reason the release cannot start; nothing has changed when one is thrown. */
 class Refusal extends Error {
   override name = "Refusal";
+}
+
+/** The `sha256:<hex>` digest `imagetools inspect --format '{{json .Manifest.Digest}}'` printed. */
+function manifestDigest(output: string): string | undefined {
+  try {
+    const value: unknown = JSON.parse(output);
+    return typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 type Options = { notes?: string; publish: boolean; remote: string; dir?: string };
@@ -275,6 +286,14 @@ async function release(
         `${image}:${version} cannot be read: run release:publish without --publish first (${digest.stderr.trim()})`,
       );
     }
+    // The digest read here names the verified image; :latest is moved to it, not to whatever
+    // :<version> names by then (B181).
+    const verified = manifestDigest(digest.stdout);
+    if (verified === undefined) {
+      throw new Refusal(
+        `${image}:${version} has no readable digest: imagetools printed ${JSON.stringify(digest.stdout.trim())}`,
+      );
+    }
     if (isDraft) {
       const flags = prerelease ? ["--prerelease"] : ["--latest"];
       await must(["gh", "release", "edit", tag, "--draft=false", ...flags]);
@@ -295,9 +314,9 @@ async function release(
         "create",
         "--tag",
         `${image}:latest`,
-        `${image}:${version}`,
+        `${image}@${verified}`,
       ]);
-      log(`image: ${image}:latest is now ${image}:${version} ${digest.stdout.trim()}`);
+      log(`image: ${image}:latest is now ${image}:${version} ${verified}`);
     } else {
       log(
         `image: ${image}:latest left as it was (${prerelease ? `${tag} is a prerelease` : `the latest release is ${latest}`})`,
