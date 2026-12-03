@@ -13,9 +13,8 @@ release's `checksums.txt`), extracts `pocketbase` and caches it at
 is reused by every later run. Parallel workers each write a temporary file and rename it into
 place, so none runs a half-written binary.
 
-- `bun run pocketbase:download` fetches it ahead of the tests. CI gets it from the first test that
-  needs it; a `ci.yml` step running the script before `bun run check` is still to be added (B150a
-  could not push workflow changes).
+- `bun run pocketbase:download` fetches it ahead of the tests; `bun run release:gate` runs it in
+  every export before its first step (D204). Otherwise the first test that needs it downloads it.
 - A test calls `startPocketBase()`, which downloads it on first use.
 - A new PocketBase version means a new version constant and both checksums, from the release's
   `checksums.txt`.
@@ -69,8 +68,8 @@ interface runs on either binary.
   release, checks its SHA-256 against the value pinned in the file (from the release's
   `SHA256SUMS`), extracts `iglo-base` and caches it at
   `node_modules/.cache/iglo-base-1.3.0/iglo-base`, with the same rename-into-place as PocketBase's.
-  `bun run iglo-base:download` fetches it ahead of the tests; a `ci.yml` step running it next to
-  `pocketbase:download` is an owner item (agents lack the `workflow` scope). A new version means a
+  `bun run iglo-base:download` fetches it ahead of the tests; `bun run release:gate` runs it next
+  to `pocketbase:download` (D204). A new version means a
   new version constant and both checksums, from the release's `SHA256SUMS`.
 - `iglo-base.ts`: `startIgloBase()` creates the superuser with the CLI (`superuser upsert`),
   starts `iglo-base serve` on a free loopback port in its own temporary directory and creates the

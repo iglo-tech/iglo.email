@@ -1,4 +1,5 @@
-// Release steps for .github/workflows/release.yml, run against a built executable.
+// Release steps run against a built executable: `verify` by the release gate (scripts/release-gate.ts),
+// `package` by the gate and by scripts/release-publish.ts (D204).
 import { createHash } from "node:crypto";
 import { must } from "@/invariant";
 import { listensOn, reportedPort } from "@/test/serve-port";
@@ -8,9 +9,9 @@ import { basename, join, resolve } from "node:path";
 import { version } from "@/../package.json";
 
 const root = resolve(import.meta.dir, "..");
-// D89: Linux x86-64 and Linux arm64 only. Each runner builds and verifies its own architecture, so
-// the architecture of this process names the file. `bun build --compile --target=bun-linux-arm64`
-// cross-compiles the other one.
+// D89: Linux x86-64 and Linux arm64 only. The architecture of this process names the packaged file
+// unless `package` is given the architecture of a cross-compiled executable
+// (`bun build --compile --target=bun-linux-arm64`), as release:publish does for arm64.
 const architectures = new Map([
   ["x64", "x64"],
   ["arm64", "arm64"],
@@ -19,7 +20,6 @@ const architecture = architectures.get(process.arch);
 if (process.platform !== "linux" || architecture === undefined) {
   throw new Error(`Unsupported platform ${process.platform}/${process.arch}: Linux x64 and arm64`);
 }
-const executableName = `iglo.email-linux-${architecture}`;
 const licensePrefix = "/admin/static/licenses/";
 const projectLicense = "listmonk-AGPL-3.0.txt";
 
@@ -262,7 +262,8 @@ linked against your library.
   return sections.join("\n");
 }
 
-async function packageRelease(source: string, output: string): Promise<void> {
+async function packageRelease(source: string, output: string, arch: string): Promise<void> {
+  const executableName = `iglo.email-linux-${arch}`;
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
   await copyFile(source, join(output, executableName));
@@ -270,7 +271,7 @@ async function packageRelease(source: string, output: string): Promise<void> {
   await copyFile(join(root, "LICENSE"), join(output, "LICENSE"));
   await writeFile(join(output, "THIRD-PARTY-NOTICES.txt"), await notices());
 
-  // The publish job merges the two architectures' directories and writes the final SHA256SUMS.
+  // release:publish merges the two architectures' directories and writes the final SHA256SUMS.
   const lines: Array<string> = [];
   for (const name of [executableName, "LICENSE", "THIRD-PARTY-NOTICES.txt"]) {
     const hash = createHash("sha256").update(await Bun.file(join(output, name)).bytes());
@@ -283,8 +284,14 @@ async function packageRelease(source: string, output: string): Promise<void> {
 const [command, source, output, ...rest] = process.argv.slice(2);
 if (command === "verify" && source && !output) {
   await verify(source);
-} else if (command === "package" && source && output && rest.length === 0) {
-  await packageRelease(source, output);
+} else if (command === "package" && source && output && rest.length <= 1) {
+  const arch = rest[0] ?? architecture;
+  if (!architectures.has(arch)) {
+    throw new Error(`Unsupported architecture ${arch}: x64 or arm64`);
+  }
+  await packageRelease(source, output, arch);
 } else {
-  throw new Error("Usage: release.ts verify <executable> | package <executable> <output>");
+  throw new Error(
+    "Usage: release.ts verify <executable> | package <executable> <output> [x64|arm64]",
+  );
 }

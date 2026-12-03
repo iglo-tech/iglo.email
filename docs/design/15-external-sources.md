@@ -196,11 +196,11 @@ Not stored: the events themselves, or any recipients-view field other than addre
 
 ## 8. Tests
 
-Against the real PocketBase 0.40.5 binary (official release, checksum-pinned, downloaded into an owned test-excluded cache such as `node_modules/.cache/`, and downloaded in CI), never a mock of its protocol: realtime and reconnect catch-up, the lookback and dedupe, the retry queue, conflict resolution and leaving, condition and aggregate compilation including the loose-JSON re-check, `trigger.condition`, `source_error`, and `first_name`. The binary is a test tool only; the shipped executable gains no dependency.
+Against the real PocketBase 0.40.5 binary (official release, checksum-pinned, downloaded into an owned test-excluded cache such as `node_modules/.cache/`, and downloaded by the release gate's setup), never a mock of its protocol: realtime and reconnect catch-up, the lookback and dedupe, the retry queue, conflict resolution and leaving, condition and aggregate compilation including the loose-JSON re-check, `trigger.condition`, `source_error`, and `first_name`. The binary is a test tool only; the shipped executable gains no dependency.
 
 ### As built (B150a)
 
-The harness is `test/sources/pocketbase.ts` (`startPocketBase()`, `sourceConfig(url, service)`) with `test/sources/pocketbase-binary.ts` (download, SHA-256 check, cache); see `test/sources/README.md`. `bun run pocketbase:download` fetches it ahead of time; the first test that needs it downloads it, so CI (both architectures) gets it inside `bun run check`; a separate `ci.yml` step running `bun run pocketbase:download` is left to a push with the `workflow` scope, which B150a's token lacked.
+The harness is `test/sources/pocketbase.ts` (`startPocketBase()`, `sourceConfig(url, service)`) with `test/sources/pocketbase-binary.ts` (download, SHA-256 check, cache); see `test/sources/README.md`. `bun run pocketbase:download` fetches it ahead of time; the first test that needs it downloads it, and `bun run release:gate` runs `pocketbase:download` and `iglo-base:download` in every export before its first step (D204).
 
 ## 9. PocketBase facts (0.40.5, measured 2026-11-25)
 

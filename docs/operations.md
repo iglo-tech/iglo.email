@@ -18,7 +18,9 @@ instance; [Projects](#projects) covers adding more.
 
 Each release on [GitHub](https://github.com/iglo-tech/iglo.email/releases) has one executable per
 architecture, `iglo.email-linux-x64` and `iglo.email-linux-arm64`, plus `SHA256SUMS`, `LICENSE` and
-`THIRD-PARTY-NOTICES.txt`. Linux on x86-64 (an SSE4.2 CPU, Nehalem or newer, as Bun 1.4.5 targets)
+`THIRD-PARTY-NOTICES.txt`. Releases are tested, built and published from the maintainers' own
+x86-64 host (`bun run release:gate`, then `bun run release:publish`); no hosted CI builds them.
+Linux on x86-64 (an SSE4.2 CPU, Nehalem or newer, as Bun 1.4.5 targets)
 and on arm64 are the only supported platforms; there are no macOS or Windows builds. The server
 needs glibc, and neither Bun nor a checkout. Download the files of the version you want into an
 empty directory, then pick your architecture (`uname -m` prints `x86_64` or `aarch64`):
@@ -2058,9 +2060,10 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
 - TLS with a certificate from a certificate authority: the nginx example ran with a self-signed
   test certificate only, since issuing one needs a public domain.
 - A restore from real off-site storage.
-- Running on Linux arm64: the server as a service, and the published `linux/arm64` image. The
-  release workflow's `image-smoke` job runs the arm64 executable and an image built from the
-  Dockerfile on a native arm64 runner; the published image itself was run only on amd64.
+- Running on Linux arm64: the server as a service, and the published `linux/arm64` image. Each
+  release's gate runs the cross-compiled arm64 executable under QEMU emulation (`--version` and
+  `/health`) on an x86-64 host; no native arm64 machine runs it, and the published image itself
+  was run only on amd64.
 - Translations other than English have not been reviewed.
 - PDF viewers other than desktop Chromium and Firefox. Those two were checked on 2026-11-09 with a
   hostile PDF: its JavaScript ran only inside the viewer and sent no request to `/api/*`
