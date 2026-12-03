@@ -5,7 +5,7 @@
 // the CPU time spent. Scenarios: `off` (the instance switch off, D188), `none` (the switch on and
 // no project with a source) and `connected` (the switch on and every project reading one real
 // PocketBase 0.40.5). A build without the switch (before B162a) runs `none` and `connected` only.
-// Not a CI threshold: `bun test/sources/module-measure.ts [off|none|connected ...]`.
+// Not a gate threshold: `bun test/sources/module-measure.ts [off|none|connected ...]`.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -2,7 +2,7 @@
 // release for this machine's Linux architecture, checked against a pinned SHA-256 and cached in
 // node_modules/.cache/ (test-excluded, so Bun's test discovery never walks it). A test tool only:
 // the shipped executable gains no dependency. Run directly (`bun run pocketbase:download`) to fetch
-// it ahead of the tests, as CI does. The download, check and extraction are harness.ts's.
+// it ahead of the tests. The download, check and extraction are harness.ts's.
 import { releaseBinary } from "@/test/sources/harness";
 
 export const POCKETBASE_VERSION = "0.40.5";
