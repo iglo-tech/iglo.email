@@ -2887,3 +2887,9 @@ Audit pass 5 (on 2e0172db) approved the sources and found two minor defects outs
   - *Reload the custom code into the page's form before each save.* A second request per save, and still a race; leaving the keys out has none.
   - *Make `stop()` wait for reads started after it.* A late caller could start one after `stop()` returned, and the instance closes the store then; refusing to start them is simpler and bounded.
 - **Revert checks** (each fix reverted with an edit, its test run and failing, then restored): the page's two `delete`s (the new e2e test gets `403` instead of `200`); the `state()` stop guard (both SES tests throw `Unknown named query: all`); the `read()` stop guard (the chained-forecast test records a read started after the stop). The `check()` re-check alone is not reachable: with the `read()` guard in place the read it would start returns at once, so reverting it alone passes; it is kept so `check()` states its own rule.
+
+## D203. The council's reviewer is Opus 5.5 medium for everything (owner, 2026-12-03)
+
+- **Decision:** the one fresh reviewer in each round, for PR reviews and for audit passes alike, is Claude Opus 5.5 medium (`claudeAgent`, `claude-opus-5-5`, effort medium). Gemini 4 Neon is not used for any role, including the post-release audit the owner had assigned to it on 2026-11-26. With the lead (also Opus 5.5 medium) it forms the council; the reviewer never wrote the code under review.
+- **Why:** owner direction 2026-12-03, after audit passes 5 and 6 ran on Gemini. AGENTS.md still named Gemini (D146) although the runbook already named Opus for PR reviews (D150).
+- **Effect:** AGENTS.md and the runbook's Models table name only Opus 5.5 medium. Passes 5 and 6 (Gemini, clean on 2e0172db and 8a82b72e) stand as recorded; any later audit pass runs on Opus.
