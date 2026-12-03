@@ -389,17 +389,38 @@ test("a paused raw-query export frees its shared child slot when its child exits
   const query = encodeURIComponent("subscribers.id > 0");
   // Enough of A's rows that an export's CSV outgrows the socket buffers while nobody reads it.
   // An export writes 500 rows a batch and the server buffers about two batches of 4 MiB, so
-  // 2,000 rows of about 8 KiB leave the export's ID reader unfinished.
-  const filler = "x".repeat(8 * 1024);
-  for (let n = 0; n < 2000; n++) {
-    const created = await api(port, A, key(A), "POST", "/api/subscribers", {
-      email: `bulk-${n}@a.example.test`,
-      name: `bulk-of-a-${n}`,
-      status: "enabled",
-      attribs: { filler },
-    });
-    expect(created.status).toBe(200);
+  // 2,000 rows of about 8 KiB leave the export's ID reader unfinished. They arrive as one CSV
+  // through A's subscriber import, which is far cheaper than 2,000 single creates (B178).
+  const rows = 2000;
+  const attributes = JSON.stringify({ filler: "x".repeat(8 * 1024) }).replaceAll('"', '""');
+  const csv = ["email,name,attributes"];
+  for (let n = 0; n < rows; n++) {
+    csv.push(`bulk-${n}@a.example.test,bulk-of-a-${n},"${attributes}"`);
   }
+  // An import subscribes its rows to at least one list.
+  const list = await api(port, A, key(A), "POST", "/api/lists", { name: "bulk-of-a" });
+  expect(list.status).toBe(200);
+  const lists = [parse<{ data: { id: number } }>(list.text).data.id];
+  const upload = new FormData();
+  upload.append("params", JSON.stringify({ mode: "subscribe", delim: ",", lists }));
+  upload.append("file", new File([`${csv.join("\n")}\n`], "bulk.csv"));
+  const started = await request(port, A, "/api/import/subscribers", {
+    method: "POST",
+    headers: { authorization: key(A) },
+    body: upload,
+  });
+  expect(started.status).toBe(200);
+  let imported: { status: string; imported: number } | undefined;
+  await untilState(
+    async () => {
+      const current = await api(port, A, key(A), "GET", "/api/import/subscribers");
+      imported = parse<{ data: { status: string; imported: number } }>(current.text).data;
+      return imported.status === "finished" || imported.status === "failed";
+    },
+    { label: "A's bulk import", progress: () => JSON.stringify(imported ?? null), stallMs: 15_000 },
+  );
+  expect(imported).toMatchObject({ status: "finished", imported: rows });
+  expect((await api(port, A, key(A), "DELETE", "/api/import/subscribers")).status).toBe(200);
   // Two exports in A whose bodies are not read past their headers: each keeps its response open,
   // but its child ends as soon as it has spooled the IDs (D62).
   const exports = await Promise.all(
@@ -423,6 +444,11 @@ test("a paused raw-query export frees its shared child slot when its child exits
         },
       );
     }
+    // The exports' slots are still held after those queries ran: the paused CSVs are too large
+    // for the socket buffers, so their ID readers have not finished. A CSV that fits would end on
+    // its own by now, whatever the race between the first two exports and the third.
+    const later = await api(port, A, key(A), "GET", `/api/subscribers/export?query=${query}`);
+    expect(later.status).toBe(429);
   } finally {
     for (const paused of exports) {
       paused.close();
