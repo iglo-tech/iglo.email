@@ -1,20 +1,25 @@
 // The release, run on this host (D204): no GitHub workflow builds or publishes anything. It does
 // what .github/workflows/release.yml did apart from the tests, which `bun run release:gate` runs.
 //
-//   bun run release:publish --notes <file>   build, tag, push the tag, draft release, image
-//   bun run release:publish --publish        publish the draft once the lead has verified it
+//   bun run release:publish --notes <file>   build, tag, push the tag, draft release, image :<version>
+//   bun run release:publish --publish        publish the draft and move :latest to that image
 //
 // It refuses unless a passing release gate record exists for HEAD's tree and package.json's
-// version, and unless the tag v<version> is absent or already points at HEAD. Each stage looks at
-// what an earlier run left (the packaged files, the tag, the draft) and resumes from there. A stage
-// that fails stops the run; the release stays a draft until `--publish`.
+// version, made with the Bun version that is running now (the executables it builds are then the
+// gated toolchain's), unless HEAD is on the remote's main, and unless the tag v<version> is absent
+// or already points at HEAD. Before anything public it checks the gh login and its write access to
+// the repository and logs in to GHCR, so a credential failure leaves no tag, release or image.
+// Each stage looks at what an earlier run left (the packaged files and their export, the tag, the
+// draft) and resumes from there. A stage that fails stops the run; the release stays a draft, and
+// :latest stays where it was, until `--publish`.
 //
 // Options: --notes <file> (the draft's body; needed when the draft does not exist yet),
 // --remote <url> (default git@github.com:iglo-tech/iglo.email.git), --dir <work directory>
 // (default ~/iglo-release-publish/v<version>-<short commit>).
 //
-// The image push needs a GHCR credential with write:packages: GHCR_TOKEN, a docker credential for
-// ghcr.io, or a gh token with that scope. The run refuses before any stage when there is none.
+// The image push (and --publish's :latest) needs a GHCR credential with write:packages: GHCR_TOKEN,
+// a docker credential for ghcr.io, or a gh token with that scope. The run refuses before any stage
+// when there is none, or when it cannot log in to ghcr.io with it.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,6 +28,7 @@ import {
   missingRecord,
   objectAt,
   recordDirectory,
+  recordPath,
   stringAt,
   text,
 } from "@/../scripts/release-record";
@@ -45,6 +51,7 @@ export type PublishContext = {
 };
 
 const image = "ghcr.io/iglo-tech/iglo.email";
+const repository = "iglo-tech/iglo.email";
 const defaultRemote = "git@github.com:iglo-tech/iglo.email.git";
 const files = [
   "iglo.email-linux-x64",
@@ -110,8 +117,9 @@ function parse(args: Array<string>): Options {
  * before any stage changes anything.
  */
 export async function publish(args: Array<string>, context: PublishContext): Promise<number> {
+  const cleanups: Array<() => Promise<void>> = [];
   try {
-    await release(parse(args), context);
+    await release(parse(args), context, cleanups);
     return 0;
   } catch (error) {
     if (error instanceof Error && error.name === "Refusal") {
@@ -122,10 +130,19 @@ export async function publish(args: Array<string>, context: PublishContext): Pro
       `release:publish failed: ${error instanceof Error ? error.message : String(error)}`,
     );
     return 1;
+  } finally {
+    for (const cleanup of cleanups) {
+      await cleanup();
+    }
   }
 }
 
-async function release(options: Options, context: PublishContext): Promise<void> {
+/** Runs the release; `cleanups` (the GHCR logout) run after it whether it succeeds or not. */
+async function release(
+  options: Options,
+  context: PublishContext,
+  cleanups: Array<() => Promise<void>>,
+): Promise<void> {
   const { cwd, runner, log } = context;
   const must = async (
     command: Array<string>,
@@ -151,9 +168,20 @@ async function release(options: Options, context: PublishContext): Promise<void>
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
     throw new Refusal(`package.json version ${version} is not <major>.<minor>.<patch>[-<pre>]`);
   }
-  const missing = missingRecord(recordDirectory(cwd), tree, version);
+  const records = recordDirectory(cwd);
+  const missing = missingRecord(records, tree, version);
   if (missing) {
     throw new Refusal(`${missing}. Run bun run release:gate on ${commit} first`);
+  }
+  // The gate tested executables built by its Bun; build the released ones with the same Bun.
+  const gatedBun = stringAt(
+    objectAt(JSON.parse(readFileSync(recordPath(records, tree), "utf-8")), "host"),
+    "bun",
+  );
+  if (gatedBun !== Bun.version) {
+    throw new Refusal(
+      `the release gate ran with Bun ${gatedBun ?? "(unrecorded)"}, but this is Bun ${Bun.version}: run release:publish with Bun ${gatedBun ?? "of the gate"}, or run the gate again`,
+    );
   }
   const local = await runner(["git", "rev-parse", "-q", "--verify", `refs/tags/${tag}^{commit}`], {
     cwd,
@@ -185,9 +213,39 @@ async function release(options: Options, context: PublishContext): Promise<void>
       `tag ${tag} already exists on ${options.remote} at ${remoteTag}, not at HEAD ${commit}`,
     );
   }
+  // The tag would publish HEAD and every commit under it, so HEAD must already be on main.
+  const main = (await must(["git", "ls-remote", options.remote, "refs/heads/main"])).split("\t")[0];
+  if (!main) {
+    throw new Refusal(`${options.remote} has no main branch`);
+  }
+  const onMain = await runner(["git", "merge-base", "--is-ancestor", commit, main], { cwd });
+  if (onMain.code !== 0) {
+    throw new Refusal(
+      `HEAD ${commit} is not on ${options.remote} main (${main}): merge and push it, then git fetch`,
+    );
+  }
   const prerelease = version.includes("-");
 
+  // gh must be logged in with write access before anything public happens.
+  const auth = await runner(["gh", "auth", "status"], { cwd });
+  if (auth.code !== 0) {
+    throw new Refusal(`gh is not logged in: ${(auth.stderr || auth.stdout).trim()}`);
+  }
+  const access = await runner(
+    ["gh", "repo", "view", repository, "--json", "viewerPermission", "--jq", ".viewerPermission"],
+    { cwd },
+  );
+  const permission = access.stdout.trim();
+  if (access.code !== 0 || !["ADMIN", "MAINTAIN", "WRITE"].includes(permission)) {
+    throw new Refusal(
+      `the gh login cannot write to ${repository}: ${access.code === 0 ? `permission ${permission || "(none)"}` : access.stderr.trim()}`,
+    );
+  }
+
   const view = await runner(["gh", "release", "view", tag, "--json", "isDraft,url"], { cwd });
+  if (view.code !== 0 && !/release not found/i.test(view.stderr)) {
+    throw new Refusal(`gh release view ${tag} failed: ${view.stderr.trim()}`);
+  }
   const parsedView: unknown = view.code === 0 ? JSON.parse(view.stdout) : undefined;
   const draft = parsedView === undefined ? undefined : { isDraft: isTrueAt(parsedView, "isDraft") };
   const isDraft = draft?.isDraft === true;
@@ -201,15 +259,50 @@ async function release(options: Options, context: PublishContext): Promise<void>
     if (draft === undefined) {
       throw new Refusal(`there is no release ${tag} to publish`);
     }
-    if (!isDraft) {
-      log(`${tag} is already published`);
-      return;
+    const registry = await registryCredential(context, must);
+    cleanups.push(registry.logout);
+    const digest = await registry.run([
+      "docker",
+      "buildx",
+      "imagetools",
+      "inspect",
+      `${image}:${version}`,
+      "--format",
+      "{{json .Manifest.Digest}}",
+    ]);
+    if (digest.code !== 0) {
+      throw new Refusal(
+        `${image}:${version} cannot be read: run release:publish without --publish first (${digest.stderr.trim()})`,
+      );
     }
-    const flags = prerelease ? ["--prerelease"] : ["--latest"];
-    await must(["gh", "release", "edit", tag, "--draft=false", ...flags]);
-    log(
-      `Published ${tag}: ${await must(["gh", "release", "view", tag, "--json", "url", "--jq", ".url"])}`,
-    );
+    if (isDraft) {
+      const flags = prerelease ? ["--prerelease"] : ["--latest"];
+      await must(["gh", "release", "edit", tag, "--draft=false", ...flags]);
+      log(
+        `Published ${tag}: ${await must(["gh", "release", "view", tag, "--json", "url", "--jq", ".url"])}`,
+      );
+    } else {
+      log(`${tag} is already published`);
+    }
+    // :latest moves only now, to the image the lead verified, and only while this release is
+    // GitHub's latest (a resumed --publish of an older release leaves it alone).
+    const latest = await must(["gh", "release", "view", "--json", "tagName", "--jq", ".tagName"]);
+    if (!prerelease && latest === tag) {
+      await registry.must([
+        "docker",
+        "buildx",
+        "imagetools",
+        "create",
+        "--tag",
+        `${image}:latest`,
+        `${image}:${version}`,
+      ]);
+      log(`image: ${image}:latest is now ${image}:${version} ${digest.stdout.trim()}`);
+    } else {
+      log(
+        `image: ${image}:latest left as it was (${prerelease ? `${tag} is a prerelease` : `the latest release is ${latest}`})`,
+      );
+    }
     return;
   }
 
@@ -224,6 +317,7 @@ async function release(options: Options, context: PublishContext): Promise<void>
     throw new Refusal(`notes file ${notes} does not exist`);
   }
   const registry = await registryCredential(context, must);
+  cleanups.push(registry.logout);
 
   const work = resolve(
     options.dir ?? join(context.home, "iglo-release-publish", `${tag}-${commit.slice(0, 12)}`),
@@ -233,7 +327,9 @@ async function release(options: Options, context: PublishContext): Promise<void>
 
   // Stage 1: build and package both executables from an export of HEAD, as the build job did.
   const stamp = join(out, ".commit");
+  // The export is stage 4's build context, so the stage runs again when it is gone.
   const built =
+    existsSync(join(source, "Dockerfile")) &&
     existsSync(stamp) &&
     readFileSync(stamp, "utf-8").trim() === commit &&
     (await runner(["sha256sum", "--check", "--strict", "--quiet", "SHA256SUMS"], { cwd: out }))
@@ -359,14 +455,9 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
     ],
     { cwd: source },
   );
-  const tags = [`${image}:${version}`, ...(prerelease ? [] : [`${image}:latest`])];
+  // Only :<version>; --publish moves :latest once the lead has verified this image.
+  const tags = [`${image}:${version}`];
   const env = registry.env;
-  if (registry.login) {
-    await must(["docker", "login", "ghcr.io", "-u", registry.login.user, "--password-stdin"], {
-      input: registry.login.token,
-      env,
-    });
-  }
   const builder = "iglo-release";
   if ((await runner(["docker", "buildx", "inspect", builder], { cwd, env })).code !== 0) {
     await must(["docker", "buildx", "create", "--name", builder, "--driver", "docker-container"], {
@@ -411,9 +502,6 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
     }
   } finally {
     await runner(["docker", "buildx", "rm", builder], { cwd, env });
-    if (registry.login) {
-      await runner(["docker", "logout", "ghcr.io"], { cwd, env });
-    }
   }
   log(`draft: ${await must(["gh", "release", "view", tag, "--json", "url", "--jq", ".url"])}`);
   log(
@@ -421,22 +509,69 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
   );
 }
 
-type Registry = { env: Record<string, string>; login?: { user: string; token: string } };
+type Registry = {
+  /** DOCKER_CONFIG for the docker commands, when the credential lives in a private config. */
+  env: Record<string, string>;
+  run: (command: Array<string>) => Promise<RunResult>;
+  must: (command: Array<string>) => Promise<string>;
+  logout: () => Promise<void>;
+};
 
 /**
- * The GHCR credential for the image push: GHCR_TOKEN, an existing docker credential for ghcr.io,
- * or the gh token when it has write:packages. A token is logged in under a private DOCKER_CONFIG
- * in the work area's parent, and logged out after the push.
+ * The GHCR credential, logged in to ghcr.io before anything public happens, so a credential that
+ * does not work refuses the run while there is still no tag, release or image. A token (GHCR_TOKEN
+ * or the gh token when it has write:packages) is logged in under a private DOCKER_CONFIG in the
+ * work area's parent and logged out at the end; an existing docker credential is checked with a
+ * non-interactive docker login.
  */
 async function registryCredential(
   context: PublishContext,
   must: (command: Array<string>) => Promise<string>,
 ): Promise<Registry> {
+  const found = await findCredential(context, must);
+  const env = found.login ? { DOCKER_CONFIG: found.config } : {};
+  const run = (command: Array<string>) => context.runner(command, { cwd: context.cwd, env });
+  const login = found.login
+    ? await context.runner(
+        ["docker", "login", "ghcr.io", "-u", found.login.user, "--password-stdin"],
+        { cwd: context.cwd, env, input: found.login.token },
+      )
+    : await run(["docker", "login", "ghcr.io"]);
+  if (login.code !== 0) {
+    throw new Refusal(
+      `cannot log in to ghcr.io with ${found.source}: ${(login.stderr || login.stdout).trim()}`,
+    );
+  }
+  return {
+    env,
+    run,
+    must: async (command) => {
+      const result = await run(command);
+      if (result.code !== 0) {
+        throw new Error(`${command.join(" ")} exited ${result.code}: ${result.stderr.trim()}`);
+      }
+      return result.stdout.trim();
+    },
+    logout: async () => {
+      if (found.login) {
+        await run(["docker", "logout", "ghcr.io"]);
+      }
+    },
+  };
+}
+
+type Credential = { source: string; config: string; login?: { user: string; token: string } };
+
+/** Which GHCR credential to use: GHCR_TOKEN, a docker credential, or a gh token that can push. */
+async function findCredential(
+  context: PublishContext,
+  must: (command: Array<string>) => Promise<string>,
+): Promise<Credential> {
   const config = join(context.home, "iglo-release-publish", "docker");
   const user = async () => must(["gh", "api", "/user", "--jq", ".login"]);
   const token = context.env.GHCR_TOKEN;
   if (token) {
-    return { env: { DOCKER_CONFIG: config }, login: { user: await user(), token } };
+    return { source: "GHCR_TOKEN", config, login: { user: await user(), token } };
   }
   const dockerConfig = join(
     context.env.DOCKER_CONFIG ?? join(context.home, ".docker"),
@@ -448,7 +583,7 @@ async function registryCredential(
       objectAt(objectAt(parsed, "auths"), "ghcr.io") ||
       stringAt(objectAt(parsed, "credHelpers"), "ghcr.io")
     ) {
-      return { env: {} };
+      return { source: `the docker credential in ${dockerConfig}`, config };
     }
     const store = stringAt(parsed, "credsStore");
     if (store) {
@@ -456,7 +591,7 @@ async function registryCredential(
         cwd: context.cwd,
       });
       if (listed.code === 0 && listed.stdout.includes("ghcr.io")) {
-        return { env: {} };
+        return { source: `the docker credential store ${store}`, config };
       }
     }
   }
@@ -464,7 +599,8 @@ async function registryCredential(
   const scopes = /^x-oauth-scopes:\s*(.*)$/im.exec(headers.stdout)?.[1] ?? "";
   if (scopes.split(",").some((scope) => scope.trim() === "write:packages")) {
     return {
-      env: { DOCKER_CONFIG: config },
+      source: "the gh token",
+      config,
       login: { user: await user(), token: await must(["gh", "auth", "token"]) },
     };
   }

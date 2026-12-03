@@ -1,0 +1,251 @@
+// release:publish's stages and its checks before anything public (D204): only :<version> is
+// pushed until --publish moves :latest, credentials are checked before the tag is pushed, the
+// record's Bun must be the running Bun, HEAD must be on the remote's main, and stage 1 runs again
+// when its export is gone. Real git against a local bare remote; gh, docker, bun and bash are
+// answered by the injected runner, so nothing builds and nothing touches the network.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { publish, spawnRunner } from "@/../scripts/release-publish";
+import type { RunResult, Runner } from "@/../scripts/release-publish";
+import { recordDirectory, writeRecord } from "@/../scripts/release-record";
+import { checkout, passingRecord } from "@/test/release/git-fixture";
+import type { Checkout } from "@/test/release/git-fixture";
+
+const image = "ghcr.io/iglo-tech/iglo.email";
+
+let repo: Checkout;
+let calls: Array<Array<string>>;
+let lines: Array<string>;
+/** Answers for stubbed commands, matched by the start of the command line. */
+let answers: Array<[string, RunResult]>;
+/** Whether the draft exists, as `gh release view <tag>` reports it. */
+let draft: "none" | "draft" | "published";
+let commit: string;
+
+const ok = (stdout = ""): RunResult => ({ code: 0, stdout, stderr: "" });
+const fail = (stderr: string): RunResult => ({ code: 1, stdout: "", stderr });
+
+beforeEach(async () => {
+  repo = await checkout();
+  calls = [];
+  lines = [];
+  answers = [];
+  draft = "none";
+  commit = await repo.commitVersion("1.0.0");
+  const tree = (await repo.git("rev-parse", "HEAD^{tree}")).stdout.trim();
+  writeRecord(recordDirectory(repo.work), passingRecord(tree, "1.0.0", commit));
+  expect((await repo.git("push", "-q", "origin", "main")).code).toBe(0);
+  writeFileSync(join(repo.root, "notes.md"), "Notes\n");
+});
+
+afterEach(async () => {
+  await repo.cleanup();
+});
+
+function answer(command: Array<string>): RunResult {
+  const line = command.join(" ");
+  const set = answers.find(([prefix]) => line.startsWith(prefix));
+  if (set) {
+    return set[1];
+  }
+  if (line.startsWith("gh release view v1.0.0 --json isDraft")) {
+    return draft === "none"
+      ? fail("release not found")
+      : ok(JSON.stringify({ isDraft: draft === "draft", url: "https://example.invalid/r" }));
+  }
+  if (line.startsWith("gh release create")) {
+    draft = "draft";
+  }
+  if (line.startsWith("gh release edit v1.0.0 --draft=false")) {
+    draft = "published";
+  }
+  const fixed: Array<[string, string]> = [
+    ["gh repo view", "WRITE"],
+    ["gh api /user --jq .login", "releaser"],
+    ["gh release view --json tagName", "v1.0.0"],
+    ["gh release view", "https://example.invalid/r"],
+    ["docker buildx imagetools inspect", '"sha256:0123"'],
+  ];
+  return ok(fixed.find(([prefix]) => line.startsWith(prefix))?.[1] ?? "");
+}
+
+/** git, rm and mkdir run for real in the fixture; the rest is answered. */
+const runner: Runner = async (command, options = {}) => {
+  calls.push(command);
+  if (command[0] === "git" || command[0] === "rm" || command[0] === "mkdir") {
+    return spawnRunner(command, { ...options, env: { ...repo.env, ...options.env } });
+  }
+  // The merge step writes the packaged files; the stamp goes next to them.
+  if (command[0] === "bash" && command[3] === "merge" && command[4]) {
+    mkdirSync(command[4], { recursive: true });
+  }
+  return answer(command);
+};
+
+async function run(args: Array<string>, env: Record<string, string> = { GHCR_TOKEN: "t" }) {
+  const code = await publish([...args, "--remote", repo.remote], {
+    cwd: repo.work,
+    runner,
+    log: (line) => lines.push(line),
+    env,
+    home: repo.root,
+  });
+  return { code, output: lines.join("\n") };
+}
+
+const index = (prefix: string) =>
+  calls.findIndex((command) => command.join(" ").startsWith(prefix));
+const ran = (prefix: string) => index(prefix) !== -1;
+
+async function remoteTags(): Promise<string> {
+  return (await repo.git("ls-remote", "--tags", repo.remote)).stdout;
+}
+
+/** Nothing public and no tag: the run stopped at a check. */
+async function expectNothingPublic() {
+  expect({
+    tag: ran("git tag"),
+    push: ran("git push"),
+    release: ran("gh release create") || ran("gh release edit") || ran("gh release upload"),
+    image: ran("docker buildx build") || ran("docker buildx imagetools create"),
+    build: ran("bun"),
+  }).toEqual({ tag: false, push: false, release: false, image: false, build: false });
+  expect((await repo.git("tag", "--list")).stdout).toBe("");
+  expect(await remoteTags()).toBe("");
+}
+
+test("the release pushes only :<version>; --publish moves :latest after publishing", async () => {
+  const drafted = await run(["--notes", join(repo.root, "notes.md")]);
+  expect(drafted.output).not.toContain("failed");
+  expect(drafted.code).toBe(0);
+  const build = calls.find((command) => command.join(" ").startsWith("docker buildx build"));
+  expect(build?.filter((_, at) => build[at - 1] === "-t")).toEqual([`${image}:1.0.0`]);
+  expect(calls.flat().some((part) => part.endsWith(":latest"))).toBe(false);
+  expect(await remoteTags()).toContain("refs/tags/v1.0.0");
+
+  calls = [];
+  const published = await run(["--publish"]);
+  expect(published.code).toBe(0);
+  const edit = index("gh release edit v1.0.0 --draft=false --latest");
+  const latest = index(`docker buildx imagetools create --tag ${image}:latest ${image}:1.0.0`);
+  expect({ edit: edit !== -1, latest: latest !== -1 }).toEqual({ edit: true, latest: true });
+  expect(edit).toBeLessThan(latest);
+});
+
+test("--publish of a prerelease leaves :latest alone", async () => {
+  commit = await repo.commitVersion("1.1.0-rc.1");
+  const tree = (await repo.git("rev-parse", "HEAD^{tree}")).stdout.trim();
+  writeRecord(recordDirectory(repo.work), passingRecord(tree, "1.1.0-rc.1", commit));
+  expect((await repo.git("push", "-q", "origin", "main")).code).toBe(0);
+  expect((await repo.git("tag", "-a", "v1.1.0-rc.1", "-m", "rc")).code).toBe(0);
+  expect((await repo.git("push", "-q", "origin", "refs/tags/v1.1.0-rc.1")).code).toBe(0);
+  answers.push([
+    "gh release view v1.1.0-rc.1 --json isDraft",
+    ok(JSON.stringify({ isDraft: true, url: "u" })),
+  ]);
+  const result = await run(["--publish"]);
+  expect(result.code).toBe(0);
+  expect(ran("gh release edit v1.1.0-rc.1 --draft=false --prerelease")).toBe(true);
+  expect(ran("docker buildx imagetools create")).toBe(false);
+});
+
+test("--publish refuses while the image of the version cannot be read", async () => {
+  expect((await repo.git("tag", "-a", "v1.0.0", "-m", "1.0.0")).code).toBe(0);
+  expect((await repo.git("push", "-q", "origin", "refs/tags/v1.0.0")).code).toBe(0);
+  draft = "draft";
+  answers.push(["docker buildx imagetools inspect", fail("not found")]);
+  const result = await run(["--publish"]);
+  expect(result.code).toBe(1);
+  expect(result.output).toContain(`refused: ${image}:1.0.0 cannot be read`);
+  expect(ran("gh release edit")).toBe(false);
+});
+
+for (const [name, stub, message] of [
+  ["gh is not logged in", ["gh auth status", fail("not logged in")], "gh is not logged in"],
+  [
+    "the gh login cannot write to the repository",
+    ["gh repo view", ok("READ")],
+    "the gh login cannot write to iglo-tech/iglo.email: permission READ",
+  ],
+  [
+    "gh cannot reach the releases",
+    ["gh release view v1.0.0", fail("HTTP 502: Bad Gateway")],
+    "gh release view v1.0.0 failed: HTTP 502",
+  ],
+  [
+    "the GHCR credential cannot log in",
+    ["docker login", fail("denied: unauthorized")],
+    "cannot log in to ghcr.io with GHCR_TOKEN: denied",
+  ],
+] as const) {
+  test(`refuses before the tag when ${name}`, async () => {
+    answers.push([stub[0], stub[1]]);
+    const result = await run(["--notes", join(repo.root, "notes.md")]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`release:publish refused: ${message}`);
+    await expectNothingPublic();
+  });
+}
+
+test("refuses before the tag when there is no GHCR credential at all", async () => {
+  answers.push(["gh api -i /user", ok("HTTP/2.0 200 OK\nX-Oauth-Scopes: gist, read:org, repo\n")]);
+  const result = await run(["--notes", join(repo.root, "notes.md")], {});
+  expect(result.code).toBe(1);
+  expect(result.output).toContain(
+    "release:publish refused: no GHCR credential that can push ghcr.io/iglo-tech/iglo.email: set GHCR_TOKEN",
+  );
+  expect(result.output).toContain("scopes are: gist, read:org, repo");
+  await expectNothingPublic();
+});
+
+test("refuses when the record was made with another Bun", async () => {
+  const tree = (await repo.git("rev-parse", "HEAD^{tree}")).stdout.trim();
+  const record = passingRecord(tree, "1.0.0", commit);
+  writeRecord(recordDirectory(repo.work), { ...record, host: { ...record.host, bun: "0.0.1" } });
+  const result = await run(["--notes", join(repo.root, "notes.md")]);
+  expect(result.code).toBe(1);
+  expect(result.output).toContain(
+    `refused: the release gate ran with Bun 0.0.1, but this is Bun ${Bun.version}`,
+  );
+  await expectNothingPublic();
+});
+
+test("refuses when HEAD is not on the remote's main", async () => {
+  commit = await repo.commitVersion("1.0.0");
+  const tree = (await repo.git("rev-parse", "HEAD^{tree}")).stdout.trim();
+  writeRecord(recordDirectory(repo.work), passingRecord(tree, "1.0.0", commit));
+  const result = await run(["--notes", join(repo.root, "notes.md")]);
+  expect(result.code).toBe(1);
+  expect(result.output).toContain(`refused: HEAD ${commit} is not on ${repo.remote} main`);
+  await expectNothingPublic();
+});
+
+/** A work area whose packaged files say they are HEAD's, with or without the export. */
+function packaged(withExport: boolean): string {
+  const work = join(repo.root, "work-area");
+  mkdirSync(join(work, "release"), { recursive: true });
+  writeFileSync(join(work, "release", ".commit"), `${commit}\n`);
+  writeFileSync(join(work, "release", "SHA256SUMS"), "");
+  if (withExport) {
+    mkdirSync(join(work, "src"), { recursive: true });
+    writeFileSync(join(work, "src", "Dockerfile"), "FROM scratch\n");
+  }
+  return work;
+}
+
+test("stage 1 runs again when its export is gone", async () => {
+  const work = packaged(false);
+  const result = await run(["--notes", join(repo.root, "notes.md"), "--dir", work]);
+  expect(result.code).toBe(0);
+  expect(result.output).toContain(`build: exporting ${commit}`);
+  expect(ran("bun install --frozen-lockfile")).toBe(true);
+});
+
+test("stage 1 is skipped when its packaged files and export are there", async () => {
+  const work = packaged(true);
+  const result = await run(["--notes", join(repo.root, "notes.md"), "--dir", work]);
+  expect(result.code).toBe(0);
+  expect(result.output).toContain("already holds the packaged files");
+  expect(ran("bun install")).toBe(false);
+});

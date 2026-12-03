@@ -12,10 +12,14 @@
 // ~/iglo-release-gate/v<version>-<short commit>), --previous <tag> (the upgrade step's earlier
 // release, default the newest other v* tag reachable from the commit), --one-core <file> (an extra
 // test file for the one-core step, repeatable). A resumed run keeps the options it started with.
+//
+// The gate runs only the gated commit's own steps: it refuses to start, and refuses again before
+// it writes the record, unless every file the running gate is loaded from (this script and its
+// local imports, package.json, tsconfig.json) is byte-identical to that file in the commit.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, readFile, readlink, rm, stat } from "node:fs/promises";
 import { cpus, homedir, hostname, loadavg, release } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, normalize, resolve } from "node:path";
 import { provisionApiUser } from "@/test/contract/owned";
 import { reportedPort } from "@/test/serve-port";
 import type { GateRecord } from "@/../scripts/release-record";
@@ -601,6 +605,90 @@ function expect(name: string, actual: unknown, expected: unknown, exact = false)
 // ---------------------------------------------------------------------------------------------
 // Records, exports and the run
 
+/** The checkout the running gate was loaded from, which may differ from the commit it gates. */
+const runningRoot = resolve(import.meta.dir, "..");
+
+/** The root-relative file a local import names, or undefined for node: and package imports. */
+function localImport(root: string, from: string, specifier: string): string | undefined {
+  let base: string;
+  if (specifier.startsWith("@/test/")) {
+    base = specifier.slice(2);
+  } else if (specifier.startsWith("@/")) {
+    base = normalize(join("src", specifier.slice(2)));
+  } else if (specifier.startsWith(".")) {
+    base = normalize(join(dirname(from), specifier));
+  } else {
+    return undefined;
+  }
+  const found = [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")].find((candidate) =>
+    existsSync(join(root, candidate)),
+  );
+  if (found === undefined) {
+    throw new Error(`${from} imports ${specifier}, which is not in ${root}`);
+  }
+  return found;
+}
+
+/**
+ * The files the running gate is made of, relative to its checkout: this script, every local module
+ * it imports (transitively), and the package.json and tsconfig.json that decide how it resolves.
+ */
+export function gateSources(root = runningRoot): Array<string> {
+  const transpiler = new Bun.Transpiler({ loader: "tsx" });
+  const files = new Set(["package.json", "tsconfig.json"]);
+  const pending = ["scripts/release-gate.ts"];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    if (files.has(file)) {
+      continue;
+    }
+    files.add(file);
+    for (const { path } of transpiler.scanImports(readFileSync(join(root, file), "utf-8"))) {
+      const local = localImport(root, file, path);
+      if (local !== undefined) {
+        pending.push(local);
+      }
+    }
+  }
+  return [...files].sort();
+}
+
+/**
+ * Throws unless every file of the running gate is byte-identical to the same path in `commit`,
+ * so the steps that run, and the record that says they passed, are the commit's own.
+ */
+function assertGateIsCommits(commit: string): void {
+  const sources = gateSources();
+  const hashed = Bun.spawnSync(["git", "hash-object", "--no-filters", "--stdin-paths"], {
+    stdin: new TextEncoder().encode(sources.map((file) => join(runningRoot, file)).join("\n")),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (hashed.exitCode !== 0) {
+    throw new Error(`git hash-object: ${hashed.stderr.toString().trim()}`);
+  }
+  const running = hashed.stdout.toString().trim().split("\n");
+  const committed = new Map(
+    git(["ls-tree", "-z", "--full-tree", commit, "--", ...sources])
+      .split("\0")
+      .filter(Boolean)
+      .map((line) => {
+        const [meta = "", path = ""] = line.split("\t");
+        return [path, meta.split(" ")[2] ?? ""] as const;
+      }),
+  );
+  const changed = sources.filter((file, index) => committed.get(file) !== running[index]);
+  if (changed.length > 0) {
+    throw new Refusal(
+      `the running gate in ${runningRoot} differs from commit ${commit} in ${changed.join(", ")}. Run release:gate from a clean checkout of the commit it gates`,
+    );
+  }
+}
+
+/** A reason the gate will not run or will not write its record. */
+class Refusal extends Error {
+  override name = "Refusal";
+}
+
 /**
  * Throws unless every tracked file of `tree` is in `directory` with the same content and
  * executable bit. Tests write untracked files (dist, node_modules, caches); a changed tracked file
@@ -811,6 +899,7 @@ async function main(args: Array<string>): Promise<number> {
   const options = parse(args);
   const commit = git(["rev-parse", "--verify", `${options.commit}^{commit}`]);
   const tree = git(["rev-parse", `${commit}^{tree}`]);
+  assertGateIsCommits(commit);
   const version = versionAt(commit);
   const gate = resolve(
     options.dir ?? join(homedir(), "iglo-release-gate", `v${version}-${commit.slice(0, 12)}`),
@@ -962,6 +1051,8 @@ async function main(args: Array<string>): Promise<number> {
     console.error(`Not every step passed: ${failed.map((step) => step.name).join(", ")}`);
     return 1;
   }
+  // The gate's own files may have changed while it ran; the record is only for the commit's steps.
+  assertGateIsCommits(commit);
   const record: GateRecord = {
     passed: true,
     version,
@@ -1047,5 +1138,13 @@ async function runStep(
 }
 
 if (import.meta.main) {
-  process.exitCode = await main(process.argv.slice(2));
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "Refusal") {
+      throw error;
+    }
+    console.error(`release:gate refused: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

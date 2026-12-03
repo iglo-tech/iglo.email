@@ -126,7 +126,7 @@ A backup, and the helpers the server starts itself, are read-only and do not cou
 
 An official multi-architecture image (`linux/amd64`, `linux/arm64`) is published to GitHub's
 container registry on every release: `ghcr.io/iglo-tech/iglo.email:<version>`, and `:latest` for
-a version without `-`. GitHub creates such a package as private on its first push, and its owner
+a version without `-` once that release has been verified and published. GitHub creates such a package as private on its first push, and its owner
 must once set the visibility to public (package settings) before the documented anonymous
 `docker pull` works. The `ghcr.io/iglo-tech/iglo.email` package was made public for `0.1.0` on
 2026-11-09. It only wraps the release executable of the same version;
