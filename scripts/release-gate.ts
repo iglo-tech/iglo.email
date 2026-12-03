@@ -299,6 +299,8 @@ export const setupScripts = ["pocketbase:download", "iglo-base:download"];
 // Task steps
 
 const containerPrefix = "iglo-gate-";
+/** The GitHub repository of the releases. The exports have no .git, so gh is told it. */
+const repository = "iglo-tech/iglo.email";
 
 async function arm64({ gate, version, log, sh }: StepContext): Promise<void> {
   const directory = join(gate, "arm64");
@@ -413,7 +415,7 @@ async function upgrade({ gate, previous, log, sh }: StepContext): Promise<void> 
   await rm(downloads, { recursive: true, force: true });
   await mkdir(downloads, { recursive: true });
   await sh(
-    `gh release download ${previous} -p iglo.email-linux-x64 -p SHA256SUMS -D ${downloads} && cd ${downloads} && sha256sum --check --ignore-missing SHA256SUMS`,
+    `gh release download ${previous} --repo ${repository} -p iglo.email-linux-x64 -p SHA256SUMS -D ${downloads} && cd ${downloads} && sha256sum --check --ignore-missing SHA256SUMS`,
   );
   const old = join(downloads, "iglo.email-linux-x64");
   await chmod(old, 0o755);
