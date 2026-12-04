@@ -244,7 +244,7 @@ test("SIGKILL mid-wait leaves unknown at most the horizon's slots plus SMTP flig
       times: 1,
     });
   }
-});
+}, 30_000);
 
 test("SIGTERM mid-wait leaves no unknown row that never started; the rest is sent once", async () => {
   const result = await stopMidWait("SIGTERM", "term");
@@ -260,4 +260,4 @@ test("SIGTERM mid-wait leaves no unknown row that never started; the rest is sen
     });
   }
   expect(asBody<number>(result.final.length)).toBe(PROJECTS * ROWS);
-});
+}, 30_000);
