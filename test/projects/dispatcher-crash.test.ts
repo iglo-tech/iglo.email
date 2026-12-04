@@ -4,7 +4,12 @@
 // only against granted slots within the 2 s horizon, so a crash leaves `unknown` at most those two
 // slots plus the message in SMTP flight, and an orderly stop leaves none that never started. After
 // the restart the rate is lifted, and every other row is sent, once.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+//
+// B183: the first start of 20 projects, their lists and their 600 subscribers are set up once, in
+// an install that is stopped before any marketing row exists; each test starts a copy of it, so a
+// test pays for its own sends, stop and restart only.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { cp } from "node:fs/promises";
 import { join } from "node:path";
 import {
   adminCredentials,
@@ -16,13 +21,10 @@ import {
   startInstance,
 } from "@/test/projects/fixture";
 import type { Credentials, Session } from "@/test/projects/fixture";
+import { must } from "@/invariant";
 import { asBody, readJson } from "@/test/read-body";
 import { instanceClient } from "@/test/settings/instance-client";
 import { startSink } from "@/test/tx/sink";
-
-setDefaultTimeout(240_000);
-/** Each run sets up 600 rows in 20 projects, stops and restarts the process: well over 30 s. */
-const RUN_MS = 240_000;
 
 const PROJECTS = 20;
 const ROWS = 30;
@@ -36,12 +38,44 @@ const hosts = Array.from({ length: PROJECTS }, (_, i) =>
 let prepared: Awaited<ReturnType<typeof prepareExecutable>>;
 let admin: Credentials;
 let sink: Awaited<ReturnType<typeof startSink>>;
+/** The stopped install every test copies: projects, settings, and in each project its list. */
+let template: string;
+const lists = new Map<string, number>();
+
+/** Each project's readers. */
+const emails = (p: number) =>
+  Array.from({ length: ROWS }, (_, i) => `crash-${p}-${i}@example.test`);
 
 beforeAll(async () => {
   admin = await adminCredentials();
   prepared = await prepareExecutable();
   sink = await startSink();
-});
+  template = join(prepared.directory, "template");
+  registerProjects(
+    template,
+    hosts.map((hostname, i) => ({
+      slug: i === 0 ? "main" : `p${String(i).padStart(2, "0")}`,
+      name: hostname,
+      hostname,
+      primary: i === 0,
+    })),
+  );
+  const first = await startInstance(prepared.executable, template, admin);
+  try {
+    const instance = await instanceClient(`http://127.0.0.1:${first.port}`, admin);
+    await instance.useSink(sink.port, { max_conns: 2 });
+    await instance.put("messaging.max_send_rate", RATE);
+    await addReaders(first.port);
+  } catch (error) {
+    await first.stop();
+    throw error;
+  }
+  // Copied only once it has stopped cleanly: its database is whole on disk.
+  const stopped = await first.stop();
+  if (stopped.code !== 0) {
+    throw new Error(`the template install exited ${stopped.code}: ${stopped.stderr}`);
+  }
+}, 60_000);
 afterAll(async () => {
   await sink?.close();
   await prepared?.cleanup();
@@ -63,23 +97,31 @@ function call(port: number, host: string, session: Session, path: string, body?:
   });
 }
 
-/** In each project, a list of ROWS confirmed readers and one async marketing call to them all. */
-async function queueMarketing(port: number, tag: string) {
+/** One admin session on each project's host. */
+async function logInAll(port: number) {
+  const sessions = await Promise.all(hosts.map((host) => logIn(port, host, admin)));
+  return new Map(hosts.map((host, p) => [host, must(sessions[p], `session on ${host}`)]));
+}
+
+/** In each project, a list of ROWS confirmed readers. */
+async function addReaders(port: number) {
+  const sessions = await logInAll(port);
   await Promise.all(
     hosts.map(async (host, p) => {
-      const session = await logIn(port, host, admin);
+      const session = must(sessions.get(host), `session on ${host}`);
       const list = await json<{ id: number }>(
         await call(port, host, session, "/api/lists", {
-          name: `crash ${tag}`,
+          name: "crash",
           type: "public",
           optin: "single",
         }),
         `list on ${host}`,
       );
-      const emails = Array.from({ length: ROWS }, (_, i) => `${tag}-${p}-${i}@example.test`);
+      lists.set(host, list.id);
+      const all = emails(p);
       for (let start = 0; start < ROWS; start += 10) {
         await Promise.all(
-          emails.slice(start, start + 10).map(async (email) =>
+          all.slice(start, start + 10).map(async (email) =>
             json(
               await call(port, host, session, "/api/subscribers", {
                 email,
@@ -92,6 +134,15 @@ async function queueMarketing(port: number, tag: string) {
           ),
         );
       }
+    }),
+  );
+}
+
+/** In each project, one async marketing call to all its readers. */
+async function queueMarketing(port: number, sessions: Map<string, Session>) {
+  await Promise.all(
+    hosts.map(async (host, p) => {
+      const session = must(sessions.get(host), `session on ${host}`);
       const templates = await json<Array<{ id: number; type: string }>>(
         await call(port, host, session, "/api/templates"),
         `templates on ${host}`,
@@ -99,10 +150,10 @@ async function queueMarketing(port: number, tag: string) {
       const template = templates.find((item) => item.type === "tx");
       await json(
         await call(port, host, session, "/api/tx", {
-          subscriber_emails: emails,
+          subscriber_emails: emails(p),
           template_id: template?.id,
           kind: "marketing",
-          list_id: list.id,
+          list_id: lists.get(host),
           async: true,
         }),
         `tx on ${host}`,
@@ -112,14 +163,13 @@ async function queueMarketing(port: number, tag: string) {
 }
 
 /** Every marketing row of every project: its recipient and status. */
-async function rows(port: number) {
+async function rows(port: number, sessions: Map<string, Session>) {
   const all: Array<{ to_email: string; status: string }> = [];
   for (const host of hosts) {
-    const session = await logIn(port, host, admin);
-    const page = await json<{ results: Array<{ to_email: string; status: string }> }>(
-      await call(port, host, session, "/api/sends?per_page=100"),
-      `sends on ${host}`,
-    );
+    const session = must(sessions.get(host), `session on ${host}`);
+    const page = await json<{
+      results: Array<{ to_email: string; status: string }>;
+    }>(await call(port, host, session, "/api/sends?per_page=100"), `sends on ${host}`);
     all.push(...page.results);
   }
   return all;
@@ -137,23 +187,12 @@ async function until(condition: () => boolean | Promise<boolean>, what: string, 
 
 async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   const dataDir = join(prepared.directory, `data-${tag}`);
-  registerProjects(
-    dataDir,
-    hosts.map((hostname, i) => ({
-      slug: i === 0 ? "main" : `p${String(i).padStart(2, "0")}`,
-      name: hostname,
-      hostname,
-      primary: i === 0,
-    })),
-  );
+  await cp(template, dataDir, { recursive: true });
   const first = await startInstance(prepared.executable, dataDir, admin);
-  const instance = await instanceClient(`http://127.0.0.1:${first.port}`, admin);
-  await instance.useSink(sink.port, { max_conns: 2 });
-  await instance.put("messaging.max_send_rate", RATE);
   const before = sink.messages.length;
-  await queueMarketing(first.port, tag);
+  await queueMarketing(first.port, await logInAll(first.port));
   // Stopped mid-wait: a few messages are out, and most of the 600 rows still wait for a slot.
-  await until(() => sink.messages.length >= before + 3, "the first sends", 30_000);
+  await until(() => sink.messages.length >= before + 3, "the first sends", 10_000);
   if (signal === "SIGKILL") {
     first.child.kill("SIGKILL");
     await first.child.exited;
@@ -165,7 +204,8 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   // Started again: recovery settles every row that was claimed when the process stopped.
   const second = await startInstance(prepared.executable, dataDir, admin);
   try {
-    const recovered = await rows(second.port);
+    const sessions = await logInAll(second.port);
+    const recovered = await rows(second.port, sessions);
     const unknown = recovered.filter((row) => row.status === "unknown");
     // Unknown and never received: claimed, and not started, when the process stopped.
     const neverStarted = unknown.filter((row) => !receivedBefore.has(row.to_email));
@@ -174,11 +214,12 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     const expected = PROJECTS * ROWS - unknown.length;
     await until(
       async () =>
-        (await rows(second.port)).filter((row) => row.status === "sent").length >= expected,
+        (await rows(second.port, sessions)).filter((row) => row.status === "sent").length >=
+        expected,
       "every other row to be sent",
-      120_000,
+      15_000,
     );
-    const final = await rows(second.port);
+    const final = await rows(second.port, sessions);
     const sent = final.filter((row) => row.status === "sent").map((row) => row.to_email);
     const received = sink.messages.slice(before).map((m) => m.to[0]);
     return { unknown, neverStarted, sent, final, received };
@@ -187,38 +228,36 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   }
 }
 
-test(
-  "SIGKILL mid-wait leaves unknown at most the horizon's slots plus SMTP flight; the rest is sent once",
-  async () => {
-    const result = await stopMidWait("SIGKILL", "kill");
-    expect(result.neverStarted.length).toBeLessThanOrEqual(HORIZON_SLOTS);
-    // The in-flight count: at most the pool's two connections of this run.
-    expect(result.unknown.length).toBeLessThanOrEqual(HORIZON_SLOTS + 2);
-    expect(result.final.length).toBe(PROJECTS * ROWS);
-    expect(result.sent.length + result.unknown.length).toBe(PROJECTS * ROWS);
-    for (const email of result.sent) {
-      expect({ email, times: result.received.filter((to) => to === email).length }).toEqual({
-        email,
-        times: 1,
-      });
-    }
-  },
-  RUN_MS,
-);
+test("SIGKILL mid-wait leaves unknown at most the horizon's slots plus SMTP flight; the rest is sent once", async () => {
+  const result = await stopMidWait("SIGKILL", "kill");
+  expect(result.neverStarted.length).toBeLessThanOrEqual(HORIZON_SLOTS);
+  // The in-flight count: at most the pool's two connections of this run.
+  expect(result.unknown.length).toBeLessThanOrEqual(HORIZON_SLOTS + 2);
+  expect(result.final.length).toBe(PROJECTS * ROWS);
+  expect(result.sent.length + result.unknown.length).toBe(PROJECTS * ROWS);
+  for (const email of result.sent) {
+    expect({
+      email,
+      times: result.received.filter((to) => to === email).length,
+    }).toEqual({
+      email,
+      times: 1,
+    });
+  }
+});
 
-test(
-  "SIGTERM mid-wait leaves no unknown row that never started; the rest is sent once",
-  async () => {
-    const result = await stopMidWait("SIGTERM", "term");
-    expect(result.neverStarted).toEqual([]);
-    expect(result.sent.length + result.unknown.length).toBe(PROJECTS * ROWS);
-    for (const email of result.sent) {
-      expect({ email, times: result.received.filter((to) => to === email).length }).toEqual({
-        email,
-        times: 1,
-      });
-    }
-    expect(asBody<number>(result.final.length)).toBe(PROJECTS * ROWS);
-  },
-  RUN_MS,
-);
+test("SIGTERM mid-wait leaves no unknown row that never started; the rest is sent once", async () => {
+  const result = await stopMidWait("SIGTERM", "term");
+  expect(result.neverStarted).toEqual([]);
+  expect(result.sent.length + result.unknown.length).toBe(PROJECTS * ROWS);
+  for (const email of result.sent) {
+    expect({
+      email,
+      times: result.received.filter((to) => to === email).length,
+    }).toEqual({
+      email,
+      times: 1,
+    });
+  }
+  expect(asBody<number>(result.final.length)).toBe(PROJECTS * ROWS);
+});
