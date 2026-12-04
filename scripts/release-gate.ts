@@ -635,6 +635,9 @@ function aliases(
     .sort((a, b) => b.prefix.length - a.prefix.length);
 }
 
+/** The extensions Bun tries, in its order, for an import path without one and for `index`. */
+const extensions = [".tsx", ".ts", ".jsx", ".js", ".json"];
+
 /** The root-relative file a local import names, or undefined for node: and package imports. */
 function localImport(root: string, from: string, specifier: string): string | undefined {
   let bases: Array<string>;
@@ -652,11 +655,12 @@ function localImport(root: string, from: string, specifier: string): string | un
   const found = bases
     .flatMap((base) => [
       base,
-      `${base}.ts`,
-      `${base}.tsx`,
-      `${base}.js`,
-      `${base}.json`,
-      join(base, "index.ts"),
+      // A `.js` or `.jsx` path that names a TypeScript file, as Bun resolves it (B184).
+      ...(/\.jsx?$/.test(base)
+        ? [base.replace(/\.jsx?$/, ".ts"), base.replace(/\.jsx?$/, ".tsx")]
+        : []),
+      ...extensions.map((extension) => `${base}${extension}`),
+      ...extensions.map((extension) => join(base, `index${extension}`)),
     ])
     .find((candidate) => existsSync(join(root, candidate)) && !isDirectory(join(root, candidate)));
   if (found === undefined) {
@@ -683,7 +687,7 @@ export function gateSources(root = runningRoot): Array<string> {
       continue;
     }
     files.add(file);
-    if (!/\.(ts|tsx|js)$/.test(file)) {
+    if (!/\.(ts|tsx|js|jsx)$/.test(file)) {
       continue;
     }
     for (const { path } of transpiler.scanImports(readFileSync(join(root, file), "utf-8"))) {
