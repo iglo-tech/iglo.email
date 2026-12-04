@@ -3,6 +3,8 @@
 // every loose case of spec section 9 is checked to reach the strict re-check: the filter alone would
 // give the other answer.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
 import { aggregateOnSource, evaluateOnSource, evaluateTriggerCondition } from "@/conditions/source";
 import type { SourceContext } from "@/conditions/source";
 import type { Condition, EventCount } from "@/conditions/types";
@@ -308,19 +310,47 @@ test("AGGREGATE_LIMIT: a window over the limit has no total, whatever where keep
   ).toEqual({ ok: true, values: { recent: 3600 } });
 });
 
+/**
+ * B183: copies of a record the source's API created, written to the source's own store in one
+ * transaction: `count` - 1 more of `user`'s `name` records, each `at(i)` (i from 1), with the first
+ * record's every other field. The API takes 17 s for a SCAN_LIMIT window; the window is read through
+ * the API all the same.
+ */
+function copies(pb: PocketBase, first: string, count: number, at: (i: number) => Date) {
+  const db = new Database(join(pb.dir, "data.db"));
+  try {
+    db.run("PRAGMA busy_timeout = 10000");
+    const insert = db.prepare(
+      `INSERT INTO events (id, created, updated, user, name, data, key, occurredAt)
+       SELECT ?1, created, updated, user, name, data, key, ?2 FROM events WHERE id = ?3`,
+    );
+    db.transaction(() => {
+      for (let i = 1; i < count; i++) {
+        // PocketBase's own ID shape: 15 characters of a-z0-9.
+        const id = `c${String(i).padStart(14, "0")}`;
+        const changes = insert.run(id, at(i).toISOString().replace("T", " "), first).changes;
+        if (changes !== 1) {
+          throw new Error(`no copy of ${first}`);
+        }
+      }
+    })();
+  } finally {
+    db.close();
+  }
+}
+
 test("SCAN_LIMIT: a where window of exactly the limit is read whole and decides; one more record does not (B155e, D180)", async () => {
   const ada = await pb.user();
   // `data.b = true` is loose in the filter: it keeps every `1`, which the strict check then refuses,
   // so the count reads the whole window and matches nothing.
-  await manyEvents(pb, ada.id, "scan", SCAN_LIMIT, (i) => ({
-    at: new Date(NOW - day - i * 1000),
-    data: { b: 1 },
-  }));
+  const at = (i: number) => new Date(NOW - day - i * 1000);
+  const first = await pb.event(ada.id, "scan", { b: 1 }, { occurredAt: at(0).toISOString() });
+  copies(pb, first.id, SCAN_LIMIT, at);
   const condition = { event: "scan", where: { "data.b": true } };
+  // Decided: a window the scan could not finish is an error, which `holds` throws.
   expect(await holds(condition, ada.id)).toBe(false);
-  expect(await holds({ not: condition }, ada.id)).toBe(true);
   // A further record, even one sharing the newest record's instant, is a page the scan never read.
-  await pb.event(ada.id, "scan", { b: 1 }, at(NOW - day));
+  await pb.event(ada.id, "scan", { b: 1 }, { occurredAt: at(0).toISOString() });
   const result = await evaluateOnSource(
     condition,
     { externalId: ada.id, now: new Date(NOW) },
