@@ -6,9 +6,13 @@
 #   scripts/verify --changed[=<ref>]  fast iteration: format, lint, types, then only the test files
 #                                     `bun test --changed=<ref>` finds affected (default origin/main)
 #
+# `--changed` follows imports only: a test that drives the compiled executable (backup, bootstrap,
+# release, ...) does not import the src/ files it exercises and is not selected, so name those test
+# files yourself. It compares with the local ref: `git fetch` first when origin/main may be stale.
+#
 # Tests run through scripts/test.ts: TMPDIR on /dev/shm when it is there and has room (removed when
-# the run ends), two thirds of the CPU threads as workers (2 to 16, IGLO_TEST_PARALLEL overrides). No browser
-# window may open: DISPLAY is unset and BROWSER is `true`.
+# the run ends), two thirds of the CPU threads as workers (2 to 16, IGLO_TEST_PARALLEL overrides).
+# No browser window may open: DISPLAY is unset and BROWSER is `true`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset DISPLAY
@@ -22,7 +26,7 @@ for arg in "$@"; do
     --changed) mode=changed ;;
     --changed=*) mode=changed base="${arg#--changed=}" ;;
     -h | --help)
-      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)

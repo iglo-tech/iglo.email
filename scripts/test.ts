@@ -6,16 +6,20 @@
 //   host); IGLO_TEST_PARALLEL overrides. Many tests start servers and executables of their own, so a
 //   worker per thread oversubscribed the host: at 12 workers on 12 threads the CPU-bound
 //   compiled-executable tests timed out under other load, at 8 the run took as long and passed.
-// - Temporary files: on Linux with a writable /dev/shm that has room, TMPDIR is a fresh directory
-//   there (RAM, so SQLite's `synchronous = FULL` fsyncs cost nothing), removed when the run ends,
-//   also on SIGINT/SIGTERM. Elsewhere, or with IGLO_TEST_TMPDIR=system, the caller's TMPDIR stays.
+// - Temporary files: on Linux, when /dev/shm is writable, mounted without `noexec` (tests copy the
+//   executable into TMPDIR and run it), and both it and the host's available memory have 4 GiB
+//   free, TMPDIR is a fresh /dev/shm/iglo-email-test-<pid> (RAM, so SQLite's `synchronous = FULL`
+//   fsyncs cost nothing; a full run peaked at 1.2 GB). It is removed when the run ends, also on
+//   SIGINT/SIGTERM/SIGHUP; a run killed outright leaves it, so each run first removes those whose
+//   process is gone. Elsewhere, or with IGLO_TEST_TMPDIR=system, the caller's TMPDIR stays.
 //   Production code is unchanged: only where the tests put their data directories moves.
 import { availableParallelism } from "node:os";
-import { mkdirSync, rmSync, statfsSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statfsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const repository = resolve(import.meta.dir, "..");
 const minShmBytes = 4 * 1024 ** 3;
+const prefix = "iglo-email-test-";
 
 export function workerCount(env: Record<string, string | undefined>, threads: number): number {
   const override = Number(env.IGLO_TEST_PARALLEL);
@@ -25,17 +29,58 @@ export function workerCount(env: Record<string, string | undefined>, threads: nu
   return Math.min(16, Math.max(2, Math.ceil((threads * 2) / 3)));
 }
 
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process exists but is another user's.
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+};
+
+/** Removes the directories of earlier runs that were killed before they could remove their own. */
+function sweepStale(): void {
+  for (const name of readdirSync("/dev/shm")) {
+    const pid = Number(name.slice(prefix.length));
+    if (name.startsWith(prefix) && Number.isInteger(pid) && pid > 0 && !alive(pid)) {
+      try {
+        rmSync(join("/dev/shm", name), { recursive: true, force: true });
+      } catch {
+        // Another user's directory, or one being removed: not this run's to clean.
+      }
+    }
+  }
+}
+
+/** /proc/meminfo's MemAvailable in bytes, or 0 when it cannot be read. */
+function availableMemory(): number {
+  const kib = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync("/proc/meminfo", "utf-8"))?.[1];
+  return kib === undefined ? 0 : Number(kib) * 1024;
+}
+
+/** Whether /dev/shm is its own mount with `noexec` among its options. */
+function noexec(): boolean {
+  return readFileSync("/proc/mounts", "utf-8")
+    .split("\n")
+    .some((line) => {
+      const [, mountPoint, , options = ""] = line.split(" ");
+      return mountPoint === "/dev/shm" && options.split(",").includes("noexec");
+    });
+}
+
 /** A per-run directory on /dev/shm, or undefined when the system temporary directory stays. */
 function shmDirectory(env: Record<string, string | undefined>): string | undefined {
   if (process.platform !== "linux" || env.IGLO_TEST_TMPDIR === "system") {
     return undefined;
   }
   try {
+    sweepStale();
     const fs = statfsSync("/dev/shm");
-    if (fs.bavail * fs.bsize < minShmBytes) {
+    if (fs.bavail * fs.bsize < minShmBytes || availableMemory() < minShmBytes || noexec()) {
       return undefined;
     }
-    const directory = join("/dev/shm", `iglo-email-test-${process.pid}`);
+    const directory = join("/dev/shm", `${prefix}${process.pid}`);
     mkdirSync(directory, { mode: 0o700 });
     return directory;
   } catch {

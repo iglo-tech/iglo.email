@@ -28,7 +28,11 @@ test("without the test flag a password is hashed with production Argon2id parame
     process.env.IGLO_TEST_FAST_PASSWORD_HASH = "0";
     expect((await hashPassword("a-production-password")).startsWith(production)).toBe(true);
   } finally {
-    process.env.IGLO_TEST_FAST_PASSWORD_HASH = flag;
+    if (flag === undefined) {
+      delete process.env.IGLO_TEST_FAST_PASSWORD_HASH;
+    } else {
+      process.env.IGLO_TEST_FAST_PASSWORD_HASH = flag;
+    }
   }
 });
 
