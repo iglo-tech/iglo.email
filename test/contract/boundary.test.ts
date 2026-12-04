@@ -31,6 +31,9 @@ const create = (id: number, created: string, updated: string) =>
     },
   });
 
+/** The never-ending run's test timeout, from which its lifetime is derived. */
+const NEVER_ENDS_TIMEOUT_MS = 16_000;
+
 const repository = resolve(import.meta.dir, "../..");
 let directory = "";
 let executable = "";
@@ -147,27 +150,32 @@ describe("owned production lifecycle", () => {
   });
 
   // B118c item 1: a run that never ends is cancelled by its test-owned lifetime, which ends before
-  // the 30 s test timeout. The rejection names the lifetime, and the child is stopped by this test,
-  // not after bun has timed it out. Mutation: pass no lifetime (the 30 s default, equal to the test
-  // timeout): the test times out instead of observing the named cancel.
-  test("a run that never ends is cancelled by its test lifetime and stopped, named", async () => {
-    const started = Date.now();
-    let origin = "";
-    await expect(
-      withProduction(
-        executable,
-        new AbortController().signal,
-        async (baseUrl) => {
-          origin = baseUrl;
-          await new Promise<never>(() => {});
-        },
-        undefined,
-        lifetimeWithinTest(started),
-      ),
-    ).rejects.toThrow(/Compiled production run exceeded its \d+ ms lifetime/);
-    expect(origin).not.toBe("");
-    await expect(get(origin)).rejects.toThrow();
-  }, 30_000);
+  // the test's own timeout. The rejection names the lifetime, and the child is stopped by this test,
+  // not after bun has timed it out. Mutation: pass no lifetime (the 30 s default, longer than the
+  // test timeout): the test times out instead of observing the named cancel. B183: the test's timeout
+  // is 16 s rather than 30 s, so its lifetime (that timeout less the 9 s stop budget) is 7 s, not 21.
+  test(
+    "a run that never ends is cancelled by its test lifetime and stopped, named",
+    async () => {
+      const started = Date.now();
+      let origin = "";
+      await expect(
+        withProduction(
+          executable,
+          new AbortController().signal,
+          async (baseUrl) => {
+            origin = baseUrl;
+            await new Promise<never>(() => {});
+          },
+          undefined,
+          lifetimeWithinTest(started, NEVER_ENDS_TIMEOUT_MS),
+        ),
+      ).rejects.toThrow(/Compiled production run exceeded its \d+ ms lifetime/);
+      expect(origin).not.toBe("");
+      await expect(get(origin)).rejects.toThrow();
+    },
+    NEVER_ENDS_TIMEOUT_MS,
+  );
 
   test("closes its compiled child when the run is cancelled", async () => {
     const started = Date.now();
