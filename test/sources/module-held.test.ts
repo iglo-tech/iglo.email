@@ -487,19 +487,28 @@ test("off, more held external enrollments than one claim batch do not keep a due
       source: "external",
       steps: [{ wait: "P1D", kind: "transactional", template_id: template }],
     });
-    // 120 held enrollments, more than the scheduler's claim batch of 100, all due first.
+    // 120 held enrollments, more than the scheduler's claim batch of 100, all due first. Each
+    // enrollment reads the source, whose empty answer the adapter confirms with a token check
+    // (~200 ms in PocketBase), so they are made 20 at a time (B183): the clock stands still, so
+    // every one is due at the same instant whatever the order.
     const held: Array<number> = [];
-    for (let i = 0; i < 120; i++) {
-      // Made-up user IDs: nothing reads the source while the module is off.
-      const subscriber = await f.subscriber(`held-${i}@example.com`, {
-        external_id: `held${String(i).padStart(11, "0")}`,
-      });
-      const r = await f.json("/api/enrollments", "POST", {
-        sequence_id: external.id,
-        subscriber_id: subscriber,
-      });
-      expect(r.status, JSON.stringify(r.body)).toBe(200);
-      held.push(asBody<number>(r.body.data.id));
+    for (let start = 0; start < 120; start += 20) {
+      const made = await Promise.all(
+        Array.from({ length: 20 }, async (_, k) => {
+          const i = start + k;
+          // Made-up user IDs: the source has no record of them.
+          const subscriber = await f.subscriber(`held-${i}@example.com`, {
+            external_id: `held${String(i).padStart(11, "0")}`,
+          });
+          const r = await f.json("/api/enrollments", "POST", {
+            sequence_id: external.id,
+            subscriber_id: subscriber,
+          });
+          expect(r.status, JSON.stringify(r.body)).toBe(200);
+          return asBody<number>(r.body.data.id);
+        }),
+      );
+      held.push(...made);
     }
     await f.pass(60_000);
     const pushed = await f.sequence({
