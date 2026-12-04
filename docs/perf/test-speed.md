@@ -278,3 +278,56 @@ owner should confirm it.
   a readiness or timeout failure in this chunk. The full suite at eight workers was not run in one
   invocation here: it would exceed the 600 s foreground limit, so it ran as five directory chunks at four
   workers. Whether the check's `--parallel=4` moves to eight is the lead's call on the full suite.
+
+## 2026-12-04: D205, cheap in-process Argon2id, `/dev/shm`, workers per CPU, `scripts/verify`
+
+Host: Ryzen 5 5600 (6 cores, 12 threads), Bun 1.4.5, shared with other agents. The load average
+column is the 1-minute load sampled every 10 s during the run (min / median / max); most of it is
+other agents' work, so compare rows of similar load.
+
+| Run | Workers | `TMPDIR` | Tests | Wall | Load |
+|---|---|---|---|---|---|
+| `bun run test` on `main` (a9173802), export | 4 | disk (`/var/tmp`) | 2640 pass | 624.6 s | ~10 at start |
+| `bun run test`, this branch, before the worker default changed | 12 | `/dev/shm` | 2644 pass | 111 s | 10–29 |
+| same, `--update-timings` | 12 | `/dev/shm` | 2644 pass | 136 s | 10–29 |
+| same, peak `/dev/shm` use 1.2 GB | 12 | `/dev/shm` | 2644 pass | 163 s | ~29 |
+| `scripts/verify` (full `bun run check`) | 12 | `/dev/shm` | 2643 pass, 1 fail (timeout) | 194 s | 18 / 36 / 42 |
+| `IGLO_TEST_PARALLEL=8 bun run test` | 8 | `/dev/shm` | 2644 pass | 192 s | 23 / 30 / 33 |
+| `scripts/verify` (full), final default | 8 | `/dev/shm` | 2643 pass, 1 fail (timeout) | 220 s | 20 / 37 / 39 |
+| `scripts/verify --changed`, final default (189 of 280 files) | 8 | `/dev/shm` | 1717 pass | 143 s | 36 / 39 / 41 |
+| `scripts/verify` (full), final default, again | 8 | `/dev/shm` | 2644 pass | 163 s (whole check) | 13 / 14 / 27 |
+| control: `bun run test` on `main` again, export | 4 | disk | 2640 pass | 697 s | 14 / 19 / 40 |
+
+Single files, alone (`/dev/shm`):
+
+| File | Before | After |
+|---|---|---|
+| `test/campaigns/markdown-liquid.test.ts` (75 tests) | 108.6 s in the 4-worker timings | about 3 s with `password-cost.test.ts` |
+| `test/backup/backup.test.ts` (53 tests) | 83.4 s in the 4-worker timings; 114 s under 12 workers | 41 s for both halves with 2 workers |
+
+What moved:
+
+1. **Argon2id in-process.** Every in-process fixture creates an authentication owner (a dummy hash),
+   bootstraps an admin and logs in, and many create and log in further users: 3–5 production hashes
+   (64 MiB, about 82 ms alone and 180 ms under load each) per test. With the test seam they cost
+   under 1 ms. Tests that drive the compiled executable keep paying production hashing, which is
+   now most of what is left.
+2. **`/dev/shm`.** Each test's SQLite runs `synchronous = FULL` in WAL mode, an fsync per commit;
+   on the NVMe disk that is about 5 ms, on tmpfs nothing.
+3. **Workers.** 12 workers on 12 threads gave no shorter wall than 8 under the same outside load,
+   and timed out `dispatcher-crash.test.ts`'s SIGKILL case (below). The default is now
+   ⌈2/3 × threads⌉, 2 to 16.
+4. **The critical path.** Once most files finished in seconds, the wall time became the longest file:
+   `backup.test.ts`, then `bootstrap/cli.test.ts` (84 s under load: three cases wait 9 s on a real
+   budget timer by design, and they test the file's own harness, so it was not split).
+
+**The `dispatcher-crash.test.ts` SIGKILL timeout.** It starts the compiled executable with 20
+projects and logs in to each, three times per case: about 60 production-Argon2id hashes plus real
+send waits of up to 10 s and 15 s. Alone it takes 10–12 s; at a load average of 36–42 it passed the
+30 s limit in three full runs here, each with a median load above 35 on 12 threads (twice at 12
+workers, once at 8). The control on `main` (4 workers, disk) passed it at a median load of 19, which
+fits the same picture: the case's wall time follows the host's total load, and a 4-worker run adds
+less of it. By the runbook's flake rule (docs/chief-of-staff.md) those runs are invalid, not
+failures: their only failure is a real-time timeout and the load exceeded the core count. The test is
+unchanged; whether it should log in fewer times per case (its sessions survive the restart in the
+database) is left to the lead.

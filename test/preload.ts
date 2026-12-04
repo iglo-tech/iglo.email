@@ -3,6 +3,11 @@
 // file, a directory and a bare `bun test --parallel=N` run all find complete assets. It builds only
 // when the build is missing or out of date, and never under another run (test/production-build.ts).
 // `bun run test` has already checked and sets IGLO_TEST_PREBUILT, which makes this a no-op.
+//
+// It also turns on the test-only password hashing seam (D205, src/users/password.ts): in-process
+// code hashes with Argon2id m=1024,t=1 instead of the production m=65536,t=2. The compiled
+// executable ignores the flag; test/users/password-cost.test.ts checks both.
 import { ensureProductionBuild } from "@/test/production-build";
 
+process.env.IGLO_TEST_FAST_PASSWORD_HASH = "1";
 await ensureProductionBuild();

@@ -1047,6 +1047,8 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
     }
   }
   env.TMPDIR = join(gate, "tmp");
+  // D185: the gate's tests keep TMPDIR on disk; `bun run test` would otherwise move it to /dev/shm (D205).
+  env.IGLO_TEST_TMPDIR = "system";
   const setupLog = join(gate, "logs", "00-setup.log");
   const note = (line: string) => appendFileSync(setupLog, `${line}\n`);
   const save = () => writeFileSync(progressPath, `${JSON.stringify(progress, null, 2)}\n`);

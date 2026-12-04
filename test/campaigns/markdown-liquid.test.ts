@@ -2,7 +2,7 @@
 // expansion is capped at 128 KiB (r2): each shape below, expanded to 128 KiB as a preview, renders or is
 // refused within a second; the same shapes expanded to 1000 KiB are refused at once by the cap, with its
 // message; and a read sent after five concurrent previews is not delayed by more than a second.
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { previewForm, readerSession } from "@/test/campaigns/markdown-support";
@@ -10,11 +10,25 @@ import { asBody } from "@/test/read-body";
 
 const CAP_MESSAGE = "Markdown is larger than 128 KiB after template expansion";
 
-const fixtures: Array<CampaignsFixture> = [];
-afterEach(async () => {
-  for (const f of fixtures.splice(0)) {
-    await f.close();
-  }
+// A preview reads the campaign and renders the posted body; it writes nothing. So every shape
+// previews one campaign as one list-scoped reader (D205: one fixture for the file, not one per test).
+let f: CampaignsFixture;
+let campaignId: number;
+let headers: Record<string, string>;
+beforeAll(async () => {
+  f = await campaignsFixture();
+  const news = await f.list("news");
+  const campaign = await f.campaign({ name: "md", subject: "s", lists: [news] });
+  campaignId = campaign.id;
+  headers = await readerSession(
+    f,
+    "liquid-reader",
+    ["campaigns:get"],
+    [{ id: news, permissions: ["list:get"] }],
+  );
+});
+afterAll(async () => {
+  await f?.close();
 });
 
 /** A loop of `kib` iterations, each emitting exactly 1 KiB of `unit` after `prefix`. */
@@ -75,18 +89,8 @@ const shapes: Array<[string, string, string]> = [
 test.each(shapes)(
   "a 128 KiB Liquid expansion of %s renders or is refused within a second",
   async (_, prefix, unit) => {
-    const f = await campaignsFixture();
-    fixtures.push(f);
-    const news = await f.list("news");
-    const campaign = await f.campaign({ name: "md", subject: "s", lists: [news] });
-    const headers = await readerSession(
-      f,
-      `liquid-${fixtures.length}`,
-      ["campaigns:get"],
-      [{ id: news, permissions: ["list:get"] }],
-    );
     const started = performance.now();
-    const response = await f.request(`/api/campaigns/${campaign.id}/preview`, {
+    const response = await f.request(`/api/campaigns/${campaignId}/preview`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
       body: previewForm(exact128(prefix, unit)),
@@ -102,18 +106,8 @@ test.each(shapes)(
 test.each(shapes)(
   "a 1000 KiB Liquid expansion of %s is refused by the 128 KiB cap at once",
   async (_, prefix, unit) => {
-    const f = await campaignsFixture();
-    fixtures.push(f);
-    const news = await f.list("news");
-    const campaign = await f.campaign({ name: "md", subject: "s", lists: [news] });
-    const headers = await readerSession(
-      f,
-      `cap-${fixtures.length}`,
-      ["campaigns:get"],
-      [{ id: news, permissions: ["list:get"] }],
-    );
     const started = performance.now();
-    const response = await f.request(`/api/campaigns/${campaign.id}/preview`, {
+    const response = await f.request(`/api/campaigns/${campaignId}/preview`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
       body: previewForm(expanded(prefix, unit, 1000)),
