@@ -4,7 +4,7 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import { command, spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
-import { cache, repository, sourceCommit } from "@/test/reference/prepare";
+import { repository, sourceCommit, workspace } from "@/test/reference/prepare";
 import { asBody } from "@/test/read-body";
 
 interface State {
@@ -173,8 +173,8 @@ const realDocker = Bun.which("docker");
 if (!realDocker) {
   throw new Error("Docker CLI is required");
 }
-await mkdir(cache, { recursive: true });
-const temp = await mkdtemp(join(cache, "validation-"));
+await mkdir(workspace, { recursive: true });
+const temp = await mkdtemp(join(workspace, "validation-"));
 const sentinelName = `iglo-reference-sentinel-${randomUUID()}`;
 const sentinelLabel = `sentinel-${randomUUID()}`;
 let sentinel: GroupChild | undefined;
