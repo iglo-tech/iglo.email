@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The canonical local verification entrypoint (D205).
+#
+#   scripts/verify [--full]           the whole repository gate: `bun run check` (format, lint,
+#                                     types, every behavior test, the compiled build)
+#   scripts/verify --changed[=<ref>]  fast iteration: format, lint, types, then only the test files
+#                                     `bun test --changed=<ref>` finds affected (default origin/main)
+#
+# Tests run through scripts/test.ts: TMPDIR on /dev/shm when it is there and has room (removed when
+# the run ends), one worker per CPU thread (2 to 16, IGLO_TEST_PARALLEL overrides). No browser
+# window may open: DISPLAY is unset and BROWSER is `true`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+unset DISPLAY
+export BROWSER=true
+
+mode=full
+base=origin/main
+for arg in "$@"; do
+  case "$arg" in
+    --full) mode=full ;;
+    --changed) mode=changed ;;
+    --changed=*) mode=changed base="${arg#--changed=}" ;;
+    -h | --help)
+      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "scripts/verify: unknown argument $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+started=$SECONDS
+if [ "$mode" = full ]; then
+  bun run check
+else
+  bun run format:check
+  bun run lint
+  bun run typecheck
+  bun run test "--changed=$base"
+fi
+echo "scripts/verify --$mode: passed in $((SECONDS - started)) s"
