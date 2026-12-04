@@ -201,3 +201,92 @@ test("the gate's files include modules reached through every tsconfig alias, and
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("an imported JSON file is a gate file but is not scanned as TypeScript", async () => {
+  // `{"a": 1}` is not a statement TypeScript can parse, so scanning it would throw.
+  const directory = await tree({
+    "package.json": "{}\n",
+    "bunfig.toml": "",
+    "scripts/release-gate.ts": 'import "@locale/en.json";\nimport "./data.json";\n',
+    "i18n/en.json": '{"a": 1}\n',
+    "scripts/data.json": '{"import": "./missing"}\n',
+  });
+  try {
+    expect(gateSources(directory)).toEqual([
+      "bunfig.toml",
+      "i18n/en.json",
+      "package.json",
+      "scripts/data.json",
+      "scripts/release-gate.ts",
+      "tsconfig.json",
+    ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a directory import resolves to its index.tsx, as Bun resolves it", async () => {
+  const directory = await tree({
+    "package.json": "{}\n",
+    "bunfig.toml": "",
+    "scripts/release-gate.ts": 'import "./view";\nimport "@/ui";\n',
+    "scripts/view/index.tsx": 'import "./part";\n',
+    "scripts/view/part.tsx": "export {};\n",
+    "src/ui/index.tsx": "export {};\n",
+    "src/ui/index.ts": "export {};\n",
+  });
+  try {
+    expect(gateSources(directory)).toEqual([
+      "bunfig.toml",
+      "package.json",
+      "scripts/release-gate.ts",
+      "scripts/view/index.tsx",
+      "scripts/view/part.tsx",
+      "src/ui/index.tsx",
+      "tsconfig.json",
+    ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a .js import path that names a .ts or .tsx file resolves to it, as Bun resolves it", async () => {
+  const directory = await tree({
+    "package.json": "{}\n",
+    "bunfig.toml": "",
+    "scripts/release-gate.ts":
+      'import "./util.js";\nimport "@/server/page.js";\nimport "./real.js";\n',
+    "scripts/util.ts": "export {};\n",
+    "src/server/page.tsx": "export {};\n",
+    "scripts/real.js": "export {};\n",
+    "scripts/real.ts": "export {};\n",
+  });
+  try {
+    expect(gateSources(directory)).toEqual([
+      "bunfig.toml",
+      "package.json",
+      "scripts/real.js",
+      "scripts/release-gate.ts",
+      "scripts/util.ts",
+      "src/server/page.tsx",
+      "tsconfig.json",
+    ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an import the gate cannot resolve is refused by name", async () => {
+  const directory = await tree({
+    "package.json": "{}\n",
+    "bunfig.toml": "",
+    "scripts/release-gate.ts": 'import "./gone.js";\n',
+  });
+  try {
+    expect(() => gateSources(directory)).toThrow(
+      `scripts/release-gate.ts imports ./gone.js, which is not in ${directory}`,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

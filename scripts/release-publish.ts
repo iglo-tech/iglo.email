@@ -2,8 +2,10 @@
 // what .github/workflows/release.yml did apart from the tests, which `bun run release:gate` runs.
 //
 //   bun run release:publish --notes <file>   build, tag, push the tag, draft release, image :<version>
-//   bun run release:publish --publish        publish the draft and move :latest to that image's
-//                                            digest, as read before publishing
+//                                            (its digest is recorded beside the gate record)
+//   bun run release:publish --publish        publish the draft and move :latest to that recorded
+//                                            digest; refuses, publishing nothing, when :<version>
+//                                            names another image by then
 //
 // It refuses unless a passing release gate record exists for HEAD's tree and package.json's
 // version, made with the Bun version that is running now (the executables it builds are then the
@@ -21,7 +23,7 @@
 // The image push (and --publish's :latest) needs a GHCR credential with write:packages: GHCR_TOKEN,
 // a docker credential for ghcr.io, or a gh token with that scope. The run refuses before any stage
 // when there is none, or when it cannot log in to ghcr.io with it.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -89,6 +91,43 @@ function manifestDigest(output: string): string | undefined {
   try {
     const value: unknown = JSON.parse(output);
     return typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where the draft run records the digest it pushed as :<version> of `commit` (B184): next to the
+ * gate records, so --publish moves :latest only to the image the lead verified.
+ */
+function pushedPath(records: string, version: string, commit: string): string {
+  return join(records, "iglo-release", `image-v${version}-${commit}.json`);
+}
+
+/** Records the pushed digest, by rename so --publish never reads half of one. */
+function recordPushed(records: string, version: string, commit: string, digest: string): void {
+  const path = pushedPath(records, version, commit);
+  mkdirSync(join(records, "iglo-release"), { recursive: true });
+  writeFileSync(
+    `${path}.partial`,
+    `${JSON.stringify({ image, version, commit, digest }, null, 2)}\n`,
+  );
+  renameSync(`${path}.partial`, path);
+}
+
+/** The digest the draft run recorded for :<version> of `commit`, or undefined. */
+function recordedPushed(records: string, version: string, commit: string): string | undefined {
+  const path = pushedPath(records, version, commit);
+  if (!existsSync(path)) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
+    if (stringAt(parsed, "version") !== version || stringAt(parsed, "commit") !== commit) {
+      return undefined;
+    }
+    const digest = stringAt(parsed, "digest");
+    return digest !== undefined && /^sha256:[0-9a-f]{64}$/.test(digest) ? digest : undefined;
   } catch {
     return undefined;
   }
@@ -286,12 +325,23 @@ async function release(
         `${image}:${version} cannot be read: run release:publish without --publish first (${digest.stderr.trim()})`,
       );
     }
-    // The digest read here names the verified image; :latest is moved to it, not to whatever
-    // :<version> names by then (B181).
+    // :latest moves to the digest the draft run pushed and the lead verified, recorded beside the
+    // gate record; if :<version> names anything else now, nothing is published (B181, B184).
     const verified = manifestDigest(digest.stdout);
     if (verified === undefined) {
       throw new Refusal(
         `${image}:${version} has no readable digest: imagetools printed ${JSON.stringify(digest.stdout.trim())}`,
+      );
+    }
+    const pushed = recordedPushed(records, version, commit);
+    if (pushed === undefined) {
+      throw new Refusal(
+        `no recorded digest for ${image}:${version} of ${commit} (${pushedPath(records, version, commit)}): run release:publish without --publish first`,
+      );
+    }
+    if (pushed !== verified) {
+      throw new Refusal(
+        `${image}:${version} is now ${verified}, not ${pushed}, the image the draft run pushed and the lead verified: run release:publish without --publish again and verify the new image`,
       );
     }
     if (isDraft) {
@@ -505,7 +555,7 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
       { cwd: source, env },
     );
     for (const name of tags) {
-      const digest = await must(
+      const printed = await must(
         [
           "docker",
           "buildx",
@@ -517,6 +567,12 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
         ],
         { env },
       );
+      const digest = manifestDigest(printed);
+      if (digest === undefined) {
+        throw new Error(`${name} has no readable digest: imagetools printed ${printed}`);
+      }
+      // The digest --publish requires before it publishes and moves :latest (B184).
+      recordPushed(records, version, commit, digest);
       log(`image: ${name} ${digest}`);
     }
   } finally {

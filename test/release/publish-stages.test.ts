@@ -1,5 +1,5 @@
 // release:publish's stages and its checks before anything public (D204): only :<version> is
-// pushed until --publish moves :latest, credentials are checked before the tag is pushed, the
+// pushed until --publish moves :latest, and only to the digest the draft run pushed (B184), credentials are checked before the tag is pushed, the
 // record's Bun must be the running Bun, HEAD must be on the remote's main, and stage 1 runs again
 // when its export is gone. Real git against a local bare remote; gh, docker, bun and bash are
 // answered by the injected runner, so nothing builds and nothing touches the network.
@@ -138,6 +138,40 @@ test("the release pushes only :<version>; --publish moves :latest after publishi
   expect(edit).toBeLessThan(latest);
 });
 
+test("--publish refuses, publishing nothing, when :<version> was pushed again after the draft run", async () => {
+  const drafted = await run(["--notes", join(repo.root, "notes.md")]);
+  expect(drafted.code).toBe(0);
+  expect(drafted.output).toContain(`image: ${image}:1.0.0 ${verified}`);
+
+  // Someone pushed :1.0.0 again; the lead verified the image the draft run pushed.
+  const other = `sha256:${"cd".repeat(32)}`;
+  answers.push(["docker buildx imagetools inspect", ok(JSON.stringify(other))]);
+  calls = [];
+  const published = await run(["--publish"]);
+  expect(published.code).toBe(1);
+  expect(published.output).toContain(
+    `refused: ${image}:1.0.0 is now ${other}, not ${verified}, the image the draft run pushed`,
+  );
+  expect({
+    edit: ran("gh release edit"),
+    latest: ran("docker buildx imagetools create"),
+    draft,
+  }).toEqual({ edit: false, latest: false, draft: "draft" });
+});
+
+test("--publish refuses when no draft run recorded the image it pushed", async () => {
+  expect((await repo.git("tag", "-a", "v1.0.0", "-m", "1.0.0")).code).toBe(0);
+  expect((await repo.git("push", "-q", "origin", "refs/tags/v1.0.0")).code).toBe(0);
+  draft = "draft";
+  const result = await run(["--publish"]);
+  expect(result.code).toBe(1);
+  expect(result.output).toContain(`refused: no recorded digest for ${image}:1.0.0 of ${commit}`);
+  expect({ edit: ran("gh release edit"), latest: ran("docker buildx imagetools create") }).toEqual({
+    edit: false,
+    latest: false,
+  });
+});
+
 test("--publish of a prerelease leaves :latest alone", async () => {
   commit = await repo.commitVersion("1.1.0-rc.1");
   const tree = (await repo.git("rev-parse", "HEAD^{tree}")).stdout.trim();
@@ -149,6 +183,9 @@ test("--publish of a prerelease leaves :latest alone", async () => {
     "gh release view v1.1.0-rc.1 --json isDraft",
     ok(JSON.stringify({ isDraft: true, url: "u" })),
   ]);
+  // The draft run (resumed here, the tag and draft already exist) records the image it pushed.
+  expect((await run([])).code).toBe(0);
+  calls = [];
   const result = await run(["--publish"]);
   expect(result.code).toBe(0);
   expect(ran("gh release edit v1.1.0-rc.1 --draft=false --prerelease")).toBe(true);
