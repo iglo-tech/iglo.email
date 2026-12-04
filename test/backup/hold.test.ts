@@ -257,21 +257,29 @@ test("a restored install sends nothing to someone who opted out after the backup
     (await runBackup(executable, ["--verify", join(dataDir, "projects", "main", "iglo-email.db")]))
       .stdout,
   ).toMatch(/Hold: released at /);
-  await restart(authorization);
+  const restored = await restart(authorization);
   const open = await fetch(server!.health);
   expect(open.headers.get(HOLD_HEADER)).toBeNull();
-  await until(
-    () => recipients("Once only").length === 3,
-    "the released campaign",
-    () => recipients("Once only").join(),
+  // B183: a finished campaign has sent all it ever will (the runner finishes it on the claim after
+  // its last batch's sends are done), so its end replaces a second quiet window.
+  let status = "";
+  await untilState(
+    async () => {
+      status = (await data<{ status: string }>(await restored(`/api/campaigns/${scheduled.id}`)))
+        .status;
+      return status === "finished";
+    },
+    {
+      label: "Timed out waiting for the released campaign to finish",
+      progress: () => `${status} ${recipients("Once only").join()}`,
+      stallMs: 30_000,
+    },
   );
   expect(recipients("Once only")).toEqual([
     "alice@example.test",
     "bob@example.test",
     "bob@example.test",
   ]);
-  await Bun.sleep(QUIET_MS);
-  expect(recipients("Once only")).toHaveLength(3);
 });
 
 test("a held /health answers the same bytes, with the hold in a header", async () => {
