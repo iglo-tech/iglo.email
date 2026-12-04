@@ -7,7 +7,7 @@
 #                                     `bun test --changed=<ref>` finds affected (default origin/main)
 #
 # Tests run through scripts/test.ts: TMPDIR on /dev/shm when it is there and has room (removed when
-# the run ends), one worker per CPU thread (2 to 16, IGLO_TEST_PARALLEL overrides). No browser
+# the run ends), two thirds of the CPU threads as workers (2 to 16, IGLO_TEST_PARALLEL overrides). No browser
 # window may open: DISPLAY is unset and BROWSER is `true`.
 set -euo pipefail
 cd "$(dirname "$0")/.."

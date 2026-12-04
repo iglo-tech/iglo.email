@@ -2,7 +2,10 @@
 // parallel workers with a 30 s per-test timeout, ordered by test/timings.json. Extra arguments are
 // passed to `bun test` (for example `--changed=origin/main` or a path filter).
 //
-// - Workers: one per available CPU thread, from 2 to 16; IGLO_TEST_PARALLEL overrides.
+// - Workers: two thirds of the available CPU threads, rounded up, from 2 to 16 (8 on a 12-thread
+//   host); IGLO_TEST_PARALLEL overrides. Many tests start servers and executables of their own, so a
+//   worker per thread oversubscribed the host: at 12 workers on 12 threads the CPU-bound
+//   compiled-executable tests timed out under other load, at 8 the run took as long and passed.
 // - Temporary files: on Linux with a writable /dev/shm that has room, TMPDIR is a fresh directory
 //   there (RAM, so SQLite's `synchronous = FULL` fsyncs cost nothing), removed when the run ends,
 //   also on SIGINT/SIGTERM. Elsewhere, or with IGLO_TEST_TMPDIR=system, the caller's TMPDIR stays.
@@ -19,7 +22,7 @@ export function workerCount(env: Record<string, string | undefined>, threads: nu
   if (Number.isInteger(override) && override > 0) {
     return override;
   }
-  return Math.min(16, Math.max(2, threads));
+  return Math.min(16, Math.max(2, Math.ceil((threads * 2) / 3)));
 }
 
 /** A per-run directory on /dev/shm, or undefined when the system temporary directory stays. */
