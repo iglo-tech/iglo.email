@@ -155,8 +155,12 @@ test("an orderly stop keeps a transactional send that waits for its SMTP connect
     app = undefined;
     await first.close();
     expect(first.failures).toEqual([]);
-    // The emailer's close cut the held connection at its deadline.
-    expect(sink.heldOpen()).toBe(0);
+    // The emailer's close cut the held connection at its deadline; wait for the loopback server
+    // socket to observe the peer close before asserting.
+    await untilState(() => sink.heldOpen() === 0, {
+      label: "the sink sees the held connection cut",
+      progress: () => String(sink.heldOpen()),
+    });
 
     // Reopened: the waiting send was handed back and goes out once; the cut one stays unknown.
     app = await open(dataDir, admin, clock);
