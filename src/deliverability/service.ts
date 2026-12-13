@@ -11,6 +11,8 @@ import type { Purge } from "@/loops/purge";
 export interface DeliverabilitySettings {
   /** False with `privacy.disable_tracking`: Open and Click events are not kept. */
   engagement: boolean;
+  /** `privacy.individual_tracking`: without it a campaign message keeps no Open or Click event. */
+  individualTracking: boolean;
   /** `ses.warning_bounce_rate` and `ses.warning_complaint_rate`, as fractions. */
   warnings: Warnings;
   /** `ses.cost_per_1000`, in dollars. */
@@ -28,6 +30,8 @@ export interface Ingestion {
   stale_hours: number;
 }
 
+/** A hard bounce or a complaint re-judges the warning at most this often (each is a 7-day scan). */
+const EVALUATE_HARMFUL_MS = 60_000;
 /** Other events re-judge a raised or unraised warning at most this often. */
 const EVALUATE_EVERY_MS = 5 * 60_000;
 
@@ -35,8 +39,11 @@ export function createDeliverability(deps: {
   store: DeliverabilityStore;
   clock: Clock;
   settings: () => DeliverabilitySettings;
-  /** What the project's own records say the message was (its send, campaign or test send). */
-  classify: (event: SesEvent) => Classified;
+  /**
+   * What the project's own records say the message was (its send, campaign delivery or test send);
+   * null for mail the project did not send, which is not recorded.
+   */
+  classify: (event: SesEvent) => Classified | null;
   /** Queues `reputation.warning` to the project's webhooks, in the caller's transaction. */
   warn: (warning: Reputation & { metric: AlertMetric }) => void;
 }) {
@@ -67,13 +74,22 @@ export function createDeliverability(deps: {
   return {
     /** Records one verified SES event, in the caller's write transaction (the SNS receipt's). */
     receive(event: SesEvent) {
+      const classified = deps.classify(event);
+      if (!classified) {
+        return;
+      }
       const current = settings();
-      if (!store.record(event, deps.classify(event), current.engagement)) {
+      // An anonymous campaign view names nobody, so SES's own engagement must not either (D207).
+      const engagement =
+        current.engagement &&
+        (current.individualTracking || classified.kind === "tx" || classified.kind === "sequence");
+      if (!store.record(event, classified, engagement)) {
         return;
       }
       const harmful =
         (event.type === "Bounce" && event.bounceType === "hard") || event.type === "Complaint";
-      if (harmful || clock.now().getTime() - evaluatedAt >= EVALUATE_EVERY_MS) {
+      const since = clock.now().getTime() - evaluatedAt;
+      if (since >= (harmful ? EVALUATE_HARMFUL_MS : EVALUATE_EVERY_MS)) {
         evaluate(current);
       }
     },

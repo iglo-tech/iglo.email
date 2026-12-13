@@ -108,7 +108,7 @@ test("every SES event type is recorded once against the send it names, with its 
       {
         click: {
           timestamp: at(),
-          link: "https://example.test/receipt",
+          link: "https://example.test/receipt?email=reader@outlook.test#top",
           userAgent: "Mozilla/5.0",
           ipAddress: "198.51.100.7",
         },
@@ -335,17 +335,96 @@ test("a campaign delivery's own-tracking open counts with individual tracking", 
   );
   await f.notify(sesEvent(f, "Send", { sesId: "ses-own-open", messageId, to }));
   const pixel = `/campaign/${campaign}/${fan}/px.png`;
-  // Without individual tracking the view names nobody, so no message is counted.
+  // Without individual tracking the view names nobody, so no message is counted, and SES's own
+  // Open/Click events on the campaign message are dropped too.
   expect((await f.call(ALPHA, "GET", pixel)).status).toBe(200);
+  await f.notify(
+    sesEvent(f, "Open", {
+      sesId: "ses-own-open",
+      messageId,
+      to,
+      extra: { open: { timestamp: at(), userAgent: "Mozilla/5.0" } },
+    }),
+  );
+  await f.notify(
+    sesEvent(f, "Click", {
+      sesId: "ses-own-open",
+      messageId,
+      to,
+      extra: { click: { timestamp: at(), link: "https://example.test/promo?who=fan" } },
+    }),
+  );
   expect(await ownOpen()).toMatchObject({ opens: 0, opened_at: null });
+  expect((await detail(ALPHA, (await ownOpen()).id)).events.map((e) => e.type)).toEqual(["Send"]);
   expect(
     (await f.call(ALPHA, "PUT", "/api/settings/privacy.individual_tracking", true)).status,
   ).toBe(200);
   expect((await f.call(ALPHA, "GET", pixel)).status).toBe(200);
+  await f.notify(
+    sesEvent(f, "Open", {
+      sesId: "ses-own-open",
+      messageId,
+      to,
+      extra: { open: { timestamp: at(), userAgent: "Mozilla/5.0" } },
+    }),
+  );
   expect(await ownOpen()).toMatchObject({ opens: 1, opened_at: at() });
+  expect((await detail(ALPHA, (await ownOpen()).id)).events.map((e) => e.type)).toEqual([
+    "Send",
+    "Open",
+  ]);
   expect(
     (await f.call(ALPHA, "PUT", "/api/settings/privacy.individual_tracking", false)).status,
   ).toBe(200);
+});
+
+test("a campaign test send is classified as test and never receives the delivery's opens", async () => {
+  const to = "fan@gmail.test";
+  const campaign = seedCampaign(f, "alpha");
+  const testMessageId = `<test-${crypto.randomUUID()}@${ALPHA}>`;
+  const normalizedTestId = testMessageId.slice(1, -1).toLowerCase();
+  const deliveryMessageId = `<${campaign}.${fan}@${ALPHA}>`;
+  f.write(
+    "alpha",
+    [
+      `INSERT INTO test_sends (message_id, kind, campaign_id, created_at)
+       SELECT ?, 'campaign', id, ? FROM campaigns WHERE uuid = ?`,
+      `INSERT INTO campaign_deliveries (campaign_id, subscriber_id, status, at)
+       SELECT c.id, s.id, 'sent', ? FROM campaigns c, subscribers s WHERE c.uuid = ? AND s.uuid = ?`,
+    ],
+    [
+      [normalizedTestId, at(), campaign],
+      [at(), campaign, fan],
+    ],
+  );
+  await f.notify(
+    sesEvent(f, "Send", {
+      sesId: "ses-test-send",
+      messageId: testMessageId,
+      to,
+      mail: {
+        headers: [
+          { name: "Message-ID", value: testMessageId },
+          { name: "X-Listmonk-Campaign", value: campaign },
+          { name: "X-Listmonk-Subscriber", value: fan },
+          { name: "Subject", value: "Test send" },
+        ],
+      },
+    }),
+  );
+  await f.notify(sesEvent(f, "Send", { sesId: "ses-real-send", messageId: deliveryMessageId, to }));
+  expect(
+    (await f.call(ALPHA, "PUT", "/api/settings/privacy.individual_tracking", true)).status,
+  ).toBe(200);
+  expect((await f.call(ALPHA, "GET", `/campaign/${campaign}/${fan}/px.png`)).status).toBe(200);
+  expect(
+    (await f.call(ALPHA, "PUT", "/api/settings/privacy.individual_tracking", false)).status,
+  ).toBe(200);
+  const rows = (await log(ALPHA, "&query=fan@")).results;
+  const testRow = rows.find((row) => row.ses_id === "ses-test-send")!;
+  const realRow = rows.find((row) => row.ses_id === "ses-real-send")!;
+  expect(testRow).toMatchObject({ kind: "test", campaign_uuid: null, opens: 0 });
+  expect(realRow).toMatchObject({ kind: "campaign", campaign_uuid: campaign, opens: 1 });
 });
 
 test("privacy.disable_tracking keeps no opens or clicks", async () => {
@@ -507,6 +586,7 @@ test("the reputation warning webhook fires once per crossing, and the account su
   for (let i = 0; i < 4; i++) {
     await bounce(i);
   }
+  f.clock.advance(60_000);
   let reputation = (await f.call(ALPHA, "GET", "/api/deliverability/reputation")).body.data;
   expect(reputation.project.bounce).toMatchObject({
     count: 4,
@@ -518,6 +598,7 @@ test("the reputation warning webhook fires once per crossing, and the account su
   expect(receiver.received.length).toBe(0);
   for (let i = 4; i < 7; i++) {
     await bounce(i);
+    f.clock.advance(60_000);
   }
   reputation = (await f.call(ALPHA, "GET", "/api/deliverability/reputation")).body.data;
   expect(reputation.project.bounce.level).toBe("review");
@@ -564,6 +645,52 @@ test("ingestion health: fresh, then stale after ses.events_stale_hours without a
     stale: true,
     stale_hours: 24,
   });
+  // An event on another project refreshes the instance's /health header on every host.
+  const send = seedSend(f, "alpha", "fresh@example.test");
+  await f.notify(
+    sesEvent(f, "Send", {
+      sesId: "ses-alpha-fresh",
+      messageId: messageOf(send),
+      to: "fresh@example.test",
+    }),
+  );
+  const refreshed = await request(f.port, PRIMARY, "/health");
+  expect(refreshed.status).toBe(200);
+  expect(refreshed.headers.get("x-iglo-email-ses-events")).toStartWith("fresh ");
+});
+
+test("readers restricted by a list role cannot read deliverability statistics", async () => {
+  const list = await f.call(PRIMARY, "POST", "/api/lists", {
+    name: "Restricted",
+    type: "private",
+    optin: "single",
+  });
+  expect(list.status).toBe(200);
+  const userRole = await f.call(PRIMARY, "POST", "/api/roles/users", {
+    name: "Bounces Reader",
+    permissions: ["bounces:get"],
+  });
+  expect(userRole.status).toBe(200);
+  const listRole = await f.call(PRIMARY, "POST", "/api/roles/lists", {
+    name: "One List",
+    lists: [{ id: list.body.data.id, permissions: ["list:get"] }],
+  });
+  expect(listRole.status).toBe(200);
+  const created = await f.call(PRIMARY, "POST", "/api/users", {
+    username: "scoped-bounces",
+    name: "Scoped",
+    email: "scoped@example.test",
+    type: "api",
+    status: "enabled",
+    user_role_id: userRole.body.data.id,
+    list_role_id: listRole.body.data.id,
+  });
+  expect(created.status).toBe(200);
+  const auth = `token scoped-bounces:${created.body.data.password}`;
+  const response = await request(f.port, PRIMARY, "/api/deliverability/overview", {
+    headers: { authorization: auth },
+  });
+  expect(response.status).toBe(403);
 });
 
 test("a deleted subscriber's messages go with them", async () => {

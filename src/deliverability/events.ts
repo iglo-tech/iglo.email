@@ -241,7 +241,8 @@ export function parseSesEvent(message: string, now: Date): SesEvent | null {
     case "Click": {
       const click = record(inner.click);
       occurredAt = clamp(click.timestamp, now, sentMs);
-      detail = { link: text(click.link), user_agent: text(click.userAgent, MAX_SHORT) };
+      // The query and fragment can carry the recipient's address or a token: only the page is kept.
+      detail = { link: linkPage(text(click.link)), user_agent: text(click.userAgent, MAX_SHORT) };
       break;
     }
     case "Subscription": {
@@ -271,4 +272,17 @@ export function parseSesEvent(message: string, now: Date): SesEvent | null {
     bounceType,
     detail: compact(detail),
   };
+}
+
+/** A clicked link without its query or fragment, or nothing when it is not a URL. */
+function linkPage(link: string | undefined): string | undefined {
+  if (!link) {
+    return undefined;
+  }
+  try {
+    const url = new URL(link);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return undefined;
+  }
 }

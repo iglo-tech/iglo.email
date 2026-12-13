@@ -6,7 +6,7 @@ import { prepareNamedQueries } from "@/db/queries";
 import type { SesEvent } from "@/deliverability/events";
 import sql from "@/deliverability/store.sql" with { type: "text" };
 
-export const messageKinds = ["campaign", "tx", "sequence", "test", "other"] as const;
+export const messageKinds = ["campaign", "tx", "sequence", "test"] as const;
 export type MessageKind = (typeof messageKinds)[number];
 export const messageStatuses = [
   "sent",

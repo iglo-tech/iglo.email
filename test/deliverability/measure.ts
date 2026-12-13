@@ -28,6 +28,7 @@ const service = createDeliverability({
   clock,
   settings: () => ({
     engagement: true,
+    individualTracking: true,
     warnings: { bounce: 0.04, complaint: 0.0008 },
     costPer1000: 0.1,
     staleHours: 24,

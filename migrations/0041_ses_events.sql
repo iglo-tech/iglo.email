@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS ses_messages (
   id INTEGER PRIMARY KEY,
   ses_id TEXT NOT NULL UNIQUE,
   message_id TEXT NOT NULL DEFAULT '',
-  kind TEXT NOT NULL CHECK (kind IN ('campaign', 'tx', 'sequence', 'test', 'other')),
+  kind TEXT NOT NULL CHECK (kind IN ('campaign', 'tx', 'sequence', 'test')),
   send_uuid TEXT,
   campaign_uuid TEXT,
   subscriber_uuid TEXT,

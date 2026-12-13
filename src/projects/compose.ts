@@ -19,7 +19,7 @@ import { createTranslation } from "@/i18n/i18n";
 import { createClientAddress } from "@/server/client-address";
 import type { Router } from "@/server/router";
 import { createRouter } from "@/server/server";
-import type { RoutedServer } from "@/server/server";
+import type { IngestionHealth, RoutedServer } from "@/server/server";
 import { createListStore } from "@/lists/store";
 import { registerListRoutes } from "@/lists/routes";
 import { createSubscriberStore } from "@/subscribers/store";
@@ -188,7 +188,11 @@ export interface ProjectServices {
    * B187 (D207): the account's reputation counts, every served project's together, for
    * `GET /api/deliverability/reputation`. Without it (a fixture) the project's own are the account's.
    */
-  readonly deliverability?: { account(range: Range): WindowCounts };
+  readonly deliverability?: {
+    account(range: Range): WindowCounts;
+    /** The freshest project's SES feed, for every host's `/health` header. */
+    ingestion(): IngestionHealth;
+  };
   /**
    * Whether a request error is an expected one the log leaves out (B155a, D176): the instance's
    * bounded HTTP stop cuts the requests still running and has already said so in one line.
@@ -565,7 +569,10 @@ export async function createProject(
     templates.initialize();
     const router = createRouter(
       () => restoreHold(db),
-      () => must(deliverability, "deliverability").ingestion(),
+      () =>
+        services.deliverability
+          ? services.deliverability.ingestion()
+          : must(deliverability, "deliverability").ingestion(),
     );
     // B125: every personal public page, whichever route family serves it (src/public/headers.ts).
     router.use(personalPageHeaders);
@@ -953,6 +960,7 @@ export async function createProject(
       };
       return {
         engagement: current["privacy.disable_tracking"] !== true,
+        individualTracking: current["privacy.individual_tracking"] === true,
         warnings: {
           bounce: value("ses.warning_bounce_rate", 4) / 100,
           complaint: value("ses.warning_complaint_rate", 0.08) / 100,
@@ -977,6 +985,11 @@ export async function createProject(
             subscriberUuid: null,
           };
         }
+        // A campaign test names the campaign and the test subscriber too: it is found first, so its
+        // message never takes the delivery's opens or counts as campaign mail.
+        if (event.messageId && testSends.find(event.messageId) !== null) {
+          return { kind: "test", sendUuid: null, campaignUuid: null, subscriberUuid: null };
+        }
         if (event.campaignUuid && campaignsByUuid.byUuid(event.campaignUuid)) {
           return {
             kind: "campaign",
@@ -985,10 +998,8 @@ export async function createProject(
             subscriberUuid: event.subscriberUuid || null,
           };
         }
-        if (event.messageId && testSends.find(event.messageId) !== null) {
-          return { kind: "test", sendUuid: null, campaignUuid: null, subscriberUuid: null };
-        }
-        return { kind: "other", sendUuid: null, campaignUuid: null, subscriberUuid: null };
+        // Mail this project did not send (another application on the topic) is not recorded.
+        return null;
       },
       warn: ({ metric, ...state }) =>
         must(webhooks, "webhooks").queueWebhook("reputation.warning", () => ({

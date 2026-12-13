@@ -118,8 +118,19 @@ export function createSesProject(deps: {
         if (!store.receive(notice.key, notice.expiresAt)) {
           return;
         }
-        if (notice.ses) {
-          deps.deliverability?.receive(notice.ses);
+        if (notice.ses && deps.deliverability) {
+          // B187 (D207): the message log is kept apart, so a failure there never loses the bounce.
+          const ses = notice.ses;
+          const log = deps.deliverability;
+          db.run("SAVEPOINT ses_log");
+          try {
+            log.receive(ses);
+            db.run("RELEASE ses_log");
+          } catch (error) {
+            db.run("ROLLBACK TO ses_log");
+            db.run("RELEASE ses_log");
+            deps.logger.error(error);
+          }
         }
         for (const event of notice.events) {
           const test = store.testOf(event);

@@ -1758,7 +1758,7 @@ const sesRange: Array<Parameter> = [
 ];
 const sesKind: Parameter = {
   name: "kind",
-  schema: { enum: ["campaign", "tx", "sequence", "test", "other"] },
+  schema: { enum: ["campaign", "tx", "sequence", "test"] },
 };
 const sesFilter: Array<Parameter> = [
   ...sesRange,

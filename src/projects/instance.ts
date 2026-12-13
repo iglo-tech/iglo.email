@@ -351,6 +351,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         deliverability: {
           account: (range) =>
             sumCounts(entries.map((entry) => entry.project.deliverability.window(range))),
+          ingestion: () => instanceIngestion(),
         },
         expectedError: cutRead,
         validation: must(validation, "validation"),
