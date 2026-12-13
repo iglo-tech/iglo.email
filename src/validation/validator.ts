@@ -134,7 +134,7 @@ export function createAddressValidation(options: {
     const address = Buffer.byteLength(email) > 1000 ? undefined : sanitizeEmail(email);
     if (address === undefined || /[\r\n\0]/.test(address)) {
       verdict.reasons.push("invalid_syntax");
-      return { verdict, trusted: true, address: "" };
+      return { verdict, trusted: true, domainRefused: true, address: "" };
     }
     verdict.address = address;
     verdict.checks.syntax = "pass";
@@ -142,7 +142,16 @@ export function createAddressValidation(options: {
     // Rules, lists, providers and DNS see the domain's ASCII form; history, the stored address.
     const key = asciiAddress(address);
     const domain = key.slice(key.lastIndexOf("@") + 1);
-    const rule = rules.match(key);
+    let rule = rules.match(key);
+    // An address block is about the person; its domain is still judged by the domain's own rule, as
+    // for every other address there (B188). Under a blocked domain the domain rule is the one
+    // reported, so the form refuses it instead of answering it silently; under an allowed domain it
+    // is trusted like the others. An address allowed under a blocked domain stays the operator's word.
+    const domainRule =
+      rule?.kind === "address" && rule.action === "block" ? rules.matchDomain(domain) : rule;
+    if (domainRule?.action === "block") {
+      rule = domainRule;
+    }
     verdict.rule = rule;
     verdict.checks.rule = rule?.action === "block" ? "fail" : "pass";
     if (rule?.action === "block") {
@@ -161,7 +170,8 @@ export function createAddressValidation(options: {
     // An allowed address is the operator's word for it: nothing but its syntax, its project's own
     // lists and consent are checked. An allowed domain or a known provider skips only the domain checks.
     const addressAllowed = rule?.action === "allow" && rule.kind === "address";
-    const domainTrusted = addressAllowed || rule?.action === "allow" || verdict.known_provider;
+    const domainTrusted =
+      addressAllowed || domainRule?.action === "allow" || verdict.known_provider;
     if (settings.enabled && !domainTrusted) {
       const disposable = lists.has(domain);
       verdict.checks.disposable = disposable ? "fail" : "pass";
@@ -183,7 +193,13 @@ export function createAddressValidation(options: {
       verdict.reasons.push("subscriber_blocklisted");
     }
     verdict.valid = verdict.reasons.length === 0;
-    return { verdict, trusted: domainTrusted || !settings.enabled, address: key };
+    // A refusal about the domain makes DNS pointless; one about the person (an address rule, its
+    // history, its subscriber) does not, so the verdict still describes the domain (B188).
+    const domainRefused =
+      (rule?.action === "block" && rule.kind === "domain") ||
+      verdict.checks.project_domain_policy === "fail" ||
+      verdict.checks.disposable === "fail";
+    return { verdict, trusted: domainTrusted || !settings.enabled, domainRefused, address: key };
   }
 
   let controller: AbortController | undefined;
@@ -223,19 +239,21 @@ export function createAddressValidation(options: {
       return evaluate(email, project, {}).verdict;
     },
     /**
-     * Every check, with DNS for an untrusted domain when validation is on: what `POST
-     * /api/validate` answers and a new subscriber passes.
+     * Every check, with DNS for an untrusted domain name when validation is on: what `POST
+     * /api/validate` answers and a new subscriber passes. DNS runs unless the domain is already
+     * refused, so a refusal about the person still reports the domain's own answer.
      */
     async verify(
       email: string,
       project: ProjectAddressFacts | null,
       verifyOptions: VerifyOptions = {},
     ): Promise<Verdict> {
-      const { verdict, trusted, address } = evaluate(email, project, verifyOptions);
-      if (trusted || !verdict.valid) {
+      const { verdict, trusted, domainRefused, address } = evaluate(email, project, verifyOptions);
+      const domain = address.slice(address.lastIndexOf("@") + 1);
+      // An address literal (`a@[192.0.2.10]`) names its host: there is nothing to look up (B188).
+      if (trusted || domainRefused || domain.startsWith("[")) {
         return verdict;
       }
-      const domain = address.slice(address.lastIndexOf("@") + 1);
       const answer = await dns.check(domain);
       verdict.checks.dns = answer === "transient" ? "unknown" : answer;
       if (answer === "fail") {

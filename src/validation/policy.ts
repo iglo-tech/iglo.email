@@ -56,6 +56,22 @@ export function createAddressPolicy(options: {
       validation
         ? validation.verify(email, facts, verifyOptions)
         : Promise.resolve(localVerdict(email, facts, verifyOptions.status === true)),
+    /**
+     * The public subscription form's answer (D206): every check but history. An address rule is
+     * stored data about a person, so an address it blocks is answered as an accepted one
+     * (`silent`: nothing is written), and only when the other checks accept it too: at a domain
+     * that is refused, it gets the refusal every address there gets (B188).
+     */
+    publicAnswer: async (email: string): Promise<"accept" | "silent" | "refuse"> => {
+      const verdict = validation
+        ? await validation.verify(email, facts, { history: false })
+        : localVerdict(email, facts, false);
+      const silent = verdict.rule?.kind === "address" && verdict.rule.action === "block";
+      const reasons = silent
+        ? verdict.reasons.filter((reason) => reason !== "blocked")
+        : verdict.reasons;
+      return reasons.length ? "refuse" : silent ? "silent" : "accept";
+    },
     /** Whether a new or changed address may be stored, without DNS (import, events, sources). */
     allowed: (email: string): boolean => check(email).valid,
     /** Why the cheap checks refuse an address, as an API answers it; null when they accept it. */
