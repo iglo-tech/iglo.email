@@ -12,6 +12,10 @@ import type { AddressPolicy } from "@/validation/policy";
 import { RuleInputError } from "@/validation/rules";
 import type { AddressRules, RuleFilter } from "@/validation/rules";
 import { MAX_BATCH } from "@/validation/validator";
+import type { Verdict } from "@/validation/validator";
+
+/** Checks of one batch running at once: half the DNS slots, so other callers keep room. */
+const BATCH_CONCURRENCY = 8;
 
 const invalidField = (c: RequestContext, name: string) =>
   new HttpError(400, c.app.i18n.Ts("globals.messages.invalidFields", "name", name));
@@ -129,7 +133,18 @@ export function registerValidationRoutes(
     if (!emails || emails.length < 1 || emails.length > MAX_BATCH) {
       throw invalidField(c, "emails");
     }
-    return ok(await Promise.all(emails.map((email) => policy.verify(email, { status: true }))));
+    // A few at a time, in input order: one batch must not fill the instance's DNS queue, where a
+    // check past its bounds answers `transient` without asking (D206).
+    const verdicts: Array<Verdict> = Array.from({ length: emails.length });
+    let next = 0;
+    const worker = async () => {
+      while (next < emails.length) {
+        const index = next++;
+        verdicts[index] = await policy.verify(emails[index] ?? "", { status: true });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(BATCH_CONCURRENCY, emails.length) }, worker));
+    return ok(verdicts);
   };
   router.route("POST", "/api/validate", one, auth.middleware("addresses:validate"));
   router.route("POST", "/api/validate/batch", batch, auth.middleware("addresses:validate"));

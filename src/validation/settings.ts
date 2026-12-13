@@ -1,6 +1,7 @@
 // Native (B186, D206): the instance keys of address validation, checked on save and read by the
 // validator. No upstream source: listmonk has no address validation beyond its domain lists.
 import { isIP } from "node:net";
+import { domainToASCII } from "node:url";
 import type { Settings } from "@/settings/validate";
 
 export const MAX_DISPOSABLE_LISTS = 20;
@@ -18,6 +19,21 @@ export interface ValidationSettings {
 const hostLabel = /^[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?$/u;
 
 /**
+ * A domain's ASCII (punycode) form, lowercase, so `bücher.de` and `xn--bcher-kva.de` are one
+ * domain to every rule, list and provider; "" when it has none (D206).
+ */
+export function asciiDomain(domain: string): string {
+  return /[^ -~]/.test(domain) ? domainToASCII(domain) : domain.toLowerCase();
+}
+
+/** A normalized address with its domain in ASCII form: what rules and lists are matched against. */
+export function asciiAddress(address: string): string {
+  const at = address.lastIndexOf("@");
+  const domain = asciiDomain(address.slice(at + 1));
+  return domain ? `${address.slice(0, at + 1)}${domain}` : address;
+}
+
+/**
  * A domain as a rule, a list entry or a provider names it: lowercase, without a leading `@` or
  * `*.`, without a trailing dot; undefined unless it is a host name with at least two labels.
  */
@@ -31,6 +47,7 @@ export function normalizeDomain(value: string): string | undefined {
   if (domain.endsWith(".")) {
     domain = domain.slice(0, -1);
   }
+  domain = asciiDomain(domain);
   if (!domain || domain.length > 253 || isIP(domain) !== 0) {
     return;
   }

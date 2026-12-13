@@ -44,6 +44,10 @@ const zones = new Map<string, Zone>([
   ["burner.test", { mx: ["mx.burner.test"] }],
   ["trash.test", { mx: ["mx.trash.test"] }],
   ["blocked.test", { mx: ["mx.blocked.test"] }],
+  ...Array.from({ length: 100 }, (_, index): [string, Zone] => [
+    `d${index}.bulk.test`,
+    { mx: ["mx.bulk.test"] },
+  ]),
 ]);
 
 let prepared: Awaited<ReturnType<typeof prepareExecutable>>;
@@ -631,6 +635,23 @@ test("the new permissions: a role without them gets 403", async () => {
     const response = await api(port, PRIMARY, reader, method, path, body);
     expect({ method, path, status: response.status }).toEqual({ method, path, status: 403 });
   }
+});
+
+test("a full batch of new domains asks DNS for every one", async () => {
+  const emails = Array.from({ length: 100 }, (_, index) => `x@d${index}.bulk.test`);
+  const batch = await call<Array<Verdict>>(PRIMARY, "POST", "/api/validate/batch", { emails });
+  expect(batch.map((verdict) => verdict.email)).toEqual(emails);
+  expect(new Set(batch.map((verdict) => verdict.checks.dns))).toEqual(new Set(["pass"]));
+});
+
+test("a Unicode domain and its ASCII form are one domain to the rules", async () => {
+  await call(PRIMARY, "POST", "/api/address-rules", { value: "bücher.test" });
+  expect((await validate(PRIMARY, "x@xn--bcher-kva.test")).reasons).toEqual(["blocked"]);
+  await call(PRIMARY, "POST", "/api/address-rules", { value: "jo@xn--mller-kva.test" });
+  expect(await validate(PRIMARY, "Jo@Müller.test")).toMatchObject({
+    reasons: ["blocked"],
+    rule: { kind: "address", value: "jo@xn--mller-kva.test" },
+  });
 });
 
 test("with validation off only the rules apply, and no list is fetched", async () => {

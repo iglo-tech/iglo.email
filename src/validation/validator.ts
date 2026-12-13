@@ -12,7 +12,7 @@ import type { DisposableSource } from "@/validation/disposable";
 import { createMailDomainCheck } from "@/validation/dns";
 import { createAddressRules, domainAndParents } from "@/validation/rules";
 import type { AddressRule, AddressRules } from "@/validation/rules";
-import { validationSettings } from "@/validation/settings";
+import { asciiAddress, validationSettings } from "@/validation/settings";
 
 /** Why an address is refused. A send skipped for one records `address_rejected:<reason>`. */
 export type Reason =
@@ -139,8 +139,10 @@ export function createAddressValidation(options: {
     verdict.address = address;
     verdict.checks.syntax = "pass";
     const settings = current();
-    const domain = address.slice(address.lastIndexOf("@") + 1);
-    const rule = rules.match(address);
+    // Rules, lists, providers and DNS see the domain's ASCII form; history, the stored address.
+    const key = asciiAddress(address);
+    const domain = key.slice(key.lastIndexOf("@") + 1);
+    const rule = rules.match(key);
     verdict.rule = rule;
     verdict.checks.rule = rule?.action === "block" ? "fail" : "pass";
     if (rule?.action === "block") {
@@ -181,7 +183,7 @@ export function createAddressValidation(options: {
       verdict.reasons.push("subscriber_blocklisted");
     }
     verdict.valid = verdict.reasons.length === 0;
-    return { verdict, trusted: domainTrusted || !settings.enabled, address };
+    return { verdict, trusted: domainTrusted || !settings.enabled, address: key };
   }
 
   let controller: AbortController | undefined;

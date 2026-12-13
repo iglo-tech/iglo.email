@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import { sanitizeEmail } from "@/subscribers/email";
-import { normalizeDomain } from "@/validation/settings";
+import { asciiAddress, normalizeDomain } from "@/validation/settings";
 
 export type RuleKind = "address" | "domain";
 export type RuleAction = "block" | "allow";
@@ -48,7 +48,8 @@ export function ruleTarget(value: string): RuleTarget {
   const text = value.trim();
   const at = text.lastIndexOf("@");
   if (at > 0) {
-    const address = sanitizeEmail(text);
+    const sanitized = sanitizeEmail(text);
+    const address = sanitized === undefined ? undefined : asciiAddress(sanitized);
     if (address === undefined || Buffer.byteLength(address) > 320) {
       throw new RuleInputError("value is not a valid e-mail address");
     }
@@ -79,7 +80,7 @@ export function createAddressRules(db: Database, clock: Clock) {
     "SELECT * FROM address_rules WHERE kind = 'domain' AND value = ?",
   );
   return {
-    /** The rule that decides a normalized address: its own, else the most specific domain's. */
+    /** The rule that decides an address (normalized, domain in ASCII form, `asciiAddress`). */
     match(address: string): AddressRule | null {
       const own = byAddress.get(address);
       if (own) {
