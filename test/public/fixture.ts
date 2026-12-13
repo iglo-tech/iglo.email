@@ -63,7 +63,7 @@ export async function publicFixture() {
     mediaFilename: () => null,
   });
   const events = createEventStore(f.db, subscribers, {
-    emailAllowed: () => true,
+    emailRefusal: () => null,
     exitThenTrigger: () => ({ started: [], ended: [], skipped: [] }),
     i18n: f.app.i18n,
   });

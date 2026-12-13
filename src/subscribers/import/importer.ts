@@ -15,6 +15,8 @@ import { trimSpace } from "@/lists/store";
 import type { AdminNotifier } from "@/messaging/notify";
 import { HttpError } from "@/server/response";
 import { allowedDomain, sanitizeEmail } from "@/subscribers/email";
+import { rejectionMessage } from "@/validation/policy";
+import type { Verdict } from "@/validation/validator";
 import { createCsvReader, CsvError, validDelimiter } from "@/subscribers/import/csv";
 import type { CsvRecord } from "@/subscribers/import/csv";
 import { parseAttributes } from "@/subscribers/input";
@@ -99,6 +101,8 @@ export function createImporter(deps: {
   >;
   touchLists(ids: Array<bigint>): void;
   domainPolicy(): { allow: Array<string>; block: Array<string> };
+  /** B186 (D206): the project's address policy, without DNS; a refused address skips its line. */
+  addresses?: { check(email: string): Verdict };
   notify?: AdminNotifier;
 }) {
   const { clock, logger, i18n, store } = deps;
@@ -190,6 +194,12 @@ export function createImporter(deps: {
       }
       if (!allowedDomain(email, policy.allow, policy.block)) {
         say(`skipping line ${line}: ${i18n.T("subscribers.domainBlocklisted")}`);
+        return;
+      }
+      // A blocklist import suppresses: a refused address is exactly what it should record (D206).
+      const verdict = options.mode === "subscribe" ? deps.addresses?.check(email) : undefined;
+      if (verdict && !verdict.valid) {
+        say(`skipping line ${line}: ${rejectionMessage(verdict)}`);
         return;
       }
       const name = trimSpace(rawName);

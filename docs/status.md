@@ -7,6 +7,7 @@ Updated 2026-11-17. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-st
 All 44 plan tasks are merged. `v0.1.0` (B59 #110, tag on 1ac9f03) built, verified and pushed to GHCR by release run 42641174775 (2026-11-09); the owner published it and made the GHCR package public; the lead verified the download checksum and an anonymous pull and run of `:0.1.0` (amd64+arm64). Owner rule 2026-11-01: work continues until nothing remains that agents can do; see the [runbook](chief-of-staff.md#when-work-ends).
 State-machine audit (B17–B22) and follow-ups B23–B32 (#75–#84, D86–D88) are merged; B33–B63 (#85–#114) merged: D89 scope (MCP, SES only, audit, send-rate cap, notifications, settings cleanup, deliverability docs) and the review hardening backlog. Owner widened the queue 2026-11-07 (D89). Recovery: ~/.local/state/iglo-email-cos/lock.json.
 No owner items remain: phone PDF viewers need no check ([D95](design/09-decisions.md), after the owner's question). SES is the only provider (D89, B35 #87); the owner lists their SNS topic in `bounce.ses_topic_arns` (see operations.md).
+B186 (owner's assistant, 2026-12-13, [D206](design/09-decisions.md)): address validation (`/api/validate`, MCP), instance-wide address rules, enforced on every send and subscriber path; [brief](briefs/B186.md). In review, branch `iglo-code/email-validation-api`. Parallel: SES event ingestion and deliverability analytics on `iglo-code/ses-event-analytics-dashboard` (no shared files beyond `addressHistory()` in `src/bounces/store.ts`).
 
 ## Work queue
 

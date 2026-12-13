@@ -62,6 +62,8 @@ import { hashPassword } from "@/users/password";
 import { createCapacity } from "@/messaging/capacity";
 import type { Capacity } from "@/messaging/capacity";
 import { createSesAccount } from "@/messaging/ses-account";
+import { createAddressValidation } from "@/validation/validator";
+import type { AddressValidation } from "@/validation/validator";
 import type { SesAccount } from "@/messaging/ses-account";
 
 /** The paths the instance answers on the instance host and on an unclaimed one (section 2). */
@@ -240,6 +242,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   /** The SES account snapshot and the capacity forecast over every project (B145a). */
   let ses: SesAccount | undefined;
   let capacity: Capacity | undefined;
+  /** Address validation (B186, D206): instance-wide rules, lists and every project's history. */
+  let validation: AddressValidation | undefined;
   /** Wired projects in registration order (slug order at start). */
   const entries: Array<Entry> = [];
   /** The routing table: hostname to project, and the primary for every other host. */
@@ -337,6 +341,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         projects: () => entries.map(({ record: r }) => ({ slug: r.slug, name: r.name })),
         capacity: must(capacity, "capacity"),
         expectedError: cutRead,
+        validation: must(validation, "validation"),
       },
       options(record),
     );
@@ -375,6 +380,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     await dispatcher?.close();
     // Its settings listener goes before the store closes, also after a partial open (B149b).
     await ses?.stop();
+    await validation?.stop();
     registry?.close();
     account?.close();
     settings?.close();
@@ -411,6 +417,28 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       clock,
       account: ses,
       sources: () => entries.map((entry) => entry.project.capacity),
+    });
+    validation = createAddressValidation({
+      db,
+      clock,
+      settings: settings.reader,
+      attention,
+      // A hard bounce or complaint in any served project refuses the address everywhere (D206);
+      // the answer names no project.
+      history: (address) => {
+        let hardBounced = false;
+        let complained = false;
+        for (const entry of entries) {
+          try {
+            const found = entry.project.addressHistory(address);
+            hardBounced ||= found.hardBounced;
+            complained ||= found.complained;
+          } catch {
+            // A project closing for a delete has nothing more to say; the others still answer.
+          }
+        }
+        return { hardBounced, complained };
+      },
     });
     const directories = projectDirectories(root);
     // A fresh install, or one whose first start stopped before its registry row: register the
@@ -854,6 +882,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     start(onFail: (failure?: unknown) => void): void {
       fail = onFail;
       sesAccount.start();
+      must(validation, "validation").start();
       for (const entry of entries) {
         startProject(entry);
       }
@@ -869,6 +898,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const stops = [
         ...entries.toReversed().flatMap((entry) => entry.project.stop()),
         sesAccount.stop(),
+        must(validation, "validation").stop(),
       ];
       return dispatcher ? [...stops, dispatcher.close()] : stops;
     },

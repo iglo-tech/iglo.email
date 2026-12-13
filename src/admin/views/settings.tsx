@@ -638,6 +638,52 @@ function Security({ t, side }: { t: Translation; side: SettingsSide }) {
             </Hint>
           </label>
         </fieldset>
+        <fieldset
+          class="card"
+          data-keywords="address validation disposable burner mx dns bounce blocklist email"
+        >
+          <legend>Address validation</legend>
+          <Switch
+            model="form['validation.enabled']"
+            label="Address validation"
+            hint="Refuses disposable domains, domains without a mail server (checked in DNS for a new subscriber and by POST /api/validate, never at send time) and addresses that hard-bounced or complained in any project, in every project and for every send. The address rules (Subscribers → Address rules in any project, or /api/address-rules) apply whether this is on or off."
+          />
+          <label data-field="">
+            Disposable-domain lists
+            <textarea
+              rows="5"
+              name="validation.disposable_lists"
+              x-model="form['validation.disposable_lists']"
+            ></textarea>
+            <Hint>
+              One http or https URL per line, at most 20: a JSON array of domains, or one domain a
+              line with # comments. Fetched together every hour while validation is on; a list that
+              fails keeps its last good domains.
+            </Hint>
+          </label>
+          <label data-field="">
+            Known providers
+            <textarea
+              rows="5"
+              name="validation.known_providers"
+              x-model="form['validation.known_providers']"
+            ></textarea>
+            <Hint>One domain per line: trusted without the disposable and DNS checks.</Hint>
+          </label>
+          <label data-field="">
+            DNS servers
+            <textarea
+              rows="2"
+              name="validation.dns_servers"
+              placeholder="1.1.1.1"
+              x-model="form['validation.dns_servers']"
+            ></textarea>
+            <Hint>
+              One IP address per line, optionally with a port (at most 4). Empty uses the system
+              resolver.
+            </Hint>
+          </label>
+        </fieldset>
       </div>
     );
   }

@@ -39,6 +39,7 @@ const adminPages = [
   "/admin/subscribers/:id/lists",
   "/admin/subscribers/:id/sends",
   "/admin/subscribers/bounces",
+  "/admin/subscribers/address-rules",
   "/admin/subscribers/import",
   "/admin/subscribers/lists/:id",
   "/admin/subscribers/new",

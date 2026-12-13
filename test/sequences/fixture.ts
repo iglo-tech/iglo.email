@@ -16,7 +16,6 @@ import { registerListRoutes } from "@/lists/routes";
 import { createListCounts } from "@/subscribers/list-counts";
 import { createCampaignListReferences } from "@/campaigns/list-references";
 import { createCampaignTemplateReferences } from "@/campaigns/template-references";
-import { allowedDomain } from "@/subscribers/email";
 import { createSubscriberStore } from "@/subscribers/store";
 import { registerSubscriberRoutes } from "@/subscribers/routes";
 import { createSubscriberQuery } from "@/subscribers/query";
@@ -181,7 +180,7 @@ export async function sequencesFixture(
   const tracking = createTracking(db, clock);
   const outbox = startOutbox({ db, clock, logger: app.logger, sends, sender: emailer });
   const events = createEventStore(db, subscribers, {
-    emailAllowed: (email) => allowedDomain(email, [], []),
+    emailRefusal: () => null,
     exitThenTrigger: enrollments.exitThenTrigger,
     i18n: app.i18n,
   });

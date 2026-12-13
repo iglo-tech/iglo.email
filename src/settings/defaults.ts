@@ -55,6 +55,43 @@ export const defaults = {
   // when a project already names a source URL. While off no source loop runs and the source keys,
   // routes and MCP tools are absent; nothing stored is lost.
   "sources.enabled": false,
+  // Native (B186, D206): address validation (src/validation). Off on a new and an upgraded instance:
+  // on, the disposable lists are fetched every hour, a new subscriber's mail domain is looked up in
+  // DNS, and earlier hard bounces and complaints in any project refuse an address. The operator's
+  // block and allow rules apply whether it is on or off.
+  "validation.enabled": false,
+  // Disposable-domain lists: JSON arrays of domains, or text with one domain a line (`#` comments).
+  "validation.disposable_lists": [
+    "https://deviceandbrowserinfo.com/api/emails/disposable",
+    "https://raw.githubusercontent.com/Igloczek/burner-email-providers/master/emails.txt",
+    "https://raw.githubusercontent.com/wesbos/burner-email-providers/master/emails.txt",
+    "https://raw.githubusercontent.com/7c/fakefilter/main/txt/data.txt",
+    "https://raw.githubusercontent.com/unkn0w/disposable-email-domain-list/main/domains.txt",
+    "https://raw.githubusercontent.com/disposable/disposable-email-domains/master/domains_strict.txt",
+    "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/master/disposable_email_blocklist.conf",
+  ] as Array<string>,
+  // Mail providers trusted without the disposable and DNS checks.
+  "validation.known_providers": [
+    "gmail.com",
+    "googlemail.com",
+    "yahoo.com",
+    "yahoo.co.uk",
+    "hotmail.com",
+    "hotmail.co.uk",
+    "outlook.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "live.com",
+    "msn.com",
+    "proton.me",
+    "protonmail.com",
+    "hey.com",
+    "fastmail.com",
+    "aol.com",
+  ] as Array<string>,
+  // DNS servers for the mail-domain check: IP addresses, each with an optional port.
+  "validation.dns_servers": ["1.1.1.1", "8.8.8.8"] as Array<string>,
   // Native (B150a, D170, D188): the project's external source (15-external-sources section 2). No
   // connector or an empty URL is no source; the password is masked as the SES secret is.
   ...sourceDefaults,

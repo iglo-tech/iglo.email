@@ -222,8 +222,15 @@ export function createSends(options: {
   stepLabels?: (ids: Array<bigint>) => Map<bigint, StepLabel>;
   /** The name of each template, read by the templates module for a send's label (B127). */
   templateNames?: (ids: Array<bigint>) => Map<bigint, string>;
+  /**
+   * B186 (D206): the instance's address validation for a destination, without DNS: a skip reason
+   * (`address_rejected:<reason>`) or null. Checked wherever the blocklist is, so a send queued
+   * before a rule or a bounce is still refused when it is admitted.
+   */
+  addressRejected?: (email: string) => string | null;
 }) {
   const { db, clock, subscribers } = options;
+  const rejected = (email: string) => options.addressRejected?.(email) ?? null;
   // Every projection of a send carries its step's label, read in one call per list.
   const labelRows = (rows: Array<PublicRow>): Map<bigint, StepLabel> => {
     const ids = [...new Set(rows.flatMap((row) => (row.step_id === null ? [] : [row.step_id])))];
@@ -334,7 +341,7 @@ export function createSends(options: {
         .split(",")
         .filter((part) => {
           const address = parseAddress(trimSpace(part));
-          if (address === undefined || !blocklisted(address)) {
+          if (address === undefined || (!blocklisted(address) && !rejected(address))) {
             return true;
           }
           removed++;
@@ -371,6 +378,10 @@ export function createSends(options: {
     // Unlinked rows (external mode, unknown-at-enqueue addresses) are rechecked by address.
     if (blocklisted(row.to_email)) {
       return "subscriber_blocklisted";
+    }
+    const refused = rejected(row.to_email);
+    if (refused) {
+      return refused;
     }
     if (row.kind === "marketing") {
       return marketing(row.subscriber_id, row.list_id, {
@@ -797,6 +808,7 @@ export function createSends(options: {
         } else if (blocklisted(to)) {
           skip = "subscriber_blocklisted";
         }
+        skip ??= rejected(to);
         if (!skip && send.kind === "marketing") {
           skip = marketing(send.subscriberId ?? null, send.listId ?? null, {
             lineage: null,
@@ -1081,6 +1093,10 @@ export function createSends(options: {
       }
       if (current.status === "blocklisted" || blocklisted(current.email)) {
         return "subscriber_blocklisted";
+      }
+      const refused = rejected(current.email);
+      if (refused) {
+        return refused;
       }
       if (send.kind === "marketing") {
         return marketing(subscriberId, send.listId ?? null, {

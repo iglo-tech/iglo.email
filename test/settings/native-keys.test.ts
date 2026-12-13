@@ -99,6 +99,11 @@ function changed(list: number): Record<string, Record<string, unknown>> {
       "sources.enabled": true,
       "security.trusted_proxies": ["127.0.0.1"],
       "bounce.ses_topic_arns": ["arn:aws:sns:eu-west-1:123456789012:bounces"],
+      // B186 (D206): address validation, off by default.
+      "validation.enabled": true,
+      "validation.disposable_lists": ["https://lists.example.test/disposable.txt"],
+      "validation.known_providers": ["mail.example.test"],
+      "validation.dns_servers": ["127.0.0.1:5353"],
     },
   };
 }

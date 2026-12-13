@@ -70,6 +70,10 @@ import { createMarketingPolicy, marketingSettings } from "@/unsubscribe/policy";
 import { registerUnsubscribeRoutes } from "@/unsubscribe/routes";
 import { createTracking } from "@/unsubscribe/tracking";
 import { allowedDomain } from "@/subscribers/email";
+import { createAddressPolicy } from "@/validation/policy";
+import type { AddressPolicy } from "@/validation/policy";
+import { registerValidationRoutes } from "@/validation/routes";
+import type { AddressHistory, AddressValidation } from "@/validation/validator";
 import { createEventStore } from "@/events/store";
 import { registerEventRoutes } from "@/events/routes";
 import { createEnrollments } from "@/sequences/enrollments";
@@ -180,6 +184,12 @@ export interface ProjectServices {
    * bounded HTTP stop cuts the requests still running and has already said so in one line.
    */
   readonly expectedError?: (error: unknown) => boolean;
+  /**
+   * The instance's address validation (B186, D206): its rules, disposable lists, DNS check and
+   * every project's bounce history. Without it (a fixture) a project checks syntax and its own
+   * domain lists only.
+   */
+  readonly validation?: AddressValidation;
 }
 
 /** What one project is wired from: its identity, its directory, its root URL and its seed. */
@@ -219,6 +229,8 @@ export interface Project {
   readonly capacity: CapacitySource;
   /** Whether the project names a source URL, whatever the module (the D188 upgrade's check). */
   hasSourceUrl(): boolean;
+  /** The hard bounces and complaints this project recorded for an address (D206). */
+  addressHistory(address: string): AddressHistory;
   /** The bound server, read by the maintenance routes' keep-open and stopped by main(). */
   attach(server: ProjectServer): void;
   /**
@@ -309,6 +321,7 @@ export async function createProject(
   let signups: ReturnType<typeof createSignupMail> | undefined;
   let webhooks: ReturnType<typeof createWebhookStore> | undefined;
   let bounces: ReturnType<typeof createBounceStore> | undefined;
+  let addressPolicy: AddressPolicy | undefined;
   let deliveries: ReturnType<typeof createWebhookDelivery> | undefined;
   let ses: ProjectSes | undefined;
   let analyticsReader: AnalyticsReader | undefined;
@@ -416,6 +429,23 @@ export async function createProject(
       },
     };
     subscriberStore = createSubscriberStore(db, clock, lists, subscriberEffects);
+    // B186 (D206): every place this project admits or sends to an address asks this one policy.
+    const addressSubscribers = subscriberStore;
+    addressPolicy = createAddressPolicy({
+      validation: services.validation,
+      facts: {
+        domainAllowed: (address) => {
+          const current = must(settings, "settings").read();
+          return allowedDomain(
+            address,
+            current["privacy.domain_allowlist"],
+            current["privacy.domain_blocklist"],
+          );
+        },
+        subscriberBlocklisted: (address) =>
+          addressSubscribers.byEmail(address)?.status === "blocklisted",
+      },
+    });
     readonly = openReadOnly(db.filename);
     // The project's own runner, whose children count against the process's slots (invariant 7).
     queryRunner = budgets.queries({
@@ -568,7 +598,13 @@ export async function createProject(
         clearActivity: (id, type) => must(subscriberTracking, "subscriberTracking").clear(id, type),
         exportSections: (row) => must(mail, "mail").exportSections(row),
       },
+      addressPolicy,
     );
+    registerValidationRoutes(router, {
+      auth,
+      policy: addressPolicy,
+      rules: services.validation?.rules,
+    });
     registerSubscriberQueryRoutes(router, subscriberQuery, subscriberStore, roles, auth);
     const touchLists = listStore.touch;
     const adminNotifier: AdminNotifier = {
@@ -589,6 +625,7 @@ export async function createProject(
           block: current["privacy.domain_blocklist"],
         };
       },
+      addresses: addressPolicy,
       notify: adminNotifier,
     });
     await importer.sweep().catch((error: unknown) => app.logger.error(error));
@@ -597,7 +634,8 @@ export async function createProject(
     sender = services.dispatcher.sender({
       rootUrl: () => must(settings, "settings").read()["app.root_url"],
       copyAllowed: (address) =>
-        !addressBlocklisted(must(subscriberStore, "subscriberStore"), address),
+        !addressBlocklisted(must(subscriberStore, "subscriberStore"), address) &&
+        !must(addressPolicy, "addressPolicy").skipReason(address),
       // Past every loop's and route's own check: nothing reaches SMTP from a held project (D67).
       refuse: () => refuseWhileHeld(db),
     });
@@ -681,6 +719,7 @@ export async function createProject(
       }),
       stepLabels: (ids) => must(sequences, "sequences").stepLabels(ids),
       templateNames: (ids) => must(templates, "templates").names(ids),
+      addressRejected: addressPolicy.skipReason,
     });
     notifier = createAdminNotifier({
       sends,
@@ -890,16 +929,10 @@ export async function createProject(
       held: () => sourceHeld(projectSettings.read()),
       subscribers: subscriberStore,
       enrollments,
-      emailAllowed: (email) => {
-        const current = must(settings, "settings").read();
-        return allowedDomain(
-          email,
-          current["privacy.domain_allowlist"],
-          current["privacy.domain_blocklist"],
-        );
-      },
+      emailAllowed: must(addressPolicy, "addressPolicy").allowed,
     });
     runner = createCampaignRunner({
+      addressRejected: must(addressPolicy, "addressPolicy").skipReason,
       sendTime,
       db,
       clock,
@@ -933,14 +966,7 @@ export async function createProject(
       notify: notifier,
     });
     events = createEventStore(db, subscriberStore, {
-      emailAllowed: (email) => {
-        const current = must(settings, "settings").read();
-        return allowedDomain(
-          email,
-          current["privacy.domain_allowlist"],
-          current["privacy.domain_blocklist"],
-        );
-      },
+      emailRefusal: must(addressPolicy, "addressPolicy").refusal,
       exitThenTrigger: enrollments.exitThenTrigger,
       i18n: app.i18n,
     });
@@ -970,6 +996,7 @@ export async function createProject(
       altchaComplexity: () => captchaOptions().altcha.complexity,
       limits,
       clientAddress,
+      addresses: addressPolicy,
     });
     registerArchiveRoutes(router, {
       store: campaignStore,
@@ -1063,14 +1090,7 @@ export async function createProject(
       guard: sourceGuard(() => recordSettings.read()),
       subscribers: subscriberStore,
       enrollments,
-      emailAllowed: (email) => {
-        const current = recordSettings.read();
-        return allowedDomain(
-          email,
-          current["privacy.domain_allowlist"],
-          current["privacy.domain_blocklist"],
-        );
-      },
+      emailAllowed: must(addressPolicy, "addressPolicy").allowed,
     });
     const records = sourceRecords;
     // A saved setting (a source, a grant rule, the private hosts) is compared at once.
@@ -1180,6 +1200,7 @@ export async function createProject(
       capacity: source,
       ses: must(ses, "ses"),
       hasSourceUrl: () => hasSourceUrl(must(settings, "settings").read()),
+      addressHistory: (address) => must(bounces, "bounces").addressHistory(address),
       attach(server: ProjectServer) {
         serverRef.server = server;
       },

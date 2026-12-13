@@ -37,6 +37,8 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 - Do not restore upstream community files (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, issue or PR templates, funding files).
 - Dependency updates use Renovate. Do not add Dependabot.
 - Application code logs only errors and things that need attention. No informational console output. CLI command output is fine.
+- Whether an address may be added or sent to is decided by `src/validation/policy.ts` (D206): subscriber creation, import, the public form and every send path call the project's address policy. Do not add a second address check elsewhere.
+- Formatting is `bun run format` (oxfmt). Do not run prettier on the repository: it formats differently and `format:check` fails.
 
 ## Tests
 
@@ -45,6 +47,7 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 - Time-dependent behavior is tested by advancing the injected clock, not by sleeping.
 - Use `agent-browser` to verify the admin UI and public pages.
 - Store manual test data and test credentials in regular `.md` files in the repository.
+- A new instance migration moves the instance schema version pinned in `test/backup/instance-database.test.ts`. A new instance settings key needs a non-default value in `test/settings/native-keys.test.ts`, and the "earlier release" in `test/settings/private-target-upgrade.test.ts` must not seed it. Tests that rewind `user_version` run a migration again, so instance migrations use `IF NOT EXISTS`.
 - Never commit production data, backups, real credentials or anything taken from them. Tests never use real SMTP servers or real webhook endpoints.
 
 ## Work split

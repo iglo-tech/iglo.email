@@ -168,7 +168,6 @@ const bounded = (attribs: string, previous: number) => {
   }
   return attribs;
 };
-const blocked = () => new HttpError(400, "The e-mail domain is blocklisted.");
 export function createSubscriberStore(
   db: Database,
   clock: Clock,
@@ -632,12 +631,13 @@ export function createSubscriberStore(
     /**
      * Create or update the subscriber an event names, inside the caller's write transaction.
      * Every conflict is detected before the single write, so a rejection writes nothing.
-     * `emailAllowed` is the privacy domain policy for a new or changed address.
+     * `refusal` answers why a new or changed address is refused (the project's address policy,
+     * D206), or null.
      */
     upsertForEvent(
       row: Row | null,
       input: EventSubscriber,
-      emailAllowed: (email: string) => boolean,
+      refusal: (email: string) => string | null,
     ): Row {
       const now = clock.now().toISOString();
       const merge = (current: Record<string, unknown>) => {
@@ -655,8 +655,9 @@ export function createSubscriberStore(
         if (input.email === undefined) {
           throw new HttpError(404, "Subscriber not found");
         }
-        if (!emailAllowed(input.email)) {
-          throw blocked();
+        const refused = refusal(input.email);
+        if (refused !== null) {
+          throw new HttpError(400, refused);
         }
         const attribs = bounded(merge({}), 0);
         try {
@@ -700,8 +701,9 @@ export function createSubscriberStore(
           throw new HttpError(409, "E-mail already exists.", {}, "email_conflict");
         }
         if (!owner) {
-          if (!emailAllowed(input.email)) {
-            throw blocked();
+          const refused = refusal(input.email);
+          if (refused !== null) {
+            throw new HttpError(400, refused);
           }
           email = input.email;
           changed = true;

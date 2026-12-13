@@ -48,6 +48,7 @@ export function sidebar(
       "subscribers:manage",
       "subscribers:import",
       "bounces:get",
+      "address_rules:get",
     )
   ) {
     items.push(
@@ -58,6 +59,8 @@ export function sidebar(
           link("subscribers.import", t.T("globals.terms.import"), "/admin/subscribers/import"),
         can("bounces:get") &&
           link("subscribers.bounces", t.T("globals.terms.bounces"), "/admin/subscribers/bounces"),
+        can("address_rules:get") &&
+          link("subscribers.address-rules", "Address rules", "/admin/subscribers/address-rules"),
       ]),
     );
   }

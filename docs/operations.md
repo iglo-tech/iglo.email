@@ -1136,6 +1136,20 @@ topic ARNs are required (unlike listmonk, which believes any signed message): a 
 that is not listed is refused with 400, a confirmation is not fetched and nothing is recorded. At most
 50 recipients of a message are recorded, which is SES's own limit.
 
+## Address validation
+
+B186 ([D206](design/09-decisions.md#d206-address-validation-one-policy-for-every-project-instance-wide-rules-b186-owner-request-2026-12-13)). One check that every app calls instead of its own copy, and that every project applies to its own sends and new subscribers.
+
+- **Turn it on** on the instance Settings page (the Address validation card, instance key `validation.enabled`). It is off on a new and an upgraded instance. Off, only the syntax, the address rules and each project's `privacy.domain_*` lists apply. On, the instance also:
+  - fetches `validation.disposable_lists` (the seven lists of the owner's earlier code by default) at once and then every hour, all together. The server needs outbound HTTPS to them. A list that fails keeps its last good domains, is tried again after 10 minutes and writes one attention line (`Disposable list <url> failed: …`) in the instance log; the others still apply.
+  - refuses an address that hard-bounced or complained in any project (a bounce row of a subscriber with that address, or of a send to it).
+  - looks the domain up in DNS (MX, else A or AAAA) through `validation.dns_servers` (1.1.1.1 and 8.8.8.8 by default; outbound UDP/TCP 53 to them) for `POST /api/validate`, a subscriber created or readdressed through the API, and the public subscription form. A resolver that times out or fails counts as a pass, and no caller waits more than 10 s for one answer. Sends and imports never wait for DNS.
+- **Known providers** (`validation.known_providers`) skip the disposable and DNS checks.
+- **Address rules** (Subscribers → Address rules in any project, or `/api/address-rules`) block or allow one address, or a domain with all its subdomains, for every project. To let a person who once hard-bounced receive mail again, delete their bounces in the project that recorded them, or add an `allow` rule for the address.
+- **What a refused address does:** a send is `skipped` with `skip_reason` `address_rejected:<reason>` (a campaign's skipped list shows the same reason); an API create answers `400 The e-mail address is not accepted (<reason>).` (one with status `blocklisted` is not checked); an import skips the line and names the reason in its log (a blocklist import is not checked: it records every line); the public form answers 400 with its usual "invalid e-mail" message, except for an address blocked by an address rule, which gets the usual answer and is not stored, so the form does not tell a visitor whom you blocked. Test sends of campaigns and steps are not checked.
+- **Correcting a bounced address:** a bounce of a transactional or sequence send stays with the address it went to. A campaign bounce stays with the subscriber, so once you correct the subscriber's address the new one still counts as hard-bounced. Delete that subscriber's bounces (`DELETE /api/bounces/:id`, or the Bounces tab), or add an allow rule for the new address.
+- **Permissions:** `addresses:validate` for `/api/validate`, `address_rules:get` and `address_rules:manage` for the rules. A project's API user with `address_rules:manage` changes what every project sends.
+
 ## Uploads
 
 Rules from [D64](design/09-decisions.md#d64-the-upload-directory-is-a-fixed-boundary-inside-the-data-directory):
@@ -1995,6 +2009,11 @@ The first two are what a reader can do on a public page; the last is an operator
   a public signup to a single opt-in list joins nothing (a public signup joins double opt-in lists only), and an
   app's list grant (`grant_lists` on an event) answers `suppressed`. An app that lets the person opt back in must
   handle `suppressed`, and send them through a double opt-in confirmation or ask an operator to clear the suppression.
+- **An address rule** (`/api/address-rules`, [Address validation](#address-validation)) is a fourth way, and the operator's
+  for every project at once: a blocked address or domain gets no mail of any kind from any project, and cannot be
+  stored as a new subscriber, except as a blocklisted one (an API create with status `blocklisted` or a blocklist
+  import, which suppress it). Test sends of campaigns and steps are not checked. It changes no subscriber's status
+  and writes no webhook.
 - **Your privacy notice** can say the all-lists option is an unsubscribe for marketing, and that transactional mail
   continues, because a receipt or a password reset is not marketing.
 

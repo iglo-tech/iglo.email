@@ -77,8 +77,10 @@ export async function eventsFixture(
     );
     await bootstrapAdmin(users, auth, admin);
     const events = createEventStore(db, subscribers, {
-      emailAllowed: (email) =>
-        allowedDomain(email, options.domains?.allow ?? [], options.domains?.block ?? []),
+      emailRefusal: (email) =>
+        allowedDomain(email, options.domains?.allow ?? [], options.domains?.block ?? [])
+          ? null
+          : "The e-mail domain is blocklisted.",
       ...(options.exitThenTrigger ? { exitThenTrigger: options.exitThenTrigger } : {}),
       i18n: app.i18n,
     });

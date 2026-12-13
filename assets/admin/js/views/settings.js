@@ -32,7 +32,8 @@ const smtpTemplates = {
 const lineKeys = [
   'app.from_email', 'privacy.domain_blocklist', 'privacy.domain_allowlist',
   'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns',
-  'sources.private_hosts',
+  'sources.private_hosts', 'validation.disposable_lists', 'validation.known_providers',
+  'validation.dns_servers',
 ];
 
 function isDummy(pwd) {

@@ -30,6 +30,7 @@ One iglo.email process serves several independent projects: newsletters, product
 - **Unsubscribe:** one-click unsubscribe headers and public preference pages.
 - **Webhooks:** outbound events signed with `X-Iglo-Email-Signature`.
 - **Bounces and sending:** Amazon SES is the only sending and bounce provider. Its bounce notifications arrive through one SNS topic for the instance and are routed to the project that sent the message.
+- **Address validation:** one place for every app to ask whether an address is worth storing or sending to: `POST /api/validate` (and `/batch`, MCP `validate_email`) checks the syntax, the instance's block and allow rules for addresses and whole domains, disposable-domain lists refreshed hourly, the domain's MX (or A/AAAA) records, and hard bounces and complaints in any project. Every send and new subscriber in every project goes through the same checks, so an address or domain blocked once (`POST /api/address-rules`) gets nothing from any project (test sends you type yourself are not checked). See [Address validation](#address-validation).
 - **Media:** uploads kept in each project's directory.
 - **Admin UI and public pages:** a server-rendered admin UI at `/admin` on each project's host, the instance pages (Projects, Sending, Settings, Logs, Account) at `/admin/instance` on the instance host, and public subscription, unsubscribe and archive pages.
 - **API:** listmonk's HTTP API contract for the endpoints it ports, native endpoints for what listmonk lacks, the OpenAPI document at `/api/openapi.json`, and an MCP endpoint at `/api/mcp`, all per project. The differences from listmonk are listed in [docs/design/07-api-and-ui.md](docs/design/07-api-and-ui.md).
@@ -66,6 +67,30 @@ claude mcp add --transport http iglo-email https://<project-host>/api/mcp --head
 ```
 
 Do not commit a `.mcp.json` that holds a real token: Claude Code expands `${VAR}` references in `headers`, so the token can come from the environment. Create the API user for the agent on the Users page of the project it works on, with only the permissions it needs, as [operations](docs/operations.md#mcp-model-context-protocol) recommends; the bootstrap variables for the first API user are in [operations](docs/operations.md#environment-variables).
+
+## Address validation
+
+Turn it on once on the instance Settings page (the Address validation card, `validation.enabled`); the address rules work whether it is on or off. Then an app checks an address with an API user that holds `addresses:validate`:
+
+```sh
+curl -u "<api-user>:<token>" -H 'Content-Type: application/json' \
+  -d '{"email":"someone@example.com"}' https://<project-host>/api/validate
+```
+
+```json
+{"data":{"email":"someone@example.com","address":"someone@example.com","valid":false,
+ "reasons":["no_mail_server"],"rule":null,"known_provider":false,
+ "checks":{"syntax":"pass","rule":"pass","project_domain_policy":"pass","disposable":"pass","history":"pass","dns":"fail"}}}
+```
+
+`POST /api/validate/batch` takes `{"emails": [...]}` (at most 100) and answers the verdicts in order. Reasons: `invalid_syntax`, `blocked`, `project_domain_policy`, `disposable`, `no_mail_server`, `hard_bounced`, `complained`, `subscriber_blocklisted`. Block an address or a whole domain (and its subdomains) for every project with `address_rules:manage`:
+
+```sh
+curl -u "<api-user>:<token>" -H 'Content-Type: application/json' \
+  -d '{"value":"example.com","note":"spam source"}' https://<project-host>/api/address-rules
+```
+
+`"action":"allow"` instead trusts a domain past the disposable and DNS checks, or an address past every check. `GET /api/address-rules` lists them and `DELETE /api/address-rules/<id>` removes one. Sends never wait for DNS: a refused recipient is skipped with `skip_reason` `address_rejected:<reason>`, and `POST /api/tx` answers that send as `skipped`. The checks and their order are in [D206](docs/design/09-decisions.md#d206-address-validation-one-policy-for-every-project-instance-wide-rules-b186-owner-request-2026-12-13).
 
 ## Supported platforms
 

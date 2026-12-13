@@ -192,7 +192,7 @@ async function conflictOf(
   if (!options.emailAllowed(moved)) {
     throw new SourceError(
       "permanent",
-      `The address holder's user ${holder.external_id} moved to a blocklisted domain`,
+      `The address holder's user ${holder.external_id} moved to a blocklisted domain or an address the address rules refuse`,
     );
   }
   return { kind: "moved", holder, email: moved };
@@ -226,7 +226,7 @@ export async function planRecipient(
   if (newAddress && !options.emailAllowed(email)) {
     throw new SourceError(
       "permanent",
-      `The source user ${userId}'s address is in a blocklisted domain`,
+      `The source user ${userId}'s address is in a blocklisted domain or refused by the address rules`,
     );
   }
   return { kind: "present", userId, recipient, email, name, current, conflict };
@@ -264,13 +264,13 @@ export function applyRecipient(
   if (!repoint && now?.email !== email && !emailAllowed(email)) {
     throw new SourceError(
       "permanent",
-      `The source user ${userId}'s address is in a blocklisted domain`,
+      `The source user ${userId}'s address is in a blocklisted domain or refused by the address rules`,
     );
   }
   if (conflict.kind === "moved" && !emailAllowed(conflict.email)) {
     throw new SourceError(
       "permanent",
-      `The address holder's user ${conflict.holder.external_id} moved to a blocklisted domain`,
+      `The address holder's user ${conflict.holder.external_id} moved to a blocklisted domain or an address the address rules refuse`,
     );
   }
   /**
