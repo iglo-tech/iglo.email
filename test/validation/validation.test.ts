@@ -692,6 +692,28 @@ test("the public form answers a rule-blocked address as any other at a refused d
     rule: { id: domain.id, kind: "domain" },
     checks: { dns: "skip" },
   });
+  // An address allowed under that blocked domain stays the operator's word (D206): accepted and
+  // stored, while the rest of the domain is still refused.
+  const vip = await call<{ id: number }>(PRIMARY, "POST", "/api/address-rules", {
+    value: "vip@shut.test",
+    action: "allow",
+  });
+  expect(await validate(PRIMARY, "vip@shut.test")).toMatchObject({
+    valid: true,
+    reasons: [],
+    rule: { id: vip.id, kind: "address", action: "allow" },
+    checks: { rule: "pass" },
+  });
+  expect(await subscribe("vip@shut.test")).toMatchObject({ status: 200 });
+  expect(await subscribe("other@shut.test")).toMatchObject(refused);
+  const stored = await call<{ results: Array<{ email: string }> }>(
+    PRIMARY,
+    "GET",
+    "/api/subscribers?per_page=all",
+  );
+  const storedEmails = stored.results.map((row) => row.email);
+  expect(storedEmails).toContain("vip@shut.test");
+  expect(storedEmails).not.toContain("other@shut.test");
   // Under an allowed domain (no mail server here), a blocked address is trusted like the others
   // there: still blocked, answered silently.
   await call(PRIMARY, "POST", "/api/address-rules", { value: "open.test", action: "allow" });
