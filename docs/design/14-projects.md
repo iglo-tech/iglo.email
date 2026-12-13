@@ -148,7 +148,7 @@ A new key must be classified in this table when it is added.
 |---|---|
 | `smtp` (all servers, DKIM, test pools) | `app.root_url` (read-only, derived from the hostname) |
 | `messaging.max_send_rate` | `app.site_name`, `app.site_url`, `app.favicon_url`, `app.logo_url`, `app.from_email` |
-| `ses.api_region`, `ses.api_access_key_id`, `ses.api_secret_access_key` (new; the secret is masked, [section 7](#ses-account-and-capacity-planning)) | `app.max_send_errors` |
+| `ses.api_region`, `ses.api_access_key_id`, `ses.api_secret_access_key` (new; the secret is masked, [section 7](#ses-account-and-capacity-planning)); `ses.cost_per_1000`, `ses.warning_bounce_rate`, `ses.warning_complaint_rate`, `ses.events_stale_hours`, `ses.events_retention_days` (new, [D207](09-decisions.md#d207-ses-events-make-the-deliverability-statistics-b187-2026-12-13)) | `app.max_send_errors` |
 | `bounce.enabled`, `bounce.webhooks_enabled`, `bounce.ses_enabled`, `bounce.ses_topic_arns`, inert provider keys (`bounce.azure`, `bounce.sendgrid_*`, `bounce.postmark`, `bounce.forwardemail`, `bounce.lettermint`, `bounce.mailboxes`) | `bounce.actions` |
 | `security.trusted_proxies`, `security.session_duration`, `security.oidc` | `security.captcha`, `security.trusted_urls`, `security.public_rate_limit` |
 | `app.check_updates`, `app.cache_slow_queries`, `app.cache_slow_queries_interval`, `maintenance.db` | `app.enable_public_archive`, `app.enable_public_subscription_page`, `app.show_optin_page`, `app.enable_public_archive_rss_content`, `app.send_optin_confirmation`, `app.notify_emails`, `app.lang` |

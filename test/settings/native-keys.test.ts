@@ -104,6 +104,12 @@ function changed(list: number): Record<string, Record<string, unknown>> {
       "validation.disposable_lists": ["https://lists.example.test/disposable.txt"],
       "validation.known_providers": ["mail.example.test"],
       "validation.dns_servers": ["127.0.0.1:5353"],
+      // B191 (D207): the SES message log; fractions stay fractions.
+      "ses.cost_per_1000": 0.12,
+      "ses.warning_bounce_rate": 3.5,
+      "ses.warning_complaint_rate": 0.05,
+      "ses.events_stale_hours": 12,
+      "ses.events_retention_days": 60,
     },
   };
 }

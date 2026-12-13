@@ -565,6 +565,7 @@ above has the same settings for nginx.
    without a token and fails the step, naming the collection, when anything comes back
    ([D172](design/09-decisions.md#d172-sequences-and-conditions-on-a-source-b150c-lead-2026-11-25)).
 4. **Health probe.** `GET /health` answers `200` with `{"data":true}` and needs no credential.
+   Its `X-Iglo-Email-Ses-Events` header tells whether SES events are arriving ([SES events and deliverability](#ses-events-and-deliverability)).
 5. **One container per volume.** Each data directory has one server ([one process per data
    directory](#one-process-per-data-directory)). A rolling deploy that starts the new container
    before the old one stops fails on the lock; stop the old one first.
@@ -1078,8 +1079,8 @@ and bounce provider (D89).
    Edit under Feedback notifications. Set the Bounce and Complaint feedback to the topic, and tick
    "Include original email headers" under each so a bounce can be matched to the campaign (without
    them it is matched by address). With a configuration
-   set, add an event destination for Bounce and Complaint events to the topic instead. Other event
-   types (Delivery, Send) are refused with 400 and do nothing, so do not publish them to this topic.
+   set, add an event destination to the topic instead; to fill the deliverability statistics, give
+   it every event type but Open and Click ([SES events and deliverability](#ses-events-and-deliverability)).
 3. **Turn it on** on the instance Settings page under Bounces (bounce processing, webhooks, the
    Amazon SES switch, and the allowed topic ARNs), or with the `instance` session of
    [Settings](#settings-instance-and-project). The bounce actions stay each project's, under its
@@ -1150,6 +1151,99 @@ B186 ([D206](design/09-decisions.md#d206-address-validation-one-policy-for-every
 - **What a refused address does:** a send is `skipped` with `skip_reason` `address_rejected:<reason>` (a campaign's skipped list shows the same reason); an API create answers `400 The e-mail address is not accepted (<reason>).` (one with status `blocklisted` is not checked); an import skips the line and names the reason in its log (a blocklist import is not checked: it records every line); the public form answers 400 with its usual "invalid e-mail" message, except for an address blocked by an address rule, which gets the answer any other address at its domain would get: the usual success when the domain passes (nothing is stored), "invalid e-mail" when the domain itself is refused. So the form does not tell a visitor whom you blocked. Test sends of campaigns and steps are not checked.
 - **Correcting a bounced address:** a bounce of a transactional or sequence send stays with the address it went to. A campaign bounce stays with the subscriber, so once you correct the subscriber's address the new one still counts as hard-bounced. Delete that subscriber's bounces (`DELETE /api/bounces/:id`, or the Bounces tab), or add an allow rule for the new address.
 - **Permissions:** `addresses:validate` for `/api/validate`, `address_rules:get` and `address_rules:manage` for the rules. A project's API user with `address_rules:manage` changes what every project sends.
+
+## SES events and deliverability
+
+With a configuration set's event destination, SES reports every message's life to the same SNS
+topic and endpoint as the bounces: sent, delayed, delivered, bounced, complained, rejected, failed
+to render, and an unsubscribe through SES's own subscription management. iglo.email keeps one row
+per SES message in the project that sent it, with each event on its timeline, and answers the
+statistics through the API and MCP (`/api/deliverability/*`, the `bounces:get` permission, [D207](design/09-decisions.md#d207-ses-events-make-the-deliverability-statistics-b187-2026-12-13)).
+Bounces and complaints are still recorded and acted on as in [Amazon SES bounces](#amazon-ses-bounces).
+
+**What to set up in AWS** (one time, in the identity's region; this changes the AWS account, so the
+owner does it):
+
+1. **The topic and the endpoint** of [Amazon SES bounces](#amazon-ses-bounces), steps 1, 3 and 4.
+   The same topic and subscription carry every event type; do not create a second one.
+2. **A configuration set** (SES > Configuration sets > Create set), for example `iglo-email`.
+3. **An event destination** on it (Event destinations > Add destination): destination type Amazon
+   SNS, the topic of step 1, and the event types Sends, Deliveries, Hard bounces, Complaints,
+   Rejects, Delivery delays, Rendering failures and Subscriptions. **Leave Opens and Clicks off**:
+   they turn on SES's own link rewriting and pixel ([step 5 of Sending with Amazon SES](#sending-with-amazon-ses)),
+   and iglo.email counts opens and clicks with its own tracking anyway. With the CLI:
+
+   ```sh
+   aws sesv2 create-configuration-set --configuration-set-name iglo-email
+   aws sesv2 create-configuration-set-event-destination --configuration-set-name iglo-email \
+     --event-destination-name iglo-email-events --event-destination '{"Enabled":true,
+       "MatchingEventTypes":["SEND","DELIVERY","BOUNCE","COMPLAINT","REJECT","DELIVERY_DELAY",
+       "RENDERING_FAILURE","SUBSCRIPTION"],
+       "SnsDestination":{"TopicArn":"arn:aws:sns:eu-west-1:123456789012:ses-bounces"}}'
+   ```
+
+4. **Send through it**: add `X-SES-CONFIGURATION-SET: iglo-email` to the SMTP server's custom
+   headers ([Sending with Amazon SES](#sending-with-amazon-ses), step 5). Mail sent without the
+   header produces only the identity's bounce and complaint notifications.
+5. **Turn off the identity's own feedback notifications** (Identities > your domain > Notifications)
+   once the event destination carries bounces and complaints. Otherwise SES sends each bounce and
+   complaint twice, as two SNS messages, and Bounces records it twice, which reaches a subscriber's
+   bounce threshold sooner. The deliverability statistics count a message's bounce once either way.
+6. **Check it**: send to `success@simulator.amazonses.com` and `bounce@simulator.amazonses.com`,
+   then `GET /api/deliverability/messages`: each message shows `sent`, then `delivered` or
+   `bounced`, and `GET /api/deliverability/ingestion` shows the time of the last event.
+
+**What is counted.**
+
+- **Sent, delivered, bounced (hard or soft), complained, rejected, delayed, failed** come from SES's
+  events, one status per message that only moves forward (a complaint after a delivery leaves the
+  message `complained`). A soft bounce is a transient bounce; SES's `5.4.4` transient bounce is hard,
+  as it is for bounce actions.
+- **Opened and clicked come from iglo.email's own tracking** (the pixel and the redirect), for
+  transactional mail and sequence steps always, and for campaigns only with
+  `privacy.individual_tracking` on, because an anonymous view names no message. SES Open and Click
+  events, if a destination publishes them anyway, appear on the message's timeline and are counted
+  nowhere, and with `privacy.disable_tracking` they are dropped. An open that arrives before SES's
+  first event for the message (within a second or so of sending) is not counted on the message.
+- **Estimated cost** is sent × `ses.cost_per_1000` / 1000 (default $0.10 per 1,000), SES's outbound
+  price without attachments or dedicated IPs.
+- **Reputation** is the hard-bounce rate (hard bounces / sent) and the complaint rate (complaints /
+  sent) over the last 7 days, the level AWS reviews at: **review** at 5% and 0.1%, **possible
+  pause** at 10% and 0.5%. Below 100 messages a rate is shown but its level stays `ok`. The account
+  reputation adds up every project, as SES does.
+- Messages SES reports that no project sent (another application on the same topic) are answered
+  `200` and recorded nowhere.
+
+**Settings** (instance, on the instance Settings page or `/api/instance/settings`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ses.cost_per_1000` | `0.1` | Dollars per 1,000 messages for the estimate, 0 to 1000 |
+| `ses.warning_bounce_rate` | `4` | Hard-bounce rate in percent that raises a warning, 0.01 to 100 |
+| `ses.warning_complaint_rate` | `0.08` | Complaint rate in percent that raises a warning, 0.001 to 100 |
+| `ses.events_stale_hours` | `24` | Hours without an event before the feed counts as stale, 1 to 720 |
+| `ses.events_retention_days` | `90` | Days a message and its events are kept, 1 to 400 |
+
+**Warning webhook.** When a project's 7-day hard-bounce or complaint rate reaches its warning
+threshold (with at least 100 messages sent), the project queues a signed `reputation.warning`
+webhook ([Outbound webhooks](#outbound-webhooks)) once. It fires again only after the rate has gone
+back under the threshold and crossed it again. The payload's `reputation` has `metric` (`bounce` or
+`complaint`), `rate`, `count`, `sent`, the three thresholds, `level` and the window's `from` and `to`.
+Subscribe a webhook to `reputation.warning` in each project that should alert.
+
+**Ingestion health.** `GET /api/deliverability/ingestion` answers the time of the last event and
+whether the feed is stale. `/health` stays `200` with `{"data":true}` and adds a header,
+`X-Iglo-Email-Ses-Events`: `none` before any event, `fresh <time>` or `stale <time>` (the latest
+project's last event). A monitor can alert on `stale` without failing the health check: a quiet
+night of sending is not an outage.
+
+**Retention and privacy.** Messages and their events are deleted `ses.events_retention_days` after
+the message was sent, by the retention loop ([Retention](#retention)). Deleting a subscriber
+deletes the messages to their address. Event details keep the provider's diagnostic text with any
+email address replaced by `[address]`; the IP address of an open, a click or a complaint is never kept.
+
+**CSV export.** `GET /api/deliverability/export` takes the message log's filters and streams up to
+1,000,000 rows as CSV. A cell that a spreadsheet would read as a formula starts with `'`.
 
 ## Uploads
 
@@ -1870,7 +1964,7 @@ the request ends, and any left by a killed server when it next starts.
 
 ## Retention
 
-These run by themselves and have no settings
+These run by themselves and, but for the SES events, have no settings
 ([D70](design/09-decisions.md#d70-send-history-is-kept-and-its-bodies-are-dropped-retention-shares-one-paced-loop)):
 
 | What | When | What stays |
@@ -1879,6 +1973,7 @@ These run by themselves and have no settings
 | Finished webhook deliveries | 30 days after their last change | Pending deliveries, always |
 | The message body of a finished send | 30 days after the send was created | The row, its links, and all analytics |
 | Events | 400 days after receipt | Newer events |
+| SES messages and their events ([D207](design/09-decisions.md#d207-ses-events-make-the-deliverability-statistics-b187-2026-12-13)) | `ses.events_retention_days` (90) after the message was sent | Newer messages |
 
 Sessions, deliveries, send bodies and events share one loop that takes at most 100 rows from one
 of them, then pauses 250 ms, so a large expired backlog never holds back a send. The loop clears about 380 rows a second in

@@ -148,6 +148,8 @@ export default defineConfig({
         "src/bounces/ses.ts", // SNS message JSON
         "src/campaigns/input.ts", // request body JSON
         "src/campaigns/render.ts", // archive metadata JSON
+        "src/deliverability/events.ts", // SES event JSON
+        "src/deliverability/store.ts", // stored event detail JSON and SQL rows
         "src/campaigns/routes.ts", // request body JSON
         "src/campaigns/runner/runner.ts", // stored subscriber attributes JSON
         "src/campaigns/store.ts", // stored campaign JSON columns
@@ -424,6 +426,7 @@ export default defineConfig({
         "src/bounces/store.ts", // SQL rows
         "src/campaigns/runner/store.ts", // SQL rows
         "src/campaigns/store.ts", // SQL rows
+        "src/deliverability/store.ts", // SQL rows
         "src/events/store.ts", // SQL rows
         "src/lists/references.ts", // SQL rows
         "src/lists/store.ts", // SQL rows and stored tags JSON
@@ -457,6 +460,7 @@ export default defineConfig({
         "src/bounces/ses.ts", // SNS message JSON
         "src/campaigns/input.ts", // request body JSON
         "src/campaigns/render.ts", // stored archive metadata JSON
+        "src/deliverability/events.ts", // SES event JSON
         "src/campaigns/routes.ts", // request body JSON and stored JSON columns
         "src/events/aggregate.ts", // aggregate result from a row
         "src/events/input.ts", // event request body JSON

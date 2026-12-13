@@ -46,6 +46,7 @@ import externalSequences from "@/migrations/0037_external_sequences.sql" with { 
 import streamRetrySource from "@/migrations/0038_source_stream_retry_source.sql" with { type: "text" };
 import customJsUnreviewed from "@/migrations/0039_custom_js_unreviewed.sql" with { type: "text" };
 import sourceConnector from "@/migrations/0040_source_connector.sql" with { type: "text" };
+import sesEvents from "@/migrations/0041_ses_events.sql" with { type: "text" };
 import instanceRegistry from "@/migrations/instance/0001_registry.sql" with { type: "text" };
 import adminAccount from "@/migrations/instance/0002_admin_account.sql" with { type: "text" };
 import instanceSettings from "@/migrations/instance/0003_settings.sql" with { type: "text" };
@@ -100,6 +101,7 @@ export const productionMigrations: ReadonlyArray<Migration> = [
   { version: 38, sql: streamRetrySource },
   { version: 39, sql: customJsUnreviewed },
   { version: 40, sql: sourceConnector },
+  { version: 41, sql: sesEvents },
 ];
 
 /** The instance database's own manifest (D142, 14-projects section 1), applied by the same runner. */

@@ -17,6 +17,8 @@ import {
 import type { SnsClient } from "@/bounces/ses";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
+import { parseSesEvent } from "@/deliverability/events";
+import type { SesEvent } from "@/deliverability/events";
 import type { TestSendRecord } from "@/messaging/test-sends";
 import type { PageSite } from "@/public/layout";
 import { publicNotFound } from "@/public/message";
@@ -44,6 +46,8 @@ export interface SesNotice {
   key: string;
   expiresAt: Date;
   events: Array<BounceEvent>;
+  /** B187 (D207): the SES event for the message log, of any type; null when it names no SES message. */
+  ses?: SesEvent | null;
   /**
    * B149b r1/r2 (D165): true once the instance has served several projects, even with one left.
    * The events act only on the subscriber their own send or delivery names: no address fallback,
@@ -65,6 +69,8 @@ export function createSesProject(deps: {
   db: Database;
   store: Pick<BounceStore, "claims" | "pruneReceipts" | "receive" | "testOf" | "record">;
   logger: ErrorLogger;
+  /** B187 (D207): the project's message log, written in the receipt's transaction. */
+  deliverability?: { receive(event: SesEvent): void };
 }): SesProject {
   const { db, store, logger } = deps;
   /**
@@ -111,6 +117,9 @@ export function createSesProject(deps: {
         // SNS delivers at least once: a repeated message is recorded once.
         if (!store.receive(notice.key, notice.expiresAt)) {
           return;
+        }
+        if (notice.ses) {
+          deps.deliverability?.receive(notice.ses);
         }
         for (const event of notice.events) {
           const test = store.testOf(event);
@@ -174,7 +183,7 @@ const invalidData = (c: RequestContext) =>
  */
 function routeOf(
   projects: ReadonlyArray<SesProject>,
-  events: Array<BounceEvent>,
+  events: ReadonlyArray<Pick<BounceEvent, "messageId" | "campaignUuid" | "subscriberUuid">>,
   several: boolean,
 ): SesProject | undefined {
   if (!several) {
@@ -264,16 +273,27 @@ export function registerSesRoute(
       throw invalidData(c);
     }
     const now = clock.now();
-    const events = sesEvents(message.Message ?? "", now);
-    if (!events) {
-      throw invalidData(c);
+    // B187 (D207): every SES event type is read for the message log; Bounce and Complaint are also
+    // bounces, recorded and acted on as before. A notice that is neither an SES event nor a bounce is
+    // refused, as upstream refuses every other type.
+    const ses = parseSesEvent(message.Message ?? "", now);
+    let events: Array<BounceEvent> = [];
+    if (!ses || ses.type === "Bounce" || ses.type === "Complaint") {
+      const bounces = sesEvents(message.Message ?? "", now);
+      if (!bounces) {
+        throw invalidData(c);
+      }
+      events = bounces;
     }
     const projects = deps.projects();
     const several = projects.length > 1 || deps.servedSeveral();
-    const project = routeOf(projects, events, several);
+    const project = routeOf(projects, events.length ? events : ses ? [ses] : [], several);
     if (!project) {
-      // Accepted, so SNS does not retry a notice that would match nothing again.
-      logger.attention(`${UNMATCHED_NOTICE}: SNS message ${id}`, UNMATCHED_NOTICE);
+      // Accepted, so SNS does not retry a notice that would match nothing again. Only a bounce or
+      // complaint is worth a line: another sender's deliveries and opens on the topic are not.
+      if (events.length) {
+        logger.attention(`${UNMATCHED_NOTICE}: SNS message ${id}`, UNMATCHED_NOTICE);
+      }
       return ok(true);
     }
     // The receipt outlasts the last moment the message verifies (its Timestamp plus the age
@@ -283,6 +303,7 @@ export function registerSesRoute(
       key: `sns:${id}`,
       expiresAt: new Date(sent + SNS_MAX_AGE_MS + 1000),
       events,
+      ses,
       ownRecord: several,
     });
     return ok(true);

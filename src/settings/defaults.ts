@@ -45,6 +45,15 @@ export const defaults = {
   "ses.api_region": "",
   "ses.api_access_key_id": "",
   "ses.api_secret_access_key": "",
+  // Native (B187, D207): the SES message log. The estimated cost of 1,000 messages in dollars; the
+  // bounce and complaint rates (percent of messages sent, over the trailing 7 days) at which a
+  // project queues `reputation.warning`; how many hours without an SES event make ingestion stale;
+  // and how many days messages and their events are kept.
+  "ses.cost_per_1000": 0.1,
+  "ses.warning_bounce_rate": 4,
+  "ses.warning_complaint_rate": 0.08,
+  "ses.events_stale_hours": 24,
+  "ses.events_retention_days": 90,
   // Native: refuse webhook targets outside public unicast, checked after DNS resolution. On by
   // default (D122). Migration 24 turns a stored false on once, and an operator's later false is kept.
   "webhooks.block_private_addresses": true,

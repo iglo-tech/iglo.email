@@ -143,6 +143,21 @@ const strings = new Set([
 for (const key of strings) {
   shapes[key] = [""];
 }
+/**
+ * B187 (D207): a number that may have a fraction. Every other numeric setting binds as Go's int64,
+ * as upstream's; these native keys are a cost in dollars and rates in percent.
+ */
+const floatShape = Symbol("float");
+/** A stored or cloned fraction is raw JSON (src/settings/json.ts), which keeps its digits. */
+const floatValue = (value: unknown) =>
+  typeof value === "number"
+    ? value
+    : value && typeof value === "object" && "rawJSON" in value
+      ? Number(value.rawJSON)
+      : Number.NaN;
+for (const key of ["ses.cost_per_1000", "ses.warning_bounce_rate", "ses.warning_complaint_rate"]) {
+  shapes[key] = floatShape;
+}
 function zero(shape: any): any {
   if (shape === null || Array.isArray(shape)) {
     return null;
@@ -230,6 +245,10 @@ function bind(value: unknown, shape: any, previous: any = zero(shape)): any {
   // Before the null rule below: a scalar value has no zero to fall back to, so null is refused.
   if (shape === scalarShape) {
     return jsonScalar(value);
+  }
+  if (shape === floatShape) {
+    const number = floatValue(value);
+    return Number.isFinite(number) ? number : fail();
   }
   if (value === null) {
     return shape === null ||
@@ -713,6 +732,33 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
     return fail(
       "Invalid SES API settings: set the region, the access key ID and the secret access key together.",
     );
+  }
+  // B187 (D207): the SES message log's cost estimate, warning rates, staleness and retention.
+  const between = (key: string, min: number, max: number, integer: boolean) => {
+    const value = floatValue(next[key]);
+    next[key] = value;
+    return (
+      typeof value === "number" &&
+      Number.isFinite(value) &&
+      value >= min &&
+      value <= max &&
+      (!integer || Number.isInteger(value))
+    );
+  };
+  if (!between("ses.cost_per_1000", 0, 1000, false)) {
+    return fail("Invalid ses.cost_per_1000: use a number of dollars between 0 and 1000.");
+  }
+  if (!between("ses.warning_bounce_rate", 0.01, 100, false)) {
+    return fail("Invalid ses.warning_bounce_rate: use a percentage between 0.01 and 100.");
+  }
+  if (!between("ses.warning_complaint_rate", 0.001, 100, false)) {
+    return fail("Invalid ses.warning_complaint_rate: use a percentage between 0.001 and 100.");
+  }
+  if (!between("ses.events_stale_hours", 1, 720, true)) {
+    return fail("Invalid ses.events_stale_hours: use a whole number of hours between 1 and 720.");
+  }
+  if (!between("ses.events_retention_days", 1, 400, true)) {
+    return fail("Invalid ses.events_retention_days: use a whole number of days between 1 and 400.");
   }
   next["security.trusted_proxies"] = next["security.trusted_proxies"]
     .map((v: string) => trimSpace(v ?? ""))

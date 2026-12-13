@@ -12,6 +12,7 @@ export const webhookEvents = [
   "subscriber.deleted",
   "bounce.recorded",
   "send.failed",
+  "reputation.warning",
 ] as const;
 export type WebhookEvent = (typeof webhookEvents)[number];
 /** At most this many deliveries per event, and at most this many targets for the loop. */
