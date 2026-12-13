@@ -23,7 +23,7 @@ import type { Middleware, RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
 import type { Router } from "@/server/router";
 import { allowedDomain, sanitizeEmail } from "@/subscribers/email";
-import type { Verdict, VerifyOptions } from "@/validation/validator";
+import type { AddressPolicy } from "@/validation/policy";
 import type { SubscriberStore } from "@/subscribers/store";
 import { customJsHeld } from "@/settings/custom-js";
 
@@ -54,7 +54,7 @@ export function registerPublicRoutes(
      * B186 (D206): the project's address policy. The form checks the rules, the disposable lists
      * and DNS, never stored history, so its answer still never depends on stored subscribers.
      */
-    addresses?: { verify(email: string, options: VerifyOptions): Promise<Verdict> };
+    addresses?: Pick<AddressPolicy, "publicAnswer">;
   },
 ) {
   const message = (
@@ -141,21 +141,14 @@ export function registerPublicRoutes(
     if (!allowedDomain(address, settings.domainAllowlist, settings.domainBlocklist)) {
       throw new HttpError(400, t.T("subscribers.domainBlocklisted"));
     }
-    // An address rule is stored data about one person, so the form does not reveal it: a blocked
-    // address gets the answer an accepted one gets and nothing is written, as for a blocklisted
-    // subscriber. The other refusals (syntax, a domain, DNS) say nothing about a person (D206).
-    let silent = false;
-    if (deps.addresses) {
-      const verdict = await deps.addresses.verify(address, { history: false });
-      silent = verdict.rule?.kind === "address" && verdict.rule.action === "block";
-      const reasons = silent
-        ? verdict.reasons.filter((reason) => reason !== "blocked")
-        : verdict.reasons;
-      // One translated answer for every refusal: the reason is the operator's, not the visitor's.
-      if (reasons.length) {
-        throw new HttpError(400, t.T("globals.messages.invalidEmail"));
-      }
+    // The policy decides (D206): an address blocked by a rule is answered as an accepted one and
+    // nothing is written, as for a blocklisted subscriber. One translated answer for every
+    // refusal: the reason is the operator's, not the visitor's.
+    const answer = deps.addresses ? await deps.addresses.publicAnswer(address) : "accept";
+    if (answer === "refuse") {
+      throw new HttpError(400, t.T("globals.messages.invalidEmail"));
     }
+    const silent = answer === "silent";
     let name = trimSpace(rawName);
     if (!name) {
       name = must(address.split("@")[0], "address local part");

@@ -66,7 +66,7 @@ const bounceType = choice("soft", "hard", "complaint");
 const checkState = {
   ...choice("pass", "fail", "skip", "unknown"),
   description:
-    "skip: not run (off, trusted, or an earlier failure). unknown: DNS failed transiently, which counts as a pass.",
+    "skip: not run (off, trusted, an earlier failure, or for DNS an address literal such as a@[192.0.2.10]). unknown: DNS failed transiently, which counts as a pass.",
 };
 const webhookEvent = choice(
   "subscriber.unsubscribed",
@@ -1235,7 +1235,8 @@ export const schemas = {
       },
       known_provider: {
         ...boolean,
-        description: "Its domain is in validation.known_providers: no disposable or DNS check.",
+        description:
+          "Its domain, or a domain it is a subdomain of, is in validation.known_providers: no disposable or DNS check.",
       },
       checks: object({
         syntax: checkState,
