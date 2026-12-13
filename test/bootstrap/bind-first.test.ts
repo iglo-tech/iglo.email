@@ -102,20 +102,23 @@ async function seeded(receiverUrl: string): Promise<string> {
   return dataDir;
 }
 
-/** A webhook receiver the test owns; it counts every request it answers. */
+/** A webhook receiver the test owns; it counts only POSTs to its own unique path. */
 function receiver() {
   let hits = 0;
+  const path = `/hook/${crypto.randomUUID()}`;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch() {
-      hits++;
+    fetch(request) {
+      if (request.method === "POST" && new URL(request.url).pathname === path) {
+        hits++;
+      }
       return new Response("ok");
     },
   });
   cleanup.push(() => server.stop(true));
   return {
-    url: `http://127.0.0.1:${server.port}/hook`,
+    url: `http://127.0.0.1:${server.port}${path}`,
     get hits() {
       return hits;
     },
