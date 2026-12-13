@@ -65,7 +65,7 @@ try {
 
   const subscribers = createSubscriberStore(db, clock, createListReferences(db));
   const eventStore = createEventStore(db, subscribers, {
-    emailAllowed: () => true,
+    emailRefusal: () => null,
     i18n: createTranslation(),
   });
   const enrollments = createEnrollments(db, clock);

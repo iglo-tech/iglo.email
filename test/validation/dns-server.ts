@@ -7,6 +7,8 @@ export interface Zone {
   a?: Array<string>;
   /** 3: NXDOMAIN. 2: SERVFAIL (a transient failure). */
   rcode?: number;
+  /** Never answered, as a zone whose nameserver is down. */
+  silent?: boolean;
 }
 
 const TYPE_A = 1;
@@ -50,6 +52,9 @@ export function reply(query: Buffer, zones: ReadonlyMap<string, Zone>): Buffer |
   const type = query.readUInt16BE(offset);
   const question = query.subarray(12, offset + 4);
   const zone = zones.get(labels.join(".").toLowerCase());
+  if (zone?.silent) {
+    return null;
+  }
   const answers: Array<Buffer> = [];
   let rcode = zone ? (zone.rcode ?? 0) : 3;
   if (zone && rcode === 0) {

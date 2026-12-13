@@ -19,6 +19,11 @@ const docs = "https://listmonk.app/docs/roles-and-permissions";
 const risky = new Map([
   ["subscribers:sql_query", `${docs}/#subscriberssql_query`],
   ["users:manage", `${docs}/#:~:text=users:manage`],
+  // B186 (D206): address rules apply to every project of the instance.
+  [
+    "address_rules:manage",
+    "https://github.com/iglo-tech/iglo.email/blob/main/docs/operations.md#address-validation",
+  ],
 ]);
 /** The groups of upstream's permissions.json, by prefix; a native permission brings its own. */
 const groupOf = new Map([

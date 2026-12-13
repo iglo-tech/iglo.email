@@ -196,7 +196,8 @@ export function createImporter(deps: {
         say(`skipping line ${line}: ${i18n.T("subscribers.domainBlocklisted")}`);
         return;
       }
-      const verdict = deps.addresses?.check(email);
+      // A blocklist import suppresses: a refused address is exactly what it should record (D206).
+      const verdict = options.mode === "subscribe" ? deps.addresses?.check(email) : undefined;
       if (verdict && !verdict.valid) {
         say(`skipping line ${line}: ${rejectionMessage(verdict)}`);
         return;

@@ -118,7 +118,7 @@ export function startRuntime(options: {
       ? undefined
       : startOutbox({ db, clock, logger, sends, sender: emailer });
   const events = createEventStore(db, subscribers, {
-    emailAllowed: () => true,
+    emailRefusal: () => null,
     exitThenTrigger: enrollments.exitThenTrigger,
     i18n: createTranslation(),
   });

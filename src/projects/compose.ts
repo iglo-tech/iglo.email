@@ -966,7 +966,7 @@ export async function createProject(
       notify: notifier,
     });
     events = createEventStore(db, subscriberStore, {
-      emailAllowed: must(addressPolicy, "addressPolicy").allowed,
+      emailRefusal: must(addressPolicy, "addressPolicy").refusal,
       exitThenTrigger: enrollments.exitThenTrigger,
       i18n: app.i18n,
     });

@@ -15,6 +15,14 @@ const TTL_MS = 60 * 60 * 1000;
 const MAX_CACHED = 10_000;
 /** Lookups in flight at once; a batch of new domains waits for room instead of flooding DNS. */
 const MAX_IN_FLIGHT = 16;
+/** Checks waiting for room; past this a check answers `transient` at once (D206). */
+const MAX_WAITING = 64;
+/**
+ * The longest a caller waits for one check, room included. The resolver's own retries back off
+ * (5 s, 3 tries took about 30 s against a silent server), so a slow zone cannot hold every caller:
+ * past the deadline the answer is `transient`, a pass, and the lookup finishes on its own.
+ */
+const DEADLINE_MS = 10_000;
 
 /** Codes that say the domain, or the record type, does not exist: a real answer. */
 const ABSENT = new Set(["ENOTFOUND", "ENODATA", "NXDOMAIN", "ENONAME"]);
@@ -66,6 +74,15 @@ export function createMailDomainCheck(options: {
   let resolver: { servers: string; lookup: Lookup } | undefined;
   let inFlight = 0;
   const waiting: Array<() => void> = [];
+  /** Hands the slot to the next waiter, still counted, or frees it. */
+  const release = () => {
+    const next = waiting.shift();
+    if (next) {
+      next();
+    } else {
+      inFlight--;
+    }
+  };
   const pending = new Map<string, Promise<MailDomain>>();
 
   const current = (): Lookup => {
@@ -80,20 +97,54 @@ export function createMailDomainCheck(options: {
     return resolver.lookup;
   };
 
-  async function run(domain: string): Promise<MailDomain> {
+  /** One lookup in a slot; a check whose deadline passed while it waited gives its turn on. */
+  async function run(domain: string, expired: AbortSignal): Promise<MailDomain> {
     if (inFlight >= MAX_IN_FLIGHT) {
-      await new Promise<void>((resolve) => {
-        waiting.push(resolve);
+      if (waiting.length >= MAX_WAITING) {
+        return "transient";
+      }
+      // A caller whose deadline passes leaves the queue, so expired callers never fill it.
+      const turn = await new Promise<boolean>((resolve) => {
+        const take = () => {
+          expired.removeEventListener("abort", leave);
+          resolve(true);
+        };
+        const leave = () => {
+          const index = waiting.indexOf(take);
+          if (index !== -1) {
+            waiting.splice(index, 1);
+          }
+          resolve(false);
+        };
+        waiting.push(take);
+        expired.addEventListener("abort", leave, { once: true });
       });
+      if (!turn) {
+        return "transient";
+      }
+    } else {
+      inFlight++;
     }
-    inFlight++;
     try {
       return await lookUp(current(), domain);
     } catch {
       return "transient";
     } finally {
-      inFlight--;
-      waiting.shift()?.();
+      release();
+    }
+  }
+
+  /** `run`, or `transient` once the deadline passes; the lookup itself is not cut. */
+  async function bounded(domain: string): Promise<MailDomain> {
+    const deadline = new AbortController();
+    const timer = options.clock
+      .sleep(DEADLINE_MS, deadline.signal)
+      .then(() => "transient" as const)
+      .catch(() => "transient" as const);
+    try {
+      return await Promise.race([run(domain, deadline.signal), timer]);
+    } finally {
+      deadline.abort();
     }
   }
 
@@ -109,7 +160,7 @@ export function createMailDomainCheck(options: {
       if (running) {
         return running;
       }
-      const lookup = run(domain).then((result) => {
+      const lookup = bounded(domain).then((result) => {
         pending.delete(domain);
         // A transient answer is not kept: the next check asks again.
         if (result !== "transient") {

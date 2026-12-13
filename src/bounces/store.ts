@@ -218,12 +218,16 @@ export function createBounceStore(
       owner.bounceUnsubscribe(subscriber.id);
     }
   };
-  // B186 (D206): the hard bounces and complaints recorded for an address: its subscriber's, and
-  // those of unlinked sends to it. Rows that name neither say nothing of it. `CROSS JOIN` keeps
-  // SQLite starting from the sends (idx_sends_unlinked_to), not from every unlinked bounce.
+  // B186 (D206): the hard bounces and complaints recorded for an address. A subscriber's bounce
+  // counts for the subscriber's address only when its send went to that address (or it names no
+  // send), so correcting a bounced address does not carry the bounce over. Unlinked sends' bounces
+  // count by the send's address. `CROSS JOIN` keeps SQLite starting from the sends
+  // (idx_sends_unlinked_to), not from every unlinked bounce.
   const history = db.query<{ type: BounceType }, [string]>(
     `SELECT DISTINCT b.type FROM bounces b JOIN subscribers s ON s.id = b.subscriber_id
+       LEFT JOIN sends x ON x.id = b.send_id
        WHERE s.email = ?1 AND b.type IN ('hard', 'complaint')
+         AND (x.id IS NULL OR x.to_email = ?1 COLLATE NOCASE)
      UNION
      SELECT DISTINCT b.type FROM sends x CROSS JOIN bounces b ON b.send_id = x.id
        WHERE x.subscriber_id IS NULL AND x.to_email = ?1 COLLATE NOCASE

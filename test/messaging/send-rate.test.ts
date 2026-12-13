@@ -49,7 +49,6 @@ import { createSequenceStore } from "@/sequences/store";
 import { registerSequenceRoutes } from "@/sequences/routes";
 import { createTestSends } from "@/messaging/test-sends";
 import { createEventStore } from "@/events/store";
-import { allowedDomain } from "@/subscribers/email";
 import { startScheduler } from "@/scheduler/scheduler";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
@@ -332,7 +331,7 @@ async function createRateHarness(initialSettings: Record<string, unknown> = {}) 
   });
 
   const events = createEventStore(db, subscribers, {
-    emailAllowed: (email) => allowedDomain(email, [], []),
+    emailRefusal: () => null,
     exitThenTrigger: enrollments.exitThenTrigger,
     i18n: app.i18n,
   });

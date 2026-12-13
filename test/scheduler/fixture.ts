@@ -211,7 +211,7 @@ export async function schedulerFixture(
   const testSends = createTestSends(db, clock);
   const outbox = startOutbox({ db, clock, logger: app.logger, sends, sender: emailer });
   const events = createEventStore(db, subscribers, {
-    emailAllowed: (email) => allowedDomain(email, [], []),
+    emailRefusal: () => null,
     exitThenTrigger: enrollments.exitThenTrigger,
     i18n: app.i18n,
   });

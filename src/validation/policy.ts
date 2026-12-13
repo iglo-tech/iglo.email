@@ -1,7 +1,7 @@
 // Native (B186, D206): one project's view of address validation. Every place in a project that
-// admits an address (subscriber create and import, events, sources, sends, campaign pushes, step
-// tests) asks this one policy, which adds the project's own domain lists and subscriber status to
-// the instance's validation.
+// admits an address (subscriber create and import, events, sources, sends, campaign pushes) asks
+// this one policy, which adds the project's own domain lists and subscriber status to the
+// instance's validation. Test sends of campaigns and steps are not checked (D206).
 import { sanitizeEmail } from "@/subscribers/email";
 import type {
   AddressValidation,
@@ -58,6 +58,11 @@ export function createAddressPolicy(options: {
         : Promise.resolve(localVerdict(email, facts, verifyOptions.status === true)),
     /** Whether a new or changed address may be stored, without DNS (import, events, sources). */
     allowed: (email: string): boolean => check(email).valid,
+    /** Why the cheap checks refuse an address, as an API answers it; null when they accept it. */
+    refusal: (email: string): string | null => {
+      const verdict = check(email);
+      return verdict.valid ? null : rejectionMessage(verdict);
+    },
     /**
      * A send's skip reason for its destination, or null to send (`address_rejected:<reason>`). The
      * instance's checks only: the project's domain lists apply when an address is admitted, as in

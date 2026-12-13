@@ -161,7 +161,8 @@ export function createEventStore(
   db: Database,
   subscribers: SubscriberStore,
   options: {
-    emailAllowed: (email: string) => boolean;
+    /** Why the project's address policy refuses an address, or null (D206). */
+    emailRefusal: (email: string) => string | null;
     exitThenTrigger?: ExitThenTrigger;
     i18n: Translation;
   },
@@ -228,7 +229,7 @@ export function createEventStore(
     if (conflict) {
       throw conflict;
     }
-    const subscriber = subscribers.upsertForEvent(found, input.subscriber, options.emailAllowed);
+    const subscriber = subscribers.upsertForEvent(found, input.subscriber, options.emailRefusal);
     // B124 (D125): read once, after the upsert, so the address and ID the event leaves are the ones checked.
     const suppressed = input.grantLists.length > 0 && subscribers.suppressed(subscriber);
     const grants = input.grantLists.map((list) => grant(subscriber, list, suppressed));

@@ -470,6 +470,169 @@ test("an import skips refused lines and names why", async () => {
   expect(found.results.map((row) => row.email)).toEqual(["kept@good.test"]);
 });
 
+test("the public form hides address rules and history; a blocklist import records refused lines", async () => {
+  const list = await call<{ uuid: string }>(PRIMARY, "POST", "/api/lists", {
+    name: "form",
+    type: "public",
+    optin: "single",
+  });
+  const subscribe = (email: string) =>
+    request(port, PRIMARY, "/api/public/subscription", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, name: "P", list_uuids: [list.uuid] }),
+    });
+  const emails = async () =>
+    (
+      await call<{ results: Array<{ email: string; status: string }> }>(
+        PRIMARY,
+        "GET",
+        "/api/subscribers?per_page=all",
+      )
+    ).results;
+  // An address rule is stored data about a person: the answer is an accepted one, nothing stored.
+  await call(PRIMARY, "POST", "/api/address-rules", { value: "hidden@good.test" });
+  const hidden = await subscribe("hidden@good.test");
+  expect({ status: hidden.status, body: await hidden.json() }).toEqual({
+    status: 200,
+    body: { data: { has_optin: false } },
+  });
+  // History is not asked either: an address that bounced elsewhere is taken like any other.
+  expect((await subscribe("bounced@good.test")).status).toBe(200);
+  // A domain rule says nothing about a person and is refused visibly, with the form's one
+  // translated message whatever the reason.
+  const domain = await subscribe("p@mail.blocked.test");
+  expect({ status: domain.status, body: await domain.json() }).toMatchObject({
+    status: 400,
+    body: { message: "Invalid email." },
+  });
+  const stored = (await emails()).map((row) => row.email);
+  expect(stored).toContain("bounced@good.test");
+  expect(stored).not.toContain("hidden@good.test");
+
+  // An event names its address's refusal like the subscriber API does.
+  const refusedEvent = await api(
+    port,
+    PRIMARY,
+    must(keys.get(PRIMARY)),
+    "POST",
+    "/api/subscriber-events",
+    {
+      subscriber: { email: "event@burner.test" },
+      name: "order_paid",
+    },
+  );
+  expect({ status: refusedEvent.status, message: JSON.parse(refusedEvent.text).message }).toEqual({
+    status: 400,
+    message: "The e-mail address is not accepted (disposable).",
+  });
+  // An API subscriber written as blocklisted is a suppression, not checked.
+  const suppressed = await api(port, PRIMARY, must(keys.get(PRIMARY)), "POST", "/api/subscribers", {
+    email: "suppressed@burner.test",
+    name: "S",
+    status: "blocklisted",
+    lists: [],
+  });
+  expect(suppressed.status).toBe(200);
+
+  // A blocklist import suppresses: the lines the policy refuses are exactly what it must record.
+  expect(
+    (await api(port, PRIMARY, must(keys.get(PRIMARY)), "DELETE", "/api/import/subscribers")).status,
+  ).toBe(200);
+  const form = new FormData();
+  form.append("params", JSON.stringify({ mode: "blocklist", delim: ",", lists: [] }));
+  form.append(
+    "file",
+    new File(["email,name\nsuppress@burner.test,B\nhidden@good.test,H\n"], "block.csv"),
+  );
+  const started = await request(port, PRIMARY, "/api/import/subscribers", {
+    method: "POST",
+    headers: { authorization: must(keys.get(PRIMARY)) },
+    body: form,
+  });
+  expect(started.status).toBe(200);
+  await eventually(
+    "blocklist import finished",
+    async () => {
+      const state = await call<{ status: string }>(PRIMARY, "GET", "/api/import/subscribers");
+      return state.status === "finished" || state.status === "failed" ? state : undefined;
+    },
+    30_000,
+  );
+  const blocklisted = (await emails()).filter((row) => row.status === "blocklisted");
+  expect(blocklisted.map((row) => row.email)).toEqual(
+    expect.arrayContaining(["suppress@burner.test", "hidden@good.test"]),
+  );
+});
+
+test("a corrected address does not inherit its send's bounce", async () => {
+  const subscriber = await call<{ id: number }>(PRIMARY, "POST", "/api/subscribers", {
+    email: "typo@good.test",
+    name: "Typo",
+    status: "enabled",
+    lists: [],
+  });
+  const templates = await call<Array<{ id: number; type: string }>>(
+    PRIMARY,
+    "GET",
+    "/api/templates",
+  );
+  await call(PRIMARY, "POST", "/api/tx", {
+    subscriber_emails: ["typo@good.test"],
+    template_id: must(templates.find((item) => item.type === "tx")).id,
+    async: true,
+  });
+  const sends = await call<{ results: Array<{ uuid: string; to_email: string }> }>(
+    PRIMARY,
+    "GET",
+    "/api/sends?per_page=100",
+  );
+  const send = must(sends.results.find((row) => row.to_email === "typo@good.test"));
+  await call(PRIMARY, "POST", "/webhooks/bounce", {
+    send_uuid: send.uuid,
+    type: "hard",
+    source: "test",
+  });
+  expect((await validate(TWO, "typo@good.test")).reasons).toEqual(["hard_bounced"]);
+  await call(PRIMARY, "PUT", `/api/subscribers/${subscriber.id}`, {
+    email: "fixed@good.test",
+    name: "Typo",
+    status: "enabled",
+    lists: [],
+  });
+  // The send went to the old address; the corrected one never bounced.
+  expect((await validate(TWO, "fixed@good.test")).valid).toBe(true);
+});
+
+test("the new permissions: a role without them gets 403", async () => {
+  const made = async (path: string, body: unknown) => {
+    const response = await api(port, PRIMARY, must(keys.get(PRIMARY)), "POST", path, body);
+    expect({ path, status: response.status }).toEqual({ path, status: 200 });
+    return asBody<{ data: { id: number; password?: string } }>(JSON.parse(response.text)).data;
+  };
+  const role = await made("/api/roles/users", {
+    name: "b186-readonly",
+    permissions: ["address_rules:get"],
+  });
+  const user = await made("/api/users", {
+    username: "b186-readonly",
+    type: "api",
+    status: "enabled",
+    user_role_id: role.id,
+  });
+  const reader = `Basic ${btoa(`b186-readonly:${must(user.password)}`)}`;
+  expect((await api(port, PRIMARY, reader, "GET", "/api/address-rules")).status).toBe(200);
+  for (const [method, path, body] of [
+    ["POST", "/api/address-rules", { value: "x@good.test" }],
+    ["DELETE", "/api/address-rules/1", undefined],
+    ["POST", "/api/validate", { email: "x@good.test" }],
+    ["POST", "/api/validate/batch", { emails: ["x@good.test"] }],
+  ] as const) {
+    const response = await api(port, PRIMARY, reader, method, path, body);
+    expect({ method, path, status: response.status }).toEqual({ method, path, status: 403 });
+  }
+});
+
 test("with validation off only the rules apply, and no list is fetched", async () => {
   await setInstance([["validation.enabled", false]]);
   const hits = listHits;

@@ -131,7 +131,9 @@ export function createDisposableLists(options: {
     const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
     const response = await fetcher(url, {
       signal: AbortSignal.any([signal, timeout]),
-      redirect: "follow",
+      // A list URL is the instance owner's choice; a redirect is not followed, so a list host
+      // cannot point the fetch at another (private) address (D206).
+      redirect: "error",
       headers: { accept: "application/json, text/plain;q=0.9, */*;q=0.1" },
     });
     if (!response.ok) {
@@ -262,33 +264,42 @@ export function createDisposableLists(options: {
       const now = clock.now().getTime();
       const rows = sources();
       const due = lists.filter((url) => force || dueAt(url, rows) <= now);
-      const outcomes = await Promise.allSettled(due.map((url) => fetchList(url, signal)));
-      if (signal.aborted) {
-        return null;
-      }
-      for (const [index, outcome] of outcomes.entries()) {
-        const url = due[index] ?? "";
-        if (outcome.status === "fulfilled") {
-          try {
-            store(url, outcome.value);
-          } catch (error) {
-            options.attention(
-              `Disposable list ${url} failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
+      // Each list is stored as its own fetch settles, so at most one body per list in flight is
+      // held, not every body until the slowest list answers.
+      const settle = async (url: string) => {
+        let fetched: { hash: string; body: string };
+        try {
+          fetched = await fetchList(url, signal);
+        } catch (error) {
+          if (signal.aborted) {
+            return;
           }
-        } else {
-          const reason: unknown = outcome.reason;
           const message =
-            reason instanceof ListError
-              ? reason.message
-              : reason instanceof Error
-                ? reason.name === "TimeoutError"
+            error instanceof ListError
+              ? error.message
+              : error instanceof Error
+                ? error.name === "TimeoutError"
                   ? "timed out"
-                  : reason.message
-                : String(reason);
+                  : error.message
+                : String(error);
           store(url, { error: message });
           options.attention(`Disposable list ${url} failed: ${message}`);
+          return;
         }
+        if (signal.aborted) {
+          return;
+        }
+        try {
+          store(url, fetched);
+        } catch (error) {
+          options.attention(
+            `Disposable list ${url} failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      };
+      await Promise.all(due.map(settle));
+      if (signal.aborted) {
+        return null;
       }
       const after = sources();
       return Math.min(...lists.map((url) => dueAt(url, after)));

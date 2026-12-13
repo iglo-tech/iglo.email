@@ -118,12 +118,13 @@ export function registerSubscriberRoutes(
   records?: SubscriberRecords,
   /**
    * B186 (D206): the project's address policy. A new address (a create, or an update that changes
-   * the address) must pass every check, DNS included, before anything is written.
+   * the address) must pass every check, DNS included, before anything is written. A subscriber
+   * written as `blocklisted` is a suppression: a refused address is exactly what it records.
    */
   addresses?: { verify(email: string): Promise<Verdict> },
 ) {
-  const admit = async (address: string | undefined) => {
-    if (!addresses || address === undefined) {
+  const admit = async (address: string | undefined, status: string | undefined) => {
+    if (!addresses || address === undefined || status === "blocklisted") {
       return;
     }
     const verdict = await addresses.verify(address);
@@ -242,7 +243,7 @@ export function registerSubscriberRoutes(
   const create: Handler = async (c) => {
     const input = await subscriberInput(c, "crud");
     validate(c, input, true, false);
-    await admit(input.email);
+    await admit(input.email, input.status);
     auth.revalidate(c, "subscribers:manage");
     // The transaction returns the row it wrote, so the mail below reads it without a closure assignment.
     const { response, created } = store.transaction(() => {
@@ -272,8 +273,9 @@ export function registerSubscriberRoutes(
       }
       const input = await subscriberInput(c, "crud");
       validate(c, input, false, patch);
-      if (input.email !== undefined && input.email !== store.get(id)?.email) {
-        await admit(input.email);
+      const stored = store.get(id);
+      if (input.email !== undefined && input.email !== stored?.email) {
+        await admit(input.email, input.status ?? stored?.status);
       }
       auth.revalidate(c, "subscribers:manage");
       // The transaction returns the row it wrote, so the mail below reads it without a closure assignment.

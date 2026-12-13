@@ -23,7 +23,6 @@ import type { Middleware, RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
 import type { Router } from "@/server/router";
 import { allowedDomain, sanitizeEmail } from "@/subscribers/email";
-import { rejectionMessage } from "@/validation/policy";
 import type { Verdict, VerifyOptions } from "@/validation/validator";
 import type { SubscriberStore } from "@/subscribers/store";
 import { customJsHeld } from "@/settings/custom-js";
@@ -142,10 +141,19 @@ export function registerPublicRoutes(
     if (!allowedDomain(address, settings.domainAllowlist, settings.domainBlocklist)) {
       throw new HttpError(400, t.T("subscribers.domainBlocklisted"));
     }
+    // An address rule is stored data about one person, so the form does not reveal it: a blocked
+    // address gets the answer an accepted one gets and nothing is written, as for a blocklisted
+    // subscriber. The other refusals (syntax, a domain, DNS) say nothing about a person (D206).
+    let silent = false;
     if (deps.addresses) {
       const verdict = await deps.addresses.verify(address, { history: false });
-      if (!verdict.valid) {
-        throw new HttpError(400, rejectionMessage(verdict));
+      silent = verdict.rule?.kind === "address" && verdict.rule.action === "block";
+      const reasons = silent
+        ? verdict.reasons.filter((reason) => reason !== "blocked")
+        : verdict.reasons;
+      // One translated answer for every refusal: the reason is the operator's, not the visitor's.
+      if (reasons.length) {
+        throw new HttpError(400, t.T("globals.messages.invalidEmail"));
       }
     }
     let name = trimSpace(rawName);
@@ -166,6 +174,10 @@ export function registerPublicRoutes(
     if (lists.length && !open.length) {
       throw new HttpError(400, t.T("public.noListsSelected"));
     }
+    const hasOptin = settings.sendOptin && open.some((list) => list.optin === "double");
+    if (silent) {
+      return hasOptin;
+    }
     const row = writeTransaction(deps.db, () =>
       deps.subscribers.publicSubscribe(
         { email: address, name },
@@ -174,7 +186,7 @@ export function registerPublicRoutes(
     );
     // Every subscriber state takes this path; the conditional mail work runs later.
     deps.mail.acceptSignup(row.id);
-    return settings.sendOptin && open.some((list) => list.optin === "double");
+    return hasOptin;
   }
 
   router.use(publicCors(deps.settings));

@@ -54,7 +54,7 @@ async function run(variant: "idle" | "before" | "after") {
   const lists = createListReferences(db);
   const subscribers = createSubscriberStore(db, real, lists);
   const store = createEventStore(db, subscribers, {
-    emailAllowed: () => true,
+    emailRefusal: () => null,
     i18n: createTranslation(),
   });
   const sends = createSends({
