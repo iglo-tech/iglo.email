@@ -1493,6 +1493,25 @@ export async function runOpenApiContract(target: {
     await op("DELETE /api/templates/{id}", { params: { id: txTemplate.id } });
     await op("GET /api/mcp", { expect: 405 });
     await op("POST /api/mcp", { body: { jsonrpc: "2.0", id: 1, method: "ping" } });
+    // B186 (D206): address validation and instance-wide address rules. Validation stays off on
+    // the contract instance, so no network or DNS check runs; the rule itself exercises AddressRule,
+    // AddressRuleInput and AddressVerdict (both matched and clean).
+    const rule = (
+      await op("POST /api/address-rules", {
+        body: {
+          value: "blocked.example.test",
+          action: "block",
+          note: "openapi contract",
+        },
+      })
+    ).body.data;
+    await op("GET /api/address-rules");
+    await op("GET /api/address-rules/{id}", { params: { id: rule.id } });
+    await op("POST /api/validate", { body: { email: "someone@blocked.example.test" } });
+    await op("POST /api/validate/batch", {
+      body: { emails: ["someone@gmail.com", "someone@blocked.example.test"] },
+    });
+    await op("DELETE /api/address-rules/{id}", { params: { id: rule.id } });
 
     // Past the last page.
     for (const key of paged) {
