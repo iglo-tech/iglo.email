@@ -51,6 +51,7 @@ import adminAccount from "@/migrations/instance/0002_admin_account.sql" with { t
 import instanceSettings from "@/migrations/instance/0003_settings.sql" with { type: "text" };
 import severalProjects from "@/migrations/instance/0004_several_projects.sql" with { type: "text" };
 import sourcesEnabled from "@/migrations/instance/0005_sources_enabled.sql" with { type: "text" };
+import addressValidation from "@/migrations/instance/0006_address_validation.sql" with { type: "text" };
 
 export interface Migration {
   readonly version: number;
@@ -108,6 +109,7 @@ export const instanceMigrations: ReadonlyArray<Migration> = [
   { version: 3, sql: instanceSettings },
   { version: 4, sql: severalProjects },
   { version: 5, sql: sourcesEnabled },
+  { version: 6, sql: addressValidation },
 ];
 
 /** Where a pre-migration snapshot goes and what its file is called. */

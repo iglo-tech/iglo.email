@@ -21,6 +21,10 @@ export const validPermissions = new Set<string>([
   "sends:get",
   "sends:manage",
   "webhooks:manage",
+  // B186 (D206): address validation and the instance-wide address rules.
+  "addresses:validate",
+  "address_rules:get",
+  "address_rules:manage",
 ]);
 
 async function input(context: RequestContext, kind: "user" | "list") {

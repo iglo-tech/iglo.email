@@ -63,6 +63,11 @@ const sendKind = choice("transactional", "marketing");
 const enrollmentStatus = choice("active", "completed", "exited", "canceled");
 const stepKind = choice("transactional", "marketing");
 const bounceType = choice("soft", "hard", "complaint");
+const checkState = {
+  ...choice("pass", "fail", "skip", "unknown"),
+  description:
+    "skip: not run (off, trusted, or an earlier failure). unknown: DNS failed transiently, which counts as a pass.",
+};
 const webhookEvent = choice(
   "subscriber.unsubscribed",
   "subscriber.blocklisted",
@@ -611,7 +616,11 @@ export const schemas = {
         "The step's position now in its sequence, counted from zero as the timeline's position is (B127). Null as sequence_id.",
     },
     status: sendStatus,
-    skip_reason: nullable(string),
+    skip_reason: {
+      ...nullable(string),
+      description:
+        "Why a skipped send was not sent, such as subscriber_blocklisted, or address_rejected:<reason> when address validation refused its address (B186, D206; the reasons of AddressVerdict). A sent row may carry copies_blocklisted:<n>, the Cc/Bcc mailboxes removed.",
+    },
     smtp_message_id: string,
     error: nullable(string),
     attempts: integer,
@@ -755,7 +764,7 @@ export const schemas = {
     reason: {
       ...nullable(string),
       description:
-        "unsubscribed: an audience membership was unsubscribed between the batch's claim and its push. subscriber_blocklisted: the subscriber was blocklisted then. subscriber_unavailable: the subscriber's UUID or address changed after the claim, or it no longer exists. membership_changed: the subscriber no longer qualifies for another reason, such as a confirmation during an opt-in campaign or a deleted membership (B127). Null for a delivery skipped before schema 25, when the reason was not kept.",
+        "unsubscribed: an audience membership was unsubscribed between the batch's claim and its push. subscriber_blocklisted: the subscriber was blocklisted then. subscriber_unavailable: the subscriber's UUID or address changed after the claim, or it no longer exists. membership_changed: the subscriber no longer qualifies for another reason, such as a confirmation during an opt-in campaign or a deleted membership (B127). address_rejected:<reason>: address validation refused the address (B186, D206; the reasons of AddressVerdict). Null for a delivery skipped before schema 25, when the reason was not kept.",
     },
     at: time,
   }),
@@ -1198,6 +1207,68 @@ export const schemas = {
     campaign: nullable(ref("BounceCampaign")),
   }),
   BounceCampaign: object({ id: integer, name: string }),
+  AddressVerdict: {
+    ...object({
+      email: { ...string, description: "The input as given." },
+      address: {
+        ...nullable(string),
+        description: "The normalized address; null when it is not one.",
+      },
+      valid: boolean,
+      reasons: array({
+        ...choice(
+          "invalid_syntax",
+          "blocked",
+          "project_domain_policy",
+          "disposable",
+          "no_mail_server",
+          "hard_bounced",
+          "complained",
+          "subscriber_blocklisted",
+        ),
+        description:
+          "invalid_syntax: not an e-mail address. blocked: an address rule blocks it. project_domain_policy: this project's privacy.domain_blocklist or domain_allowlist refuses its domain. disposable: its domain is on a disposable-domain list. no_mail_server: its domain does not exist or has no MX, A or AAAA record. hard_bounced, complained: a hard bounce or a complaint is recorded for it in any project of the instance. subscriber_blocklisted: this project's subscriber with the address is blocklisted.",
+      }),
+      rule: {
+        ...nullable(ref("AddressRule")),
+        description: "The address rule that matched, if any.",
+      },
+      known_provider: {
+        ...boolean,
+        description: "Its domain is in validation.known_providers: no disposable or DNS check.",
+      },
+      checks: object({
+        syntax: checkState,
+        rule: checkState,
+        project_domain_policy: checkState,
+        disposable: checkState,
+        history: checkState,
+        dns: checkState,
+      }),
+    }),
+    description:
+      "One address's verdict (B186, D206). Checks run in order: syntax, address rules, the project's domain lists, known providers, disposable lists, hard bounces and complaints in any project, and DNS (MX, else A or AAAA). With validation.enabled off only syntax, the rules and the project's lists apply. An allowed address skips every later check; an allowed domain or a known provider skips the disposable and DNS checks. DNS runs only when nothing else failed.",
+  },
+  AddressRule: object({
+    id: integer,
+    kind: { ...choice("address", "domain"), description: "A domain rule covers its subdomains." },
+    value: string,
+    action: choice("block", "allow"),
+    note: string,
+    created_at: time,
+  }),
+  AddressRuleInput: input(
+    {
+      value: {
+        ...string,
+        description:
+          "An e-mail address, or a domain (a leading @ or *. is dropped). A rule for the same address or domain is replaced.",
+      },
+      action: { ...choice("block", "allow"), description: "Default block." },
+      note: { ...string, maxLength: 1000 },
+    },
+    ["value"],
+  ),
   BounceInput: input(
     {
       subscriber_uuid: string,

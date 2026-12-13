@@ -14,6 +14,8 @@ import { subscriberInput, validExternal, validAttributes } from "@/subscribers/i
 import type { SubscriberInput } from "@/subscribers/input";
 import type { SubscriberStore, Scope } from "@/subscribers/store";
 import type { Authentication } from "@/users/auth";
+import { rejectionMessage } from "@/validation/policy";
+import type { Verdict } from "@/validation/validator";
 
 type SubscriberRow = NonNullable<ReturnType<SubscriberStore["get"]>>;
 type Reader = NonNullable<RequestContext["identity"]>;
@@ -114,7 +116,21 @@ export function registerSubscriberRoutes(
   },
   activity?: SubscriberActivity,
   records?: SubscriberRecords,
+  /**
+   * B186 (D206): the project's address policy. A new address (a create, or an update that changes
+   * the address) must pass every check, DNS included, before anything is written.
+   */
+  addresses?: { verify(email: string): Promise<Verdict> },
 ) {
+  const admit = async (address: string | undefined) => {
+    if (!addresses || address === undefined) {
+      return;
+    }
+    const verdict = await addresses.verify(address);
+    if (!verdict.valid) {
+      throw new HttpError(400, rejectionMessage(verdict));
+    }
+  };
   const scope = (c: RequestContext, kind: "get" | "manage"): Scope =>
     listScope(roles, identity(c), kind);
   const maskScope = (c: RequestContext): Scope => {
@@ -226,6 +242,7 @@ export function registerSubscriberRoutes(
   const create: Handler = async (c) => {
     const input = await subscriberInput(c, "crud");
     validate(c, input, true, false);
+    await admit(input.email);
     auth.revalidate(c, "subscribers:manage");
     // The transaction returns the row it wrote, so the mail below reads it without a closure assignment.
     const { response, created } = store.transaction(() => {
@@ -255,6 +272,9 @@ export function registerSubscriberRoutes(
       }
       const input = await subscriberInput(c, "crud");
       validate(c, input, false, patch);
+      if (input.email !== undefined && input.email !== store.get(id)?.email) {
+        await admit(input.email);
+      }
       auth.revalidate(c, "subscribers:manage");
       // The transaction returns the row it wrote, so the mail below reads it without a closure assignment.
       const { response, updated } = store.transaction(() => {

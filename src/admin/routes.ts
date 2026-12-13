@@ -11,6 +11,7 @@ import type { ResetDeps } from "@/admin/password-reset";
 import { adminPolicyHeader } from "@/admin/policy";
 import { analyticsView } from "@/admin/views/analytics";
 import { bouncesView } from "@/admin/views/bounces";
+import { addressRulesView } from "@/admin/views/address-rules";
 import { campaignView, newCampaignView } from "@/admin/views/campaign";
 import { campaignsView } from "@/admin/views/campaigns";
 import { dashboardView } from "@/admin/views/dashboard";
@@ -102,6 +103,7 @@ export function registerAdminRoutes(router: Router, deps: AdminDeps): void {
   withID("/admin/subscribers/:id/sends", subscriberView("sends"), ...anySubscribers);
   page("/admin/subscribers/import", importView, "subscribers:import");
   page("/admin/subscribers/bounces", bouncesView, "bounces:get");
+  page("/admin/subscribers/address-rules", addressRulesView, "address_rules:get");
   const anyCampaigns = ["campaigns:get_all", "campaigns:get"];
   page("/admin/campaigns", campaignsView, ...anyCampaigns);
   page("/admin/campaigns/new", newCampaignView, "campaigns:manage_all", "campaigns:manage");

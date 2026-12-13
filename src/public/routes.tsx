@@ -23,6 +23,8 @@ import type { Middleware, RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
 import type { Router } from "@/server/router";
 import { allowedDomain, sanitizeEmail } from "@/subscribers/email";
+import { rejectionMessage } from "@/validation/policy";
+import type { Verdict, VerifyOptions } from "@/validation/validator";
 import type { SubscriberStore } from "@/subscribers/store";
 import { customJsHeld } from "@/settings/custom-js";
 
@@ -49,6 +51,11 @@ export function registerPublicRoutes(
     altchaComplexity: () => number;
     limits: PublicLimits;
     clientAddress: (context: RequestContext) => string;
+    /**
+     * B186 (D206): the project's address policy. The form checks the rules, the disposable lists
+     * and DNS, never stored history, so its answer still never depends on stored subscribers.
+     */
+    addresses?: { verify(email: string, options: VerifyOptions): Promise<Verdict> };
   },
 ) {
   const message = (
@@ -109,7 +116,7 @@ export function registerPublicRoutes(
   };
 
   /** processSubForm. Returns has_optin; the answer never depends on stored subscribers. */
-  function subscribe(t: Translation, fields: Fields): boolean {
+  async function subscribe(t: Translation, fields: Fields): Promise<boolean> {
     const settings = deps.settings();
     let uuids: Array<string>;
     try {
@@ -134,6 +141,12 @@ export function registerPublicRoutes(
     }
     if (!allowedDomain(address, settings.domainAllowlist, settings.domainBlocklist)) {
       throw new HttpError(400, t.T("subscribers.domainBlocklisted"));
+    }
+    if (deps.addresses) {
+      const verdict = await deps.addresses.verify(address, { history: false });
+      if (!verdict.valid) {
+        throw new HttpError(400, rejectionMessage(verdict));
+      }
     }
     let name = trimSpace(rawName);
     if (!name) {
@@ -204,7 +217,7 @@ export function registerPublicRoutes(
         }
         throw new HttpError(400, t.T("globals.messages.invalidData"));
       }
-      return ok({ has_optin: subscribe(t, fields) });
+      return ok({ has_optin: await subscribe(t, fields) });
     },
     deps.limits.subscribe,
   );
@@ -326,7 +339,7 @@ export function registerPublicRoutes(
       }
       let hasOptin: boolean;
       try {
-        hasOptin = subscribe(t, fields);
+        hasOptin = await subscribe(t, fields);
       } catch (error) {
         if (error instanceof HttpError) {
           return failed(t, error.status, error.message);

@@ -178,7 +178,10 @@ export function createBounceStore(
         return null;
       }
       if (!addressed(send.to_email) || !claimed) {
-        const meta = { ...(JSON.parse(event.bareMeta) as object), send_uuid: send.uuid };
+        const meta = {
+          ...(JSON.parse(event.bareMeta) as object),
+          send_uuid: send.uuid,
+        };
         return { ...coded(event), meta: JSON.stringify(meta) };
       }
       if (subscriber && sanitizeEmail(subscriber.email) !== sanitizeEmail(send.to_email)) {
@@ -215,10 +218,32 @@ export function createBounceStore(
       owner.bounceUnsubscribe(subscriber.id);
     }
   };
+  // B186 (D206): the hard bounces and complaints recorded for an address: its subscriber's, and
+  // those of unlinked sends to it. Rows that name neither say nothing of it. `CROSS JOIN` keeps
+  // SQLite starting from the sends (idx_sends_unlinked_to), not from every unlinked bounce.
+  const history = db.query<{ type: BounceType }, [string]>(
+    `SELECT DISTINCT b.type FROM bounces b JOIN subscribers s ON s.id = b.subscriber_id
+       WHERE s.email = ?1 AND b.type IN ('hard', 'complaint')
+     UNION
+     SELECT DISTINCT b.type FROM sends x CROSS JOIN bounces b ON b.send_id = x.id
+       WHERE x.subscriber_id IS NULL AND x.to_email = ?1 COLLATE NOCASE
+         AND b.subscriber_id IS NULL AND b.type IN ('hard', 'complaint')`,
+  );
   return {
+    /** Whether a hard bounce or a complaint is recorded for a normalized address (D206). */
+    addressHistory(address: string) {
+      const types = new Set(history.all(address).map((row) => row.type));
+      return {
+        hardBounced: types.has("hard"),
+        complained: types.has("complaint"),
+      };
+    },
     query(filter: BounceFilter) {
       const found = rows(filter);
-      return { results: found.map(project), total: Number(found[0]?.total ?? 0) };
+      return {
+        results: found.map(project),
+        total: Number(found[0]?.total ?? 0),
+      };
     },
     get(id: bigint | number) {
       const [row] = rows({ id, offset: 0, limit: 1 });
@@ -243,7 +268,13 @@ export function createBounceStore(
       const { subscriber, send, meta, source } = named;
       const campaignId = event.campaignUuid ? deps.campaignID(event.campaignUuid) : null;
       const num = subscriber
-        ? Number((q.get("bounce-count").get(subscriber.id, event.type) as { n: bigint }).n) + 1
+        ? Number(
+            (
+              q.get("bounce-count").get(subscriber.id, event.type) as {
+                n: bigint;
+              }
+            ).n,
+          ) + 1
         : 1;
       if (subscriber?.status !== "blocklisted" && (!subscriber || num <= action.count)) {
         const inserted = q
@@ -347,8 +378,13 @@ export function createBounceStore(
     },
     /** The subscriber's own export. */
     forExport(id: bigint, limit: number) {
-      const found = q.get("bounces-export").all(id, limit) as Array<{ meta: string }>;
-      return found.map((row) => ({ ...row, meta: JSON.parse(row.meta) as unknown }));
+      const found = q.get("bounces-export").all(id, limit) as Array<{
+        meta: string;
+      }>;
+      return found.map((row) => ({
+        ...row,
+        meta: JSON.parse(row.meta) as unknown,
+      }));
     },
     close: () => q.close(),
   };

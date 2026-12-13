@@ -13,6 +13,7 @@ import { validTopicArn } from "@/bounces/ses";
 import { parseProxy } from "@/server/client-address";
 import { HttpError } from "@/server/response";
 import { settingSides } from "@/settings/keys";
+import { normalizeValidationSettings } from "@/validation/settings";
 import type { SettingKey } from "@/settings/keys";
 import { normalizePreferenceFields, preferenceFieldShape } from "@/public/preference-fields";
 import {
@@ -120,9 +121,15 @@ const arrays = new Set([
   "privacy.preference_fields",
   "sources.private_hosts",
   "source.grant_lists",
+  "validation.disposable_lists",
+  "validation.known_providers",
+  "validation.dns_servers",
 ]);
 const strings = new Set([
   "sources.private_hosts",
+  "validation.disposable_lists",
+  "validation.known_providers",
+  "validation.dns_servers",
   "app.from_email",
   "app.notify_emails",
   "privacy.exportable",
@@ -717,6 +724,8 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   }
   // B150a (D169 amended, D170): source hosts that may resolve to a private address.
   next["sources.private_hosts"] = normalizePrivateHosts(next);
+  // B186 (D206): the address validation keys; each refusal names the key and the entry.
+  Object.assign(next, normalizeValidationSettings(next, fail));
   next["bounce.ses_topic_arns"] = next["bounce.ses_topic_arns"]
     .map((v: string) => trimSpace(v ?? ""))
     .filter(Boolean);

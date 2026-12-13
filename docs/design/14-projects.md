@@ -247,6 +247,7 @@ The owner works alone. The design keeps today's project authentication untouched
   - Instance routes never accept API credentials.
 - **No API route or MCP tool takes a project argument, lists projects or names another project.** `tools/list` and the OpenAPI document gain only the capacity endpoint ([section 7](#ses-account-and-capacity-planning)), which reports instance totals and never names a project.
 - **MCP `initialize` instructions:** one added sentence naming the project and saying that the endpoint serves only that project, and one saying to check capacity before scheduling a large campaign. Keep the instructions within their size limit (D108).
+- **Address rules and history are instance-wide** (B186, [D206](09-decisions.md#d206-address-validation-one-policy-for-every-project-instance-wide-rules-b186-owner-request-2026-12-13), owner): `/api/address-rules` answers and writes the same rules on every project's host, and validation refuses an address that hard-bounced or complained in any project. Neither names a project. This is the one deliberate exception to the isolation above: one operator blocks an address once for all their projects.
 - **Instance JSON routes (`/api/instance/**`)** require an instance session plus CSRF, and are never exposed to API users or MCP. The OpenAPI coverage test lists them as excluded, with the reason "instance host, admin session only".
 
 ## 7. Global send queue

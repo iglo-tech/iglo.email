@@ -48,6 +48,11 @@ export interface RunnerSettings {
 }
 
 export interface RunnerDeps {
+  /**
+   * B186 (D206): the instance's address validation for a recipient, without DNS: a skip reason
+   * (`address_rejected:<reason>`) or null. A refused recipient is not rendered or pushed.
+   */
+  addressRejected?: (email: string) => string | null;
   db: Database;
   clock: Clock;
   logger: ErrorLogger;
@@ -913,6 +918,12 @@ export function createCampaignRunner(deps: RunnerDeps) {
             at: clock.now().getTime(),
             reason: skipped.reason,
           });
+          unused();
+          continue;
+        }
+        const refused = deps.addressRejected?.(sub.email) ?? null;
+        if (refused) {
+          outcomes.set(i, { status: "skipped", at: clock.now().getTime(), reason: refused });
           unused();
           continue;
         }
