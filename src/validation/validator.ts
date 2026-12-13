@@ -142,7 +142,16 @@ export function createAddressValidation(options: {
     // Rules, lists, providers and DNS see the domain's ASCII form; history, the stored address.
     const key = asciiAddress(address);
     const domain = key.slice(key.lastIndexOf("@") + 1);
-    const rule = rules.match(key);
+    let rule = rules.match(key);
+    // An address block is about the person; its domain is still judged by the domain's own rule, as
+    // for every other address there (B188). Under a blocked domain the domain rule is the one
+    // reported, so the form refuses it instead of answering it silently; under an allowed domain it
+    // is trusted like the others. An address allowed under a blocked domain stays the operator's word.
+    const domainRule =
+      rule?.kind === "address" && rule.action === "block" ? rules.matchDomain(domain) : rule;
+    if (domainRule?.action === "block") {
+      rule = domainRule;
+    }
     verdict.rule = rule;
     verdict.checks.rule = rule?.action === "block" ? "fail" : "pass";
     if (rule?.action === "block") {
@@ -161,7 +170,8 @@ export function createAddressValidation(options: {
     // An allowed address is the operator's word for it: nothing but its syntax, its project's own
     // lists and consent are checked. An allowed domain or a known provider skips only the domain checks.
     const addressAllowed = rule?.action === "allow" && rule.kind === "address";
-    const domainTrusted = addressAllowed || rule?.action === "allow" || verdict.known_provider;
+    const domainTrusted =
+      addressAllowed || domainRule?.action === "allow" || verdict.known_provider;
     if (settings.enabled && !domainTrusted) {
       const disposable = lists.has(domain);
       verdict.checks.disposable = disposable ? "fail" : "pass";

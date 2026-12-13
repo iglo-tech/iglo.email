@@ -79,6 +79,18 @@ export function createAddressRules(db: Database, clock: Clock) {
   const byDomain = db.query<RuleRow, [string]>(
     "SELECT * FROM address_rules WHERE kind = 'domain' AND value = ?",
   );
+  /** The domain rule that decides a domain (ASCII form) and its subdomains, ignoring address rules. */
+  function matchDomain(domain: string): AddressRule | null {
+    // A domain has at most 127 labels; the lookups stop at the first match. One indexed lookup
+    // per candidate measured faster than one query over all of them (docs/perf/B186-validation.md).
+    for (const candidate of domainAndParents(domain)) {
+      const row = byDomain.get(candidate);
+      if (row) {
+        return project(row);
+      }
+    }
+    return null;
+  }
   return {
     /** The rule that decides an address (normalized, domain in ASCII form, `asciiAddress`). */
     match(address: string): AddressRule | null {
@@ -86,17 +98,9 @@ export function createAddressRules(db: Database, clock: Clock) {
       if (own) {
         return project(own);
       }
-      const domain = address.slice(address.lastIndexOf("@") + 1);
-      // A domain has at most 127 labels; the lookups stop at the first match. One indexed lookup
-      // per candidate measured faster than one query over all of them (docs/perf/B186-validation.md).
-      for (const candidate of domainAndParents(domain)) {
-        const row = byDomain.get(candidate);
-        if (row) {
-          return project(row);
-        }
-      }
-      return null;
+      return matchDomain(address.slice(address.lastIndexOf("@") + 1));
     },
+    matchDomain,
     /** One page, newest first, optionally filtered by action and by text in the value or note. */
     query(filter: RuleFilter) {
       const where: Array<string> = [];

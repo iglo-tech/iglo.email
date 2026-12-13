@@ -44,6 +44,7 @@ const zones = new Map<string, Zone>([
   ["burner.test", { mx: ["mx.burner.test"] }],
   ["trash.test", { mx: ["mx.trash.test"] }],
   ["blocked.test", { mx: ["mx.blocked.test"] }],
+  ["shut.test", { mx: ["mx.shut.test"] }],
   ["xn--mller-kva.test", { mx: ["mx.mller.test"] }],
   ...Array.from({ length: 100 }, (_, index): [string, Zone] => [
     `d${index}.bulk.test`,
@@ -655,7 +656,7 @@ test("an address literal skips DNS; the syntax still refuses other literals", as
   }
 });
 
-test("the public form answers every address at a domain without mail servers alike", async () => {
+test("the public form answers a rule-blocked address as any other at a refused domain", async () => {
   const list = await call<{ uuid: string }>(PRIMARY, "POST", "/api/lists", {
     name: "form-dns",
     type: "public",
@@ -678,6 +679,31 @@ test("the public form answers every address at a domain without mail servers ali
     "blocked",
     "no_mail_server",
   ]);
+  // An address blocked first, then its whole domain: both get the domain's refusal.
+  await call(PRIMARY, "POST", "/api/address-rules", { value: "troll@shut.test" });
+  expect(await subscribe("troll@shut.test")).toMatchObject({ status: 200 });
+  const domain = await call<{ id: number }>(PRIMARY, "POST", "/api/address-rules", {
+    value: "shut.test",
+  });
+  expect(await subscribe("troll@shut.test")).toMatchObject(refused);
+  expect(await subscribe("other@shut.test")).toMatchObject(refused);
+  expect(await validate(PRIMARY, "troll@shut.test")).toMatchObject({
+    reasons: ["blocked"],
+    rule: { id: domain.id, kind: "domain" },
+    checks: { dns: "skip" },
+  });
+  // Under an allowed domain (no mail server here), a blocked address is trusted like the others
+  // there: still blocked, answered silently.
+  await call(PRIMARY, "POST", "/api/address-rules", { value: "open.test", action: "allow" });
+  await call(PRIMARY, "POST", "/api/address-rules", { value: "pest@open.test" });
+  expect(await validate(PRIMARY, "pest@open.test")).toMatchObject({
+    valid: false,
+    reasons: ["blocked"],
+    rule: { kind: "address", value: "pest@open.test" },
+    checks: { dns: "skip" },
+  });
+  expect(await subscribe("pest@open.test")).toMatchObject({ status: 200 });
+  expect(await subscribe("other@open.test")).toMatchObject({ status: 200 });
 });
 
 test("a full batch of new domains asks DNS for every one", async () => {
