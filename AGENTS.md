@@ -71,6 +71,8 @@ scripts/verify --changed  # fast iteration: format, lint, types, then only the t
 
 Both unset `DISPLAY` and set `BROWSER=true`, so nothing opens a window. `--changed=<ref>` compares against another ref. Use `--changed` while iterating and the full form before asking for review and for the acceptance run. `--changed` follows imports only, so it does not select tests that drive the compiled executable (backup, bootstrap, release and the like): name those yourself. It compares with the local ref, so `git fetch` first.
 
+The test suite runs only on Linux: the build lock in `test/production-build.ts` loads `libc.so.6`, so on macOS every test run fails before the first test. Format, lint and typecheck work on macOS; run the tests on a Linux host.
+
 The individual local checks are:
 
 ```sh
