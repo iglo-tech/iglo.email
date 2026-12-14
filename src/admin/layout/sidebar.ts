@@ -11,7 +11,7 @@ export function sidebar(
   can: Can,
   now: Date,
   /** D188: whether the instance's sources module is on (the source retry queue's link). */
-  options: { sources: boolean } = { sources: false },
+  options: { sources: boolean; listRole?: boolean } = { sources: false },
 ): Array<NavigationLink | NavigationGroup> {
   const link = (id: string, label: string, href: string): NavigationLink =>
     pageId === id ? { label, href, current: true } : { label, href };
@@ -101,6 +101,12 @@ export function sidebar(
   if (can("sends:get")) {
     // The send log has its own icon: the dashboard keeps the grid (B127).
     items.push({ ...link("sends.all", t.T("sends.title"), "/admin/sends"), icon: "mail" });
+  }
+  if (can("bounces:get") && !options.listRole) {
+    items.push({
+      ...link("deliverability", "Deliverability", "/admin/deliverability"),
+      icon: "bar-chart-2",
+    });
   }
   if (can("users:get", "users:manage", "roles:get", "roles:manage")) {
     items.push(

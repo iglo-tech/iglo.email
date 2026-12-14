@@ -2255,3 +2255,135 @@ section.sequences {
         max-width: 100%;
     }
 }
+
+/* B191b (D207): Deliverability dashboard. */
+section.deliverability {
+    .deliverability-gauges {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: var(--space-4);
+    }
+
+    .gauge-box {
+        padding: var(--space-3);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-medium);
+    }
+
+    .gauge-value {
+        font-size: 1.75rem;
+        font-weight: 600;
+        line-height: 1.2;
+        margin-bottom: var(--space-2);
+    }
+
+    .gauge-bar {
+        position: relative;
+        height: 8px;
+        border-radius: 4px;
+        background: var(--faint);
+        overflow: hidden;
+        margin-bottom: var(--space-2);
+    }
+
+    .gauge-fill {
+        height: 100%;
+        border-radius: 4px;
+        transition: width 0.2s ease;
+    }
+
+    .gauge-mark {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 2px;
+        background: var(--foreground);
+        opacity: 0.45;
+    }
+
+    .gauge-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: var(--space-2);
+        flex-wrap: wrap;
+    }
+
+    .deliverability-kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: var(--space-3);
+    }
+
+    .kpi-card {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: var(--space-3);
+    }
+
+    .kpi-num {
+        font-size: 1.35rem;
+        line-height: 1.2;
+    }
+
+    .deliverability-split {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: var(--space-4);
+    }
+
+    .deliverability-filters .inline-field {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-1);
+        margin: 0;
+    }
+
+    .deliverability-ok {
+        background: #10b981;
+        color: #fff;
+    }
+
+    .deliverability-warning {
+        background: #f59e0b;
+        color: #111;
+    }
+
+    .deliverability-review {
+        background: #f97316;
+        color: #fff;
+    }
+
+    .deliverability-pause {
+        background: #ef4444;
+        color: #fff;
+    }
+
+    .deliverability-dialog {
+        max-width: 640px;
+        width: 92vw;
+    }
+
+    .deliverability-timeline {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-3);
+    }
+
+    .deliverability-timeline li {
+        border-left: 2px solid var(--border);
+        padding-left: var(--space-3);
+    }
+
+    .timeline-detail {
+        margin-top: var(--space-1);
+        padding: var(--space-2);
+        background: var(--faint);
+        border-radius: var(--radius-small);
+        overflow-x: auto;
+        white-space: pre-wrap;
+    }
+}

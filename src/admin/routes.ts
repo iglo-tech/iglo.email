@@ -11,6 +11,7 @@ import type { ResetDeps } from "@/admin/password-reset";
 import { adminPolicyHeader } from "@/admin/policy";
 import { analyticsView } from "@/admin/views/analytics";
 import { bouncesView } from "@/admin/views/bounces";
+import { deliverabilityView } from "@/admin/views/deliverability";
 import { addressRulesView } from "@/admin/views/address-rules";
 import { campaignView, newCampaignView } from "@/admin/views/campaign";
 import { campaignsView } from "@/admin/views/campaigns";
@@ -116,6 +117,7 @@ export function registerAdminRoutes(router: Router, deps: AdminDeps): void {
   page("/admin/templates/new", newTemplateView, "templates:manage");
   withID("/admin/templates/:id", editTemplateView, "templates:get");
   page("/admin/sends", sendsView, "sends:get");
+  page("/admin/deliverability", deliverabilityView, "bounces:get");
   page("/admin/sequences", sequencesView, "sequences:get");
   page("/admin/sequences/new", newSequenceView, "sequences:manage");
   page("/admin/sequences/enrollments", enrollmentsView, "sequences:get");

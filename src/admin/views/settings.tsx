@@ -53,10 +53,11 @@ function NumberField(props: {
   name?: string;
   min?: string;
   max?: string;
+  step?: string;
   placeholder?: string;
   disabled?: string;
 }) {
-  const { model, label, hint, name, min, max, placeholder, disabled } = props;
+  const { model, label, hint, name, min, max, step, placeholder, disabled } = props;
   return (
     <label data-field="" {...(disabled ? { "x-bind:aria-disabled": disabled } : {})}>
       {label}
@@ -65,6 +66,7 @@ function NumberField(props: {
         {...(name ? { name } : {})}
         {...(min ? { min } : {})}
         {...(max ? { max } : {})}
+        {...(step ? { step } : {})}
         {...(placeholder ? { placeholder } : {})}
         {...(disabled ? { "x-bind:disabled": disabled } : {})}
         {...{ "x-model.number": model }}
@@ -1242,6 +1244,60 @@ function Ses() {
             </ul>
           </div>
         </template>
+      </fieldset>
+      <fieldset
+        class="card"
+        data-keywords="ses deliverability events cost bounce complaint reputation warning stale retention"
+      >
+        <legend>SES events and deliverability</legend>
+        <p class="text-light">
+          Thresholds and retention for SES configuration-set events across every project (D207).
+        </p>
+        <NumberField
+          model="form['ses.cost_per_1000']"
+          name="ses.cost_per_1000"
+          label="Estimated cost per 1,000 messages (USD)"
+          min="0"
+          max="100"
+          step="0.01"
+          hint="Used for the deliverability overview cost estimate. Amazon SES default is $0.10."
+        />
+        <NumberField
+          model="form['ses.warning_bounce_rate']"
+          name="ses.warning_bounce_rate"
+          label="Hard-bounce warning threshold (%)"
+          min="0.01"
+          max="100"
+          step="0.1"
+          hint="Emits reputation.warning when a project's 7-day hard-bounce rate reaches this percent (AWS reviews at 5%, may pause at 10%)."
+        />
+        <NumberField
+          model="form['ses.warning_complaint_rate']"
+          name="ses.warning_complaint_rate"
+          label="Complaint warning threshold (%)"
+          min="0.001"
+          max="100"
+          step="0.01"
+          hint="Emits reputation.warning when a project's 7-day complaint rate reaches this percent (AWS reviews at 0.1%, may pause at 0.5%)."
+        />
+        <NumberField
+          model="form['ses.events_stale_hours']"
+          name="ses.events_stale_hours"
+          label="Stale ingestion warning (hours)"
+          min="1"
+          max="720"
+          step="1"
+          hint="Hours without an SES event before the dashboard and /health mark the feed stale."
+        />
+        <NumberField
+          model="form['ses.events_retention_days']"
+          name="ses.events_retention_days"
+          label="SES event log retention (days)"
+          min="1"
+          max="3650"
+          step="1"
+          hint="Days to keep SES messages and their event timelines before the retention loop purges them."
+        />
       </fieldset>
     </div>
   );
