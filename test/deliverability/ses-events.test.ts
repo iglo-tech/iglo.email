@@ -662,6 +662,23 @@ test("identity-only bounces without Send events never count as sent or fire repu
   expect(rep.project.sent).toBe(beforeSent);
   expect(rep.project.low_volume).toBe(true);
   expect(rep.project.bounce.level).toBe("ok");
+  const overview = (await f.call(PRIMARY, "GET", "/api/deliverability/overview")).body.data;
+  expect(overview.totals.sent).toBe(beforeSent);
+  expect(overview.rates.hard_bounce).toBeLessThanOrEqual(1);
+  expect(overview.reputation.bounce.level).toBe("ok");
+  // Even with 100 real Send messages in the same range, the 101 identity-only bounces never push
+  // overview rates over 100% or raise a false pause level.
+  for (let i = 0; i < 100; i++) {
+    const to = `real-${i}@clean.test`;
+    const send = seedSend(f, "main", to);
+    await f.notify(
+      sesEvent(f, "Send", { sesId: `ses-clean-${i}`, messageId: messageOf(send), to }),
+    );
+  }
+  const mixed = (await f.call(PRIMARY, "GET", "/api/deliverability/overview")).body.data;
+  expect(mixed.totals.sent).toBe(beforeSent + 100);
+  expect(mixed.rates.hard_bounce).toBeLessThan(0.02);
+  expect(mixed.reputation.bounce.level).toBe("ok");
   const deliveries = await f.call(PRIMARY, "GET", `/api/webhooks/${hook.body.data.id}/deliveries`);
   expect(deliveries.body.data.total).toBe(0);
   expect(receiver.received.length).toBe(beforeReceived);

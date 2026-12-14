@@ -1778,7 +1778,7 @@ const deliverability: Array<Operation> = [
     tag: "Deliverability",
     summary: "What SES reported of this project's mail over a range, with a volume series.",
     description:
-      "Counts messages by the time SES accepted them (sent counts only messages with a Send event). Opens and clicks come from iglo.email's own tracking; SES Open and Click events are kept on the message timeline only and never counted (D207).",
+      "Counts messages by the time SES accepted them (sent, cost, rates and outcome counts cover messages with a Send event; rejected and failed also count pre-send failures). Opens and clicks come from iglo.email's own tracking; SES Open and Click events are kept on the message timeline only and never counted (D207).",
     native: true,
     permissions: ["bounces:get"],
     query: [...sesRange, sesKind, { name: "unit", schema: { enum: ["day", "hour"] } }],
