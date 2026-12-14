@@ -68,7 +68,7 @@ import type { Capacity } from "@/messaging/capacity";
 import { createSesAccount } from "@/messaging/ses-account";
 import { createAddressValidation } from "@/validation/validator";
 import type { AddressValidation } from "@/validation/validator";
-import { sumCounts } from "@/deliverability/reputation";
+import { reputation, reputationRange, sumCounts } from "@/deliverability/reputation";
 import type { SesAccount } from "@/messaging/ses-account";
 
 /** The paths the instance answers on the instance host and on an unclaimed one (section 2). */
@@ -782,6 +782,36 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     smtpTest: () => {
       const project = primary?.project;
       return project && ((body, revalidate) => project.smtpTest(body, revalidate));
+    },
+    deliverability: () => {
+      const now = clock.now();
+      const range = reputationRange(now);
+      const current = instanceSettings.read();
+      const num = (key: string, fallback: number) => {
+        const raw: unknown = current[key];
+        return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+      };
+      const warnings = {
+        bounce: num("ses.warning_bounce_rate", 4) / 100,
+        complaint: num("ses.warning_complaint_rate", 0.08) / 100,
+      };
+      const staleHours = num("ses.events_stale_hours", 24);
+      const sorted = entries.toSorted((a, b) => (a.record.slug < b.record.slug ? -1 : 1));
+      const perProject = sorted.map((entry) => ({
+        entry,
+        counts: entry.project.deliverability.window(range),
+      }));
+      const ing = instanceIngestion();
+      return {
+        account: reputation(sumCounts(perProject.map((p) => p.counts)), range, warnings),
+        ingestion: { ...ing, stale_hours: staleHours },
+        projects: perProject.map(({ entry, counts }) => ({
+          slug: entry.record.slug,
+          name: entry.record.name,
+          reputation: reputation(counts, range, warnings),
+          ingestion: entry.project.deliverability.ingestion(),
+        })),
+      };
     },
   });
   const instanceApp = createApp({

@@ -37,6 +37,8 @@ import { RegistryError } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
 import { SENDING_PATH, SendingBody } from "@/admin/instance/sending";
+import { DELIVERABILITY_PATH, DeliverabilityBody } from "@/admin/instance/deliverability";
+import type { InstanceDeliverabilityState } from "@/admin/instance/deliverability";
 
 export const ACCOUNT_PATH = "/admin/instance/account";
 export const SETTINGS_PATH = "/admin/instance/settings";
@@ -69,6 +71,8 @@ export interface InstanceRouteDeps {
   readonly forecast: () => Promise<CapacityAnswer>;
   /** The primary project's SMTP test, or undefined without a primary project. */
   readonly smtpTest: () => ((body: unknown, revalidate: () => void) => Promise<void>) | undefined;
+  /** Account-wide and per-project 7-day SES deliverability snapshot (B191b, D207). */
+  readonly deliverability?: () => InstanceDeliverabilityState;
 }
 
 /** The SES rate line's inputs from the account as it is now (B145b). */
@@ -110,6 +114,12 @@ function instanceNavigation(current: string): ReadonlyArray<NavigationLink> {
   return [
     { label: "Projects", href: PROJECTS_PATH, current: current === PROJECTS_PATH, icon: "grid" },
     { label: "Sending", href: SENDING_PATH, current: current === SENDING_PATH, icon: "send" },
+    {
+      label: "Deliverability",
+      href: DELIVERABILITY_PATH,
+      current: current === DELIVERABILITY_PATH,
+      icon: "bar-chart-2",
+    },
     { label: "Account", href: ACCOUNT_PATH, current: current === ACCOUNT_PATH, icon: "user" },
     {
       label: "Instance settings",
@@ -726,6 +736,22 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     return new Response(html, { headers: htmlHeaders });
   });
 
+  const deliverabilityView = page((context) => {
+    if (!deps.deliverability) {
+      throw new HttpError(404, "Not found.");
+    }
+    const html = renderAdminShell({
+      title: "Deliverability",
+      siteName: "iglo.email",
+      assetVersion,
+      i18n: context.app.i18n,
+      config: { root_url: deps.rootUrl },
+      navigation: instanceNavigation(DELIVERABILITY_PATH),
+      children: <DeliverabilityBody state={deps.deliverability()} settingsHref={SETTINGS_PATH} />,
+    });
+    return new Response(html, { headers: htmlHeaders });
+  });
+
   router.route(
     "GET",
     "/admin/instance",
@@ -733,6 +759,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
   );
   router.route("GET", PROJECTS_PATH, projectsView);
   router.route("GET", SENDING_PATH, sendingView);
+  router.route("GET", DELIVERABILITY_PATH, deliverabilityView);
   router.route("GET", LOGS_PATH, logsView);
   router.route("GET", LOGIN_PATH, getLogin);
   router.route("POST", LOGIN_PATH, postLogin);

@@ -215,6 +215,7 @@ export function createAdminPages(deps: {
           config: { root_url: current.rootUrl, ...page.config },
           navigation: sidebar(page.pageId, i18n, can, context.app.clock.now(), {
             sources: current.sourcesEnabled === true,
+            listRole: identity.user.list_role_id !== null,
           }),
           profile: { name: identity.user.username },
           ...(switcher ? { switcher } : {}),
