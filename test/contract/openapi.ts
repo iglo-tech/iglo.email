@@ -1513,6 +1513,63 @@ export async function runOpenApiContract(target: {
     });
     await op("DELETE /api/address-rules/{id}", { params: { id: rule.id } });
 
+    // B191 (D207): deliverability endpoints and schemas. The compiled production instance has no
+    // SNS certificate stand-in, so seed one SES message and event directly in the project database
+    // to exercise every response shape (overview, series, domains, messages, timeline, recipient,
+    // problems, ingestion, export).
+    const sesDb = new Database(join(target.dataDir, "projects", "main", "iglo-email.db"));
+    let sesMessageId = 0;
+    try {
+      sesDb.run("PRAGMA busy_timeout = 5000");
+      const nowIso = new Date().toISOString();
+      sesDb.run(
+        `INSERT INTO ses_messages (
+           ses_id, message_id, kind, recipient, recipient_domain, sender_domain, subject,
+           sent_at, send_seen, status, bounce_type, delivered_at, bounced_at, opened_at, clicked_at,
+           opens, clicks, updated_at
+         ) VALUES (?, ?, 'tx', ?, ?, ?, ?, ?, 1, 'bounced', 'hard', ?, ?, ?, ?, 1, 1, ?)`,
+        [
+          "ses-openapi-1",
+          "<openapi-1@127.0.0.1>",
+          "openapi@example.test",
+          "example.test",
+          "send.example.test",
+          "OpenAPI contract",
+          nowIso,
+          nowIso,
+          nowIso,
+          nowIso,
+          nowIso,
+          nowIso,
+        ],
+      );
+      const row = sesDb
+        .query<{ id: number }, [string]>("SELECT id FROM ses_messages WHERE ses_id = ?")
+        .get("ses-openapi-1");
+      sesMessageId = Number(row?.id ?? 0);
+      sesDb.run(
+        `INSERT INTO ses_events (message_id, type, occurred_at, received_at, detail)
+         VALUES (?, 'Bounce', ?, ?, ?)`,
+        [
+          sesMessageId,
+          nowIso,
+          nowIso,
+          JSON.stringify({ bounce_type: "Permanent", status: "5.1.1" }),
+        ],
+      );
+    } finally {
+      sesDb.close();
+    }
+    await op("GET /api/deliverability/overview");
+    await op("GET /api/deliverability/reputation");
+    await op("GET /api/deliverability/domains");
+    await op("GET /api/deliverability/messages");
+    await op("GET /api/deliverability/messages/{id}", { params: { id: sesMessageId } });
+    await op("GET /api/deliverability/recipient", { query: "?email=openapi@example.test" });
+    await op("GET /api/deliverability/problems");
+    await op("GET /api/deliverability/ingestion");
+    await op("GET /api/deliverability/export");
+
     // Past the last page.
     for (const key of paged) {
       await op(key, { query: "?page=999" });
