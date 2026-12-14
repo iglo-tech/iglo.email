@@ -440,7 +440,7 @@ export const cases: ReadonlyArray<ContractCase> = freeze([
       "/api/lists/9223372036854775808",
       json(
         500,
-        '{"message":"Error fetching Lists: pq: value \\\"9223372036854775807\\\" is out of range for type integer (22003)"}',
+        String.raw`{"message":"Error fetching Lists: pq: value \"9223372036854775807\" is out of range for type integer (22003)"}`,
       ),
     ),
     production: endpoint("/api/lists/9223372036854775808", invalidID),
