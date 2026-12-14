@@ -1,9 +1,11 @@
 -- Native (B191, D207): the SES message log. Timestamps are ISO 8601 UTC text, so ranges compare as text.
 -- name: message-insert
 INSERT INTO ses_messages (ses_id, message_id, kind, send_uuid, campaign_uuid, subscriber_uuid,
-  recipient, recipient_domain, sender_domain, subject, sent_at, updated_at)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+  recipient, recipient_domain, sender_domain, subject, sent_at, send_seen, updated_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
 ON CONFLICT (ses_id) DO NOTHING;
+-- name: message-send-seen
+UPDATE ses_messages SET send_seen = 1, updated_at = ?2 WHERE id = ?1 AND send_seen = 0;
 -- name: message-by-ses-id
 SELECT id, status, bounce_type FROM ses_messages WHERE ses_id = ?;
 -- name: event-insert
@@ -29,26 +31,26 @@ UPDATE ses_messages SET
   updated_at = ?5
 WHERE campaign_uuid = ?1 AND subscriber_uuid = ?2;
 -- name: totals
-SELECT count(*) AS sent, count(delivered_at) AS delivered, count(opened_at) AS opened,
+SELECT coalesce(sum(send_seen), 0) AS sent, count(delivered_at) AS delivered, count(opened_at) AS opened,
   count(clicked_at) AS clicked, coalesce(sum(bounce_type = 'hard'), 0) AS hard_bounced,
   coalesce(sum(bounce_type = 'soft'), 0) AS soft_bounced, count(complained_at) AS complained,
   count(rejected_at) AS rejected, count(delayed_at) AS delayed, count(failed_at) AS failed
 FROM ses_messages WHERE sent_at >= ?1 AND sent_at < ?2 AND (?3 = '' OR kind = ?3);
 -- name: series
-SELECT substr(sent_at, 1, ?4) AS bucket, count(*) AS sent, count(delivered_at) AS delivered,
+SELECT substr(sent_at, 1, ?4) AS bucket, coalesce(sum(send_seen), 0) AS sent, count(delivered_at) AS delivered,
   count(opened_at) AS opened, count(clicked_at) AS clicked,
   coalesce(sum(bounce_type IS NOT NULL), 0) AS bounced, count(complained_at) AS complained
 FROM ses_messages WHERE sent_at >= ?1 AND sent_at < ?2 AND (?3 = '' OR kind = ?3)
 GROUP BY bucket ORDER BY bucket;
 -- name: by-recipient-domain
-SELECT recipient_domain AS domain, count(*) AS sent, count(delivered_at) AS delivered,
+SELECT recipient_domain AS domain, coalesce(sum(send_seen), 0) AS sent, count(delivered_at) AS delivered,
   count(opened_at) AS opened, coalesce(sum(bounce_type = 'hard'), 0) AS hard_bounced,
   coalesce(sum(bounce_type = 'soft'), 0) AS soft_bounced, count(complained_at) AS complained,
   count(delayed_at) AS delayed
 FROM ses_messages WHERE sent_at >= ?1 AND sent_at < ?2 AND (?3 = '' OR kind = ?3)
 GROUP BY recipient_domain ORDER BY sent DESC, domain LIMIT ?4;
 -- name: by-sender-domain
-SELECT sender_domain AS domain, count(*) AS sent, count(delivered_at) AS delivered,
+SELECT sender_domain AS domain, coalesce(sum(send_seen), 0) AS sent, count(delivered_at) AS delivered,
   count(opened_at) AS opened, coalesce(sum(bounce_type = 'hard'), 0) AS hard_bounced,
   coalesce(sum(bounce_type = 'soft'), 0) AS soft_bounced, count(complained_at) AS complained,
   count(delayed_at) AS delayed
@@ -90,14 +92,14 @@ SELECT id, ses_id, message_id, kind, send_uuid, campaign_uuid, recipient, sender
   rejected_at, delayed_at, failed_at, opens, clicks
 FROM ses_messages WHERE recipient = ? ORDER BY sent_at DESC, id DESC LIMIT ?;
 -- name: recipient-totals
-SELECT count(*) AS sent, count(delivered_at) AS delivered, count(opened_at) AS opened,
+SELECT coalesce(sum(send_seen), 0) AS sent, count(delivered_at) AS delivered, count(opened_at) AS opened,
   count(clicked_at) AS clicked, coalesce(sum(bounce_type = 'hard'), 0) AS hard_bounced,
   coalesce(sum(bounce_type = 'soft'), 0) AS soft_bounced, count(complained_at) AS complained,
   count(rejected_at) AS rejected, count(delayed_at) AS delayed, count(failed_at) AS failed
 FROM ses_messages WHERE recipient = ?;
 -- name: problem-recipients
 -- A recipient with a hard bounce or a complaint, or two soft bounces, in the range.
-SELECT recipient, count(*) AS sent, coalesce(sum(bounce_type = 'hard'), 0) AS hard_bounced,
+SELECT recipient, coalesce(sum(send_seen), 0) AS sent, coalesce(sum(bounce_type = 'hard'), 0) AS hard_bounced,
   coalesce(sum(bounce_type = 'soft'), 0) AS soft_bounced, count(complained_at) AS complained,
   max(coalesce(complained_at, bounced_at, sent_at)) AS last_problem_at
 FROM ses_messages WHERE sent_at >= ?1 AND sent_at < ?2 AND recipient <> ''
@@ -109,7 +111,7 @@ SELECT max(received_at) AS at FROM ses_events;
 -- name: window
 SELECT count(*) AS sent, coalesce(sum(bounce_type = 'hard'), 0) AS hard_bounced,
   count(complained_at) AS complained
-FROM ses_messages WHERE sent_at >= ?1 AND sent_at < ?2;
+FROM ses_messages WHERE sent_at >= ?1 AND sent_at < ?2 AND send_seen = 1;
 -- name: alerts
 SELECT metric, raised_at FROM ses_alerts;
 -- name: alert-raise

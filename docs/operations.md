@@ -1158,7 +1158,7 @@ With a configuration set's event destination, SES reports every message's life t
 topic and endpoint as the bounces: sent, delayed, delivered, bounced, complained, rejected, failed
 to render, and an unsubscribe through SES's own subscription management. iglo.email keeps one row
 per SES message in the project that sent it, with each event on its timeline, and answers the
-statistics through the API and MCP (`/api/deliverability/*`, the `bounces:get` permission, [D207](design/09-decisions.md#d207-ses-events-make-the-deliverability-statistics-b187-2026-12-13)).
+statistics through the API and MCP (`/api/deliverability/*`, the `bounces:get` permission, [D207](design/09-decisions.md#d207-ses-events-make-the-deliverability-statistics-b191-2026-12-13)).
 Bounces and complaints are still recorded and acted on as in [Amazon SES bounces](#amazon-ses-bounces).
 
 **What to set up in AWS** (one time, in the identity's region; this changes the AWS account, so the
@@ -1973,7 +1973,7 @@ These run by themselves and, but for the SES events, have no settings
 | Finished webhook deliveries | 30 days after their last change | Pending deliveries, always |
 | The message body of a finished send | 30 days after the send was created | The row, its links, and all analytics |
 | Events | 400 days after receipt | Newer events |
-| SES messages and their events ([D207](design/09-decisions.md#d207-ses-events-make-the-deliverability-statistics-b187-2026-12-13)) | `ses.events_retention_days` (90) after the message was sent | Newer messages |
+| SES messages and their events ([D207](design/09-decisions.md#d207-ses-events-make-the-deliverability-statistics-b191-2026-12-13)) | `ses.events_retention_days` (90) after the message was sent | Newer messages |
 
 Sessions, deliveries, send bodies and events share one loop that takes at most 100 rows from one
 of them, then pauses 250 ms, so a large expired backlog never holds back a send. The loop clears about 380 rows a second in

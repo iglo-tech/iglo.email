@@ -175,6 +175,7 @@ export function createDeliverabilityStore(db: Database, clock: Clock) {
         event.senderDomain,
         event.subject,
         event.sentAt,
+        event.type === "Send" ? 1 : 0,
         now,
       );
       const message = q.get("message-by-ses-id").get(event.sesId) as {
@@ -182,6 +183,9 @@ export function createDeliverabilityStore(db: Database, clock: Clock) {
         status: MessageStatus;
         bounce_type: "hard" | "soft" | null;
       };
+      if (event.type === "Send") {
+        q.get("message-send-seen").run(message.id, now);
+      }
       q.get("event-insert").run(
         message.id,
         event.type,

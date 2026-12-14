@@ -46,13 +46,15 @@ function gauge(
 ): RateGauge {
   const rate = sent ? count / sent : 0;
   const level: Level =
-    rate >= limits.pause
-      ? "pause"
-      : rate >= limits.review
-        ? "review"
-        : rate >= warning
-          ? "warning"
-          : "ok";
+    sent < MIN_VOLUME
+      ? "ok"
+      : rate >= limits.pause
+        ? "pause"
+        : rate >= limits.review
+          ? "review"
+          : rate >= warning
+            ? "warning"
+            : "ok";
   return { rate, count, warning, review: limits.review, pause: limits.pause, level };
 }
 

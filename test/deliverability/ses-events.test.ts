@@ -190,6 +190,12 @@ test("bounces and complaints still record bounces and act, and fold into the mes
   expect(created.status).toBe(200);
   const sendHard = seedSend(f, "main", hard, "tx", created.body.data.id);
   const sendAngry = seedSend(f, "main", angry);
+  await f.notify(
+    sesEvent(f, "Send", { sesId: "ses-hard", messageId: messageOf(sendHard), to: hard }),
+  );
+  await f.notify(
+    sesEvent(f, "Send", { sesId: "ses-angry", messageId: messageOf(sendAngry), to: angry }),
+  );
   expect(
     (
       await f.notify(
@@ -232,7 +238,9 @@ test("bounces and complaints still record bounces and act, and fold into the mes
 
   const hardRow = (await log(PRIMARY, "&query=gone@yahoo")).results[0]!;
   expect(hardRow).toMatchObject({ status: "bounced", bounce_type: "hard" });
-  const diagnostics = (await detail(PRIMARY, hardRow.id)).events[0]!.detail;
+  const diagnostics = (await detail(PRIMARY, hardRow.id)).events.find(
+    (e) => e.type === "Bounce",
+  )!.detail;
   expect(diagnostics).toMatchObject({
     bounce_type: "Permanent",
     status: "5.1.1",
@@ -456,7 +464,7 @@ test("overview, domains, recipient history, problem recipients and the CSV expor
   const overview = (
     await f.call(PRIMARY, "GET", `/api/deliverability/overview?from=${from}&to=${from}`)
   ).body.data;
-  expect(overview.totals.sent).toBeGreaterThanOrEqual(6);
+  expect(overview.totals.sent).toBe(3);
   expect(overview.totals).toMatchObject({ hard_bounced: 1, complained: 1, rejected: 1, failed: 1 });
   expect(overview.totals.opened).toBe(1);
   expect(overview.totals.clicked).toBe(0);
@@ -620,6 +628,43 @@ test("the reputation warning webhook fires once per crossing, and the account su
   // Still over the threshold: no second warning.
   const deliveries = await f.call(ALPHA, "GET", `/api/webhooks/${hook.body.data.id}/deliveries`);
   expect(deliveries.body.data.total).toBe(1);
+});
+
+test("identity-only bounces without Send events never count as sent or fire reputation warnings", async () => {
+  const hook = await f.call(PRIMARY, "POST", "/api/webhooks", {
+    url: receiver.url(),
+    events: ["reputation.warning"],
+    enabled: true,
+  });
+  expect(hook.status).toBe(200);
+  const beforeSent = (await f.call(PRIMARY, "GET", "/api/deliverability/reputation")).body.data
+    .project.sent;
+  const beforeReceived = receiver.received.length;
+  for (let i = 0; i < 101; i++) {
+    const to = `idonly-${i}@bounced.test`;
+    const send = seedSend(f, "main", to);
+    const payload = JSON.stringify({
+      notificationType: "Bounce",
+      mail: {
+        timestamp: at(),
+        source: "news@send.example.test",
+        messageId: `ses-idonly-${i}`,
+        destination: [to],
+        headers: [{ name: "Message-ID", value: messageOf(send) }],
+        commonHeaders: { messageId: messageOf(send), subject: "No config set", to: [to] },
+      },
+      ...hardBounce(to, at()),
+    });
+    expect((await f.notify(payload)).status).toBe(200);
+  }
+  f.clock.advance(60_000);
+  const rep = (await f.call(PRIMARY, "GET", "/api/deliverability/reputation")).body.data;
+  expect(rep.project.sent).toBe(beforeSent);
+  expect(rep.project.low_volume).toBe(true);
+  expect(rep.project.bounce.level).toBe("ok");
+  const deliveries = await f.call(PRIMARY, "GET", `/api/webhooks/${hook.body.data.id}/deliveries`);
+  expect(deliveries.body.data.total).toBe(0);
+  expect(receiver.received.length).toBe(beforeReceived);
 });
 
 test("instance settings for the message log are validated", async () => {

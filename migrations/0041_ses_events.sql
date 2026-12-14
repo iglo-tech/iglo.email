@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS ses_messages (
   sender_domain TEXT NOT NULL DEFAULT '',
   subject TEXT NOT NULL DEFAULT '',
   sent_at TEXT NOT NULL,
+  send_seen INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'sent'
     CHECK (status IN ('sent', 'delayed', 'delivered', 'failed', 'rejected', 'bounced', 'complained')),
   bounce_type TEXT CHECK (bounce_type IN ('hard', 'soft')),
