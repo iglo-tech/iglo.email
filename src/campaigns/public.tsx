@@ -72,6 +72,11 @@ export function registerCampaignPublicRoutes(
     /** The export and wipe answers of a campaign's subscriber (B123, D126). */
     privacy: Privacy;
     privacyLimit?: Middleware;
+    /** Counts own-tracking opens and clicks on the delivery's SES message (D207). */
+    engaged?: (
+      message: { campaignUuid: string; subscriberUuid: string },
+      kind: "open" | "click",
+    ) => void;
   },
 ) {
   const limit = deps.limit ? [deps.limit] : [];
@@ -341,6 +346,7 @@ export function registerCampaignPublicRoutes(
           if (settings.individualTracking) {
             if (sub && deps.store.delivered(campaign.id, sub.id)) {
               deps.store.registerView(campaign.id, sub.id);
+              deps.engaged?.({ campaignUuid: campUuid, subscriberUuid: subUuid }, "open");
             }
           } else {
             const counted =
@@ -399,6 +405,9 @@ export function registerCampaignPublicRoutes(
         ? deps.subscribers.byUuid(must(context.params.subUUID, "subscriber UUID").toLowerCase())
         : null;
       deps.store.registerClick(campaign.id, link.id, sub?.id ?? null);
+      if (sub) {
+        deps.engaged?.({ campaignUuid: campaign.uuid, subscriberUuid: sub.uuid }, "click");
+      }
     }
     return new Response(null, { status: 307, headers: { Location: link.url, ...noIndex } });
   });

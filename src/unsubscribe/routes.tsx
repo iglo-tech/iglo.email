@@ -78,6 +78,8 @@ export function registerUnsubscribeRoutes(
     /** The export and wipe answers of a send's subscriber (B123, D126). */
     privacy: Privacy;
     privacyLimit?: Middleware;
+    /** Counts own-tracking opens and clicks on the send's SES message (D207). */
+    engaged?: (message: { sendUuid: string }, kind: "open" | "click") => void;
   },
 ) {
   const effects = deps.effects ?? noEffects;
@@ -354,6 +356,7 @@ export function registerUnsubscribeRoutes(
       if (send) {
         try {
           deps.tracking.view(send.id, settings.individualTracking ? send.subscriber_id : null);
+          deps.engaged?.({ sendUuid: send.uuid }, "open");
         } catch (error) {
           // listmonk always answers with the pixel and logs a registration failure.
           context.app.logger.error(error);
@@ -391,6 +394,7 @@ export function registerUnsubscribeRoutes(
         link.id,
         settings.individualTracking ? send.subscriber_id : null,
       );
+      deps.engaged?.({ sendUuid }, "click");
     }
     return new Response(null, {
       status: 307,

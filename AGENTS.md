@@ -39,12 +39,16 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 - Application code logs only errors and things that need attention. No informational console output. CLI command output is fine.
 - Whether an address may be added or sent to is decided by `src/validation/policy.ts` (D206): subscriber creation, import, the public form and every send path call the project's address policy. Do not add a second address check elsewhere.
 - Formatting is `bun run format` (oxfmt). Do not run prettier on the repository: it formats differently and `format:check` fails.
+- Write a project migration so it can run twice (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, upserts): upgrade tests rewind `user_version` and start again.
+- Settings bind numbers as Go `int64`. A fractional setting needs `floatShape` in `src/settings/validate.ts`, and its stored value can read back as a raw JSON number (`floatValue`).
+- A purge that the retention loop calls (`Purge`) runs inside the loop's write transaction; it must not open its own.
 
 ## Tests
 
 - Tests verify observable behavior through public boundaries: HTTP API, rendered pages, emails received by the SMTP sink (Mailpit), and webhook deliveries received by a test server. Never read source files as text or assert on implementation details.
 - Upstream listmonk v7.0.0-beta.1 is the reference for ported behavior, not an authority over it (D143): the API contract suite runs against both, and a deliberate difference is marked there. Read upstream source from a local checkout at the pinned commit, never from memory. Write the contract tests for an endpoint first and run them against upstream, then port the code.
 - Time-dependent behavior is tested by advancing the injected clock, not by sleeping.
+- SES/SNS behavior is tested by posting signed fixture notifications to the instance's route: `test/deliverability/fixture.ts` starts an in-process instance with a `TestClock`, a fake SNS fetch and two projects.
 - Use `agent-browser` to verify the admin UI and public pages.
 - Store manual test data and test credentials in regular `.md` files in the repository.
 - A new instance migration moves the instance schema version pinned in `test/backup/instance-database.test.ts`. A new instance settings key needs a non-default value in `test/settings/native-keys.test.ts`, and the "earlier release" in `test/settings/private-target-upgrade.test.ts` must not seed it. Tests that rewind `user_version` run a migration again, so instance migrations use `IF NOT EXISTS`.

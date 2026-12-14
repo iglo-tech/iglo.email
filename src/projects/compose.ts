@@ -19,7 +19,7 @@ import { createTranslation } from "@/i18n/i18n";
 import { createClientAddress } from "@/server/client-address";
 import type { Router } from "@/server/router";
 import { createRouter } from "@/server/server";
-import type { RoutedServer } from "@/server/server";
+import type { IngestionHealth, RoutedServer } from "@/server/server";
 import { createListStore } from "@/lists/store";
 import { registerListRoutes } from "@/lists/routes";
 import { createSubscriberStore } from "@/subscribers/store";
@@ -116,6 +116,11 @@ import { createBounceStore } from "@/bounces/store";
 import { registerBounceRoutes } from "@/bounces/routes";
 import { createSesProject } from "@/bounces/ses-route";
 import type { SesProject } from "@/bounces/ses-route";
+import { createDeliverabilityStore } from "@/deliverability/store";
+import type { Range, Totals, WindowCounts } from "@/deliverability/store";
+import { createDeliverability } from "@/deliverability/service";
+import type { DeliverabilitySettings, Ingestion } from "@/deliverability/service";
+import { registerDeliverabilityRoutes } from "@/deliverability/routes";
 import { createWebhookDelivery } from "@/webhooks/delivery";
 import { createWebhookEffects } from "@/webhooks/effects";
 import { registerWebhookRoutes } from "@/webhooks/routes";
@@ -180,6 +185,15 @@ export interface ProjectServices {
     forecast(source: CapacitySource, candidate: Candidate | null): Promise<CapacityAnswer>;
   };
   /**
+   * B191 (D207): the account's reputation counts, every served project's together, for
+   * `GET /api/deliverability/reputation`. Without it (a fixture) the project's own are the account's.
+   */
+  readonly deliverability?: {
+    account(range: Range): WindowCounts;
+    /** The freshest project's SES feed, for every host's `/health` header. */
+    ingestion(): IngestionHealth;
+  };
+  /**
    * Whether a request error is an expected one the log leaves out (B155a, D176): the instance's
    * bounded HTTP stop cuts the requests still running and has already said so in one line.
    */
@@ -220,6 +234,16 @@ export interface ProjectSes extends SesProject {
   bounceLimit(): number;
 }
 
+/** What the instance reads of a project's SES message log (B191, D207): counts only. */
+export interface ProjectDeliverability {
+  totals(range: Range): Totals;
+  window(range: Range): WindowCounts;
+  senderDomains(
+    range: Range,
+  ): Array<{ domain: string; sent: number; hard_bounced: number; complained: number }>;
+  ingestion(): Ingestion;
+}
+
 /** A wired project. main() binds `router` on `app`, then calls start(), then stop() and close(). */
 export interface Project {
   readonly app: App;
@@ -254,6 +278,8 @@ export interface Project {
   close(): Promise<void>;
   /** What the instance's SES route reaches of this project (B142). */
   readonly ses: ProjectSes;
+  /** B191 (D207): this project's message log counts, for the instance's deliverability page. */
+  readonly deliverability: ProjectDeliverability;
   /** Writes the instance admin account into this project's copy (B140). */
   syncAdmin(account: AdminAccount): void;
   /**
@@ -322,6 +348,8 @@ export async function createProject(
   let webhooks: ReturnType<typeof createWebhookStore> | undefined;
   let bounces: ReturnType<typeof createBounceStore> | undefined;
   let addressPolicy: AddressPolicy | undefined;
+  let deliverabilityStore: ReturnType<typeof createDeliverabilityStore> | undefined;
+  let deliverability: ReturnType<typeof createDeliverability> | undefined;
   let deliveries: ReturnType<typeof createWebhookDelivery> | undefined;
   let ses: ProjectSes | undefined;
   let analyticsReader: AnalyticsReader | undefined;
@@ -378,6 +406,7 @@ export async function createProject(
     summaries?.close();
     analyticsPurge?.close();
     bounces?.close();
+    deliverabilityStore?.close();
     webhooks?.close();
     sequences?.close();
     planned?.close();
@@ -424,6 +453,8 @@ export async function createProject(
       ...webhookEffects.subscriberEffects,
       deleting(deleted: Array<{ id: bigint; email: string }>, wipe?: boolean) {
         must(bounces, "bounces").deleteForSends(unlinkedSends(deleted.map(({ email }) => email)));
+        // B191 (D207): the person's SES message log goes with them.
+        must(deliverabilityStore, "deliverability").forget(deleted.map(({ email }) => email));
         anonymizeSends(deleted);
         webhookEffects.deleting(deleted, wipe);
       },
@@ -536,7 +567,13 @@ export async function createProject(
     templateReferences = createCampaignTemplateReferences(db);
     templates = createTemplateStore(db, clock, renderer, templateReferences);
     templates.initialize();
-    const router = createRouter(() => restoreHold(db));
+    const router = createRouter(
+      () => restoreHold(db),
+      () =>
+        services.deliverability
+          ? services.deliverability.ingestion()
+          : must(deliverability, "deliverability").ingestion(),
+    );
     // B125: every personal public page, whichever route family serves it (src/public/headers.ts).
     router.use(personalPageHeaders);
     registerTemplateRoutes(router, templates, renderer, auth, () =>
@@ -788,6 +825,8 @@ export async function createProject(
       limit: unsubscribeLimit,
       privacy,
       privacyLimit: limits.privacy,
+      engaged: (message, kind) =>
+        must(deliverabilityStore, "deliverabilityStore").engaged(message, kind),
     });
     registerMediaRoutes(router, {
       store: media,
@@ -871,6 +910,8 @@ export async function createProject(
       limit: unsubscribeLimit,
       privacy,
       privacyLimit: limits.privacy,
+      engaged: (message, kind) =>
+        must(deliverabilityStore, "deliverabilityStore").engaged(message, kind),
     });
     const campaignsByUuid = campaignStore;
     bounces = createBounceStore(db, clock, {
@@ -909,7 +950,91 @@ export async function createProject(
       }),
     });
     // The instance's SES route reaches this project only through these (B142, D156).
-    const sesProject = createSesProject({ db, store: bounces, logger: app.logger });
+    // B191 (D207): the SES message log, written in the SNS receipt's transaction.
+    deliverabilityStore = createDeliverabilityStore(db, clock);
+    const deliverabilitySettings = (): DeliverabilitySettings => {
+      const current = must(settings, "settings").read();
+      const value = (key: string, fallback: number) => {
+        const raw: unknown = current[key];
+        return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+      };
+      return {
+        engagement: current["privacy.disable_tracking"] !== true,
+        individualTracking: current["privacy.individual_tracking"] === true,
+        warnings: {
+          bounce: value("ses.warning_bounce_rate", 4) / 100,
+          complaint: value("ses.warning_complaint_rate", 0.08) / 100,
+        },
+        costPer1000: value("ses.cost_per_1000", 0.1),
+        staleHours: value("ses.events_stale_hours", 24),
+        retentionDays: value("ses.events_retention_days", 90),
+      };
+    };
+    const sendsForLog = must(sends, "sends");
+    deliverability = createDeliverability({
+      store: deliverabilityStore,
+      clock,
+      settings: deliverabilitySettings,
+      classify: (event) => {
+        const send = event.sendUuid ? sendsForLog.bounceTarget(event.sendUuid) : null;
+        if (send) {
+          return {
+            kind: send.source === "sequence" ? "sequence" : "tx",
+            sendUuid: send.uuid,
+            campaignUuid: null,
+            subscriberUuid: null,
+          };
+        }
+        // A campaign test names the campaign and the test subscriber too: it is found first, so its
+        // message never takes the delivery's opens or counts as campaign mail.
+        if (event.messageId && testSends.find(event.messageId) !== null) {
+          return { kind: "test", sendUuid: null, campaignUuid: null, subscriberUuid: null };
+        }
+        if (event.campaignUuid && campaignsByUuid.byUuid(event.campaignUuid)) {
+          return {
+            kind: "campaign",
+            sendUuid: null,
+            campaignUuid: event.campaignUuid,
+            subscriberUuid: event.subscriberUuid || null,
+          };
+        }
+        // Mail this project did not send (another application on the topic) is not recorded.
+        return null;
+      },
+      warn: ({ metric, ...state }) =>
+        must(webhooks, "webhooks").queueWebhook("reputation.warning", () => ({
+          subscriber: null,
+          list_ids: [],
+          reputation: {
+            metric,
+            rate: state[metric].rate,
+            count: state[metric].count,
+            sent: state.sent,
+            warning_threshold: state[metric].warning,
+            review_threshold: state[metric].review,
+            pause_threshold: state[metric].pause,
+            level: state[metric].level,
+            from: state.from,
+            to: state.to,
+          },
+        })),
+    });
+    registerDeliverabilityRoutes(router, {
+      clock,
+      auth,
+      store: deliverabilityStore,
+      service: deliverability,
+      settings: deliverabilitySettings,
+      account: services.deliverability
+        ? (range: Range) => must(services.deliverability, "account").account(range)
+        : undefined,
+    });
+    const sesProject = createSesProject({
+      db,
+      store: bounces,
+      logger: app.logger,
+      deliverability,
+    });
     ses = {
       ...sesProject,
       page: pages,
@@ -1051,6 +1176,7 @@ export async function createProject(
         createSendCompaction(db),
         testSends.purge,
         createEventPurge(events),
+        must(deliverability, "deliverability").purge,
       ],
     });
     conditions = createConditionEvaluator({ readonly, runner: queryRunner });
@@ -1199,6 +1325,13 @@ export async function createProject(
       router,
       capacity: source,
       ses: must(ses, "ses"),
+      deliverability: {
+        totals: (range) => must(deliverabilityStore, "deliverability").totals(range),
+        window: (range) => must(deliverabilityStore, "deliverability").window(range),
+        senderDomains: (range) =>
+          must(deliverabilityStore, "deliverability").domains(range, "sender", 50),
+        ingestion: () => must(deliverability, "deliverability").ingestion(),
+      },
       hasSourceUrl: () => hasSourceUrl(must(settings, "settings").read()),
       addressHistory: (address) => must(bounces, "bounces").addressHistory(address),
       attach(server: ProjectServer) {

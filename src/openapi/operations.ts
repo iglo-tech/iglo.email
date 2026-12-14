@@ -118,7 +118,8 @@ const health: Array<Operation> = [
     summary: "Liveness.",
     anonymous: true,
     data: yes,
-    description: "`X-Iglo-Email-Hold` names when a restore hold began.",
+    description:
+      "`X-Iglo-Email-Hold` names when a restore hold began. `X-Iglo-Email-Ses-Events` is `none`, or `fresh` or `stale` and the last SES event's time (B191).",
   },
   {
     route: "GET /api/health",
@@ -1742,6 +1743,136 @@ const mcp: Array<Operation> = [
   },
 ];
 
+/** B191 (D207): the SES message log. Every route needs `bounces:get` and no list role. */
+const sesRange: Array<Parameter> = [
+  {
+    name: "from",
+    schema: string,
+    description: "A date (whole UTC day) or RFC 3339 time; 30 days before `to` by default.",
+  },
+  {
+    name: "to",
+    schema: string,
+    description: "Exclusive; a date includes its whole UTC day. Now by default. At most 400 days.",
+  },
+];
+const sesKind: Parameter = {
+  name: "kind",
+  schema: { enum: ["campaign", "tx", "sequence", "test"] },
+};
+const sesFilter: Array<Parameter> = [
+  ...sesRange,
+  sesKind,
+  {
+    name: "status",
+    schema: {
+      enum: ["sent", "delayed", "delivered", "failed", "rejected", "bounced", "complained"],
+    },
+  },
+  { name: "query", schema: string, description: "Part of the recipient or the subject." },
+];
+const deliverability: Array<Operation> = [
+  {
+    route: "GET /api/deliverability/overview",
+    id: "getDeliverabilityOverview",
+    tag: "Deliverability",
+    summary: "What SES reported of this project's mail over a range, with a volume series.",
+    description:
+      "Counts messages by the time SES accepted them (sent, cost, rates and outcome counts cover messages with a Send event; rejected and failed also count pre-send failures). Opens and clicks come from iglo.email's own tracking; SES Open and Click events are kept on the message timeline only and never counted (D207).",
+    native: true,
+    permissions: ["bounces:get"],
+    query: [...sesRange, sesKind, { name: "unit", schema: { enum: ["day", "hour"] } }],
+    data: ref("SesOverview"),
+  },
+  {
+    route: "GET /api/deliverability/reputation",
+    id: "getDeliverabilityReputation",
+    tag: "Deliverability",
+    summary: "Hard-bounce and complaint rates over the last 7 days against AWS's thresholds.",
+    description: "`account` is every project of the instance together and names none.",
+    native: true,
+    permissions: ["bounces:get"],
+    data: ref("SesReputationAnswer"),
+  },
+  {
+    route: "GET /api/deliverability/domains",
+    id: "getDeliverabilityDomains",
+    tag: "Deliverability",
+    summary: "Outcomes per recipient domain or sending domain.",
+    native: true,
+    permissions: ["bounces:get"],
+    query: [
+      ...sesRange,
+      sesKind,
+      { name: "by", schema: { enum: ["recipient", "sender"] } },
+      { name: "limit", schema: { ...integer, minimum: 1, maximum: 500 } },
+    ],
+    data: ref("SesDomains"),
+  },
+  {
+    route: "GET /api/deliverability/messages",
+    id: "getDeliverabilityMessages",
+    tag: "Deliverability",
+    summary: "The SES message log, newest first.",
+    native: true,
+    permissions: ["bounces:get"],
+    query: [...sesFilter, ...nativePaging],
+    data: page(ref("SesMessage")),
+  },
+  {
+    route: "GET /api/deliverability/messages/{id}",
+    id: "getDeliverabilityMessageById",
+    tag: "Deliverability",
+    summary: "One message and its SES events, with bounce diagnostics.",
+    native: true,
+    permissions: ["bounces:get"],
+    errors: [404],
+    data: ref("SesMessageDetail"),
+  },
+  {
+    route: "GET /api/deliverability/export",
+    id: "exportDeliverabilityMessages",
+    tag: "Deliverability",
+    summary: "The filtered message log as CSV.",
+    native: true,
+    permissions: ["bounces:get"],
+    query: sesFilter,
+    answer: csv,
+  },
+  {
+    route: "GET /api/deliverability/recipient",
+    id: "getDeliverabilityRecipient",
+    tag: "Deliverability",
+    summary: "Everything sent to one address, with its outcomes.",
+    native: true,
+    permissions: ["bounces:get"],
+    query: [
+      { name: "email", required: true, schema: string },
+      { name: "limit", schema: { ...integer, minimum: 1, maximum: 1000 } },
+    ],
+    data: ref("SesRecipient"),
+  },
+  {
+    route: "GET /api/deliverability/problems",
+    id: "getDeliverabilityProblems",
+    tag: "Deliverability",
+    summary: "Recipients with a hard bounce, a complaint or two soft bounces in the range.",
+    native: true,
+    permissions: ["bounces:get"],
+    query: [...sesRange, { name: "limit", schema: { ...integer, minimum: 1, maximum: 1000 } }],
+    data: ref("SesProblems"),
+  },
+  {
+    route: "GET /api/deliverability/ingestion",
+    id: "getDeliverabilityIngestion",
+    tag: "Deliverability",
+    summary: "When the last SES event arrived, and whether the feed is stale.",
+    native: true,
+    permissions: ["bounces:get"],
+    data: ref("SesIngestion"),
+  },
+];
+
 export const operations: Array<Operation> = [
   ...health,
   ...users,
@@ -1752,6 +1883,7 @@ export const operations: Array<Operation> = [
   ...campaigns,
   ...media,
   ...bounces,
+  ...deliverability,
   ...webhooks,
   ...publicApi,
   ...settings,

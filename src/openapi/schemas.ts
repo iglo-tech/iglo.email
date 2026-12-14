@@ -74,6 +74,7 @@ const webhookEvent = choice(
   "subscriber.deleted",
   "bounce.recorded",
   "send.failed",
+  "reputation.warning",
 );
 const listPermission = choice("list:get", "list:manage");
 
@@ -1151,6 +1152,7 @@ export const schemas = {
       }),
     ),
   }),
+  ...deliverabilitySchemas(),
   CampaignCount: object({ campaign_id: integer, count: integer, timestamp: time }),
   ListCount: object({ list_id: integer, campaign_id: integer, count: integer, timestamp: time }),
   LinkCount: object({ url: string, count: integer }),
@@ -1393,3 +1395,178 @@ export const schemas = {
     ),
   }),
 } satisfies Record<string, Schema>;
+
+/** B191 (D207): the SES message log's answers. Rates are fractions of messages sent (0.05 is 5%). */
+function deliverabilitySchemas() {
+  const count = { ...integer, minimum: 0 };
+  const kind = choice("campaign", "tx", "sequence", "test");
+  const status = choice(
+    "sent",
+    "delayed",
+    "delivered",
+    "failed",
+    "rejected",
+    "bounced",
+    "complained",
+  );
+  const level = {
+    ...choice("ok", "warning", "review", "pause"),
+    description: "AWS reviews an account at `review` and may pause its sending at `pause`.",
+  };
+  const gauge = object({
+    rate: number,
+    count,
+    warning: { ...number, description: "This instance's warning threshold." },
+    review: number,
+    pause: number,
+    level,
+  });
+  const totals = {
+    sent: count,
+    delivered: count,
+    opened: count,
+    clicked: count,
+    hard_bounced: count,
+    soft_bounced: count,
+    complained: count,
+    rejected: count,
+    delayed: count,
+    failed: count,
+  };
+  const ingestion = object({
+    last_event_at: nullable(time),
+    stale: { ...boolean, description: "No SES event for `ses.events_stale_hours`." },
+    stale_hours: integer,
+  });
+  return {
+    SesTotals: object(totals),
+    SesReputation: object({
+      from: time,
+      to: time,
+      sent: count,
+      low_volume: {
+        ...boolean,
+        description: "Under 100 messages: shown, but no warning is raised.",
+      },
+      bounce: { ...gauge, description: "Hard bounces only, as AWS counts them." },
+      complaint: gauge,
+    }),
+    SesIngestion: ingestion,
+    SesOverview: object({
+      from: time,
+      to: time,
+      kind: { ...nullable(kind), enum: [...kind.enum, null] },
+      unit: choice("day", "hour"),
+      totals: ref("SesTotals"),
+      rates: object({
+        delivery: number,
+        open: { ...number, description: "Of delivered messages." },
+        click: { ...number, description: "Of delivered messages." },
+        hard_bounce: number,
+        soft_bounce: number,
+        complaint: number,
+      }),
+      cost: object({ per_1000: number, estimated: { ...number, description: "Dollars." } }),
+      reputation: ref("SesReputation"),
+      series: array(
+        object({
+          bucket: { ...string, description: "UTC day (2026-12-01) or hour (2026-12-01T13)." },
+          sent: count,
+          delivered: count,
+          opened: count,
+          clicked: count,
+          bounced: count,
+          complained: count,
+        }),
+      ),
+      ingestion: ref("SesIngestion"),
+    }),
+    SesReputationAnswer: object({
+      project: ref("SesReputation"),
+      account: { ...ref("SesReputation"), description: "Every project of the instance together." },
+      ingestion: ref("SesIngestion"),
+    }),
+    SesDomains: object({
+      from: time,
+      to: time,
+      by: choice("recipient", "sender"),
+      results: array(
+        object({
+          domain: string,
+          sent: count,
+          delivered: count,
+          opened: count,
+          hard_bounced: count,
+          soft_bounced: count,
+          complained: count,
+          delayed: count,
+        }),
+      ),
+    }),
+    SesMessage: object({
+      id: integer,
+      ses_id: { ...string, description: "SES's message ID." },
+      message_id: { ...string, description: "The Message-ID header iglo.email set." },
+      kind,
+      send_uuid: nullable(string),
+      campaign_uuid: nullable(string),
+      recipient: string,
+      sender_domain: string,
+      subject: string,
+      sent_at: time,
+      status,
+      bounce_type: { type: ["string", "null"], enum: ["hard", "soft", null] },
+      delivered_at: nullable(time),
+      opened_at: nullable(time),
+      clicked_at: nullable(time),
+      bounced_at: nullable(time),
+      complained_at: nullable(time),
+      rejected_at: nullable(time),
+      delayed_at: nullable(time),
+      failed_at: nullable(time),
+      opens: count,
+      clicks: count,
+    }),
+    SesMessageDetail: object({
+      message: ref("SesMessage"),
+      events: array(
+        object({
+          type: choice(
+            "Send",
+            "Delivery",
+            "Bounce",
+            "Complaint",
+            "Reject",
+            "DeliveryDelay",
+            "RenderingFailure",
+            "Open",
+            "Click",
+            "Subscription",
+          ),
+          occurred_at: time,
+          received_at: time,
+          detail: { ...free, description: "Codes and diagnostics, addresses replaced." },
+        }),
+      ),
+    }),
+    SesRecipient: object({
+      email: string,
+      totals: ref("SesTotals"),
+      messages: array(ref("SesMessage")),
+    }),
+    SesProblems: object({
+      from: time,
+      to: time,
+      results: array(
+        object({
+          recipient: string,
+          sent: count,
+          hard_bounced: count,
+          soft_bounced: count,
+          complained: count,
+          last_problem_at: time,
+        }),
+      ),
+    }),
+  };
+}

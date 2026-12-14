@@ -63,6 +63,11 @@ const nativeKeys: Record<SettingsSide, ReadonlyArray<string>> = {
     "ses.api_region",
     "ses.api_access_key_id",
     "ses.api_secret_access_key",
+    "ses.cost_per_1000",
+    "ses.warning_bounce_rate",
+    "ses.warning_complaint_rate",
+    "ses.events_stale_hours",
+    "ses.events_retention_days",
   ],
 };
 

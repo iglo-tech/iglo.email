@@ -45,6 +45,8 @@ export const EXCLUDED_OPERATIONS = {
   getAltchaChallenge: "Anonymous captcha challenge for the public signup form.",
   postBounce: "Bounce webhook from the mail provider, not an agent action.",
   postServiceBounce: "Anonymous bounce webhook from the mail provider.",
+  exportDeliverabilityMessages:
+    "A CSV download for a spreadsheet; get_deliverability_messages pages the same rows.",
 
   // Privilege: an agent must not grant access to anyone, itself included, or change its own login.
   logout: "Ends a browser session.",

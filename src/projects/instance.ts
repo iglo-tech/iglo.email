@@ -43,8 +43,12 @@ import {
 } from "@/projects/registry";
 import type { NewProject, ProjectChange, ProjectRecord, Registry } from "@/projects/registry";
 import { SES_PATH, registerSesRoute } from "@/bounces/ses-route";
+import { createSnsClient } from "@/bounces/ses";
+import type { SnsFetch } from "@/bounces/ses";
 import type { PageSite } from "@/public/layout";
 import { Router } from "@/server/router";
+import { ingestionHeader } from "@/server/server";
+import type { IngestionHealth } from "@/server/server";
 import { ok } from "@/server/response";
 import { defaults } from "@/settings/defaults";
 import { holdForInstance } from "@/settings/hold";
@@ -64,6 +68,7 @@ import type { Capacity } from "@/messaging/capacity";
 import { createSesAccount } from "@/messaging/ses-account";
 import { createAddressValidation } from "@/validation/validator";
 import type { AddressValidation } from "@/validation/validator";
+import { sumCounts } from "@/deliverability/reputation";
 import type { SesAccount } from "@/messaging/ses-account";
 
 /** The paths the instance answers on the instance host and on an unclaimed one (section 2). */
@@ -119,6 +124,8 @@ export interface InstanceConfig {
   readonly seed: ProjectOptions["seed"];
   /** SES's API base URL for a region (B145a); AWS's own unless a test gives its stand-in. */
   readonly sesEndpoint?: (region: string) => string;
+  /** The SNS certificate and confirmation fetches; the network unless a test gives its stand-in. */
+  readonly snsFetch?: SnsFetch;
 }
 
 interface Entry {
@@ -340,6 +347,12 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         },
         projects: () => entries.map(({ record: r }) => ({ slug: r.slug, name: r.name })),
         capacity: must(capacity, "capacity"),
+        // B191 (D207): the account's reputation is every served project's messages together.
+        deliverability: {
+          account: (range) =>
+            sumCounts(entries.map((entry) => entry.project.deliverability.window(range))),
+          ingestion: () => instanceIngestion(),
+        },
         expectedError: cutRead,
         validation: must(validation, "validation"),
       },
@@ -792,6 +805,12 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       .toSorted((a, b) => (a.record.slug < b.record.slug ? -1 : 1))
       .map((entry) => entry.project.ses);
   const sesPage = () => primary?.project.ses.page() ?? instancePageSite(config.rootUrl);
+  // The SNS certificate fetches: the network, or a test's stand-in.
+  const snsOptions: Parameters<typeof createSnsClient>[0] = { clock };
+  if (config.snsFetch) {
+    snsOptions.fetch = config.snsFetch;
+  }
+  const snsClient = createSnsClient(snsOptions);
   registerSesRoute(sesRouter, {
     clock,
     settings: () => {
@@ -822,6 +841,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     projects: sesProjects,
     servedSeveral: () => unsureOfSeveral || registered.servedSeveral(),
     logger: instanceLogger,
+    sns: snsClient,
   });
 
   return {
@@ -981,13 +1001,32 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     });
   }
 
+  /** B191 (D207): the latest SES event any project received; stale only when that one is. */
+  function instanceIngestion(): IngestionHealth {
+    let latest: IngestionHealth = { last_event_at: null, stale: false };
+    for (const entry of entries) {
+      const current = entry.project.deliverability.ingestion();
+      if (
+        current.last_event_at &&
+        (!latest.last_event_at || current.last_event_at > latest.last_event_at)
+      ) {
+        latest = current;
+      }
+    }
+    return latest;
+  }
+
   /** Without a primary project: health, a way to the instance pages, and a 404 that names nothing. */
   function answerWithoutPrimary(request: Request): Response {
     const { pathname } = new URL(request.url);
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
-      return down.size === 0
-        ? ok(true)
-        : Response.json({ message: "Background work has stopped" }, { status: 503 });
+      const response =
+        down.size === 0
+          ? ok(true)
+          : Response.json({ message: "Background work has stopped" }, { status: 503 });
+      // B191 (D207): the freshest project's SES event feed.
+      response.headers.set("X-Iglo-Email-Ses-Events", ingestionHeader(instanceIngestion()));
+      return response;
     }
     if (
       (pathname === "/admin" || pathname.startsWith("/admin/")) &&
