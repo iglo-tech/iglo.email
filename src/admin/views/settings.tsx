@@ -1258,7 +1258,7 @@ function Ses() {
           name="ses.cost_per_1000"
           label="Estimated cost per 1,000 messages (USD)"
           min="0"
-          max="100"
+          max="1000"
           step="0.01"
           hint="Used for the deliverability overview cost estimate. Amazon SES default is $0.10."
         />
@@ -1268,7 +1268,7 @@ function Ses() {
           label="Hard-bounce warning threshold (%)"
           min="0.01"
           max="100"
-          step="0.1"
+          step="0.01"
           hint="Emits reputation.warning when a project's 7-day hard-bounce rate reaches this percent (AWS reviews at 5%, may pause at 10%)."
         />
         <NumberField
@@ -1277,7 +1277,7 @@ function Ses() {
           label="Complaint warning threshold (%)"
           min="0.001"
           max="100"
-          step="0.01"
+          step="0.001"
           hint="Emits reputation.warning when a project's 7-day complaint rate reaches this percent (AWS reviews at 0.1%, may pause at 0.5%)."
         />
         <NumberField
@@ -1294,7 +1294,7 @@ function Ses() {
           name="ses.events_retention_days"
           label="SES event log retention (days)"
           min="1"
-          max="3650"
+          max="400"
           step="1"
           hint="Days to keep SES messages and their event timelines before the retention loop purges them."
         />

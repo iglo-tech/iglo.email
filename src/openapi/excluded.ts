@@ -21,6 +21,7 @@ const adminPages = [
   "/admin/lists/forms",
   "/admin/lists/new",
   "/admin/sends",
+  "/admin/deliverability",
   "/admin/sequences",
   "/admin/sequences/:id",
   "/admin/sequences/enrollments",

@@ -24,7 +24,7 @@ export const deliverabilityView: AdminView = ({ identity }) => {
               x-bind:href="exportUrl"
               download=""
             >
-              <Icon name="download" /> Export CSV
+              <Icon name="download-cloud" /> Export CSV
             </a>
           </div>
         </header>
