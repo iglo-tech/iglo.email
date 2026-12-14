@@ -1,4 +1,4 @@
-# B187: SES event log storage and query cost
+# B191: SES event log storage and query cost
 
 Measured with [`test/deliverability/measure.ts`](../../test/deliverability/measure.ts) against a real SQLite file on disk with production pragmas (`journal_mode = WAL`, `synchronous = NORMAL`) and all production migrations (including `0041_ses_events.sql`).
 

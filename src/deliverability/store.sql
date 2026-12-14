@@ -1,4 +1,4 @@
--- Native (B187, D207): the SES message log. Timestamps are ISO 8601 UTC text, so ranges compare as text.
+-- Native (B191, D207): the SES message log. Timestamps are ISO 8601 UTC text, so ranges compare as text.
 -- name: message-insert
 INSERT INTO ses_messages (ses_id, message_id, kind, send_uuid, campaign_uuid, subscriber_uuid,
   recipient, recipient_domain, sender_domain, subject, sent_at, updated_at)

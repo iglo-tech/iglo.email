@@ -1,4 +1,4 @@
-// Serial measurement for docs/perf/B187-ses-events.md: what the SES message log costs a project.
+// Serial measurement for docs/perf/B191-ses-events.md: what the SES message log costs a project.
 // Records `messages` messages of four events each (Send, Delivery, Open and, for 2%, a hard
 // Bounce), one write transaction per event as the SNS route commits them, on a real database file
 // with the production pragmas and migrations; then times the dashboard's reads over the whole range,
@@ -17,7 +17,7 @@ import { createDeliverabilityStore } from "@/deliverability/store";
 import { TestClock } from "@/test/server/fixture";
 
 const messages = Number(process.argv[2] ?? 100_000);
-const directory = process.argv[3] ?? mkdtempSync(join(tmpdir(), "b187-measure-"));
+const directory = process.argv[3] ?? mkdtempSync(join(tmpdir(), "b191-measure-"));
 const clock = new TestClock();
 const db = openDatabase(directory);
 runMigrations(db, directory, clock, productionMigrations);

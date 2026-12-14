@@ -1,4 +1,4 @@
--- B187 (D207): the SES message log. One row per message SES reported (its `mail.messageId`), with
+-- B191 (D207): the SES message log. One row per message SES reported (its `mail.messageId`), with
 -- the outcome SES reported and the opens and clicks iglo.email's own tracking recorded for it, and
 -- each SES event under it. Idempotent, like 39 and 40. Owned by src/deliverability.
 CREATE TABLE IF NOT EXISTS ses_messages (

@@ -1,4 +1,4 @@
-// Native (B187, D207): every Amazon SES event type that configuration-set event publishing sends
+// Native (B191, D207): every Amazon SES event type that configuration-set event publishing sends
 // through SNS, read into one bounded shape; listmonk has no equivalent. Bounce and Complaint are also
 // read by src/bounces/ses.ts for the bounce records and actions; this reads them for the message log.
 import { messageIdentity } from "@/bounces/ses";

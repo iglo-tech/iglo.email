@@ -1,4 +1,4 @@
-// Native (B187, D207): one project's SES event intake, reputation warning and retention, over its
+// Native (B191, D207): one project's SES event intake, reputation warning and retention, over its
 // message log (src/deliverability/store.ts). listmonk has no equivalent.
 import type { Clock } from "@/clock";
 import type { SesEvent } from "@/deliverability/events";

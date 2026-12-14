@@ -1,4 +1,4 @@
-// Native (B187, D207): the SES message log's API, `GET /api/deliverability/...`; listmonk has no
+// Native (B191, D207): the SES message log's API, `GET /api/deliverability/...`; listmonk has no
 // equivalent. Every route reads; each needs `bounces:get` and a user without a list role, since
 // the log names every recipient of every list.
 import type { Clock } from "@/clock";

@@ -144,7 +144,7 @@ for (const key of strings) {
   shapes[key] = [""];
 }
 /**
- * B187 (D207): a number that may have a fraction. Every other numeric setting binds as Go's int64,
+ * B191 (D207): a number that may have a fraction. Every other numeric setting binds as Go's int64,
  * as upstream's; these native keys are a cost in dollars and rates in percent.
  */
 const floatShape = Symbol("float");
@@ -733,7 +733,7 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
       "Invalid SES API settings: set the region, the access key ID and the secret access key together.",
     );
   }
-  // B187 (D207): the SES message log's cost estimate, warning rates, staleness and retention.
+  // B191 (D207): the SES message log's cost estimate, warning rates, staleness and retention.
   const between = (key: string, min: number, max: number, integer: boolean) => {
     const value = floatValue(next[key]);
     next[key] = value;

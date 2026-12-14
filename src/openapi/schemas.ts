@@ -1396,7 +1396,7 @@ export const schemas = {
   }),
 } satisfies Record<string, Schema>;
 
-/** B187 (D207): the SES message log's answers. Rates are fractions of messages sent (0.05 is 5%). */
+/** B191 (D207): the SES message log's answers. Rates are fractions of messages sent (0.05 is 5%). */
 function deliverabilitySchemas() {
   const count = { ...integer, minimum: 0 };
   const kind = choice("campaign", "tx", "sequence", "test");

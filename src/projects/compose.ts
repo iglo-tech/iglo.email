@@ -185,7 +185,7 @@ export interface ProjectServices {
     forecast(source: CapacitySource, candidate: Candidate | null): Promise<CapacityAnswer>;
   };
   /**
-   * B187 (D207): the account's reputation counts, every served project's together, for
+   * B191 (D207): the account's reputation counts, every served project's together, for
    * `GET /api/deliverability/reputation`. Without it (a fixture) the project's own are the account's.
    */
   readonly deliverability?: {
@@ -234,7 +234,7 @@ export interface ProjectSes extends SesProject {
   bounceLimit(): number;
 }
 
-/** What the instance reads of a project's SES message log (B187, D207): counts only. */
+/** What the instance reads of a project's SES message log (B191, D207): counts only. */
 export interface ProjectDeliverability {
   totals(range: Range): Totals;
   window(range: Range): WindowCounts;
@@ -278,7 +278,7 @@ export interface Project {
   close(): Promise<void>;
   /** What the instance's SES route reaches of this project (B142). */
   readonly ses: ProjectSes;
-  /** B187 (D207): this project's message log counts, for the instance's deliverability page. */
+  /** B191 (D207): this project's message log counts, for the instance's deliverability page. */
   readonly deliverability: ProjectDeliverability;
   /** Writes the instance admin account into this project's copy (B140). */
   syncAdmin(account: AdminAccount): void;
@@ -453,7 +453,7 @@ export async function createProject(
       ...webhookEffects.subscriberEffects,
       deleting(deleted: Array<{ id: bigint; email: string }>, wipe?: boolean) {
         must(bounces, "bounces").deleteForSends(unlinkedSends(deleted.map(({ email }) => email)));
-        // B187 (D207): the person's SES message log goes with them.
+        // B191 (D207): the person's SES message log goes with them.
         must(deliverabilityStore, "deliverability").forget(deleted.map(({ email }) => email));
         anonymizeSends(deleted);
         webhookEffects.deleting(deleted, wipe);
@@ -950,7 +950,7 @@ export async function createProject(
       }),
     });
     // The instance's SES route reaches this project only through these (B142, D156).
-    // B187 (D207): the SES message log, written in the SNS receipt's transaction.
+    // B191 (D207): the SES message log, written in the SNS receipt's transaction.
     deliverabilityStore = createDeliverabilityStore(db, clock);
     const deliverabilitySettings = (): DeliverabilitySettings => {
       const current = must(settings, "settings").read();

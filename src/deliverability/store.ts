@@ -1,4 +1,4 @@
-// Native (B187, D207): the SES message log of one project; listmonk has no equivalent. This module
+// Native (B191, D207): the SES message log of one project; listmonk has no equivalent. This module
 // owns `ses_messages`, `ses_events` and `ses_alerts` (migration 41).
 import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";

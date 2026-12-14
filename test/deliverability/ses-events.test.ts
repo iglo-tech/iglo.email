@@ -1,4 +1,4 @@
-// B187 (D207): every SES event type through the instance's SNS route into a project's message log,
+// B191 (D207): every SES event type through the instance's SNS route into a project's message log,
 // read back through `GET /api/deliverability/...`. An instance in this process on a test clock, with
 // the primary project and `alpha`; the SNS certificate comes from a stand-in, so nothing reaches AWS.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";

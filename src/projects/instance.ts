@@ -347,7 +347,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         },
         projects: () => entries.map(({ record: r }) => ({ slug: r.slug, name: r.name })),
         capacity: must(capacity, "capacity"),
-        // B187 (D207): the account's reputation is every served project's messages together.
+        // B191 (D207): the account's reputation is every served project's messages together.
         deliverability: {
           account: (range) =>
             sumCounts(entries.map((entry) => entry.project.deliverability.window(range))),
@@ -1001,7 +1001,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     });
   }
 
-  /** B187 (D207): the latest SES event any project received; stale only when that one is. */
+  /** B191 (D207): the latest SES event any project received; stale only when that one is. */
   function instanceIngestion(): IngestionHealth {
     let latest: IngestionHealth = { last_event_at: null, stale: false };
     for (const entry of entries) {
@@ -1024,7 +1024,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         down.size === 0
           ? ok(true)
           : Response.json({ message: "Background work has stopped" }, { status: 503 });
-      // B187 (D207): the freshest project's SES event feed.
+      // B191 (D207): the freshest project's SES event feed.
       response.headers.set("X-Iglo-Email-Ses-Events", ingestionHeader(instanceIngestion()));
       return response;
     }

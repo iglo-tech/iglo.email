@@ -1,4 +1,4 @@
-// Native (B187, D207): sending reputation against Amazon SES's enforcement thresholds. AWS reviews an
+// Native (B191, D207): sending reputation against Amazon SES's enforcement thresholds. AWS reviews an
 // account at a 5% bounce rate or a 0.1% complaint rate and may pause its sending at 10% or 0.5%. The
 // bounce rate counts hard bounces only, as AWS does; both rates are over messages sent.
 import type { WindowCounts } from "@/deliverability/store";

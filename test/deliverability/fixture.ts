@@ -1,4 +1,4 @@
-// B187 (D207): an instance in this process on a test clock, with two projects, whose SES route
+// B191 (D207): an instance in this process on a test clock, with two projects, whose SES route
 // fetches SNS certificates from a stand-in (test/bounces/ses-fixture.ts). Sends and campaigns are
 // seeded into a project's database, as test/projects/capacity.test.ts seeds them; everything else
 // goes through the HTTP API.
@@ -49,7 +49,7 @@ export async function sesFixture(): Promise<SesFixture> {
   const clock = new TestClock();
   const net = network();
   const admin = await adminCredentials();
-  const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b187-"));
+  const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b191-"));
   const instance: Instance = await openInstance(
     {
       dataDir,

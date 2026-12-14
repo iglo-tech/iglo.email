@@ -46,7 +46,7 @@ export interface SesNotice {
   key: string;
   expiresAt: Date;
   events: Array<BounceEvent>;
-  /** B187 (D207): the SES event for the message log, of any type; null when it names no SES message. */
+  /** B191 (D207): the SES event for the message log, of any type; null when it names no SES message. */
   ses?: SesEvent | null;
   /**
    * B149b r1/r2 (D165): true once the instance has served several projects, even with one left.
@@ -69,7 +69,7 @@ export function createSesProject(deps: {
   db: Database;
   store: Pick<BounceStore, "claims" | "pruneReceipts" | "receive" | "testOf" | "record">;
   logger: ErrorLogger;
-  /** B187 (D207): the project's message log, written in the receipt's transaction. */
+  /** B191 (D207): the project's message log, written in the receipt's transaction. */
   deliverability?: { receive(event: SesEvent): void };
 }): SesProject {
   const { db, store, logger } = deps;
@@ -119,7 +119,7 @@ export function createSesProject(deps: {
           return;
         }
         if (notice.ses && deps.deliverability) {
-          // B187 (D207): the message log is kept apart, so a failure there never loses the bounce.
+          // B191 (D207): the message log is kept apart, so a failure there never loses the bounce.
           const ses = notice.ses;
           const log = deps.deliverability;
           db.run("SAVEPOINT ses_log");
@@ -284,7 +284,7 @@ export function registerSesRoute(
       throw invalidData(c);
     }
     const now = clock.now();
-    // B187 (D207): every SES event type is read for the message log; Bounce and Complaint are also
+    // B191 (D207): every SES event type is read for the message log; Bounce and Complaint are also
     // bounces, recorded and acted on as before. A notice that is neither an SES event nor a bounce is
     // refused, as upstream refuses every other type.
     const ses = parseSesEvent(message.Message ?? "", now);

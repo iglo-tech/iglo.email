@@ -119,7 +119,7 @@ const health: Array<Operation> = [
     anonymous: true,
     data: yes,
     description:
-      "`X-Iglo-Email-Hold` names when a restore hold began. `X-Iglo-Email-Ses-Events` is `none`, or `fresh` or `stale` and the last SES event's time (B187).",
+      "`X-Iglo-Email-Hold` names when a restore hold began. `X-Iglo-Email-Ses-Events` is `none`, or `fresh` or `stale` and the last SES event's time (B191).",
   },
   {
     route: "GET /api/health",
@@ -1743,7 +1743,7 @@ const mcp: Array<Operation> = [
   },
 ];
 
-/** B187 (D207): the SES message log. Every route needs `bounces:get` and no list role. */
+/** B191 (D207): the SES message log. Every route needs `bounces:get` and no list role. */
 const sesRange: Array<Parameter> = [
   {
     name: "from",

@@ -6,7 +6,7 @@ import type { RestoreHold } from "@/settings/hold";
 
 /** Names when a hold began. The body stays the same, since probes match it (D67). */
 const HOLD_HEADER = "X-Iglo-Email-Hold";
-/** B187 (D207): SES event ingestion, `fresh`, `stale` or `none`, then the last event's time. */
+/** B191 (D207): SES event ingestion, `fresh`, `stale` or `none`, then the last event's time. */
 const SES_EVENTS_HEADER = "X-Iglo-Email-Ses-Events";
 
 /** What the health route says of SES event ingestion: the last event, and whether it is stale. */
