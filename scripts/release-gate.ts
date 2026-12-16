@@ -213,7 +213,7 @@ export function gateSteps(plan: Plan): Array<GateStep> {
       title: "B100 step 2: the arm64 build under QEMU (D148)",
       kind: "task",
       describe:
-        "cross-compile for bun-linux-arm64; in oven/bun (linux/arm64) under QEMU: uname -m, --version, /health",
+        "compile with the Linux arm64 AOT compiler; in oven/bun (linux/arm64) under QEMU: uname -m, --version, /health",
       scripts: ["assets:build"],
       task: arm64,
     },
@@ -316,9 +316,7 @@ async function arm64({ gate, version, log, sh }: StepContext): Promise<void> {
   await mkdir(join(directory, "data"), { recursive: true });
   const executable = join(directory, "iglo.email");
   await sh(run("assets:build"));
-  await sh(
-    `bun build --compile --target=bun-linux-arm64 ./src/main.ts --outfile ${executable} >/dev/null`,
-  );
+  await sh(`bun scripts/aot.ts arm64 && cp dist/iglo.email-arm64 ${executable}`);
   expect("file", await sh(`file ${executable}`), "ARM aarch64");
   const packageJson: unknown = JSON.parse(
     await readFile(join(gate, "exp-c", "package.json"), "utf-8"),

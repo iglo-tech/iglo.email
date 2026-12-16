@@ -13,7 +13,7 @@ let temporaryDirectory = "";
 async function run(command: Array<string>, env: Record<string, string> = {}, cwd = repository) {
   const child = Bun.spawn(command, {
     cwd,
-    env: { PATH: process.env.PATH ?? "", ...env },
+    env: { PATH: process.env.PATH ?? "", TMPDIR: tmpdir(), ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -207,10 +207,30 @@ describe.skipIf(process.platform !== "linux")("release package", () => {
     expect(notices).toContain("JavaScriptCore");
     expect(notices).toContain("GNU LESSER GENERAL PUBLIC LICENSE");
     expect(notices).toContain("Version 2.1, February 1999");
-    expect(notices).toContain("tree/bun-v1.4.5");
-    expect(notices).toContain("d6375c72affe0f70222cdcb45012b10f0bf3a9d5");
+    expect(notices).toContain("Bun 1.5.0-canary.1+835db4a3f");
+    expect(notices).toContain("oven-sh/bun/tree/835db4a3fcb81f76d89aacc6e519953a22c5e296");
+    expect(notices).toContain("oven-sh/WebKit/tree/6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92");
+    expect(notices).toContain("/path/to/modified/bun build --compile --aot");
     expect(notices).toContain("SIL OPEN FONT LICENSE");
     expect(notices).toContain("liquidjs@");
     expect(notices).toContain("alpinejs_csp@");
+  });
+});
+
+describe("production compiler", () => {
+  test("rejects unsupported targets before attempting a download", async () => {
+    const result = await run([process.execPath, "scripts/aot.ts", "riscv64"]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("AOT requires Linux x64 or arm64");
+  });
+
+  test("refuses a substituted compiler even on a cache hit", async () => {
+    const cache = join(temporaryDirectory, "cache");
+    const binary = join(cache, "iglo.email", "1.4.5-canary.20261215.1", process.arch, "bun");
+    await Bun.write(binary, "#!/bin/sh\nexit 0\n");
+    await chmod(binary, 0o755);
+    const result = await run([process.execPath, "scripts/aot.ts"], { XDG_CACHE_HOME: cache });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("AOT compiler checksum mismatch");
   });
 });

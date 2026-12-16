@@ -5,7 +5,7 @@
 - **Runtime:** Bun ≥ 1.4, TypeScript, native ESM.
 - **HTTP:** `Bun.serve` with a small router. No Express or other framework.
 - **Database:** `bun:sqlite`, WAL mode, `foreign_keys = ON`, `synchronous = FULL`, `busy_timeout = 5000` and safe 64-bit integers. One instance database (`instance.db`) and one database file per project, each opened with these pragmas ([Projects](14-projects.md) section 1). No SQLite transaction spans two files and nothing uses `ATTACH`.
-- **Distribution:** one executable from `bun build --compile`, with admin assets, public pages, default templates, i18n files and both migration manifests embedded. Linux x86-64 and arm64 only (D89).
+- **Distribution:** one executable from `bun build --compile --aot`, with admin assets, public pages, default templates, i18n files and both migration manifests embedded. Linux x86-64 and arm64 only (D89).
 - **No external services** apart from the SMTP server (Amazon SES), optionally SES's `GetAccount` API with read-only keys ([Sending](04-sending.md#dispatcher)), and the SNS notifications SES sends for bounces.
 
 ## Instance and projects

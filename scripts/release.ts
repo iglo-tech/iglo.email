@@ -7,11 +7,12 @@ import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { version } from "@/../package.json";
+import { aotRevision } from "@/../scripts/aot";
 
 const root = resolve(import.meta.dir, "..");
 // D89: Linux x86-64 and Linux arm64 only. The architecture of this process names the packaged file
-// unless `package` is given the architecture of a cross-compiled executable
-// (`bun build --compile --target=bun-linux-arm64`), as release:publish does for arm64.
+// unless `package` is given the architecture of an executable built on another architecture,
+// as release:publish does for arm64.
 const architectures = new Map([
   ["x64", "x64"],
   ["arm64", "arm64"],
@@ -198,16 +199,19 @@ async function verify(source: string): Promise<void> {
   }
 }
 
-/**
- * The WebKit revision Bun pins; a new Bun needs a new one, which packaging checks. Bun 1.4.5 pins
- * the same revision as 1.4.4 (oven-sh/bun `scripts/build/deps/webkit.ts` at tag `bun-v1.4.5`).
- */
-const runtime = { bun: "1.4.5", webkit: "d6375c72affe0f70222cdcb45012b10f0bf3a9d5" };
+// The AOT compiler supplies the runtime. On an upgrade, refresh assets/licenses/bun-LICENSE.txt
+// from its LICENSE.md and check WEBKIT_VERSION in that commit's scripts/build/deps/webkit.ts.
+const runtime = {
+  bun: "835db4a3fcb81f76d89aacc6e519953a22c5e296",
+  webkit: "6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92",
+};
 
 const license = (name: string) => Bun.file(join(root, "assets/licenses", name)).text();
 async function notices(): Promise<string> {
-  if (Bun.version !== runtime.bun) {
-    throw new Error(`Update the WebKit revision in notices() for Bun ${Bun.version}`);
+  if (!aotRevision.endsWith(`+${runtime.bun.slice(0, 9)}`)) {
+    throw new Error(
+      `Update the Bun license and WebKit revision in notices() for Bun ${aotRevision}`,
+    );
   }
   const sections = [
     `iglo.email ${version} third-party notices
@@ -215,26 +219,28 @@ async function notices(): Promise<string> {
 iglo.email is licensed under the GNU Affero General Public License version 3; see LICENSE. It is
 derived from listmonk. The corresponding source of this release is
 https://github.com/iglo-tech/iglo.email/tree/v${version}, and \`bun run build\` rebuilds this
-executable from it, also against a modified Bun.
+executable from it. Instructions for using a modified Bun follow below.
 `,
-    `----- Bun ${Bun.version}, the runtime inside the executable -----
+    `----- Bun ${aotRevision}, the runtime inside the executable -----
 
 ${await license("bun-LICENSE.txt")}`,
     `----- Bun and JavaScriptCore sources for this release -----
 
-The executable contains Bun ${runtime.bun}, which statically links JavaScriptCore, WebCore and TinyCC,
-under the LGPL. The exact sources are public, and they are the source route for this release. The
-Bun tag pins the TinyCC revision in scripts/build/deps/tinycc.ts:
+The AOT executable uses Bun's runtime. Bun links JavaScriptCore, WebCore and TinyCC under
+the LGPL. The Bun commit pins the TinyCC revision in scripts/build/deps/tinycc.ts.
+The source revisions for this release are
 
-  Bun     https://github.com/oven-sh/bun/tree/bun-v${runtime.bun}
+  Bun     https://github.com/oven-sh/bun/tree/${runtime.bun}
   WebKit  https://github.com/oven-sh/WebKit/tree/${runtime.webkit}
 
-To use a modified JavaScriptCore, check out both, apply your change, and follow the relinking steps
-above to build a native \`bun\`. Put that binary first on PATH under the name \`bun\`, because the
-build script finds the compiler by that name, and calling the binary by its path would silently use
-another \`bun\`. Check with \`command -v bun\`. Then run \`bun install --frozen-lockfile\` and
-\`bun run build\` in a checkout of the iglo.email source named above, which gives you this executable
-linked against your library.
+To use a modified JavaScriptCore, check out Bun at that commit, follow the WebKit checkout
+and sync steps above, apply your change and run \`bun run build:local\`. On the target Linux
+architecture, run the following in a checkout of the iglo.email release source. Invoke the
+modified compiler directly for the final step to bypass the project's pinned compiler.
+
+  bun install --frozen-lockfile
+  bun run assets:build
+  /path/to/modified/bun build --compile --aot ./src/main.ts --outfile ./dist/iglo.email
 `,
     `----- GNU Library General Public License, version 2 -----\n\n${await license("LGPL-2.0.txt")}`,
     `----- GNU Lesser General Public License, version 2.1 -----\n\n${await license("LGPL-2.1.txt")}`,
