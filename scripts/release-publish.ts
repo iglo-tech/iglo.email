@@ -418,18 +418,7 @@ async function release(
     ]);
     await must(["bun", "install", "--frozen-lockfile"], { cwd: source });
     await must(["bun", "run", "build"], { cwd: source });
-    await must(
-      [
-        "bun",
-        "build",
-        "--compile",
-        "--target=bun-linux-arm64",
-        "./src/main.ts",
-        "--outfile",
-        "dist/iglo.email-arm64",
-      ],
-      { cwd: source },
-    );
+    await must(["bun", "scripts/aot.ts", "arm64"], { cwd: source });
     await must(
       ["bun", "scripts/release.ts", "package", "dist/iglo.email", "dist/release-x64", "x64"],
       { cwd: source },

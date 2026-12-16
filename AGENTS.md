@@ -43,6 +43,12 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 - Settings bind numbers as Go `int64`. A fractional setting needs `floatShape` in `src/settings/validate.ts`, and its stored value can read back as a raw JSON number (`floatValue`).
 - A purge that the retention loop calls (`Purge`) runs inside the loop's write transaction; it must not open its own.
 
+## Production builds
+
+Use Bun 1.4.5 as the build driver. `bun run build` embeds the assets and runs `scripts/aot.ts` on Linux x64 or arm64. Stable 1.4.5 silently ignores `--aot`. The script downloads the target compiler from npm on first use, checks its SHA-256 on every build and runs `bun build --compile --aot`. The cache is under `$XDG_CACHE_HOME/iglo.email` (default `~/.cache/iglo.email`). Keep the exact package version, both hashes and reported revision together. On upgrades check `--revision`, `build --help`, the license and source pins in `scripts/release.ts`, and the compiled release and template tests.
+
+AOT requires the target CPU architecture. On the x64 release host run `bun scripts/aot.ts arm64` after the native build. Docker with arm64 binfmt/QEMU runs the arm64 compiler and writes `dist/iglo.email-arm64`. The gate and publisher share this path. The final image copies each packaged executable unchanged. Test fixtures can still use ordinary compilation. See [measurements](docs/perf/aot.md).
+
 ## Tests
 
 - Tests verify observable behavior through public boundaries: HTTP API, rendered pages, emails received by the SMTP sink (Mailpit), and webhook deliveries received by a test server. Never read source files as text or assert on implementation details.
@@ -60,7 +66,7 @@ The port is split into tasks in `docs/design/11-work-plan.md`. A task's worker f
 
 ## Verification
 
-D90/D93/D145/D203 owner policy (amends D68/D73): workers, fixers, testers and helpers use Claude Opus 5.5 medium (D145, 2026-11-25, replaced Haiku 5.5); the lead uses Opus 5.5 medium and only plans and checks, writing no code; one fresh Claude Opus 5.5 medium reviewer per round, for PR reviews and audits alike, as the only other council member (D203, owner 2026-12-03; no Gemini). No other model or provider. During a task, roles run only the tests and checks the change can affect; the full acceptance runs once on the approved head before the merge, and the release commit runs the whole gate (D145). GitHub Actions runs nothing: there is no workflow, every test runs on this host, and so does the release (D204). See `docs/chief-of-staff.md`.
+Use the owner’s current Codex session model and settings for every role, including the lead, workers, fixers, testers, helpers and independent reviewers. Do not use Claude or switch providers. This owner instruction supersedes earlier model selections. The lead only plans and checks, writing no code. One fresh independent reviewer joins the lead per round for PRs and audits (D203). During a task, roles run only the tests and checks the change can affect; the full acceptance runs once on the approved head before the merge, and the release commit runs the whole gate (D145). GitHub Actions runs nothing: there is no workflow, every test runs on this host, and so does the release (D204). See `docs/chief-of-staff.md`.
 
 `scripts/verify` is the canonical local verification entrypoint (D205):
 

@@ -20,7 +20,7 @@ Each release on [GitHub](https://github.com/iglo-tech/iglo.email/releases) has o
 architecture, `iglo.email-linux-x64` and `iglo.email-linux-arm64`, plus `SHA256SUMS`, `LICENSE` and
 `THIRD-PARTY-NOTICES.txt`. Releases are tested, built and published from the maintainers' own
 x86-64 host (`bun run release:gate`, then `bun run release:publish`); no hosted CI builds them.
-Linux on x86-64 (an SSE4.2 CPU, Nehalem or newer, as Bun 1.4.5 targets)
+Linux on x86-64 (an SSE4.2 CPU, Nehalem or newer)
 and on arm64 are the only supported platforms; there are no macOS or Windows builds. The server
 needs glibc, and neither Bun nor a checkout. Download the files of the version you want into an
 empty directory, then pick your architecture (`uname -m` prints `x86_64` or `aarch64`):
@@ -31,8 +31,10 @@ install -m 0755 iglo.email-linux-x64 /usr/local/bin/iglo.email    # or iglo.emai
 iglo.email --version
 ```
 
-To build it yourself instead, on a Linux machine with Bun 1.4 or newer (the build is for the
-architecture of the machine; `bun build --compile --target=bun-linux-arm64` cross-compiles):
+To build for the local architecture on Linux, use Bun 1.4.5. The first build downloads a pinned
+AOT compiler from npm and checks its SHA-256. For an arm64 build on x86-64, run
+`bun scripts/aot.ts arm64` after `bun run build` with Docker and arm64 binfmt/QEMU installed.
+That writes `dist/iglo.email-arm64`. For a native build run the following commands.
 
 ```sh
 bun install --frozen-lockfile
@@ -2218,7 +2220,7 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
   test certificate only, since issuing one needs a public domain.
 - A restore from real off-site storage.
 - Running on Linux arm64: the server as a service, and the published `linux/arm64` image. Each
-  release's gate runs the cross-compiled arm64 executable under QEMU emulation (`--version` and
+  release's gate builds and runs the arm64 executable under QEMU emulation (`--version` and
   `/health`) on an x86-64 host; no native arm64 machine runs it, and the published image itself
   was run only on amd64.
 - Translations other than English have not been reviewed.

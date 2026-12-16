@@ -111,7 +111,7 @@ bun run build
 ./dist/iglo.email serve
 ```
 
-The compiled executable includes the Bun runtime and can run independently of the checkout. `serve` is also the default when the command is omitted, and `--help` lists the options. `GET /health` returns `200` and `{"data":true}`.
+The Linux build downloads a pinned, checksum-verified Bun canary compiler from npm on first use for ahead-of-time (AOT) compilation. The compiled executable includes the Bun runtime and can run independently of the checkout. `serve` is also the default when the command is omitted, and `--help` lists the options. `GET /health` returns `200` and `{"data":true}`.
 
 Bootstrap options can be passed as `--name value` or `--name=value`. Flags take precedence over environment variables. These are bootstrap defaults, not stored settings.
 
