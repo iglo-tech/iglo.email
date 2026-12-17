@@ -1,3 +1,8 @@
+[install]
+minimumReleaseAge = 604800 # 7 days
+# Keep @types/bun and its exact bun-types dependency in sync with the pinned Bun runtime.
+minimumReleaseAgeExcludes = ["@types/bun", "bun-types"]
+
 [test]
 # Test files live under test/ only. Scanning no other directory also keeps `bun test <filter>` from
 # reading src/ before the preload has generated src/server/asset-manifest.ts: Bun's resolver would
