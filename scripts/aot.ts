@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { $ } from "bun";
 import { packageManager } from "@/../package.json";
 
-export const aotRevision = "1.5.0-canary.1+835db4a3f";
-const version = "1.4.5-canary.20261215.1";
+export const aotRevision = "1.5.0+9749a871a";
+const version = "1.5.0";
 const digests = {
-  x64: "97cdbff569f97e8b4d06e45d0b18f8ec1abba7c688b8236c91f87a3a0febe833",
-  arm64: "1dffd66829b24b3de08d7288fe4f92e71d2090ed4752755d87b780e5d46c7eb3",
+  x64: "323303f7f3d43ff465f76d452a6a3a4a95c1493f76a4441b3f819f9a4e197f63",
+  arm64: "7f88e16aa5cf5a683d25b6896d10f1c9bd3d3c060055f668c309904da4d04a29",
 };
 
 async function compiler(arch: keyof typeof digests): Promise<string> {
