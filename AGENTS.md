@@ -46,7 +46,7 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 
 ## Production builds
 
-Use Bun 1.4.5 as the build driver. `bun run build` embeds the assets and runs `scripts/aot.ts` on Linux x64 or arm64. Stable 1.4.5 silently ignores `--aot`. The script downloads the target compiler from npm on first use, checks its SHA-256 on every build and runs `bun build --compile --aot`. The cache is under `$XDG_CACHE_HOME/iglo.email` (default `~/.cache/iglo.email`). Keep the exact package version, both hashes and reported revision together. On upgrades check `--revision`, `build --help`, the license and source pins in `scripts/release.ts`, and the compiled release and template tests.
+Use Bun 1.5.0 as the build driver. `bun run build` embeds the assets and runs `scripts/aot.ts` on Linux x64 or arm64. Keep the release compiler separately pinned. The script downloads the target compiler from npm on first use, checks its SHA-256 on every build and runs `bun build --compile --aot`. The cache is under `$XDG_CACHE_HOME/iglo.email` (default `~/.cache/iglo.email`). Keep the exact package version, both hashes and reported revision together. On upgrades check `--revision`, `build --help`, the license and source pins in `scripts/release.ts`, and the compiled release and template tests.
 
 AOT requires the target CPU architecture. On the x64 release host run `bun scripts/aot.ts arm64` after the native build. Docker with arm64 binfmt/QEMU runs the arm64 compiler and writes `dist/iglo.email-arm64`. The gate and publisher share this path. The final image copies each packaged executable unchanged. Test fixtures can still use ordinary compilation. See [measurements](docs/perf/aot.md).
 
