@@ -202,8 +202,8 @@ async function verify(source: string): Promise<void> {
 // The AOT compiler supplies the runtime. On an upgrade, refresh assets/licenses/bun-LICENSE.txt
 // from its LICENSE.md and check WEBKIT_VERSION in that commit's scripts/build/deps/webkit.ts.
 const runtime = {
-  bun: "835db4a3fcb81f76d89aacc6e519953a22c5e296",
-  webkit: "6b9bb889bd65b790a1c2b4ca0bad8f9f58797d92",
+  bun: "9749a871ac9f4fec0bc51eea60116890314e5e37",
+  webkit: "98ba5155977261a0fdb17431816ab17b7fff031b",
 };
 
 const license = (name: string) => Bun.file(join(root, "assets/licenses", name)).text();
