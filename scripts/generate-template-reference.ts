@@ -27,8 +27,10 @@ export async function generateTemplateReference() {
   await writeFile(targetPath, tsSource, "utf-8");
 
   // Format the generated file so bun run format:check is clean
-  const oxfmt = Bun.which("oxfmt") || join(root, "node_modules/.bin/oxfmt");
-  Bun.spawnSync([oxfmt, targetPath], { cwd: root });
+  const fmt = Bun.spawnSync([process.execPath, "fmt", "--no-script", targetPath], { cwd: root });
+  if (fmt.exitCode !== 0) {
+    throw new Error(fmt.stderr.toString());
+  }
 
   console.log(`Generated ${targetPath}`);
 }

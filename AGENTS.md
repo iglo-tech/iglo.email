@@ -39,7 +39,7 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 - Dependency bumps must respect the 7-day release-age guard in Bun and Renovate. Only `@types/bun` and `bun-types` are exempt to track the pinned Bun runtime.
 - Application code logs only errors and things that need attention. No informational console output. CLI command output is fine.
 - Whether an address may be added or sent to is decided by `src/validation/policy.ts` (D206): subscriber creation, import, the public form and every send path call the project's address policy. Do not add a second address check elsewhere.
-- Formatting is `bun run format` (oxfmt). Do not run prettier on the repository: it formats differently and `format:check` fails.
+- Formatting is `bun run format` (bun fmt). Do not run prettier on the repository: it formats differently and `format:check` fails.
 - Write a project migration so it can run twice (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, upserts): upgrade tests rewind `user_version` and start again.
 - Settings bind numbers as Go `int64`. A fractional setting needs `floatShape` in `src/settings/validate.ts`, and its stored value can read back as a raw JSON number (`floatValue`).
 - A purge that the retention loop calls (`Purge`) runs inside the loop's write transaction; it must not open its own.
