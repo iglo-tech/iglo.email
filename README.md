@@ -1,4 +1,4 @@
-# iglo.email
+# <img src="assets/mark.svg" width="36" height="36" align="center" alt=""> iglo.email
 
 **iglo.email is a self-hosted newsletter, transactional email and lifecycle email server, built on Bun and SQLite.**
 
