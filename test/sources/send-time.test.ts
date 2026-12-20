@@ -666,7 +666,9 @@ async function policyRace(
   blocked.add(domain);
   const releasedAt = f.clock.now().getTime();
   released.resolve();
-  await f.until(c.id, "finished");
+  // The batch can finish without a timer. Let PocketBase and the renderer run without counting
+  // each poll as 50 ms toward the source's 5 s backoff.
+  await f.drive(async () => (await f.read(c.id)).status === "finished", 0);
 
   expect(pushCounts(f)).toEqual({ [emailOf(other)]: 1 });
   expect(await skippedOf(f, c.id)).toEqual([[moverId, "subscriber_unavailable"]]);
