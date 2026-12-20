@@ -1,1 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 48" role="img" aria-label="iglo.email"><rect width="48" height="48" rx="12" fill="#244ad8"/><path d="M9 32a15 15 0 0 1 30 0H9Zm10 0v-7a5 5 0 0 1 10 0v7" fill="none" stroke="#fff" stroke-width="3"/><text x="59" y="32" font-family="sans-serif" font-size="27" font-weight="600" fill="#244ad8">iglo.email</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 48" role="img" aria-label="iglo.email" color="#9b5400">
+  <style>
+    text { fill: #171e27 }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #ffc46b }
+      text { fill: #eef2f6 }
+    }
+  </style>
+  <g transform="scale(.75)">
+    <path d="M34 13H16Q7 13 7 22V42Q7 51 16 51H48Q57 51 57 42V27L36 39Q32 41 28 38L9 24" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="51" cy="12" r="5.75" fill="currentColor"/>
+  </g>
+  <text x="58" y="35" font-family="system-ui, sans-serif" font-size="32" font-weight="600" letter-spacing="-1.5">iglo<tspan fill="currentColor">.</tspan>email</text>
+</svg>
