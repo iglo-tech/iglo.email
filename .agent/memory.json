@@ -1,0 +1,6 @@
+{
+  "project": "iglo.email",
+  "embedding": {
+    "model": "qwen/qwen3-embedding-8b"
+  }
+}
