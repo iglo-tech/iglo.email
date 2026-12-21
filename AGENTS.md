@@ -25,6 +25,8 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 
 ## Rules
 
+- Before ruling out a Bun feature, check the installed command's help and the Bun documentation. Here `bun run check` runs the repository gate and `bun check --no-script` runs the built-in type checker.
+- When asking the owner to decide, explain the issue, why it matters, the trade-offs and your recommendation in plain language. A request for clarification leaves the decision open. Attribute decisions to whoever made them.
 - Use `@/` path-alias imports everywhere, including tests. No relative imports (`./`, `../`) unless a tool cannot resolve aliases.
 - Keep module and function names close to listmonk's where that helps side-by-side review. Each ported file names its upstream source file in a header comment.
 - Import from the module that owns a symbol. No barrel files, re-export layers, service locators or generic registries.
