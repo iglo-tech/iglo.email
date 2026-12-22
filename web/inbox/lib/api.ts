@@ -168,6 +168,25 @@ async function request<T>(
   return answer.data;
 }
 
+const BUSY_MS = [500, 1500];
+
+/** Saves text the server has to clean first. With no room for that it answers 429 and stores nothing. */
+async function saveText<T>(method: "POST" | "PUT", url: string, body: RequestBody): Promise<T> {
+  for (const wait of BUSY_MS) {
+    try {
+      return await request<T>(method, url, body);
+    } catch (error) {
+      if (!hasStatus(error, 429)) {
+        throw error;
+      }
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, wait);
+    });
+  }
+  return request<T>(method, url, body);
+}
+
 const get = <T>(url: string, signal?: AbortSignal) =>
   request<T>("GET", url, undefined, signal ? { signal } : {});
 const project = (slug: string) => `/api/instance/inbox/projects/${encodeURIComponent(slug)}`;
@@ -230,9 +249,9 @@ export const api = {
 
   mailboxes: (slug: string) => get<Array<Mailbox>>(`${project(slug)}/mailboxes`),
   createMailbox: (slug: string, input: MailboxInput) =>
-    request<Mailbox>("POST", `${project(slug)}/mailboxes`, input),
+    saveText<Mailbox>("POST", `${project(slug)}/mailboxes`, input),
   updateMailbox: (slug: string, uuid: string, input: MailboxInput) =>
-    request<Mailbox>("PUT", `${project(slug)}/mailboxes/${uuid}`, input),
+    saveText<Mailbox>("PUT", `${project(slug)}/mailboxes/${uuid}`, input),
   deleteMailbox: (slug: string, uuid: string, withMail: boolean) =>
     request<undefined>(
       "DELETE",
@@ -261,9 +280,9 @@ export const api = {
 
   draft: (slug: string, uuid: string) => get<Draft>(`${project(slug)}/drafts/${uuid}`),
   createDraft: (slug: string, input: DraftCreate) =>
-    request<Draft>("POST", `${project(slug)}/drafts`, input),
+    saveText<Draft>("POST", `${project(slug)}/drafts`, input),
   updateDraft: (slug: string, uuid: string, input: DraftUpdate) =>
-    request<Draft>("PUT", `${project(slug)}/drafts/${uuid}`, input),
+    saveText<Draft>("PUT", `${project(slug)}/drafts/${uuid}`, input),
   deleteDraft: (slug: string, uuid: string, seen: DraftSend) =>
     request<undefined>("DELETE", `${project(slug)}/drafts/${uuid}`, seen),
   upload,

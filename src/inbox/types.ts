@@ -130,9 +130,13 @@ export interface Message {
   readonly mailbox_uuid: string;
   readonly direction: "inbound" | "outbound";
   readonly status: MessageStatus;
-  /** Why a message `failed` or `bounced`, in words for the user. */
+  /**
+   * In words for the user: why a message `failed`, or one line (`\n`) for each recipient it
+   * `bounced` for. A `sent` message has lines too when a recipient's server had a temporary problem
+   * or a recipient reported it as spam.
+   */
   readonly status_detail: string;
-  /** Recipients the server refused while it accepted others (status `sent`). */
+  /** Recipients the server refused one by one, whatever became of the rest (`sent`, `unknown`). */
   readonly refused: ReadonlyArray<RefusedRecipient>;
   readonly is_read: boolean;
   readonly from: Address;

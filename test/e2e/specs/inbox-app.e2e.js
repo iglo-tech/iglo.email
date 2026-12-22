@@ -567,3 +567,18 @@ test.describe("the service worker", () => {
     );
   });
 });
+
+test("a signature is saved again when the server was busy", async ({ page, server }) => {
+  await openInbox(page, "/_/settings/mailboxes");
+  await page.getByRole("button", { name: "Edit fly@kite.example" }).click();
+  await page.getByRole("textbox", { name: "Signature" }).click();
+  await page.keyboard.type("Fly safe");
+  const save = page.getByRole("button", { name: "Save" });
+  await server.mock("fail", { path: "/mailboxes/", method: "PUT", status: 422, times: 1 });
+  await save.click();
+  await expect(page.getByText("The server had a problem")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Signature" })).toContainText("Fly safe");
+  await server.mock("fail", { path: "/mailboxes/", method: "PUT", status: 429, times: 2 });
+  await save.click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+});

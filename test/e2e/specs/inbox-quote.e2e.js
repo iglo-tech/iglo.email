@@ -202,10 +202,13 @@ test("only the last block of a draft is its quote", async ({ page, server }) => 
   await expect(quoted(panel)).toContainText("At the end");
   await expect(quoted(panel)).not.toContainText("In the middle");
   await expect(editBox(panel)).toContainText("In the middle");
-  await edit('<div data-quote=""><p>Not at the end</p></div><p>Mine</p>');
-  await page.reload();
-  await expect(editBox(panel)).toContainText("Not at the end");
-  await expect(quoted(panel)).toHaveCount(0);
+  for (const after of ["<p>Mine</p>", "Mine without a paragraph"]) {
+    await edit(`<div data-quote=""><p>Not at the end</p></div>${after}`);
+    await page.reload();
+    await expect(editBox(panel)).toContainText("Not at the end");
+    await expect(editBox(panel)).toContainText("Mine");
+    await expect(quoted(panel)).toHaveCount(0);
+  }
 });
 
 test("a pasted table keeps its cells and rows apart", async ({ page, context, server }) => {

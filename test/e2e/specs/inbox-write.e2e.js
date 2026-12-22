@@ -186,6 +186,7 @@ test("another sender's signature replaces an untouched one only", async ({ page 
     await panel.getByRole("combobox", { name: "From" }).click();
     await page.getByRole("option", { name }).click();
   };
+  await saved(panel);
   await from(/billing@acme\.example/);
   await expect(signature).toHaveText("Acme Billing");
   await saved(panel);
@@ -463,6 +464,8 @@ test("unknown and bounced messages offer another try, a partly refused one doesn
   await openInbox(page, "/acme/t/acme-unknown");
   await expect(page.getByText("We don't know if this message was sent")).toBeVisible();
   await expect(page.getByRole("button", { name: "Send again anyway" })).toBeVisible();
+  await expect(page.getByText("they may already have it")).toBeVisible();
+  await expect(page.getByText("old-priya@example.com: No such mailbox.")).toBeVisible();
   await page.goto("/inbox/acme/t/acme-bounced");
   await expect(page.getByText("This message didn't arrive")).toBeVisible();
   await expect(page.getByRole("button", { name: "Send again" })).toBeVisible();
@@ -674,4 +677,16 @@ test("Compose and Reply pressed too early wait for the mailboxes", async ({ page
   await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
   mailboxes.release();
   await expect(composer(page, "Reply").getByRole("textbox", { name: "Message" })).toBeFocused();
+});
+
+test("a sent message shows every problem its recipients had", async ({ page, server }) => {
+  const lines = ["ida@fjord.example: mailbox full", "tom@example.com: reported it as spam"];
+  await server.mock("nextSends", [{ status: "sent", detail: lines.join("\n") }]);
+  const panel = await startMessage(page, "Two problems");
+  await panel.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "View" }).click();
+  await expect(conversation(page).getByText("There was a problem with a recipient")).toBeVisible();
+  const detail = conversation(page).getByText(lines[0]);
+  expect(await detail.evaluate((element) => element.innerText)).toBe(lines.join("\n"));
+  await expect(page.getByRole("button", { name: "Send again" })).toHaveCount(0);
 });

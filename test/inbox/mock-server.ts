@@ -72,7 +72,7 @@ interface StoredMessage {
 
 interface StoredThread {
   readonly uuid: string;
-  readonly mailboxUuid: string;
+  mailboxUuid: string;
   readonly subject: string;
   folder: Folder;
   starred: boolean;
@@ -889,6 +889,13 @@ export function startMockServer(port = 0) {
           revision: draft.revision + SKIP,
           at: new Date().toISOString(),
         });
+        const thread = project.threads.get(draft.threadUuid);
+        const inThread = [...project.messages.values()].filter(
+          (message) => message.threadUuid === draft.threadUuid,
+        );
+        if (thread && inThread.length === 1) {
+          thread.mailboxUuid = input.mailbox;
+        }
         changed(project);
         return wireDraft(draft);
       }

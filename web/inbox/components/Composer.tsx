@@ -45,7 +45,7 @@ function titleOf(state: DraftState): string {
   return state.replyTo ? "Reply" : "New message";
 }
 
-function closedText({ isSaved, lost }: Exclude<Closed, string>, isKept: boolean) {
+function closedText({ isSaved, lost }: Exclude<Closed, string>, { isKept, save }: DraftState) {
   if (lost.length > 0) {
     return {
       title: `Not attached: ${lost.join(", ")}`,
@@ -61,7 +61,10 @@ function closedText({ isSaved, lost }: Exclude<Closed, string>, isKept: boolean)
   return isKept
     ? {
         title: "Draft kept on this device",
-        description: "It will be saved when you're connected again.",
+        description:
+          save === "refused"
+            ? "The server didn't take it. Open it in Drafts to see why."
+            : "It will be saved when you're connected again.",
       }
     : {
         title: "Draft not saved yet",
@@ -142,7 +145,7 @@ export function Composer({
             description: "It was changed in another window.",
           });
         } else if (result !== "nothing") {
-          toasts.add(closedText(result, opened.state().isKept));
+          toasts.add(closedText(result, opened.state()));
         }
         void invalidateProject(client, slug);
       });
@@ -382,10 +385,17 @@ function ComposerForm({
         block();
         return;
       }
-      if (moved.isSourceKept) {
+      const project = nameOfProject(projects, slug);
+      if (moved.source !== "deleted") {
         toasts.add({
-          title: "There are two drafts now",
-          description: `The one in ${nameOfProject(projects, slug)} was changed elsewhere or couldn't be reached, so it wasn't deleted.`,
+          title:
+            moved.source === "kept"
+              ? "There are two drafts now"
+              : `The draft in ${project} was sent or deleted`,
+          description:
+            moved.source === "kept"
+              ? `The one in ${project} was changed elsewhere or couldn't be reached, so it wasn't deleted.`
+              : "It happened in another window. Look in Sent there before you send this one.",
           variant: "warning",
         });
       }

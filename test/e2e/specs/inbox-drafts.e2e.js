@@ -939,3 +939,52 @@ test.describe("on a phone", () => {
     await isWhole("Archived: Issue 48: Five papers worth touching");
   });
 });
+
+test("a busy server is asked again, and a refused text stays on the device", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Hard to clean");
+  await saved(panel);
+  const answerWith = (status, times) =>
+    server.mock("fail", { path: "/drafts/", method: "PUT", status, times });
+  const body = panel.getByRole("textbox", { name: "Message" });
+  await body.focus();
+  await answerWith(429, 99);
+  await page.keyboard.type("Busy ");
+  await expect(panel.getByTestId("save-state")).toHaveText("Couldn't save. Trying again…");
+  await answerWith(429, 0);
+  await expect(panel.getByTestId("save-state")).toHaveText("Draft saved", { timeout: 15_000 });
+  expect((await outbound(server, "Hard to clean"))[0].html).toContain("Busy");
+
+  await answerWith(422, 99);
+  await page.keyboard.type("Refused ");
+  await expect(panel.getByTestId("save-state")).toHaveText("Not saved");
+  await expect(panel.getByRole("alert")).toContainText("What you wrote is kept on this device");
+  await closeDraft(panel);
+  await expect(page.getByText("The server didn't take it")).toBeVisible();
+  await page.reload();
+  await answerWith(422, 0);
+  await page.getByRole("link", { name: "Drafts" }).click();
+  await row(page, "Hard to clean").getByRole("link").click();
+  await expect(body).toContainText("Refused");
+  await expect
+    .poll(async () => (await outbound(server, "Hard to clean"))[0].html)
+    .toContain("Refused");
+});
+
+test("a draft sent from another window while it moves is said to be gone", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Sent meanwhile");
+  await saved(panel);
+  const { uuid } = (await outbound(server, "Sent meanwhile"))[0];
+  const creation = await hold(page, "**/kite/drafts", withMethod("POST"));
+  await chooseSender(page, panel, /fly@kite\.example/);
+  await creation.isAsked;
+  await server.mock("deleteDraft", { slug: "acme", uuid });
+  creation.release();
+  await expect(page.getByText("The draft in Acme Studio was sent or deleted")).toBeVisible();
+  await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+});

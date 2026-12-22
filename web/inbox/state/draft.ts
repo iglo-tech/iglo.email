@@ -117,6 +117,12 @@ export type Closed =
   | "changed"
   | { readonly isSaved: boolean; readonly lost: ReadonlyArray<string> };
 
+export interface Moved {
+  readonly draft: ItemRef;
+  /** "gone" when the server had no draft any more: deleted elsewhere, or sent. */
+  readonly source: "deleted" | "kept" | "gone";
+}
+
 export class DraftSession {
   #state: DraftState = initial;
   #listeners = new Set<() => void>();
@@ -406,10 +412,19 @@ export class DraftSession {
     if (hasStatus(error, 409) || (hasStatus(error, 404) && this.#revision !== null)) {
       return this.#saveAgain();
     }
-    if (isOffline(error) || (error instanceof ApiError && error.status >= 500)) {
+    if (
+      isOffline(error) ||
+      (error instanceof ApiError && (error.status === 429 || error.status >= 500))
+    ) {
       this.#retryLater(error);
     } else {
-      this.#set({ save: "refused", saveError: errorText(error) });
+      this.#writeCopy();
+      this.#set({
+        save: "refused",
+        saveError: this.#state.isKept
+          ? `${errorText(error)} What you wrote is kept on this device.`
+          : errorText(error),
+      });
     }
     return false;
   }
@@ -652,10 +667,11 @@ export class DraftSession {
     return this.#state.isSending || this.#state.isMoving;
   }
 
-  #noConnection(what: string): string {
-    return this.#state.isKept
-      ? `Not ${what}: there's no connection. Your draft is safe on this device.`
-      : `Not ${what}: there's no connection. Keep this window open.`;
+  #notReached(what: string): string {
+    const { save, isKept } = this.#state;
+    const reason =
+      save === "retrying" ? "the server is busy or had a problem" : "there's no connection";
+    return `Not ${what}: ${reason}. ${isKept ? "Your draft is safe on this device." : "Keep this window open."}`;
   }
 
   /** The writer looked at the draft and pressed Send or Delete: that is what they mean. */
@@ -724,7 +740,7 @@ export class DraftSession {
         ? ""
         : this.#state.save === "refused"
           ? this.#state.saveError
-          : this.#noConnection(what),
+          : this.#notReached(what),
     });
     return false;
   }
@@ -821,10 +837,7 @@ export class DraftSession {
    * Goes on in another project, since each keeps its own drafts. The draft here is deleted once the
    * new one is on the server, and only as it was on the screen. Null when nothing moved.
    */
-  async move(
-    slug: string,
-    sender: Pick<DraftFields, "mailbox" | "from">,
-  ): Promise<{ readonly draft: ItemRef; readonly isSourceKept: boolean } | null> {
+  async move(slug: string, sender: Pick<DraftFields, "mailbox" | "from">): Promise<Moved | null> {
     if (this.#isBusy()) {
       return null;
     }
@@ -833,7 +846,7 @@ export class DraftSession {
       const { missing } = this.#state;
       const draft = startDraft(slug, fields, { touched: this.#touched, missing });
       this.dropText();
-      return { draft, isSourceKept: false };
+      return { draft, source: "deleted" };
     }
     this.see();
     this.#set({ isMoving: true, error: "" });
@@ -846,11 +859,12 @@ export class DraftSession {
       await api.createDraft(slug, { ...fields, ...sender, uuid });
       const draft = { slug, uuid };
       rememberMissing(draft, missing);
-      const isDeleted = await this.#delete("deleted").catch((error: unknown) =>
-        hasStatus(error, 404),
+      const source = await this.#delete("deleted").then(
+        (isDeleted) => (isDeleted ? "deleted" : "kept"),
+        (error: unknown) => (hasStatus(error, 404) ? "gone" : "kept"),
       );
       this.dropText();
-      return { draft, isSourceKept: !isDeleted };
+      return { draft, source };
     } catch (error) {
       this.#set({ error: `Not moved. ${errorText(error)}` });
       return null;

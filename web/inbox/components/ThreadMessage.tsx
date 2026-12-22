@@ -137,13 +137,19 @@ function SendState({
   if (status === "sending") {
     return <p className="mt-2 text-sm text-kumo-subtle">Sending…</p>;
   }
+  const people = refused.map((person) => `${person.address}: ${person.reason}`);
+  const explain = (...reasons: ReadonlyArray<string>) =>
+    [...reasons.filter(Boolean), ...people].join("\n");
+  const lines = explain(detail);
   const texts: Partial<Record<Message["status"], [string, string]>> = {
-    failed: ["This message wasn't sent", detail],
-    bounced: ["This message didn't arrive", detail],
+    failed: ["This message wasn't sent", lines],
+    bounced: ["This message didn't arrive", lines],
     unknown: [
       "We don't know if this message was sent",
-      detail ||
-        "The mail server stopped answering while we were sending. Check with the recipient before you send it again: they may already have it.",
+      explain(
+        detail ||
+          "The mail server stopped answering while we were sending. Check with the recipient before you send it again: they may already have it.",
+      ),
     ],
     sent:
       refused.length > 0
@@ -151,9 +157,11 @@ function SendState({
             refused.length === 1
               ? "One person didn't get this message"
               : `${refused.length} people didn't get this message`,
-            refused.map((person) => `${person.address}: ${person.reason}`).join("\n"),
+            lines,
           ]
-        : undefined,
+        : detail
+          ? ["There was a problem with a recipient", detail]
+          : undefined,
   };
   const text = texts[status];
   if (!text) {

@@ -329,6 +329,7 @@ export const projects: ReadonlyArray<SeedProject> = [
             to: [priya],
             ago: day,
             status: "unknown",
+            refused: [{ address: "old-priya@example.com", reason: "No such mailbox." }],
             text: "Hi Priya,\n\nFriday at 14:00 works. The entrance is on the courtyard side.",
           },
         ],
