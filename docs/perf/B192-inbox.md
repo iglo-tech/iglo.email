@@ -153,7 +153,22 @@ All but the last row are from the run at a load of about 10; at 54, the slowest 
 | After, DKIM signed by us | 22 and 3 MiB | 96 and 124 MiB | 119 and 137 MiB | 13 to 24 MiB |
 | After | 1 kB | 125 MiB | 126 and 127 MiB | 2 MiB |
 
-So a send now reserves once the size of its files, 25 MiB of the 128 MiB budget, where it reserved six times that. The files repeated random 64 KiB blocks, and the sink read as fast as it could.
+These single sends led to a reservation of once the size of the files. The files repeated random 64 KiB blocks, and the sink read as fast as it could.
+
+### Several at once, to a slow server
+
+Review round 2 found that sends that this server signs with DKIM together hold much more: Nodemailer's signer keeps the encoded message in memory until it is sent. So a send now reserves 1.2 times the size of its files, or 2.4 times when the chosen mail server has a DKIM key. `measure.ts <executable> send 25 dkim 5` gives each message its own 25 MiB of random bytes, sends all of them at the same moment and pauses the sink 5 ms after each chunk. "Before" is eeaf58c5, which reserved 25 MiB for each. Both are compiled executables of the test build, measured at a load of 30 to 50.
+
+| Build | Sends at once | Went out | Reserved | Growth, each run |
+| --- | --- | ---: | ---: | --- |
+| Before, signed | 5 | 5 | 125 MiB | 146, 168, 192 and 204 MiB |
+| After, signed | 5 | 2, and 3 got 429 | 120 MiB | 48, 49, 64, 98 and 115 MiB |
+| After, signed | 2 | 2 | 120 MiB | 40, 41 and 55 MiB |
+| After, signed | 1 | 1 | 60 MiB | 0, 1, 3, 11 and 13 MiB |
+| Before, not signed | 5 | 5 | 125 MiB | 132, 138 and 146 MiB |
+| After, not signed | 5 | 4, and 1 got 429 | 120 MiB | 83, 94 and 112 MiB |
+
+The process held 84 to 136 MiB before sending. Growth includes garbage that was not collected yet, so it varies. A refused send stays a draft, and it had waited 2 s for room. An upload reserves three times its file, so a 25 MB upload can also get 429 while a signed send of that size runs. Mail that Amazon SES signs is not affected: the server then has no key here.
 
 ## Backup and verification (B192h)
 

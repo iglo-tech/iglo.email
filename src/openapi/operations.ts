@@ -2076,9 +2076,9 @@ const inbox: Array<Operation> = [
     route: "DELETE /api/inbox/drafts/{uuid}",
     id: "deleteInboxDraft",
     tag: "Inbox",
-    summary: "Delete a draft and its attachments; 404 once it is deleted or sent.",
+    summary: "Delete a draft and its attachments.",
     description:
-      "The body names the draft as the user saw it, as for sending: another revision or another set of attachments is 409 and nothing is deleted.",
+      "The body names the draft as the user saw it, as for sending: another revision or another set of attachments is 409 and nothing is deleted. 404 means there is no editable draft with this id: it was deleted, or it was sent or is being sent, and then the message stays in its thread.",
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxDraftSend"),

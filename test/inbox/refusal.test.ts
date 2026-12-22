@@ -1,10 +1,14 @@
 // B192c: what a 1:1 message carries and what its thread says afterwards, against an endpoint that
 // refuses, drops and bounces.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { readdir, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
+import { join } from "node:path";
 import PostalMime from "postal-mime";
 import { must } from "@/invariant";
 import type { Draft, Mailbox, Quote } from "@/inbox/types";
+import { projectDirectory } from "@/projects/layout";
 import { hardBounce, sesEvent } from "@/test/deliverability/fixture";
 import { mail, TEAM } from "@/test/inbox/mail";
 import { SES_HOST, sesId, wired } from "@/test/inbox/wired";
@@ -133,6 +137,133 @@ test("a refused copy stays named when the final reply is lost and SES confirms t
   expect((await f.notify(sent)).status).toBe(200);
   const thread = await f.thread("main", lost.thread_uuid);
   expect(thread.messages[0]).toMatchObject({ status: "sent", refused });
+});
+
+const COPY = "bad@example.net";
+const copied = { cc: [{ name: "", address: COPY }] };
+test("a refused copy stays named when the server never answers for the message", async () => {
+  f.endpoint.reject = (to) => to === COPY;
+  f.endpoint.hold = () => true;
+  const { data } = await f.draft("main", team, copied);
+  const pending = f.send("main", data.uuid);
+  await waitWall(() => f.sink.heldOpen() === 1);
+  f.clock.advance(61_000);
+  expect((await pending).data).toMatchObject({
+    status: "unknown",
+    refused: [{ address: COPY, reason: "550 no such user" }],
+  });
+});
+
+test("a refused copy stays named when the project stops before the server answers", async () => {
+  f.endpoint.reject = (to) => to === COPY;
+  f.endpoint.hold = () => true;
+  const { data } = await f.draft("main", team, copied);
+  const pending = f.send("main", data.uuid);
+  await waitWall(() => f.sink.heldOpen() === 1);
+  const stopped = Promise.allSettled(f.instance.stop());
+  let done = false;
+  void pending.then(() => (done = true));
+  await waitWall(() => {
+    f.clock.advance(1000);
+    return done;
+  });
+  expect((await pending).data).toMatchObject({
+    status: "unknown",
+    refused: [{ address: COPY, reason: "550 no such user" }],
+  });
+  f.sink.release();
+  await stopped;
+});
+
+test("when the server refuses everyone, each address keeps its own reply", async () => {
+  const replies = new Map([
+    ["ana@example.net", "550 recipient invalid"],
+    [COPY, "452 mailbox full"],
+  ]);
+  f.endpoint.reject = (to) => replies.get(to) ?? false;
+  const { data } = await f.draft("main", team, copied);
+  const { data: message } = await f.send("main", data.uuid);
+  expect(message.status).toBe("failed");
+  expect(message.refused).toEqual(
+    Array.from(replies, ([address, reason]) => ({ address, reason })),
+  );
+});
+
+const inboxFiles = () => join(projectDirectory(f.dataDir, "main"), "inbox");
+for (const [what, change] of [
+  ["replaced", (path: string) => writeFile(path, "world")],
+  ["missing", (path: string) => rm(path)],
+] as const) {
+  test(`a draft whose stored file is ${what} is refused and stays a draft`, async () => {
+    const { data } = await f.draft("main", team);
+    await f.upload("main", data.uuid, "a.txt", "text/plain", Buffer.from("hello"));
+    const [stored] = await readdir(inboxFiles());
+    await change(join(inboxFiles(), must(stored, "file")));
+    const answer = await f.send("main", data.uuid);
+    expect([answer.status, answer.message]).toEqual([
+      400,
+      'The stored file "a.txt" is missing or damaged.',
+    ]);
+    expect((await f.app("main", "GET", `/drafts/${data.uuid}`)).status).toBe(200);
+    expect(f.sink.messages).toEqual([]);
+    expect((await f.send("main", (await f.draft("main", team)).data.uuid)).data.status).toBe(
+      "sent",
+    );
+  });
+}
+
+test("a copy of a message is refused when its stored file was replaced", async () => {
+  f.endpoint.reply = () => "554 no";
+  const { data } = await f.draft("main", team);
+  await f.upload("main", data.uuid, "a.txt", "text/plain", Buffer.from("hello"));
+  const [stored] = await readdir(inboxFiles());
+  expect((await f.send("main", data.uuid)).data.status).toBe("failed");
+  await writeFile(join(inboxFiles(), must(stored, "file")), "world");
+  const again = await f.app("main", "POST", `/messages/${data.uuid}/resend`);
+  expect([again.status, again.message]).toEqual([
+    400,
+    'The stored file "a.txt" is missing or damaged.',
+  ]);
+});
+
+test("a send this server signs reserves what the signer holds, and one of 25 MB always fits", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  await smtp({
+    max_conns: 10,
+    dkim: {
+      domain_name: "example.com",
+      key_selector: "a",
+      private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    },
+  });
+  f.endpoint.hold = () => true;
+  const file = Buffer.alloc(25 * 1024 * 1024, "0123456789abcdef");
+  const drafts: Array<string> = [];
+  while (drafts.length < 3) {
+    const { data } = await f.draft("main", team);
+    expect((await f.upload("main", data.uuid, "a.bin", "", file)).status).toBe(200);
+    drafts.push(data.uuid);
+  }
+  const [one = "", two = "", three = ""] = drafts;
+  const first = f.send("main", one);
+  await waitWall(() => f.sink.heldOpen() === 1);
+  const second = f.send("main", two);
+  await waitWall(() => f.sink.heldOpen() === 2);
+  const third = f.send("main", three);
+  let refused = false;
+  void third.then(({ status }) => (refused = status === 429));
+  await waitWall(() => {
+    f.clock.advance(100);
+    return refused || f.sink.heldOpen() === 3;
+  });
+  expect(f.sink.heldOpen()).toBe(2);
+  f.endpoint.hold = () => false;
+  f.sink.release();
+  for (const answer of [first, second]) {
+    expect((await answer).data.status).toBe("sent");
+  }
+  expect((await f.send("main", three)).data.status).toBe("sent");
+  expect(last().data).toContain("DKIM-Signature:");
 });
 
 test("every bounced recipient is named once, however often SES repeats a notice", async () => {

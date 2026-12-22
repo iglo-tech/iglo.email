@@ -89,7 +89,9 @@ export type Outcome = {
 export interface Composed<T extends Dispatch = Dispatch, A extends Array<unknown> = []> {
   readonly messageId: string;
   /** The bytes to send, to be read once. Bcc is not among them, nor a DKIM signature. */
-  readonly raw: Readable;
+  raw(): Readable;
+  /** Whether the transport signs it, for which it holds the whole encoded message in memory. */
+  readonly signed: boolean;
   /** `source` gives the bytes of `raw` again, from wherever they were stored. */
   send(source: Readable, ...args: A): T;
 }
@@ -99,6 +101,8 @@ export interface Dispatch {
 }
 /** A push as the emailer hands it to the dispatcher, which alone may hand it back. */
 export interface EmailerDispatch extends Dispatch {
+  /** The recipients the server has refused so far, for a push cut before its outcome is known. */
+  refusals(): Pick<Outcome, "refusals">;
   /**
    * Hands a push that has not reached SMTP back: it ends not-started at once and never starts.
    * Returns false, and changes nothing, once the push may have reached SMTP (its operation started).
@@ -662,6 +666,7 @@ export function createEmailer(options: {
     const done = (outcome: Outcome): EmailerDispatch => ({
       messageId,
       result: Promise.resolve(outcome),
+      refusals: () => ({}),
       release: () => true,
     });
     const local = () => done(localOutcome());
@@ -792,7 +797,14 @@ export function createEmailer(options: {
           // it is handed back as not-started, so its row stays queued instead of failing (B92).
           complete(
             queued.started
-              ? { messageId, status: "ambiguous", stage: "unknown", accepted: [], rejected: [] }
+              ? {
+                  messageId,
+                  status: "ambiguous",
+                  stage: "unknown",
+                  accepted: [],
+                  rejected: [],
+                  ...refusalsOf(envelope?.rejectedErrors),
+                }
               : closed
                 ? notStartedOutcome()
                 : localOutcome(),
@@ -885,6 +897,7 @@ export function createEmailer(options: {
                   accepted: [],
                   rejected,
                   reply: e.rejectedErrors.map((r) => r.response).join("; "),
+                  ...refusalsOf(e.rejectedErrors),
                   ...(e.rejectedErrors.some(
                     (r) => r.responseCode !== undefined && r.responseCode < 500,
                   )
@@ -927,6 +940,7 @@ export function createEmailer(options: {
     return {
       messageId,
       result,
+      refusals: () => refusalsOf(envelope?.rejectedErrors),
       release() {
         if (settled) {
           return true;
@@ -993,10 +1007,11 @@ export function createEmailer(options: {
       (address) => context.copyAllowed(address),
       true,
     );
-    const raw = new MailComposer({ ...data, newline: "windows" }).compile().createReadStream();
+    const mime = new MailComposer({ ...data, newline: "windows" }).compile();
     return {
       messageId,
-      raw,
+      raw: () => mime.createReadStream(),
+      signed: !!server.dkim,
       send: (source, delivery) =>
         dispatch(server, { ...message, messageId }, delivery, false, undefined, {
           envelope: data.envelope,

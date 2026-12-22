@@ -136,7 +136,7 @@ export interface Message {
    * or a recipient reported it as spam.
    */
   readonly status_detail: string;
-  /** Recipients the server refused one by one, whatever became of the rest (`sent`, `unknown`). */
+  /** Recipients the server refused one by one, with its reply, whatever became of the message. */
   readonly refused: ReadonlyArray<RefusedRecipient>;
   readonly is_read: boolean;
   readonly from: Address;

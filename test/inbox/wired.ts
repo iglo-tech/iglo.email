@@ -82,7 +82,7 @@ const hosts: Record<Slug, string> = { main: PRIMARY, other: OTHER };
 /** What the endpoint does with a message: SES's reply with a new id, unless told otherwise. */
 export interface Endpoint {
   reply?: (message: Captured) => string | null;
-  reject?: (to: string) => boolean;
+  reject?: (to: string) => boolean | string;
   hold?: () => boolean;
   answer?: (verb: string) => string | undefined;
 }

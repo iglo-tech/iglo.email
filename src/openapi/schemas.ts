@@ -1291,7 +1291,8 @@ export const schemas = {
     status_detail: string,
     refused: {
       ...array(object({ address: string, reason: string })),
-      description: "Recipients the server refused while it accepted others.",
+      description:
+        "Recipients the mail server refused one by one, each with its reply, whatever the message's status: also when it refused all of them or its final reply never came.",
     },
     is_read: boolean,
     from: ref("InboxAddress"),

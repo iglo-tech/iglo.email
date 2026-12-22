@@ -577,6 +577,7 @@ export function createDispatcher(options: DispatcherOptions) {
             stage: "unknown",
             accepted: [],
             rejected: [],
+            ...dispatch.refusals(),
           });
         };
         dispatch.result.then(resolve, reject);
@@ -635,7 +636,8 @@ export function createDispatcher(options: DispatcherOptions) {
         return (
           composed && {
             messageId: composed.messageId,
-            raw: composed.raw,
+            raw: () => composed.raw(),
+            signed: composed.signed,
             send(source) {
               context.refuse();
               return track(

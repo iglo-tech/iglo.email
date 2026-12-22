@@ -13,6 +13,12 @@ import type { ByteGate } from "@/tx/gate";
 import type { AddressPolicy } from "@/validation/policy";
 
 const MAX_RECIPIENTS = 50;
+/**
+ * Memory of a send per byte of its files, as measured (docs/perf/B192-inbox.md). They are read,
+ * encoded, stored and sent in pieces, but a DKIM signer also holds the encoded message.
+ */
+const COPIES = 1.2;
+const SIGNED_COPIES = 2.4;
 /** The ids of a long chain that still go out: the first and the latest. */
 const LATEST_REFERENCES = 20;
 /** Longer ids cannot go on a line of their own. */
@@ -125,7 +131,7 @@ export function createInboxSend(options: {
     }
     const attachments = draft.attachments.map(({ uuid, filename, content_type }) => ({
       name: filename,
-      content: Readable.from(store.attachment(uuid).stream),
+      content: Readable.from(store.intact(uuid)),
       contentType: PLAIN_TYPE.test(content_type) ? content_type : "application/octet-stream",
     }));
     let message: Composed | undefined;
@@ -178,17 +184,22 @@ export function createInboxSend(options: {
     if (!from) {
       throw new HttpError(400, `${draft.from} is no longer an address of this mailbox.`);
     }
-    // Files are read, encoded, stored and sent in pieces, which together never held more memory
-    // than the files are large (docs/perf/B192-inbox.md).
-    const size = draft.attachments.reduce((sum, part) => sum + part.size, 0);
+    const message = await compose(draft, { name: from.display_name, address: from.address });
+    const files = draft.attachments.reduce((sum, part) => sum + part.size, 0);
+    const size = Math.ceil(files * (message.signed ? SIGNED_COPIES : COPIES));
     const held = size ? await options.attachments.acquire(size) : null;
     if (size && !held) {
       throw new HttpError(429, "Too many messages with attachments are being sent. Try again.");
     }
     try {
-      const message = await compose(draft, { name: from.display_name, address: from.address });
       if (
-        await store.beginSend(uuid, seen, message.messageId, lines(message.raw), from.display_name)
+        await store.beginSend(
+          uuid,
+          seen,
+          message.messageId,
+          lines(message.raw()),
+          from.display_name,
+        )
       ) {
         const stored = Readable.from(store.raw(uuid));
         try {

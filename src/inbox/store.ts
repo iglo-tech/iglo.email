@@ -82,6 +82,7 @@ interface FileRow {
   disposition: string;
   size: bigint;
   file: string;
+  sha256: string;
 }
 export interface Settlement {
   status: "sent" | "unknown" | "failed" | "bounced";
@@ -472,7 +473,7 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
     }
     return this.files.read(required(row.raw_file), true);
   }
-  attachment(uuid: string) {
+  private file(uuid: string) {
     const row = required(
       this.one<FileRow & { auth_json: string }>(
         "SELECT a.*,m.auth_json FROM inbox_attachments a JOIN inbox_messages m ON m.id=a.message_id WHERE a.uuid=?",
@@ -482,7 +483,27 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
     if (verdicts(row.auth_json).virus === "FAIL") {
       throw new HttpError(403);
     }
+    return row;
+  }
+  attachment(uuid: string) {
+    const row = this.file(uuid);
     return { ...attachment(row), stream: this.files.read(row.file) };
+  }
+  /** An attachment's bytes, which end in an error unless they are the ones that were stored. */
+  intact(uuid: string) {
+    return this.checked(this.file(uuid));
+  }
+  private async *checked(row: FileRow) {
+    const digest = new Bun.SHA256();
+    if (await this.files.exists(row.file)) {
+      for await (const chunk of this.files.read(row.file)) {
+        digest.update(chunk);
+        yield chunk;
+      }
+    }
+    if (digest.digest("hex") !== row.sha256) {
+      throw new HttpError(400, `The stored file "${row.filename}" is missing or damaged.`);
+    }
   }
   private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: StoredFile) {
     return attachment(
@@ -863,7 +884,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     try {
       for (const part of parts) {
         this.checkActive();
-        files.push(await this.files.put(await new Response(this.files.read(part.file)).bytes()));
+        files.push(await this.files.put(this.checked(part)));
       }
       this.checkActive();
       let created = false;

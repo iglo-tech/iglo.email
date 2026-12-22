@@ -98,6 +98,9 @@ export class InboxFiles {
       throw error;
     }
   }
+  exists(name: string) {
+    return Bun.file(this.path(name)).exists();
+  }
   read(name: string, raw = false) {
     const stream = Bun.file(this.path(name)).stream();
     // @ts-expect-error Bun 1.5 supports zstd here but the DOM constructor lists only gzip and deflate.

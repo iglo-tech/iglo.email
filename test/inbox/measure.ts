@@ -1,9 +1,10 @@
 // Opt-in measurement of a compiled executable (docs/perf/B192-inbox.md):
 //   bun test/inbox/measure.ts <executable> render [repeats] [ordinary]
-//   bun test/inbox/measure.ts <executable> send [MiB,MiB] [dkim]
+//   bun test/inbox/measure.ts <executable> send [MiB,MiB] [dkim|plain] [sends at once]
 // `render` opens an ordinary message and each hostile shape while another client asks for a small
-// answer every 5 ms; `send` sends one message with 25 MiB of files and reads the peak memory.
-import { generateKeyPairSync } from "node:crypto";
+// answer every 5 ms; `send` sends messages with 25 MiB of random files each to a slow
+// server and reads the peak memory.
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,7 +77,7 @@ const peak = (pid: number) =>
 const round = (value: number) => Math.round(value * 10) / 10;
 
 let server = await start();
-const sink = await startSink({ discardData: true });
+const sink = await startSink({ discardData: true, pauseMs: mode === "send" ? 5 : undefined });
 try {
   const box = await server.call<Mailbox>("POST", "/mailboxes", {
     address: "team@example.com",
@@ -96,44 +97,56 @@ try {
           }
         : {},
     );
-    const draft = await server.call<Draft>("POST", "/drafts", {
-      mailbox: box.uuid,
-      from: box.address,
-      to: [{ name: "", address: "ana@example.net" }],
-      cc: [],
-      bcc: [],
-      subject: "Files",
-      html: "<p>Hello</p>",
-    });
-    for (const mebibytes of (process.argv[4] ?? "22,3").split(",")) {
-      const form = new FormData();
-      const bytes = crypto.getRandomValues(new Uint8Array(65_536));
-      form.append("file", new File([Buffer.alloc(Number(mebibytes) * 2 ** 20, bytes)], "a.bin"));
-      const { cookie, csrf } = server.client.credentials();
-      const added = await fetch(
-        `${server.origin}${server.inbox}/drafts/${draft.uuid}/attachments`,
-        {
+    const drafts: Array<string> = [];
+    while (drafts.length < Number(process.argv[6] ?? 1)) {
+      const { uuid } = await server.call<Draft>("POST", "/drafts", {
+        mailbox: box.uuid,
+        from: box.address,
+        to: [{ name: "", address: "ana@example.net" }],
+        cc: [],
+        bcc: [],
+        subject: "Files",
+        html: "<p>Hello</p>",
+      });
+      for (const mebibytes of (process.argv[4] ?? "22,3").split(",")) {
+        const form = new FormData();
+        form.append("file", new File([randomBytes(Number(mebibytes) * 2 ** 20)], "a.bin"));
+        const { cookie, csrf } = server.client.credentials();
+        const added = await fetch(`${server.origin}${server.inbox}/drafts/${uuid}/attachments`, {
           method: "POST",
           headers: { cookie, "x-csrf-token": csrf },
           body: form,
-        },
-      );
-      await added.body?.cancel();
+        });
+        await added.body?.cancel();
+      }
+      drafts.push(uuid);
     }
-    // A fresh process, so that its peak is the send's and not the upload's.
+    // A fresh process, so that its peak is the sends' and not the uploads'.
     await server.stop();
     server = await start();
-    const seen = await server.call<Draft>("GET", `/drafts/${draft.uuid}`);
+    const seen = await Promise.all(
+      drafts.map((uuid) => server.call<Draft>("GET", `/drafts/${uuid}`)),
+    );
     // Forgets the peak so far, which is the start's.
     writeFileSync(`/proc/${server.child.pid}/clear_refs`, "5");
     const before = peak(server.child.pid);
     const from = performance.now();
-    const sent = await server.call<Message>("POST", `/drafts/${draft.uuid}/send`, {
-      revision: seen.revision,
-      attachments: seen.attachments.map((file) => file.uuid),
-    });
+    const answers = await Promise.all(
+      seen.map(async (draft) => {
+        const answer = await server.client.call(
+          `${server.inbox}/drafts/${draft.uuid}/send`,
+          "POST",
+          {
+            revision: draft.revision,
+            attachments: draft.attachments.map((file) => file.uuid),
+          },
+        );
+        const { data } = asBody<{ data?: Message }>(await answer.json());
+        return data?.status ?? answer.status;
+      }),
+    );
     console.log({
-      status: sent.status,
+      answers: answers.join(" "),
       ms: round(performance.now() - from),
       idleMiB: round(before),
       peakMiB: round(peak(server.child.pid)),
