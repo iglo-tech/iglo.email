@@ -241,6 +241,17 @@ export interface DraftUpdate extends DraftFields {
   readonly revision: number;
 }
 
+/**
+ * POST /drafts/:uuid/send: exactly what the user saw. 409 and nothing sent when the draft's revision
+ * or its set of attachments differs. Once the draft is no longer a draft, a repeated call answers
+ * the message in its current state, whatever the body says, and never sends again.
+ */
+export interface DraftSend {
+  readonly revision: number;
+  /** The uuids of the draft's attachments, in any order. */
+  readonly attachments: ReadonlyArray<string>;
+}
+
 /** 404 once the draft is sent or deleted. */
 export interface Draft extends DraftFields {
   readonly uuid: string;

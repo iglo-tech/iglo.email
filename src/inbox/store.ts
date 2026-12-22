@@ -1,3 +1,4 @@
+import type { StoredFile } from "@/inbox/files";
 import { refuseWhileHeld } from "@/settings/hold";
 import { verdicts, refused, references, addresses } from "@/inbox/columns";
 import { must } from "@/invariant";
@@ -23,6 +24,7 @@ import type {
   Draft,
   DraftCreate,
   DraftUpdate,
+  DraftSend,
   DraftFields,
   Attachment,
   RefusedRecipient,
@@ -468,12 +470,12 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
     }
     return { ...attachment(row), stream: this.files.read(row.file) };
   }
-  private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: string) {
+  private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: StoredFile) {
     return attachment(
       must(
         this.one<FileRow>(
-          `INSERT INTO inbox_attachments(uuid,message_id,filename,content_type,content_id,disposition,size,file)
-VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
+          `INSERT INTO inbox_attachments(uuid,message_id,filename,content_type,content_id,disposition,size,file,sha256)
+VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
           crypto.randomUUID(),
           id,
           plain(part.filename),
@@ -481,18 +483,21 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
           part.content_id,
           part.disposition,
           size,
-          file,
+          file.name,
+          file.sha256,
         ),
         "inbox row",
       ),
     );
   }
   duplicate(meta: DeliveryMeta, identity: string): Delivery | null {
-    const row = this.one<MessageRow>(
-      `SELECT ${fields} FROM inbox_messages WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND identity_key=?`,
-      meta.mailbox,
-      identity,
-    );
+    const find = (key: string) =>
+      this.one<MessageRow>(
+        `SELECT ${fields} FROM inbox_messages WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND identity_key=?`,
+        meta.mailbox,
+        key,
+      );
+    const row = (spam(meta.verdicts ?? {}) && find("verdict:" + identity)) || find(identity);
     return row ? this.delivery(row, meta, true) : null;
   }
   private delivery(row: MessageRow, meta: DeliveryMeta, duplicate: boolean): Delivery {
@@ -502,7 +507,10 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
       thread: thread.uuid,
       duplicate,
       push:
-        !meta.imported && thread.folder === "inbox" && row.direction === "inbound"
+        !meta.imported &&
+        !spam(meta.verdicts ?? {}) &&
+        thread.folder === "inbox" &&
+        row.direction === "inbound"
           ? { from: from(row), subject: row.subject, snippet: row.snippet }
           : null,
     };
@@ -512,7 +520,7 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
     meta: DeliveryMeta,
     identity: string,
     hash: string,
-    files: Array<string>,
+    files: Array<StoredFile>,
     size: number,
   ): Delivery {
     return writeTransaction(this.db, () => {
@@ -532,7 +540,14 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
       const outbound = meta.direction === "outbound";
       const auth = meta.verdicts ?? {};
       const folder = spam(auth) ? "spam" : (meta.folder ?? (outbound ? "archive" : "inbox"));
-      const key = mail.id || hash;
+      const rejected = spam(auth);
+      const key = rejected ? "verdict:" + identity : mail.id.toLowerCase() || hash;
+      const destination = normalize(meta.deliveredTo ?? box.address);
+      const exact = this.one(
+        "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
+        box.id,
+        destination,
+      );
       const used = this.one(
         "SELECT 1 FROM inbox_messages WHERE mailbox_id=? AND dedupe_key=?",
         box.id,
@@ -548,11 +563,12 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
         folder,
         starred: !!meta.starred,
       });
+      const original = must(files[0], "inbox source");
       const row = must(
         this.one<MessageRow>(
           `INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,status_detail,is_read,rfc_message_id,in_reply_to,references_json,
-from_address,from_name,to_json,cc_json,bcc_json,reply_to_json,subject,snippet,text_body,html_body,has_remote_images,raw_file,raw_size,dedupe_key,identity_key,auth_json,delivered_to,message_at,created_at,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${fields}`,
+from_address,from_name,to_json,cc_json,bcc_json,reply_to_json,subject,snippet,text_body,html_body,has_remote_images,raw_file,raw_file_sha256,raw_size,dedupe_key,identity_key,auth_json,delivered_to,message_at,created_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${fields}`,
           crypto.randomUUID(),
           thread.id,
           box.id,
@@ -578,12 +594,13 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
           mail.text,
           mail.html,
           remote(mail.html),
-          must(files[0], "inbox row"),
+          original.name,
+          original.sha256,
           size,
           used ? key + "#" + hash : key,
-          identity,
+          rejected ? "verdict:" + identity : identity,
           JSON.stringify(auth),
-          outbound ? "" : untag(meta.deliveredTo ?? box.address),
+          outbound ? "" : exact ? destination : untag(destination),
           at,
           now.toISOString(),
           now.toISOString(),
@@ -628,6 +645,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
           continue;
         }
         if (input.folder) {
+          if ((row.folder === "spam" || row.spam_trash) && !discarded(input.folder)) {
+            for (const sender of this.all<Address & { message_at: string }>(
+              "SELECT from_address address,from_name name,message_at FROM inbox_messages WHERE thread_id=? AND direction='inbound'",
+              row.id,
+            )) {
+              this.track(row.mailbox_id, sender.message_at, [sender]);
+            }
+          }
           row = this.threading.move(row, input.folder, now);
         }
         if (input.starred !== undefined) {
@@ -678,7 +703,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
   }
   claimExpired(now: Date, limit: number) {
     return this.all<{ id: bigint }>(
-      "SELECT id FROM inbox_threads WHERE merged_into IS NULL AND trashed_at<=? ORDER BY trashed_at LIMIT ?",
+      "SELECT id FROM inbox_threads t WHERE merged_into IS NULL AND trashed_at<=? AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE thread_id=t.id AND status='draft') ORDER BY trashed_at LIMIT ?",
       new Date(now.getTime() - MONTH).toISOString(),
       limit,
     ).map((t) => this.drop(t.id));
@@ -755,7 +780,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
     source: MessageRow | null,
     resend: boolean,
   ) {
-    const files: Array<string> = [];
+    const files: Array<StoredFile> = [];
     const parts =
       source && (resend || input.forward_message)
         ? this.parts(source.id).filter((a) => a.disposition !== "embedded")
@@ -850,7 +875,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
       }
       return result;
     } finally {
-      await this.files.discard(files);
+      await this.files.discard(files.map((f) => f.name));
     }
   }
   private existingResend(id: bigint) {
@@ -959,7 +984,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
         );
       });
     } catch (error) {
-      await this.files.remove(file);
+      await this.files.remove(file.name);
       throw error;
     }
   }
@@ -974,7 +999,12 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
     );
     await this.files.remove(deleted.file);
   }
-  async beginSend(uuid: string, revision: number, localId: string, raw: Uint8Array) {
+  async beginSend(
+    uuid: string,
+    { revision, attachments }: DraftSend,
+    localId: string,
+    raw: Uint8Array,
+  ) {
     if (required(this.row(uuid)).status !== "draft") {
       return false;
     }
@@ -993,12 +1023,17 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
         if (Number(row.revision) !== revision) {
           throw new HttpError(409, "Draft changed");
         }
+        const parts = this.parts(row.id);
+        const ids = new Set(attachments);
+        if (parts.length !== attachments.length || parts.some((part) => !ids.has(part.uuid))) {
+          throw new HttpError(409, "Draft attachments changed. Reload the draft before sending.");
+        }
         const now = this.now();
         refuseWhileHeld(this.db);
         this.db.run("UPDATE inbox_state SET sends_mail=1 WHERE sends_mail=0");
         this.db.run(
-          "UPDATE inbox_messages SET status='sending',rfc_message_id=?,raw_file=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
-          [messageId(localId), file, raw.length, now, now, row.id],
+          "UPDATE inbox_messages SET status='sending',rfc_message_id=?,raw_file=?,raw_file_sha256=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
+          [messageId(localId), file.name, file.sha256, raw.length, now, now, row.id],
         );
         let t = this.threading.get(row.thread_id);
         if (discarded(t.folder)) {
@@ -1016,7 +1051,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
       return claimed;
     } finally {
       if (!claimed) {
-        await this.files.remove(file);
+        await this.files.remove(file.name);
       }
     }
   }
