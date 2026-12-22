@@ -1825,9 +1825,14 @@ section.sequences {
 
 /* Instance projects */
 .instance-projects {
-    /* A long name wraps, so its unread count stays on a phone's first screen. */
+    /* A long name wraps, so its unread count stays on a phone's first screen, but the column is
+       never so narrow that ordinary words break apart. */
     td:first-child {
         overflow-wrap: anywhere;
+
+        .project-name {
+            min-width: 11rem;
+        }
     }
 
     /* A long hostname wraps rather than pushing Edit and Delete out of view. A phone scrolls

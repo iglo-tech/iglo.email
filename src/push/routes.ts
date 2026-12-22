@@ -138,7 +138,6 @@ export function createPush(options: {
   });
 
   const stopping = new AbortController();
-  const testing = new Set<Promise<unknown>>();
 
   /** Whether mail can arrive. */
   function receiving() {
@@ -214,15 +213,7 @@ export function createPush(options: {
     }
     return new Response(null, { status: 204 });
   });
-  router.route("POST", "/api/instance/push/subscriptions/:uuid/test", async (context) => {
-    const work = test(context);
-    testing.add(work);
-    try {
-      return await work;
-    } finally {
-      testing.delete(work);
-    }
-  });
+  router.route("POST", "/api/instance/push/subscriptions/:uuid/test", test);
 
   return {
     handle: (request: Request, peer: string) => router.handle(app, request, peer),
@@ -231,10 +222,10 @@ export function createPush(options: {
     start(_fail: (error: unknown) => void) {
       loop.start();
     },
-    /** The databases close after this: no test is left that could write to them. */
-    async stop() {
+    /** A device test in flight is cut with it, and writes nothing after. */
+    stop() {
       stopping.abort();
-      await Promise.all([loop.stop(), Promise.allSettled(testing)]);
+      return loop.stop();
     },
   };
 }

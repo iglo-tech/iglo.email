@@ -112,13 +112,15 @@ export function createPushStore(db: Database, clock: Clock) {
             endpoint,
           );
         const existing = find(input.endpoint);
-        if (input.refresh && existing && existing.vapid_key !== serverKey) {
-          throw new HttpError(404);
-        }
         const replaced =
           input.old_endpoint && input.old_endpoint !== input.endpoint
             ? find(input.old_endpoint)
             : null;
+        // The record kept or moved: a new endpoint does not change the key it was made with.
+        const kept = existing ?? replaced;
+        if (input.refresh && kept && kept.vapid_key !== serverKey) {
+          throw new HttpError(404);
+        }
         if (replaced && existing) {
           db.run("DELETE FROM push_subscriptions WHERE id=?", [replaced.id]);
         }

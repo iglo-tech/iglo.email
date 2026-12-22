@@ -9,6 +9,8 @@ import type { WebhookTransport } from "@/webhooks/delivery";
 
 const TIMEOUT_MS = 10_000;
 const DAY_SECONDS = 86_400;
+/** More than the JSON a push service explains a refusal with. */
+const REASON_LENGTH = 1024;
 
 /** The resolver and the request. There is no switch for the public-address check. */
 export type PushTransport = Pick<WebhookTransport, "lookup" | "fetch">;
@@ -21,6 +23,24 @@ export type PushResult =
       readonly otherKey: boolean;
     }
   | { readonly status: null; readonly error: "timeout" | "blocked" | "network" };
+
+/**
+ * Apple's explicit word that the subscription was made for another key. A bare 401 or 403 can be a
+ * passing fault and says no such thing.
+ */
+async function namesKeyMismatch(response: Response): Promise<boolean> {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let done = !reader;
+  while (reader && !done && text.length < REASON_LENGTH) {
+    const part = await reader.read();
+    done = part.done;
+    text += decoder.decode(part.value, { stream: true });
+  }
+  void reader?.cancel().catch(() => {});
+  return text.includes('"VapidPkHashMismatch"');
+}
 
 /** The longest wait a push service can ask for: a queued message is not kept longer. */
 function retryAfter(value: string | null, now: number): number | null {
@@ -93,12 +113,15 @@ export function createPushClient(options: {
           body,
           ...route.tls,
         });
-        void response.body?.cancel().catch(() => {});
         let otherKey = false;
-        if (response.ok) {
-          vapid.accepted(url.origin, authorization);
-        } else if (response.status === 401 || response.status === 403) {
-          otherKey = vapid.refused(url.origin, authorization);
+        if ([400, 401, 403].includes(response.status)) {
+          // An answer cut short keeps its status and names nothing.
+          otherKey = await namesKeyMismatch(response).catch(() => false);
+        } else {
+          void response.body?.cancel().catch(() => {});
+        }
+        if (!otherKey && (response.status === 401 || response.status === 403)) {
+          vapid.refused(url.origin);
         }
         return {
           status: response.status,

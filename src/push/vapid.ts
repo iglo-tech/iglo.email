@@ -14,9 +14,6 @@ interface Token {
   readonly signed: number;
   readonly expires: number;
   readonly header: Promise<string>;
-  /** `header` once signed. */
-  value?: string;
-  accepted: boolean;
 }
 
 function isKey(value: unknown): value is JsonWebKey {
@@ -76,7 +73,12 @@ export function createVapid(options: {
     authorization(audience: string): Promise<string> {
       const now = clock.now().getTime();
       const current = tokens.get(audience);
-      if (current && current.expires - now >= RENEW_MS && current.expires - now <= LIFETIME_MS) {
+      // The hour of slack keeps a token through a small step of the clock backwards.
+      if (
+        current &&
+        current.expires - now >= RENEW_MS &&
+        current.expires - now <= LIFETIME_MS + RENEW_MS
+      ) {
         return current.header;
       }
       for (const [other, value] of tokens) {
@@ -89,37 +91,20 @@ export function createVapid(options: {
       const token: Token = {
         signed: now,
         expires,
-        accepted: false,
-        header: sign(audience, expires).then(
-          (value) => (token.value = value),
-          (error: unknown) => {
-            tokens.delete(audience);
-            throw error;
-          },
-        ),
+        header: sign(audience, expires).catch((error: unknown) => {
+          tokens.delete(audience);
+          throw error;
+        }),
       };
       tokens.set(audience, token);
       return token.header;
     },
-    accepted(audience: string, header: string) {
+    /** A refused token is replaced, though not within an hour of its signing. */
+    refused(audience: string) {
       const token = tokens.get(audience);
-      if (token?.value === header) {
-        token.accepted = true;
-      }
-    },
-    /**
-     * True when the fault is the device's: the push service has taken this very token for another
-     * one. Otherwise the token is replaced, though not within an hour of its signing.
-     */
-    refused(audience: string, header: string): boolean {
-      const token = tokens.get(audience);
-      if (token?.value !== header) {
-        return false;
-      }
-      if (!token.accepted && clock.now().getTime() - token.signed >= REPLACE_MS) {
+      if (token && clock.now().getTime() - token.signed >= REPLACE_MS) {
         tokens.delete(audience);
       }
-      return token.accepted;
     },
   };
 }

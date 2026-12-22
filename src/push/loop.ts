@@ -97,11 +97,12 @@ export function createPushLoop(options: {
     if (expired(result)) {
       return store.gone(claim.target);
     }
+    if (result.status !== null && result.otherKey) {
+      report(claim.target, result);
+      return store.unbind(claim.target, claim);
+    }
     if (unauthorized(result)) {
       report(claim.target, result);
-    }
-    if (result.status !== null && result.otherKey) {
-      return store.unbind(claim.target, claim);
     }
     if (!retryable(result)) {
       report(claim.target, result);

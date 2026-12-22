@@ -265,17 +265,28 @@ test("a late 404 for an endpoint the browser replaced leaves the device", async 
   expect(rotated.payload(push.service.at("rotated")[0]!)).toEqual(message);
 });
 
-test("a device test cut by a shutdown leaves the closed database alone", async () => {
+test("a shutdown answers a device test at once and leaves the closed database alone", async () => {
   const phone = device("phone");
   const { uuid } = await push.subscribe(phone);
   push.service.on("phone", hang);
   const errors = spyOn(console, "error");
   try {
-    const tested = push.f.call("POST", `${DEVICES}/${uuid}/test`).catch(() => null);
+    const tested = push.f
+      .call("POST", `${DEVICES}/${uuid}/test`)
+      .then((response) => response.json())
+      .catch(() => "cut");
     await push.until(() => push.service.received.length === 1, 10);
-    await push.stop();
-    await tested;
-    await Bun.sleep(200);
+    // As the server stops: its loops and the listener together, then the databases.
+    const { instance } = push.f;
+    let stopped = false;
+    void Promise.allSettled([...instance.stop(), instance.stopServer()]).then(() => {
+      stopped = true;
+    });
+    await push.until(() => stopped);
+    await instance.close();
+    expect(await tested).toEqual({
+      data: { accepted: false, error: "The test was interrupted" },
+    });
     expect(errors.mock.calls.map(String).join("\n")).not.toContain("Database has closed");
   } finally {
     errors.mockRestore();

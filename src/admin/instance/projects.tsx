@@ -166,44 +166,46 @@ export function ProjectsBody(props: {
                 {props.projects.map((project) => (
                   <tr data-testid="project-row" data-slug={project.slug}>
                     <td>
-                      {project.deleteError === null ? (
-                        <a
-                          href={`/admin/instance/open/${encodeURIComponent(project.slug)}?next=%2Fadmin`}
-                          data-testid="project-open"
-                        >
-                          {project.name}
-                        </a>
-                      ) : (
-                        project.name
-                      )}{" "}
-                      {project.primary ? (
-                        <span class="badge" data-testid="project-primary">
-                          Primary
-                        </span>
-                      ) : null}
-                      <br />
-                      <small class="text-light">{project.slug}</small>
-                      {props.inbox ? (
-                        <small data-testid="project-unread">
-                          {" · "}
-                          {typeof unread.get(project.slug) === "number" ? (
-                            <a
-                              href={`/inbox/${encodeURIComponent(project.slug)}/`}
-                              aria-label={`Unread mail in ${project.name}: ${unread.get(project.slug)}`}
-                            >
-                              {String(unread.get(project.slug))} unread
-                            </a>
-                          ) : (
-                            "unread –"
-                          )}
-                        </small>
-                      ) : null}
-                      {project.deleteError === null ? null : (
-                        <p role="alert" data-variant="danger" data-testid="project-delete-failed">
-                          Not served: its delete stopped at {project.deleteError}. Delete it again
-                          to finish.
-                        </p>
-                      )}
+                      <div class="project-name">
+                        {project.deleteError === null ? (
+                          <a
+                            href={`/admin/instance/open/${encodeURIComponent(project.slug)}?next=%2Fadmin`}
+                            data-testid="project-open"
+                          >
+                            {project.name}
+                          </a>
+                        ) : (
+                          project.name
+                        )}{" "}
+                        {project.primary ? (
+                          <span class="badge" data-testid="project-primary">
+                            Primary
+                          </span>
+                        ) : null}
+                        <br />
+                        <small class="text-light">{project.slug}</small>
+                        {props.inbox ? (
+                          <small data-testid="project-unread">
+                            {" · "}
+                            {typeof unread.get(project.slug) === "number" ? (
+                              <a
+                                href={`/inbox/${encodeURIComponent(project.slug)}/`}
+                                aria-label={`Unread mail in ${project.name}: ${unread.get(project.slug)}`}
+                              >
+                                {String(unread.get(project.slug))} unread
+                              </a>
+                            ) : (
+                              "unread –"
+                            )}
+                          </small>
+                        ) : null}
+                        {project.deleteError === null ? null : (
+                          <p role="alert" data-variant="danger" data-testid="project-delete-failed">
+                            Not served: its delete stopped at {project.deleteError}. Delete it again
+                            to finish.
+                          </p>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <code>{project.hostname}</code>
