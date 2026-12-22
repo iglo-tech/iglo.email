@@ -61,6 +61,8 @@ const newsletter = `<body style="height:100%!important;margin:0"><style>html,bod
 
 /** The page a sanitized message has. Its text alone, whatever the reason, comes in the reader's colors. */
 const HTML_PAGE = ":root{color-scheme:light}";
+/** An end tag with a tag inside it: the one shape here that is shown as its text on purpose. */
+const asText = new Set(["<scr<script>ipt>window.__hostile=1</scr</script>ipt>"]);
 const settled = (page) => page.waitForTimeout(400);
 const height = (page) => page.evaluate(() => window.heights.at(-1));
 
@@ -198,7 +200,7 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       for (const [index, html] of hostile.entries()) {
         const response = await page.request.get(url(hostileUuids[index]));
         const document = await response.text();
-        expect(document, html).toContain(HTML_PAGE);
+        expect(document.includes(HTML_PAGE), html).toBe(!asText.has(html));
         expect(document, html).not.toContain("could not be shown in full");
         const body = document.slice(document.indexOf("<body>") + 6);
         const found = await page.evaluate(
