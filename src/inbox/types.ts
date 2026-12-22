@@ -282,6 +282,7 @@ export interface ImapImportInput {
 }
 
 export interface ImportJob {
+  readonly notice?: string;
   readonly uuid: string;
   readonly mailbox_uuid: string;
   readonly status: "running" | "completed" | "failed" | "cancelled";

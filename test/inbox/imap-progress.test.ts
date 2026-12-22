@@ -87,3 +87,26 @@ test(
     ),
   60_000,
 );
+
+test("job history reports mail left for the next run after a reconnect", async () => {
+  const inbox = { flag: "", count: 1, message: (i: number) => mail(i + 1) };
+  await runImport({ INBOX: inbox }, async (s, start) => {
+    s.failure = (_folder, _uid, listing) => {
+      if (!listing && inbox.count === 1) {
+        inbox.count++;
+        return "drop";
+      }
+      return "";
+    };
+    expect(await start()).toMatchObject({
+      status: "completed",
+      imported: 1,
+      notice: expect.stringContaining("next import"),
+      folders: [{ name: "INBOX", processed: 1, total: 1 }],
+    });
+    const next = await start();
+    expect(next.notice).toBeUndefined();
+    expect(next.imported).toBe(1);
+    expect(next.duplicates).toBe(1);
+  });
+}, 60_000);

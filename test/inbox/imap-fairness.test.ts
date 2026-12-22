@@ -66,6 +66,49 @@ test("repeated runs cover every recovered message and name permanent failures", 
     return { latest, error };
   }
   try {
+    for (const rolling of [true, false]) {
+      for (const reportNext of [true, false]) {
+        const mailbox = store.saveMailbox({
+          address: "arrivals" + Number(rolling) + Number(reportNext) + "@example.com",
+        }).uuid;
+        const delivered = new Set<string>();
+        const box = boxes.INBOX!;
+        box.count = 2;
+        let newest = 2;
+        server.state.openFailure = (name) => {
+          server.state.offset = name === "INBOX" ? newest - box.count : 0;
+          server.state.uidNext = name === "INBOX" && reportNext ? newest + 1 : 0;
+          return "";
+        };
+        server.state.failure = (folder, uid, listing) => {
+          if (folder === "INBOX" && !listing && uid === newest && newest < 8) {
+            newest++;
+            if (!rolling) {
+              box.count++;
+            }
+            return "drop";
+          }
+          return "";
+        };
+        server.state.fetched.length = 0;
+        const first = await attempt(mailbox, delivered);
+        expect(first.error).toBe("");
+        expect(first.latest.notice).toContain("next import");
+        expect(newest).toBe(3);
+        expect(first.latest.folders[0]).toMatchObject({ total: 2, processed: 2 });
+        expect(delivered.has("Work4")).toBe(true);
+        expect(delivered.has("INBOX3")).toBe(false);
+        expect(server.state.fetched.slice(0, 3)).toEqual([1, 2, 2]);
+        server.state.failure = () => "";
+        const second = await attempt(mailbox, delivered);
+        expect(second.error).toBe("");
+        expect(second.latest.notice).toBeUndefined();
+        expect(second.latest.imported).toBe(1);
+        expect(delivered.has("INBOX3")).toBe(true);
+        server.state.openFailure = () => "";
+        box.count = count;
+      }
+    }
     for (const [mode, initial] of [
       ["NO ranges refused", count],
       ["drop", 1200],

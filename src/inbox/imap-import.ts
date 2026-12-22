@@ -11,6 +11,7 @@ import type { ImapImportInput, ImportFolder } from "@/inbox/types";
 import { blockedAddress } from "@/webhooks/address";
 
 export interface Progress {
+  notice?: string;
   folders: Array<ImportFolder>;
   skipped_folders: Array<string>;
   skipped: number;
@@ -457,6 +458,11 @@ export async function importImap(input: ImapImportInput, options: Options) {
     failed: 0,
     failures: [],
   };
+  const bounds = new Map<number, number>();
+  function arrivals() {
+    state.notice =
+      "Mail arriving after a folder opens is left for normal delivery or the next import.";
+  }
   let plan: Array<SourceFolder> | undefined;
   let index = 0,
     lastUid = 0,
@@ -547,6 +553,11 @@ export async function importImap(input: ImapImportInput, options: Options) {
       signal.addEventListener("abort", close, { once: true });
       // Sequence numbers shift after EXPUNGE. Reopen and resume by UID instead of skipping a row.
       client.on("expunge", close);
+      client.on("exists", ({ count, prevCount }) => {
+        if (count > prevCount) {
+          arrivals();
+        }
+      });
 
       await timed(connection, clock, () => connection.connect());
       if (!plan) {
@@ -610,8 +621,23 @@ export async function importImap(input: ImapImportInput, options: Options) {
           queue.done();
           prior = null;
         }
-        const count = box.exists;
-        state.folders[index] = { ...progress, total: Math.max(count, progress.total ?? 0) };
+        const total = progress.total ?? box.exists;
+        const count = Math.min(total, box.exists);
+        let upper = bounds.get(index);
+        if (upper === undefined) {
+          upper = box.uidNext > count ? box.uidNext - 1 : 0;
+          if (!upper && count) {
+            const last = await timed(connection, clock, () =>
+              metadata(connection, count, count, true),
+            );
+            upper = must(last[0], "last UID").uid;
+          }
+          bounds.set(index, upper);
+        }
+        if (box.exists > total || box.uidNext > upper + 1) {
+          arrivals();
+        }
+        state.folders[index] = { ...progress, total };
         persist();
         if (prior) {
           while (prior?.index === index && prior.uid) {
@@ -635,6 +661,10 @@ export async function importImap(input: ImapImportInput, options: Options) {
           try {
             for (const item of batch) {
               const { uid } = item;
+              if (uid > upper) {
+                arrivals();
+                break;
+              }
               if (uid <= lastUid) {
                 continue;
               }

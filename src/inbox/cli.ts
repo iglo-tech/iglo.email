@@ -14,6 +14,7 @@ function record(value: unknown): value is {
   imported?: unknown;
   duplicates?: unknown;
   failed?: unknown;
+  notice?: unknown;
   skipped?: unknown;
   skipped_folders?: unknown;
   error?: unknown;
@@ -46,6 +47,7 @@ function readJob(value: unknown) {
     throw new Error("Invalid import response");
   }
   return {
+    notice: typeof value.notice === "string" ? value.notice : "",
     uuid: value.uuid,
     status: value.status,
     imported: value.imported,
@@ -248,6 +250,9 @@ export async function runInbox(args: Array<string>) {
       await clock.sleep(1000);
       job = readJob(await call("import/jobs/" + job.uuid));
       print();
+    }
+    if (job.notice) {
+      console.log(job.notice);
     }
     if (job.skippedFolders.length) {
       console.log("Skipped folders", JSON.stringify(job.skippedFolders));

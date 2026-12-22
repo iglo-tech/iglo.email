@@ -1874,35 +1874,39 @@ const deliverability: Array<Operation> = [
   },
 ];
 
-const importJob = object({
-  uuid: string,
-  mailbox_uuid: string,
-  status: { type: "string", enum: ["running", "completed", "cancelled", "failed"] },
-  host: string,
-  username: string,
-  folders: array(
-    object(
-      {
-        name: string,
-        total: nullable(integer),
-        processed: integer,
-        error: string,
-        skipped: integer,
-        skip_reason: string,
-      },
-      ["error", "skip_reason", "skipped"],
+const importJob = object(
+  {
+    notice: string,
+    uuid: string,
+    mailbox_uuid: string,
+    status: { type: "string", enum: ["running", "completed", "cancelled", "failed"] },
+    host: string,
+    username: string,
+    folders: array(
+      object(
+        {
+          name: string,
+          total: nullable(integer),
+          processed: integer,
+          error: string,
+          skipped: integer,
+          skip_reason: string,
+        },
+        ["error", "skip_reason", "skipped"],
+      ),
     ),
-  ),
-  skipped_folders: array(string),
-  skipped: integer,
-  imported: integer,
-  duplicates: integer,
-  failed: integer,
-  failures: { ...array(object({ folder: string, uid: integer, reason: string })), maxItems: 100 },
-  error: string,
-  created_at: string,
-  finished_at: nullable(string),
-});
+    skipped_folders: array(string),
+    skipped: integer,
+    imported: integer,
+    duplicates: integer,
+    failed: integer,
+    failures: { ...array(object({ folder: string, uid: integer, reason: string })), maxItems: 100 },
+    error: string,
+    created_at: string,
+    finished_at: nullable(string),
+  },
+  ["notice"],
+);
 const imap = {
   description:
     "Job history stores the host, username and folder paths. It lists the first 100 failed messages with their folder, UID and reason. The password stays in memory for the job.",

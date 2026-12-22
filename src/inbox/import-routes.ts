@@ -21,6 +21,7 @@ function record(value: unknown): value is {
   mailbox?: unknown;
   include?: unknown;
   folders?: unknown;
+  notice?: unknown;
   skipped?: unknown;
   skipped_folders?: unknown;
   name?: unknown;
@@ -68,6 +69,7 @@ function parse(bytes: Buffer) {
 }
 function folderData(state?: Progress) {
   return JSON.stringify({
+    notice: state?.notice,
     folders: state?.folders ?? [],
     skipped: state?.skipped ?? 0,
     skipped_folders: state?.skipped_folders ?? [],
@@ -87,7 +89,7 @@ function progress(foldersJson: string, failuresJson: string) {
   ) {
     throw new Error("Invalid import progress");
   }
-  return {
+  const result = {
     skipped,
     skipped_folders: skipped_folders.map((name: unknown) => {
       if (typeof name !== "string") {
@@ -125,6 +127,9 @@ function progress(foldersJson: string, failuresJson: string) {
       };
     }),
   };
+  return record(data) && typeof data.notice === "string"
+    ? { ...result, notice: data.notice }
+    : result;
 }
 
 export function createInboxImport(options: {
