@@ -7,14 +7,9 @@ import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
 import { api, errorText } from "@/web/inbox/lib/api";
 import { messageDate } from "@/web/inbox/lib/format";
-import {
-  disablePush,
-  enablePush,
-  needsHomeScreen,
-  supportsPush,
-  syncPush,
-} from "@/web/inbox/lib/push";
+import { disablePush, needsHomeScreen, supportsPush, syncPush } from "@/web/inbox/lib/push";
 import { keys } from "@/web/inbox/lib/queries";
+import { useEnableNotifications } from "@/web/inbox/state/notifications";
 
 function HomeScreenSteps() {
   return (
@@ -45,10 +40,8 @@ function HomeScreenSteps() {
   );
 }
 
-function ThisDevice({ isOn, onChange }: { readonly isOn: boolean; readonly onChange: () => void }) {
-  const client = useQueryClient();
-  const toasts = useKumoToastManager();
-  const [isBusy, setBusy] = useState(false);
+function ThisDevice({ isOn }: { readonly isOn: boolean }) {
+  const { enable, isBusy } = useEnableNotifications();
   if (needsHomeScreen()) {
     return <HomeScreenSteps />;
   }
@@ -69,24 +62,6 @@ function ThisDevice({ isOn, onChange }: { readonly isOn: boolean; readonly onCha
       />
     );
   }
-  const enable = async () => {
-    setBusy(true);
-    try {
-      const result = await enablePush();
-      if (typeof result === "object") {
-        client.setQueryData(["push-this-device"], result);
-        toasts.add({ title: "Notifications are on", variant: "success" });
-      }
-    } catch (error) {
-      toasts.add({
-        title: "Notifications weren't turned on",
-        description: errorText(error),
-        variant: "error",
-      });
-    }
-    setBusy(false);
-    onChange();
-  };
   return isOn ? (
     <p className="flex items-center gap-2 text-sm">
       <BellIcon size={18} weight="fill" className="text-kumo-brand" aria-hidden />
@@ -126,13 +101,15 @@ export function NotificationSettings() {
   const toasts = useKumoToastManager();
   const devices = useQuery({ queryKey: keys.devices, queryFn: api.pushDevices });
   const own = useQuery({
-    queryKey: ["push-this-device"],
-    queryFn: () => syncPush(),
+    queryKey: keys.thisDevice,
+    queryFn: async () => (await syncPush()).record,
     staleTime: Infinity,
   });
   const [doomed, setDoomed] = useState<PushSubscriptionRecord | null>(null);
   const [testing, setTesting] = useState("");
   const ownUuid = own.data?.uuid;
+  // Another device may have removed this one since the start.
+  const isOn = Boolean(ownUuid) && (devices.data?.some(({ uuid }) => uuid === ownUuid) ?? true);
   const refresh = () => void client.invalidateQueries({ queryKey: keys.devices });
 
   const test = async (device: PushSubscriptionRecord) => {
@@ -155,7 +132,7 @@ export function NotificationSettings() {
     try {
       if (device.uuid === ownUuid) {
         await disablePush(device);
-        client.setQueryData(["push-this-device"], null);
+        client.setQueryData(keys.thisDevice, null);
       } else {
         await api.deletePush(device.uuid);
       }
@@ -167,7 +144,7 @@ export function NotificationSettings() {
 
   return (
     <div className="space-y-8">
-      <ThisDevice isOn={Boolean(ownUuid)} onChange={refresh} />
+      <ThisDevice isOn={isOn} />
       <section>
         <h2 className="mb-2 text-base font-semibold">Devices with notifications</h2>
         {devices.isPending ? (
@@ -232,7 +209,7 @@ export function NotificationSettings() {
       >
         {doomed?.uuid === ownUuid
           ? "You can turn them on again at any time."
-          : "They come back if someone opens this app there again while signed in. To prevent that, sign out on that device."}
+          : "They stay off until someone turns them on again on that device."}
       </ConfirmDialog>
     </div>
   );

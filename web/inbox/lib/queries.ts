@@ -29,6 +29,7 @@ export const keys = {
   threads: (list: ListRef) => ["threads", list.scope, list],
   thread: (slug: string, uuid: string) => ["thread", slug, uuid],
   unrouted: ["unrouted"],
+  thisDevice: ["push-this-device"],
   devices: ["push-devices"],
   imports: (slug: string) => ["imports", slug],
   contacts: (slug: string, mailbox: string, q: string) => ["contacts", slug, mailbox, q],
@@ -60,6 +61,13 @@ export function useFreshness(summary: InboxSummary | undefined): void {
 }
 
 export async function invalidateProject(client: QueryClient, slug: string): Promise<void> {
+  // Invalidating leaves a first load alone, and that one may have been read before the change.
+  await client.cancelQueries({
+    predicate: ({ queryKey: [kind, scope], state }) =>
+      state.data === undefined &&
+      ((kind === "threads" && (scope === slug || scope === null)) ||
+        (kind === "thread" && scope === slug)),
+  });
   await Promise.all([
     client.invalidateQueries({ queryKey: ["threads", slug] }),
     client.invalidateQueries({ queryKey: ["threads", null] }),

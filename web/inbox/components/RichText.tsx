@@ -24,6 +24,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { cleanHtml } from "@/web/inbox/lib/html";
+import { writeAboveSignature } from "@/web/inbox/lib/signature";
 import { IconButton } from "@/web/inbox/components/IconButton";
 
 /** Keeps the signature apart from the text, so another sender's can take its place. */
@@ -108,29 +109,13 @@ export function useRichText({
         class: cn("text-[15px] leading-relaxed text-kumo-default", className),
       },
       transformPastedHTML: cleanHtml,
+      handleDOMEvents: { click: writeAboveSignature },
       handlePaste: (_, event) => takeFiles(event.clipboardData),
       handleDrop: (_, event) => takeFiles(event.dataTransfer),
     },
     onUpdate: ({ editor }) => onChange(emailHtml(editor)),
   });
 }
-
-/** Puts another mailbox's signature where the old one is, else above the quoted text. */
-export function replaceSignature(editor: Editor, html: string): void {
-  let place: { from: number; to: number } | undefined;
-  let quote: number | undefined;
-  editor.state.doc.forEach((node, offset) => {
-    if (node.type.name === "signature") {
-      place ??= { from: offset, to: offset + node.nodeSize };
-    }
-    if (node.type.name === "blockquote") {
-      quote ??= offset;
-    }
-  });
-  const end = quote ?? editor.state.doc.content.size;
-  editor.commands.insertContentAt(place ?? { from: end, to: end }, html || EMPTY);
-}
-const EMPTY = "<p></p>";
 
 function LinkField({ editor, onDone }: { readonly editor: Editor; readonly onDone: () => void }) {
   const current: unknown = editor.getAttributes("link").href;

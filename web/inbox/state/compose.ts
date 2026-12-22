@@ -10,6 +10,7 @@ import { api, errorText } from "@/web/inbox/lib/api";
 import { forwardedBlock, replyQuote, signatureBlock } from "@/web/inbox/lib/html";
 import { usePlace } from "@/web/inbox/lib/navigation";
 import { ownAddresses, useProjects } from "@/web/inbox/lib/queries";
+import { recall, remember } from "@/web/inbox/lib/storage";
 import { startDraft } from "@/web/inbox/state/draft";
 
 export type ReplyMode = "reply" | "reply-all" | "forward";
@@ -18,7 +19,7 @@ const LAST_SENDER = "iglo-inbox-from";
 
 /** Remembers who wrote last, as the start for the next new message from "All inboxes". */
 export const rememberSender = (slug: string, address: string): void =>
-  localStorage.setItem(LAST_SENDER, `${slug}/${address}`);
+  void remember(LAST_SENDER, `${slug}/${address}`);
 
 const prefixed = (subject: string, prefix: "Re" | "Fwd"): string => {
   const known = prefix === "Re" ? /^(re|odp|aw|sv|ynt)\s*:/i : /^(fwd?|pd|wg|tr)\s*:/i;
@@ -40,7 +41,7 @@ export function useCompose() {
 
   const startNew = (fields: Partial<DraftFields> = {}) => {
     const { scope, mailbox: chosen } = place.list;
-    const [lastSlug, lastAddress] = localStorage.getItem(LAST_SENDER)?.split("/") ?? [];
+    const [lastSlug, lastAddress] = recall(LAST_SENDER)?.split("/") ?? [];
     const candidates = projects
       .filter((project) => !scope || project.slug === scope)
       .flatMap((project) => project.mailboxes.map((mailbox) => ({ slug: project.slug, mailbox })));

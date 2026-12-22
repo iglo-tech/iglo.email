@@ -5,21 +5,25 @@
 // 48039bb. Modified for iglo.email.
 
 import { Button, cn, Dialog } from "@cloudflare/kumo";
-import { PencilSimpleIcon, WifiSlashIcon } from "@phosphor-icons/react";
+import { PencilSimpleIcon, WifiSlashIcon, XIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useEffectEvent, useRef } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
+import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { Header } from "@/web/inbox/components/Header";
 import { HelpDialog } from "@/web/inbox/components/HelpDialog";
+import { IconButton } from "@/web/inbox/components/IconButton";
 import { Sidebar } from "@/web/inbox/components/Sidebar";
 import { ThreadList } from "@/web/inbox/components/ThreadList";
 import { Composer, ComposerLoading, ThreadPanel } from "@/web/inbox/components/ThreadPanel";
-import { usePlace } from "@/web/inbox/lib/navigation";
+import { settingsPath, usePlace } from "@/web/inbox/lib/navigation";
 import { invalidateProject, keys, useFreshness, useSummary } from "@/web/inbox/lib/queries";
 import { registerWorker, showBadge, syncPush } from "@/web/inbox/lib/push";
+import { hasNewRelease } from "@/web/inbox/lib/release";
 import { useCompose } from "@/web/inbox/state/compose";
 import { saveLeftovers } from "@/web/inbox/state/draft";
+import { useEnableNotifications } from "@/web/inbox/state/notifications";
 import { focusRow, useShortcuts } from "@/web/inbox/state/shortcuts";
 import { useUI } from "@/web/inbox/state/ui";
 import { useIsOnline, useIsPhone, useKeyboardAwareViewport } from "@/web/inbox/state/viewport";
@@ -31,7 +35,10 @@ const Settings = lazy(async () => ({
 /** Loads the editor while nothing else happens, so Compose opens at once. */
 function usePreloadedComposer(): void {
   useEffect(() => {
-    const timer = setTimeout(() => void import("@/web/inbox/components/Composer"), 1500);
+    const timer = setTimeout(() => {
+      // A failure shows when a message is really opened.
+      import("@/web/inbox/components/Composer").catch(() => undefined);
+    }, 1500);
     return () => clearTimeout(timer);
   }, []);
 }
@@ -58,13 +65,76 @@ function useWorker(): void {
     }
     void registerWorker()
       .then(() => syncPush())
-      .then((record) => client.setQueryData(["push-this-device"], record))
+      .then(({ record, hasEnded }) => {
+        client.setQueryData(keys.thisDevice, record);
+        if (hasEnded) {
+          useUI.getState().setPushEnded(true);
+        }
+      })
       // The app works without its worker; Settings says what is wrong when notifications are wanted.
       .catch(() => undefined);
-    const listen = (event: MessageEvent) => onMessage(event.data);
+    const listen = (event: MessageEvent) => {
+      onMessage(event.data);
+      // The worker waits for this, or it loads the page again.
+      event.ports[0]?.postMessage("ok");
+    };
     navigator.serviceWorker.addEventListener("message", listen);
     return () => navigator.serviceWorker.removeEventListener("message", listen);
   }, [client]);
+}
+
+/** A look at the version whenever someone comes back to the app. */
+function useReleaseCheck(): void {
+  useEffect(() => {
+    const look = async () => {
+      if (document.visibilityState === "visible" && (await hasNewRelease())) {
+        useUI.getState().setNewRelease();
+      }
+    };
+    const listen = () => void look();
+    document.addEventListener("visibilitychange", listen);
+    return () => document.removeEventListener("visibilitychange", listen);
+  }, []);
+}
+
+/** Offers the reload and never does it by itself: someone may be writing. */
+function ReleaseBanner() {
+  const hasRelease = useUI((state) => state.hasNewRelease);
+  return hasRelease ? (
+    <p
+      role="status"
+      className="safe-top flex shrink-0 items-center justify-center gap-3 bg-kumo-tint px-4 pb-1 [--edge:0.25rem] text-sm text-kumo-default"
+    >
+      A new version is ready.
+      <Button size="sm" className="max-md:h-11" onClick={() => location.reload()}>
+        Reload
+      </Button>
+    </p>
+  ) : null;
+}
+
+function PushEndedNotice() {
+  const { hasPushEnded, setPushEnded } = useUI();
+  const { enable, isBusy } = useEnableNotifications();
+  const navigate = useNavigate();
+  const turnOn = async () => {
+    if (!(await enable())) {
+      // Blocked or not possible here: Settings explains what to do.
+      void navigate(settingsPath("notifications"));
+    }
+  };
+  return hasPushEnded ? (
+    <div
+      role="status"
+      className="flex shrink-0 items-center gap-1 border-b border-kumo-line px-4 py-1 text-sm text-kumo-subtle"
+    >
+      <span className="min-w-0 flex-1">Notifications are off on this device</span>
+      <Button size="sm" className="max-md:h-11" loading={isBusy} onClick={() => void turnOn()}>
+        Turn on
+      </Button>
+      <IconButton label="Dismiss" icon={XIcon} onClick={() => setPushEnded(false)} />
+    </div>
+  ) : null;
 }
 
 /** Sends drafts that only this device has, at the start and when the connection is back. */
@@ -93,7 +163,7 @@ function Banners() {
   return (
     <p
       role="status"
-      className="safe-top flex shrink-0 items-center justify-center gap-2 bg-kumo-warning-tint px-4 pb-1.5 [--edge:0.375rem] text-center text-sm text-kumo-default"
+      className="safe-top [p+&]:[--safe-top:0px] flex shrink-0 items-center justify-center gap-2 bg-kumo-warning-tint px-4 pb-1.5 [--edge:0.375rem] text-center text-sm text-kumo-default"
     >
       <WifiSlashIcon size={16} className="shrink-0" aria-hidden />
       {isOnline
@@ -206,6 +276,7 @@ function MailScreen() {
         <div className="md:hidden">
           <Header />
         </div>
+        <PushEndedNotice />
         <div className="min-h-0 flex-1">
           <ThreadList list={list} isNarrow={isPanelOpen} />
         </div>
@@ -227,9 +298,11 @@ function MailScreen() {
             {panel}
           </div>
           {isComposing && compose && (
-            <Suspense fallback={<ComposerLoading />}>
-              <Composer draft={compose} isInline={false} />
-            </Suspense>
+            <ErrorBoundary key={compose.uuid}>
+              <Suspense fallback={<ComposerLoading />}>
+                <Composer draft={compose} isInline={false} />
+              </Suspense>
+            </ErrorBoundary>
           )}
         </div>
       )}
@@ -246,6 +319,7 @@ export function Shell() {
   useShortcuts();
   usePreloadedComposer();
   useWorker();
+  useReleaseCheck();
   useLeftovers();
   const isSettings = pathname.startsWith("/_/");
 
@@ -270,14 +344,17 @@ export function Shell() {
 
   return (
     <div className="app-viewport flex flex-col bg-kumo-base text-kumo-default">
+      <ReleaseBanner />
       <Banners />
       <div className="flex min-h-0 flex-1 [p+&]:[--safe-top:0px]">
         <SidebarSlot />
         <main className="flex min-w-0 flex-1 flex-col">
           {isSettings ? (
-            <Suspense fallback={<ComposerLoading />}>
-              <Settings />
-            </Suspense>
+            <ErrorBoundary key="settings">
+              <Suspense fallback={<ComposerLoading />}>
+                <Settings />
+              </Suspense>
+            </ErrorBoundary>
           ) : (
             <>
               <div className="max-md:hidden">

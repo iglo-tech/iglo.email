@@ -6,6 +6,7 @@ export interface SeedMessage {
   readonly from: Address;
   readonly to: ReadonlyArray<Address>;
   readonly cc?: ReadonlyArray<Address>;
+  readonly replyTo?: ReadonlyArray<Address>;
   readonly bcc?: ReadonlyArray<Address>;
   /** Minutes before the start. */
   readonly ago: number;
@@ -149,6 +150,8 @@ const redesignThread: SeedThread = {
 export const newsletterHtml = `<!doctype html><html><head><style>.btn{background:#1f5eff;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;display:inline-block}</style></head><body style="margin:0;background:#f3f4f6"><table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 8px"><table width="600" style="max-width:600px;width:100%;background:#fff;border-radius:8px" cellpadding="0" cellspacing="0"><tr><td style="padding:24px"><img src="https://images.example.com/logo.png" width="120" height="32" alt="Paper &amp; Type"></td></tr><tr><td><img src="https://images.example.com/hero.jpg" width="600" height="260" alt="A desk with paper samples" style="width:100%;height:auto;background:#e5e7eb"></td></tr><tr><td style="padding:24px;font-family:Georgia,serif;color:#1f2937"><h1 style="font-size:26px;margin:0 0 12px">Five papers worth touching</h1><p style="font-size:16px;line-height:1.6">This week we visited a mill that still dries its sheets in a loft. We came home with five papers we would happily print on tomorrow.</p><p><a class="btn" href="https://paper.example.com/issue/48">Read issue 48</a></p></td></tr><tr><td style="padding:16px 24px;color:#6b7280;font-size:12px;font-family:sans-serif">You get this because you signed up at paper.example.com. <a href="https://paper.example.com/unsubscribe">Unsubscribe</a><img src="https://track.example.com/open.gif" width="1" height="1" alt=""></td></tr></table></td></tr></table></body></html>`;
 
 export const hostileHtml = `<p id="visible">Please see the update below.</p>
+<noembed>Only a sanitizer drops this line</noembed>
+<div data-signature=""><p>Not a signature of yours</p></div>
 <script>parent.postMessage({type:"iglo-inbox-height",height:99999999},"*");document.title="owned";window.top.location="https://evil.example"</script>
 <img src="x" onerror="parent.document.body.innerHTML='owned'">
 <a id="js-link" href="javascript:alert(1)">Open the document</a>
@@ -272,6 +275,7 @@ export const projects: ReadonlyArray<SeedProject> = [
         messages: [
           {
             from: person("Paper & Type", "letters@paper.example.com"),
+            replyTo: [person("The editors", "editors@paper.example.com")],
             to: [acme],
             ago: 3 * hour,
             html: newsletterHtml,

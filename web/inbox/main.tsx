@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 import { must } from "@/invariant";
 import "@/web/inbox/app.css";
+import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { Shell } from "@/web/inbox/components/Shell";
 import { ApiError, onSignedOut } from "@/web/inbox/lib/api";
 import { useUI } from "@/web/inbox/state/ui";
@@ -28,7 +29,9 @@ createRoot(must(document.querySelector("#root"), "root element")).render(
     <BrowserRouter basename="/inbox">
       <TooltipProvider>
         <Toasty>
-          <Shell />
+          <ErrorBoundary>
+            <Shell />
+          </ErrorBoundary>
         </Toasty>
       </TooltipProvider>
     </BrowserRouter>

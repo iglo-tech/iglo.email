@@ -19,6 +19,10 @@ const options = {
 
 export const cleanHtml = (html: string): string => DOMPurify.sanitize(html, options);
 
+/** Quoted mail without marks of a signature, so only the writer's own counts as one. */
+const cleanQuote = (html: string): string =>
+  DOMPurify.sanitize(html, { ...options, ALLOWED_ATTR: ["href", "start"] });
+
 export const escapeHtml = (text: string): string =>
   text
     .replaceAll("&", "&amp;")
@@ -26,10 +30,46 @@ export const escapeHtml = (text: string): string =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
-/** The words of some HTML, for comparing two versions and for finding out whether it is empty. */
+const LINE = "p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, td, th, br, hr";
+
+/** The words of some HTML, for a preview, for comparing versions and for finding out if it is empty. */
 export function textOf(html: string): string {
   const parsed = new DOMParser().parseFromString(cleanHtml(html), "text/html");
+  for (const line of parsed.querySelectorAll(LINE)) {
+    line.after(" ");
+  }
   return (parsed.body.textContent ?? "").replaceAll(/\s+/g, " ").trim();
+}
+
+const SAME_AS = new Map([
+  ["b", "strong"],
+  ["i", "em"],
+  ["strike", "s"],
+]);
+const PLAIN = new Set(["div", "p", "span"]);
+
+/** Every piece of text with its formatting and link. The server may change the markup around them. */
+export function wordingOf(html: string): Array<[text: string, formats: string]> {
+  const { body } = new DOMParser().parseFromString(cleanHtml(html), "text/html");
+  body.normalize();
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  const pieces: Array<[string, string]> = [];
+  while (walker.nextNode()) {
+    const text = (walker.currentNode.nodeValue ?? "").replaceAll(/\s+/g, " ").trim();
+    const formats: Array<string> = [];
+    let element = walker.currentNode.parentElement;
+    while (element && element !== body) {
+      const name = element.localName;
+      if (!PLAIN.has(name)) {
+        formats.push((SAME_AS.get(name) ?? name) + (element.getAttribute("href") ?? ""));
+      }
+      element = element.parentElement;
+    }
+    if (text) {
+      pieces.push([text, formats.toSorted().join(" ")]);
+    }
+  }
+  return pieces;
 }
 
 export const signatureBlock = (signature: string): string =>
@@ -39,7 +79,7 @@ const quotedDate = (value: string) =>
   new Date(value).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
 export const replyQuote = (message: Message, html: string): string =>
-  `<p><br></p><p>On ${escapeHtml(quotedDate(message.message_at))}, ${escapeHtml(formatAddress(message.from))} wrote:</p><blockquote>${cleanHtml(html)}</blockquote>`;
+  `<p><br></p><p>On ${escapeHtml(quotedDate(message.message_at))}, ${escapeHtml(formatAddress(message.from))} wrote:</p><blockquote>${cleanQuote(html)}</blockquote>`;
 
 const people = (list: ReadonlyArray<Address>) => escapeHtml(list.map(formatAddress).join(", "));
 
@@ -52,5 +92,5 @@ export function forwardedBlock(message: Message, html: string): string {
     `To: ${people(message.to)}`,
     ...(message.cc.length > 0 ? [`Cc: ${people(message.cc)}`] : []),
   ];
-  return `<p><br></p><p>${lines.join("<br>")}</p>${cleanHtml(html)}`;
+  return `<p><br></p><p>${lines.join("<br>")}</p>${cleanQuote(html)}`;
 }

@@ -12,6 +12,7 @@ import type {
   Draft,
   DraftCreate,
   DraftFields,
+  DraftSend,
   DraftUpdate,
   Folder,
   ImapImportInput,
@@ -35,6 +36,10 @@ import type { SeedProject } from "@/test/inbox/fixtures";
 import { asBody } from "@/test/read-body";
 
 const CSRF = "mock-csrf-token";
+/** Revisions only ever go up; the app must not count on the next number. */
+const SKIP = 3;
+/** The uuid of the draft the server starts with. */
+const SEED_DRAFT = "5eed0000-0000-4000-8000-000000000001";
 
 interface StoredMessage {
   readonly uuid: string;
@@ -47,6 +52,7 @@ interface StoredMessage {
   read: boolean;
   from: Address;
   to: ReadonlyArray<Address>;
+  replyToAddresses?: ReadonlyArray<Address> | undefined;
   cc: ReadonlyArray<Address>;
   bcc: ReadonlyArray<Address>;
   readonly deliveredTo: string;
@@ -123,7 +129,11 @@ const removed =
   "script,iframe,frame,object,embed,form,input,button,base,link,meta,svg,math,template,noscript,noembed,noframes,xmp,plaintext,textarea,title";
 
 /** Enough of the server's sanitizer (B192c) for hostile fixtures; the frame's policy is the rest. */
-function sanitize(html: string, dropImages = false): string {
+/**
+ * For the frame's document only. Quotes, drafts and signatures go out as they came in, though the
+ * real server cleans them too: the app must hold alone.
+ */
+function sanitize(html: string): string {
   return new HTMLRewriter()
     .on(removed, {
       element(element) {
@@ -141,9 +151,6 @@ function sanitize(html: string, dropImages = false): string {
         if (element.tagName === "a") {
           element.setAttribute("target", "_blank");
           element.setAttribute("rel", "noopener noreferrer");
-        }
-        if (dropImages && element.tagName === "img") {
-          element.remove();
         }
       },
     })
@@ -213,11 +220,14 @@ function load(source: SeedProject, start: number): StoredProject {
       starred: item.starred ?? false,
     });
     for (const [index, message] of item.messages.entries()) {
-      const id = message.key
-        ? `${source.slug}-${message.key}-message`
-        : item.key
-          ? `${uuid}-${index}`
-          : crypto.randomUUID();
+      const id =
+        message.status === "draft"
+          ? SEED_DRAFT
+          : message.key
+            ? `${source.slug}-${message.key}-message`
+            : item.key
+              ? `${uuid}-${index}`
+              : crypto.randomUUID();
       const outbound = message.from.address === mailbox.address;
       project.messages.set(id, {
         uuid: id,
@@ -231,6 +241,7 @@ function load(source: SeedProject, start: number): StoredProject {
         from: message.from,
         to: message.to,
         cc: message.cc ?? [],
+        replyToAddresses: message.replyTo,
         bcc: message.bcc ?? [],
         deliveredTo: outbound ? "" : mailbox.address,
         subject: index > 0 ? `Re: ${item.subject}` : item.subject,
@@ -323,7 +334,7 @@ function wire(message: StoredMessage): Message {
     to: message.to,
     cc: message.cc,
     bcc: message.bcc,
-    reply_to: [],
+    reply_to: message.replyToAddresses ?? [],
     delivered_to: message.deliveredTo,
     subject: message.subject,
     snippet: bodyText(message).replaceAll(/\s+/g, " ").slice(0, 160),
@@ -599,7 +610,7 @@ const createDraft = (project: StoredProject, input: DraftCreate): StoredMessage 
     subject: input.subject,
     at: new Date().toISOString(),
     text: "",
-    html: sanitize(input.html, true),
+    html: input.html,
     check: "unchecked",
     virus: false,
     files:
@@ -666,7 +677,7 @@ export function startMockServer(port = 0) {
     const next: Mailbox = {
       ...current,
       display_name: input.display_name ?? current.display_name,
-      signature_html: sanitize(input.signature_html ?? current.signature_html, true),
+      signature_html: input.signature_html ?? current.signature_html,
       is_default: input.is_default ?? current.is_default,
       catch_all_domain:
         input.catch_all_domain === undefined ? current.catch_all_domain : input.catch_all_domain,
@@ -792,7 +803,7 @@ export function startMockServer(port = 0) {
         if (action === "quote") {
           return {
             html: message.html
-              ? sanitize(message.html, true)
+              ? message.html
               : message.text
                   .split("\n")
                   .map((line) => `<p>${escapeHtml(line)}</p>`)
@@ -853,13 +864,14 @@ export function startMockServer(port = 0) {
           throw new Refusal(409, "This draft was changed elsewhere", "conflict");
         }
         Object.assign(draft, {
+          mailboxUuid: input.mailbox,
           from: sender(project, input),
           to: input.to,
           cc: input.cc,
           bcc: input.bcc,
           subject: input.subject,
-          html: sanitize(input.html, true),
-          revision: draft.revision + 1,
+          html: input.html,
+          revision: draft.revision + SKIP,
           at: new Date().toISOString(),
         });
         changed(project);
@@ -905,6 +917,14 @@ export function startMockServer(port = 0) {
         }
         const message = messageOf(project, uuid);
         if (message.status === "draft") {
+          const seen = await json<DraftSend>();
+          const files = new Set(message.files.map((item) => item.uuid));
+          if (
+            seen.revision !== message.revision ||
+            files.symmetricDifference(new Set(seen.attachments)).size > 0
+          ) {
+            throw new Refusal(409, "The draft was changed elsewhere", "conflict");
+          }
           if (message.to.length + message.cc.length + message.bcc.length === 0) {
             throw new Refusal(400, "Add at least one recipient");
           }
@@ -1045,6 +1065,9 @@ export function startMockServer(port = 0) {
         const known = devices.find((item) =>
           [input.endpoint, input.old_endpoint].includes(item.endpoint),
         );
+        if (input.refresh && !known) {
+          throw missing("Subscription");
+        }
         const device = {
           uuid: known?.uuid ?? crypto.randomUUID(),
           label: input.label,
@@ -1128,8 +1151,28 @@ export function startMockServer(port = 0) {
       const draft = draftOf(projectOf(input.slug), input.uuid);
       draft.subject = input.subject;
       draft.html = input.html;
-      draft.revision++;
+      draft.revision += SKIP;
       return wireDraft(draft);
+    },
+    /** The server raised the revision by itself: nothing the writer sees is different. */
+    raiseRevision(input: { slug: string; uuid: string }) {
+      draftOf(projectOf(input.slug), input.uuid).revision += SKIP;
+    },
+    /** Another window deleted this draft. */
+    deleteDraft(input: { slug: string; uuid: string }) {
+      const project = projectOf(input.slug);
+      project.messages.delete(draftOf(project, input.uuid).uuid);
+    },
+    /** Another window attached a file. */
+    attach(input: { slug: string; uuid: string; filename: string }) {
+      const data = new TextEncoder().encode("from another window");
+      draftOf(projectOf(input.slug), input.uuid).files.push({
+        uuid: crypto.randomUUID(),
+        filename: input.filename,
+        content_type: "text/plain",
+        size: data.length,
+        data,
+      });
     },
     nextSends(input: Faults["sends"]) {
       faults.sends = input;

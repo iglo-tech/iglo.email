@@ -40,18 +40,25 @@ const patchOf = (change: RowChange): Omit<ThreadsPatch, "uuids"> => ({
   read: change.read,
 });
 
+const MAX_NAME = 80;
+
+/** "Archived: New website", so several notices in a row can be told apart. */
 function movedText(folder: Folder, rows: ReadonlyArray<ProjectThread>): string {
-  const what = rows.length === 1 ? "Conversation" : plural(rows.length, "conversation");
-  switch (folder) {
-    case "archive":
-      return `${what} archived`;
-    case "trash":
-      return `${what} moved to trash`;
-    case "spam":
-      return `${what} reported as spam`;
-    default:
-      return `${what} moved to inbox`;
-  }
+  const [first, ...others] = rows;
+  const subject = first?.subject || "(no subject)";
+  const what =
+    others.length > 0
+      ? plural(rows.length, "conversation")
+      : subject.length > MAX_NAME
+        ? `${subject.slice(0, MAX_NAME).trimEnd()}…`
+        : subject;
+  const verbs: Record<Folder, string> = {
+    archive: "Archived",
+    trash: "Moved to trash",
+    spam: "Reported as spam",
+    inbox: "Moved to inbox",
+  };
+  return `${verbs[folder]}: ${what}`;
 }
 
 export function useThreadActions() {

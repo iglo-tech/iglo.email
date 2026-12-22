@@ -1,8 +1,12 @@
 /* Copyright (c) 2026 Cloudflare, Inc. Licensed under the Apache 2.0 license.
    From cloudflare/agentic-inbox app/index.css at 48039bb. Modified for iglo.email. */
-@source "../../node_modules/@cloudflare/kumo/dist/**/*.js";
+/* Kumo comes first: after Tailwind, its light colors would win over the ones that follow the device. */
 @import "@cloudflare/kumo/styles";
-@import "tailwindcss";
+@import "tailwindcss" source(none);
+/* Named one by one, so the same commit gives the same file wherever it is built. */
+@source "../../node_modules/@cloudflare/kumo/dist/**/*.js";
+@source "./**/*.tsx";
+@source "./index.html";
 
 :root {
   color-scheme: light dark;
@@ -68,9 +72,36 @@ body {
     position: absolute;
     inset: -14px -4px;
   }
+  /* A notice is one row: what happened, its button, close. */
   [role="dialog"][aria-modal="false"] button {
     min-width: 44px;
     min-height: 44px;
+  }
+  [data-kumo-part="surface"]:has(h2[data-toast-title]) {
+    padding-block: 8px;
+  }
+  div:has(> h2[data-toast-title]) {
+    display: grid;
+    flex: 1;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 8px;
+    min-height: 44px;
+    padding-right: 20px;
+  }
+  h2[data-toast-title] {
+    overflow: hidden;
+    font-size: 15px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  h2[data-toast-title]:has(+ div > button) {
+    grid-row: 1 / span 2;
+  }
+  h2[data-toast-title] ~ div:has(> button) {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+    margin: 0;
   }
 }
 

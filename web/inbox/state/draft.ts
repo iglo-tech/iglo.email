@@ -3,8 +3,9 @@
 import type { Attachment, Draft, DraftCreate, DraftFields, Message } from "@/inbox/types";
 import { api, ApiError, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { totalSize } from "@/web/inbox/lib/format";
-import { textOf } from "@/web/inbox/lib/html";
+import { wordingOf } from "@/web/inbox/lib/html";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
+import { forget, recall, remember, rememberedKeys } from "@/web/inbox/lib/storage";
 
 const LOCAL_MS = 250;
 const SAVE_MS = 1200;
@@ -24,6 +25,8 @@ interface LocalDraft {
   /** False for a composer that was opened and not typed in. */
   readonly touched: boolean;
   readonly changed_at: string;
+  /** `contentKey` of every version the server may have from this device. */
+  readonly saved?: ReadonlyArray<string>;
 }
 
 export interface Upload {
@@ -49,6 +52,8 @@ export interface DraftState {
   /** Another window's version, or `gone` when it was sent or deleted there. */
   readonly conflict: Draft | "gone" | null;
   readonly isSending: boolean;
+  /** False when this device has no room for a copy, so only the server keeps the draft. */
+  readonly isKept: boolean;
   readonly error: string;
   /** Goes up when the text was replaced from outside, so the editor loads it again. */
   readonly epoch: number;
@@ -75,6 +80,7 @@ const initial: DraftState = {
   saveError: "",
   conflict: null,
   isSending: false,
+  isKept: true,
   error: "",
   epoch: 0,
 };
@@ -89,15 +95,15 @@ const fieldsOf = ({ mailbox, from, to, cc, bcc, subject, html }: DraftFields): D
   html,
 });
 
-/** The same words to the same people. The server cleans HTML, so markup can differ. */
-const sameContent = (a: DraftFields, b: DraftFields): boolean =>
-  a.subject === b.subject &&
-  a.from === b.from &&
-  JSON.stringify([a.to, a.cc, a.bcc]) === JSON.stringify([b.to, b.cc, b.bcc]) &&
-  textOf(a.html) === textOf(b.html);
+/** Stands for what a draft says, so two versions can be compared without keeping both. */
+async function contentKey({ mailbox, from, to, cc, bcc, subject, html }: DraftFields) {
+  const content = JSON.stringify([mailbox, from, to, cc, bcc, subject, wordingOf(html)]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
+  return new Uint8Array(digest).toBase64();
+}
 
 function readLocal(draft: ItemRef): LocalDraft | null {
-  const value = localStorage.getItem(storageKey(draft));
+  const value = recall(storageKey(draft));
   if (!value) {
     return null;
   }
@@ -107,12 +113,10 @@ function readLocal(draft: ItemRef): LocalDraft | null {
 }
 
 const storedRefs = (): Array<ItemRef> =>
-  Object.keys(localStorage)
-    .filter((key) => key.startsWith(PREFIX))
-    .map((key) => {
-      const [slug = "", uuid = ""] = key.slice(PREFIX.length).split("/");
-      return { slug, uuid };
-    });
+  rememberedKeys(PREFIX).map((key) => {
+    const [slug = "", uuid = ""] = key.slice(PREFIX.length).split("/");
+    return { slug, uuid };
+  });
 
 /** Drafts this device holds that the server doesn't have in full. */
 export function localDrafts(): Array<ItemRef & { subject: string; changed_at: string }> {
@@ -134,11 +138,20 @@ export class DraftSession {
   /** Whether a POST may have reached the server without its answer reaching us. */
   #maybeCreated = false;
   #isDirty = false;
-  #lastSent: DraftFields | null = null;
+  /** Whether this round of saving already took over a revision the server raised by itself. */
+  #hasAdopted = false;
+  /** `contentKey` of what the server last answered, and of every save since, answered or not. */
+  #ours = new Set<string>();
   #saving: Promise<void> | null = null;
   #localTimer: ReturnType<typeof setTimeout> | undefined;
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
   #uploads = new Map<string, AbortController>();
+  /** Uploads and removals on their way. */
+  #fileWork = new Set<Promise<void>>();
+  #hasFailedRemoval = false;
+  /** False while the server may have files this window doesn't show. */
+  #areFilesKnown = false;
+  #isResolving = false;
   #isClosed = false;
   #release: (() => void) | undefined;
 
@@ -175,6 +188,7 @@ export class DraftSession {
     const local = readLocal(this.ref);
     if (local) {
       this.#revision = local.revision;
+      this.#ours = new Set(local.saved);
       this.#touched = local.touched;
       this.#maybeCreated = local.touched && local.revision === null;
       this.#isDirty = local.touched;
@@ -198,7 +212,7 @@ export class DraftSession {
     }
     try {
       const draft = await api.draft(this.ref.slug, this.ref.uuid);
-      this.#take(draft);
+      await this.#take(draft);
     } catch (error) {
       this.#set(
         hasStatus(error, 404) ? { phase: "gone" } : { phase: "error", error: errorText(error) },
@@ -214,16 +228,19 @@ export class DraftSession {
   async #loadAttachments(): Promise<void> {
     try {
       const { attachments } = await api.draft(this.ref.slug, this.ref.uuid);
+      this.#areFilesKnown = true;
       this.#set({ attachments });
     } catch {
       // Offline, or gone: saving finds out and says so.
     }
   }
 
-  #take(draft: Draft): void {
+  async #take(draft: Draft): Promise<void> {
+    this.#ours = new Set([await contentKey(draft)]);
     this.#revision = draft.revision;
     this.#touched = true;
     this.#isDirty = false;
+    this.#areFilesKnown = true;
     this.#set({
       phase: "ready",
       fields: fieldsOf(draft),
@@ -268,13 +285,17 @@ export class DraftSession {
       forward_message: this.#state.forward,
       touched: this.#touched,
       changed_at: new Date().toISOString(),
+      saved: [...this.#ours],
     };
-    localStorage.setItem(storageKey(this.ref), JSON.stringify(local));
+    const isKept = remember(storageKey(this.ref), JSON.stringify(local));
+    if (isKept !== this.#state.isKept) {
+      this.#set({ isKept });
+    }
   }
 
   #forgetLocally(): void {
     clearTimeout(this.#localTimer);
-    localStorage.removeItem(storageKey(this.ref));
+    forget(storageKey(this.ref));
   }
 
   /** Saves until the server has everything typed so far, or can't. */
@@ -287,6 +308,7 @@ export class DraftSession {
   }
 
   async #saveAll(): Promise<void> {
+    this.#hasAdopted = false;
     let isGoingWell = true;
     while (this.#isDirty && isGoingWell && !this.#state.conflict && !this.#isClosed) {
       isGoingWell = await this.#saveOnce();
@@ -312,13 +334,17 @@ export class DraftSession {
         this.#maybeCreated = true;
         draft = await api.createDraft(slug, input);
         // A repeated POST answers the draft as it was first made.
-        this.#isDirty ||= isRepeated && !sameContent(draft, fields);
+        this.#isDirty ||= isRepeated;
+        this.#areFilesKnown = true;
+        this.#set({ attachments: draft.attachments });
       } else {
-        this.#lastSent = fields;
+        this.#ours.add(await contentKey(fields));
         draft = await api.updateDraft(slug, uuid, { ...fields, revision: this.#revision });
       }
       this.#revision = draft.revision;
-      this.#set({ save: this.#isDirty ? "unsaved" : "saved", attachments: draft.attachments });
+      this.#ours = new Set([await contentKey(draft)]);
+      // Files another window attached aren't shown here, so sending finds the difference and asks.
+      this.#set({ save: this.#isDirty ? "unsaved" : "saved" });
       if (!this.#isDirty) {
         this.#forgetLocally();
       }
@@ -342,15 +368,40 @@ export class DraftSession {
     return false;
   }
 
-  /** The server has another revision: our own, when only its answer was lost, or someone else's. */
+  /**
+   * After a 409: takes the server's revision when the draft there is one from this window. The server
+   * raises revisions by itself too, and by any number. Answers the draft when it is someone else's.
+   */
+  async #difference(): Promise<Draft | null> {
+    const theirs = await api.draft(this.ref.slug, this.ref.uuid);
+    const key = await contentKey(theirs);
+    const files = new Set(this.#state.attachments.map((file) => file.uuid));
+    const areFilesSame =
+      // Until then the files differ by our own work, and sending compares them again.
+      this.#fileWork.size > 0 ||
+      !this.#areFilesKnown ||
+      files.symmetricDifference(new Set(theirs.attachments.map((file) => file.uuid))).size === 0;
+    if (areFilesSame && (this.#ours.has(key) || key === (await contentKey(this.#state.fields)))) {
+      this.#revision = theirs.revision;
+      return null;
+    }
+    return theirs;
+  }
+
+  /** Whether the save can be repeated after a 409 or 404. */
   async #compare(): Promise<boolean> {
     try {
-      const theirs = await api.draft(this.ref.slug, this.ref.uuid);
-      if (this.#lastSent && sameContent(theirs, this.#lastSent)) {
-        this.#revision = theirs.revision;
+      const theirs = await this.#difference();
+      if (theirs) {
+        this.#set({ save: "unsaved", conflict: theirs });
+        return false;
+      }
+      if (!this.#hasAdopted) {
+        this.#hasAdopted = true;
         return true;
       }
-      this.#set({ save: "unsaved", conflict: theirs });
+      this.#set({ save: "retrying" });
+      this.#schedule(RETRY_MS);
     } catch (error) {
       if (hasStatus(error, 404)) {
         this.#set({ save: "unsaved", conflict: "gone" });
@@ -362,25 +413,74 @@ export class DraftSession {
     return false;
   }
 
-  /** Resolves a conflict with what is written here. */
-  keepMine(): void {
+  /** Resolves a conflict with what is written and attached here. */
+  async keepMine(): Promise<void> {
     const { conflict } = this.#state;
-    if (conflict && conflict !== "gone") {
-      this.#revision = conflict.revision;
-      this.#set({ conflict: null });
-      void this.save();
+    if (!conflict || conflict === "gone" || this.#isResolving) {
+      return;
+    }
+    this.#isResolving = true;
+    await this.#settleFiles();
+    try {
+      const theirs = await api.draft(this.ref.slug, this.ref.uuid);
+      if (theirs.revision === conflict.revision) {
+        this.#overwrite(theirs);
+        await this.save();
+      } else {
+        this.#set({ conflict: theirs });
+      }
+    } catch (error) {
+      this.#set(hasStatus(error, 404) ? { conflict: "gone" } : { error: errorText(error) });
+    } finally {
+      this.#isResolving = false;
     }
   }
 
-  takeTheirs(): void {
+  #overwrite(theirs: Draft): void {
+    const shown = this.#areFilesKnown ? this.#state.attachments : theirs.attachments;
+    const here = new Set(shown.map((file) => file.uuid));
+    const there = new Set(theirs.attachments.map((file) => file.uuid));
+    const lost = shown.filter((file) => !there.has(file.uuid));
+    this.#revision = theirs.revision;
+    this.#isDirty = true;
+    this.#areFilesKnown = true;
+    this.#set({
+      conflict: null,
+      attachments: shown.filter((file) => there.has(file.uuid)),
+      error:
+        lost.length > 0
+          ? `Removed in the other window: ${lost.map((file) => file.filename).join(", ")}. Attach it again if you need it.`
+          : "",
+    });
+    for (const file of theirs.attachments.filter((item) => !here.has(item.uuid))) {
+      this.#track(this.#remove(file));
+    }
+  }
+
+  async takeTheirs(): Promise<void> {
     const { conflict } = this.#state;
     if (conflict && conflict !== "gone") {
-      this.#take(conflict);
+      await this.#take(conflict);
       this.#forgetLocally();
     }
   }
 
+  /** Follows work on a file until it is over, so nothing is sent before that. */
+  #track(work: Promise<void>): void {
+    const followed = work.finally(() => this.#fileWork.delete(followed));
+    this.#fileWork.add(followed);
+  }
+
+  async #settleFiles(): Promise<void> {
+    while (this.#fileWork.size > 0) {
+      await Promise.all(this.#fileWork);
+    }
+  }
+
   addFiles(files: ReadonlyArray<File>): void {
+    if (this.#state.isSending) {
+      return;
+    }
     for (const file of files) {
       const id = crypto.randomUUID();
       const { attachments, uploads } = this.#state;
@@ -396,7 +496,7 @@ export class DraftSession {
       };
       this.#set({ uploads: [...uploads, upload] });
       if (!isTooBig) {
-        void this.#upload(id, file);
+        this.#track(this.#upload(id, file));
       }
     }
   }
@@ -444,14 +544,58 @@ export class DraftSession {
     this.#set({ uploads: this.#state.uploads.filter((item) => item.id !== id) });
   }
 
-  async removeAttachment(uuid: string): Promise<void> {
-    const { attachments } = this.#state;
-    this.#set({ attachments: attachments.filter((item) => item.uuid !== uuid) });
-    try {
-      await api.removeAttachment(this.ref.slug, this.ref.uuid, uuid);
-    } catch (error) {
-      this.#set({ attachments, error: `The file wasn't removed. ${errorText(error)}` });
+  removeAttachment(uuid: string): void {
+    const file = this.#state.attachments.find((item) => item.uuid === uuid);
+    if (file && !this.#state.isSending) {
+      this.#track(this.#remove(file));
     }
+  }
+
+  async #remove(file: Attachment): Promise<void> {
+    const others = () => this.#state.attachments.filter((item) => item.uuid !== file.uuid);
+    this.#set({ attachments: others() });
+    try {
+      await api.removeAttachment(this.ref.slug, this.ref.uuid, file.uuid);
+    } catch (error) {
+      if (!hasStatus(error, 404)) {
+        this.#hasFailedRemoval = true;
+        this.#set({
+          attachments: [...others(), file],
+          error: `${file.filename} wasn't removed. ${errorText(error)}`,
+        });
+      }
+    }
+  }
+
+  #noConnection(): string {
+    return this.#state.isKept
+      ? "Not sent: there's no connection. Your draft is safe on this device."
+      : "Not sent: there's no connection. Keep this window open.";
+  }
+
+  /** Whether the files on the screen are all the draft has. Says what is wrong when not. */
+  async #areFilesReady(): Promise<boolean> {
+    this.#hasFailedRemoval = false;
+    await this.#settleFiles();
+    if (this.#hasFailedRemoval) {
+      return false;
+    }
+    if (this.#state.uploads.length > 0) {
+      this.#set({ error: "Not sent: a file wasn't attached. Remove it or add it again." });
+      return false;
+    }
+    if (this.#revision !== null && !this.#areFilesKnown) {
+      await this.#loadAttachments();
+      if (!this.#areFilesKnown || this.#state.attachments.length > 0) {
+        this.#set({
+          error: this.#areFilesKnown
+            ? "Not sent: this draft has files that weren't shown before. Check them and send again."
+            : this.#noConnection(),
+        });
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Sends what is written now. Null when it stays a draft; `state().error` says why. */
@@ -461,22 +605,27 @@ export class DraftSession {
     }
     this.#set({ isSending: true, error: "" });
     try {
+      if (!(await this.#areFilesReady())) {
+        return null;
+      }
       if (this.#revision === null) {
         this.#isDirty = true;
       }
       await this.save();
-      if (this.#isDirty) {
+      if (this.#isDirty || this.#revision === null) {
         this.#set({
           error: this.#state.conflict
             ? ""
             : this.#state.save === "refused"
               ? this.#state.saveError
-              : "Not sent: there's no connection. Your draft is safe on this device.",
+              : this.#noConnection(),
         });
         return null;
       }
-      const message = await api.sendDraft(this.ref.slug, this.ref.uuid);
-      this.#finish();
+      const message = await this.#deliver(this.#revision);
+      if (message) {
+        this.#finish();
+      }
       return message;
     } catch (error) {
       if (hasStatus(error, 404)) {
@@ -494,6 +643,30 @@ export class DraftSession {
     }
   }
 
+  #ask(revision: number): Promise<Message> {
+    return api.sendDraft(this.ref.slug, this.ref.uuid, {
+      revision,
+      attachments: this.#state.attachments.map((file) => file.uuid),
+    });
+  }
+
+  /** Null when the server has something else than the screen shows. */
+  async #deliver(revision: number): Promise<Message | null> {
+    try {
+      return await this.#ask(revision);
+    } catch (error) {
+      if (!hasStatus(error, 409)) {
+        throw error;
+      }
+    }
+    const theirs = await this.#difference();
+    if (theirs) {
+      this.#set({ conflict: theirs });
+      return null;
+    }
+    return this.#ask(this.#revision ?? revision);
+  }
+
   async discard(): Promise<void> {
     await this.#saving;
     const isOnServer = this.#revision !== null || this.#maybeCreated;
@@ -507,6 +680,11 @@ export class DraftSession {
         }
       }
     }
+  }
+
+  /** Whether closing the window now would lose something. */
+  isAtRisk(): boolean {
+    return this.#isDirty && this.#touched && !this.#isClosed && !this.#state.isKept;
   }
 
   /** Whether nothing was written or attached, so closing leaves nothing behind. */
@@ -580,7 +758,7 @@ export function startDraft(
     touched: source.touched ?? false,
     changed_at: new Date().toISOString(),
   };
-  localStorage.setItem(storageKey(ref), JSON.stringify(local));
+  void remember(storageKey(ref), JSON.stringify(local));
   return ref;
 }
 

@@ -75,9 +75,12 @@ function readList(pathname: string, params: URLSearchParams): ListRef {
   };
 }
 
+const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+/** The draft becomes part of a request's path, so nothing but a uuid is taken from the address. */
 function readItem(value: string | null): ItemRef | null {
-  const [slug, uuid] = value?.split("/") ?? [];
-  return slug && uuid ? { slug, uuid } : null;
+  const [slug, uuid, ...rest] = value?.split("/") ?? [];
+  return slug && uuid && rest.length === 0 && UUID.test(uuid) ? { slug, uuid } : null;
 }
 
 export interface Place {

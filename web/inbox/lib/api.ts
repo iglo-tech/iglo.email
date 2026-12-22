@@ -7,6 +7,7 @@ import type {
   Address,
   Draft,
   DraftCreate,
+  DraftSend,
   DraftUpdate,
   Envelope,
   ImapImportInput,
@@ -116,6 +117,7 @@ async function send(url: string, options: RequestInit, timeout: number): Promise
 
 type RequestBody =
   | DraftCreate
+  | DraftSend
   | DraftUpdate
   | ImapImportInput
   | MailboxInput
@@ -257,8 +259,8 @@ export const api = {
   upload,
   removeAttachment: (slug: string, draft: string, attachment: string) =>
     request<undefined>("DELETE", `${project(slug)}/drafts/${draft}/attachments/${attachment}`),
-  sendDraft: (slug: string, uuid: string) =>
-    request<Message>("POST", `${project(slug)}/drafts/${uuid}/send`, undefined, {
+  sendDraft: (slug: string, uuid: string, seen: DraftSend) =>
+    request<Message>("POST", `${project(slug)}/drafts/${uuid}/send`, seen, {
       timeout: SEND_TIMEOUT_MS,
     }),
   contacts: (slug: string, q: string, mailbox: string, signal?: AbortSignal) =>

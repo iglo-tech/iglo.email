@@ -241,6 +241,17 @@ export interface DraftUpdate extends DraftFields {
   readonly revision: number;
 }
 
+/**
+ * POST /drafts/:uuid/send: exactly what the user saw. 409 and nothing sent when the draft's revision
+ * or its set of attachments differs. Once the draft is no longer a draft, a repeated call answers
+ * the message in its current state, whatever the body says, and never sends again.
+ */
+export interface DraftSend {
+  readonly revision: number;
+  /** The uuids of the draft's attachments, in any order. */
+  readonly attachments: ReadonlyArray<string>;
+}
+
 /** 404 once the draft is sent or deleted. */
 export interface Draft extends DraftFields {
   readonly uuid: string;
@@ -350,8 +361,8 @@ export interface PushKey {
 }
 
 /**
- * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`: the app sends its
- * subscription at each start, which also tells it which record is this device.
+ * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`, unless `refresh` is set:
+ * the app sends its subscription at each start, which also tells it which record is this device.
  */
 export interface PushSubscriptionInput {
   readonly endpoint: string;
@@ -360,6 +371,11 @@ export interface PushSubscriptionInput {
   readonly label: string;
   /** The endpoint the browser replaced: its record is updated instead of adding one. */
   readonly old_endpoint?: string;
+  /**
+   * Set by the sync at start: refresh a record the server still has. 404 when it knows neither
+   * endpoint, and nothing is added. Absent when the person turns notifications on.
+   */
+  readonly refresh?: true;
 }
 
 export interface PushSubscriptionRecord {

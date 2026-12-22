@@ -37,7 +37,7 @@ function PasswordHelp({ provider }: { readonly provider: Provider }) {
           href="https://myaccount.google.com/apppasswords"
           target="_blank"
           rel="noreferrer"
-          className="text-kumo-link underline"
+          className="text-kumo-link underline max-md:-my-3.5 max-md:inline-block max-md:py-3.5"
         >
           Create an app password
         </a>{" "}

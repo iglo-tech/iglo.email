@@ -201,17 +201,20 @@ The instance hands the request to that project's handler; the handler only ever 
 | `GET /messages/:uuid/raw`, `GET /attachments/:uuid` | downloads, streamed |
 | `POST /drafts`, `GET/PUT/DELETE /drafts/:uuid` | `{ uuid?, mailbox, from, to, cc, bcc, subject, html, reply_to_message?, forward_message?, revision }`; a stale `revision` is `409`. The client may pick the `uuid`: a repeated `POST` returns the draft already made |
 | `POST /drafts/:uuid/attachments`, `DELETE /drafts/:uuid/attachments/:uuid` | multipart, one file per request. A forward copies the original's attachments |
-| `POST /drafts/:uuid/send`, `POST /messages/:uuid/resend` | section 6 |
+| `POST /drafts/:uuid/send` | `{ revision, attachments }`: the revision and the attachment uuids on the writer's screen. `409`, and nothing sent, when either differs. Once the draft is no longer a draft, a repeated call answers the message's state, whatever the body says |
+| `POST /messages/:uuid/resend` | section 6 |
 | `GET /contacts?q=` | addresses from the mailbox's own mail, most recent first |
 | `POST /import/imap`, `GET /import/jobs`, `GET /import/jobs/:uuid`, `DELETE /import/jobs/:uuid` | section 10 |
 
 What the app relies on, beyond the table (the comments in `types.ts` are the full contract):
 
 - A draft's `Message.uuid` in its thread is the draft's own `uuid`.
+- Adding or removing an attachment leaves `revision` alone. That is why sending names the attachments too.
+- The server may raise a draft's `revision` by itself, and by more than one. After a `409` the app reads the draft: content that is on the screen or was last saved from there means taking the new revision and repeating the call once, without a question.
 - `ThreadSummary.participants` are writers only; `recipients` are the `To` of the newest sent message, or in the `drafts` view the draft's own.
 - `ProjectSummary.version` changes with every change to the project's threads or messages; the app refetches a project's lists only then.
 - `Message.refused` with status `sent` means some recipients were refused. The app offers no "Send again" there, since it would reach the others twice.
-- `POST …/unrouted/:id` answers `{ delivered }`, and `POST …/push/subscriptions` is an upsert by `endpoint`, with `old_endpoint` when the browser replaced it.
+- `POST …/unrouted/:id` answers `{ delivered }`, and `POST …/push/subscriptions` is an upsert by `endpoint`, with `old_endpoint` when the browser replaced it. With `refresh: true` it only updates a record the server still has, and answers `404` when it knows neither endpoint.
 
 Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `/api/instance/push/*`.
 
@@ -233,7 +236,7 @@ Service workers, push subscriptions, cookies and installed apps all belong to on
 - `push_outbox` rows are written with the intake state change, so a crash cannot lose a notification. The loop encrypts (RFC 8291, `aes128gcm`), signs (VAPID, RFC 8292, `sub` the instance's `https:` URL) and posts straight to the browser vendor's endpoint: `TTL` 1 day, `Urgency: high`, 10 s timeout. `429` and `5xx` retry with backoff until `expires_at`, honouring `Retry-After`; `404` and `410` delete the subscription. `401` and `403` are attention lines.
 - The payload is `{ id, title, body, url, tag, badge }`: sender, subject, a short preview, and an app path. The `tag` is the message uuid, so a repeat replaces instead of doubling. The worker always shows a notification, since iOS revokes a subscription that receives silent pushes, and sets the app badge.
 - An endpoint must be a public `https:` address (the existing private-address guard, checked when connecting; no redirects).
-- `GET /api/instance/push/key`, `GET/POST /api/instance/push/subscriptions`, `DELETE …/:uuid`, `POST …/:uuid/test`. The app re-sends its subscription at each start, so a rotated one heals.
+- `GET /api/instance/push/key`, `GET/POST /api/instance/push/subscriptions`, `DELETE …/:uuid`, `POST …/:uuid/test`. The app sends its subscription at each start with `refresh: true`, so a rotated one heals and a removed device stays removed: on the `404` the app unsubscribes the browser and says once that notifications are off. Only turning them on there adds the device again.
 - While reading, the badge follows the unread count and clears at zero.
 - iOS needs 16.4 or newer and "Add to Home Screen"; the app explains this when opened in Safari.
 
@@ -273,13 +276,14 @@ Email HTML is hostile. Independent layers, any one of which holds alone against 
 ### As built (B192f)
 
 - **Addresses:** `/inbox/` is every project's mail, `/inbox/<slug>/<view>` one project's, `/inbox/<slug>/t/<uuid>` a conversation, `/inbox/_/settings/<page>` the settings. `?compose=<slug>/<uuid>` opens a draft over any of them, so reload, back and links work everywhere. "All inboxes" merges one cursor per project in the browser; a project that fails to load is named and the others still show.
-- **Drafts** are written to `localStorage` on every change and to the server shortly after. The client picks the uuid, so an answer lost on a bad connection never makes a second draft. Leftovers are saved at the next start or when the connection returns. A `409` asks which version to keep and blocks sending until then.
-- **Sending** is asked for once. When the answer is lost the app says so and never repeats the send by itself. Pressing Send again is safe only because a second request for a draft gets the first one's state (section 6).
-- **Build:** `scripts/inbox-build.ts`, called by `scripts/assets-build.ts`. The editor and Settings load on demand. `src/server/inbox-app.ts` holds the page's policy and the caching rules; serving `/inbox/` from the instance is not wired yet.
+- **Drafts** are written to `localStorage` on every change and to the server shortly after. The client picks the uuid, so an answer lost on a bad connection never makes a second draft. Leftovers are saved at the next start or when the connection returns. A `409` over content that really differs (words, formatting, links, people or files) asks which version to keep and blocks sending until then. A repeated first `POST` is always followed by a `PUT`, since it answers the draft as first made. When the device has no room, the server copy goes on and the composer says so.
+- **Sending** waits for uploads and removals under way and stops when one failed. It names the revision and the files on the screen, so a change from another window is never sent unseen; the `409` opens the same question. The text is locked meanwhile. Sending is asked for once. When the answer is lost the app says so and never repeats the send by itself. Pressing Send again is safe only because a second request for a draft gets the first one's state (section 6).
+- **After a release** an open app may ask for files that are gone. Boundaries around the app, the composer and Settings then offer a reload. The app also compares the page's script name when it comes back to the foreground and shows a line with a Reload button. It never reloads by itself, and the text being written is kept.
+- **Build:** `scripts/inbox-build.ts`, called by `scripts/assets-build.ts`. The editor and Settings load on demand. `src/server/inbox-app.ts` holds the page's policy and the caching rules; serving `/inbox/` from the instance is not wired yet. Tailwind reads only the sources `app.css` names, so a commit gives the same files in any directory.
 - **Cost of the build** (12 threads, three runs each): assets 0.16-0.23 s before, 0.96-1.39 s after; `bun run build` 6.5-9.0 s before, 8.0-9.2 s after; executable 96.9 MB before, 98.9 MB after. Gzip: start 281 KB of script and 27 KB of styles, editor 155 KB and composer 10 KB on first use, Settings 18 KB, service worker 1.6 KB.
 - **Long lists:** 468 rows scroll at a median of 25 ms and a 95th percentile of 86 ms a frame with the CPU slowed four times, older pages loading meanwhile; a 60-message thread at 17 ms and 25 ms. Rows carry their quick actions only while pointed at or focused.
 - **Tests:** `test/inbox/mock-server.ts` is the API in memory with the real policies of section 9; `test/e2e/specs/inbox-*.e2e.js` drive the app against it. `bun test/inbox/mock-server.ts 8080` starts it for a look at `http://localhost:8080/inbox/`.
-- **Known limits:** the editor flattens tables in quoted and forwarded mail; shortcuts do not work while the focus is inside a message's frame; a device removed in Settings registers again when the app is next opened there with notifications still allowed; Drafts has no bulk selection.
+- **Known limits:** the editor flattens tables in quoted and forwarded mail; shortcuts do not work while the focus is inside a message's frame; files attached by hand are not carried into "Keep as a new draft", which says so; a subscription the push service ended before the app reported its replacement shows as off until turned on again; Drafts has no bulk selection.
 
 ## 12. Security invariants
 

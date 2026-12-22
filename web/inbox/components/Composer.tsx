@@ -9,19 +9,21 @@ import { useQueryClient } from "@tanstack/react-query";
 import { EditorContent } from "@tiptap/react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
-import type { Address, DraftFields, Message } from "@/inbox/types";
+import type { Attachment, Draft, DraftFields, Message } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { DraftFiles } from "@/web/inbox/components/Attachments";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { RecipientInput } from "@/web/inbox/components/RecipientInput";
-import { FormattingToolbar, replaceSignature, useRichText } from "@/web/inbox/components/RichText";
+import type { RecipientField } from "@/web/inbox/components/RecipientInput";
+import { FormattingToolbar, useRichText } from "@/web/inbox/components/RichText";
 import { isAddress } from "@/web/inbox/lib/addresses";
 import { errorText } from "@/web/inbox/lib/api";
-import { signatureBlock, textOf } from "@/web/inbox/lib/html";
+import { textOf } from "@/web/inbox/lib/html";
 import { usePlace } from "@/web/inbox/lib/navigation";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { invalidateProject, useProjects } from "@/web/inbox/lib/queries";
 import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
+import { replaceSignature } from "@/web/inbox/lib/signature";
 import { rememberSender } from "@/web/inbox/state/compose";
 import { forgetSession, openDraft, startDraft } from "@/web/inbox/state/draft";
 import type { DraftSession, DraftState } from "@/web/inbox/state/draft";
@@ -61,17 +63,27 @@ export function Composer({
     // oxlint-disable-next-line react/set-state-in-effect -- opening takes a lock and loads, so it can't happen while rendering
     setSession(opened);
     const keep = () => opened.keepLocally();
+    const warn = (event: BeforeUnloadEvent) => {
+      opened.keepLocally();
+      if (opened.isAtRisk()) {
+        event.preventDefault();
+      }
+    };
     window.addEventListener("pagehide", keep);
+    window.addEventListener("beforeunload", warn);
     return () => {
       window.removeEventListener("pagehide", keep);
+      window.removeEventListener("beforeunload", warn);
       forgetSession(opened);
       void opened.close().then((result) => {
         if (result === "saved") {
           toasts.add({ title: "Draft saved" });
         } else if (result === "local") {
           toasts.add({
-            title: "Draft kept on this device",
-            description: "It will be saved when you're connected again.",
+            title: opened.state().isKept ? "Draft kept on this device" : "Draft not saved yet",
+            description: opened.state().isKept
+              ? "It will be saved when you're connected again."
+              : "This device has no room left. Keep this window open until you're connected again.",
           });
         }
         void invalidateProject(client, slug);
@@ -210,6 +222,10 @@ function SenderSelect({
   );
 }
 
+const signatureOf = (projects: ReadonlyArray<ProjectMailboxes>, slug: string, mailbox: string) =>
+  projects.find((project) => project.slug === slug)?.mailboxes.find((item) => item.uuid === mailbox)
+    ?.signature_html;
+
 function ComposerForm({
   session,
   state,
@@ -225,12 +241,15 @@ function ComposerForm({
   const toasts = useKumoToastManager();
   const place = usePlace();
   const { slug } = session.ref;
-  const { fields } = state;
+  const { fields, conflict, isSending } = state;
   const [isCopyShown, setCopyShown] = useState(fields.cc.length + fields.bcc.length > 0);
   const [question, setQuestion] = useState<"discard" | "subject" | null>(null);
   const [problem, setProblem] = useState("");
   const [isDragged, setDragged] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const toField = useRef<RecipientField>(null);
+  const ccField = useRef<RecipientField>(null);
+  const bccField = useRef<RecipientField>(null);
 
   const editor = useRichText({
     html: fields.html,
@@ -241,6 +260,9 @@ function ComposerForm({
     onChange: (html) => session.change({ html }),
     onFiles: (files) => session.addFiles(files),
   });
+  useEffect(() => {
+    editor.setEditable(!isSending, false);
+  }, [editor, isSending]);
 
   const change = (next: Partial<DraftFields>) => {
     setProblem("");
@@ -248,11 +270,16 @@ function ComposerForm({
   };
 
   const changeSender = (nextSlug: string, mailbox: string, from: string) => {
-    const next = projects
-      .find((project) => project.slug === nextSlug)
-      ?.mailboxes.find((item) => item.uuid === mailbox);
-    if (mailbox !== fields.mailbox && next) {
-      replaceSignature(editor, signatureBlock(next.signature_html));
+    const next = signatureOf(projects, nextSlug, mailbox);
+    if (
+      mailbox !== fields.mailbox &&
+      next !== undefined &&
+      !replaceSignature(editor, signatureOf(projects, slug, fields.mailbox) ?? "", next)
+    ) {
+      toasts.add({
+        title: "Check your signature",
+        description: "You changed it, so it stayed as it was.",
+      });
     }
     rememberSender(nextSlug, from);
     if (nextSlug === slug) {
@@ -320,22 +347,41 @@ function ComposerForm({
     }
   };
 
+  /** The first field with something that isn't an address, so the caret can go there. */
+  const wrongRecipient = ({ to, cc, bcc }: DraftFields) =>
+    [
+      { field: toField, people: to },
+      { field: ccField, people: cc },
+      { field: bccField, people: bcc },
+    ]
+      .map(({ field, people }) => ({
+        field,
+        person: people.find((person) => !isAddress(person.address)),
+      }))
+      .find(({ person }) => person);
+
   const trySend = () => {
-    const people = [...fields.to, ...fields.cc, ...fields.bcc];
-    const wrong = people.find((person: Address) => !isAddress(person.address));
-    if (people.length === 0) {
+    if (conflict) {
+      return;
+    }
+    for (const field of [toField, ccField, bccField]) {
+      field.current?.commit();
+    }
+    // What the fields just took in isn't in `fields` yet.
+    const current = session.state().fields;
+    const count = current.to.length + current.cc.length + current.bcc.length;
+    const wrong = wrongRecipient(current);
+    if (count === 0) {
       setProblem("Add at least one recipient.");
-    } else if (wrong) {
-      setProblem(`"${wrong.address}" isn't a full email address.`);
-    } else if (people.length > MAX_RECIPIENTS) {
+      toField.current?.focus();
+    } else if (wrong?.person) {
+      setProblem(`"${wrong.person.address}" isn't a full email address.`);
+      wrong.field.current?.focus();
+    } else if (count > MAX_RECIPIENTS) {
       setProblem(
         `One message can go to ${MAX_RECIPIENTS} people at most. Send a campaign to reach more.`,
       );
-    } else if (state.uploads.some((upload) => upload.error)) {
-      setProblem("A file wasn't attached. Remove it or add it again.");
-    } else if (state.uploads.length > 0) {
-      setProblem("Files are still uploading. Send again in a moment.");
-    } else if (fields.subject.trim()) {
+    } else if (current.subject.trim()) {
       void send();
     } else {
       setQuestion("subject");
@@ -364,10 +410,15 @@ function ComposerForm({
     }
   };
 
-  const { conflict, isSending } = state;
   const shownProblem = problem || state.error || (state.save === "refused" ? state.saveError : "");
   const isEmpty = session.isUntouched() && state.save === "saved";
-  const status = isSending ? "Sending…" : isEmpty ? "" : saveText[state.save];
+  const status = isSending
+    ? "Sending…"
+    : isEmpty
+      ? ""
+      : state.save === "offline" && !state.isKept
+        ? "Offline. Not saved"
+        : saveText[state.save];
   const sendButton = (className: string) => (
     <Button
       variant="primary"
@@ -417,21 +468,31 @@ function ComposerForm({
           disabled={isSending}
           onClick={place.closeCompose}
         />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 md:flex md:items-baseline md:gap-3">
           <h2 className="truncate text-base font-semibold text-kumo-default">{titleOf(state)}</h2>
-          <p className="truncate text-xs text-kumo-subtle md:hidden" aria-hidden>
+          <p role="status" data-testid="save-state" className="truncate text-xs text-kumo-subtle">
             {status}
           </p>
         </div>
         {sendButton("h-11 md:hidden")}
       </header>
 
-      <div className={cn("min-h-0 flex-1", !isInline && "overflow-y-auto overscroll-contain")}>
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col",
+          !isInline && "overflow-y-auto overscroll-contain",
+        )}
+      >
         {conflict && <ConflictBanner session={session} state={state} onMoved={place.openCompose} />}
         {shownProblem && (
           <div className="px-4 pt-3 md:px-6" role="alert">
             <Banner variant="error" description={shownProblem} />
           </div>
+        )}
+        {!state.isKept && (
+          <p className="px-4 pt-3 text-sm text-kumo-subtle md:px-6" role="status">
+            This device has no room left for a copy, so your draft is only kept on the server.
+          </p>
         )}
         <fieldset disabled={isSending} className="contents">
           <legend className="sr-only">Message details</legend>
@@ -442,6 +503,7 @@ function ComposerForm({
             onChange={changeSender}
           />
           <RecipientInput
+            ref={toField}
             label="To"
             slug={slug}
             mailbox={fields.mailbox}
@@ -462,6 +524,7 @@ function ComposerForm({
           {isCopyShown && (
             <>
               <RecipientInput
+                ref={ccField}
                 label="Cc"
                 slug={slug}
                 mailbox={fields.mailbox}
@@ -469,6 +532,7 @@ function ComposerForm({
                 onChange={(cc) => change({ cc })}
               />
               <RecipientInput
+                ref={bccField}
                 label="Bcc"
                 slug={slug}
                 mailbox={fields.mailbox}
@@ -489,11 +553,15 @@ function ComposerForm({
             />
           </label>
         </fieldset>
-        <EditorContent editor={editor} />
+        {/* As tall as the free space, so a tap anywhere below the text reaches it. */}
+        <EditorContent
+          editor={editor}
+          className="flex grow shrink-0 basis-auto flex-col [&>.ProseMirror]:grow"
+        />
         <DraftFiles
           files={state.attachments}
           uploads={state.uploads}
-          onRemove={(uuid) => void session.removeAttachment(uuid)}
+          onRemove={(uuid) => session.removeAttachment(uuid)}
           onDropUpload={(id) => session.dropUpload(id)}
         />
       </div>
@@ -508,13 +576,7 @@ function ComposerForm({
             onClick={() => picker.current?.click()}
           />
         </FormattingToolbar>
-        <p
-          className="ml-auto truncate text-xs text-kumo-subtle max-md:sr-only"
-          role="status"
-          data-testid="save-state"
-        >
-          {status}
-        </p>
+        <span className="flex-1" />
         <IconButton
           side="top"
           label="Delete draft"
@@ -576,6 +638,21 @@ function ComposerForm({
   );
 }
 
+const names = (list: ReadonlyArray<string>) => list.join(", ") || "none";
+const everyone = ({ to, cc, bcc }: DraftFields) =>
+  names([...to, ...cc, ...bcc].map((person) => person.address));
+const fileIds = (files: ReadonlyArray<Attachment>) =>
+  names(files.map((file) => file.uuid).toSorted());
+
+/** What else the other version has different, beside its text. */
+const differences = ({ fields, attachments }: DraftState, theirs: Draft): Array<string> => [
+  ...(fields.from === theirs.from ? [] : [`From: ${theirs.from}`]),
+  ...(everyone(fields) === everyone(theirs) ? [] : [`To: ${everyone(theirs)}`]),
+  ...(fileIds(attachments) === fileIds(theirs.attachments)
+    ? []
+    : [`Files: ${names(theirs.attachments.map((file) => file.filename))}`]),
+];
+
 function ConflictBanner({
   session,
   state,
@@ -586,6 +663,7 @@ function ConflictBanner({
   readonly onMoved: (draft: ItemRef) => void;
 }) {
   const { closeCompose } = usePlace();
+  const toasts = useKumoToastManager();
   const isGone = state.conflict === "gone";
   const theirs = state.conflict === "gone" ? null : state.conflict;
   return (
@@ -606,6 +684,11 @@ function ConflictBanner({
               <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
                 <strong className="block">{theirs.subject || "(no subject)"}</strong>
                 <span className="line-clamp-3">{textOf(theirs.html) || "(empty)"}</span>
+                {differences(state, theirs).map((line) => (
+                  <span key={line} className="block">
+                    {line}
+                  </span>
+                ))}
               </blockquote>
             )}
             <div className="mt-2 flex flex-wrap gap-2">
@@ -618,7 +701,17 @@ function ConflictBanner({
                       const copy = startDraft(session.ref.slug, state.fields, {
                         touched: true,
                         replyTo: state.replyTo ?? undefined,
+                        forward: state.forward ?? undefined,
                       });
+                      if (state.attachments.length > 0) {
+                        toasts.add({
+                          title: "Check the files",
+                          description: state.forward
+                            ? "The new draft has the files of the original message. Attach any others again."
+                            : `Attach them again: ${names(state.attachments.map((file) => file.filename))}`,
+                          variant: "warning",
+                        });
+                      }
                       void session.discard().catch(() => undefined);
                       onMoved(copy);
                     }}
@@ -639,10 +732,14 @@ function ConflictBanner({
                 </>
               ) : (
                 <>
-                  <Button size="sm" className="max-md:h-11" onClick={() => session.keepMine()}>
+                  <Button size="sm" className="max-md:h-11" onClick={() => void session.keepMine()}>
                     Keep what I have here
                   </Button>
-                  <Button size="sm" className="max-md:h-11" onClick={() => session.takeTheirs()}>
+                  <Button
+                    size="sm"
+                    className="max-md:h-11"
+                    onClick={() => void session.takeTheirs()}
+                  >
                     Use the other version
                   </Button>
                 </>

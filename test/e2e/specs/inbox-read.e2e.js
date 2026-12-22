@@ -1,5 +1,6 @@
 // Reading and tidying mail in the inbox app (docs/design/16-inbox.md, sections 9 and 11).
-import { conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
+import { setTimeout } from "node:timers/promises";
+import { composer, conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
 
 const folderOf = async (server, thread) =>
   (await server.mock("messages", { slug: "acme" })).find((item) => item.threadUuid === thread)
@@ -35,6 +36,19 @@ test("a conversation opens read, with its older messages folded", async ({ page 
   await expect(
     panel.frameLocator("iframe").first().getByText("redo the hotel's website"),
   ).toBeVisible();
+});
+
+test("the app follows the device's light or dark setting", async ({ page }) => {
+  await openInbox(page);
+  const background = () =>
+    page
+      .locator("header")
+      .first()
+      .evaluate((element) => getComputedStyle(element).backgroundColor);
+  await page.emulateMedia({ colorScheme: "light" });
+  const light = await background();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(background).not.toBe(light);
 });
 
 test("the frame is as tall as its message", async ({ page }) => {
@@ -114,6 +128,48 @@ test.describe("mail that wants to load or run something", () => {
   });
 });
 
+test("only the message's own frame sets its height", async ({ page }) => {
+  await openInbox(page, "/acme/t/acme-newsletter");
+  const frame = conversation(page).locator("iframe").last();
+  await expect(frame).toBeVisible();
+  const height = async () => (await frame.boundingBox()).height;
+  await expect.poll(height).toBeGreaterThan(200);
+  const before = await height();
+  await page.evaluate(() => window.postMessage({ type: "iglo-inbox-height", height: 9000 }, "*"));
+  await page.waitForTimeout(300);
+  expect(await height()).toBe(before);
+});
+
+test("an undo waits for the move it takes back", async ({ page, server }) => {
+  await openInbox(page, "/acme/t/acme-newsletter");
+  await page.route("**/threads", async (route) => {
+    const request = route.request();
+    if (request.method() === "PATCH" && request.postDataJSON().folder === "archive") {
+      await setTimeout(900);
+    }
+    await route.continue();
+  });
+  const patches = [];
+  page.on("requestfinished", (request) => {
+    if (request.method() === "PATCH") {
+      patches.push(request.postDataJSON().folder);
+    }
+  });
+  await conversation(page).getByRole("button", { name: "Archive" }).click();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => patches.filter(Boolean)).toEqual(["archive", "inbox"]);
+  expect(await folderOf(server, "acme-newsletter")).toBe("inbox");
+});
+
+test("only a uuid opens a draft from the address", async ({ page }) => {
+  const asked = [];
+  page.on("request", (request) => asked.push(request.url()));
+  await openInbox(page, "/acme/inbox?compose=acme/..%5Cthreads%5Cacme-redesign");
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await expect(composer(page)).toHaveCount(0);
+  expect(asked.filter((url) => /\/api\/.*(drafts|acme-redesign)/.test(url))).toEqual([]);
+});
+
 test("a sender that failed every check is called out", async ({ page }) => {
   await openInbox(page, "/acme/t/acme-unverified");
   await expect(page.getByText("We couldn't verify that this came from")).toBeVisible();
@@ -169,7 +225,7 @@ test("several conversations are moved at once", async ({ page, server }) => {
   const bar = page.getByRole("toolbar", { name: "Selected conversations" });
   await expect(bar).toContainText("2");
   await bar.getByRole("button", { name: "Move to trash" }).click();
-  await expect(page.getByText("2 conversations moved to trash")).toBeVisible();
+  await expect(page.getByText("Moved to trash: 2 conversations")).toBeVisible();
   await expect.poll(() => folderOf(server, "acme-newsletter")).toBe("trash");
   expect(await folderOf(server, "acme-redesign")).toBe("trash");
   await page.getByRole("link", { name: "Trash" }).click();
@@ -287,7 +343,7 @@ test.describe("on a phone", () => {
       "/",
       "/acme/t/acme-redesign",
       "/acme/t/acme-newsletter",
-      "/acme/t/acme-draft?compose=acme/acme-draft-message",
+      "/acme/t/acme-draft?compose=acme/5eed0000-0000-4000-8000-000000000001",
       "/_/settings/mailboxes",
       "/_/settings/mailboxes?edit=kite",
       "/_/settings/import",
@@ -305,7 +361,7 @@ test.describe("on a phone", () => {
         ).length;
         const small = document
           .querySelectorAll(
-            "main button, main [role=checkbox], main input:not([aria-hidden]), nav a",
+            "main button, main a, main [role=checkbox], main input:not([aria-hidden]), nav a",
           )
           .values()
           .filter((element) => element.checkVisibility() && !element.closest("[inert]"))
@@ -315,7 +371,14 @@ test.describe("on a phone", () => {
             ).getBoundingClientRect();
             const before = getComputedStyle(element, "::before");
             const extra = before.position === "absolute" ? -2 * Number.parseFloat(before.top) : 0;
-            return box.width > 0 && Math.max(box.height, box.height + (extra || 0)) < 44;
+            const side = before.position === "absolute" ? -2 * Number.parseFloat(before.left) : 0;
+            const after = getComputedStyle(element, "::after");
+            const isWholeRow = after.position === "absolute" && after.inset === "0px";
+            return (
+              box.width > 0 &&
+              !isWholeRow &&
+              (box.height + Math.max(extra || 0, 0) < 44 || box.width + Math.max(side || 0, 0) < 44)
+            );
           })
           .map((element) => element.outerHTML.slice(0, 200))
           .toArray();
@@ -328,6 +391,9 @@ test.describe("on a phone", () => {
   test("Undo is within a thumb's reach", async ({ page }) => {
     await openInbox(page, "/acme/t/acme-newsletter");
     await page.getByRole("button", { name: "Archive" }).click();
+    await expect(page.getByText("Archived: Issue 48: Five papers worth touching")).toBeVisible();
+    const notice = await page.getByRole("dialog").filter({ hasText: "Archived" }).boundingBox();
+    expect(notice.height).toBeLessThanOrEqual(80);
     const undo = page.getByRole("button", { name: "Undo" });
     await expect.poll(async () => (await undo.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     await undo.click();

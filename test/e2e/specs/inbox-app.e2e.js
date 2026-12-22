@@ -119,6 +119,149 @@ test("devices can be tested and removed", async ({ page }) => {
   await expect(device).toHaveCount(0);
 });
 
+/** A browser that allows notifications, which a headless one never does. */
+const allowPush = (context) =>
+  context.addInitScript(() => {
+    const KEY = "test-subscription";
+    const wrap = (endpoint) => ({
+      endpoint,
+      options: { applicationServerKey: null },
+      toJSON: () => ({ endpoint, keys: { p256dh: "p", auth: "a" } }),
+      unsubscribe: async () => {
+        localStorage.removeItem(KEY);
+        return true;
+      },
+    });
+    const current = () => {
+      const endpoint = localStorage.getItem(KEY);
+      return endpoint ? wrap(endpoint) : null;
+    };
+    Object.defineProperty(Notification, "permission", { get: () => "granted" });
+    Notification.requestPermission = async () => "granted";
+    PushManager.prototype.getSubscription = async () => current();
+    PushManager.prototype.subscribe = async () => {
+      if (!current()) {
+        localStorage.setItem(KEY, `https://push.example/${crypto.randomUUID()}`);
+      }
+      return current();
+    };
+  });
+const subscription = (page) => page.evaluate(() => localStorage.getItem("test-subscription"));
+const synced = (page) =>
+  page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/push/subscriptions") && response.request().method() === "POST",
+  );
+
+test("a removed device stays off until someone turns it on there", async ({ page, context }) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  const enable = page.getByRole("button", { name: "Turn on notifications" });
+  await enable.click();
+  const here = page.getByRole("listitem").filter({ hasText: "this device" });
+  await expect(here).toBeVisible();
+
+  // The browser replaced the subscription and nobody told the server: the same device carries on.
+  await page.evaluate(() => localStorage.setItem("test-subscription", "https://push.example/new"));
+  const renewed = synced(page);
+  await page.reload();
+  expect((await renewed).status()).toBeLessThan(300);
+  await expect(here).toHaveCount(1);
+  await expect(page.getByRole("listitem").filter({ hasText: "Last notification" })).toHaveCount(1);
+
+  // Removed from another device.
+  await page.evaluate(async () => {
+    const url = "/api/instance/push/subscriptions";
+    const { data } = await (await fetch(url)).json();
+    const own = data.find((item) => !item.label.includes("iPhone"));
+    const { value } = await cookieStore.get("instance_csrf");
+    await fetch(`${url}/${own.uuid}`, { method: "DELETE", headers: { "X-CSRF-Token": value } });
+  });
+  const refused = synced(page);
+  await page.reload();
+  expect((await refused).status()).toBe(404);
+  await expect(enable).toBeVisible();
+  await expect(here).toHaveCount(0);
+  await expect.poll(() => subscription(page)).toBeNull();
+  await page.goto("/inbox/");
+  const notice = page
+    .getByRole("status")
+    .filter({ hasText: "Notifications are off on this device" });
+  await expect(notice.getByRole("button", { name: "Turn on" })).toBeVisible();
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await expect(notice).toHaveCount(0);
+  await page.reload();
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await page.goto("/inbox/_/settings/notifications");
+  await expect(enable).toBeVisible();
+  await expect(here).toHaveCount(0);
+
+  await enable.click();
+  await expect(here).toBeVisible();
+  await here.getByRole("button", { name: "Turn off" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Turn off" }).click();
+  await expect(enable).toBeVisible();
+  await expect.poll(() => subscription(page)).toBeNull();
+});
+
+test("a part that a release took away offers a reload and keeps the text", async ({
+  page,
+  server,
+}) => {
+  await page.route("**/Settings-*.js", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/drafts", (route) => route.abort());
+  await openInbox(page, "/acme/inbox");
+  await page.getByRole("button", { name: "Compose" }).click();
+  await composer(page).getByRole("textbox", { name: "Subject" }).fill("Before the release");
+  await page.getByRole("link", { name: "Settings" }).click();
+  const offer = page.getByRole("alert").filter({ hasText: "A new version is ready" });
+  await expect(offer).toBeVisible();
+  // The rest of the app still works.
+  await page.getByRole("link", { name: "Acme Studio" }).click();
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.unrouteAll();
+  await offer.getByRole("button", { name: "Reload" }).click();
+  await expect(page.getByRole("button", { name: "Add mailbox" }).first()).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await server.mock("messages", { slug: "acme", status: "draft" })).map(
+        (item) => item.subject,
+      ),
+    )
+    .toContain("Before the release");
+});
+
+test("coming back after a release offers a reload and never does it by itself", async ({
+  page,
+}) => {
+  await openInbox(page, "/acme/inbox");
+  await page.getByRole("button", { name: "Compose" }).click();
+  const subject = composer(page).getByRole("textbox", { name: "Subject" });
+  await subject.fill("In the middle");
+  await page.evaluate(() => void (window.isSamePage = true));
+  const comeBack = () =>
+    page.evaluate(() => void document.dispatchEvent(new Event("visibilitychange")));
+  const reload = page.getByRole("button", { name: "Reload" });
+  const looked = page.waitForResponse("**/inbox/");
+  await comeBack();
+  await looked;
+  await expect(reload).toHaveCount(0);
+  await page.route("**/inbox/", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/main-\w+\.js/, "main-newer.js");
+    await route.fulfill({ response, body });
+  });
+  await comeBack();
+  await expect(page.getByText("A new version is ready.")).toBeVisible();
+  await expect(subject).toHaveValue("In the middle");
+  expect(await page.evaluate(() => window.isSamePage)).toBe(true);
+  await reload.click();
+  await expect.poll(() => page.evaluate(() => window.isSamePage)).toBeUndefined();
+  await expect(subject).toHaveValue("In the middle");
+});
+
 test.describe("in Safari on an iPhone", () => {
   test.use({
     contextOptions: {
@@ -207,5 +350,23 @@ test.describe("the service worker", () => {
     await context.setOffline(false);
     await page.getByRole("link", { name: "Try again" }).click();
     await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  });
+
+  test("a click opens its conversation also over the offline page", async ({ page, context }) => {
+    const worker = await ready(page, context);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "You're offline" })).toBeVisible();
+    await context.setOffline(false);
+    await worker.evaluate((url) => {
+      const event = new self.ExtendableEvent("notificationclick");
+      event.waitUntil = (promise) => void promise.catch(() => undefined);
+      const notification = { data: { url }, close: () => undefined };
+      self.dispatchEvent(Object.assign(event, { notification }));
+    }, message.url);
+    await expect(conversation(page).getByRole("heading", { level: 2 })).toHaveText(
+      "New website for Fjord Hotel",
+    );
   });
 });

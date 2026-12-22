@@ -19,6 +19,7 @@ import {
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { Folder, Message, ProjectThread, Thread } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
+import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { ThreadMessage } from "@/web/inbox/components/ThreadMessage";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
@@ -291,9 +292,11 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
         )}
         <div ref={answerBox} className="px-4 pt-2 pb-8 max-md:hidden md:px-6">
           {inline ? (
-            <Suspense fallback={<ComposerLoading />}>
-              <Composer draft={inline} isInline />
-            </Suspense>
+            <ErrorBoundary key={inline.uuid}>
+              <Suspense fallback={<ComposerLoading />}>
+                <Composer draft={inline} isInline />
+              </Suspense>
+            </ErrorBoundary>
           ) : (
             answers
           )}

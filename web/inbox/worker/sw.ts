@@ -4,6 +4,7 @@
 // Adapted from hieunc229/mailflare public/sw.js (Copyright (C) the Mailflare authors, GNU AGPL v3).
 // Modified for iglo.email.
 import type { Envelope, PushPayload, PushSubscriptionInput, PushKey } from "@/inbox/types";
+import { deviceLabel } from "@/web/inbox/lib/device";
 
 declare const self: ServiceWorkerGlobalScope;
 declare const ICON_URL: string;
@@ -61,15 +62,29 @@ async function notify(event: PushEvent): Promise<void> {
   }
 }
 
+/** How long the app may take to say it opens a conversation; the offline page never does. */
+const ANSWER_MS = 1500;
+
+const askToOpen = (client: Client, url: string) =>
+  new Promise<boolean>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.addEventListener("message", () => resolve(true));
+    port1.start();
+    setTimeout(() => resolve(false), ANSWER_MS);
+    client.postMessage({ type: "open", url }, [port2]);
+  });
+
 async function open(url: string): Promise<void> {
   const [client] = await appWindows();
-  if (client) {
-    // The app navigates itself, so an open draft is kept.
-    client.postMessage({ type: "open", url });
-    await client.focus();
+  if (!client) {
+    await self.clients.openWindow(url);
     return;
   }
-  await self.clients.openWindow(url);
+  await client.focus().catch(() => undefined);
+  // The app navigates itself, so an open draft stays.
+  if (!(await askToOpen(client, url))) {
+    await client.navigate(url);
+  }
 }
 
 async function csrfToken(): Promise<string | undefined> {
@@ -79,10 +94,14 @@ async function csrfToken(): Promise<string | undefined> {
   return (await self.cookieStore.get("instance_csrf"))?.value ?? undefined;
 }
 
-/** Tells the server about a rotated subscription. Without the token the app does it at its next start. */
+/**
+ * Tells the server the browser replaced this device's subscription. Without the token or the old
+ * endpoint the app does it at its next start. A device the server no longer has stays removed.
+ */
 async function resubscribe(event: PushSubscriptionChangeEvent): Promise<void> {
   const token = await csrfToken();
-  if (!token) {
+  const known = event.oldSubscription?.endpoint;
+  if (!token || !known) {
     return;
   }
   let subscription = event.newSubscription;
@@ -105,14 +124,18 @@ async function resubscribe(event: PushSubscriptionChangeEvent): Promise<void> {
   const input: PushSubscriptionInput = {
     endpoint,
     keys: { p256dh: keys.p256dh, auth: keys.auth },
-    label: "This browser",
-    old_endpoint: event.oldSubscription?.endpoint,
+    label: deviceLabel(self.navigator.userAgent, 0),
+    old_endpoint: known,
+    refresh: true,
   };
-  await fetch("/api/instance/push/subscriptions", {
+  const answer = await fetch("/api/instance/push/subscriptions", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRF-Token": token },
     body: JSON.stringify(input),
   });
+  if (answer.status === 404) {
+    await subscription.unsubscribe();
+  }
 }
 
 self.addEventListener("install", () => {
