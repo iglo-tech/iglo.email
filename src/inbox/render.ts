@@ -53,7 +53,7 @@ function image(value: string, inline: (cid: string) => string | undefined) {
   return url?.protocol === "https:" ? url.href : null;
 }
 
-/** Tags take most of the time. Two megabytes of nothing else would hold up the process for a second. */
+/** A page of nothing but tags is no page to read, and a browser is slow to build it. */
 const MAX_TAGS = 200_000;
 type Rewritten = HTMLRewriterTypes.Element;
 /**
@@ -80,7 +80,7 @@ function rewrite(html: string, visit: (element: Rewritten) => void, onText: () =
             element.remove();
             return;
           }
-          if (RAW_TEXT.has(name)) {
+          if (RAW_TEXT.has(name) && element.canHaveContent) {
             raw = name;
             element.onEndTag(() => {
               raw = "";
@@ -209,7 +209,8 @@ function sanitizeDocument(html: string, inline: (cid: string) => string | undefi
         put(
           element,
           "style",
-          style.replaceAll(/url\(\s*["']?cid:([^"')\s]+)["']?\s*\)/gi, (_, cid: string) => {
+          // Without "(" in the id, no attempt reads past the next one, so nested ones stay linear.
+          style.replaceAll(/url\(\s*["']?cid:([^"'()\s]+)["']?\s*\)/gi, (_, cid: string) => {
             const data = inline(cid);
             return data ? `url("${data}")` : "none";
           }),
@@ -218,7 +219,11 @@ function sanitizeDocument(html: string, inline: (cid: string) => string | undefi
       if (name === "body") {
         element.tagName = "div";
       }
-      if (quote && !["td", "tr", "tbody", "thead", "tfoot", "th", "li"].includes(name)) {
+      if (
+        quote &&
+        element.canHaveContent &&
+        !["td", "tr", "tbody", "thead", "tfoot", "th", "li"].includes(name)
+      ) {
         if (depth === 0) {
           quotes++;
           after = false;
@@ -265,7 +270,11 @@ function linked(line: string) {
   for (const match of line.matchAll(
     /https?:\/\/[^\s<>"]+|[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/giu,
   )) {
-    const found = match[0].replace(/[.,;:!?'")\]}]+$/, "");
+    let end = match[0].length;
+    while (end > 0 && `.,;:!?'")]}`.includes(match[0].charAt(end - 1))) {
+      end--;
+    }
+    const found = match[0].slice(0, end);
     const href = link(/^https?:/i.test(found) ? found : "mailto:" + found);
     if (href) {
       parts.push(
@@ -307,30 +316,55 @@ const SCRIPT = `(()=>{const e=document.documentElement,p=()=>parent.postMessage(
 export interface DocumentInput {
   html: string;
   text: string;
-  /** Whether the reader asked for the message's remote images. */
-  images: boolean;
-  /** An inline image by its Content-ID, as a `data:` URL. */
-  inline: (cid: string) => string | undefined;
+  /** The inline images by Content-ID, as `data:` URLs. */
+  inline: ReadonlyMap<string, string>;
+}
+/** 10 MB of inline images as `data:` text. One image used often counts each time. */
+const MAX_INLINE_TEXT = 14 * 1024 * 1024;
+const page = (scheme: string, body: string) =>
+  `<style>${STYLE}${scheme}</style></head><body>${body}`;
+/** Plain text follows the reader's colors. */
+const TEXT_SCHEME = ":root{color-scheme:light dark}a{color:light-dark(#1d4ed8,#7ab0ff)}";
+/** HTML mail expects a white page behind the colors it brings. */
+const HTML_SCHEME =
+  ":root{color-scheme:light}body{background:#fff;color:#1a1a1a}@media(prefers-color-scheme:dark){body{padding:16px}}";
+
+/** The message's own part of its document. It can take long, so it runs in a child process. */
+export function documentBody({ html, text, inline }: DocumentInput) {
+  let left = MAX_INLINE_TEXT;
+  const image = (cid: string) => {
+    const data = inline.get(cid);
+    if (!data || data.length > left) {
+      return undefined;
+    }
+    left -= data.length;
+    return data;
+  };
+  const clean = html.trim() ? sanitizeDocument(html, image) : null;
+  return clean === null ? page(TEXT_SCHEME, textDocument(text)) : page(HTML_SCHEME, clean);
+}
+/** What a message shows when `documentBody` did not finish: its words, in one linear pass. */
+export function fallbackBody(text: string) {
+  return page(
+    TEXT_SCHEME,
+    `<p><em>This message could not be shown in full. Below is its text only; you can download the original.</em></p><div class="iglo-text">${escapeHtml(text)}</div>`,
+  );
 }
 /**
  * The document of one message (docs/design/16-inbox.md, section 9). Our script comes first and the
  * message last: markup that never ends cannot reach the nonce, nor join what would follow it.
  */
-export function messageDocument(input: DocumentInput) {
+export function documentPage(body: Uint8Array<ArrayBuffer> | string, images: boolean) {
   const nonce = crypto.getRandomValues(new Uint8Array(18)).toBase64();
-  const html = input.html.trim() ? sanitizeDocument(input.html, input.inline) : null;
-  const body = html ?? textDocument(input.text);
-  // HTML mail expects a white page behind the colors it brings; plain text follows the reader's.
-  const scheme =
-    html === null
-      ? ":root{color-scheme:light dark}a{color:light-dark(#1d4ed8,#7ab0ff)}"
-      : ":root{color-scheme:light}body{background:#fff;color:#1a1a1a}@media(prefers-color-scheme:dark){body{padding:16px}}";
   return new Response(
-    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${STYLE}${scheme}</style><script nonce="${nonce}">${SCRIPT}</script></head><body>${body}`,
+    new Blob([
+      `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script nonce="${nonce}">${SCRIPT}</script>`,
+      body,
+    ]),
     {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": `sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:${input.images ? " https:" : ""}; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
+        "Content-Security-Policy": `sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:${images ? " https:" : ""}; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",

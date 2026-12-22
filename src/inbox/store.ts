@@ -6,7 +6,7 @@ import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import { InboxFiles } from "@/inbox/files";
-import { plain, normalize, messageId, snippet, textOf, MAX_RAW } from "@/inbox/mime";
+import { plain, normalize, messageId, snippet, textOfClean, MAX_RAW } from "@/inbox/mime";
 import type { ParsedMail, Part } from "@/inbox/mime";
 import { Threading, MONTH, discarded, normalizedSubject } from "@/inbox/threading";
 import { contacts, listThreads, pageSize } from "@/inbox/search";
@@ -86,6 +86,8 @@ interface FileRow {
 export interface Settlement {
   status: "sent" | "unknown" | "failed" | "bounced";
   detail?: string;
+  /** What a later notice says about one recipient each. They add up, and a repeated one does not. */
+  notes?: ReadonlyArray<string>;
   refused?: ReadonlyArray<RefusedRecipient>;
   sesId?: string;
   visibleId?: string;
@@ -134,6 +136,11 @@ export class InboxStore {
   readonly files: InboxFiles;
   private readonly threading: Threading;
   private stopped = false;
+  /**
+   * Messages this process is handing to the mail server, whose record must stay. A `sending` row
+   * is no proof of that: a crash or a failed write leaves one behind, and it can be deleted.
+   */
+  private readonly sending = new Set<string>();
   constructor(
     readonly db: Database,
     dir: string,
@@ -318,6 +325,12 @@ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uuid) DO UPDATE SET display_name=excluded.di
         (!deleteMail && this.one("SELECT 1 FROM inbox_threads WHERE mailbox_id=?", box.id))
       ) {
         throw new HttpError(409, "Mailbox in use");
+      }
+      if (this.busy("mailbox_id", box.id)) {
+        throw new HttpError(
+          409,
+          "A message from this mailbox is still being sent. Try again in a minute.",
+        );
       }
       const names = this.filenames("mailbox_id", box.id);
       this.db.run("DELETE FROM inbox_mailboxes WHERE id=?", [box.id]);
@@ -716,6 +729,12 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         if (!discarded(t.folder)) {
           throw new HttpError(409, "Move to trash first");
         }
+        if (this.busy("thread_id", t.id)) {
+          throw new HttpError(
+            409,
+            "A message in this conversation is still being sent. Try again in a minute.",
+          );
+        }
         for (const file of this.drop(t.id)) {
           files.push(file);
         }
@@ -731,7 +750,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
       "SELECT id FROM inbox_threads t WHERE merged_into IS NULL AND trashed_at<=? AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE thread_id=t.id AND status='draft') ORDER BY trashed_at LIMIT ?",
       new Date(now.getTime() - MONTH).toISOString(),
       limit,
-    ).map((t) => this.drop(t.id));
+    )
+      .filter((t) => !this.busy("thread_id", t.id))
+      .map((t) => this.drop(t.id));
   }
   private draftRow(uuid: string) {
     const row = required(this.row(uuid));
@@ -740,8 +761,23 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     }
     return row;
   }
-  draft(uuid: string): Draft {
+  /** Refuses to act on a draft that is not the one the user saw: its text and its set of files. */
+  private checkSeen(row: MessageRow, { revision, attachments }: DraftSend) {
+    const files = new Set(attachments);
+    const parts = this.parts(row.id);
+    if (
+      Number(row.revision) !== revision ||
+      parts.length !== files.size ||
+      !parts.every((part) => files.has(part.uuid))
+    ) {
+      throw new HttpError(409, "The draft changed. Look at it again first.");
+    }
+  }
+  draft(uuid: string, seen?: DraftSend): Draft {
     const row = this.draftRow(uuid);
+    if (seen) {
+      this.checkSeen(row, seen);
+    }
     const message = this.describe(row);
     const source = row.source_message_id
       ? (this.one<MessageRow>("SELECT uuid FROM inbox_messages WHERE id=?", row.source_message_id)
@@ -782,7 +818,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     if (!who) {
       throw new HttpError(400, "Unknown sending identity");
     }
-    const text = textOf(input.html);
+    const text = textOfClean(input.html);
     return [
       sender,
       who.display_name,
@@ -978,9 +1014,10 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       return this.draft(uuid);
     });
   }
-  async deleteDraft(uuid: string) {
+  async deleteDraft(uuid: string, seen: DraftSend) {
     const files = writeTransaction(this.db, () => {
       const row = this.draftRow(uuid);
+      this.checkSeen(row, seen);
       const files = this.filenames("id", row.id);
       this.db.run("DELETE FROM inbox_messages WHERE id=?", [row.id]);
       this.threading.refresh(row.thread_id, this.now());
@@ -1030,17 +1067,26 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
   }
   async beginSend(
     uuid: string,
-    { revision, attachments }: DraftSend,
+    seen: DraftSend,
     localId: string,
-    raw: Uint8Array,
+    raw: Uint8Array | AsyncIterable<Uint8Array>,
+    /** The display name the message carries: the mailbox's may have changed since the draft. */
+    name?: string,
   ) {
     if (required(this.row(uuid)).status !== "draft") {
       return false;
     }
-    if (raw.length > MAX_RAW) {
-      throw new HttpError(413);
+    let size = 0;
+    async function* counted() {
+      for await (const chunk of "byteLength" in raw ? [raw] : raw) {
+        size += chunk.length;
+        if (size > MAX_RAW) {
+          throw new HttpError(413, "The message is over 40 MB with its attachments encoded.");
+        }
+        yield chunk;
+      }
     }
-    const file = await this.files.put(raw, true);
+    const file = await this.files.put(counted(), true);
     let claimed = false;
     try {
       this.checkActive();
@@ -1049,10 +1095,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         if (row.status !== "draft") {
           return false;
         }
-        if (Number(row.revision) !== revision) {
-          throw new HttpError(409, "Draft changed");
-        }
-        const parts = this.parts(row.id);
+        this.checkSeen(row, seen);
         if (
           !this.one(
             "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
@@ -1062,17 +1105,23 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         ) {
           throw new HttpError(409, "Unknown sending identity");
         }
-        const ids = new Set(attachments);
-        if (parts.length !== attachments.length || parts.some((part) => !ids.has(part.uuid))) {
-          throw new HttpError(409, "Draft attachments changed. Reload the draft before sending.");
-        }
         const now = this.now();
         refuseWhileHeld(this.db);
         this.db.run("UPDATE inbox_state SET sends_mail=1 WHERE sends_mail=0");
         this.db.run(
-          "UPDATE inbox_messages SET status='sending',rfc_message_id=?,raw_file=?,raw_file_sha256=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
-          [messageId(localId), file.name, file.sha256, raw.length, now, now, row.id],
+          "UPDATE inbox_messages SET status='sending',from_name=?,rfc_message_id=?,raw_file=?,raw_file_sha256=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
+          [
+            name ?? row.from_name,
+            messageId(localId),
+            file.name,
+            file.sha256,
+            size,
+            now,
+            now,
+            row.id,
+          ],
         );
+
         let t = this.threading.get(row.thread_id);
         if (discarded(t.folder)) {
           t = this.threading.move(t, "archive", now);
@@ -1086,12 +1135,25 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         ]);
         return true;
       });
+      if (claimed) {
+        this.sending.add(uuid);
+      }
       return claimed;
     } finally {
       if (!claimed) {
         await this.files.remove(file.name);
       }
     }
+  }
+  /** The mail server is done with a message `beginSend` claimed, whatever came of it. */
+  endSend(uuid: string) {
+    this.sending.delete(uuid);
+  }
+  /** Whether a message of this mailbox or thread is on its way to the mail server. */
+  private busy(key: "mailbox_id" | "thread_id", id: bigint) {
+    return [...this.sending].some(
+      (uuid) => !!this.one(`SELECT 1 FROM inbox_messages WHERE uuid=? AND ${key}=?`, uuid, id),
+    );
   }
   outbound(id: string) {
     const key = messageId(id);
@@ -1117,8 +1179,12 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       const advance = order.indexOf(outcome.status) > order.indexOf(row.status);
       const status = advance ? outcome.status : row.status;
       const bounce = advance && status === "bounced";
-      const detail =
-        advance || (status === outcome.status && !row.status_detail)
+      const noted = ["sent", "bounced"].includes(row.status) ? row.status_detail : "";
+      const detail = outcome.notes
+        ? [...new Set([...noted.split("\n"), ...outcome.notes.map(plain)])]
+            .filter(Boolean)
+            .join("\n")
+        : advance || (status === outcome.status && !row.status_detail)
           ? plain(outcome.detail ?? "")
           : row.status_detail;
       const recipients = refused(row.refused_json);

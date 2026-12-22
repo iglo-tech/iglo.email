@@ -13,6 +13,7 @@
 //   project per turn, and no project holds more than its share of the horizon while others want it.
 // - Starts are served transactional, then marketing, then campaign; within a class round-robin
 //   across the projects with a granted push ready.
+import type { Readable } from "node:stream";
 import type { Clock } from "@/clock";
 import { createEmailer, rootDomain } from "@/messaging/email";
 import type {
@@ -90,9 +91,9 @@ export interface Sender {
    * subscriber blocklist does not apply to such mail. Undefined without a server to send it with.
    */
   compose(
-    message: Message,
+    message: Message<Readable>,
     copyAllowed: (address: string) => boolean,
-  ): Promise<Composed | undefined>;
+  ): Composed | undefined;
   /** The SMTP settings test: a transactional start, waited for at most 10 s. */
   test(server: SMTPServer, message: Message, rootUrl: string): Dispatch;
   /**
@@ -627,18 +628,18 @@ export function createDispatcher(options: DispatcherOptions) {
         const dispatch = emailer.push(message, push);
         return track(dispatch, slot);
       },
-      async compose(message, copyAllowed) {
+      compose(message, copyAllowed) {
         context.refuse();
         const own = { ...pushContext(context.rootUrl()), copyAllowed };
-        const composed = await emailer.compose(message, own);
+        const composed = emailer.compose(message, own);
         return (
           composed && {
             messageId: composed.messageId,
             raw: composed.raw,
-            send() {
+            send(source) {
               context.refuse();
               return track(
-                composed.send({
+                composed.send(source, {
                   context: own,
                   ...(startNow(member) ? undefined : { wait: transactionalWait(member) }),
                 }),

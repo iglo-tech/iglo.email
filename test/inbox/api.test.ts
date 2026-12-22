@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mail, TEAM } from "@/test/inbox/mail";
-import { OTHER, SHOP, wired } from "@/test/inbox/wired";
+import { OTHER, seenOf, SHOP, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
 import { must } from "@/invariant";
 import type {
@@ -124,7 +124,7 @@ test("every route asks for its own permission on the project's mount", async () 
   const extra: Array<[string, string, string, unknown?]> = [
     ["inbox:send", "POST", `/messages/${t.message}/resend`],
     ["inbox:send", "POST", `/drafts/${t.draft.uuid}/attachments`],
-    ["inbox:send", "DELETE", `/drafts/${crypto.randomUUID()}`],
+    ["inbox:send", "DELETE", `/drafts/${crypto.randomUUID()}`, { revision: 1, attachments: [] }],
     ["inbox:manage", "POST", "/mailboxes", { address: "x@example.org" }],
   ];
   for (const [permission, method, path, body] of [...extra, ...routes(t)]) {
@@ -210,6 +210,14 @@ test("only the instance decides which addresses receive mail, one project each",
   for (const body of [{ aliases: [] }, { catch_all_domain: "example.com" }]) {
     expect((await own("PUT", `/mailboxes/${team.uuid}`, body)).status).toBe(403);
   }
+  // Which addresses another project holds is not for this one to learn.
+  const guesses = await Promise.all(
+    [SHOP, "free@example.org", TEAM].map((address) =>
+      own("PUT", `/mailboxes/${team.uuid}`, { address, display_name: "x" }),
+    ),
+  );
+  expect(new Set(guesses.map((answer) => `${answer.status} ${answer.message}`)).size).toBe(1);
+  expect(guesses[0]?.status).toBe(403);
   const named = await own("PUT", `/mailboxes/${team.uuid}`, {
     display_name: "Team A",
     signature_html: '<p onclick="x()">Hi</p><img src="https://t.example/a.png"><script>1</script>',
@@ -289,6 +297,76 @@ test("a message that carries a virus gives out neither files nor source", async 
   expect((await f.draft("main", team, { reply_to_message: message })).status).toBe(200);
 });
 
+test("someone who loses access while their request arrives changes nothing", async () => {
+  const user = await f.apiUser("main", ["inbox:get", "inbox:send"]);
+  const { thread } = await f.deliver("main", team.uuid, mail({ id: "slow@example.net" }));
+  const body = JSON.stringify({ uuids: [thread], starred: true });
+  const rest = Promise.withResolvers<void>();
+  const pending = request(f.port, PRIMARY, "/api/inbox/threads", {
+    method: "PATCH",
+    headers: { authorization: user, "content-type": "application/json" },
+    body: new ReadableStream({
+      async start(controller) {
+        controller.enqueue(Buffer.from(body.slice(0, 5)));
+        await rest.promise;
+        controller.enqueue(Buffer.from(body.slice(5)));
+        controller.close();
+      },
+    }),
+  });
+  const users = await f.project<Array<{ id: number; username: string }>>(
+    "main",
+    "GET",
+    "/api/users",
+  );
+  const name = atob(user.slice(6)).split(":")[0];
+  const { id } = must(
+    users.data.find((item) => item.username === name),
+    "user",
+  );
+  expect((await f.project("main", "DELETE", `/api/users/${id}`)).status).toBe(200);
+  rest.resolve();
+  expect((await pending).status).toBe(403);
+  expect((await f.thread("main", thread)).is_starred).toBe(false);
+});
+
+test("a draft is deleted only as its user saw it", async () => {
+  const { data: draft } = await f.draft("main", team);
+  const remove = (seen: unknown) => f.app("main", "DELETE", `/drafts/${draft.uuid}`, seen);
+  const kept = async () => (await f.app<Draft>("main", "GET", `/drafts/${draft.uuid}`)).data;
+  expect((await remove(undefined)).status).toBe(400);
+  const text = await f.app<Draft>("main", "PUT", `/drafts/${draft.uuid}`, {
+    ...draft,
+    subject: "B",
+  });
+  expect((await remove(seenOf(draft))).status).toBe(409);
+  const attach = async (name: string) =>
+    (await f.upload("main", draft.uuid, name, "text/plain", Buffer.from(name))).data.uuid;
+  const first = await attach("a.txt");
+  await attach("b.txt");
+  expect((await remove(seenOf(text.data))).status).toBe(409);
+  const both = seenOf(await kept());
+  await f.app("main", "DELETE", `/drafts/${draft.uuid}/attachments/${first}`);
+  expect((await remove(both)).status).toBe(409);
+  expect((await kept()).attachments.map((file) => file.filename)).toEqual(["b.txt"]);
+  await attach("c.txt");
+  const last = seenOf(await kept());
+  expect((await remove({ ...last, attachments: last.attachments.toReversed() })).status).toBe(204);
+  expect((await remove(last)).status).toBe(404);
+});
+
+test("markup without an end tag does not make a message unreadable", async () => {
+  for (const html of ['<p>Hi</p><br class="gmail_quote">', "<p>Hi</p><svg><title/></svg>"]) {
+    const { message } = await f.deliver("other", shop.uuid, mail({ html, to: SHOP }));
+    const shown = await f.app("other", "GET", `/messages/${message}/document`);
+    expect([shown.status, shown.text.includes("<p>Hi</p>")]).toEqual([200, true]);
+    const quote = await f.app<Quote>("other", "GET", `/messages/${message}/quote`);
+    expect(quote.data.html).toContain("<p>Hi</p>");
+    const draft = await f.draft("other", shop, { html });
+    expect([draft.status, draft.data.html.includes("<p>Hi</p>")]).toEqual([200, true]);
+  }
+});
+
 test("drafts, quotes and what an attachment downloads as", async () => {
   const t = await theirs();
   const draft = await f.draft("other", shop, {
@@ -304,10 +382,13 @@ test("drafts, quotes and what an attachment downloads as", async () => {
   expect(svg.headers.get("content-type")).toBe("application/octet-stream");
   expect(svg.headers.get("content-disposition")).toStartWith("attachment");
   expect(svg.headers.get("cache-control")).toBe("no-store");
+  expect(svg.headers.get("content-security-policy")).toBe("sandbox");
   const text = await f.deliver("other", shop.uuid, mail({ text: "1 < 2\r\n<b>x</b>", to: SHOP }));
   const plain = await f.app<Quote>("other", "GET", `/messages/${text.message}/quote`);
   expect(plain.data.html).toBe("<p>1 &lt; 2<br>&lt;b&gt;x&lt;/b&gt;</p>");
-  expect((await f.app("other", "DELETE", `/drafts/${draft.data.uuid}`)).status).toBe(204);
+  expect(
+    (await f.app("other", "DELETE", `/drafts/${draft.data.uuid}`, seenOf(draft.data))).status,
+  ).toBe(204);
   expect((await f.app("other", "GET", `/drafts/${draft.data.uuid}`)).status).toBe(404);
 });
 

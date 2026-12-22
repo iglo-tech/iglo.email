@@ -45,7 +45,7 @@ const refused = new Map<number, string>([
   [409, "Conflict."],
   [413, "Too large."],
   [415, "Not the media type this route takes."],
-  [422, "The result is too large for this read."],
+  [422, "The result is too large for this read, or the HTML too complex to clean."],
   [429, "Too many requests."],
   [499, "The client closed the request before the answer."],
   [502, "The project's source refused a read this request needed (D172)."],

@@ -1,8 +1,9 @@
+import { Readable } from "node:stream";
 import type { App } from "@/app";
 import { sesAcceptance } from "@/inbox/ses";
 import type { InboxStore, Settlement } from "@/inbox/store";
 import type { Address, Draft, DraftSend, Message } from "@/inbox/types";
-import { MAX_RAW, textOf } from "@/inbox/mime";
+import { textOfClean } from "@/inbox/mime";
 import { references } from "@/inbox/columns";
 import type { Composed, MessageHeaders, Outcome } from "@/messaging/email";
 import type { Sender } from "@/messaging/dispatcher";
@@ -10,14 +11,18 @@ import { plainText } from "@/messaging/plain";
 import { HttpError } from "@/server/response";
 import { refuseWhileHeld } from "@/settings/hold";
 import { createMessageBudget } from "@/templates/renderer";
-import type { ByteGate, Reservation } from "@/tx/gate";
+import type { ByteGate } from "@/tx/gate";
 import type { AddressPolicy } from "@/validation/policy";
 
 const MAX_RECIPIENTS = 50;
-/** The files, the message built from them, and what storing and sending it copy. */
-const SEND_COPIES = 6;
 /** The ids of a long chain that still go out: the first and the latest. */
 const LATEST_REFERENCES = 20;
+/** Longer ids cannot go on a line of their own. */
+const MAX_REFERENCE = 900;
+/** RFC 5322's limit, which servers enforce, without the line's CRLF. */
+const MAX_LINE = 998;
+/** Types whose content may not be encoded (RFC 2046), so its lines would go out as they are. */
+const PLAIN_TYPE = /^(?!message\/|multipart\/)[\w!#$&^.+-]{1,127}\/[\w!#$&^.+-]{1,127}$/;
 
 const REFUSALS = new Map([
   ["invalid_syntax", "this is not a complete email address"],
@@ -39,23 +44,49 @@ function refusal(address: string, skipReason: string) {
 }
 
 function settlement(outcome: Outcome): Settlement {
+  const refused = (outcome.refusals ?? []).map(({ address, reply }) => ({
+    address,
+    reason: reply,
+  }));
   if (outcome.status === "accepted") {
     return {
       status: "sent",
-      refused: (outcome.refusals ?? []).map(({ address, reply }) => ({ address, reason: reply })),
+      refused,
       ...sesAcceptance(outcome.reply ?? "", outcome.host ?? ""),
     };
   }
-  // A 4xx or 5xx to the message itself is an answer: the server did not take it.
+  // A 4xx or 5xx at any point is an answer: the server did not take the message.
   if (outcome.status === "ambiguous" && !outcome.reply) {
-    return { status: "unknown" };
+    return { status: "unknown", refused };
   }
   const detail = outcome.reply
     ? `The mail server refused the message: ${outcome.reply}`
     : outcome.stage === "not-started"
       ? "The server stopped before the message went out."
       : "The mail server could not be reached.";
-  return { status: "failed", detail: detail.slice(0, 1000) };
+  return { status: "failed", detail: detail.slice(0, 1000), refused };
+}
+
+/** Passes a message on, unless it has a line no server has to take. */
+async function* lines(source: AsyncIterable<Uint8Array>) {
+  let length = 0;
+  for await (const chunk of source) {
+    let start = 0;
+    while (start < chunk.length) {
+      const at = chunk.indexOf(10, start);
+      const end = at < 0 ? chunk.length : at;
+      length += end - start;
+      // The CR counts here.
+      if (length > MAX_LINE + 1) {
+        throw new HttpError(400, "A name or another field of this message is too long to send.");
+      }
+      if (at >= 0) {
+        length = 0;
+      }
+      start = end + 1;
+    }
+    yield chunk;
+  }
 }
 
 const listed = (address: Address) => ({
@@ -74,7 +105,7 @@ export function createInboxSend(options: {
   const { app, store, policy, sender } = options;
   const running = new Map<string, Promise<Message>>();
 
-  async function compose(draft: Draft, from: Address, held: Reservation | null) {
+  async function compose(draft: Draft, from: Address) {
     const [to, cc, bcc] = [draft.to.map(listed), draft.cc.map(listed), draft.bcc.map(listed)];
     const body = store.body(draft.uuid);
     // The stored markup is already clean, so a quote opens with exactly this tag.
@@ -82,29 +113,25 @@ export function createInboxSend(options: {
       "<blockquote>",
       '<blockquote type="cite" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">',
     )}</div>`;
-    const text = (await plainText(html, createMessageBudget())) || textOf(body.html_body);
-    const ids = references(body.references_json).filter(Boolean);
+    const text = (await plainText(html, createMessageBudget())) || textOfClean(body.html_body);
+    const ids = references(body.references_json).filter((id) => id && id.length <= MAX_REFERENCE);
     const chain =
       ids.length > LATEST_REFERENCES + 1 ? [ids[0] ?? "", ...ids.slice(-LATEST_REFERENCES)] : ids;
     const headers: MessageHeaders = {};
-    if (body.in_reply_to) {
+    if (body.in_reply_to && body.in_reply_to.length <= MAX_REFERENCE) {
       headers["In-Reply-To"] = `<${body.in_reply_to}>`;
     }
     if (chain.length) {
       headers.References = chain.map((id) => `<${id}>`).join(" ");
     }
-    const attachments: Array<{ name: string; content: Uint8Array; contentType: string }> = [];
-    for (const { uuid, filename, content_type } of draft.attachments) {
-      const { stream } = store.attachment(uuid);
-      attachments.push({
-        name: filename,
-        content: await new Response(stream).bytes(),
-        contentType: content_type || "application/octet-stream",
-      });
-    }
+    const attachments = draft.attachments.map(({ uuid, filename, content_type }) => ({
+      name: filename,
+      content: Readable.from(store.attachment(uuid).stream),
+      contentType: PLAIN_TYPE.test(content_type) ? content_type : "application/octet-stream",
+    }));
     let message: Composed | undefined;
     try {
-      message = await sender.compose(
+      message = sender.compose(
         {
           from: from.address,
           to: to.map(({ address }) => address),
@@ -127,25 +154,13 @@ export function createInboxSend(options: {
     if (!message) {
       throw new HttpError(503, "No SMTP server is set up to send this message.");
     }
-    if (message.raw.length > MAX_RAW) {
-      throw new HttpError(413, "The message is over 40 MB with its attachments encoded.");
-    }
-    held?.shrink(message.raw.length * 3);
     return message;
   }
 
   /** Everything that can refuse the draft comes first; from `beginSend` on it is a sent message. */
   async function deliver(uuid: string, seen: DraftSend): Promise<Message> {
     refuseWhileHeld(app.db);
-    const draft = store.draft(uuid);
-    const files = new Set(seen.attachments);
-    if (
-      seen.revision !== draft.revision ||
-      files.size !== draft.attachments.length ||
-      !draft.attachments.every((part) => files.has(part.uuid))
-    ) {
-      throw new HttpError(409, "The draft changed. Look at it again before you send it.");
-    }
+    const draft = store.draft(uuid, seen);
     const recipients = [...draft.to, ...draft.cc, ...draft.bcc].map(listed);
     if (!recipients.length) {
       throw new HttpError(400, "Add at least one recipient.");
@@ -164,26 +179,32 @@ export function createInboxSend(options: {
     if (!from) {
       throw new HttpError(400, `${draft.from} is no longer an address of this mailbox.`);
     }
+    // Files are read, encoded, stored and sent in pieces, which together never held more memory
+    // than the files are large (docs/perf/B192-inbox.md).
     const size = draft.attachments.reduce((sum, part) => sum + part.size, 0);
-    const held = size ? await options.attachments.acquire(size * SEND_COPIES) : null;
+    const held = size ? await options.attachments.acquire(size) : null;
     if (size && !held) {
       throw new HttpError(429, "Too many messages with attachments are being sent. Try again.");
     }
     try {
-      const message = await compose(
-        draft,
-        { name: from.display_name, address: from.address },
-        held,
-      );
-      if (await store.beginSend(uuid, seen, message.messageId, message.raw)) {
-        let outcome: Settlement;
+      const message = await compose(draft, { name: from.display_name, address: from.address });
+      if (
+        await store.beginSend(uuid, seen, message.messageId, lines(message.raw), from.display_name)
+      ) {
+        const stored = Readable.from(store.raw(uuid));
         try {
-          outcome = settlement(await message.send().result);
-        } catch {
-          // The hold was placed in between: nothing was handed to the emailer.
-          outcome = { status: "failed", detail: "Sending is on hold." };
+          let outcome: Settlement;
+          try {
+            outcome = settlement(await message.send(stored).result);
+          } catch {
+            // The hold was placed in between: nothing was handed to the emailer.
+            outcome = { status: "failed", detail: "Sending is on hold." };
+          }
+          store.settle(uuid, outcome);
+        } finally {
+          stored.destroy();
+          store.endSend(uuid);
         }
-        store.settle(uuid, outcome);
       }
       return find(uuid);
     } finally {

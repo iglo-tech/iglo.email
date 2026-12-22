@@ -5,7 +5,7 @@ import { join } from "node:path";
 import PostalMime from "postal-mime";
 import { hardBounce, sesEvent } from "@/test/deliverability/fixture";
 import { mail, TEAM } from "@/test/inbox/mail";
-import { sesId, SHOP, wired } from "@/test/inbox/wired";
+import { seenOf, sesId, SHOP, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
 import { must } from "@/invariant";
 import type { Draft, DraftCreate, Mailbox } from "@/inbox/types";
@@ -230,7 +230,7 @@ test("two requests for one draft send it once, and a later one gets its state", 
   // The other tab: the draft can no longer change.
   const update = { ...data, revision: data.revision };
   expect((await f.app("main", "PUT", `/drafts/${data.uuid}`, update)).status).toBe(404);
-  expect((await f.app("main", "DELETE", `/drafts/${data.uuid}`)).status).toBe(404);
+  expect((await f.app("main", "DELETE", `/drafts/${data.uuid}`, seenOf(data))).status).toBe(404);
   held = false;
   f.endpoint.reply = () => `250 Ok ${sesId(1)}`;
   f.sink.release();

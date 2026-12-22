@@ -130,9 +130,13 @@ export interface Message {
   readonly mailbox_uuid: string;
   readonly direction: "inbound" | "outbound";
   readonly status: MessageStatus;
-  /** Why a message `failed` or `bounced`, in words for the user. */
+  /**
+   * In words for the user: why a message `failed`, or one line (`\n`) for each recipient it
+   * `bounced` for. A `sent` message has lines too when a recipient's server had a temporary problem
+   * or a recipient reported it as spam.
+   */
   readonly status_detail: string;
-  /** Recipients the server refused while it accepted others (status `sent`). */
+  /** Recipients the server refused one by one, whatever became of the rest (`sent`, `unknown`). */
   readonly refused: ReadonlyArray<RefusedRecipient>;
   readonly is_read: boolean;
   readonly from: Address;
@@ -242,8 +246,9 @@ export interface DraftUpdate extends DraftFields {
 }
 
 /**
- * POST /drafts/:uuid/send: exactly what the user saw. 409 and nothing sent when the draft's revision
- * or its set of attachments differs. Once the draft is no longer a draft, a repeated call answers
+ * POST /drafts/:uuid/send and DELETE /drafts/:uuid: exactly what the user saw. 409 and nothing sent
+ * or deleted when the draft's revision or its set of attachments differs. A draft that is gone or no
+ * longer a draft cannot be deleted (404). For sending, once the draft is no longer a draft, a repeated call answers
  * the message in its current state, whatever the body says, and never sends again.
  */
 export interface DraftSend {

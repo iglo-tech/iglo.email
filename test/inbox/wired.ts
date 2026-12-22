@@ -1,12 +1,8 @@
 // B192c: an instance with two projects in this process on a test clock, sending through a stand-in
 // for an Amazon SES endpoint and taking signed SNS notices. Mail arrives through the project's own
 // `deliver`; everything else goes over HTTP, on both mounts of the inbox API.
-import { spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
-// A spy on the default export would leave the mailer's named import connecting for real.
-// oxlint-disable-next-line import/no-namespace
-import * as net from "node:net";
-import { createConnection } from "node:net";
+import { Socket } from "node:net";
 import { join } from "node:path";
 import { projectDirectory } from "@/projects/layout";
 import { placeRestoreHold } from "@/settings/hold";
@@ -60,21 +56,25 @@ export async function read<T>(response: Response): Promise<Answer<T>> {
   };
 }
 
-/** Sends every connection meant for the SES endpoint to `port` on loopback. */
-function redirect(port: () => number) {
-  const connect = net.createConnection;
-  const spy = spyOn(net, "createConnection");
-  // The overloads of createConnection are more than a mock's one signature can say.
-  spy.mockImplementation(
-    asBody<typeof net.createConnection>((options: net.TcpNetConnectOpts) =>
-      connect(options.host === SES_HOST ? { host: "127.0.0.1", port: port() } : options),
-    ),
-  );
-  if (createConnection === connect) {
-    throw new Error("The mail endpoint is not redirected: this would reach the real one");
+/**
+ * For the life of this process a socket reaches loopback only: the SES endpoint is whatever sink the
+ * open fixture has, and any other address fails, also when no fixture is open.
+ */
+let sesPort: number | undefined;
+type Connect = (...args: Array<unknown>) => Socket;
+const real: Connect = asBody(Socket.prototype.connect);
+const guarded: Connect = function guarded(this: Socket, ...args) {
+  const list = asBody<Array<unknown>>(Array.isArray(args[0]) ? args[0] : args);
+  const target = asBody<{ host?: string; port?: number }>(list[0]);
+  if (target.host === SES_HOST && sesPort) {
+    list[0] = { ...target, host: "127.0.0.1", port: sesPort };
+  } else if (!["127.0.0.1", "::1", "localhost"].includes(target.host ?? "")) {
+    process.nextTick(() => this.destroy(new Error(`Tests never connect to ${target.host}`)));
+    return this;
   }
-  return () => spy.mockRestore();
-}
+  return real.apply(this, args);
+};
+Socket.prototype.connect = asBody(guarded);
 
 export type Slug = "main" | "other";
 const hosts: Record<Slug, string> = { main: PRIMARY, other: OTHER };
@@ -84,9 +84,13 @@ export interface Endpoint {
   reply?: (message: Captured) => string | null;
   reject?: (to: string) => boolean;
   hold?: () => boolean;
+  answer?: (verb: string) => string | undefined;
 }
 
-export async function wired(options: { dataDir?: string; clock?: TestClock } = {}) {
+/** `alone` leaves the instance with its first project, as most have it. */
+export async function wired(
+  options: { dataDir?: string; clock?: TestClock; alone?: boolean } = {},
+) {
   const clock = options.clock ?? new TestClock();
   const endpoint: Endpoint = {};
   let sent = 0;
@@ -94,9 +98,10 @@ export async function wired(options: { dataDir?: string; clock?: TestClock } = {
     clock,
     reject: (to) => endpoint.reject?.(to) ?? false,
     hold: () => endpoint.hold?.() ?? false,
+    answer: (verb) => endpoint.answer?.(verb),
     reply: (message) => (endpoint.reply ? endpoint.reply(message) : `250 Ok ${sesId((sent += 1))}`),
   });
-  const restore = redirect(() => sink.port);
+  sesPort = sink.port;
   let life: LifecycleFixture;
   try {
     life = await openLifecycle(clock, {
@@ -104,7 +109,7 @@ export async function wired(options: { dataDir?: string; clock?: TestClock } = {
       ...(options.dataDir ? { dataDir: options.dataDir } : undefined),
     });
   } catch (error) {
-    restore();
+    sesPort = undefined;
     await sink.close();
     throw error;
   }
@@ -118,7 +123,9 @@ export async function wired(options: { dataDir?: string; clock?: TestClock } = {
     }
   };
   if (!options.dataDir) {
-    await createProject(life, { slug: "other", name: "Other", hostname: OTHER });
+    if (!options.alone) {
+      await createProject(life, { slug: "other", name: "Other", hostname: OTHER });
+    }
     const { data } = await read<Record<string, any>>(
       await life.call("GET", "/api/instance/settings"),
     );
@@ -129,7 +136,7 @@ export async function wired(options: { dataDir?: string; clock?: TestClock } = {
           ...asBody<Record<string, unknown>>(data.smtp[0]),
           enabled: true,
           host: SES_HOST,
-          // Nothing listens here, should a connection ever leave the redirect.
+          // Nothing listens here.
           port: 9,
           auth_protocol: "none",
           username: "",
@@ -160,7 +167,7 @@ VALUES('device','https://push.example.com/1','','','Phone',?)`,
   const app = async <T = any>(slug: Slug, method: string, path: string, body?: unknown) =>
     read<T>(await life.call(method, `/api/instance/inbox/projects/${slug}${path}`, body));
   const sessions = new Map<Slug, Session>();
-  for (const slug of ["main", "other"] as const) {
+  for (const slug of options.alone ? (["main"] as const) : (["main", "other"] as const)) {
     sessions.set(slug, await logIn(port, hosts[slug], life.admin));
   }
   const sessionOf = (slug: Slug) => {
@@ -277,10 +284,7 @@ VALUES('device','https://push.example.com/1','','','Phone',?)`,
       let body = seen;
       if (!body) {
         const { data } = await app<Draft | undefined>(slug, "GET", `/drafts/${uuid}`);
-        body = {
-          revision: data?.revision ?? 0,
-          attachments: data?.attachments.map((file) => file.uuid) ?? [],
-        };
+        body = data ? seenOf(data) : { revision: 0, attachments: [] };
       }
       return app<Message>(slug, "POST", `/drafts/${uuid}/send`, body);
     },
@@ -314,7 +318,7 @@ VALUES('device','https://push.example.com/1','','','Phone',?)`,
     },
     async close(keep = false) {
       await life.close(keep);
-      restore();
+      sesPort = undefined;
       await sink.close();
     },
   };
@@ -323,6 +327,12 @@ export type Wired = Awaited<ReturnType<typeof wired>>;
 
 export const sesId = (n: number) =>
   `0100019a0000000${n}-11111111-2222-3333-4444-555555555555-000000`;
+
+/** A draft as the user saw it, for sending or deleting it. */
+export const seenOf = (draft: Draft): DraftSend => ({
+  revision: draft.revision,
+  attachments: draft.attachments.map((file) => file.uuid),
+});
 
 export const draftOf = (mailbox: Mailbox) => ({
   mailbox: mailbox.uuid,

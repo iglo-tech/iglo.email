@@ -1,6 +1,7 @@
 import type { App } from "@/app";
 import { MAX_RAW, normalize } from "@/inbox/mime";
-import { messageDocument, sanitizeFragment, textFragment } from "@/inbox/render";
+import { createRenderer } from "@/inbox/renderer";
+import type { Renderer } from "@/inbox/renderer";
 import { createInboxSend } from "@/inbox/send";
 import type { InboxStore } from "@/inbox/store";
 import type {
@@ -8,6 +9,7 @@ import type {
   Alias,
   DraftCreate,
   DraftFields,
+  DraftSend,
   Folder,
   MailboxInput,
   PushPayload,
@@ -48,8 +50,6 @@ const UPLOAD_COPIES = 3;
 const DOCUMENT_COPIES = 5;
 const MAX_HTML = 4 * 1024 * 1024;
 const MAX_LISTED = 500;
-/** 10 MB of inline images as `data:` text. One image used often counts each time. */
-const MAX_INLINE_TEXT = 14 * 1024 * 1024;
 const SHOWN_TYPES = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp)|application\/pdf|text\/plain)$/;
 
 type Fields = ReadonlyMap<string, unknown>;
@@ -107,7 +107,10 @@ function revisionOf(fields: Fields) {
   return revision;
 }
 
-function draftFields(fields: Fields): DraftFields {
+function seenDraft(fields: Fields): DraftSend {
+  return { revision: revisionOf(fields), attachments: uuids(fields, "attachments", 512) };
+}
+async function draftFields(fields: Fields, renderer: Renderer): Promise<DraftFields> {
   return {
     mailbox: text(fields, "mailbox", 64),
     from: text(fields, "from", 512),
@@ -115,17 +118,17 @@ function draftFields(fields: Fields): DraftFields {
     cc: people(fields, "cc"),
     bcc: people(fields, "bcc"),
     subject: text(fields, "subject", 2000),
-    html: sanitizeFragment(text(fields, "html", MAX_HTML)),
+    html: await renderer.written(text(fields, "html", MAX_HTML)),
   };
 }
-function draftCreate(fields: Fields): DraftCreate {
+async function draftCreate(fields: Fields, renderer: Renderer): Promise<DraftCreate> {
   const uuid = optional(fields, "uuid", () => text(fields, "uuid", 64));
   if (uuid !== undefined && !UUID.test(uuid)) {
     throw invalid("uuid");
   }
   const reply = optional(fields, "reply_to_message", () => text(fields, "reply_to_message", 64));
   const forward = optional(fields, "forward_message", () => text(fields, "forward_message", 64));
-  const draft: Writable<DraftCreate> = draftFields(fields);
+  const draft: Writable<DraftCreate> = await draftFields(fields, renderer);
   if (uuid !== undefined) {
     draft.uuid = uuid;
   }
@@ -144,16 +147,13 @@ function fullAddress(value: string) {
   }
   return address;
 }
-function mailboxInput(fields: Fields): MailboxInput {
+async function mailboxInput(fields: Fields, renderer: Renderer): Promise<MailboxInput> {
   const input: Writable<MailboxInput> = {};
   if (fields.get("address") !== undefined) {
     input.address = fullAddress(text(fields, "address", 512));
   }
   if (fields.get("display_name") !== undefined) {
     input.display_name = text(fields, "display_name", 512);
-  }
-  if (fields.get("signature_html") !== undefined) {
-    input.signature_html = sanitizeFragment(text(fields, "signature_html", MAX_HTML));
   }
   if (fields.get("is_default") !== undefined) {
     input.is_default = flag(fields, "is_default");
@@ -176,6 +176,9 @@ function mailboxInput(fields: Fields): MailboxInput {
         display_name: text(alias, "display_name", 512),
       };
     });
+  }
+  if (fields.get("signature_html") !== undefined) {
+    input.signature_html = await renderer.written(text(fields, "signature_html", MAX_HTML));
   }
   return input;
 }
@@ -312,10 +315,12 @@ export function createInboxApi(options: {
   policy: AddressPolicy;
   sender: Sender;
   attachments: ByteGate;
+  renderSlots: ByteGate;
   instance: InstanceAccess | undefined;
 }) {
   const { app, store, auth, attachments, instance } = options;
   const send = createInboxSend(options);
+  const renderer = createRenderer({ clock: app.clock, slots: options.renderSlots });
   const instanceRouter = new Router();
 
   function saveMailbox(input: MailboxInput, uuid?: string) {
@@ -350,15 +355,7 @@ export function createInboxApi(options: {
     } finally {
       held?.release();
     }
-    let left = MAX_INLINE_TEXT;
-    return (cid: string) => {
-      const image = images.get(cid);
-      if (!image || image.length > left) {
-        return undefined;
-      }
-      left -= image.length;
-      return image;
-    };
+    return images;
   }
 
   const routes: Array<[Method, string, Permission, (call: Call) => Promise<Response> | Response]> =
@@ -372,7 +369,8 @@ export function createInboxApi(options: {
           if (!call.instance) {
             throw new HttpError(403, "Mailboxes are added in the instance's inbox.");
           }
-          const input = mailboxInput(await call.json());
+          const input = await mailboxInput(await call.json(), renderer);
+          call.recheck();
           if (!input.address) {
             throw invalid("address");
           }
@@ -384,13 +382,18 @@ export function createInboxApi(options: {
         "/mailboxes/:uuid",
         "inbox:manage",
         async (call) => {
-          const input = mailboxInput(await call.json());
+          const fields = await call.json();
+          // Refused before anything is looked up: the answer must not tell what other projects hold.
           if (
             !call.instance &&
-            (input.aliases !== undefined || input.catch_all_domain !== undefined)
+            ["address", "aliases", "catch_all_domain"].some(
+              (name) => fields.get(name) !== undefined,
+            )
           ) {
             throw new HttpError(403, "Receiving addresses are changed in the instance's inbox.");
           }
+          const input = await mailboxInput(fields, renderer);
+          call.recheck();
           return ok(saveMailbox(input, param(call)));
         },
       ],
@@ -425,19 +428,16 @@ export function createInboxApi(options: {
           const uuid = param(call);
           const { html_body: html, text_body: text } = store.body(uuid);
           const inline = await inlineImages(uuid);
-          const images = call.query.get("images") === "1";
-          return messageDocument({ html, text, images, inline });
+          return renderer.document({ html, text, inline }, call.query.get("images") === "1");
         },
       ],
       [
         "GET",
         "/messages/:uuid/quote",
         "inbox:get",
-        (call) => {
-          const body = store.body(param(call));
-          return ok({
-            html: body.html_body ? sanitizeFragment(body.html_body) : textFragment(body.text_body),
-          });
+        async (call) => {
+          const { html_body: html, text_body: text } = store.body(param(call));
+          return ok({ html: await renderer.quote(html, text) });
         },
       ],
       [
@@ -469,7 +469,11 @@ export function createInboxApi(options: {
         "POST",
         "/drafts",
         "inbox:send",
-        async (call) => ok(await store.createDraft(draftCreate(await call.json()))),
+        async (call) => {
+          const draft = await draftCreate(await call.json(), renderer);
+          call.recheck();
+          return ok(await store.createDraft(draft));
+        },
       ],
       ["GET", "/drafts/:uuid", "inbox:get", (call) => ok(store.draft(param(call)))],
       [
@@ -478,12 +482,9 @@ export function createInboxApi(options: {
         "inbox:send",
         async (call) => {
           const fields = await call.json();
-          return ok(
-            store.updateDraft(param(call), {
-              ...draftFields(fields),
-              revision: revisionOf(fields),
-            }),
-          );
+          const draft = await draftFields(fields, renderer);
+          call.recheck();
+          return ok(store.updateDraft(param(call), { ...draft, revision: revisionOf(fields) }));
         },
       ],
       [
@@ -491,7 +492,7 @@ export function createInboxApi(options: {
         "/drafts/:uuid",
         "inbox:send",
         async (call) => {
-          await store.deleteDraft(param(call));
+          await store.deleteDraft(param(call), seenDraft(await call.json()));
           return new Response(null, { status: 204 });
         },
       ],
@@ -539,16 +540,7 @@ export function createInboxApi(options: {
         "POST",
         "/drafts/:uuid/send",
         "inbox:send",
-        async (call) =>
-          ok(
-            await send(param(call), async () => {
-              const fields = await call.json();
-              return {
-                revision: revisionOf(fields),
-                attachments: uuids(fields, "attachments", 512),
-              };
-            }),
-          ),
+        async (call) => ok(await send(param(call), async () => seenDraft(await call.json()))),
       ],
       [
         "GET",

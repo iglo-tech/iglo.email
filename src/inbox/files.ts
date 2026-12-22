@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import { lstat, mkdir, open, opendir, rename, rm } from "node:fs/promises";
 import { constants } from "node:fs";
+import { pipeline } from "node:stream";
+import { createZstdCompress } from "node:zlib";
 
 export const inboxFilename = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 async function syncDirectory(dir: string) {
@@ -47,23 +49,41 @@ export class InboxFiles {
     }
     await syncDirectory(this.root);
   }
-  async put(bytes: Uint8Array, raw = false): Promise<StoredFile> {
+  private async *chunks(
+    source: Uint8Array | AsyncIterable<Uint8Array>,
+    raw: boolean,
+  ): AsyncGenerator<Uint8Array> {
+    if (!("byteLength" in source)) {
+      // The reader of the last stream gets the error of any of them.
+      const compressed: AsyncIterable<Uint8Array> = raw
+        ? pipeline(source, createZstdCompress(), () => {})
+        : source;
+      yield* compressed;
+      return;
+    }
+    const data = raw ? await Bun.zstdCompress(source) : source;
+    let offset = 0;
+    while (offset < data.length) {
+      yield data.subarray(offset, (offset += 1024 * 1024));
+    }
+  }
+  async put(source: Uint8Array | AsyncIterable<Uint8Array>, raw = false): Promise<StoredFile> {
     const name = crypto.randomUUID();
     const path = join(this.stage, "inbox-" + name);
-    const data = raw ? await Bun.zstdCompress(bytes) : bytes;
     const digest = new Bun.SHA256();
     const file = await open(path, "wx", 0o600);
     try {
       try {
-        let offset = 0;
-        while (offset < data.length) {
-          const chunk = data.subarray(offset, offset + 1024 * 1024);
-          const { bytesWritten } = await file.write(chunk, 0, chunk.length, offset);
-          if (!bytesWritten) {
-            throw new Error("Incomplete inbox write");
+        for await (const chunk of this.chunks(source, raw)) {
+          let offset = 0;
+          while (offset < chunk.length) {
+            const { bytesWritten } = await file.write(chunk, offset);
+            if (!bytesWritten) {
+              throw new Error("Incomplete inbox write");
+            }
+            offset += bytesWritten;
           }
-          digest.update(chunk.subarray(0, bytesWritten));
-          offset += bytesWritten;
+          digest.update(chunk);
         }
         await file.sync();
       } finally {

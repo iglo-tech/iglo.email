@@ -24,6 +24,8 @@ export async function startSink(
     hold?: ((to: Array<string>) => boolean) | undefined;
     /** The final reply to a message; null closes the connection instead, after the whole message. */
     reply?: ((message: Captured) => string | null) | undefined;
+    /** Answers a command itself, `CONN` for the greeting; undefined leaves the usual answer. */
+    answer?: ((verb: string) => string | undefined) | undefined;
   } = {},
 ) {
   const messages: Array<Captured> = [];
@@ -36,7 +38,7 @@ export async function startSink(
     let buffer = "";
     let data: Array<string> | null = null;
     let current: Captured = { from: "", to: [], data: "" };
-    socket.write("220 sink.test ESMTP\r\n");
+    socket.write(`${options.answer?.("CONN") ?? "220 sink.test ESMTP"}\r\n`);
     socket.on("data", (chunk: string) => {
       if (options.pauseMs) {
         socket.pause();
@@ -70,7 +72,10 @@ export async function startSink(
           continue;
         }
         const verb = line.slice(0, 4).toUpperCase();
-        if (verb === "EHLO") {
+        const answer = options.answer?.(verb);
+        if (answer) {
+          socket.write(`${answer}\r\n`);
+        } else if (verb === "EHLO") {
           socket.write("250-sink.test\r\n250 8BITMIME\r\n");
         } else if (verb === "HELO") {
           socket.write("250 sink.test\r\n");

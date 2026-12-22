@@ -213,10 +213,15 @@ A separate unique identity digest covers the normalized id, Date, From and Subje
 
 ### As built (B192c)
 
-`createInboxSend` (`src/inbox/send.ts`) checks everything that can refuse a draft before `beginSend`: the hold, the revision and attachments the user saw (409), 1 to 50 recipients, the address policy, that the identity still belongs to the mailbox, room in the attachment budget (429), a mail server (503) and the size (413). The emailer's `compose` picks the server and builds the source, the store keeps it in the claiming transaction, and only then does the message go out. The stored source is the bytes sent, apart from a DKIM signature the transport adds.
+`createInboxSend` (`src/inbox/send.ts`) checks everything that can refuse a draft before `beginSend`: the hold, the revision and attachments the user saw (409), 1 to 50 recipients, the address policy, that the identity still belongs to the mailbox, room in the attachment budget (429), a mail server (503) and the size (413). The emailer's `compose` picks the server and builds the source, the store keeps it in the claiming transaction, and only then does the message go out. The stored source is the bytes sent, apart from a DKIM signature the transport adds. Files are read, encoded, compressed, stored and sent in pieces, never whole, so a send reserves only the size of its files in the attachment budget and several of 25 MB fit at once.
 
-- A 4xx or 5xx reply to the message itself is `failed`, because the server answered that it did not take it. A connection that breaks after `DATA` without an answer is `unknown`. For campaigns, sequences and transactional mail both stay ambiguous, as before.
-- `claimSesNotice` (`src/inbox/ses.ts`) runs before a notice is routed to a project. It looks for SES's id, then ours. Send, Delivery and every other event confirms `sent`, which also settles an `unknown` message and teaches it SES's id. The region of the visible Message-ID is then the SNS topic's. A hard bounce or a `Reject` marks the message `bounced`; the push has the id `bounce:<message uuid>`, so a repeated notice adds none. A soft bounce or a complaint is claimed and changes nothing else.
+- **Recipients** come from the draft alone. `Cc`, `Bcc`, `Reply-To`, `Resent-*`, `List-*` and `Precedence` in the mail server's `email_headers` do not apply to 1:1 mail; its other headers do, such as the SES configuration set. Campaign, sequence and transactional mail treat them as before.
+- A 4xx or 5xx reply is `failed` with the server's words, whether it answers the greeting, `EHLO`, the login, `MAIL FROM`, the recipients or the message: the server said that it did not take it. A connection that breaks without an answer is `unknown`. For campaigns, sequences and transactional mail nothing changed: what was ambiguous stays so.
+- **Lines** stay within SMTP's 998 bytes. A subject with a long unbroken word goes out as encoded words, attached messages as opaque files, and an id over 900 characters is left out of `References`. What still cannot be folded (a name of some 500 quotes) is refused with 400 while the message is still a draft.
+- `from` on a sent message is the name it went out under, also when the mailbox was renamed after the draft was saved.
+- `claimSesNotice` (`src/inbox/ses.ts`) runs before a notice is routed to a project. It looks for SES's id, then ours. Send, Delivery and every other event confirms `sent`, which also settles an `unknown` message and teaches it SES's id. The region of the visible Message-ID is then the SNS topic's. A hard bounce or a `Reject` marks the message `bounced`; the push has the id `bounce:<message uuid>`, so a repeated notice adds none.
+- **Recipients that failed** stay with the message through every state. `refused` holds those the server turned down one by one, also when its final reply was lost. `status_detail` gets a line for each bounced recipient. A soft bounce or a complaint adds a line and leaves the message `sent`. A repeated notice adds nothing.
+- **Deleting** a conversation or a mailbox for good answers 409 while one of its messages is being handed to the mail server, because its record has to outlive the attempt. Only an attempt this process is making counts, not the stored `sending`, so a row left by a crash or a failed write can always be deleted. The purge waits in the same way.
 
 ## 7. HTTP API
 
@@ -242,7 +247,7 @@ The instance hands the request to that project's handler; the handler only ever 
 | `GET /messages/:uuid/document?images=1` | the HTML document for the frame (section 9) |
 | `GET /messages/:uuid/quote` | sanitized HTML for the composer |
 | `GET /messages/:uuid/raw`, `GET /attachments/:uuid` | downloads, streamed |
-| `POST /drafts`, `PUT/DELETE /drafts/:uuid` | `{ mailbox, from, to, cc, bcc, subject, html, reply_to_message?, forward_message?, revision }`; a stale `revision` is `409` |
+| `POST /drafts`, `PUT/DELETE /drafts/:uuid` | `{ mailbox, from, to, cc, bcc, subject, html, reply_to_message?, forward_message?, revision }`; a stale `revision` is `409`. Delete takes `{ revision, attachments }` |
 | `POST /drafts/:uuid/attachments`, `DELETE /drafts/:uuid/attachments/:uuid` | multipart, one file per request. A forward copies the original's attachments |
 | `POST /drafts/:uuid/send`, `POST /messages/:uuid/resend` | Send takes `{ revision, attachments }` with the attachment UUIDs in any order. A stale snapshot gives 409 while the message is a draft. See section 6 for replays and resend. |
 | `GET /contacts?q=` | addresses from the mailbox's own mail, most recent first |
@@ -252,7 +257,7 @@ Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance
 
 ### As built (B192c)
 
-`createInboxApi` registers one table of routes on both mounts. Reads need `inbox:get`; drafts, attachments, sending, "Send again" and `PATCH /threads` need `inbox:send`; mailbox changes and `DELETE /threads` need `inbox:manage`. Access is checked again after a body is read. An address another project holds is refused in the same synchronous turn as the write, so two projects cannot both claim it. Deletes of a mailbox, a draft or an attachment answer 204. Every answer is `no-store`. On the project mount `POST /mailboxes` always answers 403, and so does a `PUT` that names `aliases` or `catch_all_domain`, even unchanged. MCP offers none of these routes until Phase 2. The role editor lists the three permissions in a group of their own, and a new role starts without them.
+`createInboxApi` registers one table of routes on both mounts. Reads need `inbox:get`; drafts, attachments, sending, "Send again" and `PATCH /threads` need `inbox:send`; mailbox changes and `DELETE /threads` need `inbox:manage`. Access is checked again after a body is read. An address another project holds is refused in the same synchronous turn as the write, so two projects cannot both claim it. Deletes of a mailbox, a draft or an attachment answer 204, and 404 when repeated. `DELETE /drafts/:uuid` needs the body of a send, `{ revision, attachments }`, so nobody deletes a draft they have not seen: another revision or set of files is 409, compared in the same transaction, and a draft that is being sent or was sent is 404. `DELETE /threads` outside trash and spam is 409 and deletes none of the list; threads that are already gone are not an error, so a repeat answers 200 with `changed: 0`. "Send again" for a message that is `sent` is 409. Every answer is `no-store`. On the project mount `POST /mailboxes` always answers 403, and so does a `PUT` that names `address`, `aliases` or `catch_all_domain`, even unchanged and before anything is looked up, so the answer never tells what another project holds. MCP offers none of these routes until Phase 2. The role editor lists the three permissions in a group of their own, and a new role starts without them.
 
 ## 8. One installed app, one push subscription
 
@@ -295,8 +300,10 @@ Email HTML is hostile. Independent layers, any one of which holds alone against 
 
 ### As built (B192c)
 
-`src/inbox/render.ts` builds the document and the fragments for the composer.
+`src/inbox/render.ts` builds the document and the fragments for the composer. It never runs in the server: `src/inbox/renderer.ts` hands each message, quote, draft and signature to a child process, by the same `runChild` (`src/inbox/child.ts`) the parser uses.
 
+- **Limits:** 4 s and 256 MiB for each child, two at a time for the whole instance, and at most 5 s of waiting for a place. These places are apart from the parser's one, so opening mail never waits for intake or an import. In the worst case the inbox's children hold 1 GiB: two of 256 MiB and the parser's 512 MiB. The largest ordinary message (2 MB) takes about 0.2 s, and 4 s leaves room for a host that is twenty times slower. Two hostile messages opened together hold up a third for one deadline.
+- **When a limit is hit**, or the child crashes, the document shows a short notice and the message's text, escaped and without links, which takes one linear pass. A quote is then the text. A draft or signature is refused with 422, or 429 when no place was free, and nothing is stored: markup that was not cleaned is never used.
 - Every `<` that is only text is written as `&lt;`, so removing one element can never join its neighbours into a tag. An unfinished comment or tag at the end of a message is dropped. A message with more than 200,000 tags is shown as its plain text.
 - `http:` and protocol-relative images are requested over `https:`; the policy allows nothing else.
 - Quoted history at the end of a message (`blockquote`, Gmail, Yahoo, Proton and Tutanota wrappers, `>` lines in plain text) is folded into a `<details>`.

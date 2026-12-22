@@ -806,7 +806,16 @@ export async function runOpenApiContract(target: {
     await op("GET /api/inbox/contacts", { query: "?q=ana&limit=5" });
     const unused = (await op("POST /api/inbox/drafts", { body: { ...fields, uuid: null } })).body
       .data;
-    await op("DELETE /api/inbox/drafts/{uuid}", { params: { uuid: unused.uuid }, expect: 204 });
+    for (const [revision, expect] of [
+      [unused.revision + 1, 409],
+      [unused.revision, 204],
+    ] as const) {
+      await op("DELETE /api/inbox/drafts/{uuid}", {
+        params: { uuid: unused.uuid },
+        body: { revision, attachments: [] },
+        expect,
+      });
+    }
     await op("PATCH /api/inbox/threads", {
       body: { uuids: [sent.thread_uuid], read: true, starred: false, folder: "trash" },
     });

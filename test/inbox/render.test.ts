@@ -3,15 +3,20 @@
 import { expect, test } from "bun:test";
 // @ts-expect-error The corpus is plain JavaScript, shared with the Playwright specs.
 import { corpus } from "@/test/e2e/hostile-html.js";
-import { messageDocument, sanitizeFragment } from "@/inbox/render";
+import { documentBody, documentPage, sanitizeFragment } from "@/inbox/render";
 import { sesAcceptance } from "@/inbox/ses";
 import { asBody } from "@/test/read-body";
 
-const none = () => undefined;
 const page = async (html: string, images = false, text = "") =>
-  messageDocument({ html, text, images, inline: none }).text();
+  documentPage(documentBody({ html, text, inline: new Map() }), images).text();
 const body = (document: string) => document.slice(document.indexOf("<body>") + 6);
-const hostile = asBody<Array<string>>(Object.values(corpus).flat());
+/** Elements that join their neighbours into a tag when they are removed. */
+const joined = [
+  "<<!-- -->img src=x onerror=alert(1)>",
+  "<<svg></svg>img src=x onerror=alert(1)>",
+  "<p><<form></form>script>alert(1)</script>",
+];
+const hostile = [...asBody<Array<string>>(Object.values(corpus).flat()), ...joined];
 const RUNS =
   /^(?:script|iframe|frame|object|embed|base|meta|form|svg|math|link)(?: |$)| (?:on[a-z]+|srcdoc)=| \w+=\s*javascript:/i;
 /** Every element as a parser sees it: markup inside a style or a title is only text. */
@@ -30,9 +35,7 @@ function elements(html: string) {
   return found;
 }
 const policy = (images: boolean) =>
-  messageDocument({ html: "<p>x</p>", text: "", images, inline: none }).headers.get(
-    "content-security-policy",
-  ) ?? "";
+  documentPage("", images).headers.get("content-security-policy") ?? "";
 const nonce = (value: string) => /'nonce-([^']+)'/.exec(value)?.[1];
 
 test("nothing that runs survives, and cleaning again changes nothing", async () => {
@@ -44,6 +47,31 @@ test("nothing that runs survives, and cleaning again changes nothing", async () 
     const once = sanitizeFragment(html);
     expect(sanitizeFragment(once)).toBe(once);
   }
+});
+
+test("an element that cannot have content neither fails nor opens a quote", async () => {
+  for (const html of [
+    '<p>Hi</p><br class="gmail_quote"><p>there</p>',
+    '<p>Hi</p><img class="gmail_quote"><p>there</p>',
+    "<p>Hi</p><svg><title/></svg><p>there</p>",
+    "<p>Hi</p><svg><style/></svg><p>there</p>",
+  ]) {
+    const document = body(await page(html));
+    expect(document).toContain("<p>there</p>");
+    expect(document).not.toContain("<details");
+    expect(sanitizeFragment(html)).toContain("<p>there</p>");
+  }
+});
+
+test("links end before punctuation, and inline images are found in styles", async () => {
+  const text = body(await page("", false, "See (https://example.com/a?b=1). Or ana@example.net!"));
+  expect(text).toContain('(<a href="https://example.com/a?b=1"');
+  expect(text).toContain("</a>). Or <a");
+  const inline = new Map([["logo@x", "data:image/png;base64,AA=="]]);
+  const html = `<p style="background:url( 'cid:logo@x' )">a</p><p style="background:url(cid:other)">b</p>`;
+  const shown = documentBody({ html, text: "", inline });
+  expect(shown).toContain("data:image/png;base64,AA==");
+  expect(shown).toContain("background:none");
 });
 
 test("the document's policy: its own script by nonce, a sandbox, images only when asked", async () => {

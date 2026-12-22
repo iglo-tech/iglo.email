@@ -19,13 +19,18 @@ export function sesAcceptance(reply: string, host: string) {
   return sesId && region ? { sesId, visibleId: sesVisibleId(sesId, region) } : null;
 }
 
-function diagnostic(event: BounceEvent) {
+/** What one event says about its recipient, in words for the sender. */
+function note(event: BounceEvent) {
+  if (event.type === "complaint") {
+    return `${event.email}: reported this message as spam`;
+  }
   const meta: unknown = JSON.parse(event.meta);
   const codes = new Map<string, unknown>(
     meta && typeof meta === "object" ? Object.entries(meta) : [],
   );
-  const reason = codes.get("diagnostic_code") || codes.get("bounce_sub_type") || "Refused for good";
-  return `${event.email}: ${String(reason)}`;
+  const reason = codes.get("diagnostic_code") || codes.get("bounce_sub_type");
+  const text = String(reason || "no reason given").slice(0, 1000);
+  return `${event.email}: ${event.type === "hard" ? "" : "not delivered, a temporary problem: "}${text}`;
 }
 
 /**
@@ -51,21 +56,18 @@ export function claimSesNotice(
     const accepted = ses
       ? { sesId: ses.sesId, visibleId: sesVisibleId(ses.sesId, region) }
       : undefined;
-    const hard = events.filter((event) => event.type === "hard");
-    if (!hard.length && ses?.type !== "Reject") {
+    const notes = ses?.type === "Reject" ? ["Amazon SES rejected the message."] : events.map(note);
+    if (ses?.type !== "Reject" && !events.some((event) => event.type === "hard")) {
       // Whatever else it says, SES has the message.
-      inbox.settle(message.uuid, { status: "sent", ...accepted });
+      inbox.settle(message.uuid, { status: "sent", notes, ...accepted });
       return true;
     }
-    const detail = hard.length
-      ? hard.map(diagnostic).join("; ").slice(0, 1000)
-      : "Amazon SES rejected the message.";
-    const bounced = inbox.settle(message.uuid, { status: "bounced", detail, ...accepted });
+    const bounced = inbox.settle(message.uuid, { status: "bounced", notes, ...accepted });
     if (message.status !== "bounced") {
       inbox.push?.({
         id: `bounce:${bounced.uuid}`,
         title: `Not delivered: ${bounced.subject || "(no subject)"}`,
-        body: detail.slice(0, 200),
+        body: notes.join("; ").slice(0, 200),
         url: `/inbox/${inbox.slug}/t/${bounced.thread_uuid}`,
         tag: bounced.uuid,
         badge: inboxes.reduce((sum, item) => sum + item.unread(), 0),

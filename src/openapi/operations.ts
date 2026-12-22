@@ -1907,7 +1907,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:manage"],
     body: ref("InboxMailboxInput"),
-    errors: [400, 404, 409, 413],
+    errors: [400, 404, 409, 413, 422, 429],
     data: ref("InboxMailbox"),
   },
   {
@@ -2048,7 +2048,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxDraftInput"),
-    errors: [400, 404, 409, 413],
+    errors: [400, 404, 409, 413, 422, 429],
     data: ref("InboxDraft"),
   },
   {
@@ -2069,17 +2069,20 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxDraftUpdate"),
-    errors: [400, 404, 409, 413],
+    errors: [400, 404, 409, 413, 422, 429],
     data: ref("InboxDraft"),
   },
   {
     route: "DELETE /api/inbox/drafts/{uuid}",
     id: "deleteInboxDraft",
     tag: "Inbox",
-    summary: "Delete a draft and its attachments.",
+    summary: "Delete a draft and its attachments; 404 once it is deleted or sent.",
+    description:
+      "The body names the draft as the user saw it, as for sending: another revision or another set of attachments is 409 and nothing is deleted.",
     native: true,
     permissions: ["inbox:send"],
-    errors: [404],
+    body: ref("InboxDraftSend"),
+    errors: [400, 404, 409, 413],
     empty: true,
   },
   {

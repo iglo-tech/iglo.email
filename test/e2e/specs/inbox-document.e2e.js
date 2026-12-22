@@ -73,6 +73,8 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       `${origin}/api/instance/inbox/projects/main/messages/${uuid}/document${query}`;
 
     test.beforeAll(async () => {
+      // A whole instance starts here, and `test.setTimeout` above does not cover hooks.
+      test.setTimeout(120_000);
       server = spawn("bun", ["test/inbox/document-server.ts"], {
         cwd: root,
         stdio: ["pipe", "pipe", "inherit"],

@@ -1,0 +1,108 @@
+// Shows and cleans other people's markup in a child process (docs/design/16-inbox.md, section 9).
+import { deserialize, serialize } from "bun:jsc";
+import type { Clock } from "@/clock";
+import { childCommand, runChild } from "@/inbox/child";
+import type { ChildCommand } from "@/inbox/child";
+import {
+  documentBody,
+  documentPage,
+  fallbackBody,
+  sanitizeFragment,
+  textFragment,
+} from "@/inbox/render";
+import type { DocumentInput } from "@/inbox/render";
+import { HttpError } from "@/server/response";
+import { createByteGate } from "@/tx/gate";
+import type { ByteGate } from "@/tx/gate";
+
+export const renderArgument = "__inbox-render";
+/** Several times what the largest ordinary message takes: docs/perf/B192-inbox.md. */
+export const RENDER_DEADLINE_MS = 4000;
+const RENDER_CHILDREN = 2;
+const RENDER_WAIT_MS = 5000;
+const MAX_RSS_KIB = 256 * 1024;
+
+type Job = { kind: "document"; input: DocumentInput } | { kind: "fragment"; html: string };
+
+const isJob = (value: unknown): value is Job =>
+  !!value && typeof value === "object" && "kind" in value;
+
+export async function runRenderer() {
+  const job: unknown = deserialize(await Bun.stdin.bytes());
+  if (!isJob(job)) {
+    throw new Error("Invalid render job");
+  }
+  await Bun.write(
+    Bun.stdout,
+    job.kind === "document" ? documentBody(job.input) : sanitizeFragment(job.html),
+  );
+}
+
+if (import.meta.main) {
+  await runRenderer();
+}
+
+/** The process's own few places, apart from the parser's: opening mail never waits for intake. */
+export const createRenderSlots = (clock: Clock) =>
+  createByteGate({
+    clock,
+    maxBytes: RENDER_CHILDREN,
+    maxHolders: RENDER_CHILDREN,
+    waitMs: RENDER_WAIT_MS,
+  });
+
+export function createRenderer(options: {
+  clock: Clock;
+  slots: ByteGate;
+  command?: ChildCommand | undefined;
+}) {
+  const command = options.command ?? childCommand(renderArgument, "renderer.ts");
+  /** Null when the child did not finish; "busy" without a place for one in time. */
+  async function run(job: Job) {
+    const slot = await options.slots.acquire(1);
+    if (!slot) {
+      return "busy";
+    }
+    try {
+      return await runChild(command, serialize(job, { binaryType: "nodebuffer" }), {
+        clock: options.clock,
+        deadlineMs: RENDER_DEADLINE_MS,
+        maxRssKiB: MAX_RSS_KIB,
+      });
+    } finally {
+      slot.release();
+    }
+  }
+  const fragment = async (html: string) => {
+    const clean = html.trim() ? await run({ kind: "fragment", html }) : "";
+    return clean === null || typeof clean === "string" ? clean : new TextDecoder().decode(clean);
+  };
+  return {
+    /** The message's document; its text alone when that cannot be made in time. */
+    async document(input: DocumentInput, images: boolean) {
+      const body = await run({ kind: "document", input });
+      const done = body && body !== "busy" && body.length ? body : fallbackBody(input.text);
+      return documentPage(done, images);
+    },
+    /** A message to quote in an answer, by the same rule. */
+    async quote(html: string, text: string) {
+      const clean = await fragment(html);
+      return clean === "busy" ? textFragment(text) : clean || textFragment(text);
+    },
+    /** Markup written here, which is refused rather than kept uncleaned. */
+    async written(html: string) {
+      const clean = await fragment(html);
+      if (clean === "busy") {
+        throw new HttpError(429, "Too many messages are being saved or opened. Try again.");
+      }
+      if (clean === null) {
+        throw new HttpError(
+          422,
+          "This text could not be processed. Remove some of its formatting and try again.",
+        );
+      }
+      return clean;
+    },
+  };
+}
+export type Renderer = ReturnType<typeof createRenderer>;
