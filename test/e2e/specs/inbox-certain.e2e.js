@@ -235,7 +235,7 @@ test("indentation changed in code in another window is a question", async ({ pag
   });
   await send(panel);
   const notice = panel.getByRole("alert");
-  await expect(notice).toContainText("changed in another window");
+  await expect(notice).toContainText("changed somewhere else");
   await expect(notice).toContainText("only formatting or line breaks differ");
   expect(await outbound(server, "Script")).toMatchObject([{ status: "draft" }]);
 });
@@ -248,7 +248,7 @@ test("a line break changed in code isn't overwritten by a new subject", async ({
   const theirs = CODE.replace("commit()\n    notify()", "commit() notify()");
   await server.mock("editDraft", { slug: "acme", uuid, subject: "Lines", html: theirs });
   await subject(panel).fill("Lines again");
-  await expect(panel.getByRole("alert")).toContainText("changed in another window");
+  await expect(panel.getByRole("alert")).toContainText("changed somewhere else");
   expect(await outbound(server, "Lines")).toMatchObject([{ html: theirs }]);
 });
 
@@ -472,4 +472,64 @@ test("signed out on a full device, the window can stay open with its text", asyn
   await subject(panel).fill("Session over, back again");
   await saved(panel);
   expect(await outbound(server, "Session over, back again")).toHaveLength(1);
+});
+
+test("a file that wasn't attached is asked about until the writer decides", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Price list");
+  await saved(panel);
+  await page.route("**/attachments", broken);
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText("plan.txt");
+  await expect(panel.getByRole("progressbar")).toHaveCount(0);
+  // A reload with the composer open, and closing it, keep the question.
+  await page.reload();
+  const notice = panel.getByRole("alert");
+  await expect(notice).toContainText(
+    "plan.txt isn't attached. Attach it again, or send without it.",
+  );
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await page.getByRole("link", { name: "Drafts" }).click();
+  await row(page, "Price list").getByRole("link").click();
+  await expect(notice).toContainText("plan.txt isn't attached");
+  await send(panel);
+  await expect(state(panel)).toHaveText("Not sent");
+  expect(await outbound(server, "Price list")).toMatchObject([{ status: "draft" }]);
+  await page.unroute("**/attachments");
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(notice).toHaveCount(0);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Price list")).toMatchObject([{ files: ["plan.txt"] }]);
+});
+
+test("deleting what was written asks first", async ({ page, server }) => {
+  const panel = await startMessage(page, "Written twice");
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, "Written twice");
+  await server.mock("deleteDraft", { slug: "acme", uuid });
+  await send(panel);
+  const remove = panel.getByRole("button", { name: "Delete what I wrote" });
+  const dialog = page.getByRole("alertdialog");
+  await remove.click();
+  await expect(dialog).toContainText("You can't get it back");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await remove.click();
+  await dialog.getByRole("button", { name: "Delete text" }).click();
+  await expect(panel).toHaveCount(0);
+});
+
+test("a draft that couldn't be deleted isn't called not sent", async ({ page }) => {
+  const panel = await startMessage(page, "Stays");
+  await saved(panel);
+  await page.route("**/drafts/*", (route) =>
+    route.request().method() === "DELETE" ? broken(route) : route.fallback(),
+  );
+  await panel.getByRole("button", { name: "Delete draft" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete draft" }).click();
+  await expect(panel.getByRole("alert")).toContainText("The draft wasn't deleted");
+  await expect(state(panel)).toHaveText("Needs your attention");
 });

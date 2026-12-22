@@ -152,7 +152,8 @@ body {
 /* The quote as a mail program shows it: without the app's own styles, and with the server's bar. */
 .quoted-text {
   overflow-x: auto;
-  overflow-wrap: anywhere;
+  /* Not "anywhere", which lets a narrow table break its numbers. */
+  overflow-wrap: break-word;
 }
 .quoted-text * {
   all: revert;

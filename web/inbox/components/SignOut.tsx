@@ -52,8 +52,8 @@ export function SignOut() {
         onClose={() => setAsking(false)}
         onConfirm={() => signOut(dropPush)}
       >
-        The server couldn't be told to stop notifications to this device. They're turned off in this
-        browser instead, and the device may stay in your list for a while.
+        We couldn't reach the server to turn off notifications for this device. If you sign out
+        anyway, this browser stops showing them, but the device may stay in your list for a while.
       </ConfirmDialog>
     </>
   );

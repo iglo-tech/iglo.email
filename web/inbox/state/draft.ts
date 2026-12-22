@@ -56,7 +56,10 @@ export interface DraftState {
   readonly replyTo: string | null;
   readonly forward: string | null;
   readonly attachments: ReadonlyArray<Attachment>;
-  /** Files of the deleted draft this one replaces: attached again, or left out by the writer. */
+  /**
+   * Files that belong to this draft and aren't attached: the upload failed before the composer was
+   * closed, or the draft they were in was deleted. The writer adds them again or goes without them.
+   */
   readonly missing: ReadonlyArray<string>;
   readonly uploads: ReadonlyArray<Upload>;
   readonly save: SaveState;
@@ -137,6 +140,8 @@ const isPlain = (html: string): boolean => /^<p>(?:[^<]|<br>)*<\/p>$/.test(html)
 
 const isSameText = (mine: string, sent: string): boolean =>
   canonicalHtml(mine) === canonicalHtml(sent) || (isPlain(sent) && textOf(mine) === textOf(sent));
+
+const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 const idsOf = (files: ReadonlyArray<Attachment>) => files.map((file) => file.uuid);
 
@@ -237,6 +242,7 @@ export class DraftSession {
   readonly #onPageHide = (event: PageTransitionEvent): void => {
     this.keepLocally();
     if (!event.persisted) {
+      this.#rememberFiles(true);
       // At once, so a reloaded page finds the copy free.
       this.#unlock();
     }
@@ -463,7 +469,7 @@ export class DraftSession {
       this.#set({
         save: "refused",
         saveError: isStorageWorking()
-          ? `${errorText(error)} What you wrote is kept on this device.`
+          ? `${sentence(errorText(error))} What you wrote is kept on this device.`
           : errorText(error),
       });
     }
@@ -536,7 +542,7 @@ export class DraftSession {
     }
   }
 
-  /** The files a deleted draft had, by name. */
+  /** The files that would be gone if this draft went on as a new one, by name. */
   lostFiles(): ReadonlyArray<string> {
     const { missing, attachments, uploads } = this.#state;
     return [
@@ -566,16 +572,24 @@ export class DraftSession {
   /** Lets go of what is only here. The server isn't asked for anything. */
   dropText(): void {
     this.#forgetCopy();
+    this.#set({ uploads: [] });
     this.#setMissing([]);
     this.#stop();
   }
 
   #setMissing(missing: ReadonlyArray<string>): void {
-    rememberMissing(this.ref, missing);
     this.#set({ missing });
+    this.#rememberFiles();
   }
 
-  /** The writer chose to go on without the files a deleted draft had. */
+  /** So files that didn't get there are still asked about when the draft is opened again. */
+  #rememberFiles(isLeaving = false): void {
+    const { missing, uploads } = this.#state;
+    const lost = uploads.filter((file) => isLeaving || file.error).map((file) => file.name);
+    rememberMissing(this.ref, [...missing, ...lost]);
+  }
+
+  /** The writer chose to go on without these files. */
   goWithoutMissing(): void {
     this.#setMissing([]);
   }
@@ -629,7 +643,9 @@ export class DraftSession {
         error: isTooBig ? "Too big: attachments can be 25 MB together" : null,
       };
       this.#set({ uploads: [...uploads, upload] });
-      if (!isTooBig) {
+      if (isTooBig) {
+        this.#rememberFiles();
+      } else {
         this.#track(this.#upload(id, file));
       }
     }
@@ -639,6 +655,9 @@ export class DraftSession {
     this.#set({
       uploads: this.#state.uploads.map((item) => (item.id === id ? { ...item, ...change } : item)),
     });
+    if (change.error) {
+      this.#rememberFiles();
+    }
   }
 
   async #upload(id: string, file: File): Promise<void> {
@@ -686,6 +705,7 @@ export class DraftSession {
   dropUpload(id: string): void {
     this.#uploads.get(id)?.abort();
     this.#set({ uploads: this.#state.uploads.filter((item) => item.id !== id) });
+    this.#rememberFiles();
   }
 
   removeAttachment(uuid: string): void {

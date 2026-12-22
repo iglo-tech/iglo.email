@@ -57,7 +57,7 @@ function closedText(
     return {
       title: `Not attached: ${lost.join(", ")}`,
       description: isSaved
-        ? "The rest of your draft is saved."
+        ? "The rest of your draft is saved. Open it to attach the file again."
         : "The rest of your draft isn't saved yet.",
       variant: "error" as const,
     };
@@ -113,7 +113,7 @@ function QuotedText({
   return (
     <section aria-label="Quoted text" className="border-t border-kumo-line px-4 py-3 md:px-6">
       <div className="flex items-center justify-between gap-3 text-sm text-kumo-subtle">
-        <span>Quoted text, sent as it is</span>
+        <span>Quoted text, sent as shown (pictures are left out)</span>
         {button("Remove quoted text", onRemove)}
       </div>
       <div
@@ -146,13 +146,13 @@ export function Composer({
     return () => {
       const { uploads } = opened.state();
       if (uploads.some((upload) => !upload.error)) {
-        toasts.add({ title: "Finishing the upload…", description: "Your draft is kept." });
+        toasts.add({ title: "Still uploading your file", description: "Keep this page open." });
       }
       void opened.close().then((result) => {
         if (result === "changed") {
           toasts.add({
             title: "Draft kept",
-            description: "It was changed in another window.",
+            description: "It was changed somewhere else.",
           });
         } else if (result === "unsure") {
           toasts.add({
@@ -722,11 +722,16 @@ function ComposerForm({
               <div className="px-4 pt-3 md:px-6" role="alert">
                 <Banner
                   variant="alert"
-                  title="Files are missing from this draft"
+                  title={
+                    missing.length === 1
+                      ? "A file is missing from this draft"
+                      : "Files are missing from this draft"
+                  }
                   description={
                     <div>
-                      The deleted draft had: {missing.join(", ")}. Attach them again, or go on
-                      without them.
+                      {missing.length === 1
+                        ? `${missing.join("")} isn't attached. Attach it again, or send without it.`
+                        : `These aren't attached: ${missing.join(", ")}. Attach them again, or send without them.`}
                       <div className="mt-2">
                         <Button
                           size="sm"
@@ -736,7 +741,9 @@ function ComposerForm({
                             trySend();
                           }}
                         >
-                          Send without these files
+                          {missing.length === 1
+                            ? "Send without this file"
+                            : "Send without these files"}
                         </Button>
                       </div>
                     </div>
@@ -953,6 +960,7 @@ function ConflictBanner({
 }) {
   const { closeCompose } = usePlace();
   const isStoring = useIsStorageWorking();
+  const [isAsking, setAsking] = useState(false);
   const { sentAs } = state;
   const isGone = state.conflict === "gone";
   const theirs = state.conflict === "gone" ? null : state.conflict;
@@ -967,7 +975,7 @@ function ConflictBanner({
             ? "This draft was already sent from another window"
             : isGone
               ? "This draft was already sent or deleted"
-              : "This draft was changed in another window"
+              : "This draft was changed somewhere else"
         }
         description={
           <div>
@@ -987,9 +995,13 @@ function ConflictBanner({
               ? lostFiles.length > 0
                 ? `What you wrote is still here. These files are lost: ${lostFiles.join(", ")}.`
                 : `What you wrote is still here${sentAs ? " and wasn't sent" : ""}. A new draft keeps the text, but not the files.`
-              : "Choose which text to keep. The other one is lost. Files stay as they are."}
+              : "Below is the other version. Which do you want? The one you don't choose is lost. Attached files stay."}
             {theirs && (
-              <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
+              <blockquote
+                aria-label="Other version"
+                className="my-2 border-l-2 border-kumo-line pl-3"
+              >
+                <span className="block text-xs text-kumo-subtle">Other version</span>
                 <strong className="block">{theirs.subject || "(no subject)"}</strong>
                 <span className="line-clamp-3">
                   {textOf(splitQuote(theirs.html).own) || "(empty)"}
@@ -1020,10 +1032,7 @@ function ConflictBanner({
                     size="sm"
                     variant="ghost"
                     className="max-md:h-11"
-                    onClick={() => {
-                      session.dropText();
-                      closeCompose();
-                    }}
+                    onClick={() => setAsking(true)}
                   >
                     Delete what I wrote
                   </Button>
@@ -1031,7 +1040,7 @@ function ConflictBanner({
               ) : (
                 <>
                   <Button size="sm" className="max-md:h-11" onClick={() => void session.keepMine()}>
-                    Keep what I have here
+                    Keep the text on this screen
                   </Button>
                   <Button
                     size="sm"
@@ -1046,6 +1055,19 @@ function ConflictBanner({
           </div>
         }
       />
+      <ConfirmDialog
+        isOpen={isAsking}
+        title="Delete what you wrote?"
+        confirm="Delete text"
+        isDestructive
+        onClose={() => setAsking(false)}
+        onConfirm={() => {
+          session.dropText();
+          closeCompose();
+        }}
+      >
+        You can't get it back.
+      </ConfirmDialog>
     </div>
   );
 }

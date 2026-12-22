@@ -67,7 +67,7 @@ export const storedCopies = (): Array<StoredCopy> =>
 
 /** Whether closing the window would lose something that was written, also in a closed composer. */
 export const hasUnkeptCopies = (): boolean =>
-  unkeptKeys(PREFIX).some((key) => readCopy(key)?.touched);
+  unkeptKeys(PREFIX).some((key) => readCopy(key)?.touched) || unkeptKeys(MISSING).length > 0;
 
 /** Copies whose editor is in this window. A browser that denies storage can deny locks too. */
 const claimed = new Set<string>();

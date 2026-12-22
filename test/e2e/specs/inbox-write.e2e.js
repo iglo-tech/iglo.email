@@ -485,7 +485,7 @@ test.describe("on a phone", () => {
     };
     await toTheEnd();
     await send.tap();
-    await expect(notice).toContainText("changed in another window");
+    await expect(notice).toContainText("changed somewhere else");
     await expect(notice).toBeInViewport({ ratio: 1 });
     await expect(about).toBeFocused();
     await expect(panel.getByTestId("save-state")).toHaveText("Not sent");

@@ -59,9 +59,15 @@ export function listPath(list: ListRef): string {
 
 export const threadPath = (thread: ItemRef): string => `/${thread.slug}/t/${thread.uuid}`;
 
+/** Settings belong to no project, and `_` can't be the name of one. */
+const isSettings = (pathname: string): boolean => pathname.startsWith("/_/");
+
 export const settingsPath = (section = "mailboxes"): string => `/_/settings/${section}`;
 
 function readList(pathname: string, params: URLSearchParams): ListRef {
+  if (isSettings(pathname)) {
+    return inboxOf(null);
+  }
   const [, scope = "", name = ""] = pathname.split("/");
   const q = params.get("q")?.trim();
   const mailbox = params.get("mailbox");
@@ -116,7 +122,8 @@ export function usePlace() {
       params.set("compose", `${draft.slug}/${draft.uuid}`);
     }
     const search = params.toString().replace("%2F", "/");
-    return location.pathname + (search ? `?${search}` : "");
+    // Settings have no place for a composer. Closing it leads back to them.
+    return (isSettings(location.pathname) ? "/" : location.pathname) + (search ? `?${search}` : "");
   };
 
   return {

@@ -6,6 +6,7 @@ import {
   conversation,
   expect,
   openInbox,
+  PHONE,
   quoted,
   row,
   saved,
@@ -17,13 +18,13 @@ const table =
 const original = `<p>Our prices:</p>${table}<ol start="3"><li>Breakfast is <b>included</b></li></ol>`;
 
 /** A conversation whose only message has a table, opened with a reply or a forward to it. */
-async function answer(page, server, how = "Reply") {
+async function answer(page, server, how = "Reply", html = original) {
   const { thread } = await server.mock("deliver", {
     slug: "acme",
     from: { name: "Ida Berg", address: "ida@fjord.example" },
     subject: "Prices",
     text: "Our prices",
-    html: `${original}<img src="https://track.example.com/open.gif" alt="">`,
+    html: `${html}<img src="https://track.example.com/open.gif" alt="">`,
   });
   await openInbox(page, `/acme/t/${thread}`);
   await conversation(page).getByRole("button", { name: how, exact: true }).last().click();
@@ -156,19 +157,19 @@ test("a quote changed or removed elsewhere is a question that names it", async (
   };
   const question = panel.getByRole("alert");
   await change("<td>120</td>", "<td>140</td>");
-  await expect(question).toContainText("changed in another window");
+  await expect(question).toContainText("changed somewhere else");
   await expect(question).toContainText("Single 140");
   await panel.getByRole("button", { name: "Use the other version" }).click();
   await expect(quoted(panel).getByRole("cell")).toHaveText(["Single", "140"]);
 
   await change('colspan="2"', 'colspan="3"');
-  await expect(question).toContainText("changed in another window");
-  await panel.getByRole("button", { name: "Keep what I have here" }).click();
+  await expect(question).toContainText("changed somewhere else");
+  await panel.getByRole("button", { name: "Keep the text on this screen" }).click();
   await saved(panel);
   await change(/<div data-quote="">.*<\/div>$/s, "");
   await expect(question).toContainText("Quoted text: removed");
   expect(await written(server, "Same words")).toMatchObject([{ status: "draft" }]);
-  await panel.getByRole("button", { name: "Keep what I have here" }).click();
+  await panel.getByRole("button", { name: "Keep the text on this screen" }).click();
   await expect(quoted(panel).getByRole("cell")).toHaveText(["Single", "140"]);
   await saved(panel);
   expect((await written(server, "Same words"))[0].html).toContain("<td>140</td>");
@@ -226,4 +227,41 @@ test("a pasted table keeps its cells and rows apart", async ({ page, context, se
   await expect(editBox(panel).locator("> p", { hasText: "Mon" })).toHaveText("Mon | 10:00");
   await expect(editBox(panel).locator("> p", { hasText: "Tue" })).toHaveText("Tue | 11:30");
   await expect(editBox(panel).locator("strong", { hasText: "11:30" })).toBeVisible();
+});
+
+const line = (tag, cells) => `<tr>${cells.map((cell) => `<${tag}>${cell}</${tag}>`).join("")}</tr>`;
+
+test.describe("on a phone", () => {
+  test.use({ viewport: PHONE, hasTouch: true, isMobile: true });
+
+  test("an invoice in a quote keeps its numbers whole", async ({ page, server }) => {
+    const invoice = `<table border="1"><tbody>${[
+      line("th", ["Description", "Quantity", "Net price", "VAT", "Total"]),
+      line("td", [
+        "Website maintenance and hosting for the whole year",
+        "12",
+        "1250.00",
+        "23%",
+        "18450.00",
+      ]),
+      line("td", [
+        "Photography at the harbour, two days with an assistant",
+        "1",
+        "1000.00",
+        "23%",
+        "1230.00",
+      ]),
+    ].join("")}</tbody></table>`;
+    const panel = await answer(page, server, "Reply", invoice);
+    await expect(quoted(panel)).toContainText("18450.00");
+    const broken = await quoted(panel).evaluate((element) =>
+      [...element.querySelectorAll("th, td")].flatMap((cell) => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const lines = new Set([...range.getClientRects()].map(({ top }) => Math.round(top)));
+        return !cell.textContent.includes(" ") && lines.size > 1 ? [cell.textContent] : [];
+      }),
+    );
+    expect(broken).toEqual([]);
+  });
 });

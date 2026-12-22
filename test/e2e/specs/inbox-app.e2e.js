@@ -308,7 +308,7 @@ test("signing out ends notifications here first", async ({ page, context, server
   await page.route("**/push/subscriptions/*", (route) => route.abort());
   await page.getByRole("button", { name: "Sign out" }).click();
   const question = page.getByRole("alertdialog");
-  await expect(question).toContainText("couldn't be told to stop notifications");
+  await expect(question).toContainText("couldn't reach the server to turn off notifications");
   expect(await subscription(page)).not.toBeNull();
   await question.getByRole("button", { name: "Sign out anyway" }).click();
   await expect(page).toHaveURL(/instance\/login/);
@@ -581,4 +581,23 @@ test("a signature is saved again when the server was busy", async ({ page, serve
   await server.mock("fail", { path: "/mailboxes/", method: "PUT", status: 429, times: 2 });
   await save.click();
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+});
+
+test("Compose works from Settings and leads back there", async ({ page }) => {
+  const requests = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  await openInbox(page, "/_/settings/mailboxes");
+  const start = page.getByRole("button", { name: "Compose" });
+  await start.click();
+  const panel = page.getByRole("region", { name: "New message" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("combobox", { name: "To", exact: true })).toBeFocused();
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(page).toHaveURL(/\/_\/settings\/mailboxes$/);
+  await page.keyboard.press("c");
+  await expect(panel).toBeVisible();
+  await expect(page.getByText("Add a mailbox first")).toHaveCount(0);
+  expect(requests.filter((path) => path.includes("/projects/_/"))).toEqual([]);
 });

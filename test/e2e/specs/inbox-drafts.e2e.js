@@ -62,7 +62,7 @@ test("a draft changed elsewhere asks which version to keep", async ({ page, serv
   await server.mock("editDraft", theirs);
   await page.keyboard.type(", mine");
   const question = panel.getByRole("alert");
-  await expect(question).toContainText("changed in another window");
+  await expect(question).toContainText("changed somewhere else");
   await expect(question).toContainText("Theirs");
   await expect(panel.getByTestId("save-state")).toHaveText("Not saved");
   expect((await outbound(server, "Two windows"))[0].html).toBe("<p>Theirs</p>");
@@ -74,7 +74,7 @@ test("a draft changed elsewhere asks which version to keep", async ({ page, serv
   await panel.getByRole("textbox", { name: "Message" }).click();
   await page.keyboard.type("Mine wins ");
   await expect(question).toContainText("Theirs again Twice");
-  await question.getByRole("button", { name: "Keep what I have here" }).click();
+  await question.getByRole("button", { name: "Keep the text on this screen" }).click();
   await saved(panel);
   expect((await outbound(server, "Two windows"))[0].html).toContain("Mine wins");
 });
@@ -92,10 +92,10 @@ test("what another window changed is never sent unseen", async ({ page, server }
   });
   await panel.getByRole("button", { name: "Send" }).click();
   const question = panel.getByRole("alert");
-  await expect(question).toContainText("changed in another window");
+  await expect(question).toContainText("changed somewhere else");
   await expect(question).toContainText("Confidential");
   expect(await outbound(server, "Private")).toMatchObject([{ status: "draft" }]);
-  await question.getByRole("button", { name: "Keep what I have here" }).click();
+  await question.getByRole("button", { name: "Keep the text on this screen" }).click();
   await expect(question).toHaveCount(0);
   await saved(panel);
 
@@ -169,7 +169,7 @@ test("only a link changed in another window is a question too", async ({ page, s
   expect(html).not.toBe(draft.html);
   await server.mock("editDraft", { slug: "acme", uuid: draft.uuid, subject: "Same words", html });
   await panel.getByRole("button", { name: "Send" }).click();
-  await expect(panel.getByRole("alert")).toContainText("changed in another window");
+  await expect(panel.getByRole("alert")).toContainText("changed somewhere else");
   expect((await outbound(server, "Same words"))[0].status).toBe("draft");
 });
 
@@ -231,7 +231,7 @@ test("a repeated first save never overwrites what another device wrote", async (
   await answer;
   await again.goto(address);
   const question = composer(again).getByRole("alert");
-  await expect(question).toContainText("changed in another window");
+  await expect(question).toContainText("changed somewhere else");
   await expect(question).toContainText("Finished on the desktop");
   expect(await outbound(server, "Rough note")).toMatchObject([{ status: "draft", html }]);
   await composer(again).getByRole("button", { name: "Send" }).click();
@@ -253,7 +253,7 @@ test("a line or an empty paragraph from another window is a question too", async
     html: `${draft.html}<hr><p></p>`,
   });
   await panel.getByRole("button", { name: "Send" }).click();
-  await expect(panel.getByRole("alert")).toContainText("changed in another window");
+  await expect(panel.getByRole("alert")).toContainText("changed somewhere else");
   expect((await outbound(server, "Layout"))[0].status).toBe("draft");
 });
 
@@ -478,10 +478,10 @@ test("a draft that takes over from a deleted one has no files, and says which", 
   await expect(copy.getByTestId("save-state")).toHaveText("Not sent");
   // Attaching one again leaves the question about the other.
   await copy.locator('input[type="file"]').setInputFiles(oneFile);
-  await expect(notice).toContainText("The deleted draft had: signed-offer.pdf.");
+  await expect(notice).toContainText("signed-offer.pdf isn't attached.");
   await copy.getByRole("button", { name: "Send", exact: true }).click();
   expect(await outbound(server, "Fwd: my version again")).toMatchObject([{ status: "draft" }]);
-  await copy.getByRole("button", { name: "Send without these files" }).click();
+  await copy.getByRole("button", { name: "Send without this file" }).click();
   await expect(page.getByText("Message sent")).toBeVisible();
   expect(await outbound(server, "Fwd: my version again")).toMatchObject([
     { status: "sent", files: ["plan.txt"] },
@@ -511,7 +511,7 @@ test("an unused forward that may exist is compared before it is saved over", asy
   await page.reload();
   const panel = composer(page, "Forward");
   const question = panel.getByRole("alert");
-  await expect(question).toContainText("changed in another window");
+  await expect(question).toContainText("changed somewhere else");
   await expect(question).toContainText("Bcc: boss@example.com");
   await addRecipient(panel, "To", "ida@fjord.example");
   await panel.getByRole("button", { name: "Send" }).click();
@@ -569,7 +569,7 @@ test("a file still on its way when the draft is closed is finished or reported",
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await upload.isAsked;
   await closeDraft(panel);
-  await expect(page.getByText("Finishing the upload…")).toBeVisible();
+  await expect(page.getByText("Still uploading your file")).toBeVisible();
   await expect(page.getByText("Draft saved")).toHaveCount(0);
   // The page still warns, though the composer is gone.
   const warned = page.waitForEvent("dialog");
@@ -669,9 +669,9 @@ test("answering a question and repeating a save never delete a file", async ({ p
   await server.mock("editDraft", { slug: "acme", uuid, subject: "Late file", html: "<p>B</p>" });
   await page.keyboard.type(", mine");
   const question = panel.getByRole("alert");
-  await expect(question).toContainText("changed in another window");
+  await expect(question).toContainText("changed somewhere else");
   await server.mock("attach", { slug: "acme", uuid, filename: "late.pdf" });
-  await question.getByRole("button", { name: "Keep what I have here" }).click();
+  await question.getByRole("button", { name: "Keep the text on this screen" }).click();
   await saved(panel);
   await expect(panel.getByRole("button", { name: "Remove late.pdf" })).toBeVisible();
 
@@ -691,7 +691,7 @@ test("answering a question and repeating a save never delete a file", async ({ p
   await expect.poll(async () => (await outbound(server, "Late file")).length).toBe(1);
   const { uuid: next } = (await outbound(server, "Late file"))[0];
   await server.mock("attach", { slug: "acme", uuid: next, filename: "later.pdf" });
-  await panel.getByRole("button", { name: "Send without these files" }).click();
+  await panel.getByRole("button", { name: "Send without this file" }).click();
   await expect(question).toContainText("You haven't seen: later.pdf");
   expect(await outbound(server, "Late file")).toMatchObject([
     { status: "draft", files: ["later.pdf"] },
@@ -728,10 +728,10 @@ test("two windows on one draft keep their own copies", async ({ page, context, s
   await page.getByRole("link", { name: "Drafts" }).click();
   await row(page, "Notes from A").getByRole("link").click();
   const question = panel.getByRole("alert");
-  await expect(question).toContainText("changed in another window");
+  await expect(question).toContainText("changed somewhere else");
   await expect(question).toContainText("Notes from A");
   await expect(panel.getByRole("textbox", { name: "Subject" })).toHaveValue("Device-only notes");
-  await question.getByRole("button", { name: "Keep what I have here" }).click();
+  await question.getByRole("button", { name: "Keep the text on this screen" }).click();
   await saved(panel);
   expect(await outbound(server, "Device-only notes")).toHaveLength(1);
   expect(await copies(page)).toEqual([]);
@@ -769,7 +769,7 @@ test("of several leftovers one is saved and the others are questions", async ({
   await expect.poll(async () => (await copies(again)).length).toBe(1);
   await again.goto(address);
   const later = composer(again);
-  await expect(later.getByRole("alert")).toContainText("changed in another window");
+  await expect(later.getByRole("alert")).toContainText("changed somewhere else");
   await expect(later.getByRole("alert")).toContainText("From the second");
   await expect(later.getByRole("textbox", { name: "Subject" })).toHaveValue("From the first");
 });
@@ -795,7 +795,7 @@ test("a leftover of a draft deleted elsewhere is offered as text without files",
   await again.goto(address);
   const later = composer(again);
   await later.getByRole("button", { name: "Keep as a new draft" }).click();
-  await expect(later.getByRole("alert")).toContainText("The deleted draft had: plan.txt.");
+  await expect(later.getByRole("alert")).toContainText("plan.txt isn't attached.");
   await expect.poll(async () => (await outbound(server, "Orphan, longer")).length).toBe(1);
 });
 
@@ -816,7 +816,7 @@ test("deleting asks again when the draft changed elsewhere", async ({ page, serv
   await expect(notice).toBeInViewport({ ratio: 0.99 });
   await server.mock("editDraft", { slug: "acme", uuid, subject: "Rescued", html: "<p>Keep</p>" });
   await erase();
-  await expect(notice).toContainText("changed in another window");
+  await expect(notice).toContainText("changed somewhere else");
   expect(await outbound(server, "Rescued")).toHaveLength(1);
   await erase();
   await expect(page.getByText("Draft deleted")).toBeVisible();
@@ -843,7 +843,7 @@ for (const [way, leave] of Object.entries(waysOut)) {
     await panel.getByRole("textbox", { name: "Message" }).focus();
     await leave(page, panel);
     await expect(panel).toHaveCount(0);
-    await expect(page.getByText("Finishing the upload…")).toBeVisible();
+    await expect(page.getByText("Still uploading your file")).toBeVisible();
     await expect(page.getByText("Draft saved")).toHaveCount(0);
     upload.release();
     await expect(page.getByText("Draft saved")).toBeVisible();
@@ -897,7 +897,7 @@ test.describe("on a phone", () => {
     ]);
     await upload.isAsked;
     await panel.getByRole("button", { name: "Close and keep the draft" }).click();
-    await isWhole("Finishing the upload…");
+    await isWhole("Still uploading your file");
     upload.release();
     await isWhole("Not attached: a-rather-long-name");
     await openInbox(page, "/acme/t/acme-newsletter");
@@ -926,7 +926,9 @@ test("a busy server is asked again, and a refused text stays on the device", asy
   await answerWith(422, 99);
   await page.keyboard.type("Refused ");
   await expect(panel.getByTestId("save-state")).toHaveText("Not saved");
-  await expect(panel.getByRole("alert")).toContainText("What you wrote is kept on this device");
+  await expect(panel.getByRole("alert")).toContainText(
+    /[.] What you wrote is kept on this device[.]/,
+  );
   await closeDraft(panel);
   await expect(page.getByText("The server didn't take it")).toBeVisible();
   await page.reload();
