@@ -1427,8 +1427,7 @@ Work in the AWS console, in the receiving region.
          "Sid": "ListInboundMail",
          "Effect": "Allow",
          "Action": "s3:ListBucket",
-         "Resource": "arn:aws:s3:::example-inbound-mail",
-         "Condition": { "StringEquals": { "s3:prefix": "inbound/" } }
+         "Resource": "arn:aws:s3:::example-inbound-mail"
        },
        {
          "Sid": "ReadAndDeleteInboundMail",
@@ -1441,7 +1440,11 @@ Work in the AWS console, in the receiving region.
    ```
 
    These three are everything iglo.email asks of S3. **Check connection** lists the prefix and reads
-   one object, so it needs no more. iglo.email never writes to the bucket.
+   one object, so it needs no more. iglo.email never writes to the bucket. Do not limit
+   `s3:ListBucket` to the prefix: S3 reports a missing message as missing (`404`) only to a user who
+   may list the bucket, and as forbidden (`403`) otherwise
+   ([GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)), and a request for
+   one message carries no prefix to compare.
 
 ### 4. iglo.email: settings and mailboxes
 
@@ -1617,8 +1620,9 @@ server name and app password. **Keep the old account open and paid until the las
 12. Keep the old account open for at least two weeks. Some servers keep the old MX longer than its TTL,
     and mail from other customers of the old host may still be delivered inside it.
 13. **Import again** from every old mailbox, with the same form. It adds only what is missing and does not
-    duplicate, also for messages that arrived here through SES. One exception: a message you have
-    deleted here for good comes back if the old account still has it.
+    duplicate, also for messages that arrived here through SES. **A repeated import
+    brings back imported mail that you deleted here for good in the meantime**, if the old account still
+    has it. So do not clean up the imported mail until the last import is done.
 14. Repeat until an import finds nothing new for a week. Then import a last time, check the counts, take a
     backup and verify it.
 15. Only then: revoke the app passwords, raise the MX TTL again, remove the old host's `include:` from SPF
@@ -1629,8 +1633,8 @@ server name and app password. **Keep the old account open and paid until the las
 
 **Roll back.** At any time before point 15, put the old MX records back. Mail returns to the old host
 as the caches expire, within minutes at a TTL of 300. Leave the receipt rule, the topic and the
-settings on for two more weeks, because some mail still comes this way. Messages that already
-arrived here stay here. Nothing copies them back to the old host, so forward what you need.
+settings on for two more weeks, because some mail still comes this way. **Mail
+that arrived here is not copied back to the old host.** It stays here, so forward what you need.
 
 ### 8. Import from Gmail
 
@@ -1685,8 +1689,7 @@ warnings appear only when something needs you:
 - **"… late and not delivered yet"**: messages that were not delivered within 10 minutes or failed once.
   iglo.email keeps trying, after 1 minute at first and later every hour. Read the instance Logs and fix the
   cause below. Messages that are encrypted, have no mail header or are gone from the bucket count too, and
-  those are not tried again. They keep the warning on until they are dismissed, which today only the
-  instance API can do (`/api/instance/inbox/waiting`, as the signed-in admin). The app may word all of this as "being delivered right now".
+  those are not tried again. They keep the warning on until you dismiss them in the app.
 - **"… matched no address"**: no mailbox takes the address. In the app, open **Settings > Mail without a
   mailbox**. **Add this address** delivers it, and anything else waiting for that address, by itself. **Try
   again** looks once more. **Delete** removes it for good, from S3 too. What you leave there is deleted by
@@ -1733,7 +1736,7 @@ takes longer, raise that number first.
 | S3 rejected the credentials. Check the access key ID and secret. | Enter both parts of the key again, or create a new key |
 | Check the bucket region in S3, for example eu-west-1. | Correct the bucket region |
 | S3 could not find the bucket. Check the bucket name, for example example-mail. | Correct the bucket name |
-| Allow s3:ListBucket for the saved bucket and prefix. | Compare the IAM policy with step 3, including the `s3:prefix` value |
+| Allow s3:ListBucket for the saved bucket and prefix. | Compare the IAM policy with step 3. `s3:ListBucket` is on the bucket itself, without `/inbound/*` |
 | Allow s3:GetObject to read mail under this prefix. | The same, for the second statement |
 | Could not reach S3. Check the region (for example eu-west-1) and network connection. / S3 did not respond in time. | Check outbound HTTPS and DNS on the server |
 | Save the S3 bucket name first, for example example-mail. (or the region, or the key ID and secret) | Fill in the field and save before you check |
@@ -2846,9 +2849,8 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
   was run only on amd64.
 - The [inbox setup](#inbox-receiving-mail-and-11-email) against a live AWS account, mail host or phone. It
   follows the code and the providers' documentation. Not confirmed in those documents: that Gmail offers "All
-  Mail" only with "Show in IMAP" on, that a mail host you leave still delivers its own customers' mail to you
-  internally, and which status S3 gives for a missing object when `s3:ListBucket` is limited by prefix.
-  With a `403`, a deleted message shows as late instead of disappeared.
+  Mail" only with "Show in IMAP" on, and that a mail host you leave still delivers its own customers' mail to you
+  internally.
 - Translations other than English have not been reviewed.
 - PDF viewers other than desktop Chromium and Firefox. Those two were checked on 2026-11-09 with a
   hostile PDF: its JavaScript ran only inside the viewer and sent no request to `/api/*`
