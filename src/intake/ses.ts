@@ -168,10 +168,43 @@ export async function notification(
   };
 }
 
+// A malformed line can make the MIME parser stop before a later To or Cc.
+// Check the entire top-level block before accepting a sweep's recipient list.
+export function sweepHeaders(raw: Uint8Array) {
+  let start = 0;
+  let fields = 0;
+  let traceEnd = raw.length;
+  while (start < raw.length) {
+    const lf = raw.indexOf(10, start);
+    const end = lf === -1 ? raw.length : lf;
+    const next = end + 1;
+    if (end === start || (end === start + 1 && raw[start] === 13)) {
+      break;
+    }
+    if (raw[start] !== 32 && raw[start] !== 9) {
+      if (++fields === 7) {
+        traceEnd = start;
+      }
+      let i = start;
+      while (i < end && raw[i] !== 58) {
+        const byte = raw[i] ?? 0;
+        if (byte < 33 || byte > 126) {
+          return null;
+        }
+        i++;
+      }
+      if (i === start || raw[i] !== 58) {
+        return null;
+      }
+    }
+    start = next;
+  }
+  return { headers: raw.subarray(0, start), ...trace(raw.subarray(0, Math.min(start, traceEnd))) };
+}
+
 // SES prepends its trace. Never search through a sender's headers for a missing verdict.
-export function trace(raw: Uint8Array) {
-  const headers =
-    new TextDecoder().decode(raw.subarray(0, 256 * 1024)).split(/\r?\n\r?\n/, 1)[0] ?? "";
+function trace(raw: Uint8Array) {
+  const headers = new TextDecoder().decode(raw);
   const lines = headers.replaceAll(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
   let index = /^return-path:/i.test(lines[0] ?? "") ? 1 : 0;
   const received = lines[index++] ?? "";

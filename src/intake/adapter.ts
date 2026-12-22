@@ -21,7 +21,8 @@ export interface Transport {
 
 export const encryptionHint =
   "Leave Message encryption off in the SES receipt rule. Use the S3 bucket’s server-side encryption.";
-export const noHeaders = "No mail header found. Inspect the object before discarding it.";
+export const noHeaders =
+  "No valid first mail header. Upload a corrected copy under a new name in the same S3 prefix. The sweep picks it up after 70 minutes. Dismissing this warning deletes the original from S3.";
 export class UnsafeObjectError extends Error {
   constructor(readonly reason: "encrypted" | "headerless") {
     super(reason === "encrypted" ? encryptionHint : noHeaders);

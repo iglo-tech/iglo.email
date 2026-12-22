@@ -67,6 +67,7 @@ export interface Part {
 export interface ParsedMail {
   identity: string | null;
   from: Address;
+  visibleRecipients?: Array<string>;
   to: Array<Address>;
   cc: Array<Address>;
   bcc: Array<Address>;
@@ -129,11 +130,11 @@ export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
   return { ...mail, failed: true };
 }
 
-export async function parseMime(raw: Uint8Array) {
-  return parse(raw, false);
+export async function parseMime(raw: Uint8Array, routing = false) {
+  return parse(raw, false, routing);
 }
 
-async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail> {
+async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Promise<ParsedMail> {
   if (raw.length > MAX_RAW) {
     throw new RangeError("Message too large");
   }
@@ -141,7 +142,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
     const mail = await PostalMime.parse(raw, {
       forceRfc822Attachments: true,
       maxNestingDepth: 32,
-      maxHeadersSize: 256 * 1024,
+      maxHeadersSize: routing ? MAX_RAW : 256 * 1024,
       maxPartCount: 512,
     });
     const decodedId = ids(mail.messageId)[0] ?? "";
@@ -174,7 +175,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
           ? new TextEncoder().encode(a.content)
           : new Uint8Array(a.content),
     }));
-    return {
+    const result: ParsedMail = {
       identity,
       from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },
       to: addresses(mail.to),
@@ -192,6 +193,17 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
       failed: !mail.headers.length,
       truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > MAX_BODY,
     };
+    if (routing) {
+      result.visibleRecipients = [];
+      for (const list of [mail.to, mail.cc]) {
+        for (const entry of list ?? []) {
+          for (const recipient of entry.group ?? [entry]) {
+            result.visibleRecipients.push(normalize(recipient.address));
+          }
+        }
+      }
+    }
+    return result;
   } catch {
     if (!headersOnly) {
       return failedMail(raw);

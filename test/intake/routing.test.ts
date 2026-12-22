@@ -231,3 +231,69 @@ test("a late envelope keeps the swept recipient it does not name", async () => {
   expect(unread("main")).toBe(2);
   expect(unread("alpha")).toBe(1);
 });
+
+function received(address: string) {
+  return `Received: from sender.example.org by inbound-smtp.eu-west-1.amazonaws.com with SMTP id abc for <${address}>; Fri, 2 Jan 2026 01:00:00 +0000\r\n`;
+}
+
+test("a late receipt cannot reroute a served alias to another project's catch-all", async () => {
+  const alias = "alias@example.com";
+  f.s3.put("moved", message("moved", received(unknown)).replace(team, alias), 80);
+  await f.restart();
+  await f.wait(async () => (await f.list()).length === 1);
+  expect(unread("alpha")).toBe(1);
+  await f.restart(() => {
+    const alpha = f.project("alpha");
+    alpha.saveMailbox({ aliases: [] }, alpha.mailboxes()[0]!.uuid);
+    alpha.db.close();
+  });
+  expect(await f.notify("moved", [alias.toUpperCase(), unknown])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  expect((await f.list())[0]?.recipients).toEqual([unknown]);
+  expect(unread("main")).toBe(0);
+  expect(unread("alpha")).toBe(1);
+  expect(f.s3.has("moved")).toBe(true);
+});
+
+test("sweep routing sees recipients beyond the display list and header limits", async () => {
+  const external = Array.from({ length: 250 }, (_, i) => `user${i}@example.net`).join(",\r\n ");
+  f.s3.put(
+    "long-list",
+    message("long-list", received(team)).replace(
+      "Team <" + team + ">",
+      external + ",\r\n " + other,
+    ),
+    80,
+  );
+  const padding = ("X-Padding: " + "x".repeat(900) + "\r\n").repeat(300);
+  f.s3.put(
+    "late-cc",
+    message("late-cc", received(team) + padding + "Cc: Group: " + other + ";\r\n"),
+    80,
+  );
+  await f.restart();
+  await f.wait(() => !f.s3.objects.size);
+  expect(unread("main")).toBe(2);
+  expect(unread("alpha")).toBe(2);
+});
+
+test("a sweep cannot delete an object after incomplete recipient extraction", async () => {
+  f.s3.put(
+    "incomplete",
+    message("incomplete", received(team) + "broken header\r\nCc: " + other + "\r\n"),
+    80,
+  );
+  await f.restart();
+  f.s3.put("next");
+  await f.wait(() => f.s3.calls.includes("GET inbound/incomplete"));
+  expect(await f.notify("next")).toBe(200);
+  await f.wait(() => !f.s3.has("next"));
+  expect(f.s3.has("incomplete")).toBe(true);
+  expect(f.s3.calls).not.toContain("DELETE inbound/incomplete");
+  expect(await (await f.call("GET", "/api/instance/inbox/waiting")).text()).toContain(
+    "Could not read all recipients",
+  );
+  expect(await f.notify("incomplete", [team, other])).toBe(200);
+  await f.wait(() => !f.s3.has("incomplete"));
+  expect(unread("alpha")).toBe(1);
+});

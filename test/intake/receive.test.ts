@@ -234,3 +234,63 @@ test("summary ignores fresh work, alerts on age and failed attempts, and lists u
   await f.wait(() => !f.s3.has("unclaimed"));
   expect(counts()).toEqual({ waiting: 1, unrouted: 0 });
 });
+
+test("a newly matched address on hold waits and cannot be discarded as unrouted", async () => {
+  await f.set("enabled", true);
+  f.s3.put("held");
+  expect(await f.notify("held", [unknown])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  const id = (await f.list())[0]!.id;
+  await f.restart(() => {
+    const alpha = f.project("alpha");
+    alpha.saveMailbox({ address: unknown });
+    placeRestoreHold(alpha.db, f.clock.now().toISOString());
+    alpha.db.close();
+  });
+  await f.wait(() => f.s3.calls.filter((call) => call === "GET inbound/held").length === 2);
+  f.s3.put("next");
+  expect(await f.notify("next")).toBe(200);
+  await f.wait(() => !f.s3.has("next"));
+  expect(counts()).toEqual({ waiting: 1, unrouted: 0 });
+  expect(await f.list()).toEqual([]);
+  expect((await f.call("DELETE", unrouted + "/" + id)).status).toBe(409);
+  expect(f.s3.has("held")).toBe(true);
+  await f.restart(() => {
+    const alpha = f.project("alpha");
+    releaseRestoreHold(alpha.db, holdRecord(alpha.db)!, f.clock.now().toISOString());
+    alpha.db.close();
+  });
+  await f.wait(() => !f.s3.has("held"));
+  expect(
+    f.live.instance
+      .inboxes()
+      .find((p) => p.slug === "alpha")
+      ?.unread(0).unread,
+  ).toBe(1);
+});
+
+test("discard rechecks ownership even while a live delivery delays the address recheck", async () => {
+  await f.set("enabled", true);
+  f.s3.put("claimed");
+  expect(await f.notify("claimed", [unknown])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  const id = (await f.list())[0]!.id;
+  f.s3.put("busy");
+  const get = "GET inbound/busy";
+  f.s3.errors.set(get, "stall");
+  expect(await f.notify("busy")).toBe(200);
+  await f.wait(() => f.s3.calls.includes(get));
+  const main = f.project();
+  main.saveMailbox({ address: unknown });
+  main.db.close();
+  expect((await f.call("DELETE", unrouted + "/" + id)).status).toBe(409);
+  expect(await f.list()).toEqual([]);
+  f.s3.release(get);
+  await f.wait(() => !f.s3.objects.size);
+  expect(
+    f.live.instance
+      .inboxes()
+      .find((p) => p.slug === "main")
+      ?.unread(0).unread,
+  ).toBe(2);
+});

@@ -215,6 +215,13 @@ test("missing and headerless objects remain visible until an operator clears the
   ).toBe(0);
   for (const row of await issues()) {
     expect(row.delete_from_s3).toBe(row.ses_id !== "lost");
+    if (row.delete_from_s3) {
+      expect(row.reason).toContain("under a new name");
+      expect(row.reason).toContain("70 minutes");
+      expect(row.dismiss_label).toBe("Delete original from S3");
+    } else {
+      expect(row.dismiss_label).toBe("Dismiss");
+    }
     expect((await f.call("DELETE", waiting + "/" + row.id)).status).toBe(204);
   }
   await f.wait(() => f.s3.objects.size === 0);
@@ -281,6 +288,8 @@ test("binary data with a later header stays in S3, while an ordinary SES trace r
     "Bad Field: value\r\n" + message("space"),
     "É: value\r\n" + message("high"),
     ": value\r\n" + message("empty"),
+    "X:" + "x".repeat(997) + "\r\n" + message("too-long"),
+    "X: a\u001bb\r\n" + message("control"),
   ];
   for (const [i, body] of invalid.entries()) {
     const id = "notmail-" + i;
@@ -289,17 +298,32 @@ test("binary data with a later header stays in S3, while an ordinary SES trace r
   }
   const trace =
     "Return-Path: <sender@example.org>\r\nReceived: from sender.example.org by inbound-smtp.eu-west-1.amazonaws.com with SMTP id mail for team@example.com; Fri, 2 Jan 2026 01:00:00 +0000\r\n";
+  f.s3.put("limit", message("limit", "X:" + "x".repeat(996) + "\r\n"));
+  expect(await f.notify("limit")).toBe(200);
   f.s3.put("mail", message("mail", trace));
   expect(await f.notify("mail")).toBe(200);
   await f.wait(() => !f.s3.has("mail"));
-  expect(f.s3.calls.filter((c) => c.startsWith("DELETE"))).toEqual(["DELETE inbound/mail"]);
+  expect(f.s3.calls.filter((c) => c.startsWith("DELETE"))).toEqual([
+    "DELETE inbound/limit",
+    "DELETE inbound/mail",
+  ]);
   expect(await issues()).toHaveLength(invalid.length);
   expect(
     f.live.instance
       .inboxes()
       .find((p) => p.slug === "main")
       ?.unread(0).unread,
-  ).toBe(1);
+  ).toBe(2);
+});
+
+test("an inbox settings change reports the next wrong topic immediately", async () => {
+  await f.set("enabled", true);
+  const wrong = () => f.notify("wrong", [team], {}, "arn:aws:sns:eu-west-1:123456789012:wrong");
+  expect(await wrong()).toBe(400);
+  expect(await wrong()).toBe(400);
+  await f.set("ses_topic_arns", ["arn:aws:sns:eu-west-1:123456789012:changed"]);
+  expect(await wrong()).toBe(400);
+  expect((await f.live.logs()).split("topic ARN")).toHaveLength(3);
 });
 
 test("one refusal per reason per hour preserves an earlier warning through 5200 unsigned posts", async () => {

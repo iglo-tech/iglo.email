@@ -1,13 +1,13 @@
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
-import { parseInChild } from "@/inbox/parser";
+import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
 import type { Delivery, ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
 import { UnsafeObjectError } from "@/intake/adapter";
 import { asciiAddress } from "@/validation/settings";
 import type { Transport } from "@/intake/adapter";
-import { objectId, trace } from "@/intake/ses";
+import { objectId, sweepHeaders } from "@/intake/ses";
 import { minute, routing, storedVerdicts } from "@/intake/store";
 import type { IntakeStore, Row } from "@/intake/store";
 import { createLoop } from "@/loops/loop";
@@ -69,8 +69,8 @@ export function intakeLoops(options: {
 
   function readHeaders(raw: Uint8Array) {
     return options.parser.run(false, async () => {
-      const { from, subject, to, cc } = await parseInChild(raw.slice(0, 256 * 1024), clock);
-      return { from, subject, to, cc };
+      const { from, subject } = await parseInChild(raw.slice(0, 256 * 1024), clock);
+      return { from, subject };
     });
   }
 
@@ -79,14 +79,20 @@ export function intakeLoops(options: {
     let verdicts = storedVerdicts(row);
     let headers;
     if (row.source === "sweep") {
-      const ses = trace(raw);
+      const ses = sweepHeaders(raw);
+      if (!ses) {
+        return null;
+      }
       verdicts = ses.verdicts;
       if (!route.remaining.length) {
-        headers = await readHeaders(raw);
+        headers = await options.parser.run(false, () => parseRoutingHeaders(ses.headers, clock));
+        if (headers.failed || !headers.visibleRecipients) {
+          return null;
+        }
         const all = projects();
-        const named = [...headers.to, ...headers.cc]
+        const named = headers.visibleRecipients
           .values()
-          .map((a) => asciiAddress(a.address))
+          .map(asciiAddress)
           .filter((address) => address && destination(all, address));
         route.remaining = [...new Set([...ses.recipients, ...named])];
       }
@@ -101,6 +107,7 @@ export function intakeLoops(options: {
       if (!target) {
         continue;
       }
+      store.matched(row);
       const { project, mailbox } = target;
       let push = null;
       if (!route.mailboxes.includes(mailbox)) {
@@ -116,13 +123,13 @@ export function intakeLoops(options: {
           failed = true;
           continue;
         }
-        if (!store.current(row)) {
-          return false;
-        }
         route.mailboxes.push(mailbox);
       }
       route.remaining = route.remaining.filter((value) => value !== address);
-      store.record(row, route, push);
+      route.served.push(address);
+      if (!store.record(row, route, push)) {
+        return false;
+      }
     }
     if (failed) {
       throw new Error("Delivery incomplete");
@@ -154,9 +161,11 @@ export function intakeLoops(options: {
     const version = configuration;
     let delivered = row.state === "delivered";
     try {
-      if (!manual && row.state === "unrouted") {
+      if (row.state === "unrouted") {
         const { remaining } = routing(row);
-        if (remaining.length && !remaining.some((address) => destination(projects(), address))) {
+        if (remaining.some((address) => destination(projects(), address))) {
+          store.matched(row);
+        } else if (!manual && remaining.length) {
           store.park(row);
           return false;
         }
@@ -170,7 +179,15 @@ export function intakeLoops(options: {
           store.missing(row);
           return false;
         }
-        delivered = await deliver(row, raw);
+        const result = await deliver(row, raw);
+        if (result === null) {
+          if (store.current(row)) {
+            store.matched(row);
+            store.retry(row, version !== configuration, "Could not read all recipients. Retrying.");
+          }
+          return false;
+        }
+        delivered = result;
         if (!delivered) {
           return false;
         }
@@ -296,6 +313,11 @@ export function intakeLoops(options: {
       delivery.wake();
     },
     retry: (id: bigint) => run(id, true),
+    discard(id: bigint) {
+      const discarded = store.discard(id, (address) => !!destination(projects(), address));
+      delivery.wake();
+      return discarded;
+    },
     configure() {
       configuration++;
       store.configure();

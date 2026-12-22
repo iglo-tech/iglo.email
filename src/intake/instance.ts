@@ -42,7 +42,7 @@ export function createIntake({
   limit: Middleware;
 }) {
   const store = intakeStore(app, attention);
-  const refused = createRefusalLog(app.clock, attention);
+  let refused = createRefusalLog(app.clock, attention);
   const router = new Router();
   const stop = new AbortController();
   const enabled = () => settings.read()["inbox.enabled"] === true;
@@ -105,10 +105,9 @@ export function createIntake({
   router.route("DELETE", path + "/:id", ({ request, params }) => {
     auth.authorize(request);
     current();
-    if (!store.discard(BigInt(messageId(params.id ?? "")))) {
+    if (!loops.discard(BigInt(messageId(params.id ?? "")))) {
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
     }
-    loops.wake();
     return new Response(null, { status: 204 });
   });
   const waiting = "/api/instance/inbox/waiting";
@@ -169,6 +168,7 @@ export function createIntake({
           key.startsWith("inbox.") && JSON.stringify(next[key]) !== JSON.stringify(previous[key]),
       )
     ) {
+      refused = createRefusalLog(app.clock, attention);
       checking?.cancel.abort();
       configure();
     }
