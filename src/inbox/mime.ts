@@ -154,39 +154,35 @@ export async function parseMime(raw: Uint8Array, routing = false) {
   return parse(raw, false, routing);
 }
 
-function contentHash(content: ArrayBuffer, text: boolean, root: boolean) {
+function contentHash(content: ArrayBuffer, root: boolean, charset: string | null | undefined) {
   const bytes = new Uint8Array(content);
-  if (!text) {
-    let end = bytes.length;
-    if (root && bytes[end - 1] === 10) {
-      end--;
-      if (bytes[end - 1] === 13) {
-        end--;
-      }
-    }
-    return Bun.SHA256.hash(bytes.subarray(0, end), "hex");
+  const text = charset !== undefined;
+  if (
+    text &&
+    charset !== null &&
+    !/^(us-ascii|utf-8|iso-8859-[0-9]+|windows-125[0-9])$/.test(charset)
+  ) {
+    return Bun.SHA256.hash(bytes, "hex");
   }
   let end = bytes.length;
-  while (end > 0) {
-    const byte = bytes[end - 1] ?? 0;
-    if (byte !== 32 && (byte < 9 || byte > 13)) {
-      break;
-    }
+  if (root && bytes[end - 1] === 10) {
     end--;
+    if (bytes[end - 1] === 13) {
+      end--;
+    }
   }
   const body = bytes.subarray(0, end);
-  const first = body.indexOf(13);
+  const first = text ? body.indexOf(13) : -1;
   if (first < 0) {
     return Bun.SHA256.hash(body, "hex");
   }
   const normalized = body.slice();
   let offset = first;
   for (let i = first; i < end; i++) {
-    const byte = body[i] ?? 0;
-    normalized[offset++] = byte === 13 ? 10 : byte;
-    if (byte === 13 && body[i + 1] === 10) {
-      i++;
+    if (body[i] === 13 && body[i + 1] === 10) {
+      continue;
     }
+    normalized[offset++] = body[i] ?? 0;
   }
   return Bun.SHA256.hash(normalized.subarray(0, offset), "hex");
 }
@@ -221,7 +217,7 @@ function structured(header: unknown) {
 // PostalMime 4.2 retains the transfer-decoded tree internally. If its shape changes,
 // fall back to raw replay rather than deduplicating on rendered or partial content.
 function leafDigests(parser: PostalMime) {
-  const parts: Array<Array<string>> = [];
+  const parts: Array<Array<string | null>> = [];
   function visit(node: unknown, root = false): boolean {
     if (!record(node) || !Array.isArray(node.childNodes)) {
       return false;
@@ -239,23 +235,15 @@ function leafDigests(parser: PostalMime) {
     if (typeof name !== "string") {
       return false;
     }
-    const text = type.value.startsWith("text/");
-    const parameters = [];
-    if (text) {
+    const parameters: Array<string | null> = [];
+    if (type.value.startsWith("text/")) {
       const { charset, format, delsp } = type.params;
-      if (
-        [charset, format, delsp].some((value) => value !== undefined && typeof value !== "string")
-      ) {
-        return false;
+      for (const value of [charset, format, delsp]) {
+        if (value !== undefined && typeof value !== "string") {
+          return false;
+        }
+        parameters.push(value?.toLowerCase() ?? null);
       }
-      parameters.push(
-        String(charset || "utf-8")
-          .trim()
-          .toLowerCase()
-          .replace(/^utf8$/, "utf-8"),
-        String(format || "fixed").toLowerCase(),
-        String(delsp || "no").toLowerCase(),
-      );
     }
     parts.push([
       type.value,
@@ -263,7 +251,7 @@ function leafDigests(parser: PostalMime) {
       cid.trim().replaceAll(/^<|>$/g, ""),
       disposition.value,
       ...parameters,
-      contentHash(node.content, text, root),
+      contentHash(node.content, root, parameters[0]),
     ]);
     return true;
   }

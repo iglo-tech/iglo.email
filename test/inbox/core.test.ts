@@ -1212,21 +1212,6 @@ const encodedBody = (type: string, body: string, encoding = "base64") =>
       "\r\n",
     encoding === "base64" ? Buffer.from(body).toString("base64") : body,
   );
-test("text and HTML identity ignores decoder line endings but retains whitespace", async () => {
-  for (const type of ["plain", "html"]) {
-    const first = await deliver(encodedBody(type, "Hello", "quoted-printable"), { mailbox });
-    for (const body of ["Hello", "Hello\r\n\r\n", "Hello\n", "Hello "]) {
-      expect(await deliver(encodedBody(type, body), { mailbox, imported: true })).toMatchObject({
-        duplicate: true,
-        message: first.message,
-      });
-    }
-    for (const body of [" Hello", "Hel\nlo"]) {
-      expect((await deliver(encodedBody(type, body), { mailbox })).duplicate).toBe(false);
-    }
-  }
-});
-
 const namedPart = (name: string, bytes = "QQ==") =>
   raw(
     "part@example.org",
@@ -1275,10 +1260,22 @@ for (const [label, left, right, duplicate] of [
     false,
   ],
   [
-    "defaults",
-    leaf("text/plain; charset=UTF-8; format=FIXED; delsp=NO", "QUI="),
-    leaf("text/plain", "QUI="),
-    true,
+    "UTF-16 characters",
+    leaf("text/plain; charset=utf-16le", "DU5MiA=="),
+    leaf("text/plain; charset=utf-16le", "Ck5MiA=="),
+    false,
+  ],
+  [
+    "undeclared charset",
+    leaf("text/plain", "6Q=="),
+    leaf("text/plain; charset=utf-8", "6Q=="),
+    false,
+  ],
+  [
+    "HTML charset sniffing",
+    leaf("text/html", "PG1ldGEgY2hhcnNldD13aW5kb3dzLTEyNTI+PHA+w6k8L3A+"),
+    leaf("text/html; charset=UTF-8", "PG1ldGEgY2hhcnNldD13aW5kb3dzLTEyNTI+PHA+w6k8L3A+"),
+    false,
   ],
   ["single binary", leaf(binary, "=41=42", "quoted-printable"), leaf(binary, "QUI="), true],
   ["binary CRLF", leaf(binary, "QUINCg=="), leaf(binary, "QUI="), true],

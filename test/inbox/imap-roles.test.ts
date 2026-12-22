@@ -124,3 +124,28 @@ test(
     ),
   60_000,
 );
+
+test(
+  "All Mail filters trash and spam in either flag order",
+  () =>
+    runImport(
+      Object.fromEntries(
+        [String.raw`\Flagged \All`, String.raw`\All \Flagged`].map((flag, i) => [
+          "Mail" + i,
+          {
+            flag,
+            count: 2,
+            message: mail,
+            metadata: (uid: number) =>
+              uid === 1 ? String.raw` X-GM-LABELS (\Trash)` : String.raw` X-GM-LABELS (\Spam)`,
+          },
+        ]),
+      ),
+      async (s, start) => {
+        s.gmail = true;
+        expect(await start()).toMatchObject({ status: "completed", skipped: 4, imported: 0 });
+        expect(s.fetched).toEqual([]);
+      },
+    ),
+  60_000,
+);

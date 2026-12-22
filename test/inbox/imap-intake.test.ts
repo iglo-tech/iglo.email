@@ -7,16 +7,28 @@ import { importImap, ImportDownloads } from "@/inbox/imap-import";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 import { fixture, message } from "@/test/intake/fixture";
 
-test("a signed SES delivery and an IMAP copy with different transport headers share one message", async () => {
+const copy = (encoding: string, body: string) =>
+  Buffer.from(
+    message(
+      "shared",
+      "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: " + encoding + "\r\n",
+    ).replace(/Body$/, body),
+  );
+
+test("a signed SES delivery and an IMAP copy with different transfer encoding and line endings share one message", async () => {
   const f = await fixture();
   const root = mkdtempSync(join(tmpdir(), "imap-intake-"));
   try {
-    f.s3.put("shared", message("shared", "Received: by inbound.example.org\r\n"));
+    f.s3.put("shared", copy("quoted-printable", "First=20line\r\nSecond"));
     expect(await f.notify("shared")).toBe(200);
     await f.wait(() => !f.s3.has("shared"));
     const ca = certificate(root).cert;
     const server = await imapServer(root, {
-      INBOX: { flag: "", count: 1, message: () => Buffer.from(message("shared")) },
+      INBOX: {
+        flag: "",
+        count: 1,
+        message: () => copy("base64", Buffer.from("First line\nSecond").toString("base64")),
+      },
     });
     const store = f.project();
     try {

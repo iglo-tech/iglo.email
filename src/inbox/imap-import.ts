@@ -21,7 +21,7 @@ export interface Progress {
 }
 
 const rank = (folder: SourceFolder) =>
-  folder.skip ? 4 : folder.inbox ? 0 : folder.sent ? 1 : folder.all ? 3 : 2;
+  folder.skip ? 4 : folder.all ? 3 : folder.inbox ? 0 : folder.sent ? 1 : 2;
 const names = Object.entries({
   sent: /^(sent( items| messages| mail)?|wysłane|elementy wysłane|gesendet|gesendete elemente|envoyés|messages envoyés|enviados|elementos enviados|posta inviata)$/,
   drafts: /^(drafts|robocze|wersje robocze|szkice|entwürfe|brouillons|borradores|bozze)$/,
@@ -31,18 +31,24 @@ const names = Object.entries({
   all: /^(all mail|wszystkie|alle nachrichten|tous les messages|todos|tutti i messaggi)$/,
 });
 async function folders(client: ImapFlow, input: ImapImportInput) {
+  const gmail = client.capabilities.has("X-GM-EXT-1");
+  const explicit = new Set<string>();
   const listed = (await client.list()).map((item) => {
     const flags = Array.from(item.flags, (f) => f.toLowerCase());
-    const roles = flags
-      .filter((f) =>
-        /^\\(sent|junk|drafts|trash|archive|all|allmail|spam|inbox|flagged|important)$/.test(f),
-      )
-      .map((f) =>
-        f === String.raw`\spam` ? "junk" : f === String.raw`\allmail` ? "all" : f.slice(1),
-      );
+    const roles = new Set(
+      flags
+        .filter((f) =>
+          /^\\(sent|junk|drafts|trash|archive|all|allmail|spam|inbox|flagged|important)$/.test(f),
+        )
+        .map((f) =>
+          f === String.raw`\spam` ? "junk" : f === String.raw`\allmail` ? "all" : f.slice(1),
+        ),
+    );
+    for (const role of roles) {
+      explicit.add(role);
+    }
     return { item, flags, roles };
   });
-  const explicit = new Set(listed.flatMap((f) => f.roles));
   const result = [];
   for (const { item, flags, roles } of listed) {
     if (flags.includes(String.raw`\noselect`) || flags.includes(String.raw`\nonexistent`)) {
@@ -53,28 +59,30 @@ async function folders(client: ImapFlow, input: ImapImportInput) {
       !parent ||
       parent === client.namespace?.prefix ||
       parent.toLowerCase() === "inbox" + item.delimiter;
-    const use =
-      roles.find((r) => r === "trash" || r === "junk") ??
-      roles.find((r) => r === "drafts") ??
-      roles[0] ??
-      (root
-        ? names.find(
-            ([key, pattern]) => !explicit.has(key) && pattern.test(item.name.toLowerCase()),
-          )?.[0]
-        : undefined);
+    if (root && !roles.size) {
+      const name = item.name.toLowerCase();
+      for (const [role, pattern] of names) {
+        if (!explicit.has(role) && !(gmail && role === "sent") && pattern.test(name)) {
+          roles.add(role);
+        }
+      }
+    }
+    if (item.path.toLowerCase() === "inbox") {
+      roles.add("inbox");
+    }
     const skip =
-      use === "junk" || use === "trash"
+      roles.has("junk") || roles.has("trash")
         ? "Move messages you want to keep to another folder and run the import again."
-        : use === "drafts" && !input.include?.includes("drafts")
+        : roles.has("drafts") && !input.include?.includes("drafts")
           ? "Include drafts to import this folder as received mail in archive."
           : "";
     result.push({
       name: item.path,
       skip,
-      gmail: client.capabilities.has("X-GM-EXT-1"),
-      all: use === "all",
-      inbox: use === "inbox" || item.path.toLowerCase() === "inbox",
-      sent: roles.includes("sent") || (!client.capabilities.has("X-GM-EXT-1") && use === "sent"),
+      gmail,
+      all: roles.has("all"),
+      inbox: roles.has("inbox"),
+      sent: roles.has("sent"),
     });
   }
   return result.sort((a, b) => rank(a) - rank(b));
