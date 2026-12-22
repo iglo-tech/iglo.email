@@ -1,0 +1,110 @@
+/* Copyright (c) 2026 Cloudflare, Inc. Licensed under the Apache 2.0 license.
+   From cloudflare/agentic-inbox app/index.css at 48039bb. Modified for iglo.email. */
+@source "../../node_modules/@cloudflare/kumo/dist/**/*.js";
+@import "@cloudflare/kumo/styles";
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The part of the screen the on-screen keyboard leaves free; state/viewport.ts sets both. */
+.app-viewport {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--viewport-top, 0px);
+  height: var(--viewport-height, 100dvh);
+}
+
+/* `--edge` is the padding an element has besides the notch or the home bar. */
+.safe-top {
+  padding-top: calc(var(--safe-top, env(safe-area-inset-top)) + var(--edge, 0px));
+}
+.safe-bottom {
+  padding-bottom: calc(env(safe-area-inset-bottom) + var(--edge, 0px));
+}
+.safe-x {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* Smaller text makes iOS zoom the page when a field gets focus. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select,
+  .ProseMirror {
+    font-size: 16px !important;
+  }
+}
+
+/* Rows outside the screen cost nothing to lay out. */
+.thread-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 65px;
+}
+
+.ProseMirror {
+  outline: none;
+  min-height: 100%;
+  overflow-wrap: anywhere;
+}
+.ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.5em;
+  margin: 0.5em 0;
+}
+.ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.5em;
+  margin: 0.5em 0;
+}
+.ProseMirror a {
+  color: var(--text-color-kumo-link);
+  text-decoration: underline;
+}
+.ProseMirror blockquote {
+  margin: 0.5em 0;
+  padding-left: 0.9em;
+  border-left: 2px solid var(--color-kumo-line);
+  color: var(--text-color-kumo-subtle);
+}
+.ProseMirror pre {
+  font-family: ui-monospace, monospace;
+  background: var(--color-kumo-tint);
+  border-radius: 6px;
+  padding: 0.75em;
+  white-space: pre-wrap;
+}
+.ProseMirror div[data-signature] {
+  margin-top: 1em;
+  color: var(--text-color-kumo-subtle);
+}
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--text-color-kumo-placeholder);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

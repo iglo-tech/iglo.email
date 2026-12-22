@@ -1,0 +1,657 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+// From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
+
+import { Banner, Button, cn, Loader, Select, useKumoToastManager } from "@cloudflare/kumo";
+import { PaperclipIcon, PaperPlaneTiltIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { useQueryClient } from "@tanstack/react-query";
+import { EditorContent } from "@tiptap/react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { KeyboardEvent } from "react";
+import type { Address, DraftFields, Message } from "@/inbox/types";
+import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
+import { DraftFiles } from "@/web/inbox/components/Attachments";
+import { IconButton } from "@/web/inbox/components/IconButton";
+import { RecipientInput } from "@/web/inbox/components/RecipientInput";
+import { FormattingToolbar, replaceSignature, useRichText } from "@/web/inbox/components/RichText";
+import { isAddress } from "@/web/inbox/lib/addresses";
+import { errorText } from "@/web/inbox/lib/api";
+import { signatureBlock, textOf } from "@/web/inbox/lib/html";
+import { usePlace } from "@/web/inbox/lib/navigation";
+import type { ItemRef } from "@/web/inbox/lib/navigation";
+import { invalidateProject, useProjects } from "@/web/inbox/lib/queries";
+import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
+import { rememberSender } from "@/web/inbox/state/compose";
+import { forgetSession, openDraft, startDraft } from "@/web/inbox/state/draft";
+import type { DraftSession, DraftState } from "@/web/inbox/state/draft";
+
+const MAX_RECIPIENTS = 50;
+
+const saveText: Record<DraftState["save"], string> = {
+  saved: "Draft saved",
+  unsaved: "",
+  saving: "Saving…",
+  offline: "Offline. Kept on this device",
+  retrying: "Couldn't save. Trying again…",
+  refused: "Not saved",
+};
+
+function titleOf(state: DraftState): string {
+  if (state.forward) {
+    return "Forward";
+  }
+  return state.replyTo ? "Reply" : "New message";
+}
+
+/** Opens the draft named in the URL and keeps it when the composer goes away, however that happens. */
+export function Composer({
+  draft,
+  isInline,
+}: {
+  readonly draft: ItemRef;
+  readonly isInline: boolean;
+}) {
+  const client = useQueryClient();
+  const toasts = useKumoToastManager();
+  const { slug, uuid } = draft;
+  const [session, setSession] = useState<DraftSession | null>(null);
+  useEffect(() => {
+    const opened = openDraft({ slug, uuid });
+    // oxlint-disable-next-line react/set-state-in-effect -- opening takes a lock and loads, so it can't happen while rendering
+    setSession(opened);
+    const keep = () => opened.keepLocally();
+    window.addEventListener("pagehide", keep);
+    return () => {
+      window.removeEventListener("pagehide", keep);
+      forgetSession(opened);
+      void opened.close().then((result) => {
+        if (result === "saved") {
+          toasts.add({ title: "Draft saved" });
+        } else if (result === "local") {
+          toasts.add({
+            title: "Draft kept on this device",
+            description: "It will be saved when you're connected again.",
+          });
+        }
+        void invalidateProject(client, slug);
+      });
+    };
+  }, [slug, uuid]);
+  return session ? (
+    <ComposerPanel key={`${slug}/${uuid}`} session={session} isInline={isInline} />
+  ) : null;
+}
+
+function ComposerPanel({
+  session,
+  isInline,
+}: {
+  readonly session: DraftSession;
+  readonly isInline: boolean;
+}) {
+  const state = useSyncExternalStore(session.subscribe, session.state);
+  const { closeCompose } = usePlace();
+  const { projects } = useProjects();
+  if (state.phase === "loading") {
+    return (
+      <div className="grid h-full min-h-40 place-items-center bg-kumo-base">
+        <Loader aria-label="Opening the draft" />
+      </div>
+    );
+  }
+  if (state.phase !== "ready") {
+    const isGone = state.phase === "gone";
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-kumo-base p-6 text-center">
+        <p className="font-semibold text-kumo-default">
+          {isGone ? "This draft is no longer here" : "The draft didn't open"}
+        </p>
+        <p className="max-w-xs text-sm text-kumo-subtle">
+          {isGone ? "It was sent or deleted." : state.error}
+        </p>
+        <div className="flex gap-2">
+          {!isGone && <Button onClick={() => session.retryLoad()}>Try again</Button>}
+          <Button variant="secondary" onClick={closeCompose}>
+            Close
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <ComposerForm
+      key={state.epoch}
+      session={session}
+      state={state}
+      projects={projects}
+      isInline={isInline}
+    />
+  );
+}
+
+/** The sender picker: every address of the mailbox, and for a new message every other mailbox. */
+function SenderSelect({
+  session,
+  state,
+  projects,
+  onChange,
+}: {
+  readonly session: DraftSession;
+  readonly state: DraftState;
+  readonly projects: ReadonlyArray<ProjectMailboxes>;
+  readonly onChange: (slug: string, mailbox: string, from: string) => void;
+}) {
+  const { slug } = session.ref;
+  const isFixed = state.replyTo !== null || state.forward !== null;
+  const hasFiles = state.attachments.length + state.uploads.length > 0;
+  const groups = projects
+    .filter((project) => project.slug === slug || !(isFixed || hasFiles))
+    .map((project) => ({
+      project,
+      addresses: project.mailboxes
+        .filter((mailbox) => !isFixed || mailbox.uuid === state.fields.mailbox)
+        .flatMap((mailbox) =>
+          [
+            { address: mailbox.address, display_name: mailbox.display_name },
+            ...mailbox.aliases,
+          ].map((item) => ({
+            value: `${project.slug}/${mailbox.uuid}/${item.address}`,
+            address: item.address,
+            name: item.display_name,
+          })),
+        ),
+    }))
+    .filter((group) => group.addresses.length > 0);
+  const all = groups.flatMap((group) => group.addresses);
+  const current = `${slug}/${state.fields.mailbox}/${state.fields.from}`;
+  const label = (value: string) => {
+    const found = all.find((item) => item.value === value);
+    return found?.name ? `${found.name} <${found.address}>` : (found?.address ?? state.fields.from);
+  };
+  return (
+    <div className="flex items-center gap-2 border-b border-kumo-line px-4 py-1.5 md:px-6">
+      <span className="w-14 shrink-0 text-sm text-kumo-subtle" aria-hidden>
+        From
+      </span>
+      {all.length > 1 ? (
+        <Select
+          aria-label="From"
+          size="sm"
+          className="min-w-0 max-w-full border-0 bg-transparent px-1 shadow-none ring-0 max-md:h-11"
+          value={current}
+          renderValue={(value: string | null) => (
+            <span className="truncate">{label(value ?? current)}</span>
+          )}
+          onValueChange={(value: string | null) => {
+            const [nextSlug, mailbox, from] = value?.split("/") ?? [];
+            if (nextSlug && mailbox && from) {
+              onChange(nextSlug, mailbox, from);
+            }
+          }}
+        >
+          {groups.map(({ project, addresses }) => (
+            <Select.Group key={project.slug}>
+              {groups.length > 1 && <Select.GroupLabel>{project.name}</Select.GroupLabel>}
+              {addresses.map((item) => (
+                <Select.Option key={item.value} value={item.value}>
+                  {label(item.value)}
+                </Select.Option>
+              ))}
+            </Select.Group>
+          ))}
+        </Select>
+      ) : (
+        <span className="truncate py-1.5 text-sm text-kumo-default max-md:py-2.5">
+          {label(current)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ComposerForm({
+  session,
+  state,
+  projects,
+  isInline,
+}: {
+  readonly session: DraftSession;
+  readonly state: DraftState;
+  readonly projects: ReadonlyArray<ProjectMailboxes>;
+  readonly isInline: boolean;
+}) {
+  const client = useQueryClient();
+  const toasts = useKumoToastManager();
+  const place = usePlace();
+  const { slug } = session.ref;
+  const { fields } = state;
+  const isAnswer = state.replyTo !== null && fields.to.length > 0;
+  const [isCopyShown, setCopyShown] = useState(fields.cc.length + fields.bcc.length > 0);
+  const [question, setQuestion] = useState<"discard" | "subject" | null>(null);
+  const [problem, setProblem] = useState("");
+  const [isDragged, setDragged] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+
+  const editor = useRichText({
+    html: fields.html,
+    label: "Message",
+    placeholder: "Write your message",
+    autoFocus: isAnswer,
+    className: cn("px-4 py-3 md:px-6", isInline ? "min-h-40" : "min-h-52"),
+    onChange: (html) => session.change({ html }),
+    onFiles: (files) => session.addFiles(files),
+  });
+
+  const change = (next: Partial<DraftFields>) => {
+    setProblem("");
+    session.change(next);
+  };
+
+  const changeSender = (nextSlug: string, mailbox: string, from: string) => {
+    const next = projects
+      .find((project) => project.slug === nextSlug)
+      ?.mailboxes.find((item) => item.uuid === mailbox);
+    if (mailbox !== fields.mailbox && next) {
+      replaceSignature(editor, signatureBlock(next.signature_html));
+    }
+    rememberSender(nextSlug, from);
+    if (nextSlug === slug) {
+      change({ mailbox, from });
+      return;
+    }
+    // Each project keeps its own drafts, so this one starts again over there.
+    const moved = startDraft(
+      nextSlug,
+      { ...session.state().fields, mailbox, from },
+      { touched: !session.isUntouched() },
+    );
+    void session.discard().catch(() => undefined);
+    place.openCompose(moved);
+  };
+
+  const send = async () => {
+    setQuestion(null);
+    const message = await session.send();
+    if (!message) {
+      return;
+    }
+    rememberSender(slug, fields.from);
+    announce(message);
+    await invalidateProject(client, slug);
+  };
+
+  const announce = (message: Message) => {
+    const thread = { slug, uuid: message.thread_uuid };
+    const isOpen = place.thread?.uuid === thread.uuid;
+    const isTrouble = message.status !== "sent" && message.status !== "sending";
+    if (isTrouble && !isOpen) {
+      place.openThread(thread);
+    } else {
+      place.closeCompose();
+    }
+    if (isTrouble) {
+      toasts.add({
+        title:
+          message.status === "unknown"
+            ? "We don't know if this was sent"
+            : "Your message wasn't sent",
+        description: message.status_detail || "The conversation shows what you can do.",
+        variant: message.status === "unknown" ? "warning" : "error",
+      });
+    } else {
+      const toast = String(
+        toasts.add({
+          title: message.status === "sent" ? "Message sent" : "Sending…",
+          variant: "success",
+          actions: isOpen
+            ? undefined
+            : [
+                {
+                  children: "View",
+                  size: "sm",
+                  onClick: () => {
+                    toasts.close(toast);
+                    place.openThread(thread);
+                  },
+                },
+              ],
+        }),
+      );
+    }
+  };
+
+  const trySend = () => {
+    const people = [...fields.to, ...fields.cc, ...fields.bcc];
+    const wrong = people.find((person: Address) => !isAddress(person.address));
+    if (people.length === 0) {
+      setProblem("Add at least one recipient.");
+    } else if (wrong) {
+      setProblem(`"${wrong.address}" isn't a full email address.`);
+    } else if (people.length > MAX_RECIPIENTS) {
+      setProblem(
+        `One message can go to ${MAX_RECIPIENTS} people at most. Send a campaign to reach more.`,
+      );
+    } else if (state.uploads.some((upload) => upload.error)) {
+      setProblem("A file wasn't attached. Remove it or add it again.");
+    } else if (state.uploads.length > 0) {
+      setProblem("Files are still uploading. Send again in a moment.");
+    } else if (fields.subject.trim()) {
+      void send();
+    } else {
+      setQuestion("subject");
+    }
+  };
+
+  const discard = () => {
+    const hasNothing =
+      session.isUntouched() ||
+      (!fields.subject && fields.to.length === 0 && textOf(fields.html).length === 0);
+    if (hasNothing && state.attachments.length === 0) {
+      void session.discard().catch(() => undefined);
+      place.closeCompose();
+    } else {
+      setQuestion("discard");
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      trySend();
+    } else if (event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      place.closeCompose();
+    }
+  };
+
+  const { conflict, isSending } = state;
+  const shownProblem = problem || state.error || (state.save === "refused" ? state.saveError : "");
+  const isEmpty = session.isUntouched() && state.save === "saved";
+  const status = isSending ? "Sending…" : isEmpty ? "" : saveText[state.save];
+  const sendButton = (className: string) => (
+    <Button
+      variant="primary"
+      icon={PaperPlaneTiltIcon}
+      loading={isSending}
+      disabled={isSending || conflict !== null}
+      className={className}
+      onClick={trySend}
+    >
+      {isSending ? "Sending…" : "Send"}
+    </Button>
+  );
+
+  return (
+    <section
+      aria-label={titleOf(state)}
+      className={cn(
+        "relative flex min-h-0 flex-col bg-kumo-base",
+        isInline ? "rounded-lg border border-kumo-line shadow-sm" : "h-full",
+      )}
+      onKeyDown={onKeyDown}
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          setDragged(true);
+        }
+      }}
+      onDragLeave={(event) => {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a drag's related target is always a node
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDragged(false);
+        }
+      }}
+      onDrop={(event) => {
+        setDragged(false);
+        if (event.dataTransfer.files.length > 0 && !event.defaultPrevented) {
+          event.preventDefault();
+          session.addFiles([...event.dataTransfer.files]);
+        }
+      }}
+    >
+      <header className="safe-top flex shrink-0 items-center gap-2 border-b border-kumo-line px-2 pb-2 [--edge:0.5rem] md:h-13 md:pr-3 md:pl-6">
+        <IconButton
+          label="Close and keep the draft"
+          icon={XIcon}
+          className="md:order-last"
+          disabled={isSending}
+          onClick={place.closeCompose}
+        />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-base font-semibold text-kumo-default">{titleOf(state)}</h2>
+          <p className="truncate text-xs text-kumo-subtle md:hidden" aria-hidden>
+            {status}
+          </p>
+        </div>
+        {sendButton("h-11 md:hidden")}
+      </header>
+
+      <div className={cn("min-h-0 flex-1", !isInline && "overflow-y-auto overscroll-contain")}>
+        {conflict && <ConflictBanner session={session} state={state} onMoved={place.openCompose} />}
+        {shownProblem && (
+          <div className="px-4 pt-3 md:px-6" role="alert">
+            <Banner variant="error" description={shownProblem} />
+          </div>
+        )}
+        <fieldset disabled={isSending} className="contents">
+          <legend className="sr-only">Message details</legend>
+          <SenderSelect
+            session={session}
+            state={state}
+            projects={projects}
+            onChange={changeSender}
+          />
+          <RecipientInput
+            label="To"
+            slug={slug}
+            mailbox={fields.mailbox}
+            value={fields.to}
+            autoFocus={!isAnswer}
+            onChange={(to) => change({ to })}
+          >
+            {!isCopyShown && (
+              <button
+                type="button"
+                className="shrink-0 rounded px-1 py-1.5 text-sm text-kumo-subtle hover:text-kumo-default max-md:h-11 max-md:px-2"
+                onClick={() => setCopyShown(true)}
+              >
+                Cc, Bcc
+              </button>
+            )}
+          </RecipientInput>
+          {isCopyShown && (
+            <>
+              <RecipientInput
+                label="Cc"
+                slug={slug}
+                mailbox={fields.mailbox}
+                value={fields.cc}
+                onChange={(cc) => change({ cc })}
+              />
+              <RecipientInput
+                label="Bcc"
+                slug={slug}
+                mailbox={fields.mailbox}
+                value={fields.bcc}
+                onChange={(bcc) => change({ bcc })}
+              />
+            </>
+          )}
+          <label className="flex items-center gap-2 border-b border-kumo-line px-4 py-1.5 md:px-6">
+            <span className="w-14 shrink-0 text-sm text-kumo-subtle">Subject</span>
+            <input
+              type="text"
+              maxLength={900}
+              autoComplete="off"
+              className="min-w-0 flex-1 bg-transparent py-1.5 text-sm font-medium text-kumo-default outline-none max-md:h-11"
+              value={fields.subject}
+              onChange={(event) => change({ subject: event.target.value })}
+            />
+          </label>
+        </fieldset>
+        <EditorContent editor={editor} />
+        <DraftFiles
+          files={state.attachments}
+          uploads={state.uploads}
+          onRemove={(uuid) => void session.removeAttachment(uuid)}
+          onDropUpload={(id) => session.dropUpload(id)}
+        />
+      </div>
+
+      <footer className="safe-bottom flex shrink-0 items-center gap-2 border-t border-kumo-line pt-1.5 [--edge:0.375rem] md:px-4 md:pt-2 md:[--edge:0.5rem]">
+        {sendButton("max-md:hidden")}
+        <FormattingToolbar editor={editor} className="min-w-0 flex-1 md:flex-initial">
+          <IconButton
+            side="top"
+            label="Attach files"
+            icon={PaperclipIcon}
+            onClick={() => picker.current?.click()}
+          />
+        </FormattingToolbar>
+        <p
+          className="ml-auto truncate text-xs text-kumo-subtle max-md:sr-only"
+          role="status"
+          data-testid="save-state"
+        >
+          {status}
+        </p>
+        <IconButton
+          side="top"
+          label="Delete draft"
+          icon={TrashIcon}
+          disabled={isSending}
+          className="max-md:mr-2"
+          onClick={discard}
+        />
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          aria-label="Attach files"
+          onChange={(event) => {
+            session.addFiles([...(event.target.files ?? [])]);
+            event.target.value = "";
+          }}
+        />
+      </footer>
+
+      {isDragged && (
+        <div className="pointer-events-none absolute inset-2 z-40 grid place-items-center rounded-lg border-2 border-dashed border-kumo-brand bg-kumo-base/90 text-sm font-medium text-kumo-default">
+          Drop files to attach them
+        </div>
+      )}
+      <ConfirmDialog
+        isOpen={question === "discard"}
+        title="Delete this draft?"
+        confirm="Delete draft"
+        isDestructive
+        onClose={() => setQuestion(null)}
+        onConfirm={async () => {
+          try {
+            await session.discard();
+            toasts.add({ title: "Draft deleted" });
+          } catch (error) {
+            toasts.add({
+              title: "The draft wasn't deleted",
+              description: errorText(error),
+              variant: "error",
+            });
+          }
+          place.closeCompose();
+        }}
+      >
+        You can't get it back.
+      </ConfirmDialog>
+      <ConfirmDialog
+        isOpen={question === "subject"}
+        title="Send without a subject?"
+        confirm="Send"
+        onClose={() => setQuestion(null)}
+        onConfirm={() => void send()}
+      >
+        People may take a message without a subject for spam.
+      </ConfirmDialog>
+    </section>
+  );
+}
+
+function ConflictBanner({
+  session,
+  state,
+  onMoved,
+}: {
+  readonly session: DraftSession;
+  readonly state: DraftState;
+  readonly onMoved: (draft: ItemRef) => void;
+}) {
+  const { closeCompose } = usePlace();
+  const isGone = state.conflict === "gone";
+  const theirs = state.conflict === "gone" ? null : state.conflict;
+  return (
+    <div className="px-4 pt-3 md:px-6" role="alert">
+      <Banner
+        variant="alert"
+        title={
+          isGone
+            ? "This draft was already sent or deleted"
+            : "This draft was changed in another window"
+        }
+        description={
+          <div>
+            {isGone
+              ? "What you wrote here is safe. Keep it as a new draft, or close it."
+              : "Choose which version to keep. The other one is lost."}
+            {theirs && (
+              <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
+                <strong className="block">{theirs.subject || "(no subject)"}</strong>
+                <span className="line-clamp-3">{textOf(theirs.html) || "(empty)"}</span>
+              </blockquote>
+            )}
+            <div className="mt-2 flex flex-wrap gap-2">
+              {isGone ? (
+                <>
+                  <Button
+                    size="sm"
+                    className="max-md:h-11"
+                    onClick={() => {
+                      const copy = startDraft(session.ref.slug, state.fields, {
+                        touched: true,
+                        replyTo: state.replyTo ?? undefined,
+                      });
+                      void session.discard().catch(() => undefined);
+                      onMoved(copy);
+                    }}
+                  >
+                    Keep as a new draft
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="max-md:h-11"
+                    onClick={() => {
+                      void session.discard().catch(() => undefined);
+                      closeCompose();
+                    }}
+                  >
+                    Close
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button size="sm" className="max-md:h-11" onClick={() => session.keepMine()}>
+                    Keep what I have here
+                  </Button>
+                  <Button size="sm" className="max-md:h-11" onClick={() => session.takeTheirs()}>
+                    Use the other version
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+        }
+      />
+    </div>
+  );
+}

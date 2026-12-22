@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "types": [],
+    "skipLibCheck": true,
+    "exactOptionalPropertyTypes": false,
+    "jsxImportSource": "react"
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["worker"]
+}

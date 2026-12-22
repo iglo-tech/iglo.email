@@ -1,0 +1,306 @@
+import {
+  Banner,
+  Button,
+  Checkbox,
+  Input,
+  Meter,
+  Select,
+  useKumoToastManager,
+} from "@cloudflare/kumo";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import type { FormEvent } from "react";
+import type { ImapImportInput, ImportJob } from "@/inbox/types";
+import { LoadError, Loading } from "@/web/inbox/components/Loading";
+import { api, errorText } from "@/web/inbox/lib/api";
+import { messageDate, plural } from "@/web/inbox/lib/format";
+import { keys, useProjects } from "@/web/inbox/lib/queries";
+import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
+
+const providers = {
+  gmail: { label: "Gmail or Google Workspace", host: "imap.gmail.com" },
+  icloud: { label: "iCloud Mail", host: "imap.mail.me.com" },
+  fastmail: { label: "Fastmail", host: "imap.fastmail.com" },
+  other: { label: "Another provider", host: "" },
+} as const;
+type Provider = keyof typeof providers;
+
+const isProvider = (value: string | null): value is Provider =>
+  value !== null && value in providers;
+
+function PasswordHelp({ provider }: { readonly provider: Provider }) {
+  if (provider === "gmail") {
+    return (
+      <>
+        Your normal password won't work.{" "}
+        <a
+          href="https://myaccount.google.com/apppasswords"
+          target="_blank"
+          rel="noreferrer"
+          className="text-kumo-link underline"
+        >
+          Create an app password
+        </a>{" "}
+        at Google and paste it here.
+      </>
+    );
+  }
+  return provider === "other"
+    ? "Many providers want a separate app password here."
+    : "Create an app password in your account settings and paste it here.";
+}
+
+function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMailboxes> }) {
+  const client = useQueryClient();
+  const toasts = useKumoToastManager();
+  const mailboxes = projects.flatMap((project) =>
+    project.mailboxes.map((mailbox) => ({ value: `${project.slug}/${mailbox.uuid}`, mailbox })),
+  );
+  const [target, setTarget] = useState(mailboxes[0]?.value ?? "");
+  const [provider, setProvider] = useState<Provider>("gmail");
+  const [host, setHost] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [hasArchive, setArchive] = useState(true);
+  const [hasSpam, setSpam] = useState(false);
+  const [hasDrafts, setDrafts] = useState(false);
+  const [isBusy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [slug = "", mailbox = ""] = target.split("/");
+
+  const start = async (event: FormEvent) => {
+    event.preventDefault();
+    const server = providers[provider].host || host.trim();
+    if (!server || !username.trim() || !password) {
+      setProblem("Fill in the server, the user name and the password.");
+      return;
+    }
+    const include: ImapImportInput["include"] = [
+      ...(provider === "gmail" && hasArchive ? (["all_mail"] as const) : []),
+      ...(hasSpam ? (["junk"] as const) : []),
+      ...(hasDrafts ? (["drafts"] as const) : []),
+    ];
+    setBusy(true);
+    setProblem("");
+    try {
+      await api.startImport(slug, {
+        mailbox,
+        host: server,
+        username: username.trim(),
+        password,
+        include,
+      });
+      setPassword("");
+      toasts.add({ title: "Import started", description: "You can close this page." });
+      await client.invalidateQueries({ queryKey: keys.imports(slug) });
+    } catch (error) {
+      setProblem(errorText(error));
+    }
+    setBusy(false);
+  };
+
+  if (mailboxes.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed border-kumo-line px-4 py-8 text-center text-sm text-kumo-subtle">
+        Add a mailbox first. Your old mail goes into it.
+      </p>
+    );
+  }
+  return (
+    <form className="space-y-5" noValidate onSubmit={(event) => void start(event)}>
+      <div className="grid gap-5 md:grid-cols-2">
+        <Select
+          label="Import from"
+          className="w-full max-md:h-11"
+          value={provider}
+          onValueChange={(value: string | null) => isProvider(value) && setProvider(value)}
+          items={Object.fromEntries(
+            Object.entries(providers).map(([id, item]) => [id, item.label]),
+          )}
+        />
+        <Select
+          label="Into mailbox"
+          className="w-full max-md:h-11"
+          value={target}
+          onValueChange={(value: string | null) => value && setTarget(value)}
+          items={Object.fromEntries(mailboxes.map((item) => [item.value, item.mailbox.address]))}
+        />
+        {provider === "other" && (
+          <div className="md:col-span-2">
+            <Input
+              label="IMAP server"
+              placeholder="imap.example.com"
+              autoCapitalize="off"
+              spellCheck={false}
+              className="w-full max-md:h-11"
+              value={host}
+              onChange={(event) => setHost(event.target.value)}
+            />
+          </div>
+        )}
+        <Input
+          label="Email address there"
+          type="email"
+          autoComplete="off"
+          className="w-full max-md:h-11"
+          value={username}
+          onChange={(event) => setUsername(event.target.value)}
+        />
+        <Input
+          label="App password"
+          type="password"
+          autoComplete="off"
+          description={<PasswordHelp provider={provider} />}
+          className="w-full max-md:h-11"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+        />
+      </div>
+      <fieldset className="space-y-3">
+        <legend className="mb-3 text-sm font-medium">Also import</legend>
+        {provider === "gmail" && (
+          <Checkbox
+            label={`Archived mail (Gmail's "All Mail")`}
+            checked={hasArchive}
+            onCheckedChange={(on) => setArchive(on)}
+          />
+        )}
+        <Checkbox label="Spam" checked={hasSpam} onCheckedChange={(on) => setSpam(on)} />
+        <Checkbox label="Drafts" checked={hasDrafts} onCheckedChange={(on) => setDrafts(on)} />
+      </fieldset>
+      {problem && (
+        <div role="alert">
+          <Banner variant="error" description={problem} />
+        </div>
+      )}
+      <Button type="submit" variant="primary" className="max-md:h-11" loading={isBusy}>
+        Start import
+      </Button>
+    </form>
+  );
+}
+
+const outcomes: Record<ImportJob["status"], string> = {
+  running: "Importing…",
+  completed: "Finished",
+  failed: "Stopped",
+  cancelled: "Cancelled",
+};
+
+function JobCard({
+  slug,
+  job,
+  address,
+}: {
+  readonly slug: string;
+  readonly job: ImportJob;
+  readonly address: string;
+}) {
+  const client = useQueryClient();
+  const toasts = useKumoToastManager();
+  const processed = job.folders.reduce((sum, folder) => sum + folder.processed, 0);
+  const isCounted = job.folders.length > 0 && job.folders.every((folder) => folder.total !== null);
+  const total = job.folders.reduce((sum, folder) => sum + (folder.total ?? 0), 0);
+  const current = job.folders.find((folder) => folder.processed < (folder.total ?? Infinity));
+  const failedIn = Object.entries(Object.groupBy(job.failures, (failure) => failure.folder)).map(
+    ([folder, failures]) => `${folder} (${failures?.length ?? 0})`,
+  );
+  const cancel = async () => {
+    try {
+      await api.cancelImport(slug, job.uuid);
+    } catch (error) {
+      toasts.add({ title: "That didn't work", description: errorText(error), variant: "error" });
+    }
+    await client.invalidateQueries({ queryKey: keys.imports(slug) });
+  };
+  return (
+    <li className="px-4 py-3 text-sm">
+      <div className="flex items-center justify-between gap-3">
+        <p className="min-w-0 truncate font-medium">
+          {job.username} <span className="font-normal text-kumo-subtle">into {address}</span>
+        </p>
+        <span className="shrink-0 text-kumo-subtle">{outcomes[job.status]}</span>
+      </div>
+      {job.status === "running" ? (
+        <div className="mt-2 flex items-end gap-3">
+          <div className="min-w-0 flex-1">
+            <Meter
+              label={current ? current.name : "Looking at the folders"}
+              value={isCounted ? processed : 0}
+              max={Math.max(1, total)}
+              customValue={
+                isCounted
+                  ? `${processed.toLocaleString()} of ${total.toLocaleString()}`
+                  : `${processed.toLocaleString()} so far`
+              }
+            />
+          </div>
+          <Button size="sm" className="max-md:h-11" onClick={() => void cancel()}>
+            Cancel
+          </Button>
+        </div>
+      ) : (
+        <p className="mt-1 text-kumo-subtle">
+          {plural(job.imported, "message")} imported
+          {job.duplicates > 0 && `, ${job.duplicates.toLocaleString()} already here`}
+          {job.finished_at && ` · ${messageDate(job.finished_at)}`}
+        </p>
+      )}
+      {job.status === "failed" && <p className="mt-1 text-kumo-danger">{job.error}</p>}
+      {job.failed > 0 && (
+        <p className="mt-1 text-kumo-subtle">
+          {plural(job.failed, "message")} couldn't be read
+          {failedIn.length > 0 && `: ${failedIn.join(", ")}`}. They're still in your old account.
+        </p>
+      )}
+    </li>
+  );
+}
+
+export function ImportSettings() {
+  const { projects, isPending, isError, refetch } = useProjects();
+  const jobs = useQueries({
+    queries: projects.map((project) => ({
+      queryKey: keys.imports(project.slug),
+      queryFn: () => api.importJobs(project.slug),
+      refetchInterval: (query: { state: { data?: ReadonlyArray<ImportJob> | undefined } }) =>
+        query.state.data?.some((job) => job.status === "running") ? 2000 : false,
+    })),
+  });
+  if (isPending) {
+    return <Loading label="Loading" />;
+  }
+  if (isError && projects.length === 0) {
+    return <LoadError error={null} onRetry={refetch} />;
+  }
+  const rows = projects
+    .flatMap((project, index) =>
+      (jobs[index]?.data ?? []).map((job) => ({
+        job,
+        slug: project.slug,
+        address:
+          project.mailboxes.find((mailbox) => mailbox.uuid === job.mailbox_uuid)?.address ??
+          "a deleted mailbox",
+      })),
+    )
+    .toSorted((a, b) => b.job.created_at.localeCompare(a.job.created_at));
+  return (
+    <div>
+      <p className="mb-6 text-sm text-kumo-subtle">
+        Copy your old mail here. Nothing changes in the old account, and you can run it again later:
+        only new mail is added.
+      </p>
+      <ImportForm projects={projects} />
+      {rows.length > 0 && (
+        <section className="mt-10">
+          <h2 className="mb-2 text-base font-semibold">Imports</h2>
+          <ul className="divide-y divide-kumo-line rounded-lg border border-kumo-line">
+            {rows.map(({ job, slug, address }) => (
+              <JobCard key={job.uuid} slug={slug} job={job} address={address} />
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
