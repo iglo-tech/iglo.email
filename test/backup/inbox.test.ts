@@ -107,6 +107,38 @@ test("two mailboxes restore under hold, an incomplete restore fails verification
   }
 });
 
+test("a large inbox flushes multi-chunk files independently of the live copies", async () => {
+  const { store, mailbox } = await seed();
+  open(data, "other", 41);
+  const large = "A".repeat(150_000) + "end";
+  const parts = Array.from(
+    { length: 35 },
+    (_, i) =>
+      "--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=part" +
+      i +
+      ".txt\r\n\r\n" +
+      (i === 0 ? large : String(i)) +
+      "\r\n",
+  );
+  const message = await createDelivery(store)(
+    Buffer.from(
+      "From: a@example.org\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+        parts.join("") +
+        "--b--",
+    ),
+    { mailbox },
+  );
+  const part = store.attachments(message.message)[0]!;
+  const result = await backup();
+  expect(result.exitCode, result.stderr).toBe(0);
+  const file = readdirSync(files(data)).find(
+    (name) => statSync(join(files(data), name)).size === large.length,
+  )!;
+  writeFileSync(join(files(data), file), "changed");
+  expect((await verify()).exitCode).toBe(0);
+  expect(await new Response(open(out).attachment(part.uuid).stream).text()).toBe(large);
+});
+
 test("missing, short, altered and unsafe mail fail by id", async () => {
   await seed();
   open(data, "other", 41);

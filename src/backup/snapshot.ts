@@ -24,7 +24,7 @@
 // hold (D67), and an upload path that resolves to the copied files if the live one went through an
 // alias, which a backup does not keep.
 import { Database } from "bun:sqlite";
-import { checkInbox, entries, inboxBytes } from "@/backup/inbox";
+import { checkInbox, copyInbox, flushMail, entries, inboxBytes } from "@/backup/inbox";
 import { must } from "@/invariant";
 import {
   chmodSync,
@@ -512,9 +512,13 @@ export function inspectBackup(
   return [{ place: "", inspection: inspect(target, clock, supportedVersion) }];
 }
 
-/** Child entry: sync a file until stdin closes. Failing only makes the final sync larger. */
+/** Database writeback is advisory. The inbox helper must finish before publication. */
 export async function runFlushChild(): Promise<void> {
   const path = must(process.argv[3], "flush path");
+  if (process.argv[4] === "mail") {
+    await flushMail(path, Number(process.argv[5]), Number(process.argv[6]));
+    process.exit(0);
+  }
   let running = true;
   void (async () => {
     for await (const _ of Bun.stdin.stream()) {
@@ -1315,7 +1319,7 @@ export function createBackup(options: BackupOptions): BackupReport {
           sealed = sealSnapshot(snapshot, since, source.data);
           const db = openSnapshot(snapshot);
           try {
-            complete = checkInbox(db, target, source);
+            complete = copyInbox(db, target, source, flushChildArgument);
           } finally {
             db.close(true);
           }

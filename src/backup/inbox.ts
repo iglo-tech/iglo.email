@@ -2,8 +2,7 @@ import type { Database } from "bun:sqlite";
 import {
   closeSync,
   constants,
-  copyFileSync,
-  chmodSync,
+  fsync,
   fstatSync,
   fsyncSync,
   lstatSync,
@@ -14,6 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { promisify } from "node:util";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { inboxFilename } from "@/inbox/files";
@@ -92,9 +92,7 @@ function verifySource(fd: number, row: InboxFileRow, size: number) {
 function digest(path: string, row: InboxFileRow, buffer: Buffer, writing: boolean) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    if (writing) {
-      fsyncSync(fd);
-    } else {
+    if (!writing) {
       const { size } = fstatSync(fd);
       if (row.kind === "message") {
         return verifySource(fd, row, size);
@@ -113,71 +111,162 @@ function digest(path: string, row: InboxFileRow, buffer: Buffer, writing: boolea
   }
 }
 
+const flush = promisify(fsync);
+const PARALLEL = 32;
+
+// The parent waits synchronously for this helper before it can verify or publish.
+export async function flushMail(directory: string, parent: number, expected: number) {
+  let synced = 0;
+  const files = entries(directory);
+  async function worker() {
+    for (let item = files.next(); !item.done && process.ppid === parent; item = files.next()) {
+      const fd = openSync(
+        join(directory, item.value.name),
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      try {
+        await flush(fd);
+        synced++;
+      } finally {
+        closeSync(fd);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: PARALLEL }, worker));
+  if (synced !== expected) {
+    throw new Error("Incomplete inbox flush");
+  }
+}
+
+// Explicit reads and writes keep the backup independent even on filesystems
+// where a native copy can clone extents.
+function copyFile(live: string, path: string, buffer: Buffer) {
+  const input = openSync(live, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const output = openSync(path, "wx", 0o600);
+    try {
+      for (let n = readSync(input, buffer); n; n = readSync(input, buffer)) {
+        writeFileSync(output, buffer.subarray(0, n));
+      }
+    } finally {
+      closeSync(output);
+    }
+  } finally {
+    closeSync(input);
+  }
+}
+
+export function copyInbox(
+  db: Database,
+  target: string,
+  source: { db: Database; data: string },
+  helper: string,
+) {
+  const dir = join(target, "inbox");
+  const buffer = Buffer.alloc(128 * 1024);
+  let count = 0;
+  let complete = true;
+
+  checkDirectory(join(source.data, "inbox"));
+  if (lstatSync(dir, { throwIfNoEntry: false })) {
+    for (const entry of entries(dir)) {
+      if (!referencesInboxFile(db, entry.name)) {
+        rmSync(join(dir, entry.name));
+      }
+    }
+  }
+  for (const row of inboxFiles(db)) {
+    const path = pathFor(dir, row);
+    const label = `${row.kind} ${row.id}`;
+    if (!lstatSync(path, { throwIfNoEntry: false })) {
+      const live = pathFor(join(source.data, "inbox"), row);
+      const stat = lstatSync(live, { throwIfNoEntry: false });
+      if (stat && !stat.isFile()) {
+        throw new Error(`Invalid file for ${label}`);
+      }
+      if (!count) {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      }
+      try {
+        copyFile(live, path, buffer);
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+          throw error;
+        }
+        if (referencesInboxFile(source.db, row.file)) {
+          throw new Error(`Missing file for ${label}`, { cause: error });
+        }
+        complete = false;
+        continue;
+      }
+    }
+
+    count++;
+  }
+  if (!complete || !count) {
+    return complete;
+  }
+  // Only a complete snapshot needs writeback and hashes. A retry reuses
+  // completed copies without repeating either operation.
+  if (count < PARALLEL) {
+    for (const entry of entries(dir)) {
+      const fd = openSync(join(dir, entry.name), constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    }
+  } else {
+    const command = import.meta.path.startsWith("/$bunfs/")
+      ? [process.execPath]
+      : [process.execPath, join(import.meta.dir, "..", "main.ts")];
+    const result = Bun.spawnSync(
+      [...command, helper, dir, "mail", String(process.pid), String(count)],
+      {
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    );
+    if (!result.success) {
+      throw new Error("Could not sync inbox files");
+    }
+  }
+  checkInbox(db, target, true);
+  return true;
+}
+
 // The index is one SHA-256 per immutable file in store order. Many messages
 // have only a Message-ID as dedupe key, and attachments only have sizes.
-export function checkInbox(db: Database, target: string, source?: { db: Database; data: string }) {
+export function checkInbox(db: Database, target: string, writing = false) {
   const dir = join(target, "inbox"),
     index = join(dir, ".sha256");
   const buffer = Buffer.alloc(64 * 1024),
     expected = Buffer.alloc(32);
   let fd: number | undefined;
-  let complete = true;
-  if (source) {
-    checkDirectory(join(source.data, "inbox"));
-    if (lstatSync(dir, { throwIfNoEntry: false })) {
-      for (const entry of entries(dir)) {
-        if (!referencesInboxFile(db, entry.name)) {
-          rmSync(join(dir, entry.name));
-        }
-      }
-    }
-  }
+
   try {
     for (const row of inboxFiles(db)) {
       const path = pathFor(dir, row);
       const label = `${row.kind} ${row.id}`;
-      if (source && !lstatSync(path, { throwIfNoEntry: false })) {
-        const live = pathFor(join(source.data, "inbox"), row);
-        const stat = lstatSync(live, { throwIfNoEntry: false });
-        if (stat && !stat.isFile()) {
-          throw new Error(`Invalid file for ${label}`);
-        }
-        if (fd === undefined) {
-          mkdirSync(dir, { recursive: true, mode: 0o700 });
-        }
-        try {
-          copyFileSync(live, path, constants.COPYFILE_EXCL);
-        } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-            throw error;
-          }
-          if (referencesInboxFile(source.db, row.file)) {
-            throw new Error(`Missing file for ${label}`, { cause: error });
-          }
-          complete = false;
-          continue;
-        }
-        chmodSync(path, 0o600);
-      }
       if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
         throw new Error(`Missing file for ${label}`);
       }
-      fd ??= openSync(index, source ? "wx" : "r", 0o600);
-      const hash = digest(path, row, buffer, !!source);
-      if (source) {
+      fd ??= openSync(index, writing ? "wx" : "r", 0o600);
+      const hash = digest(path, row, buffer, writing);
+      if (writing) {
         writeFileSync(fd, hash);
       } else if (readSync(fd, expected) !== 32 || !hash.equals(expected)) {
         throw new Error(`Checksum mismatch for ${label}`);
       }
     }
     if (fd !== undefined) {
-      if (source) {
+      if (writing) {
         fsyncSync(fd);
       } else if (readSync(fd, expected)) {
         throw new Error("Unexpected inbox checksums");
       }
     }
-    return complete;
   } finally {
     if (fd !== undefined) {
       closeSync(fd);
