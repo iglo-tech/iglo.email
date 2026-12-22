@@ -104,7 +104,12 @@ function progress(foldersJson: string, failuresJson: string) {
       ) {
         throw new Error("Invalid folder");
       }
-      const base = { name: row.name, processed: row.processed, total: row.total };
+      const folder = {
+        name: row.name,
+        processed: row.processed,
+        total: row.total,
+      };
+      const base = typeof row.skipped === "number" ? { ...folder, skipped: row.skipped } : folder;
       const entry =
         typeof row.skip_reason === "string" ? { ...base, skip_reason: row.skip_reason } : base;
       return typeof row.error === "string" ? { ...entry, error: row.error } : entry;

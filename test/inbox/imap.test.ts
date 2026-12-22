@@ -17,7 +17,7 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
   const server = await imapServer(f.directory, {
     INBOX: { flag: "", count: 2, message: (i) => mail(i) },
     "Labels/Praca &AUE-": shared,
-    "Labels/Enviados": {
+    "INBOX/Enviados": {
       ...shared,
       flag: String.raw`\Sent`,
       message: () => mail(3, "References: <2@example.com>\r\nDate: 1 Jan 2099 00:00:00 +0000\r\n"),
@@ -406,6 +406,7 @@ test("Gmail imports archived-only mail last, skips flagged mail and downloads a 
     expect(first.skipped_folders.toSorted()).toEqual(["Drafts", "Junk"]);
     expect(first.folders.find((f) => f.name === "Everything")).toEqual({
       name: "Everything",
+      skipped: 3,
       total: 5,
       processed: 5,
     });

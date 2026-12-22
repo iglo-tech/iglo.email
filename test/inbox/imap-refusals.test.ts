@@ -19,7 +19,7 @@ test(
         status: "failed",
         error: expect.stringContaining("limiting"),
       });
-      expect(s.fetched).toEqual([1, 2, 3, 4]);
+      expect(s.fetched).toEqual([1, 1, 2]);
     }),
   60_000,
 );
@@ -31,13 +31,23 @@ test(
       async (s, start) => {
         s.brokenListing = 3;
         s.refused = [4, 5, 6, 7];
-        for (const imported of [5, 0]) {
+        const failed = new Set<number>();
+        let imported = 0;
+        for (let i = 0; i < 3; i++) {
           const job = await start();
-          expect(job).toMatchObject({ status: "completed", failed: 5, imported });
-          expect(job.failures.map((f) => f.uid)).toEqual([3, 4, 5, 6, 7]);
-          expect(s.examined).toContain("Later");
+          imported += job.imported;
+          for (const failure of job.failures) {
+            failed.add(failure.uid);
+          }
         }
-        expect(s.fetched).toEqual([1, 2, 4, 5, 6, 7, 8, 9, 1, 4, 5, 6, 7]);
+        expect(imported).toBe(5);
+        expect([...failed]).toEqual([3, 4, 5, 6, 7]);
+        expect(s.examined).toContain("Later");
+        s.brokenListing = 0;
+        s.refused = [];
+        s.fetched.length = 0;
+        expect(await start()).toMatchObject({ status: "completed", failed: 0, imported: 5 });
+        expect(s.fetched).toEqual([3, 4, 5, 6, 7]);
       },
     ),
   60_000,
@@ -70,6 +80,7 @@ test(
         s.gmail = true;
         s.refused = [1];
 
+        expect(await start()).toMatchObject({ status: "failed", failed: 2 });
         const job = await start();
         expect(job.failed).toBe(2);
         expect(job.imported).toBe(2);
@@ -106,7 +117,7 @@ for (const bye of [true, false]) {
             imported: 1,
             error: expect.stringContaining("limiting"),
           });
-          expect(job.failed).toBeLessThanOrEqual(1);
+          expect(job.failures.map((f) => f.uid)).toEqual([2, 3]);
           expect(s.connections).toBeLessThanOrEqual(5);
         },
       ),

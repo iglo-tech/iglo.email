@@ -67,6 +67,9 @@ function readJob(value: unknown) {
           const count = typeof f.total === "number" ? f.total : "unknown";
           issues.push(name + " (" + count + " messages) " + f.skip_reason);
         }
+        if (typeof f.skipped === "number") {
+          issues.push(name + " (" + f.skipped + " skipped)");
+        }
         if (typeof f.error === "string") {
           issues.push(name + " " + f.error);
         }

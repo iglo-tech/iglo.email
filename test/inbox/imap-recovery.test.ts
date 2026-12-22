@@ -132,27 +132,27 @@ test(
         s.alwaysDrop = 0;
         s.fetched.length = 0;
         expect(await start()).toMatchObject({ imported: 2 });
-        expect(s.fetched).toEqual([2, 1]);
+        expect(s.fetched).toEqual([1, 2]);
       },
     ),
   60_000,
 );
 test(
-  "LIMIT stops before the next UID, resuming after the last commit",
+  "LIMIT is checked on a fresh connection, then new UIDs precede retries",
   () =>
     runImport({ INBOX: { flag: "", count: 5, message: (i) => mail(i + 1) } }, async (s, start) => {
       s.limit = 2;
       expect(await start()).toMatchObject({
         status: "failed",
-        failed: 0,
+        failed: 2,
         imported: 1,
         error: expect.stringContaining("limiting"),
       });
-      expect(s.fetched).not.toContain(3);
+      expect(s.fetched).toEqual([1, 2, 2, 3]);
       s.limit = 0;
       s.fetched.length = 0;
       await start();
-      expect(s.fetched).toEqual([2, 3, 4, 5]);
+      expect(s.fetched).toEqual([4, 5, 2, 3]);
     }),
   60_000,
 );

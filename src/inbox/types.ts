@@ -309,6 +309,7 @@ export interface ImportJob {
 }
 
 export interface ImportFolder {
+  readonly skipped?: number;
   readonly skip_reason?: string;
   readonly error?: string;
   readonly name: string;

@@ -52,6 +52,10 @@ export function checkpoints(
     pending.clear();
   }
   return {
+    initialHigh: high,
+    hasRetries: !!db
+      .query("SELECT 1 FROM inbox_imap_retry WHERE folder_id=? LIMIT 1")
+      .get(folder.id),
     known(uid: number) {
       return uid <= high && !retry.get(folder.id, uid);
     },

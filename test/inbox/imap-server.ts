@@ -52,6 +52,7 @@ export async function imapServer(
     alwaysDrop: 0,
     limit: 0,
     brokenListing: 0,
+    failure: (_folder: string, _uid: number, _listing: boolean): string => "",
     refused: Array<number>(),
     disconnect: 0,
     bye: false,
@@ -151,6 +152,17 @@ export async function imapServer(
             }
             case "FETCH": {
               const [start, last] = arg!.split(":").map(Number);
+              const fault = Array.from({ length: (last ?? start!) - start! + 1 }, (_, i) =>
+                state.failure(folder, start! + i, true),
+              ).find(Boolean);
+              if (fault) {
+                if (fault === "drop") {
+                  socket.destroy();
+                  return;
+                }
+                socket.write(tag + " " + fault + "\r\n");
+                continue;
+              }
               if (state.brokenListing >= start! && state.brokenListing <= (last ?? start!)) {
                 socket.write(tag + " NO [SERVERBUG] listing\r\n");
                 continue;
@@ -163,11 +175,13 @@ export async function imapServer(
                 if (i === state.omitAlways) {
                   continue;
                 }
-                const metadata = box.metadata?.(i) ?? "";
+                const raw = box.metadata?.(i) ?? "";
+                const metadata = line.includes("X-GM-LABELS")
+                  ? raw
+                  : raw.replace(/ X-GM-LABELS \([^)]*\)/, "");
                 if (
                   metadata &&
                   ((metadata.includes("X-GM-MSGID") && !line.includes("X-GM-MSGID")) ||
-                    (metadata.includes("X-GM-LABELS") && !line.includes("X-GM-LABELS")) ||
                     (metadata.includes("FLAGS") && !line.includes("FLAGS")))
                 ) {
                   throw new Error("Missing metadata request");
@@ -185,11 +199,27 @@ export async function imapServer(
                   socket.write(tag + " NO refused\r\n");
                   continue;
                 }
-                reply = "* SEARCH " + (Number(range) + state.offset) + "\r\n";
+                const [first, last] = range!.split(":").map(Number);
+                reply =
+                  "* SEARCH " +
+                  Array.from(
+                    { length: (last ?? first!) - first! + 1 },
+                    (_, i) => i + first! + state.offset,
+                  ).join(" ") +
+                  "\r\n";
                 break;
               }
               const uid = Number(range);
               state.fetched.push(uid);
+              const fault = state.failure(folder, uid, false);
+              if (fault) {
+                if (fault === "drop") {
+                  socket.destroy();
+                  return;
+                }
+                socket.write(tag + " " + fault + "\r\n");
+                continue;
+              }
               if (state.disconnect && uid >= state.disconnect) {
                 if (state.bye) {
                   socket.end("* BYE [UNAVAILABLE] Account exceeded limits\r\n");
@@ -229,6 +259,9 @@ export async function imapServer(
                 (uid - state.offset) +
                 " FETCH (UID " +
                 uid +
+                (line.includes("X-GM-LABELS")
+                  ? (box.metadata?.(uid - state.offset).match(/ X-GM-LABELS \([^)]*\)/)?.[0] ?? "")
+                  : "") +
                 (state.unseen ? " FLAGS ()" : String.raw` FLAGS (\Seen \Flagged)`) +
                 String.raw` INTERNALDATE "02-Jan-2021 12:00:00 +0000" BODY[]<0> {` +
                 body.length +

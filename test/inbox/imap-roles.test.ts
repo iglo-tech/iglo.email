@@ -1,0 +1,104 @@
+import { expect, test } from "bun:test";
+import { mail, box, runImport } from "@/test/inbox/imap-fixture";
+import { openDatabase } from "@/db/connection";
+import { InboxStore } from "@/inbox/store";
+import { createRealClock } from "@/clock";
+
+test(
+  "Gmail uses message labels for direction, even under Quotes/Sent",
+  () =>
+    runImport(
+      {
+        "[Gmail]/Sent Mail": {
+          ...box(3),
+          flag: String.raw`\Sent`,
+          metadata: () => String.raw` X-GM-LABELS (\Sent)`,
+        },
+        Custom: { ...box(4), metadata: () => String.raw` X-GM-LABELS (\Sent)` },
+        "Quotes/Sent": {
+          ...box(2),
+          message: () =>
+            Buffer.from(mail(2).toString().replace("a@example.com", "customer@example.org")),
+          metadata: () => ' X-GM-LABELS ("Quotes/Sent")',
+        },
+        "All Mail": {
+          ...box(2),
+          message: () =>
+            Buffer.from(mail(2).toString().replace("a@example.com", "customer@example.org")),
+          flag: String.raw`\All`,
+          metadata: () => ' X-GM-LABELS ("Quotes/Sent")',
+        },
+      },
+      async (s, start, dir) => {
+        s.gmail = true;
+        expect(await start()).toMatchObject({ status: "completed", failed: 0 });
+        const db = openDatabase(dir);
+        try {
+          const store = new InboxStore(db, dir, createRealClock());
+          expect(
+            store
+              .threads({ view: "sent" })
+              .threads.map((t) => t.subject)
+              .sort(),
+          ).toEqual(["Letter 3", "Letter 4"]);
+          expect(store.threads({ view: "archive" }).threads.map((t) => t.subject)).toContain(
+            "Letter 2",
+          );
+        } finally {
+          db.close();
+        }
+      },
+    ),
+  60_000,
+);
+
+test(
+  "explicit roles override root names and ordinary folders keep deleted and junk messages",
+  () =>
+    runImport(
+      {
+        Work: {
+          flag: "",
+          count: 3,
+          message: (i) => mail(i + 1),
+          metadata: (i) =>
+            " FLAGS (" + ["", "$Junk", String.raw`\Deleted`, String.raw`\Draft`][i] + ")",
+        },
+        "Trash/Old project": box(5),
+        Trash: { ...box(6), flag: String.raw`\Trash` },
+        "Projects/Kosz": box(7),
+        "Clients/Bin": box(8),
+        Aika: box(9),
+        "Quotes/Sent": box(10),
+        Sent: box(11),
+        Out: { ...box(12), flag: String.raw`\Sent` },
+        Robocze: box(13),
+        Bin: box(14),
+      },
+      async (s, start, dir) => {
+        s.refuse = "Trash";
+        const job = await start();
+        expect(job).toMatchObject({ status: "completed", skipped: 1, imported: 10 });
+        expect(job.folders.find((f) => f.name === "Work")).toMatchObject({
+          processed: 3,
+          skipped: 1,
+        });
+        expect(job.folders.find((f) => f.name === "Trash")).toMatchObject({
+          total: null,
+          processed: 0,
+        });
+        expect(job.skipped_folders.toSorted()).toEqual(["Robocze", "Trash"]);
+        const db = openDatabase(dir);
+        try {
+          const store = new InboxStore(db, dir, createRealClock());
+          expect(store.threads({ view: "sent" }).threads.map((t) => t.subject)).toEqual([
+            "Letter 12",
+          ]);
+        } finally {
+          db.close();
+        }
+        expect(await start(["drafts"])).toMatchObject({ imported: 2, skipped: 0 });
+      },
+    ),
+  60_000,
+);
