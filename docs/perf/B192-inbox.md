@@ -94,13 +94,38 @@ Pooling all three runs per binary, the 900 transactional deliveries took 8.92 s 
 
 ## Backup and verification (B192h)
 
-On 2026-12-22 the same shared Linux x64 host ran compiled whole-instance backups on disk under `$TMPDIR`. One stopped project had 20,000 synthetic messages with distinct database identities, each with a separate copy of the same zstd-compressed MIME source and its 80 KiB random attachment. The 40,000 UUID files, databases and directories occupied 3,413,020,672 allocated bytes. There were no uploads. I timed one run per executable with shell `time`, including the check before publication, and measured the output with `du -sB1`. The separate verification column times `backup --verify` on that output.
+Measured 2026-12-22 on the shared Linux x64 host with Bun 1.5.0 and XFS under `$TMPDIR`. One project had 20,000 invented messages with distinct database identities. Each had a separate copy of the same zstd-compressed MIME source and its 80 KiB random attachment. There were 40,000 UUID files and no uploads. I timed one compiled whole-instance backup per build including its check before publication. Allocated bytes are from `du -sB1`.
 
 | Build | Backup (s) | Allocated bytes | Separate verification (s) |
 | --- | ---: | ---: | ---: |
 | B192a (8c6d734c), mail omitted | 1.281 | 30,879,744 | 0.537 |
-| B192h, mail included | 492.370 | 3,393,368,064 | 12.887 |
+| Initial mail copy, one sync after every file | 492.370 | 3,393,368,064 | 12.887 |
+| Final mail copy, up to 32 concurrent syncs and database hashes | 39.875 | 3,396,947,968 | 2.508 |
 
-The B192h backup ran during other local tests and used 11.7 s user and 14.9 s system CPU. Each file is copied and synced individually as for uploads. Allow for several minutes of disk waits on a busy host. Each retained copy adds about 3.16 GiB here, even if no mail changed. A forced replacement needs space for both copies until publication. The 32-byte checksums took 1,280,000 bytes. Cache state and competing writes vary. These single runs are capacity examples, not thresholds.
+The first two runs used a stopped instance. The initial mail copy used 11.7 s user and 14.9 s system CPU. The follow-up used a fresh fixture of the same shape with the server running. For the last run I added the new columns and populated the database hashes on that synthetic fixture, keeping exactly the same files as the two concurrency trials. The final build streams the stored bytes once for verification. A purge retry reuses immutable copies and defers all mail syncs and hashes until a complete set exists. Each retained backup adds about 3.16 GiB here, even if no mail changed. A forced replacement needs space for both copies until publication.
 
-Executable SHA-256 values were `954ec8dfcfb74532d8d163f2a5d25bad2d70782aa5ad7570c59c90c409b55ef6` (control), `f8026af1bb0d860d2a3593669a4a1d4a274b698eb7e93e7bf84aba84c283d74f` (backup) and `134565672cc08d4e4d64bce6f38cef3e8fec4ec25348eb2715e4cae155bb0e18` (separate verification after removing a second read of compressed sources).
+### Running server
+
+One local client posted subscribers over HTTP, waiting 15 ms between completed requests. A preload in the server timed each project database `db.run("COMMIT")` with `performance.now()`. The samples include other project commits. Each baseline lasted five seconds. The first pair used the same server and the same verification code. The final run used the updated B192a server. No log or data from a real mailbox was used.
+
+| Run | Backup (s) | Commits | Median (ms) | p95 (ms) | p99 (ms) | Max (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before concurrency trials | — | 151 | 12.23 | 28.93 | 38.56 | 42.95 |
+| 32 in flight | 62.512 | 1,551 | 21.14 | 56.71 | 126.70 | 214.20 |
+| 8 in flight | 53.690 | 1,487 | 16.92 | 44.50 | 121.43 | 516.85 |
+| Before final run | — | 147 | 15.46 | 37.53 | 50.74 | 73.03 |
+| 32 in flight, database hashes | 39.875 | 1,009 | 21.04 | 60.15 | 157.10 | 304.82 |
+
+I chose 32 for its lower observed worst commit stall in the paired trials. Eight finished sooner and had a lower p99. Shared load and cache state varied, so these single samples do not establish an optimum. The backup writes independent files and waits for every sync, then checks the copy before publishing. Uploads retain their existing copy path.
+
+Executable SHA-256 values for the control, serial copy, 32, 8 and final runs respectively:
+
+```text
+954ec8dfcfb74532d8d163f2a5d25bad2d70782aa5ad7570c59c90c409b55ef6
+f8026af1bb0d860d2a3593669a4a1d4a274b698eb7e93e7bf84aba84c283d74f
+9a71b2c04c598302c1c8893322d623453884d1d259ad1a423bbb5573b107455c
+9d5234af4db07baefda51ded95c854ab8e15a9d708cf9e194661ebfd5e795e76
+4f4304bc20a84cd1ae007680d80fbe8b8228d3b60c6a0572b47ffcc786605bb1
+```
+
+The separate verification of the initial serial backup used `134565672cc08d4e4d64bce6f38cef3e8fec4ec25348eb2715e4cae155bb0e18`.
