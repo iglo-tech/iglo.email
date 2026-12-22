@@ -36,7 +36,17 @@ for (const [label, field, expected] of [
 
 test("a quoted local part with an at sign names just one foreign address", async () => {
   const mail = await parseMime(Buffer.from('To: "help@example.com"@example.org\r\n'), true);
-  expect(mail.visibleRecipients).toEqual(["help@example.com@example.org"]);
+  expect(mail.visibleRecipients).toEqual(['"help@example.com"@example.org']);
+});
+
+test("visible recipients deduplicate after unquoting only plain dot-atoms", async () => {
+  const mail = await parseMime(
+    Buffer.from(
+      'To: "HELP"@example.com, help@example.com, " help"@example.com, ""@example.com\r\n',
+    ),
+    true,
+  );
+  expect(mail.visibleRecipients).toEqual([local, '" help"@example.com', '""@example.com']);
 });
 
 test("obsolete dot-separated words and domain literals stay together", async () => {

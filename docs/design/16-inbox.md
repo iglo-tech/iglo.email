@@ -192,6 +192,7 @@ The sweep runs on startup, after inbox configuration changes and every five minu
 #### Known limits and recovery backlog
 
 - Once the sweep has delivered a message, the instance ignores a late signed notice whether or not S3 deletion has finished. A Bcc mailbox named only in that notice misses its copy.
+- When the notice never arrives and the SES trace names only one recipient, stray quotes in To or Cc can hide another recipient or make a display name look like an address.
 - Unrouted mail waits for a gap when live mail is continuously due.
 - A crash between the project commit and the intake record leaves the address pending. If it moves to another project before restart, replay uses the current owner. In a SIGKILL test with a moved alias both projects got a copy. Check other ownership changes for missed or unintended copies.
 

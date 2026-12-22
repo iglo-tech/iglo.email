@@ -3,8 +3,7 @@ import type { Clock } from "@/clock";
 import type { SnsClient } from "@/bounces/ses";
 import { readSns } from "@/bounces/ses-route";
 import type { Verdicts } from "@/inbox/deliver";
-import { asciiAddress } from "@/validation/settings";
-import { normalize } from "@/inbox/mime";
+import { normalize, routingAddress } from "@/inbox/mime";
 import type { Notice } from "@/intake/adapter";
 import { safeKey, validPrefix } from "@/intake/keys";
 import { HttpError } from "@/server/response";
@@ -162,7 +161,7 @@ export async function notification(
     bucket,
     key,
     received: Number.isFinite(time) ? new Date(time) : now(),
-    recipients: [...new Set(recipients.map((address: string) => asciiAddress(normalize(address))))],
+    recipients: [...new Set(recipients.map(routingAddress))],
     encrypted: Boolean(action.kmsKeyArn),
     verdicts,
   };
@@ -202,9 +201,11 @@ function trace(raw: Uint8Array) {
   ) {
     return { recipients, verdicts };
   }
-  const address = /\sfor\s+<?([^<>\s;@]+@[^<>\s;@]+)>?\s*(?:;|$)/i.exec(received)?.[1];
+  const address = /\sfor\s+<?((?:[^<>\s;@"\\]|"(?:[^"\\]|\\.)*")+@[^<>\s;@"]+)>?\s*(?:;|$)/i.exec(
+    received,
+  )?.[1];
   if (address) {
-    recipients.push(asciiAddress(normalize(address)));
+    recipients.push(routingAddress(address));
   }
   for (const name of ["spam", "virus"] as const) {
     const match = /^x-ses-(spam|virus)-verdict:\s*(\w+)\s*$/i.exec(lines[index] ?? "");

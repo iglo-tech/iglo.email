@@ -2,6 +2,7 @@ import PostalMime from "postal-mime";
 import type { Address as MimeAddress } from "postal-mime";
 import { visibleTokens } from "@/inbox/recipient-scan";
 import type { Address } from "@/inbox/types";
+import { asciiAddress } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
 const MAX_BODY = 1024 * 1024;
@@ -11,6 +12,22 @@ export function plain(value: string) {
 }
 export function normalize(value: string) {
   return plain(value).toLowerCase();
+}
+export function routingAddress(value: string) {
+  // Only an @ outside quoted words separates the local part from the domain.
+  const quoted =
+    value.includes('"') && /^((?:[^@"\\]|"(?:[^"\\]|\\.)*")+)@([^@"]+)$/.exec(value.trim());
+  if (quoted && quoted[1] && quoted[2]) {
+    const local = quoted[1];
+    const bare = local.replaceAll(/\\(.)|"/g, "$1");
+    const atom =
+      /^[a-z0-9!#$%&'*+/=?^_`{|}~.-]+$/i.test(bare) &&
+      !bare.startsWith(".") &&
+      !bare.endsWith(".") &&
+      !bare.includes("..");
+    return asciiAddress((atom ? bare.toLowerCase() : local) + "@" + normalize(quoted[2]));
+  }
+  return asciiAddress(normalize(value));
 }
 export function cleanAddress({ name, address }: Address): Address {
   return { name: plain(name).slice(0, 512), address: normalize(address).slice(0, 512) };
@@ -200,7 +217,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Pr
       // PostalMime can shorten an obsolete local part or join two addresses
       // after an unmatched '<'. Its display list must not add recipients.
       for (const token of visibleTokens(raw)) {
-        found.add(normalize(token));
+        found.add(routingAddress(token));
       }
       result.visibleRecipients = [...found];
     }

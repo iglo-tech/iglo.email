@@ -275,6 +275,64 @@ function received(address: string) {
   return `Received: from sender.example.org by inbound-smtp.eu-west-1.amazonaws.com with SMTP id abc for <${address}>; Fri, 2 Jan 2026 01:00:00 +0000\r\n`;
 }
 
+for (const source of ["sns", "trace", "visible", "trace and visible"]) {
+  test(
+    source + " routes each quoted recipient to one project",
+    async () => {
+      const cases = [
+        ["plain", '"help"', "alpha"],
+        ["tag", '"help+tag"', "alpha"],
+        ["escape", String.raw`"he\lp"`, "alpha"],
+        ["space", '" help"', "main"],
+        ["empty", '""', "main"],
+        ["at", '"a@b"', "main"],
+        ["special", '"help+tag@outside.example"', "main"],
+      ] as const;
+      for (const [id, local] of cases) {
+        const address = local + "@example.com";
+        const trace = source.startsWith("trace") ? received(address) : "";
+        const to = source.endsWith("visible") ? address : "undisclosed-recipients:;";
+        f.s3.put(
+          id,
+          message(id, trace).replace("Team <" + team + ">", to),
+          source === "sns" ? 0 : 80,
+        );
+        if (source === "sns") {
+          expect(await f.notify(id, [address])).toBe(200);
+        }
+      }
+      if (source !== "sns") {
+        await f.restart();
+      }
+      let remaining = f.s3.objects.size;
+      while (remaining > 0) {
+        await f.wait(() => f.s3.objects.size < remaining);
+        remaining = f.s3.objects.size;
+      }
+      for (const slug of ["main", "alpha"]) {
+        const store = f.project(slug);
+        try {
+          const delivered = store
+            .unread(cases.length)
+            .threads.flatMap((thread) =>
+              store.thread(thread.uuid)!.messages.map((m) => [m.subject, m.delivered_to]),
+            );
+          const expected = cases.flatMap(([id, local, owner]) =>
+            owner === slug
+              ? [["Private " + id, owner === "alpha" ? other : local + "@example.com"]]
+              : [],
+          );
+          expect(delivered).toHaveLength(expected.length);
+          expect(delivered).toEqual(expect.arrayContaining(expected));
+        } finally {
+          store.db.close();
+        }
+      }
+    },
+    30_000,
+  );
+}
+
 test("a late receipt cannot reroute a served alias to another project's catch-all", async () => {
   const alias = "alias@example.com";
   const tagged = "alias+tag@example.com";

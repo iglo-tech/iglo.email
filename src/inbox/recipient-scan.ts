@@ -86,9 +86,7 @@ function* addresses(field: string) {
     if (token.startsWith("[") && local && !words.length) {
       yield local + "@" + token;
     }
-    if (token.startsWith('"') && !local) {
-      words.push(token.slice(1, -1).replaceAll(/\\(.)/g, "$1"));
-    } else if (token && !'".@['.includes(token.charAt(0))) {
+    if (token && !".@[".includes(token.charAt(0)) && (!local || !token.startsWith('"'))) {
       words.push(token);
     } else {
       words = [];

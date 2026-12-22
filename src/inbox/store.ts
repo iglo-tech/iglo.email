@@ -105,6 +105,9 @@ function batch(ids: ReadonlyArray<string>) {
 }
 function untag(address: string) {
   const value = normalize(address);
+  if (value.includes('"')) {
+    return value;
+  }
   const plus = value.indexOf("+");
   const at = value.indexOf("@", plus + 1);
   return plus >= 0 && at >= 0 ? value.slice(0, plus) + value.slice(at) : value;
@@ -116,7 +119,7 @@ function resolveMailbox(
 ) {
   const address = asciiAddress(normalize(value));
   const base = untag(address);
-  const direct = exact(address);
+  const direct = !address.includes('"') && exact(address);
   if (direct) {
     return { mailbox: direct, address, catchAll: false };
   }
@@ -124,7 +127,7 @@ function resolveMailbox(
   if (tagged) {
     return { mailbox: tagged, address: base, catchAll: false };
   }
-  // A quoted local part can itself contain an @ after unquoting.
+  // A quoted local part can itself contain an @.
   const at = address.lastIndexOf("@");
   const domain = at < 0 ? "" : address.slice(at + 1);
   const mailbox = domain && catchAll(domain);

@@ -5,7 +5,6 @@ import type { Delivery, ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
 import { UnsafeObjectError } from "@/intake/adapter";
-import { asciiAddress } from "@/validation/settings";
 import type { Transport } from "@/intake/adapter";
 import { objectId, sweepHeaders } from "@/intake/ses";
 import { minute, routing, storedVerdicts } from "@/intake/store";
@@ -34,9 +33,7 @@ function destination(projects: Array<RoutedInbox>, address: string) {
 
 function* candidates(envelope: Array<string>, visible: Array<string>) {
   yield* envelope;
-  for (const address of visible) {
-    yield asciiAddress(address);
-  }
+  yield* visible;
 }
 
 function lookup(all: Array<RoutedInbox>, count: number) {
