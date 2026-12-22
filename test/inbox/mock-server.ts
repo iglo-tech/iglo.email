@@ -399,7 +399,7 @@ interface Faults {
   /** The state the next sends reach instead of `sent`, first to last. */
   sends: Array<{ status: MessageStatus; detail: string } | { refuse: string }>;
   /** API requests whose path contains `path` answer `status` while `times` is above 0. */
-  fail: { path: string; status: number; times: number } | undefined;
+  fail: { path: string; status: number; times: number; method?: string } | undefined;
   delay: number;
 }
 
@@ -1157,7 +1157,8 @@ export function startMockServer(port = 0) {
           text,
           files: message.files.map((item) => item.filename),
           folder: projectOf(input.slug).threads.get(message.threadUuid)?.folder,
-        }));
+        }))
+        .toArray();
     },
   };
 
@@ -1169,7 +1170,12 @@ export function startMockServer(port = 0) {
       throw new Refusal(403, "invalid CSRF token");
     }
     await Bun.sleep(faults.delay);
-    if (faults.fail && faults.fail.times > 0 && url.pathname.includes(faults.fail.path)) {
+    if (
+      faults.fail &&
+      faults.fail.times > 0 &&
+      url.pathname.includes(faults.fail.path) &&
+      (faults.fail.method ?? request.method) === request.method
+    ) {
       faults.fail.times--;
       throw new Refusal(faults.fail.status, "The server had a problem");
     }

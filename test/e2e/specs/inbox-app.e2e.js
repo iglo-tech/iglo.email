@@ -1,0 +1,211 @@
+// The inbox app's settings, and its service worker with a push made up by the browser
+// (docs/design/16-inbox.md, sections 8 and 10).
+import { composer, conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
+
+const ready = async (page, context) => {
+  const found = context.serviceWorkers()[0] ?? context.waitForEvent("serviceworker");
+  await openInbox(page);
+  await page.evaluate(async () => void (await navigator.serviceWorker.ready));
+  const worker = await found;
+  // A headless browser never grants notifications, so this keeps what the worker shows, with the
+  // browser's own rule that a repeated tag replaces.
+  await worker.evaluate(() => {
+    self.shown = [];
+    ServiceWorkerRegistration.prototype.showNotification = async (title, options) => {
+      const { body, tag, data } = options;
+      self.shown = self.shown.filter((item) => !tag || item.tag !== tag);
+      self.shown.push({ title, body, tag, data });
+    };
+    navigator.setAppBadge = async (count) => void (self.badge = count);
+    navigator.clearAppBadge = async () => void (self.badge = 0);
+  });
+  return worker;
+};
+const push = (worker, data) =>
+  worker.evaluate(async (text) => {
+    const waits = [];
+    const event = new self.PushEvent("push", text === null ? {} : { data: text });
+    event.waitUntil = (promise) => waits.push(promise);
+    self.dispatchEvent(event);
+    await Promise.all(waits);
+    return self.shown;
+  }, data);
+
+test("a mailbox is added, edited and deleted", async ({ page, server }) => {
+  await openInbox(page, "/_/settings/mailboxes");
+  await page.getByRole("button", { name: "Add mailbox" }).last().click();
+  await page.getByRole("textbox", { name: "Address" }).fill("team@kite.example");
+  await page.getByRole("textbox", { name: "Your name" }).fill("Kite Team");
+  await page.getByRole("button", { name: "Add an address" }).click();
+  await page.getByRole("textbox", { name: "Address 1" }).fill("hi@kite.example");
+  await page.getByRole("textbox", { name: "Signature" }).click();
+  await page.keyboard.type("Fly safe");
+  await page.getByRole("button", { name: "Add mailbox" }).click();
+  await expect(page.getByText("Mailbox added")).toBeVisible();
+  await expect(page.getByText("also hi@kite.example")).toBeVisible();
+
+  await page.goto("/inbox/kite/inbox");
+  await page.getByRole("link", { name: "team@kite.example" }).click();
+  await page.getByRole("button", { name: "Compose" }).click();
+  await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Fly safe");
+
+  await page.goto("/inbox/_/settings/mailboxes");
+  await page.getByRole("button", { name: "Edit team@kite.example" }).click();
+  await page.getByRole("button", { name: "Delete mailbox" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: /^Delete mailbox/ })
+    .click();
+  await expect(page.getByText("Mailbox deleted")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit team@kite.example" })).toHaveCount(0);
+  expect(server.origin).toBeTruthy();
+});
+
+test("an address another mailbox has is refused in words", async ({ page }) => {
+  await openInbox(page, "/_/settings/mailboxes?edit=kite");
+  await page.getByRole("textbox", { name: "Address" }).fill("nonsense");
+  await page.getByRole("button", { name: "Add mailbox" }).click();
+  await expect(page.getByRole("alert")).toContainText(`"nonsense" isn't a full email address`);
+  await page.getByRole("textbox", { name: "Address" }).fill("hello@acme.example");
+  await page.getByRole("button", { name: "Add mailbox" }).click();
+  await expect(page.getByRole("alert")).toContainText(/hello@acme\.example|already|taken/i);
+});
+
+test("mail without a mailbox leads to adding its address", async ({ page }) => {
+  await openInbox(page);
+  await page.getByRole("link", { name: /Mail without a mailbox/ }).click();
+  const item = page.getByRole("listitem").filter({ hasText: "Oak samples" });
+  await item.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Still no mailbox takes this address")).toBeVisible();
+  await item.getByRole("link", { name: "Add this address" }).click();
+  await expect(page.getByRole("textbox", { name: "Address" })).toHaveValue("sales@acme.example");
+  await page.goBack();
+  await item.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(item).toHaveCount(0);
+});
+
+test("an import shows a wrong password, then its progress, and can be cancelled", async ({
+  page,
+}) => {
+  await openInbox(page, "/_/settings/import");
+  await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+  const password = page.getByLabel("App password");
+  await password.fill("wrong");
+  await page.getByRole("button", { name: "Start import" }).click();
+  await expect(page.getByRole("alert")).toContainText("didn't accept this username and password");
+  await password.fill("abcd efgh");
+  const request = page.waitForRequest(/import\/imap$/);
+  await page.getByRole("button", { name: "Start import" }).click();
+  expect((await request).postDataJSON()).toMatchObject({
+    host: "imap.gmail.com",
+    username: "robin@gmail.example",
+    include: ["all_mail"],
+  });
+  await expect(page.getByText("Import started")).toBeVisible();
+  await expect(password).toHaveValue("");
+  await expect(page.getByRole("meter")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByText("Cancelled")).toBeVisible();
+});
+
+test("devices can be tested and removed", async ({ page }) => {
+  await openInbox(page, "/_/settings/notifications");
+  const device = page.getByRole("listitem").filter({ hasText: "Safari on iPhone" });
+  await device.getByRole("button", { name: "Send a test" }).click();
+  await expect(page.getByText("It should show up on Safari on iPhone")).toBeVisible();
+  await device.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
+  await expect(device).toHaveCount(0);
+});
+
+test.describe("in Safari on an iPhone", () => {
+  test.use({
+    contextOptions: {
+      viewport: PHONE,
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    },
+  });
+  test("notifications explain the Home Screen first", async ({ page }) => {
+    await openInbox(page, "/_/settings/notifications");
+    await expect(page.getByText("Add this app to your Home Screen")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Turn on notifications" })).toHaveCount(0);
+  });
+});
+
+test.describe("the service worker", () => {
+  const message = {
+    id: "1",
+    title: "Nora Lindqvist",
+    body: "New website for Fjord Hotel",
+    url: "/inbox/acme/t/acme-redesign",
+    tag: "message-1",
+    badge: 3,
+  };
+
+  test("shows every push, once per message, and never leads outside the app", async ({
+    page,
+    context,
+  }) => {
+    const worker = await ready(page, context);
+    const shown = { title: message.title, body: message.body, tag: "message-1" };
+    const data = { url: "/inbox/acme/t/acme-redesign" };
+    expect(await push(worker, JSON.stringify(message))).toEqual([{ ...shown, data }]);
+    expect(await push(worker, JSON.stringify(message))).toEqual([{ ...shown, data }]);
+    expect(await worker.evaluate(() => self.badge)).toBe(3);
+    const outside = { ...message, tag: "message-2", url: "https://evil.example/inbox/" };
+    expect(await push(worker, JSON.stringify(outside))).toContainEqual({
+      ...shown,
+      tag: "message-2",
+      data: { url: "/inbox/" },
+    });
+    // iOS ends a subscription whose push shows nothing, so a broken one is shown too.
+    expect(await push(worker, "not json")).toContainEqual({
+      title: "New email",
+      body: "Open your inbox to read it.",
+      tag: "",
+      data: { url: "/inbox/" },
+    });
+  });
+
+  test("a push refreshes an open app, and a click opens its conversation there", async ({
+    page,
+    context,
+    server,
+  }) => {
+    const worker = await ready(page, context);
+    await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+    await server.mock("deliver", {
+      slug: "acme",
+      from: { name: "Ida Berg", address: "ida@fjord.example" },
+      subject: "Keys for the workshop",
+      text: "They are at the desk.",
+    });
+    await push(worker, JSON.stringify(message));
+    await expect(row(page, "Keys for the workshop")).toBeVisible();
+    await worker.evaluate(() => {
+      const notification = { data: self.shown[0].data, close: () => undefined };
+      const event = new self.ExtendableEvent("notificationclick");
+      // Only a real click may focus a window; the worker asks for that last.
+      event.waitUntil = (promise) => void promise.catch(() => undefined);
+      self.dispatchEvent(Object.assign(event, { notification }));
+    });
+    await expect(conversation(page).getByRole("heading", { level: 2 })).toHaveText(
+      "New website for Fjord Hotel",
+    );
+    expect(context.pages()).toHaveLength(1);
+  });
+
+  test("offline, the app says so instead of the browser", async ({ page, context }) => {
+    await ready(page, context);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "You're offline" })).toBeVisible();
+    expect(await page.evaluate(() => caches.keys())).toEqual([]);
+    await context.setOffline(false);
+    await page.getByRole("link", { name: "Try again" }).click();
+    await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  });
+});

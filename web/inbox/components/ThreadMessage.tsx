@@ -89,7 +89,7 @@ function Recipients({
       <button
         type="button"
         aria-expanded={isOpen}
-        className="flex max-w-full items-center gap-1 rounded hover:text-kumo-default max-md:min-h-6"
+        className="relative flex max-w-full items-center gap-1 rounded before:absolute before:-inset-x-1 before:-inset-y-3 before:content-[''] hover:text-kumo-default"
         onClick={() => setOpen(!isOpen)}
       >
         <span className="truncate">
@@ -172,17 +172,20 @@ function SendState({
       title={text[0]}
       description={<span className="break-words whitespace-pre-line">{text[1]}</span>}
       action={
-        <Button
-          size="sm"
-          className="max-md:h-11"
-          loading={isBusy}
-          onClick={() => {
-            setBusy(true);
-            void onSendAgain().finally(() => setBusy(false));
-          }}
-        >
-          {label}
-        </Button>
+        // Whoever was refused is only part of the recipients: sending again would reach the others twice.
+        status !== "sent" && (
+          <Button
+            size="sm"
+            className="max-md:h-11"
+            loading={isBusy}
+            onClick={() => {
+              setBusy(true);
+              void onSendAgain().finally(() => setBusy(false));
+            }}
+          >
+            {label}
+          </Button>
+        )
       }
     />
   );
@@ -277,7 +280,7 @@ export function ThreadMessage({
           type="button"
           aria-expanded
           aria-label="Collapse this message"
-          className="shrink-0 rounded-full"
+          className="relative shrink-0 rounded-full before:absolute before:-inset-1 before:content-['']"
           onClick={onToggle}
         >
           <Avatar person={message.from} isMe={isMe} />

@@ -64,7 +64,7 @@ function WideDialog({
             {title}
           </Dialog.Title>
           {download}
-          <IconButton label="Close" icon={XIcon} onClick={onClose} />
+          <IconButton label="Close" icon={XIcon} hasTooltip={false} onClick={onClose} />
         </header>
         <div className="min-h-0 flex-1 overflow-auto">{children}</div>
       </Dialog>

@@ -1,0 +1,80 @@
+// The inbox app (web/inbox) against the mock of its API, one server per test. The app isn't part of
+// the stack run.ts starts, so these specs need nothing from it.
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { test as base, expect } from "@playwright/test";
+
+const root = new URL("../..", import.meta.url).pathname;
+
+export const PHONE = { width: 390, height: 844 };
+
+export const test = base.extend({
+  /** Set to "expected" where a document is meant to be refused something. */
+  violations: ["none", { option: true }],
+  server: async ({ baseURL: _ }, use) => {
+    const child = spawn("bun", ["test/inbox/mock-server.ts"], {
+      cwd: root,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const origin = await new Promise((resolve, reject) => {
+      createInterface({ input: child.stdout }).once("line", resolve);
+      child.once("exit", (code) => reject(new Error(`The mock server ended with ${code}`)));
+    });
+    /** Tells the server something happened (see `controls` in test/inbox/mock-server.ts). */
+    const mock = async (control, input = {}) => {
+      const response = await fetch(`${origin}/mock/${control}`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      expect(response.status, `mock ${control}`).toBeLessThan(300);
+      return response.status === 204 ? undefined : (await response.json()).data;
+    };
+    await use({ origin, mock });
+    child.kill();
+  },
+  context: async ({ browser, server, contextOptions }, use) => {
+    const context = await browser.newContext({ ...contextOptions, baseURL: server.origin });
+    await use(context);
+    await context.close();
+  },
+  page: async ({ context, violations }, use) => {
+    const page = await context.newPage();
+    const problems = [];
+    page.on("pageerror", (error) => problems.push(String(error)));
+    page.on("console", (message) => {
+      // A message's document refusing a remote image is the point; the app refusing anything isn't.
+      if (
+        /Content Security Policy/.test(message.text()) &&
+        !/"img-src data:"/.test(message.text())
+      ) {
+        problems.push(message.text());
+      }
+    });
+    await use(page);
+    if (violations === "none") {
+      expect(problems).toEqual([]);
+    }
+  },
+});
+
+export const row = (page, subject) =>
+  page
+    .getByRole("list", { name: "Conversations" })
+    .getByRole("listitem")
+    .filter({ hasText: subject });
+export const conversation = (page) => page.getByRole("region", { name: "Conversation" });
+
+export async function openInbox(page, path = "/") {
+  await page.goto(`/inbox${path}`);
+  await expect(page.getByRole("main")).toBeVisible();
+}
+
+export const composer = (page, name = "New message") => page.getByRole("region", { name });
+
+export async function addRecipient(panel, field, address) {
+  const input = panel.getByRole("combobox", { name: field, exact: true });
+  await input.fill(address);
+  await input.press("Enter");
+}
+
+export { expect };

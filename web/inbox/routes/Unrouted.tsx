@@ -37,7 +37,7 @@ export function UnroutedSettings() {
     <div>
       <p className="mb-5 text-sm text-kumo-subtle">
         This mail reached the server, but no mailbox takes the address it was sent to. Add the
-        address, then deliver the message.
+        address and it's delivered by itself.
       </p>
       {waiting > 0 && (
         <p className="mb-5 text-sm text-kumo-subtle" role="status">
@@ -80,7 +80,7 @@ export function UnroutedSettings() {
                     )
                   }
                 >
-                  Deliver
+                  Try again
                 </Button>
                 <Link
                   to={`${settingsPath("mailboxes")}?${new URLSearchParams({ edit: "", address: message.recipients[0] ?? "" })}`}

@@ -108,7 +108,7 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
   }
   return (
     <form className="space-y-5" noValidate onSubmit={(event) => void start(event)}>
-      <div className="grid gap-5 md:grid-cols-2">
+      <div className="grid items-start gap-5 md:grid-cols-2">
         <Select
           label="Import from"
           className="w-full max-md:h-11"

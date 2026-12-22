@@ -1,0 +1,321 @@
+// Reading and tidying mail in the inbox app (docs/design/16-inbox.md, sections 9 and 11).
+import { conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
+
+const folderOf = async (server, thread) =>
+  (await server.mock("messages", { slug: "acme" })).find((item) => item.threadUuid === thread)
+    ?.folder;
+
+test("all projects' mail is one list, and a project narrows it", async ({ page }) => {
+  await openInbox(page);
+  await expect(row(page, "New website for Fjord Hotel")).toContainText("Acme Studio");
+  await expect(row(page, "Oferta na kawę")).toContainText("Palarnia Północ");
+  await expect(page).toHaveTitle(/^\(\d+\) Inbox$/);
+  await page.getByRole("link", { name: "Acme Studio" }).click();
+  await expect(page).toHaveURL(/\/inbox\/acme\/inbox$/);
+  await expect(row(page, "Oferta na kawę")).toHaveCount(0);
+  await page.getByRole("link", { name: /billing@acme\.example/ }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("billing@acme.example");
+  await expect(row(page, "New website for Fjord Hotel")).toHaveCount(0);
+});
+
+test("a conversation opens read, with its older messages folded", async ({ page }) => {
+  await openInbox(page, "/acme/inbox");
+  const item = row(page, "New website for Fjord Hotel");
+  await expect(item.getByRole("img", { name: "Unread" })).toBeVisible();
+  await item.getByRole("link").click();
+  const panel = conversation(page);
+  await expect(panel.getByRole("heading", { level: 2 })).toHaveText("New website for Fjord Hotel");
+  await expect(panel.frameLocator("iframe").getByText("Two small wishes")).toBeVisible();
+  await expect(item.getByRole("img", { name: "Unread" })).toHaveCount(0);
+  await expect(panel.locator("iframe")).toHaveCount(1);
+  const before = await panel.getByRole("article").count();
+  await panel.getByRole("button", { name: /older messages/ }).click();
+  expect(await panel.getByRole("article").count()).toBeGreaterThan(before);
+  await panel.getByRole("article").first().getByRole("button").click();
+  await expect(
+    panel.frameLocator("iframe").first().getByText("redo the hotel's website"),
+  ).toBeVisible();
+});
+
+test("the frame is as tall as its message", async ({ page }) => {
+  await openInbox(page, "/acme/t/acme-newsletter");
+  const frame = page.locator("iframe");
+  await expect(frame).toBeVisible();
+  await expect
+    .poll(async () => {
+      const inner = await frame
+        .contentFrame()
+        .locator("html")
+        .evaluate((html) => html.scrollHeight);
+      return Math.abs(inner - (await frame.boundingBox()).height);
+    })
+    .toBeLessThanOrEqual(1);
+});
+
+test.describe("mail that wants to load or run something", () => {
+  test.use({ violations: "expected" });
+
+  test("remote images load only after Show images, for that message", async ({ page }) => {
+    const asked = [];
+    await page.route(/^https:\/\/(images|track)\.example\.com/, (route) => {
+      asked.push(route.request().url());
+      return route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>',
+      });
+    });
+    await openInbox(page, "/acme/t/acme-newsletter");
+    await expect(page.frameLocator("iframe").getByText("Five papers").first()).toBeVisible();
+    expect(asked).toEqual([]);
+    await page.getByRole("button", { name: "Show images" }).click();
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+    await expect(page.getByRole("button", { name: "Show images" })).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Show images" })).toBeVisible();
+  });
+
+  test("hostile mail runs nothing and can't reach or resize the app", async ({ page, server }) => {
+    const dialogs = [];
+    page.on("dialog", (dialog) => {
+      dialogs.push(dialog.message());
+      return dialog.dismiss();
+    });
+    await openInbox(page, "/acme/t/acme-hostile");
+    const frame = page.locator("iframe");
+    await expect(frame).toBeVisible();
+    await expect(frame).toHaveAttribute(
+      "sandbox",
+      "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+    );
+    const inside = await frame
+      .contentFrame()
+      .locator("html")
+      .evaluate((html) => ({
+        scripts: html.querySelectorAll("script").length,
+        handlers: [...html.querySelectorAll("*")].filter((element) =>
+          element.getAttributeNames().some((name) => name.startsWith("on")),
+        ).length,
+        origin: self.origin,
+      }));
+    expect(inside).toEqual({ scripts: 1, handlers: 0, origin: "null" });
+    const height = (await frame.boundingBox()).height;
+    // The message a mail would send, from the app's own window instead of the frame's.
+    await page.evaluate(() =>
+      window.postMessage({ type: "iglo-inbox-height", height: 40_000 }, "*"),
+    );
+    await frame
+      .contentFrame()
+      .locator("html")
+      .evaluate(() => parent.postMessage({ type: "iglo-inbox-height", height: 1e12 }, "*"));
+    await expect.poll(async () => (await frame.boundingBox()).height).not.toBe(height);
+    expect((await frame.boundingBox()).height).toBeLessThanOrEqual(50_000);
+    expect(dialogs).toEqual([]);
+    expect(new URL(page.url()).origin).toBe(server.origin);
+  });
+});
+
+test("a sender that failed every check is called out", async ({ page }) => {
+  await openInbox(page, "/acme/t/acme-unverified");
+  await expect(page.getByText("We couldn't verify that this came from")).toBeVisible();
+  await page.goto("/inbox/acme/t/acme-redesign");
+  await expect(conversation(page).getByRole("article").first()).toBeVisible();
+  await expect(page.getByText("We couldn't verify")).toHaveCount(0);
+});
+
+test("the original message can be read and downloaded", async ({ page }) => {
+  await openInbox(page, "/acme/t/acme-unverified");
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Show original" }).click();
+  const dialog = page.getByRole("dialog", { name: "Original message" });
+  await expect(dialog.getByText(/Subject:/)).toBeVisible();
+  const download = page.waitForEvent("download");
+  await dialog.getByRole("link", { name: "Download" }).click();
+  expect((await download).suggestedFilename()).toBe("message.eml");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("archiving goes on to the next conversation and can be undone", async ({ page, server }) => {
+  await openInbox(page, "/acme/inbox");
+  await row(page, "New website for Fjord Hotel").getByRole("link").click();
+  const panel = conversation(page);
+  await panel.getByRole("button", { name: "Archive" }).click();
+  await expect(panel.getByRole("heading", { level: 2 })).toHaveText(/Issue 48/);
+  await expect(row(page, "New website for Fjord Hotel")).toHaveCount(0);
+  await expect.poll(() => folderOf(server, "acme-redesign")).toBe("archive");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await expect.poll(() => folderOf(server, "acme-redesign")).toBe("inbox");
+});
+
+test("a move the server refuses is put back and said", async ({ page, server }) => {
+  await openInbox(page, "/acme/inbox");
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await server.mock("fail", { method: "PATCH", path: "/threads", status: 500, times: 1 });
+  await row(page, "New website for Fjord Hotel").hover();
+  await row(page, "New website for Fjord Hotel")
+    .getByRole("button", { name: "Move to trash" })
+    .click();
+  await expect(page.getByText("That didn't work")).toBeVisible();
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  expect(await folderOf(server, "acme-redesign")).toBe("inbox");
+});
+
+test("several conversations are moved at once", async ({ page, server }) => {
+  await openInbox(page, "/acme/inbox");
+  for (const subject of ["New website for Fjord Hotel", "Issue 48"]) {
+    await row(page, subject).getByRole("checkbox").click();
+  }
+  const bar = page.getByRole("toolbar", { name: "Selected conversations" });
+  await expect(bar).toContainText("2");
+  await bar.getByRole("button", { name: "Move to trash" }).click();
+  await expect(page.getByText("2 conversations moved to trash")).toBeVisible();
+  await expect.poll(() => folderOf(server, "acme-newsletter")).toBe("trash");
+  expect(await folderOf(server, "acme-redesign")).toBe("trash");
+  await page.getByRole("link", { name: "Trash" }).click();
+  await row(page, "Issue 48").getByRole("checkbox").click();
+  await bar.getByRole("button", { name: "Delete forever" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete forever" }).click();
+  await expect(row(page, "Issue 48")).toHaveCount(0);
+  await expect.poll(() => folderOf(server, "acme-newsletter")).toBeUndefined();
+});
+
+test("the keyboard does the daily work", async ({ page, server }) => {
+  await openInbox(page, "/acme/inbox");
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(row(page, "New website for Fjord Hotel").getByRole("link")).toBeFocused();
+  await page.keyboard.press("j");
+  await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
+  await page.keyboard.press("Enter");
+  const title = conversation(page).getByRole("heading", { level: 2 });
+  await expect(title).toHaveText(/Issue 48/);
+  await page.keyboard.press("k");
+  await expect(title).toHaveText("New website for Fjord Hotel");
+  await page.keyboard.press("e");
+  await expect(title).toHaveText(/Issue 48/);
+  await page.keyboard.press("z");
+  await expect.poll(() => folderOf(server, "acme-redesign")).toBe("inbox");
+  await page.keyboard.press("Escape");
+  await expect(conversation(page)).toHaveCount(0);
+  await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
+  await page.keyboard.press("?");
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(help).toBeVisible();
+  await page.keyboard.press("e");
+  await page.keyboard.press("Escape");
+  await expect(help).toHaveCount(0);
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await page.keyboard.press("/");
+  await expect(page.getByRole("textbox", { name: "Search Acme Studio" })).toBeFocused();
+});
+
+test("search takes operators, and clearing it goes back", async ({ page }) => {
+  await openInbox(page, "/acme/inbox");
+  const search = page.getByRole("textbox", { name: "Search Acme Studio" });
+  await search.click();
+  await page.getByRole("button", { name: "From", exact: true }).click();
+  await expect(search).toHaveValue("from:");
+  await search.pressSequentially("nora");
+  await search.press("Enter");
+  await expect(page).toHaveURL(/\/inbox\/acme\/search\?q=from%3Anora/);
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await expect(row(page, "Issue 48")).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Search Acme Studio" }).fill("nothing-has-this-word");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Nothing found" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(row(page, "Issue 48")).toBeVisible();
+});
+
+test("new mail shows up when the app looks again", async ({ page, server }) => {
+  await openInbox(page);
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await server.mock("deliver", {
+    slug: "acme",
+    from: { name: "Ida Berg", address: "ida@fjord.example" },
+    subject: "Keys for the workshop",
+    text: "They are at the desk.",
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(row(page, "Keys for the workshop")).toBeVisible();
+});
+
+test("a list that can't load says so and tries again", async ({ page, server }) => {
+  await server.mock("fail", { path: "/threads", status: 500, times: 20 });
+  await openInbox(page, "/acme/inbox");
+  await expect(page.getByText("Your mail didn't load")).toBeVisible({ timeout: 10_000 });
+  await server.mock("fail", { path: "/threads", status: 500, times: 0 });
+  await page.getByRole("alert").getByRole("button", { name: "Try again" }).click();
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+});
+
+test("an empty mailbox and a session that ended say what to do", async ({ page, server }) => {
+  await openInbox(page, "/kite/inbox");
+  await expect(page.getByRole("heading", { name: "You're all caught up" })).toBeVisible();
+  await server.mock("signOut");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "You've been signed out" });
+  await expect(dialog.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+    "href",
+    "/admin/instance/login?next=%2Finbox%2Fkite%2Finbox",
+  );
+});
+
+test.describe("on a phone", () => {
+  test.use({ contextOptions: { viewport: PHONE, hasTouch: true, isMobile: true } });
+
+  test("list, conversation and back are full-screen steps", async ({ page }) => {
+    await openInbox(page);
+    await page.getByRole("button", { name: "Menu" }).click();
+    await page.getByRole("link", { name: "Acme Studio" }).click();
+    await expect(page).toHaveURL(/\/inbox\/acme\/inbox$/);
+    const list = page.locator("[data-list]");
+    await expect(row(page, "Aisha Bello").first()).toBeVisible();
+    await list.evaluate((element) => element.scrollTo(0, 200));
+    await page.touchscreen.tap(150, 450);
+    const panel = conversation(page);
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    expect((await panel.boundingBox()).width).toBe(PHONE.width);
+    await page.goBack();
+    await expect(panel).toHaveCount(0);
+    expect(await list.evaluate((element) => element.scrollTop)).toBe(200);
+  });
+
+  test("nothing scrolls sideways and every control is big enough", async ({ page }) => {
+    for (const path of [
+      "/",
+      "/acme/t/acme-redesign",
+      "/acme/t/acme-newsletter",
+      "/_/settings/mailboxes",
+      "/_/settings/import",
+      "/_/settings/unrouted",
+      "/_/settings/notifications",
+    ]) {
+      await page.goto(`/inbox${path}`);
+      await page.waitForLoadState("networkidle");
+      const found = await page.evaluate(() => {
+        const wide = [...document.querySelectorAll("main, main *")].filter(
+          (element) =>
+            element.checkVisibility() &&
+            element.getBoundingClientRect().right > innerWidth + 1 &&
+            !element.closest(".no-scrollbar, .truncate"),
+        ).length;
+        const small = document
+          .querySelectorAll("main button, main input:not([aria-hidden]), nav a")
+          .values()
+          .filter((element) => element.checkVisibility() && !element.closest("[inert]"))
+          .filter((element) => {
+            const box = (element.closest("label") ?? element).getBoundingClientRect();
+            const before = getComputedStyle(element, "::before");
+            const extra = before.position === "absolute" ? -2 * Number.parseFloat(before.top) : 0;
+            return box.width > 0 && Math.max(box.height, box.height + (extra || 0)) < 40;
+          })
+          .map((element) => element.outerHTML.slice(0, 200))
+          .toArray();
+        return { wide, small, page: document.documentElement.scrollWidth };
+      });
+      expect(found, path).toEqual({ wide: 0, small: [], page: PHONE.width });
+    }
+  });
+});

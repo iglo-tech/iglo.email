@@ -11,6 +11,8 @@ interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 
   readonly weight?: "regular" | "fill";
   readonly iconClassName?: string;
   readonly side?: "top" | "bottom";
+  /** Off in a dialog: the tooltip of the focused button would take the first Escape. */
+  readonly hasTooltip?: boolean;
   readonly ref?: Ref<HTMLButtonElement>;
 }
 
@@ -23,21 +25,27 @@ export function IconButton({
   weight = "regular",
   iconClassName,
   side = "bottom",
+  hasTooltip = true,
   className,
   ...props
 }: IconButtonProps) {
-  return (
+  const button = (
+    <Button
+      {...props}
+      type="button"
+      variant={isActive ? "secondary" : "ghost"}
+      shape="square"
+      size="sm"
+      aria-label={label}
+      icon={<Glyph size={18} weight={weight} className={iconClassName} aria-hidden />}
+      className={cn("size-8 shrink-0 max-md:size-11", className)}
+    />
+  );
+  return hasTooltip ? (
     <Tooltip content={shortcut ? `${label} (${shortcut})` : label} side={side} asChild>
-      <Button
-        {...props}
-        type="button"
-        variant={isActive ? "secondary" : "ghost"}
-        shape="square"
-        size="sm"
-        aria-label={label}
-        icon={<Glyph size={18} weight={weight} className={iconClassName} aria-hidden />}
-        className={cn("size-8 shrink-0 max-md:size-11", className)}
-      />
+      {button}
     </Tooltip>
+  ) : (
+    button
   );
 }

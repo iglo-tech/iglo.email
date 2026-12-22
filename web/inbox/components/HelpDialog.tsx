@@ -13,7 +13,12 @@ export function HelpDialog() {
       <Dialog size="lg" className="max-h-[90dvh] overflow-y-auto p-6">
         <div className="mb-4 flex items-center justify-between">
           <Dialog.Title className="text-base font-semibold">Keyboard shortcuts</Dialog.Title>
-          <IconButton label="Close" icon={XIcon} onClick={() => setHelp(false)} />
+          <IconButton
+            label="Close"
+            icon={XIcon}
+            hasTooltip={false}
+            onClick={() => setHelp(false)}
+          />
         </div>
         <div className="grid gap-x-10 gap-y-6 md:grid-cols-2">
           {SHORTCUTS.map((group) => (

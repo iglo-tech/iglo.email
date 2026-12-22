@@ -52,9 +52,11 @@ export const SHORTCUTS: ReadonlyArray<{
 const isTyping = (): boolean =>
   document.activeElement?.matches("input, textarea, select, [contenteditable=true]") ?? false;
 
-/** A dialog or menu has the keyboard to itself. */
+/** A dialog or menu has the keyboard to itself. A toast is a dialog too, but not a modal one. */
 const isCovered = (): boolean =>
-  document.querySelector("[role=dialog], [role=alertdialog], [role=menu], [role=listbox]") !== null;
+  document.querySelector(
+    "[role=dialog]:not([aria-modal=false]), [role=alertdialog], [role=menu], [role=listbox]",
+  ) !== null;
 
 const rowLink = (key: string) =>
   document.querySelector<HTMLElement>(`[data-row="${CSS.escape(key)}"] a`);
