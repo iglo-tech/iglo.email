@@ -17,6 +17,7 @@ import {
 import type { SnsClient } from "@/bounces/ses";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
+import type { ProjectInbox } from "@/inbox/project";
 import { parseSesEvent } from "@/deliverability/events";
 import type { SesEvent } from "@/deliverability/events";
 import type { TestSendRecord } from "@/messaging/test-sends";
@@ -58,6 +59,7 @@ export interface SesNotice {
 
 /** What the instance's route reaches of one project: narrow functions, never its database. */
 export interface SesProject {
+  readonly inbox?: ProjectInbox["ses"];
   /** Whether the Message-ID's UUIDs name one of this project's sends, campaigns or test sends. */
   claims(messageId: string): boolean;
   /** Records the notice with today's rules, deduplicated by its receipt in this project. */

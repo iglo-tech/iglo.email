@@ -36,6 +36,7 @@ function earlierRelease() {
     // message log keys) were never in an earlier release.
     if (
       name.startsWith("source.") ||
+      name.startsWith("inbox.") ||
       name.startsWith("sources.") ||
       name.startsWith("validation.") ||
       (name.startsWith("ses.") && !name.startsWith("ses.api_"))

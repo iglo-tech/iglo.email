@@ -46,6 +46,7 @@ const inboxPackages = await buildInbox(join(destination, "inbox"));
 const packages = [
   "saxes",
   "liquidjs",
+  "postal-mime",
   "nodemailer",
   "qrcode",
   "@alpinejs/csp",

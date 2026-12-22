@@ -114,7 +114,7 @@ async function request(
   });
 }
 
-async function user(response: Response): Promise<UserRecord> {
+async function userRecord(response: Response, mode: AuthTarget["mode"]): Promise<UserRecord> {
   if (response.status !== 200) {
     throw new Error(`FAIL user-response-status-${response.status}`);
   }
@@ -163,14 +163,15 @@ async function user(response: Response): Promise<UserRecord> {
     throw new Error("FAIL user-response-shape");
   }
   const role = value.data.user_role;
+  const count = mode === "reference" ? 28 : 31;
   if (
     !role ||
     JSON.stringify(Object.keys(role).sort()) !== JSON.stringify(["id", "name", "permissions"]) ||
     role.id !== 1 ||
     role.name !== "Super Admin" ||
     !Array.isArray(role.permissions) ||
-    role.permissions.length !== 28 ||
-    new Set(role.permissions).size !== 28 ||
+    role.permissions.length !== count ||
+    new Set(role.permissions).size !== count ||
     !role.permissions.includes("users:get") ||
     !role.permissions.includes("users:manage")
   ) {
@@ -184,6 +185,7 @@ export async function runAuthContract(target: AuthTarget): Promise<void> {
   if (!/^http:\/\/(?:127\.0\.0\.1|\[::1\]):[0-9]{1,5}$/.test(target.baseUrl)) {
     throw new Error("Invalid contract target");
   }
+  const user = (response: Response) => userRecord(response, target.mode);
   const basic = header(target.credentials);
   const suffix = randomUUID().replaceAll("-", "").slice(0, 16);
   const name = `m13-human-${suffix}`;
@@ -908,6 +910,7 @@ export async function runAuthContract(target: AuthTarget): Promise<void> {
 
 /** Both callers own a disposable target; restore its bootstrap account even on failure. */
 async function lastHumanAdmin(target: AuthTarget, basic: string): Promise<void> {
+  const user = (response: Response) => userRecord(response, target.mode);
   const response = await request(target, "/api/users", { auth: basic });
   const list = asBody<{ data: Array<UserRecord> }>(await response.json());
   const humans = list.data.filter(

@@ -1,4 +1,6 @@
 // Process startup and shutdown are adapted from listmonk's cmd/main.go.
+import { parserArgument, runParser } from "@/inbox/parser";
+import { runInbox } from "@/inbox/cli";
 import { writeSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { createRealClock } from "@/clock";
@@ -36,6 +38,9 @@ function reportPort(port: number | undefined): void {
  */
 export async function main(inspect?: (router: Router) => void): Promise<void> {
   // The compiled executable re-runs itself to evaluate raw subscriber SQL in a killable process.
+  if (process.argv[2] === parserArgument) {
+    return runParser();
+  }
   if (process.argv[2] === childArgument) {
     return runQueryChild();
   }
@@ -44,6 +49,9 @@ export async function main(inspect?: (router: Router) => void): Promise<void> {
   }
   if (process.argv[2] === flushChildArgument) {
     return runFlushChild();
+  }
+  if (process.argv[2] === "inbox") {
+    return runInbox(process.argv.slice(3));
   }
   if (process.argv[2] === "backup") {
     process.exitCode = runBackup(process.argv.slice(3), process.env);
