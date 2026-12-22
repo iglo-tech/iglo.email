@@ -31,7 +31,7 @@ const smtpTemplates = {
 // Settings edited as one entry per line.
 const lineKeys = [
   'app.from_email', 'privacy.domain_blocklist', 'privacy.domain_allowlist',
-  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns',
+  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns',
   'sources.private_hosts', 'validation.disposable_lists', 'validation.known_providers',
   'validation.dns_servers',
 ];
@@ -228,6 +228,16 @@ function component() {
         this.sourceTest = await api('settings.testSource', `${base}/source/test`, 'POST', body);
       } catch (err) {
         this.sourceTest = { error: err.message, steps: [] };
+      }
+    },
+
+    inboxCheck: '',
+    async doInboxCheck() {
+      this.inboxCheck = 'Checking the saved S3 settings…';
+      try {
+        this.inboxCheck = await api('settings.checkInbox', '/instance/inbox/check', 'POST', {});
+      } catch (err) {
+        this.inboxCheck = err.message;
       }
     },
 
@@ -571,6 +581,7 @@ function component() {
       secret(form, 'upload.s3.aws_secret_access_key', 's3');
       secret(form, 'bounce.sendgrid_key', 'sendgrid');
       secret(form, 'ses.api_secret_access_key', 'ses');
+      secret(form, 'inbox.s3_secret_key', 'inbox S3');
       secret(form, 'source.password', 'source');
       secret(form['bounce.azure'], 'shared_secret', 'azure shared secret');
       secret(form['security.captcha']?.hcaptcha, 'secret', 'captcha');
