@@ -680,7 +680,6 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       busy.add(slug);
       try {
         rebuild();
-        push?.forget(slug);
         // Its sending stops first (D157): grants go back, waiting pushes end not-started with their
         // claims handed back, and no slot request is answered while its HTTP requests drain. Pushes
         // in SMTP flight get the sender's 5 s close deadline; the shared pools are never cut.
@@ -714,6 +713,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         down.delete(slug);
       }
       if (!state.unregistered) {
+        // Its queued notifications first: both can be done again if the step stops part way.
+        push?.forget(slug);
         registered.remove(slug);
         state.unregistered = true;
       }
