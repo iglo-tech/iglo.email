@@ -111,6 +111,15 @@ B192c lets the emailer build a message before sending it and keeps the server's 
 
 Over the four runs of each, 1,200 transactional messages took 34.13 s before and 24.58 s after, and 10,000 campaign messages 22.01 s before and 19.48 s after. Nothing in the change should make sending faster, so the difference is most likely the host's. The runs show no slowdown, but on a host this busy they cannot rule out a small one.
 
+After the first review the emailer also streams 1:1 messages, drops list headers from them and keeps the replies to single recipients. The same harness compared `d1b843a5` with the result, alternating before, after, after, before, before, after at a load of about 20. SHA-256 of the later executable was `ff377387922aef967e6d8062f76d607fad618b7a8f1d7fec0e4c0be3d9807cee`.
+
+| Build | 300 transactional (s) | 2,500 campaign (s) |
+| --- | ---: | ---: |
+| before | 3.44, 3.67, 4.71 | 2.56, 2.34, 3.73 |
+| after | 3.91, 3.56, 4.07 | 3.74, 1.84, 1.97 |
+
+In total 900 transactional messages took 11.82 s before and 11.54 s after, and 7,500 campaign messages 8.63 s and 7.55 s: no slowdown beyond the noise of this host.
+
 ## Rendering a message
 
 Measured 2026-12-22 with `test/inbox/measure.ts` on the compiled executable, on the same shared 12-thread host. "Before" is `d1b843a5`, where the document was built in the server (SHA-256 `d3b6a1683f57496102c35afa6b0f9b6e964687dd2bf07ca8207e6d45a8d42198`). "After" builds it in a child process. Opening times are medians of 9 to 15 requests over HTTP. A second client asked for `/api/health` with 5 ms between requests, and its slowest answer bounds the longest gap in the event loop.
