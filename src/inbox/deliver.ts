@@ -16,6 +16,7 @@ export interface Verdicts {
 export interface DeliveryMeta {
   mailbox: string;
   repair?: string;
+  beforeCommit?: () => void;
   deliveredTo?: string;
   verdicts?: Verdicts;
   imported?: boolean;
@@ -82,6 +83,7 @@ export function createDelivery(
     const hash = "sha256:" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
     const replay = !meta.repair && store.duplicate(meta, hash);
     if (replay) {
+      meta.beforeCommit?.();
       return replay;
     }
     const mail = await parseInChild(bytes, store.clock, command);
@@ -95,6 +97,7 @@ export function createDelivery(
         files.push(await store.files.put(part.bytes));
       }
       store.checkActive();
+      meta.beforeCommit?.();
       if (meta.repair) {
         const { delivery, obsolete } = store.repair(
           meta.repair,

@@ -29,7 +29,6 @@ export function createIntake({
   endpoint,
   parser,
   attention,
-  keepOpen,
   limit,
 }: {
   app: App;
@@ -40,7 +39,6 @@ export function createIntake({
   endpoint: string | undefined;
   parser: ParserSlot;
   attention: (line: string) => void;
-  keepOpen: (request: Request) => void;
   limit: Middleware;
 }) {
   const store = intakeStore(app, attention);
@@ -119,13 +117,17 @@ export function createIntake({
     return ok(store.kept(before === null ? 0 : messageId(before)));
   });
   for (const path of [kept + "/reingest", kept + "/:id/reingest"]) {
-    router.route("POST", path, async ({ request, params }) => {
+    router.route("POST", path, ({ request, params }) => {
       auth.authorize(request);
       current();
-      keepOpen(request);
-      return ok(
-        await loops.reingest(params.id === undefined ? undefined : BigInt(messageId(params.id))),
+      const queued = store.queueRepair(
+        params.id === undefined ? undefined : BigInt(messageId(params.id)),
       );
+      if (!queued && params.id) {
+        throw new HttpError(409, "This original is no longer kept or is busy.");
+      }
+      loops.wake();
+      return ok({ queued, note: "Permanently deleted copies are not restored." }, 202);
     });
   }
   const waiting = "/api/instance/inbox/waiting";

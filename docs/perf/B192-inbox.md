@@ -158,12 +158,12 @@ For a leading Received field ending in `for `, repeated `@` and `>x`, the sweep 
 
 ## B192i retention
 
-On Bun 1.5.0 with in-memory SQLite, seed 30,000 intake rows in migration 7, all done, dated 30 January 2026. Compare the store at `4be8c376` with migration 8 on the same database. Then mark every row kept. The clock reads 1 February. Figures are median microseconds per call over 11 batches after one warm-up, 1,000 calls per batch for selecting work and 50 for summary counts.
+On Bun 1.5.0 with in-memory SQLite, seed 30,000 intake rows, all done, dated 30 January 2026. Compare the store at `4be8c376` with the retention schema on the same data. Then mark every row kept. The clock reads 1 February. Figures are median microseconds per call over 11 batches after one warm-up, 1,000 calls per batch for selecting work and 50 for summary counts.
 
 | Rows | Select next due row | Read counts |
 | --- | ---: | ---: |
-| Done, before | 1.13 | 2.13 |
-| Done, after, default 0 | 1.62 | 2.35 |
-| Kept, 30 days | 2.29 | 644.52 |
+| Done, before | 1.83 | 2.09 |
+| Done, after, default 0 | 4.17 | 4.01 |
+| Kept, 30 days | 4.43 | 1,185.87 |
 
-Changing 30 to 0 selected the first expired original in 1.51 microseconds. The expiry query uses the partial index on ingest time. The separate count scans retained entries and grows with their number. These timings exclude S3, parsing and file writes.
+Changing 30 to 0 selected the first expired original in 3.56 microseconds. The expiry query uses the partial index on ingest time. The separate count scans retained entries and grows with their number. These timings exclude S3, parsing and file writes.

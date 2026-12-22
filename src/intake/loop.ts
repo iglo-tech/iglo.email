@@ -67,6 +67,20 @@ function payload(
   };
 }
 
+class Repair {
+  repaired = 0;
+  delivered = 0;
+  skipped = 0;
+  failed = 0;
+  reasons: Array<string> = [];
+  record(kind: "failed" | "skipped", reason: string) {
+    this[kind]++;
+    if (!this.reasons.includes(reason)) {
+      this.reasons.push(reason);
+    }
+  }
+}
+
 export function intakeLoops(options: {
   app: App;
   store: IntakeStore;
@@ -79,7 +93,7 @@ export function intakeLoops(options: {
 }) {
   const { app, store, projects, active, settings, storage, attention } = options;
   const { db, clock, logger } = app;
-  let running: Promise<unknown> | undefined;
+  let running: Promise<boolean> | undefined;
   const keepDays = () => Number(settings()["inbox.s3_keep_days"]);
   let nextSweep = 0;
   let configuration = 0;
@@ -91,13 +105,11 @@ export function intakeLoops(options: {
     });
   }
 
-  function checkClaim(row: Row) {
-    if (!active() || (row.state !== "kept" && !store.current(row))) {
-      throw new Error("Intake stopped");
-    }
-  }
-
-  async function groupRecipients(row: Row, envelope: Array<string>, visible: Array<string>) {
+  async function groupRecipients(
+    check: () => void,
+    envelope: Array<string>,
+    visible: Array<string>,
+  ) {
     const find = lookup(projects(), envelope.length + visible.length);
     const groups = new Map<string, { first: string; addresses: Set<string> }>();
     // Envelope recipients remain due even without a match. Only local visible addresses join them.
@@ -106,7 +118,7 @@ export function intakeLoops(options: {
     for (const address of candidates(envelope, visible)) {
       if (++scanned % 1024 === 0) {
         await yieldToServer();
-        checkClaim(row);
+        check();
       }
       const target = address && find(address);
       if (!target) {
@@ -123,12 +135,28 @@ export function intakeLoops(options: {
     return { groups, remaining: [...required] };
   }
 
-  async function deliver(row: Row, raw: Uint8Array) {
+  async function deliver(row: Row, raw: Uint8Array, repair?: Repair) {
+    const version = configuration;
+    const check = () => {
+      if (!active() || version !== configuration || !store.current(row)) {
+        throw new Error("Intake changed");
+      }
+    };
+    check();
     const route = routing(row);
+    const digest = Bun.SHA256.hash(raw, "hex");
+    if (
+      (repair && (!route.hash || !route.copies.length)) ||
+      (route.hash && route.hash !== digest)
+    ) {
+      throw new Error("Missing delivery record or changed original");
+    }
+    const expiry = repair && row.repair !== "queued";
+    const served = new Set(route.copies.flatMap((copy) => copy.served));
     let verdicts = storedVerdicts(row);
     let headers;
     let visible: Array<string> = [];
-    if (row.source === "sweep") {
+    if (!expiry && row.source === "sweep") {
       const ses = sweepHeaders(raw);
       verdicts = ses.verdicts;
       if (!route.remaining.length) {
@@ -138,68 +166,150 @@ export function intakeLoops(options: {
         }
         route.envelope = ses.recipients;
         route.remaining = ses.recipients;
-        visible = headers.visibleRecipients;
+        visible = headers.visibleRecipients.filter((address) => !served.has(address));
       }
     }
-
-    const { groups, remaining } = await groupRecipients(row, route.remaining, visible);
-    route.remaining = remaining;
+    const required = repair ? route.envelope : route.remaining;
+    const { groups, remaining } = await groupRecipients(
+      check,
+      expiry ? [] : required.filter((a) => !served.has(a)),
+      visible,
+    );
+    route.remaining = repair ? [] : remaining;
+    const copies = new Map(route.copies.map((copy) => [copy.mailbox, copy]));
+    const signed = row.source === "sns" ? new Set(route.envelope) : null;
+    const mailboxes = new Set(groups.keys());
+    if (repair) {
+      for (const copy of route.copies) {
+        if (!signed || copy.served.some((address) => signed.has(address))) {
+          mailboxes.add(copy.mailbox);
+        } else {
+          repair.record("skipped", "Outside the signed envelope.");
+        }
+      }
+    }
     let failed = false;
-    const servedMailboxes = new Set(route.mailboxes);
-    for (const [mailbox, group] of groups) {
+    for (const mailbox of mailboxes) {
       await yieldToServer();
-      checkClaim(row);
-      const target = destination(projects(), group.first);
-      if (target?.mailbox !== mailbox) {
-        failed = true;
+      check();
+      const group = groups.get(mailbox);
+      const target = group && destination(projects(), group.first);
+      const prior = copies.get(mailbox);
+      let copy = prior;
+      const project = prior ? projects().find((p) => p.slug === prior.project) : target?.project;
+      if (!project || (group && target?.mailbox !== mailbox)) {
+        if (repair) {
+          repair.record("failed", project ? "Recipient changed." : "Project unavailable.");
+        } else {
+          failed = true;
+        }
         continue;
       }
       store.matched(row);
-      const { project } = target;
       let push = null;
-      if (!servedMailboxes.has(mailbox)) {
+      if (!copy || repair) {
         try {
-          const delivery = await project.deliver(raw, {
-            mailbox,
-            deliveredTo: target.address,
-            receivedAt: new Date(row.received_at),
-            verdicts,
-          });
-          push = payload(projects(), project.slug, delivery);
-          route.copies.push({ mailbox, project: project.slug, message: delivery.message });
+          const state = project.copyState(mailbox, digest, copy?.message);
+          let message = copy?.message ?? "";
+          if (state.kind === "deleted" || state.kind === "mailbox_deleted") {
+            repair?.record(
+              "skipped",
+              state.kind === "deleted" ? "Permanently deleted copy." : "Mailbox deleted.",
+            );
+          } else if (repair && state.kind === "duplicate") {
+            repair.record("skipped", "Duplicate of another original.");
+          } else if (!(expiry && state.kind === "present")) {
+            const existing = repair && state.kind === "present" ? state.uuid : undefined;
+            const delivery = await project.deliver(raw, {
+              mailbox,
+              ...(existing
+                ? { repair: existing }
+                : { deliveredTo: target?.address ?? copy?.served[0] ?? "" }),
+              receivedAt: new Date(row.received_at),
+              verdicts,
+              beforeCommit() {
+                check();
+                if (group && destination(projects(), group.first)?.mailbox !== mailbox) {
+                  throw new Error("Recipient changed");
+                }
+                if (project.copyState(mailbox, digest, existing).kind === "deleted") {
+                  throw new Error("Copy was deleted during delivery");
+                }
+              },
+            });
+            message = delivery.message;
+            if (repair) {
+              if (existing) {
+                repair.repaired++;
+              } else {
+                repair.delivered++;
+              }
+            } else {
+              push = payload(projects(), project.slug, delivery);
+            }
+          }
+          if (!copy) {
+            copy = { mailbox, project: project.slug, message, served: [] };
+            route.copies.push(copy);
+          } else if (message !== copy.message) {
+            copy.message = message;
+            if (!group) {
+              store.repaired(row, route);
+            }
+          }
         } catch {
-          failed = true;
+          check();
+          if (repair) {
+            repair.record(
+              "failed",
+              "Could not commit the mailbox copy. Check project holds and storage.",
+            );
+          } else {
+            failed = true;
+          }
           continue;
         }
-        route.mailboxes.push(mailbox);
+      }
+      if (!group) {
+        continue;
       }
       // An alias can move while the project parses and writes its copy.
-      // Keep the ownership check and the instance commit in the same turn.
       const owner = lookup(projects(), group.addresses.size);
       let regroup = false;
-      route.remaining = route.remaining.filter((address) => {
-        if (!group.addresses.has(address)) {
-          return true;
-        }
-        if (owner(address)?.mailbox !== mailbox) {
+      for (const address of group.addresses) {
+        if (owner(address)?.mailbox === mailbox) {
+          copy.served.push(address);
+          served.add(address);
+        } else {
           regroup = true;
-          return true;
         }
-        route.served.push(address);
-        return false;
-      });
-      const keep = keepDays() > 0;
-      if (keep && !route.remaining.length) {
-        route.hash = Bun.SHA256.hash(raw, "hex");
+      }
+      if (repair) {
+        check();
+        store.repaired(row, route);
+        if (regroup) {
+          repair.record("failed", "Recipient changed.");
+        }
+        continue;
+      }
+      route.remaining = route.remaining.filter((address) => !served.has(address));
+      const keep = keepDays() > 0 || !!route.hash;
+      if (keep) {
+        // A signed envelope may make this the final copy inside record().
+        route.hash ??= digest;
       }
       if (!store.record(row, route, project.slug, push, regroup, keep, verdicts)) {
         return false;
       }
     }
+    if (repair) {
+      check();
+      return true;
+    }
     if (failed) {
       throw new Error("Delivery incomplete");
     }
-    if (route.remaining.length || !route.mailboxes.length) {
+    if (route.remaining.length || !route.copies.length) {
       headers ??= await readHeaders(raw);
       if (store.current(row)) {
         const ready = route.remaining.some(lookup(projects(), route.remaining.length));
@@ -222,106 +332,73 @@ export function intakeLoops(options: {
     return storage();
   }
 
-  async function reingest(id?: bigint) {
-    const result = {
-      repaired: 0,
-      delivered: 0,
-      skipped: 0,
-      failed: 0,
-      note: "Permanently deleted copies are not restored.",
-    };
+  function missingCopy(row: Row) {
+    const route = routing(row);
+    if (!route.hash || !route.copies.length) {
+      throw new Error("Incomplete delivery record");
+    }
+    const envelope = row.source === "sns" ? new Set(route.envelope) : null;
+    const live = projects();
+    for (const copy of route.copies) {
+      if (envelope && !copy.served.some((a) => envelope.has(a))) {
+        continue;
+      }
+      const project = live.find((p) => p.slug === copy.project);
+      if (
+        !project ||
+        project.copyState(copy.mailbox, route.hash, copy.message).kind === "missing"
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function repairCopies(row: Row) {
+    const report = new Repair();
     const version = configuration;
-    let row = store.nextKept(0n, id);
-    if (id && !row) {
-      throw new HttpError(409, "This original is no longer kept.");
-    }
-    const check = () => {
-      if (!active() || version !== configuration) {
-        throw new HttpError(503, "Receiving stopped or settings changed. Retry re-ingest.");
+    let reason = "Could not read the original from S3. Check the connection.";
+    try {
+      const raw = await transport(row).read(row.object_key);
+      if (!raw) {
+        report.record("failed", "The original is missing from S3.");
+      } else if (active() && configuration === version && store.current(row)) {
+        reason = "The original changed or its delivery record is incomplete.";
+        if (!(await deliver(row, raw, report))) {
+          report.record("failed", "Could not read the original recipients.");
+        }
       }
-    };
-    while (row) {
-      check();
-      try {
-        const raw = await transport(row).read(row.object_key);
-        const route = routing(row);
-        if (!raw || route.hash !== Bun.SHA256.hash(raw, "hex")) {
-          throw new Error("Missing or changed original");
-        }
-        const meta = { receivedAt: new Date(row.received_at), verdicts: storedVerdicts(row) };
-        for (const copy of route.copies) {
-          check();
-          const project = projects().find((p) => p.slug === copy.project);
-          if (!project) {
-            result.skipped++;
-            continue;
-          }
-          try {
-            await project.deliver(raw, { ...meta, mailbox: copy.mailbox, repair: copy.message });
-            result.repaired++;
-          } catch (error) {
-            if (error instanceof HttpError && error.status === 404) {
-              result.skipped++;
-            } else {
-              result.failed++;
-            }
-          }
-        }
-        // A signed envelope must never be expanded from sender-controlled To/Cc fields.
-        const served = new Set(route.served);
-        const missing = route.envelope.filter((address) => !served.has(address));
-        if (row.source === "sweep") {
-          const ses = sweepHeaders(raw);
-          const headers = await options.parser.run(false, () =>
-            parseRoutingHeaders(ses.headers, clock),
-          );
-          if (headers.failed || !headers.visibleRecipients) {
-            throw new Error("Cannot recover recipients");
-          }
-          for (const address of headers.visibleRecipients) {
-            if (!served.has(address)) {
-              missing.push(address);
-            }
-          }
-        }
-        if (missing.length) {
-          const { groups } = await groupRecipients(row, [], missing);
-          for (const [mailbox, group] of groups) {
-            check();
-            const target = destination(projects(), group.first);
-            if (!target || target.mailbox !== mailbox) {
-              result.failed++;
-              continue;
-            }
-            if (!route.mailboxes.includes(mailbox)) {
-              const copy = await target.project.deliver(raw, {
-                ...meta,
-                mailbox,
-                deliveredTo: target.address,
-              });
-              route.mailboxes.push(mailbox);
-              route.copies.push({ mailbox, project: target.project.slug, message: copy.message });
-              result.delivered++;
-            }
-            for (const address of group.addresses) {
-              route.served.push(address);
-            }
-            store.repaired(row, route);
-          }
-        }
-      } catch {
-        result.failed++;
-      }
-      check();
-      row = id ? null : store.nextKept(row.id);
+    } catch {
+      report.record("failed", reason);
     }
-    return result;
+    if (!active() || configuration !== version || !store.current(row)) {
+      throw new Error("Intake changed");
+    }
+    return report;
   }
 
   async function process(row: Row, manual: boolean) {
     const version = configuration;
     let delivered = row.state === "delivered" || row.state === "kept";
     try {
+      if (row.state === "kept") {
+        if (row.repair === "queued") {
+          store.finishRepair(row, await repairCopies(row));
+          return true;
+        }
+        if (missingCopy(row)) {
+          const report = await repairCopies(row);
+          if (report.failed || missingCopy(row)) {
+            if (!row.error) {
+              attention(
+                `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
+              );
+            }
+            store.retry(row);
+            return false;
+          }
+        }
+      }
       if (row.state === "unrouted") {
         const { remaining } = routing(row);
         if (remaining.some(lookup(projects(), remaining.length))) {
@@ -366,7 +443,7 @@ export function intakeLoops(options: {
       store.done(row);
     } catch (error) {
       try {
-        if (!store.current(row)) {
+        if (!store.leased(row)) {
           return false;
         }
         if (error instanceof UnsafeObjectError) {
@@ -388,15 +465,11 @@ export function intakeLoops(options: {
     if (!row) {
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
     }
-    return exclusive(process(row, manual));
-  }
-  function exclusive<T>(job: Promise<T>) {
-    const work = job.finally(() => {
+    running = process(row, manual).finally(() => {
       running = undefined;
       delivery.wake();
     });
-    running = work.catch(() => {});
-    return work;
+    return running;
   }
   const base = { db, clock, logger, batchSize: 1, leaseMs: 2 * minute };
   const delivery = createLoop({
@@ -435,7 +508,7 @@ export function intakeLoops(options: {
     },
     async process(now: number) {
       try {
-        store.maintain();
+        store.maintain(keepDays());
         const current = settings();
         const bucket = String(current["inbox.s3_bucket"]);
         const prefix = String(current["inbox.s3_prefix"]);
@@ -484,12 +557,6 @@ export function intakeLoops(options: {
     addressesChanged() {
       store.addressesChanged();
       delivery.wake();
-    },
-    reingest(id?: bigint) {
-      if (running) {
-        throw new HttpError(409, "An inbound message is being processed. Try again shortly.");
-      }
-      return exclusive(reingest(id));
     },
     retry: (id: bigint) => run(id, true),
     discard(id: bigint) {

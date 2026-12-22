@@ -344,12 +344,13 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   let push: ReturnType<typeof createPush> | undefined;
   const inboxes = (): Array<RoutedInbox> =>
     entries.map((entry) => {
-      const { mailboxFor, mailboxLookup, unread, deliver } = entry.project.inbox;
+      const { mailboxFor, mailboxLookup, unread, deliver, copyState } = entry.project.inbox;
       return {
         slug: entry.record.slug,
         name: entry.record.name,
         mailboxFor,
         mailboxLookup,
+        copyState,
         unread,
         deliver: (raw, meta) =>
           counted(entry, () => {
@@ -913,7 +914,6 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     sns: snsClient,
     attention,
     limit: sesLimit,
-    keepOpen: (request) => server?.timeout(request, 0),
     endpoint: config.inboxEndpoint,
     parser: must(budgets, "budgets").inboxParser,
   }));

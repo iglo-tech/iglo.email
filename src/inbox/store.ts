@@ -536,6 +536,32 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       ),
     );
   }
+  copyState(mailbox: string, digest: string, expected?: string) {
+    const box = this.one<{ id: bigint }>("SELECT id FROM inbox_mailboxes WHERE uuid=?", mailbox);
+    if (!box) {
+      return { kind: "mailbox_deleted" } as const;
+    }
+    if (this.one("SELECT 1 FROM inbox_deleted WHERE mailbox_id=? AND digest=?", box.id, digest)) {
+      return { kind: "deleted" } as const;
+    }
+    const key = "sha256:" + digest;
+    const row = this.one<{ uuid: string; source: string }>(
+      `SELECT m.uuid,(SELECT source_key FROM inbox_replays WHERE message_id=m.id ORDER BY rowid LIMIT 1) source
+       FROM inbox_replays r JOIN inbox_messages m ON m.id=r.message_id
+       WHERE r.mailbox_id=? AND r.source_key IN (?,?) ORDER BY m.uuid=? DESC LIMIT 1`,
+      box.id,
+      key,
+      "verdict:" + key,
+      expected ?? "",
+    );
+    if (!row) {
+      return { kind: "missing" } as const;
+    }
+    if (row.source !== key && row.source !== "verdict:" + key) {
+      return { kind: "duplicate" } as const;
+    }
+    return { kind: "present", uuid: row.uuid } as const;
+  }
   duplicate(meta: DeliveryMeta, hash: string): Delivery | null {
     const find = (key: string) =>
       this.one<MessageRow>(
@@ -601,14 +627,14 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     uuid: string,
     meta: DeliveryMeta,
     mail: ParsedMail,
-    hash: string,
+    sourceKey: string,
     files: Array<StoredFile>,
     size: number,
   ) {
     return writeTransaction(this.db, () => {
       const row = required(this.row(uuid));
       const box = this.box(meta.mailbox);
-      if (row.mailbox_id !== box.id || row.direction !== "inbound" || mail.failed) {
+      if (row.mailbox_id !== box.id || row.direction !== "inbound") {
         throw new HttpError(409, "Cannot repair this copy");
       }
       // Later deliveries can share Message-ID, date, sender and subject
@@ -617,20 +643,37 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         "SELECT source_key FROM inbox_replays WHERE message_id=? ORDER BY rowid LIMIT 1",
         row.id,
       );
-      if (source?.source_key !== (spam(meta.verdicts ?? {}) ? "verdict:" + hash : hash)) {
+      if (source?.source_key !== sourceKey && source?.source_key !== "verdict:" + sourceKey) {
         throw new HttpError(409, "This object is not the original copy");
       }
       const now = this.now();
       const original = must(files[0], "inbox source");
-      const obsolete = this.filenames("id", row.id);
       const auth = meta.verdicts ?? {};
+      const thread = this.threading.get(row.thread_id);
+      const delivery = { message: row.uuid, thread: thread.uuid, duplicate: false, push: null };
+      if (mail.failed && row.status_detail !== "Unable to parse message") {
+        // A transient parser failure must not replace good bodies or attachments.
+        this.db.run(
+          "UPDATE inbox_messages SET raw_file=?,raw_file_sha256=?,raw_size=?,auth_json=?,updated_at=? WHERE id=?",
+          [original.name, original.sha256, size, JSON.stringify(auth), now, row.id],
+        );
+        return {
+          delivery,
+          obsolete: [...(row.raw_file ? [row.raw_file] : []), ...files.slice(1).map((f) => f.name)],
+        };
+      }
+      const obsolete = this.filenames("id", row.id);
       this.db.run(
         `UPDATE inbox_messages SET status_detail=?,rfc_message_id=?,in_reply_to=?,references_json=?,
           from_address=?,from_name=?,to_json=?,cc_json=?,bcc_json=?,reply_to_json=?,subject=?,snippet=?,
           text_body=?,html_body=?,has_remote_images=?,raw_file=?,raw_file_sha256=?,raw_size=?,auth_json=?,updated_at=?
           WHERE id=?`,
         [
-          mail.truncated ? "Body truncated. Download original for full message." : "",
+          mail.failed
+            ? "Unable to parse message"
+            : mail.truncated
+              ? "Body truncated. Download original for full message."
+              : "",
           mail.id,
           mail.inReplyTo,
           JSON.stringify(mail.references),
@@ -655,7 +698,6 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       );
       this.db.run("DELETE FROM inbox_attachments WHERE message_id=?", [row.id]);
       this.addParts(row.id, mail, files, auth.virus);
-      const thread = this.threading.get(row.thread_id);
       this.db.run(
         `UPDATE inbox_threads SET subject=?,normalized_subject=? WHERE id=?
         AND ?=(SELECT min(id) FROM inbox_messages WHERE thread_id=?)`,
@@ -673,10 +715,7 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         }
       }
       this.threading.refresh(thread.id, now);
-      return {
-        obsolete,
-        delivery: { message: row.uuid, thread: thread.uuid, duplicate: false, push: null },
-      };
+      return { obsolete, delivery };
     });
   }
   receive(
@@ -836,6 +875,12 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
   }
   private drop(id: bigint) {
     const names = this.filenames("thread_id", id);
+    this.db.run(
+      `INSERT OR IGNORE INTO inbox_deleted(mailbox_id,digest,deleted_at)
+      SELECT r.mailbox_id,substr(r.source_key,-64),? FROM inbox_messages m
+      JOIN inbox_replays r ON r.message_id=m.id WHERE m.thread_id=? AND m.direction='inbound'`,
+      [this.now(), id],
+    );
     this.db.run("DELETE FROM inbox_threads WHERE id=?", [id]);
     return names;
   }

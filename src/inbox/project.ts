@@ -29,6 +29,8 @@ export async function createProjectInbox(
       settle: (uuid: string, outcome: Settlement) => store.settle(uuid, outcome),
       push: options.instance?.push,
     },
+    copyState: (mailbox: string, digest: string, expected?: string) =>
+      store.copyState(mailbox, digest, expected),
     mailboxLookup: () => store.mailboxLookup(),
     mailboxFor: (address: string) => store.mailboxFor(address),
     hasDomain: (domain: string) => store.hasDomain(domain),
@@ -55,7 +57,7 @@ export async function createProjectInbox(
 export type ProjectInbox = Awaited<ReturnType<typeof createProjectInbox>>;
 export type RoutedInbox = Pick<
   ProjectInbox,
-  "mailboxFor" | "mailboxLookup" | "deliver" | "unread"
+  "mailboxFor" | "mailboxLookup" | "deliver" | "unread" | "copyState"
 > & {
   slug: string;
   name: string;

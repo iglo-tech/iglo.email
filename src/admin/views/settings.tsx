@@ -1232,7 +1232,7 @@ function Inbox() {
           label="Days to keep delivered mail in S3"
           min="0"
           step="1"
-          hint="Use 30 for the first few weeks. Even if you delete mail forever, the original stays in S3 until this period ends. Set 0 to delete all kept originals and remove new ones after delivery."
+          hint="Use 30 for the first few weeks. The instance API can repair messages from these originals. Even if you delete mail forever, the original stays in S3 until this period ends. Set 0 to delete all kept originals and remove new ones after delivery."
         />
         <TextField
           model="form['inbox.s3_region']"

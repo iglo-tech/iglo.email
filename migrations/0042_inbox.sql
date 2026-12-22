@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS inbox_replays (
  PRIMARY KEY(mailbox_id,source_key)
 );
 CREATE INDEX IF NOT EXISTS inbox_replay_message ON inbox_replays(message_id);
+CREATE TABLE IF NOT EXISTS inbox_deleted (
+ mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE,
+ digest TEXT NOT NULL, deleted_at TEXT NOT NULL, PRIMARY KEY(mailbox_id,digest)
+);
 CREATE TABLE IF NOT EXISTS inbox_attachments (
  id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, message_id INTEGER NOT NULL REFERENCES inbox_messages ON DELETE CASCADE,
  filename TEXT NOT NULL, content_type TEXT NOT NULL, content_id TEXT NOT NULL, disposition TEXT NOT NULL,
