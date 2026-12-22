@@ -10,13 +10,15 @@ import { blockedAddress } from "@/webhooks/address";
 
 export interface Progress {
   folders: Array<ImportFolder>;
+  skipped_folders: Array<string>;
+  skipped: number;
   imported: number;
   duplicates: number;
   failed: number;
   failures: Array<{ folder: string; uid: number }>;
 }
 
-async function folders(client: ImapFlow, input: ImapImportInput) {
+async function folders(client: ImapFlow, input: ImapImportInput, skipped: Array<string>) {
   const result = [];
   for (const item of await client.list()) {
     const flags = Array.from(item.flags, (f) => f.toLowerCase());
@@ -31,14 +33,9 @@ async function folders(client: ImapFlow, input: ImapImportInput) {
       use === String.raw`\allmail` ||
       (!use && item.name.toLowerCase() === "all mail");
     const junk = use === String.raw`\junk` || use === String.raw`\spam`;
-    const optional = all
-      ? "all_mail"
-      : junk
-        ? "junk"
-        : use === String.raw`\drafts`
-          ? "drafts"
-          : null;
+    const optional = junk ? "junk" : use === String.raw`\drafts` ? "drafts" : null;
     if (optional && !input.include?.includes(optional)) {
+      skipped.push(item.path.replaceAll(input.password, "[hidden]"));
       continue;
     }
     const inbox = use === String.raw`\inbox` || item.path.toLowerCase() === "inbox";
@@ -118,12 +115,33 @@ async function resolve(host: string, signal: AbortSignal) {
 
 type SourceFolder = Awaited<ReturnType<typeof folders>>[number];
 
+function allMailFolder(
+  input: ImapImportInput,
+  msg: { flags?: Set<string> | undefined; labels?: Set<string> | undefined },
+) {
+  const markers = new Set(
+    [...(msg.flags ?? []), ...(msg.labels ?? [])].map((v) => v.toLowerCase()),
+  );
+  if (
+    markers.has(String.raw`\trash`) ||
+    markers.has(String.raw`\deleted`) ||
+    (!input.include?.includes("drafts") && markers.has(String.raw`\draft`))
+  ) {
+    return "skipped";
+  }
+  if ([String.raw`\spam`, String.raw`\junk`, "$junk"].some((v) => markers.has(v))) {
+    return input.include?.includes("junk") ? "spam" : "skipped";
+  }
+  return "archive";
+}
+
 async function copy(
   client: ImapFlow,
   folder: SourceFolder,
-  mailbox: string,
+  input: ImapImportInput,
   uid: number,
   size: number | undefined,
+  spam: boolean,
   options: Options,
 ) {
   if (size !== undefined && size > MAX_RAW) {
@@ -137,7 +155,13 @@ async function copy(
   const msg = await client
     .fetchOne(
       String(uid),
-      { source: { maxLength: MAX_RAW + 1 }, flags: true, internalDate: true, uid: true },
+      {
+        source: { maxLength: MAX_RAW + 1 },
+        flags: true,
+        labels: folder.all,
+        internalDate: true,
+        uid: true,
+      },
       { uid: true },
     )
     .finally(() => deadline.abort());
@@ -154,11 +178,21 @@ async function copy(
     return "failed";
   }
   options.signal.throwIfAborted();
+  const destination = folder.all ? allMailFolder(input, msg) : undefined;
+  if (destination === "skipped") {
+    return "skipped";
+  }
   const result = await options.deliver(msg.source, {
-    mailbox,
+    mailbox: input.mailbox,
     imported: true,
     direction: folder.sent ? "outbound" : "inbound",
-    folder: folder.inbox ? "inbox" : folder.junk ? "spam" : folder.trash ? "trash" : "archive",
+    folder: folder.inbox
+      ? "inbox"
+      : folder.junk || spam || destination === "spam"
+        ? "spam"
+        : folder.trash
+          ? "trash"
+          : "archive",
     read: msg.flags?.has(String.raw`\Seen`) ?? false,
     starred: msg.flags?.has(String.raw`\Flagged`) ?? false,
     receivedAt:
@@ -169,8 +203,8 @@ async function copy(
   return result.duplicate ? "duplicates" : "imported";
 }
 
-async function metadata(client: ImapFlow, start: number, end: number) {
-  const fields = { uid: true, size: true };
+async function metadata(client: ImapFlow, start: number, end: number, all: boolean) {
+  const fields = { uid: true, size: true, flags: all, labels: all };
   const rows = await client.fetchAll(start + ":" + end, fields);
   const bySequence = new Map(rows.map((row) => [row.seq, row]));
   const result = [];
@@ -194,17 +228,84 @@ async function metadata(client: ImapFlow, start: number, end: number) {
     previous = uid;
     result.push({
       uid,
-      size: row ? row.size : undefined,
+      row,
       missing: !row || row.seq !== seq || !row.uid,
     });
   }
   return result;
 }
 
+// A collision only evicts a cache entry. Full IDs must match to skip a source.
+class GmailIds {
+  private slots?: BigUint64Array;
+  lookup(value: string | undefined) {
+    if (!value || !/^[1-9]\d{0,19}$/.test(value)) {
+      return;
+    }
+    const id = BigInt(value);
+    if (id > 0xff_ff_ff_ff_ff_ff_ff_ffn) {
+      return;
+    }
+    const slots = (this.slots ??= new BigUint64Array(262_139));
+    const index = Number(id % BigInt(slots.length));
+    return {
+      known: slots[index] === id,
+      remember() {
+        slots[index] = id;
+      },
+    };
+  }
+}
+
+async function processMessage(
+  client: ImapFlow,
+  folder: SourceFolder,
+  input: ImapImportInput,
+  item: Awaited<ReturnType<typeof metadata>>[number],
+  seen: GmailIds,
+  options: Options,
+) {
+  const { uid, row, missing } = item;
+  if (missing || !row) {
+    return "failed";
+  }
+  const destination = folder.all ? allMailFolder(input, row) : undefined;
+  if (destination === "skipped") {
+    return "skipped";
+  }
+  const entry = client.capabilities.has("X-GM-EXT-1") ? seen.lookup(row.emailId) : undefined;
+  if (entry?.known) {
+    return "duplicates";
+  }
+  const outcome = await options.downloads
+    .run(options.signal, () =>
+      copy(client, folder, input, uid, row.size, destination === "spam", options),
+    )
+    .catch((error: unknown) => {
+      if (!client.usable || options.signal.aborted) {
+        throw error;
+      }
+      return "failed" as const;
+    });
+  if (!folder.all && (outcome === "imported" || outcome === "duplicates")) {
+    entry?.remember();
+  }
+  return outcome;
+}
+
 export async function importImap(input: ImapImportInput, options: Options) {
   const { signal, clock, save } = options;
   let checkpoint = 0;
-  const state: Progress = { folders: [], imported: 0, duplicates: 0, failed: 0, failures: [] };
+  const seen = new GmailIds();
+  const state: Progress = {
+    folders: [],
+    skipped_folders: [],
+    skipped: 0,
+    imported: 0,
+    duplicates: 0,
+    failed: 0,
+    failures: [],
+  };
   let plan: Awaited<ReturnType<typeof folders>> | undefined;
   let index = 0,
     lastUid = 0,
@@ -245,7 +346,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
       client.on("expunge", close);
       await client.connect();
       if (!plan) {
-        plan = await folders(client, input);
+        plan = await folders(client, input, state.skipped_folders);
         state.folders = plan.map(({ name }) => ({
           name: name.replaceAll(input.password, "[hidden]"),
           total: null,
@@ -266,23 +367,14 @@ export async function importImap(input: ImapImportInput, options: Options) {
         save(state);
         const count = box.exists;
         for (let seq = 1; seq <= count; seq += 256) {
-          const batch = await metadata(client, seq, Math.min(count, seq + 255));
-          for (const { uid, size, missing } of batch) {
+          const batch = await metadata(client, seq, Math.min(count, seq + 255), folder.all);
+          for (const item of batch) {
+            const { uid } = item;
             if (uid <= lastUid) {
               continue;
             }
             signal.throwIfAborted();
-            const connection = client;
-            const outcome = missing
-              ? "failed"
-              : await options.downloads
-                  .run(signal, () => copy(connection, folder, input.mailbox, uid, size, options))
-                  .catch((error: unknown) => {
-                    if (!client?.usable || signal.aborted) {
-                      throw error;
-                    }
-                    return "failed" as const;
-                  });
+            const outcome = await processMessage(client, folder, input, item, seen, options);
             state[outcome]++;
             if (outcome === "failed" && state.failures.length < 100) {
               state.failures.push({ folder: progress.name, uid });

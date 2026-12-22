@@ -13,6 +13,8 @@ function record(value: unknown): value is {
   imported?: unknown;
   duplicates?: unknown;
   failed?: unknown;
+  skipped?: unknown;
+  skipped_folders?: unknown;
   error?: unknown;
   data?: unknown;
   address?: unknown;
@@ -28,6 +30,8 @@ function readJob(value: unknown) {
     typeof value.imported !== "number" ||
     typeof value.duplicates !== "number" ||
     typeof value.failed !== "number" ||
+    typeof value.skipped !== "number" ||
+    !Array.isArray(value.skipped_folders) ||
     typeof value.error !== "string"
   ) {
     throw new Error("Invalid import response");
@@ -38,6 +42,10 @@ function readJob(value: unknown) {
     imported: value.imported,
     duplicates: value.duplicates,
     failed: value.failed,
+    skipped: value.skipped,
+    skippedFolders: value.skipped_folders.filter(
+      (x: unknown): x is string => typeof x === "string",
+    ),
     error: value.error,
   };
 }
@@ -70,7 +78,7 @@ async function password() {
 
 export async function runInbox(args: Array<string>) {
   const usage = new Error(
-    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993]\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
+    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993] [--include junk,drafts]\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
   );
   if (args.includes("--help")) {
     console.log(usage.message);
@@ -84,13 +92,24 @@ export async function runInbox(args: Array<string>) {
   try {
     values = parseArgs({
       args,
-      options: { url: string, mailbox: string, host: string, user: string, port: string },
+      options: {
+        url: string,
+        mailbox: string,
+        host: string,
+        user: string,
+        port: string,
+        include: string,
+      },
     }).values;
   } catch {
     throw usage;
   }
   const { url, mailbox, host, user, port } = values;
   if (!url || !mailbox || !host || !user || !URL.canParse(url)) {
+    throw usage;
+  }
+  const include = values.include?.split(",").map((s) => s.trim());
+  if (include?.some((s) => s !== "junk" && s !== "drafts")) {
     throw usage;
   }
   const root = new URL(url);
@@ -160,6 +179,7 @@ export async function runInbox(args: Array<string>) {
     let job = readJob(
       await call("import/imap", {
         mailbox: uuid,
+        include,
         host,
         username: user,
         password: secret,
@@ -175,13 +195,18 @@ export async function runInbox(args: Array<string>) {
         job.duplicates,
         "duplicates,",
         job.failed,
-        "failed",
+        "failed,",
+        job.skipped,
+        "skipped",
       );
     print();
     while (job.status === "running") {
       await clock.sleep(1000);
       job = readJob(await call("import/jobs/" + job.uuid));
       print();
+    }
+    if (job.skippedFolders.length) {
+      console.log("Skipped folders", JSON.stringify(job.skippedFolders));
     }
     if (job.error) {
       console.error(job.error);

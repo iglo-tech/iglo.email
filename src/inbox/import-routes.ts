@@ -19,6 +19,9 @@ function record(value: unknown): value is {
   port?: unknown;
   mailbox?: unknown;
   include?: unknown;
+  folders?: unknown;
+  skipped?: unknown;
+  skipped_folders?: unknown;
   name?: unknown;
   total?: unknown;
   processed?: unknown;
@@ -44,8 +47,7 @@ function valid(value: unknown): value is ImapImportInput {
     (port === undefined ||
       (typeof port === "number" && Number.isInteger(port) && port > 0 && port <= 65_535)) &&
     (include === undefined ||
-      (Array.isArray(include) &&
-        include.every((v) => v === "junk" || v === "drafts" || v === "all_mail")))
+      (Array.isArray(include) && include.every((v) => v === "junk" || v === "drafts")))
   );
 }
 function parse(bytes: Buffer) {
@@ -61,13 +63,35 @@ function parse(bytes: Buffer) {
   }
   return input;
 }
+function folderData(state?: Progress) {
+  return JSON.stringify({
+    folders: state?.folders ?? [],
+    skipped: state?.skipped ?? 0,
+    skipped_folders: state?.skipped_folders ?? [],
+  });
+}
 function progress(foldersJson: string, failuresJson: string) {
-  const folders: unknown = JSON.parse(foldersJson),
+  const data: unknown = JSON.parse(foldersJson),
     failures: unknown = JSON.parse(failuresJson);
-  if (!Array.isArray(folders) || !Array.isArray(failures)) {
+  const { folders, skipped, skipped_folders } = record(data)
+    ? data
+    : { folders: data, skipped: 0, skipped_folders: [] };
+  if (
+    !Array.isArray(folders) ||
+    !Array.isArray(failures) ||
+    typeof skipped !== "number" ||
+    !Array.isArray(skipped_folders)
+  ) {
     throw new Error("Invalid import progress");
   }
   return {
+    skipped,
+    skipped_folders: skipped_folders.map((name: unknown) => {
+      if (typeof name !== "string") {
+        throw new Error("Invalid skipped folder");
+      }
+      return name;
+    }),
     folders: folders.map((row: unknown) => {
       if (
         !record(row) ||
@@ -117,7 +141,7 @@ export function createInboxImport(options: {
         error,
         finished,
         finished,
-        JSON.stringify(latest?.folders ?? []),
+        folderData(latest),
         latest?.imported ?? 0,
         latest?.duplicates ?? 0,
         latest?.failed ?? 0,
@@ -135,7 +159,10 @@ export function createInboxImport(options: {
     finalize();
     return db
       .query<
-        Omit<ImportJob, "folders" | "failures"> & { folders_json: string; failures_json: string },
+        Omit<ImportJob, "folders" | "failures" | "skipped" | "skipped_folders"> & {
+          folders_json: string;
+          failures_json: string;
+        },
         Array<string>
       >(query + (uuid === undefined ? " ORDER BY j.id DESC LIMIT 20" : " WHERE j.uuid=?"))
       .all(...(uuid === undefined ? [] : [uuid]))
@@ -166,7 +193,7 @@ export function createInboxImport(options: {
         db.run(
           "UPDATE inbox_import_jobs SET folders_json=?,imported=?,duplicates=?,failed=?,failures_json=?,updated_at=? WHERE uuid=?",
           [
-            JSON.stringify(p.folders),
+            folderData(p),
             p.imported,
             p.duplicates,
             p.failed,

@@ -32,11 +32,20 @@ export function certificate(dir: string) {
 
 export async function imapServer(
   dir: string,
-  boxes: Record<string, { flag: string; count: number; message: (uid: number) => Buffer }>,
+  boxes: Record<
+    string,
+    {
+      flag: string;
+      count: number;
+      message: (uid: number) => Buffer;
+      metadata?: (uid: number) => string;
+    }
+  >,
 ) {
   const sockets = new Set<TLSSocket>();
   const state = {
     specialUse: true,
+    gmail: false,
     drop: 0,
     omitOnce: 0,
     omitAlways: 0,
@@ -69,7 +78,11 @@ export async function imapServer(
           const box = boxes[folder]!;
           switch (command) {
             case "CAPABILITY":
-              reply = "* CAPABILITY IMAP4rev1" + (state.specialUse ? " SPECIAL-USE" : "") + "\r\n";
+              reply =
+                "* CAPABILITY IMAP4rev1" +
+                (state.specialUse ? " SPECIAL-USE" : "") +
+                (state.gmail ? " X-GM-EXT-1" : "") +
+                "\r\n";
               break;
             case "LOGIN":
               if (!line.includes("fixture-secret")) {
@@ -104,7 +117,16 @@ export async function imapServer(
                 if (i === state.omitAlways) {
                   continue;
                 }
-                reply += "* " + i + " FETCH (UID " + (i + state.offset) + ")\r\n";
+                const metadata = box.metadata?.(i) ?? "";
+                if (
+                  metadata &&
+                  (!line.includes("X-GM-MSGID") ||
+                    (metadata.includes("X-GM-LABELS") && !line.includes("X-GM-LABELS")) ||
+                    (metadata.includes("FLAGS") && !line.includes("FLAGS")))
+                ) {
+                  throw new Error("Missing metadata request");
+                }
+                reply += "* " + i + " FETCH (UID " + (i + state.offset) + metadata + ")\r\n";
               }
               break;
             }

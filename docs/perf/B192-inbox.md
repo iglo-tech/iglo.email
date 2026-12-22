@@ -123,6 +123,7 @@ With the merged core, the harness times parser launch through child exit, the re
 | Timed checkpoints, lazy IMAP import | 57.740 | 30.988 | 25.189 | 0.842 | 0.722 | 53.7 MiB | 159.5 ms |
 
 The second run took 115.5 ms per message. The parser still runs in a fresh, memory-limited process per message. Deferring imapflow also defers its logger dependency until an import connects. The largest directly avoidable cost was an extra synchronous progress commit on every message. The second run checkpoints roughly once per second and at folder boundaries. Raw mail still commits individually. Variations in storage and child times make these observations unsuitable as a fixed speedup estimate. Loopback IMAP and all other overhead together took 1.4 ms per message. These measurements do not predict the benefit of prefetch on a high-latency network.
+
 ## Backup and verification (B192h)
 
 Measured 2026-12-22 on a shared Linux x64 host with Bun 1.5.0 and XFS under `$TMPDIR`. Each fixture had one project, 20,000 invented messages with distinct database identities, 40,000 UUID files and no uploads. Each message had separate copies of the same zstd-compressed MIME source and its 80 KiB random attachment. The timings cover a compiled whole-instance backup including its verification before publication. Allocated bytes come from `du -sB1`.

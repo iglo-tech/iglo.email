@@ -133,7 +133,13 @@ async function fixture(withOther = false) {
       session = (await instanceLogin(live.port, host, admin)).session!;
     },
     help: () => Bun.spawnSync([executable, "inbox", "import-imap", "--help"]),
-    async cli(port: number, target = mailbox, key = "importer:" + token, exit = 0) {
+    async cli(
+      port: number,
+      target = mailbox,
+      key = "importer:" + token,
+      exit = 0,
+      include?: string,
+    ) {
       const child = Bun.spawn(
         [
           executable,
@@ -149,6 +155,7 @@ async function fixture(withOther = false) {
           "test",
           "--port",
           String(port),
+          ...(include ? ["--include", include] : []),
         ],
         {
           env: { IGLO_API_TOKEN: key, IMAP_PASSWORD: password },
@@ -207,12 +214,16 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
     });
     server.state.specialUse = false;
     server.state.drop = 2;
-    expect(await f.cli(server.port)).toContain("2 imported, 2 duplicates");
+    const output = await f.cli(server.port);
+    expect(output).toContain("3 imported, 3 duplicates");
+    expect(output).toContain("Skipped folders");
+    expect(output).toContain("Junk");
+    expect(output).toContain("Drafts");
     expect(server.state.fetched.slice(0, 3)).toEqual([1, 2, 2]);
-    expect(await f.cli(server.port)).toContain("0 imported, 4 duplicates");
+    expect(await f.cli(server.port)).toContain("0 imported, 6 duplicates");
     server.state.specialUse = true;
-    const all = await f.job("POST", "imap", { ...input, include: ["all_mail"] });
-    expect(await f.finish(all.uuid)).toMatchObject({ imported: 1, duplicates: 5 });
+    const all = await f.job("POST", "imap", input);
+    expect(await f.finish(all.uuid)).toMatchObject({ imported: 0, duplicates: 6 });
     expect((await f.status(all.uuid)).folders.map((v) => v.name)).toContain("Labels/Praca Ł");
     expect(server.state.examined.at(-1)).toBe("All Mail");
     expect(server.state.examined).not.toContain("Junk");
@@ -221,7 +232,7 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
       include: ["junk", "drafts"],
       host: "localhost",
     });
-    expect(await f.finish(included.uuid)).toMatchObject({ status: "completed", duplicates: 6 });
+    expect(await f.finish(included.uuid)).toMatchObject({ status: "completed", duplicates: 8 });
     expect(server.state.examined).toContain("Drafts");
     expect(server.state.examined).toContain("Junk");
     await f.stop();
@@ -496,6 +507,80 @@ test("failed terminal update recovers on next request and older jobs remain addr
     expect((await f.status(first.uuid)).status).toBe("failed");
   } finally {
     db.close();
+    await f.stop();
+    await f.cleanup();
+  }
+}, 60_000);
+
+test("Gmail imports archived-only mail last, skips flagged mail and downloads a labeled message once", async () => {
+  const f = await fixture();
+  const server = await imapServer(f.directory, {
+    Everything: {
+      flag: String.raw`\All`,
+      count: 5,
+      message: (i) => mail(i + 1),
+      metadata: (i) =>
+        " X-GM-MSGID " +
+        (i === 2 ? "17000000000000262140" : String(17_000_000_000_000_000_000n + BigInt(i))) +
+        " FLAGS (" +
+        (i === 3 ? String.raw`\Draft` : "") +
+        ") X-GM-LABELS (" +
+        (i === 4 ? String.raw`\Spam` : i === 5 ? String.raw`\Trash` : "") +
+        ")",
+    },
+    INBOX: {
+      flag: "",
+      count: 1,
+      message: () => mail(2),
+      metadata: () => " X-GM-MSGID 17000000000000000001",
+    },
+    Junk: { flag: String.raw`\Junk`, count: 0, message: () => mail(1) },
+    Drafts: { flag: String.raw`\Drafts`, count: 0, message: () => mail(1) },
+  });
+  server.state.gmail = true;
+  try {
+    await f.allow();
+    const start = () =>
+      f.job("POST", "imap", {
+        host,
+        port: server.port,
+        mailbox: f.mailbox,
+        username: "test",
+        password,
+      });
+    const first = await f.finish((await start()).uuid);
+    expect(first).toMatchObject({
+      status: "completed",
+      imported: 2,
+      duplicates: 1,
+      skipped: 3,
+      failed: 0,
+    });
+    expect(first.skipped_folders.toSorted()).toEqual(["Drafts", "Junk"]);
+    expect(first.folders.at(-1)).toEqual({ name: "Everything", total: 5, processed: 5 });
+    expect(server.state.fetched).toEqual([1, 2]);
+    expect(await f.finish((await start()).uuid)).toMatchObject({
+      imported: 0,
+      duplicates: 3,
+      skipped: 3,
+    });
+    const included = await f.cli(server.port, undefined, undefined, 0, "junk,drafts");
+    expect(included).toContain("2 imported, 3 duplicates, 0 failed, 1 skipped");
+    expect(included).not.toContain("Skipped folders");
+    await f.stop();
+    const db = openDatabase(f.dir);
+    try {
+      const store = new InboxStore(db, f.dir, createRealClock());
+      expect(store.threads({ view: "inbox" }).threads.map((t) => t.subject)).toContain("Letter 2");
+      expect(store.threads({ view: "spam" }).threads.map((t) => t.subject)).toContain("Letter 5");
+      expect(store.threads({ view: "archive" }).threads.map((t) => t.subject)).toContain(
+        "Letter 3",
+      );
+    } finally {
+      db.close();
+    }
+  } finally {
+    server.close();
     await f.stop();
     await f.cleanup();
   }

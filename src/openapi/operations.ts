@@ -1880,6 +1880,8 @@ const importJob = object({
   host: string,
   username: string,
   folders: array(object({ name: string, total: nullable(integer), processed: integer })),
+  skipped_folders: array(string),
+  skipped: integer,
   imported: integer,
   duplicates: integer,
   failed: integer,
@@ -1894,7 +1896,8 @@ export const operations: Array<Operation> = [
     ...imap,
     route: "POST /api/inbox/import/imap",
     id: "inboxImportImap",
-    summary: "Start a one-off read-only IMAP import over TLS",
+    summary:
+      "Start a read-only TLS IMAP import with All Mail last. Include junk or drafts explicitly.",
     errors: [404, 409],
     body: object(
       {
@@ -1903,7 +1906,7 @@ export const operations: Array<Operation> = [
         port: { ...integer, minimum: 1, maximum: 65_535, default: 993 },
         username: string,
         password: { ...string, writeOnly: true },
-        include: array({ type: "string", enum: ["junk", "drafts", "all_mail"] }),
+        include: array({ type: "string", enum: ["junk", "drafts"] }),
       },
       ["port", "include"],
     ),

@@ -278,7 +278,7 @@ export interface ImapImportInput {
   readonly username: string;
   readonly password: string;
   /** Folders that are skipped by default. */
-  readonly include?: ReadonlyArray<"junk" | "drafts" | "all_mail">;
+  readonly include?: ReadonlyArray<"junk" | "drafts">;
 }
 
 export interface ImportJob {
@@ -288,6 +288,10 @@ export interface ImportJob {
   readonly host: string;
   readonly username: string;
   readonly folders: ReadonlyArray<ImportFolder>;
+  /** Selectable folders excluded by the import options. */
+  readonly skipped_folders: ReadonlyArray<string>;
+  /** Excluded messages in All Mail, counted in processed. */
+  readonly skipped: number;
   readonly imported: number;
   /** Already here, so left alone. */
   readonly duplicates: number;
@@ -304,7 +308,7 @@ export interface ImportFolder {
   readonly name: string;
   /** Null until the folder is opened. */
   readonly total: number | null;
-  /** Imported, duplicate and failed together. */
+  /** Imported, duplicate, skipped and failed together. */
   readonly processed: number;
 }
 
