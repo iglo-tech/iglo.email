@@ -454,6 +454,7 @@ set -eu
 cd /var/lib/iglo.email
 archive=backups/deleted/newsletter-2026-12-22T11-00-00.000Z
 project=projects/newsletter
+test -f "$archive.db"
 mv "$project" newsletter.before-recovery
 install -d -o iglo-email -g iglo-email -m 0700 "$project"
 install -o iglo-email -g iglo-email -m 0600 "$archive.db" "$project/iglo-email.db"
@@ -1422,11 +1423,14 @@ warns about that too. Move it back, or remove it once the new backup is verified
 **Mail.** Each run copies the sources and attachments referenced by each project snapshot.
 A purge that removes a file before it can be copied makes the command take a newer snapshot of
 that project. A file still referenced by the live database must be present. Once the file set
-is complete, the command syncs up to 32 files at a time before publication. Both backup and
+is complete, the command syncs many files at a time before publication, as many as the host has
+CPU threads and at most 32, so a small host takes longer. Both backup and
 `--verify` check every source and attachment against its SHA-256 in the project database.
 Missing or altered mail stops the command. The error names the project, the file under
 `inbox/` and the conversation at `/inbox/<slug>/t/<thread-uuid>`. While a whole backup is
-blocked, use `backup --project <slug>` for each healthy project.
+blocked, use `backup --project <slug>` for each healthy project. That leaves `instance.db`
+(the admin account, instance settings and project registry) without a new backup, so repair the
+file soon and take a whole backup.
 
 If the live file is missing or damaged, verify an earlier backup of that project. Stop the
 server and copy the named file from that backup to the same path under `projects/<slug>/`
