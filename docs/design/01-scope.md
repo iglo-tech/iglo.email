@@ -8,6 +8,7 @@
 4. **Tell apps what happened:** outbound webhooks for unsubscribes, blocklisting and bounces, so apps can keep consent in sync.
 5. **One stack:** Bun, TypeScript, SQLite, one executable, shared conventions with other iglo.\* projects.
 6. **One instance for several projects** ([D142](09-decisions.md#d142-one-instance-serves-several-projects-owner-2026-11-23), [Projects](14-projects.md)): one process serves several independent audiences, each with its own database and hostname, with one SES configuration, one admin account, one send queue planned against the SES account's limits, and API and MCP credentials scoped to one project.
+7. **Business mail** ([D208](09-decisions.md#d208-business-inbox-11-mail-pwa-web-push-and-react-spa-shell-owner-2026-12-21), [Inbox](16-inbox.md)): receive mail per project, answer it 1:1, and be notified on the phone from one installed app.
 
 ## Platforms
 

@@ -18,10 +18,10 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 - `Bun.serve` for HTTP. No Express or other framework.
 - `bun:sqlite` as the only database. No Postgres, MySQL, Redis or external queue.
 - Background work is rows in SQLite processed by in-process loops (`docs/design/02-architecture.md`). Do not add a job queue, workflow engine or Effect without updating `docs/design/09-decisions.md` first.
-- Admin UI and public pages are server-rendered TSX with the in-house JSX runtime. Client-side interactivity uses Alpine.js and Oat, as in listmonk v7. No client framework.
+- Admin UI and public pages are server-rendered TSX with the in-house JSX runtime. Client-side interactivity uses Alpine.js and Oat, as in listmonk v7. No client framework there. The inbox (`web/inbox/`, `/inbox/`) is the one exception: a React app bundled at build time (D208).
 - User-authored email templates use Liquid (LiquidJS).
 - One compiled executable per platform, Linux x86-64 and Linux arm64 only, plus one official multi-arch Docker image that only wraps that executable (D89). No macOS or other targets, no compose files and no other distribution paths. The dev-only upstream reference harness may run Postgres in a container.
-- Feature complete but not wide (D89): one way to do each thing. Amazon SES is the only sending/bounce provider. Do not add a second way to do an existing job.
+- Feature complete but not wide (D89): one way to do each thing. Amazon SES is the only provider for sending, bounces and receiving, with receiving and 1:1 sending behind narrow interfaces (D208). Do not add a second way to do an existing job.
 
 ## Rules
 
@@ -69,7 +69,7 @@ The port is split into tasks in `docs/design/11-work-plan.md`. A task's worker f
 
 ## Verification
 
-Use the owner’s current Codex session model and settings for every role, including the lead, workers, fixers, testers, helpers and independent reviewers. Do not use Claude or switch providers. This owner instruction supersedes earlier model selections. The lead only plans and checks, writing no code. One fresh independent reviewer joins the lead per round for PRs and audits (D203). During a task, roles run only the tests and checks the change can affect; the full acceptance runs once on the approved head before the merge, and the release commit runs the whole gate (D145). GitHub Actions runs nothing: there is no workflow, every test runs on this host, and so does the release (D204). See `docs/chief-of-staff.md`.
+The lead only plans and checks, writing no code. One fresh independent reviewer joins the lead per round for PRs and audits (D203). During a task, roles run only the tests and checks the change can affect; the full acceptance runs once on the approved head before the merge, and the release commit runs the whole gate (D145). GitHub Actions runs nothing: there is no workflow, every test runs on this host, and so does the release (D204). See `docs/chief-of-staff.md`.
 
 `scripts/verify` is the canonical local verification entrypoint (D205):
 
