@@ -1,7 +1,7 @@
 // Opt-in measurement of a compiled executable (docs/perf/B192-inbox.md):
 //   bun test/inbox/measure.ts <executable> render [repeats] [ordinary]
 //   bun test/inbox/measure.ts <executable> send [MiB,MiB] [dkim|plain] [sends at once]
-//   bun test/inbox/measure.ts <executable> drafts [saves at once]
+//   bun test/inbox/measure.ts <executable> drafts [saves at once] [chunked]
 // `drafts` saves drafts of 3.9 MB at the same moment and reads the peak memory. `render` opens an ordinary message and each hostile shape while another client asks for a small
 // answer every 5 ms; `send` sends messages with 25 MiB of random files each to a slow
 // server and reads the peak memory.
@@ -160,7 +160,7 @@ try {
     const from = performance.now();
     const answers = await Promise.all(
       Array.from({ length: Number(process.argv[4] ?? 40) }, async () => {
-        const answer = await server.client.call(`${server.inbox}/drafts`, "POST", {
+        const body = JSON.stringify({
           mailbox: box.uuid,
           from: box.address,
           to: [],
@@ -168,6 +168,12 @@ try {
           bcc: [],
           subject: "Large",
           html,
+        });
+        const { cookie, csrf } = server.client.credentials();
+        const answer = await fetch(`${server.origin}${server.inbox}/drafts`, {
+          method: "POST",
+          headers: { cookie, "x-csrf-token": csrf, "content-type": "application/json" },
+          body: process.argv[5] === "chunked" ? new Blob([body]).stream() : body,
         });
         await answer.body?.cancel();
         return answer.status;

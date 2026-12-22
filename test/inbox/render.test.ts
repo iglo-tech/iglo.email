@@ -82,7 +82,14 @@ test("every < of the output begins a tag the sanitizer wrote, whatever a style h
   const random = asBody<(count: number, seed: number) => Array<string>>(fuzz);
   for (const html of random(4000, 192)) {
     const shown = body(documentBody({ html, text: "", inline: new Map() }));
-    expect({ html, stray: stray(shown) }).toEqual({ html, stray: [] });
+    // A link without a target came from the message as it was.
+    const links = shown.match(/<a [^>]* href="[a-z][^>]*>/g) ?? [];
+    expect({
+      html,
+      stray: stray(shown),
+      links: links.filter((a) => !a.includes(' rel="')),
+    }).toEqual({ html, stray: [], links: [] });
+    expect(sanitizeFragment(html, false)).not.toContain("<div data-quote");
     const kept = sanitizeFragment(html);
     expect({ html, stray: stray(kept), style: kept.includes("<style") }).toEqual({
       html,
@@ -121,6 +128,52 @@ test("an end tag that runs into the next tag is no reason to show source", async
     expect(cleaned).toContain("<p>Two</p>");
     expect(cleaned).toContain("three");
     expect(stray(cleaned)).toEqual([]);
+  }
+});
+
+test("a tag of the message's own cannot pass inside an end tag's attribute", async () => {
+  for (const own of ['<a href="https://e.example/">x</a>', '<div data-quote="">x</div>']) {
+    const html = `<p>One</p></x a='>${own}'><p>Two</p>`;
+    const shown = body(await page(html, false, "text only"));
+    for (const cleaned of [shown, sanitizeFragment(html), sanitizeFragment(html, false)]) {
+      expect(cleaned).toMatch(/^<p>One<\/p>x(?:<\/a>|<\/div>)'><p>Two<\/p>$/);
+    }
+  }
+});
+
+test("what a newsletter hides stays out of a quote, and what follows stays in", () => {
+  const seen = "<p>Hello</p>";
+  for (const style of [
+    "display:none",
+    "display: none !important; mso-hide:all",
+    "font-size:0;max-height:0px;overflow:hidden",
+    "height:0;overflow:hidden",
+    "opacity:0",
+    "opacity:0.0;color:transparent",
+    "visibility:hidden",
+  ]) {
+    for (const hidden of [
+      `<div style="${style}">In <b>short</b><div>more</div></div>`,
+      `<span style="${style}">In short</span>`,
+      `<table style="${style}"><tr><td>In short</td></tr></table>`,
+    ]) {
+      expect(sanitizeFragment(hidden + seen, false)).toBe(seen);
+      expect(sanitizeFragment(hidden + seen)).toContain("short");
+    }
+    // A paragraph may never end; the next one is not hidden with it.
+    for (const end of ["</p>", ""]) {
+      const html = `<p style="${style}">In <b>short</b>${end}${seen}`;
+      expect(sanitizeFragment(html, false)).toBe(`<p>${end}${seen}`);
+    }
+  }
+  for (const style of [
+    "display:none;display:block",
+    "font-size:0",
+    "opacity:0.9",
+    "max-height:0",
+    "height:0.5em;overflow:hidden",
+  ]) {
+    expect(sanitizeFragment(`<div style="${style}">x</div>`, false)).toBe("<div>x</div>");
   }
 });
 

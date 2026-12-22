@@ -18,13 +18,20 @@ export const selfClosed = ["svg", "math"].flatMap((name) =>
   ),
 );
 
-const quoted = payloads.flatMap((payload) => [
+/** What the sanitizer itself could have written, but for what it adds. */
+const own = [
+  `<a href="https://attacker.example/">x</a>`,
+  `<div data-quote="">x</div>`,
+  `<b class="x">x</b>`,
+];
+const quoted = [...payloads, ...own].flatMap((payload) => [
   payload,
   `<b title="${payload}">`,
   `<b title="</style>${payload}">`,
   `<b title="</title>${payload}" title="${payload}">`,
   `<p title="--&gt;${payload.replaceAll("<", "&lt;")}">`,
   `</p title="${payload}">`,
+  `</p title='>${payload}'>`,
   `<![CDATA[${payload}]]>`,
   `<!--${payload}-->`,
 ]);

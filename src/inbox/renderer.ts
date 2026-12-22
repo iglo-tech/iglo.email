@@ -18,6 +18,7 @@ import { createMessageBudget } from "@/templates/renderer";
 import { HttpError } from "@/server/response";
 import { createByteGate } from "@/tx/gate";
 import type { ByteGate } from "@/tx/gate";
+import type { Room } from "@/inbox/body";
 
 export const renderArgument = "__inbox-render";
 /** Several times what the largest ordinary message takes: docs/perf/B192-inbox.md. */
@@ -100,8 +101,8 @@ export function createTextGate(clock: Clock) {
   });
   let inLine = 0;
   return {
-    /** Room for a body of `bytes`, given back by the function this returns; null without any. */
-    async enter(bytes: number) {
+    /** Room for a body of `bytes`, or of what has arrived of it; null without any. */
+    async enter(bytes: number): Promise<Room | null> {
       if (inLine + bytes > MAX_IN_LINE) {
         return null;
       }
@@ -111,9 +112,21 @@ export function createTextGate(clock: Clock) {
         inLine -= bytes;
         return null;
       }
-      return () => {
-        inLine -= bytes;
-        room.release();
+      let held = bytes;
+      return {
+        grow(more) {
+          if (inLine + more > MAX_IN_LINE || !room.grow(more * WRITTEN_COPIES)) {
+            return false;
+          }
+          inLine += more;
+          held += more;
+          return true;
+        },
+        release() {
+          inLine -= held;
+          held = 0;
+          room.release();
+        },
       };
     },
   };

@@ -341,6 +341,8 @@ Also from its round 2, for showing mail safely: a quote or draft with more than 
 
 From its round 3, for showing mail: a `<` in a media query (`@media (width<=600px)`) is written as a CSS escape, so that query stops working; and a link to a place in the same message (`#top`) loses its address.
 
+From its round 4: on a phone, text more than about 20 quotes deep is one letter wide (it is folded at first); and after `<svg/>` a self-closed `<style/>` can put its text into a quote, or take the rest of the message with it when shown. Only a fuzz test wrote that.
+
 New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
 
 ## Accepted trade-offs

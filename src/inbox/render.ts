@@ -30,15 +30,15 @@ td tfoot th thead tr u ul`.split(/\s+/);
 /** The composer's own marks on a draft. A message being quoted is not the place to bring them from. */
 const MARKERS = ["data-signature", "data-quote"];
 /**
- * Every tag the output can have, and nothing else a `<` could begin: the elements and attributes
- * above, values without `<` and `>`, and addresses only of the schemes `link` and `image` give.
+ * Everything a `<` can begin before the last pass. First the tags this file wrote, each with `mark`,
+ * which no message can know: the elements and attributes above, values without `<` and `>`, and
+ * addresses only of the schemes `link` and `image` give. Then end tags, any other tag, and nothing.
  */
-function tags(names: ReadonlyArray<string>, attributes: ReadonlyArray<string>) {
-  return new RegExp(
-    String.raw`<(?:(${names.join("|")})((?: (?:(?:${attributes.join("|")})="[^"<>]*"|href="(?:https?:|mailto:|tel:)[^"<>]*"|(?:src|background)="(?:https:|data:image/)[^"<>]*"))*)[\s/]*>|/(?:([a-z][a-z0-9:_-]*)(?=[\s/>]))?[^>]*>|[!?][^<>]*>|)`,
+const tags = (names: ReadonlyArray<string>, attributes: ReadonlyArray<string>) => (mark: string) =>
+  new RegExp(
+    String.raw`<(?:(${names.join("|")}) ${mark}=""((?: (?:(?:${attributes.join("|")})="[^"<>]*"|href="(?:https?:|mailto:|tel:)[^"<>]*"|(?:src|background)="(?:https:|data:image/)[^"<>]*"))*)[\s/]*>|/(?:([a-z][a-z0-9:_-]*)(?=[\s/>]))?[^>]*>|[a-z!?][^<>]*>|)`,
     "gi",
   );
-}
 /** Where a quote begins and ends, until it is known which one folds. No message can bring them. */
 const QUOTE_MARKS = ["iglo-open", "iglo-close"];
 const DOCUMENT = {
@@ -56,7 +56,12 @@ function span(value: string) {
   return Number(cells) > 0 ? String(Math.min(Number(cells), MAX_SPAN)) : null;
 }
 /** They often come without an end tag, so where a quote in one ends is not known. */
-const UNCLOSED = new Set("p li dt dd td tr tbody thead tfoot th".split(" "));
+const OFTEN_OPEN = new Set("p li dt dd".split(" "));
+const UNCLOSED = new Set([...OFTEN_OPEN, ..."td tr tbody thead tfoot th".split(" ")]);
+/** What can stand in such an element without ending it. */
+const INLINE = new Set(
+  "a abbr b big br code em font i img s small span strike strong sub sup u wbr".split(" "),
+);
 const QUOTE_CLASSES =
   /(?:^|\s)(?:gmail_quote|yahoo_quoted|protonmail_quote|tutanota_quote)(?:\s|$)/;
 
@@ -110,10 +115,11 @@ function styleText(css: string) {
   return css.replaceAll(/<!--|-->/g, " ").replaceAll("<", String.raw`\3c `);
 }
 /**
- * The output with every tag written again as this file knows it. Whatever HTMLRewriter took the
- * message for, a `<` in here begins a tag it was told to keep; null if one begins anything else.
+ * The output with only the tags this file wrote, and the end tags of allowed elements. Whatever
+ * HTMLRewriter took the message for, any other tag goes and any other `<` becomes text. Null when a
+ * tag with the mark has a form this file does not write.
  */
-function seal(html: string, allowed: typeof DOCUMENT) {
+function seal(html: string, allowed: typeof DOCUMENT, mark: string) {
   // So every end tag below finds its end, and one that runs into another tag takes it along, as in
   // a browser.
   if (html.lastIndexOf("<") > html.lastIndexOf(">")) {
@@ -121,12 +127,15 @@ function seal(html: string, allowed: typeof DOCUMENT) {
   }
   let broken = false;
   const sealed = html.replaceAll(
-    allowed.tags,
+    allowed.tags(mark),
     (found, name?: string, attributes?: string, end?: string) => {
       if (name !== undefined) {
         return `<${name.toLowerCase()}${attributes}>`;
       }
-      broken ||= found === "<";
+      broken ||= found.includes(mark);
+      if (found === "<") {
+        return "&lt;";
+      }
       return end && allowed.names.has(end.toLowerCase()) ? `</${end.toLowerCase()}>` : "";
     },
   );
@@ -141,18 +150,21 @@ function seal(html: string, allowed: typeof DOCUMENT) {
 function rewrite(
   html: string,
   allowed: typeof DOCUMENT,
-  visit: (element: Rewritten, name: string, attributes: Attributes) => void,
+  /** Returns true for an element whose text is to go, although it may never end. */
+  visit: (element: Rewritten, name: string, attributes: Attributes, mark: string) => boolean,
   onText: () => void,
 ) {
   if (html.split("<", MAX_TAGS + 1).length > MAX_TAGS) {
     return null;
   }
   const end = "e" + crypto.randomUUID();
+  const mark = "m" + crypto.randomUUID();
   const dropped = (name: string) =>
     DROPPED.has(name) || (name === "style" && !allowed.names.has(name));
   for (const closing of ["", ">", '">', "'>", "-->", "</style>"]) {
     let complete = false;
     let raw = "";
+    let muted = false;
     let css = "";
     const result = new HTMLRewriter()
       .on("*", {
@@ -174,10 +186,18 @@ function rewrite(
               raw = "";
             });
           }
+          muted &&= INLINE.has(name);
           if (dropped(name)) {
             element.remove();
-          } else if (name === "body" || allowed.names.has(name)) {
-            visit(element, name, takeAttributes(element));
+          } else if (!muted && (name === "body" || allowed.names.has(name))) {
+            const attributes = takeAttributes(element);
+            element.setAttribute(mark, "");
+            if (visit(element, name, attributes, mark)) {
+              muted = true;
+              element.onEndTag(() => {
+                muted = false;
+              });
+            }
           } else {
             element.removeAndKeepContent();
           }
@@ -204,6 +224,10 @@ function rewrite(
           if (raw) {
             return;
           }
+          if (muted) {
+            chunk.remove();
+            return;
+          }
           if (chunk.text.trim()) {
             onText();
           }
@@ -215,10 +239,27 @@ function rewrite(
       .transform(`${html}${closing}<${end}></${end}>`);
     // Raw text that never ends takes the rest of the message with it, and it is removed.
     if (complete || dropped(raw)) {
-      return seal(result, allowed);
+      return seal(result, allowed, mark);
     }
   }
   return null;
+}
+/** Whether an element's own style keeps it out of sight, as newsletters do with their preheader. */
+function hidden(attributes: Attributes) {
+  const style = new Map(
+    (attributes.get("style") ?? "").split(";").map((declaration) => {
+      const [name = "", value = ""] = declaration.toLowerCase().split(":", 2);
+      return [name.trim(), value.replace("!important", "").trim()];
+    }),
+  );
+  const none = (name: string) => /^0*(?:\.0+|0)(?:px|pt|em|rem|%)?$/.test(style.get(name) ?? "");
+  return (
+    attributes.has("hidden") ||
+    style.get("display") === "none" ||
+    style.get("visibility") === "hidden" ||
+    none("opacity") ||
+    (style.get("overflow") === "hidden" && (none("max-height") || none("height")))
+  );
 }
 function put(element: Rewritten, name: string, value: string | null | undefined) {
   if (value !== null && value !== undefined) {
@@ -228,7 +269,8 @@ function put(element: Rewritten, name: string, value: string | null | undefined)
 
 /**
  * Markup for the composer, without images and styles. `written` is what the user keeps, a draft or a
- * signature, with the composer's marks; without it, a message to quote loses them.
+ * signature, with the composer's marks; without it, a message to quote loses them and what its
+ * reader never saw.
  */
 export function sanitizeFragment(html: string, written = true) {
   return (
@@ -238,7 +280,14 @@ export function sanitizeFragment(html: string, written = true) {
       (element, name, attributes) => {
         if (name === "body") {
           element.removeAndKeepContent();
-          return;
+          return false;
+        }
+        if (!written && hidden(attributes)) {
+          if (OFTEN_OPEN.has(name)) {
+            return true;
+          }
+          element.remove();
+          return false;
         }
         put(element, "start", attributes.get("start"));
         if (name === "a") {
@@ -254,6 +303,7 @@ export function sanitizeFragment(html: string, written = true) {
             put(element, mark, attributes.get(mark) === "" ? "" : null);
           }
         }
+        return false;
       },
       () => {},
     ) ?? textFragment(html)
@@ -300,9 +350,9 @@ function sanitizeDocument(html: string, inline: (cid: string) => string | undefi
   const result = rewrite(
     html,
     DOCUMENT,
-    (element, name, attributes) => {
+    (element, name, attributes, mark) => {
       if (name === "style") {
-        return;
+        return false;
       }
       const quote = name === "blockquote" || QUOTE_CLASSES.test(attributes.get("class") ?? "");
       for (const key of DOCUMENT_ATTRIBUTES) {
@@ -339,17 +389,18 @@ function sanitizeDocument(html: string, inline: (cid: string) => string | undefi
         if (depth === 0) {
           quotes++;
           after = false;
-          element.before(`<iglo-open n="${quotes}">`, { html: true });
+          element.before(`<iglo-open ${mark}="" n="${quotes}">`, { html: true });
         }
         depth++;
         element.onEndTag((tag) => {
           depth--;
           if (depth === 0) {
             after = false;
-            tag.after(`<iglo-close n="${quotes}">`, { html: true });
+            tag.after(`<iglo-close ${mark}="" n="${quotes}">`, { html: true });
           }
         });
       }
+      return false;
     },
     () => {
       if (depth) {
@@ -420,7 +471,7 @@ img{max-width:100%}pre{white-space:pre-wrap}
 .iglo-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .iglo-quote>summary{display:inline-block;margin:8px 0;padding:0 10px;border:1px solid;border-radius:10px;cursor:pointer;opacity:.65;list-style:none;font:14px/20px sans-serif}
 .iglo-quote>summary::-webkit-details-marker{display:none}
-@media(max-width:640px){table,td,th,div,p,[style*="width"]:not(img){width:auto!important;min-width:0!important;max-width:100%!important}table *:not(pre,code){white-space:normal!important}img{max-width:100%!important;min-width:0!important;height:auto!important}}`;
+@media(max-width:640px){table,td,th,div,p,[style*="width"]:not(img){width:auto!important;min-width:0!important;max-width:100%!important}table *:not(pre,code){white-space:normal!important}table[width="100%"],table[style^="width:100%"],table[style*=";width:100%"]{width:100%!important}img{max-width:100%!important;min-width:0!important;height:auto!important}}`;
 const SCRIPT = `(()=>{const e=document.documentElement,p=()=>parent.postMessage({type:"iglo-inbox-height",height:Math.ceil(Math.max(e.getBoundingClientRect().height,document.body?document.body.scrollHeight:0))},"*");new ResizeObserver(p).observe(e);addEventListener("load",p)})()`;
 
 export interface DocumentInput {

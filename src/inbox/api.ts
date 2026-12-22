@@ -2,6 +2,8 @@ import type { App } from "@/app";
 import { normalize } from "@/inbox/mime";
 import { busy, createRenderer, MAX_WRITTEN, SMALL_TEXT } from "@/inbox/renderer";
 import type { Renderer, TextGate } from "@/inbox/renderer";
+import { receive } from "@/inbox/body";
+import type { BodyRules, Room } from "@/inbox/body";
 import { createInboxSend } from "@/inbox/send";
 import type { InboxStore } from "@/inbox/store";
 import type {
@@ -259,29 +261,12 @@ function download(
   return new Response(body, { headers });
 }
 
-async function uploadedFile(request: Request) {
-  const type = request.headers.get("content-type") ?? "";
-  if (type.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") {
-    throw new HttpError(415);
-  }
-  let size = 0;
-  const bounded = request.body?.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        size += chunk.length;
-        if (size > MAX_UPLOAD) {
-          controller.error(new Error("Upload too large"));
-        } else {
-          controller.enqueue(chunk);
-        }
-      },
-    }),
-  );
+async function uploadedFile(body: Uint8Array<ArrayBuffer>, type: string) {
   let form: FormData;
   try {
-    form = await new Response(bounded ?? null, { headers: { "content-type": type } }).formData();
+    form = await new Response(body, { headers: { "content-type": type } }).formData();
   } catch {
-    throw new HttpError(size > MAX_UPLOAD ? 413 : 400);
+    throw new HttpError(400);
   }
   const file = form.get("file");
   if (!file || typeof file === "string") {
@@ -299,8 +284,8 @@ interface Call extends Pick<RequestContext, "request" | "params"> {
   /** The JSON body. Reading it takes time, so the caller's access is checked again after it. */
   json(): Promise<Fields>;
   recheck(): void;
-  /** Reads from the client, which may be silent only as long as anywhere else. */
-  reading<T>(read: () => Promise<T>): Promise<T>;
+  /** The body as it came. */
+  body(rules: BodyRules): Promise<Uint8Array<ArrayBuffer>>;
 }
 
 const param = (call: Call, name = "uuid") => call.params[name] ?? "";
@@ -343,6 +328,26 @@ export function createInboxApi(options: {
   };
   const send = createInboxSend({ ...options, renderer, stillOn });
   const instanceRouter = new Router();
+  const written: BodyRules = {
+    limit: MAX_WRITTEN,
+    free: SMALL_TEXT,
+    enter: (bytes) => options.texts.enter(bytes),
+    busy,
+  };
+  const uploads: BodyRules = {
+    limit: MAX_UPLOAD,
+    free: 0,
+    async enter(bytes) {
+      const room = await attachments.acquire(bytes * UPLOAD_COPIES);
+      return (
+        room && {
+          grow: (more) => room.grow(more * UPLOAD_COPIES),
+          release: () => room.release(),
+        }
+      );
+    },
+    busy: () => new HttpError(429, "Too many attachments are being added. Try again."),
+  };
 
   function saveMailbox(input: MailboxInput, uuid?: string) {
     // The check and the write share one synchronous turn: of two projects asking for an address at
@@ -537,29 +542,21 @@ export function createInboxApi(options: {
         "inbox:send",
         async (call) => {
           store.draft(param(call));
-          const declared = Number(call.request.headers.get("content-length"));
-          if (declared > MAX_UPLOAD) {
-            throw new HttpError(413);
+          const type = call.request.headers.get("content-type") ?? "";
+          if (type.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") {
+            throw new HttpError(415);
           }
-          const held = await attachments.acquire((declared || MAX_UPLOAD) * UPLOAD_COPIES);
-          if (!held) {
-            throw new HttpError(429, "Too many attachments are being added. Try again.");
-          }
-          try {
-            const file = await call.reading(() => uploadedFile(call.request));
-            const bytes = await file.bytes();
-            call.recheck();
-            return ok(
-              await store.addAttachment(
-                param(call),
-                file.name.slice(0, 512) || "attachment",
-                file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream",
-                bytes,
-              ),
-            );
-          } finally {
-            held.release();
-          }
+          const file = await uploadedFile(await call.body(uploads), type);
+          const bytes = await file.bytes();
+          call.recheck();
+          return ok(
+            await store.addAttachment(
+              param(call),
+              file.name.slice(0, 512) || "attachment",
+              file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream",
+              bytes,
+            ),
+          );
         },
       ],
       [
@@ -601,15 +598,28 @@ export function createInboxApi(options: {
       const { request } = context;
       const patient = () => options.idle(request, 0);
       const impatient = () => options.idle(request, IDLE_SECONDS);
-      const reading = async <T>(read: () => Promise<T>) => {
+      const held: Array<Room> = [];
+      /** The client may be silent only as long as anywhere else, except while it waits for room. */
+      const body = async (rules: BodyRules) => {
         impatient();
         try {
-          return await read();
+          return await receive(
+            request,
+            {
+              ...rules,
+              async enter(bytes) {
+                patient();
+                const room = await rules.enter(bytes);
+                impatient();
+                return room;
+              },
+            },
+            (room) => held.push(room),
+          );
         } finally {
           patient();
         }
       };
-      const held: Array<() => void> = [];
       // It may wait for a renderer, for room or for a mail server, each for a limited time. A
       // connection cut meanwhile would leave the user not knowing whether their mail went out.
       patient();
@@ -620,28 +630,21 @@ export function createInboxApi(options: {
           query: context.url.searchParams,
           instance: mounted,
           recheck,
-          reading,
+          body,
           async json() {
-            const declared = Number(request.headers.get("content-length") ?? MAX_WRITTEN);
-            if (declared > MAX_WRITTEN) {
-              throw new HttpError(413);
-            }
-            if (declared > SMALL_TEXT) {
-              const room = await options.texts.enter(declared);
-              if (!room) {
-                throw busy();
-              }
-              held.push(room);
-            }
-            const body = record(await reading(() => bindJSON(request)));
+            const bytes = await body(written);
+            const type = request.headers.get("content-type") ?? "";
+            const fields = record(
+              await bindJSON(new Response(bytes, { headers: { "content-type": type } })),
+            );
             recheck();
-            return body;
+            return fields;
           },
         });
         response.headers.set("Cache-Control", "no-store");
         return response;
       } finally {
-        held.forEach((leave) => leave());
+        held.forEach((room) => room.release());
         impatient();
       }
     };

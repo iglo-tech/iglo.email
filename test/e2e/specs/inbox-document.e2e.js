@@ -324,6 +324,25 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       await context.close();
     });
 
+    test("a table as wide as the page stays so on a phone", async () => {
+      const cell = '<tr><td style="padding:0">Short</td></tr></table>';
+      const [uuid] = await store({
+        html: `<table width="100%" bgcolor="#eeeeee">${cell}<table style="width:100%">${cell}<table width="600">${cell}`,
+      });
+      const { context, page } = await app(frame(uuid), { viewport: { width: 375, height: 700 } });
+      await settled(page);
+      const widths = await page
+        .frames()[1]
+        .evaluate(() =>
+          [...window.document.querySelectorAll("table")].map(
+            (table) => table.getBoundingClientRect().width / window.document.body.clientWidth,
+          ),
+        );
+      expect(widths.slice(0, 2)).toEqual([1, 1]);
+      expect(widths[2]).toBeLessThan(1);
+      await context.close();
+    });
+
     test("plain text keeps its lines, links open apart, inline images are shown", async () => {
       const [text] = await store({
         text: "See https://example.com/a?b=1&c=2.\n<b>not bold</b>\n\n> older\n> words",
