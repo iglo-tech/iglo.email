@@ -34,8 +34,6 @@ test("0041 roles upgrade on project start, repeated migration preserves custom r
     expect(f.instance.healthy()).toBe(true);
     for (const path of [
       "/inbox/",
-      "/api/instance/inbox/summary",
-      "/api/instance/push/key",
       "/api/instance/inbox/projects/main/threads",
       "/api/inbox/threads",
       "/webhooks/service/ses/inbound",

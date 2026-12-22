@@ -33,6 +33,7 @@ import {
   summaryJson,
 } from "@/admin/instance/projects";
 import type { InstanceProjects } from "@/admin/instance/projects";
+import type { InboxOverview } from "@/push/summary";
 import { RegistryError } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
@@ -57,6 +58,8 @@ export interface InstanceRouteDeps {
   readonly settings: InstanceSettingsStore;
   /** The projects: the Projects and Logs pages and `/api/instance/projects` (B143a, D157). */
   readonly projects: InstanceProjects;
+  /** The Projects page's mail counts; null while the inbox is off. */
+  readonly inbox: () => InboxOverview | null;
   /** The login limit's client address, with security.trusted_proxies; the peer without it. */
   readonly clientAddress?: (context: RequestContext) => string;
   /**
@@ -688,6 +691,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
           projects={projects}
           leftovers={deps.projects.leftovers()}
           instanceHost={deps.instanceHost}
+          inbox={deps.inbox()}
         />
       ),
     });

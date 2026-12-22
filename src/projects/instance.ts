@@ -20,6 +20,7 @@ import { createInstanceBudgets } from "@/projects/budgets";
 import type { InstanceBudgets } from "@/projects/budgets";
 import { createIntake } from "@/intake/instance";
 import { createPush } from "@/push/routes";
+import type { PushTransport } from "@/push/client";
 import { enqueuePush } from "@/push/store";
 import { createInboxApp } from "@/inbox/app";
 import type { RoutedInbox } from "@/inbox/project";
@@ -132,6 +133,8 @@ export interface InstanceConfig {
   readonly sesEndpoint?: (region: string) => string;
   /** The SNS certificate and confirmation fetches; the network unless a test gives its stand-in. */
   readonly snsFetch?: SnsFetch;
+  /** The push messages' name lookup and request; the network unless a test gives its stand-in. */
+  readonly pushTransport?: PushTransport;
 }
 
 interface Entry {
@@ -808,6 +811,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     projectRootUrl: rootUrlOf,
     settings: instanceSettings,
     projects,
+    inbox: () =>
+      instanceSettings.read()["inbox.enabled"] === true ? must(push, "push").overview() : null,
     // The login limit's address honours security.trusted_proxies, as a project's login does.
     clientAddress: instanceClientAddress,
     ses: sesAccount,
@@ -882,7 +887,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     projects: inboxes,
   };
   const intakeService = (intake = createIntake({ ...shared, sns: snsClient }));
-  const pushService = (push = createPush({ ...shared, counts: intakeService.counts }));
+  const pushService = (push = createPush({
+    ...shared,
+    counts: intakeService.counts,
+    transport: config.pushTransport,
+  }));
   const inboxApp = createInboxApp(instanceApp, instanceAuth);
   registerSesRoute(sesRouter, {
     clock,

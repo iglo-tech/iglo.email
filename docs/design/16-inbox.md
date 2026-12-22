@@ -44,7 +44,7 @@ src/intake/                   instance side; owns the intake tables
   ses.ts          the SNS route, S3 reads, listing and deletes
   loop.ts         fetch, route, deliver, clean up; the bucket sweep
 src/push/                     instance side; owns the push tables
-  vapid.ts  encrypt.ts  client.ts  store.ts  loop.ts  routes.ts
+  vapid.ts  encrypt.ts  client.ts  store.ts  loop.ts  summary.ts  routes.ts
 web/inbox/                    the React app, its service worker and manifest
 ```
 
@@ -251,6 +251,21 @@ Service workers, push subscriptions, cookies and installed apps all belong to on
 - `GET /api/instance/push/key`, `GET/POST /api/instance/push/subscriptions`, `DELETE …/:uuid`, `POST …/:uuid/test`. The app re-sends its subscription at each start, so a rotated one heals.
 - While reading, the badge follows the unread count and clears at zero.
 - iOS needs 16.4 or newer and "Add to Home Screen"; the app explains this when opened in Safari.
+
+### As built (B192e)
+
+`src/push/` holds `vapid.ts`, `encrypt.ts`, `client.ts`, `store.ts`, `loop.ts`, `summary.ts` and `routes.ts`, with Web Crypto and no new dependency.
+
+- **VAPID:** the key pair is made on first use and kept. `sub` is the root URL with the `https` scheme. A token lasts 12 hours, is reused for one push service's origin and is renewed in its last hour.
+- **Payload:** one `aes128gcm` record in a body of at most 4,096 bytes. A longer payload has its `body`, then its `title`, cut at a character and ended with `…`.
+- **Request:** `TTL` is what is left of the queued message's day (60 s for a test), `Urgency: high`, `Topic` 32 characters of the tag's SHA-256. Each connection resolves the name, refuses it unless every address is public and connects to the address it checked. This check is not governed by `webhooks.block_private_addresses`. No redirect is followed. The name lookup and request share 10 seconds.
+- **Loop:** it reads once a second, with at most two requests in flight per device and 20 devices, so one device never holds up another. A claim is a 60-second lease, cleared at start. A timeout, a network failure, a refused address, `401`, `403`, `408`, `429` and `5xx` retry after 30 s, doubling to 1 hour, until the message expires; `Retry-After` can lengthen the wait, up to a day. A `429` that names a wait holds back every message of that device (in memory: a restart asks again). Any other answer drops the message. `404` and `410` delete the device, unless its endpoint changed during the request. `401`, `403` and a dropped message are attention lines that name the device's uuid, at most one an hour per device. A failed database read starts a new loop after 1 s, doubling to 60 s.
+- **Delivery is at least once.** A crash, or a shutdown that cut the request, between the service accepting a message and the row's removal sends it again with the same tag. A shutdown gives requests in flight 5 seconds.
+- **Restore hold:** the loop claims nothing and the test route answers `503` `held`.
+- **Devices:** at most 20; one more is `409`. A label is plain text of at most 100 characters. An endpoint must be an `https:` URL without credentials and not a private address; its name is checked at each connection. A device's `last_error` is a fixed text, never an endpoint. `POST …/test` sends at once, outside the queue, and answers `{ accepted, error }`.
+- **Overview:** a project whose inbox cannot be read is listed with `unread` 0 and `version` `""`, with one attention line until it reads again. The admin Projects page shows `–` for it. That page shows unread mail per project, and waiting and unrouted mail when there is any, only while `inbox.enabled` is on.
+
+Measurements are in [B192-push](../perf/B192-push.md).
 
 ## 9. Showing email safely
 
