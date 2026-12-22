@@ -27,6 +27,9 @@ import type { Credentials, Session } from "@/test/projects/fixture";
 import { totp } from "@/test/e2e/totp";
 import { readJson } from "@/test/read-body";
 import { startSink } from "@/test/tx/sink";
+import { device, payload } from "@/test/push/fixture";
+import { writeTransaction } from "@/db/transaction";
+import { enqueuePush } from "@/push/store";
 import { untilState } from "@/test/wait";
 
 setDefaultTimeout(30_000);
@@ -713,10 +716,40 @@ test("a password change on the instance Account page reaches every project", asy
   );
 });
 
+/** One push device, subscribed through the instance session. */
+async function subscribeDevice() {
+  const session = (await signIn(admin)).session!;
+  const response = await instanceCall(
+    port,
+    PRIMARY,
+    session,
+    "POST",
+    "/api/instance/push/subscriptions",
+    device("phone").subscription,
+  );
+  expect(response.status).toBe(200);
+}
+
+function pushRows() {
+  const db = openDatabase(dataDir, "instance.db");
+  try {
+    return Number(
+      db
+        .query<{ n: bigint }, []>(
+          "SELECT (SELECT count(*) FROM push_subscriptions)+(SELECT count(*) FROM push_outbox) n",
+        )
+        .get()!.n,
+    );
+  } finally {
+    db.close();
+  }
+}
+
 test("a password change from a project's profile reaches the instance and the other projects", async () => {
   const onB = await projectSignIn(B, admin);
   const onA = await projectSignIn(A, admin);
   const instance = (await signIn(admin)).session!;
+  await subscribeDevice();
   const profile = await request(port, B, "/api/profile", {
     method: "PUT",
     headers: sessionHeaders(onB),
@@ -729,6 +762,7 @@ test("a password change from a project's profile reaches the instance and the ot
   });
   expect(profile.status).toBe(200);
   admin = { user: admin.user, password: "profile-password-2" };
+  expect(pushRows()).toBe(0);
   expect((await signIn(admin)).session).toBeDefined();
   for (const host of [PRIMARY, A, B]) {
     expect(await projectLogin(host, admin)).toBe("/admin");
@@ -807,6 +841,8 @@ test("a password reset by email in one project reaches the instance and the othe
       .exec(mail.replaceAll("=\r\n", "").replaceAll("=3D", "="))![0]
       .replaceAll("&amp;", "&"),
   );
+  await subscribeDevice();
+  expect(pushRows()).toBe(1);
   const reset = await request(port, A, link.pathname + link.search, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -816,6 +852,7 @@ test("a password reset by email in one project reaches the instance and the othe
     }).toString(),
   });
   expect(reset.status).toBe(302);
+  expect(pushRows()).toBe(0);
   admin = { user: admin.user, password: "reset-password-3" };
   const signedIn = await signIn(admin);
   expect(signedIn.session).toBeDefined();
@@ -881,8 +918,13 @@ test("TOTP enabled on the instance reaches every project; disabled in a project,
 });
 
 test("the CLI resets the admin in the instance and every project; a restart repairs a stale copy", async () => {
+  await subscribeDevice();
   await server!.stop();
   server = undefined;
+  const queued = openDatabase(dataDir, "instance.db");
+  writeTransaction(queued, () => enqueuePush(queued, "a", payload(), new Date()));
+  queued.close();
+  expect(pushRows()).toBe(2);
   const run = async (args: Array<string>, stdin = "") => {
     const child = Bun.spawn([prepared.executable, ...args, "--data-dir", dataDir], {
       env: { PATH: "" },
@@ -900,6 +942,8 @@ test("the CLI resets the admin in the instance and every project; a restart repa
   const reset = await run(["reset-password", "--user", admin.user], "cli-password-4\n");
   expect(reset.stderr).toBe("");
   expect(reset.code).toBe(0);
+  // The new password took the device and its queue with it.
+  expect(pushRows()).toBe(0);
   const totpReset = await run(["reset-totp", "--user", admin.user]);
   expect(totpReset.code).toBe(0);
   expect(totpReset.stdout).toContain("nothing to turn off");

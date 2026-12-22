@@ -20,6 +20,7 @@ const UNEXPECTED = "unexpected error";
 const SAFE_MESSAGES = [
   "A test send bounced",
   "A test send got a complaint",
+  "A push service refused a notification",
   "Admin notification address is not valid: skipped",
   "Admin notifications not sent: app.from_email is not valid",
   "An SES notice matched no project",
@@ -54,6 +55,7 @@ const SAFE_MESSAGES = [
   "Source record failed for good: see the stream's retry queue",
   "Source stream cannot connect: retrying",
   "Source stream refused by the source: check the source settings",
+  "The inbox overview could not read a project",
   "Test send not delivered: the server error output names the recipient and stage",
   "unknown messenger on campaign: campaign cancelled",
   "A webhook target is refused by the private-address block",
