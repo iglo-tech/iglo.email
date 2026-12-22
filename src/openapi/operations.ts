@@ -1873,7 +1873,62 @@ const deliverability: Array<Operation> = [
   },
 ];
 
+const importJob = object({
+  uuid: string,
+  mailbox_uuid: string,
+  status: { type: "string", enum: ["running", "completed", "cancelled", "failed"] },
+  host: string,
+  username: string,
+  folders: array(object({ name: string, total: nullable(integer), processed: integer })),
+  imported: integer,
+  duplicates: integer,
+  failed: integer,
+  failures: array(object({ folder: string, uid: integer })),
+  error: string,
+  created_at: string,
+  finished_at: nullable(string),
+});
+const imap = { native: true, tag: "Inbox", permissions: ["inbox:manage"], data: importJob };
 export const operations: Array<Operation> = [
+  {
+    ...imap,
+    route: "POST /api/inbox/import/imap",
+    id: "inboxImportImap",
+    summary: "Start a one-off read-only IMAP import over TLS",
+    errors: [404, 409],
+    body: object(
+      {
+        mailbox: { ...string, format: "uuid" },
+        host: string,
+        port: { ...integer, minimum: 1, maximum: 65_535, default: 993 },
+        username: string,
+        password: { ...string, writeOnly: true },
+        include: array({ type: "string", enum: ["junk", "drafts", "all_mail"] }),
+      },
+      ["port", "include"],
+    ),
+  },
+  {
+    ...imap,
+    route: "GET /api/inbox/import/jobs",
+    id: "inboxImportJobs",
+    summary: "List IMAP imports newest first",
+    data: array(importJob),
+  },
+  {
+    ...imap,
+    route: "GET /api/inbox/import/jobs/{uuid}",
+    id: "inboxImportStatus",
+    summary: "Check an IMAP import",
+    errors: [404],
+  },
+  {
+    ...imap,
+    route: "DELETE /api/inbox/import/jobs/{uuid}",
+    id: "inboxImportCancel",
+    summary: "Cancel an IMAP import",
+    errors: [404],
+  },
   ...health,
   ...users,
   ...lists,

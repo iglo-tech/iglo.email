@@ -17,6 +17,7 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 
 /** Operations that send mail or call an outside URL, or start that work (D98). */
 const OPEN_WORLD_IDS = new Set([
+  "inboxImportImap",
   // An admin write can send the opt-in mail; the send is explicit for subscriberSendOptin.
   "createSubscriber",
   "updateSubscriberById",

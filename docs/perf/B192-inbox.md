@@ -91,3 +91,24 @@ I built the control with `git archive 581128b75c2bb36f6ad580a398c95b3aa7e7bc34`,
 | 6 | 41 | 3.51 | 3.39 |
 
 Pooling all three runs per binary, the 900 transactional deliveries took 8.92 s on each (101/s). The 7,500 campaign deliveries took 7.50 s before and 7.32 s after (1,000 vs 1,025/s). The shorter pilot with 500 recipients per campaign had medians of 1,547 and 1,521/s respectively over three runs. There was no aggregate slowdown in the longer comparison. Shared host variation was considerable and the medians in the longer runs favored the control. This measurement cannot rule out a small regression or predict throughput during concurrent intake.
+
+## One-off IMAP import (B192d)
+
+A compiled AOT harness imported 20,000 distinct small messages from one local TLS INBOX. Each had a Message-ID, From, Subject and a five-byte body. The harness shares the importer's process with the fake server, drives the project delivery function and writes job progress to SQLite after every message. The timers include connection, authentication, listing, fetching, parsing, durable file writes, indexing and progress commits. They exclude fixture setup and the HTTP and CLI clients.
+
+| B192a base during the run | Elapsed | Messages/s | Peak harness RSS | Longest event-loop gap |
+| --- | ---: | ---: | ---: | ---: |
+| `8c6d734c`, parser worker | 1,298.410 s | 15.4 | 61.7 MiB | 504.7 ms |
+| `3ecbd555`, parser child and stored-file hashes | 2,889.448 s | 6.9 | 54.1 MiB | 433.0 ms |
+
+The second run includes launching and waiting for 20,000 parser processes. Linux maxRSS measures the harness and fake server together and excludes child RSS. See the parser memory measurements above. A 5 ms interval samples the gap between callbacks. Both runs used one connection, full synchronous commits and a shared disk-backed host. Load varied substantially during the runs, so the difference cannot be attributed to the parser alone. The later B192a identity and parser scheduling changes and the shared download turn landed after the child measurement began. The compiled integration tests exercise those changes.
+
+To repeat with the current parser, use an empty disk-backed directory and let the first invocation generate a test certificate.
+
+```sh
+d=$(mktemp -d "$TMPDIR/imap.XXXXXX")
+bun test/perf/imap.ts "$d" &&
+  bun build --compile --aot ./test/perf/imap.ts --outfile "$d/bench" &&
+  NODE_EXTRA_CA_CERTS="$d/cert.pem" "$d/bench" "$d" 20000
+rm -rf "$d"
+```

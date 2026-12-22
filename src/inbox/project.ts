@@ -1,3 +1,4 @@
+import type { ImportDownloads } from "@/inbox/imap-import";
 import { InboxStore } from "@/inbox/store";
 import { createInboxPurge } from "@/inbox/purge";
 import type { ParserSlot } from "@/inbox/deliver";
@@ -11,6 +12,7 @@ export async function createProjectInbox(
   options: Omit<Parameters<typeof createInboxApi>[0], "store"> & {
     settings: InstanceSettingsReader;
     parser: ParserSlot;
+    downloads: ImportDownloads;
   },
 ) {
   const { app } = options;

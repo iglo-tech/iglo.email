@@ -2,6 +2,7 @@
 // one once and every project's wiring takes it from here, so N projects share one budget instead of
 // building N. Each project keeps its own state inside the one budget: its peers in the rate-limit
 // tables are keyed by its slug, and its queries keep their own database and staging directory.
+import { ImportDownloads } from "@/inbox/imap-import";
 import { ParserSlot } from "@/inbox/deliver";
 import type { Clock } from "@/clock";
 import { must } from "@/invariant";
@@ -195,6 +196,7 @@ export async function createInstanceBudgets(clock: Clock) {
     querySlots,
     analyticsSlots,
     inboxParser: new ParserSlot(),
+    inboxDownloads: new ImportDownloads(),
     limit(kind: LimitKind, hooks: LimitHooks): Middleware {
       return table(kind)(hooks);
     },

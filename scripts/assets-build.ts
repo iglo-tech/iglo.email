@@ -44,6 +44,7 @@ const packages = [
   "saxes",
   "liquidjs",
   "postal-mime",
+  "imapflow",
   "nodemailer",
   "qrcode",
   "@alpinejs/csp",

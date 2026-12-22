@@ -282,6 +282,16 @@ Email HTML is hostile. Independent layers, any one of which holds alone against 
 - One message at a time through the same parser, threading and `dedupe_key` as SES mail, so a second run adds nothing. Sent-folder mail becomes `outbound`, `sent`. The date is the message's own `Date`, or the server's internal date when that is missing or absurd. `\Seen` and `\Flagged` are kept. No push. Read-only: the source mailbox is opened with `EXAMINE`, and nothing there changes.
 - A message that fails is counted, with its folder and UID, and the job goes on. A lost connection is retried. One job per project at a time; it can be cancelled, and its mailbox cannot be deleted meanwhile. The subject fallback's 30 days count from the message's own date.
 
+### As built (B192d)
+
+Both mounts use the same project job and store. The instance dispatch counts the request and hands the original URL to `createProjectInbox.handle`, which selects the import router for `/api/instance/inbox/projects/:slug/import/`. That router checks the instance session and CSRF. Project requests require `inbox:manage`. The two generated MCP tools take `body` (the start input) and `uuid` (status), respectively.
+
+The CLI resolves an address through `GET /api/inbox/mailboxes` or accepts the mailbox UUID directly. It accepts HTTPS and local loopback HTTP project URLs. IMAP always uses TLS, including with a custom `--port`. Ctrl+C stops watching and leaves an accepted job running. DELETE cancels it after any delivery in progress. A clean stop and crash recovery both mark interrupted jobs failed. Starting again is safe.
+
+Each connection checks all resolved addresses and connects to one of them with the original TLS name. imapflow 2.15.0 decodes folder paths and recognizes localized names. Explicit flags win. Inbox and sent precede ordinary labels. The optional `include` values are `junk` (spam), `drafts` (archive) and `all_mail` (archive, last). These are historical messages, including drafts, with no pending sends.
+
+An instance-wide FIFO admits one source download through delivery at a time across projects. A 30-second deadline closes a stalled source fetch, releasing the turn before backoff. Waiting jobs can cancel independently. The importer reads up to 256 UIDs and sizes per batch, then one source at a time with BODY.PEEK and a 40 MiB limit. It retries connection loss after 1, 2 and 4 seconds, reopening the folder and skipping processed UIDs only if UIDVALIDITY still matches. Each processed message resets the backoff. Failures count toward progress and the first 100 retain the folder and UID. A malformed message the shared parser can preserve still has its original source. See [measurements](../perf/B192-inbox.md).
+
 ## 11. The app (`web/inbox/`)
 
 - **Base:** `cloudflare/agentic-inbox` at `48039bb` (Apache-2.0): React 19, Tailwind 4, `@cloudflare/kumo`, Phosphor icons, TipTap, Zustand, TanStack Query, React Router in library mode, DOMPurify. The AI agent and MCP panels, server rendering and Workers code are not taken. Push and mobile patterns come from `hieunc229/mailflare` (AGPL-3.0). Adapted files keep their notices and say they were changed; both licenses are bundled.
