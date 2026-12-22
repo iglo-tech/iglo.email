@@ -6,7 +6,7 @@ import { MAX_RAW, parseMime, failedMail } from "@/inbox/mime";
 import type { ParsedMail } from "@/inbox/mime";
 
 export const parserArgument = "__inbox-parse";
-const MAX_RSS_KIB = 384 * 1024;
+const MAX_RSS_KIB = 512 * 1024;
 
 export async function runParser() {
   const mail = await parseMime(await Bun.stdin.bytes());

@@ -55,10 +55,11 @@ CREATE TABLE IF NOT EXISTS inbox_messages (
  from_address TEXT NOT NULL, from_name TEXT NOT NULL, to_json TEXT NOT NULL, cc_json TEXT NOT NULL, bcc_json TEXT NOT NULL,
  reply_to_json TEXT NOT NULL DEFAULT '[]', subject TEXT NOT NULL, snippet TEXT NOT NULL, text_body TEXT NOT NULL, html_body TEXT NOT NULL,
  has_remote_images INTEGER NOT NULL DEFAULT 0,
- raw_file TEXT UNIQUE, raw_size INTEGER NOT NULL DEFAULT 0, dedupe_key TEXT NOT NULL, identity_key TEXT,
+ raw_file TEXT UNIQUE, raw_file_sha256 TEXT, raw_size INTEGER NOT NULL DEFAULT 0, dedupe_key TEXT NOT NULL, identity_key TEXT,
  auth_json TEXT NOT NULL DEFAULT '{}', delivered_to TEXT NOT NULL DEFAULT '', message_at TEXT NOT NULL,
  revision INTEGER NOT NULL DEFAULT 1, source_message_id INTEGER REFERENCES inbox_messages ON DELETE SET NULL, source_kind TEXT,
  resend_draft_id INTEGER REFERENCES inbox_messages ON DELETE SET NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ CHECK ((raw_file IS NULL) = (raw_file_sha256 IS NULL)),
  UNIQUE(mailbox_id,dedupe_key), UNIQUE(mailbox_id,identity_key)
 );
 CREATE INDEX IF NOT EXISTS inbox_conversation ON inbox_messages(thread_id,message_at,id);
@@ -74,7 +75,7 @@ CREATE INDEX IF NOT EXISTS inbox_sending ON inbox_messages(status) WHERE status=
 CREATE TABLE IF NOT EXISTS inbox_attachments (
  id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, message_id INTEGER NOT NULL REFERENCES inbox_messages ON DELETE CASCADE,
  filename TEXT NOT NULL, content_type TEXT NOT NULL, content_id TEXT NOT NULL, disposition TEXT NOT NULL,
- size INTEGER NOT NULL, file TEXT UNIQUE NOT NULL
+ size INTEGER NOT NULL, file TEXT UNIQUE NOT NULL, sha256 TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_parts ON inbox_attachments(message_id);
 CREATE TABLE IF NOT EXISTS inbox_contacts (

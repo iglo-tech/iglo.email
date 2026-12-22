@@ -4,24 +4,43 @@ Measured on 2026-12-22 on a shared Linux x64 host with Bun 1.5.0 (9749a871a), WA
 
 ## Parsing and durable delivery
 
-The measurement executable embeds the same parser worker as the production AOT build. Its main entry point drives the public delivery function, since the intake route still returns 404. Run it outside the checkout to exercise resolution of the embedded worker.
+Delivery now launches a parser child. The first implementation in `8c6d734c` ran a worker thread. Its longest observed gap was 77 ms on the ordinary samples, but a hostile input could exhaust the server's memory. The child has a separate heap and can be killed while postal-mime is still building its strings. The parent checks Linux VmRSS every 5 ms, kills the child above 512 MiB and sets a 15 s deadline on the injected clock. Sampling can overshoot, especially on a busy server. The limit applies per parser, so intake and import must still process messages serially. A 384 MiB threshold also stopped a valid attachment during measurement. The large HTML sample alone reached 427,298,816 bytes of parser RSS.
+
+Run after building the production executable. The regular harness runs the parser in a second invocation of itself. For the hostile cases the compiled harness starts the production executable in parser mode, since the intake endpoint still returns 404.
 
 ```sh
 d=$(mktemp -d "$TMPDIR/inbox-compiled.XXXXXX")
-bun build --compile --aot ./test/perf/inbox.ts ./src/inbox/mime-worker.ts --outfile "$d/bench" &&
-  (cd "$d" && ./bench)
+exe="$PWD/dist/iglo.email"
+bun build --compile --aot ./test/perf/inbox.ts --outfile "$d/bench" &&
+  (cd "$d" && ./bench --storage-only)
+bun build --compile --aot ./test/perf/inbox-limits.ts --outfile "$d/limits" &&
+  (cd "$d" && for n in 10 20 39; do
+    systemd-run --user --scope -p MemoryMax=1G -p MemorySwapMax=0 ./limits "$exe" "$n"
+  done)
 rm -rf "$d"
 ```
 
-A 1 ms interval measures the longest gap on the main event loop, including the first and final intervals. Each sample is constructed before timing. The direct run parses in the calling thread. The delivery run starts a worker, parses and copies the result, hashes and compresses the original, syncs and renames files, commits the message and checks the attachment count. The executable completed all three shapes from the temporary directory.
+A 1 ms interval measures the longest main event-loop gap including the first and final intervals. Each sample is constructed before timing. The direct run parses in the calling thread. Delivery includes starting the child, reading the result, compressing and hashing, syncing and renaming files, committing the message and checking the attachments. SHA-256 covers the bytes on disk, updated after each write of up to 1 MiB.
 
 | Input | Bytes | Direct parse gap (ms) | Delivery elapsed (ms) | Delivery gap (ms) |
 | --- | ---: | ---: | ---: | ---: |
-| One base64 attachment | 41,942,990 | 622 | 1,097 | 65 |
-| 100 base64 attachments | 41,939,146 | 468 | 1,982 | 23 |
-| HTML body | 41,943,040 | 624 | 988 | 77 |
+| One base64 attachment | 41,942,990 | 594 | 1,414 | 92 |
+| 100 base64 attachments | 41,939,146 | 510 | 7,245 | 73 |
+| HTML body | 41,943,040 | 712 | 1,135 | 133 |
 
-All three direct runs exceeded 200 ms. Worker delivery kept the largest observed gap to 77 ms. The repeated test content compresses well, so disk occupancy and throughput will differ for compressed or random attachments. Serial delivery of 100 distinct small messages took 2.461 s (40.6 messages/s, longest gap 28 ms). An earlier run took 1.800 s (55.6/s).
+The samples compress well. Incompressible mail would write more bytes. The host was heavily loaded. Serial delivery of 100 distinct small messages took 7.456 s (13.4/s, longest gap 96 ms), compared with 2.461 s (40.6/s) on the earlier worker run. These runs differ in host load as well as parser isolation and hashing.
+
+### Mixed text expansion
+
+Each multipart/mixed message contains a text/plain part of repeated `<` and an HTML part containing `<p>x</p>`. Escaping that text was enough to kill the original worker and server together in the [first review](https://github.com/iglo-tech/iglo.email/pull/316#issuecomment-7951957772). Each row below ran in a new 1 GiB cgroup with swap disabled. The peak covers the whole group, including the driver and parser. Production executable SHA-256 was `870b8a2aa95f546605de6574d14e7ce8c29f9f8c406e2cc3e0ba5f42149bb6e4`.
+
+| Text (MiB) | Delivery (ms) | Main-loop gap (ms) | Peak bytes |
+| ---: | ---: | ---: | ---: |
+| 10 | 1,035 | 25 | 530,595,840 |
+| 20 | 806 | 24 | 551,211,008 |
+| 39 | 826 | 42 | 592,777,216 |
+
+All three used the fallback. The driver verified sender, subject and Message-ID, streamed back and compared every raw byte, then delivered a second message and checked its preview.
 
 ## 200,000 messages
 
@@ -29,23 +48,27 @@ One mailbox holds the 103 deliveries above and synthetic rows up to 200,000, one
 
 | View or query | All mailboxes | Mailbox filter | Plan |
 | --- | ---: | ---: | --- |
-| Inbox | 0.251 | 0.216 | inbox_folder, inbox_folder_box |
-| Archive | 0.235 | 0.146 | inbox_folder, inbox_folder_box |
-| Spam | 0.140 | 0.239 | inbox_folder, inbox_folder_box |
-| Trash | 0.303 | 0.228 | inbox_folder, inbox_folder_box |
-| Sent | 0.201 | 0.159 | inbox_sent, inbox_sent_box |
-| Drafts | 0.126 | 0.274 | inbox_drafts, inbox_box_drafts |
-| Starred | 0.247 | 0.185 | inbox_starred, inbox_starred_box |
-| `is:unread` | 0.168 | 0.164 | inbox_recent, inbox_recent_box |
-| `has:attachment` | 0.046 | 0.058 | inbox_files_recent, inbox_files_box |
-| `lodz` | 3.891 | 3.555 | FTS5, integer primary keys and sort |
-| `from:sender subject:sample` | 287.448 | 298.993 | FTS5, integer primary keys and sort |
+| Inbox | 0.198 | 0.238 | inbox_folder, inbox_folder_box |
+| Archive | 0.184 | 0.190 | inbox_folder, inbox_folder_box |
+| Spam | 0.197 | 0.246 | inbox_folder, inbox_folder_box |
+| Trash | 0.230 | 0.237 | inbox_folder, inbox_folder_box |
+| Sent | 0.275 | 0.166 | inbox_sent, inbox_sent_box |
+| Drafts | 0.179 | 0.186 | inbox_drafts, inbox_box_drafts |
+| Starred | 0.183 | 0.240 | inbox_starred, inbox_starred_box |
+| `is:unread` | 0.229 | 0.256 | inbox_recent, inbox_recent_box |
+| `has:attachment` | 0.076 | 0.068 | inbox_files_recent, inbox_files_box |
+| `lodz` | 3.049 | 2.966 | FTS5, integer primary keys and sort |
+| `from:sender subject:sample` | 69.942 | 60.082 | FTS5, inbox_recent or inbox_recent_box, inbox_conversation |
 
-The broad query matches nearly all messages. SQLite collects candidate thread ids and sorts by recency before applying the limit. It can still block the caller for around 300 ms. Draft lookup uses inbox_thread_drafts and mailbox lookup uses the primary key. Before adding the two partial attachment indexes, the sparse attachment search took 43.735 and 46.272 ms. The count and most recent 20 unread threads together took 0.669 ms (11-run median) with inbox_unread, down from 15.07 ms.
+The broad query matches nearly all messages. The earlier plan sorted qualifying threads and took 287.448 and 298.993 ms. Now a probe for the 4,097th FTS hit switches to testing matching message ids against threads in date order. No hits are discarded. The harness checks that the first two pages contain 100 distinct threads. SQLite still builds a set of matching rowids, so the timings are workload dependent. The unread count and most recent 20 unread threads together took 4.492 ms (11-run median) with inbox_unread.
+
+### Very long conversations
+
+The [second review](https://github.com/iglo-tech/iglo.email/pull/316#issuecomment-7952086443) measured a 10,000-message thread at `8c6d734c` under load. Opening it took 420–450 ms, marking it read 470 ms, restoring from spam 900 ms, adding a delivery 130–150 ms, merging on delivery 510 ms and claiming it for purge 410 ms. These operations remain synchronous and are follow-up work. The indexed page timings above cover many separate conversations.
 
 ## Existing sending
 
-The same harness times 100 journal entries, each inserted, claimed and marked sent in three separate commits. Medians of seven batches in ms after a warm-up follow. The final column repeats the measurement after loading the inbox.
+The initial harness run (omit `--storage-only`) timed 100 journal entries, each inserted, claimed and marked sent in three separate commits. Medians of seven batches in ms after a warm-up follow. The final column repeats the measurement after loading the inbox.
 
 | Run | Schema 41 | Schema 42 empty | Schema 42 populated |
 | --- | ---: | ---: | ---: |

@@ -1,3 +1,4 @@
+import type { StoredFile } from "@/inbox/files";
 import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
 import { MAX_RAW } from "@/inbox/mime";
@@ -56,7 +57,7 @@ export function createDelivery(store: InboxStore, command?: Array<string>) {
     if (replay) {
       return replay;
     }
-    const files: Array<string> = [];
+    const files: Array<StoredFile> = [];
     try {
       files.push(await store.files.put(bytes, true));
       for (const part of mail.attachments) {
@@ -70,7 +71,7 @@ export function createDelivery(store: InboxStore, command?: Array<string>) {
       }
       return result;
     } finally {
-      await store.files.discard(files);
+      await store.files.discard(files.map((f) => f.name));
     }
   };
 }

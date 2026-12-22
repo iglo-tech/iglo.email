@@ -1,3 +1,4 @@
+import type { StoredFile } from "@/inbox/files";
 import { refuseWhileHeld } from "@/settings/hold";
 import { verdicts, refused, references, addresses } from "@/inbox/columns";
 import { must } from "@/invariant";
@@ -469,12 +470,12 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
     }
     return { ...attachment(row), stream: this.files.read(row.file) };
   }
-  private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: string) {
+  private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: StoredFile) {
     return attachment(
       must(
         this.one<FileRow>(
-          `INSERT INTO inbox_attachments(uuid,message_id,filename,content_type,content_id,disposition,size,file)
-VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
+          `INSERT INTO inbox_attachments(uuid,message_id,filename,content_type,content_id,disposition,size,file,sha256)
+VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
           crypto.randomUUID(),
           id,
           plain(part.filename),
@@ -482,7 +483,8 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
           part.content_id,
           part.disposition,
           size,
-          file,
+          file.name,
+          file.sha256,
         ),
         "inbox row",
       ),
@@ -518,7 +520,7 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
     meta: DeliveryMeta,
     identity: string,
     hash: string,
-    files: Array<string>,
+    files: Array<StoredFile>,
     size: number,
   ): Delivery {
     return writeTransaction(this.db, () => {
@@ -561,11 +563,12 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
         folder,
         starred: !!meta.starred,
       });
+      const original = must(files[0], "inbox source");
       const row = must(
         this.one<MessageRow>(
           `INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,status_detail,is_read,rfc_message_id,in_reply_to,references_json,
-from_address,from_name,to_json,cc_json,bcc_json,reply_to_json,subject,snippet,text_body,html_body,has_remote_images,raw_file,raw_size,dedupe_key,identity_key,auth_json,delivered_to,message_at,created_at,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${fields}`,
+from_address,from_name,to_json,cc_json,bcc_json,reply_to_json,subject,snippet,text_body,html_body,has_remote_images,raw_file,raw_file_sha256,raw_size,dedupe_key,identity_key,auth_json,delivered_to,message_at,created_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${fields}`,
           crypto.randomUUID(),
           thread.id,
           box.id,
@@ -591,7 +594,8 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
           mail.text,
           mail.html,
           remote(mail.html),
-          must(files[0], "inbox row"),
+          original.name,
+          original.sha256,
           size,
           used ? key + "#" + hash : key,
           rejected ? "verdict:" + identity : identity,
@@ -776,7 +780,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
     source: MessageRow | null,
     resend: boolean,
   ) {
-    const files: Array<string> = [];
+    const files: Array<StoredFile> = [];
     const parts =
       source && (resend || input.forward_message)
         ? this.parts(source.id).filter((a) => a.disposition !== "embedded")
@@ -871,7 +875,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
       }
       return result;
     } finally {
-      await this.files.discard(files);
+      await this.files.discard(files.map((f) => f.name));
     }
   }
   private existingResend(id: bigint) {
@@ -980,7 +984,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
         );
       });
     } catch (error) {
-      await this.files.remove(file);
+      await this.files.remove(file.name);
       throw error;
     }
   }
@@ -1028,8 +1032,8 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
         refuseWhileHeld(this.db);
         this.db.run("UPDATE inbox_state SET sends_mail=1 WHERE sends_mail=0");
         this.db.run(
-          "UPDATE inbox_messages SET status='sending',rfc_message_id=?,raw_file=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
-          [messageId(localId), file, raw.length, now, now, row.id],
+          "UPDATE inbox_messages SET status='sending',rfc_message_id=?,raw_file=?,raw_file_sha256=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
+          [messageId(localId), file.name, file.sha256, raw.length, now, now, row.id],
         );
         let t = this.threading.get(row.thread_id);
         if (discarded(t.folder)) {
@@ -1047,7 +1051,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
       return claimed;
     } finally {
       if (!claimed) {
-        await this.files.remove(file);
+        await this.files.remove(file.name);
       }
     }
   }

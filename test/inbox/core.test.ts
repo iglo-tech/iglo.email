@@ -771,3 +771,34 @@ test("raw byte and address limits apply before the store writes", async () => {
     (await parseMime(raw("to", "People", "Cc: " + recipients.join(", ") + "\r\n"))).cc,
   ).toHaveLength(250);
 });
+
+test("the backup hashes cover compressed originals, uploads, forward and resend copies", async () => {
+  const input = raw(
+    "file",
+    "Files",
+    "Content-Type: multipart/mixed; boundary=b\r\n",
+    "--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=demo.txt\r\n\r\nbody\r\n--b--",
+  );
+  const inbound = await deliver(input, { mailbox });
+  const d = await store.createDraft({ ...draftFields(), forward_message: inbound.message });
+  const part = await store.addAttachment(d.uuid, "more.txt", "text/plain", Buffer.from("more"));
+  await store.beginSend(
+    d.uuid,
+    { revision: d.revision, attachments: [d.attachments[0]!.uuid, part.uuid] },
+    "send@example.org",
+    raw("outgoing"),
+  );
+  store.settle(d.uuid, { status: "failed" });
+  await store.resend(d.uuid);
+  const manifest = db
+    .query<{ file: string; sha256: string }, []>(
+      `SELECT raw_file file,raw_file_sha256 sha256 FROM inbox_messages WHERE raw_file IS NOT NULL
+ UNION ALL SELECT file,sha256 FROM inbox_attachments`,
+    )
+    .all();
+  expect(manifest).toHaveLength(7);
+  expect(manifest.map((r) => r.file).sort()).toEqual(readdirSync(join(dir, "inbox")).sort());
+  for (const { file, sha256 } of manifest) {
+    expect(sha256).toBe(Bun.SHA256.hash(await Bun.file(join(dir, "inbox", file)).bytes(), "hex"));
+  }
+});
