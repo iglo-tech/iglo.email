@@ -226,7 +226,6 @@ function ComposerForm({
   const place = usePlace();
   const { slug } = session.ref;
   const { fields } = state;
-  const isAnswer = state.replyTo !== null && fields.to.length > 0;
   const [isCopyShown, setCopyShown] = useState(fields.cc.length + fields.bcc.length > 0);
   const [question, setQuestion] = useState<"discard" | "subject" | null>(null);
   const [problem, setProblem] = useState("");
