@@ -98,7 +98,7 @@ async function subscription(request: Request): Promise<PushSubscriptionInput> {
     throw invalid("refresh");
   }
   const label = typeof input.label === "string" ? plain(input.label).trim() : "";
-  const fields: { -readonly [K in keyof PushSubscriptionInput]: PushSubscriptionInput[K] } = {
+  const fields: PushSubscriptionInput = {
     endpoint: endpoint(input.endpoint, "endpoint"),
     keys: {
       p256dh: Buffer.from(p256dh).toString("base64url"),
@@ -107,10 +107,10 @@ async function subscription(request: Request): Promise<PushSubscriptionInput> {
     label: Array.from(label).slice(0, LABEL_LENGTH).join("") || "Device",
   };
   if (input.old_endpoint !== undefined && input.old_endpoint !== null) {
-    fields.old_endpoint = endpoint(input.old_endpoint, "old_endpoint");
+    Object.assign(fields, { old_endpoint: endpoint(input.old_endpoint, "old_endpoint") });
   }
   if (input.refresh) {
-    fields.refresh = true;
+    Object.assign(fields, { refresh: true });
   }
   return fields;
 }
