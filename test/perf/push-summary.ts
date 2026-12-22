@@ -101,6 +101,7 @@ for (let i = 0; i < 20; i++) {
       label: "Device",
     },
     "measurement",
+    () => {},
   );
 }
 const lease = new Date(clock.now().getTime() + 60_000);

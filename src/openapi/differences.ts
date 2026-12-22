@@ -877,7 +877,7 @@ export const differences: Array<Difference> = [
   {
     area: "Instance admin's copy proves its password (D201)",
     summary:
-      "The admin's copy changes its own password or email (PUT /api/profile, PUT /api/users/{id}) only with `current_password`, and enrols TOTP only with `password`; both write through to the instance account. Other users are unchanged. Upstream has no instance account.",
+      "The admin's copy changes its own password or email (PUT /api/profile, PUT /api/users/{id}) only with `current_password`, and enrols TOTP only with `password`; both write through to the instance account. A new password also removes every push device of the instance. Other users are unchanged. Upstream has no instance account.",
     applies: ["PUT /api/profile", "PUT /api/users/{id}", "/api/users/{id}/twofa"],
   },
   {

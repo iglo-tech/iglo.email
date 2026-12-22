@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
 import { projectDirectory } from "@/projects/layout";
+import { instanceLogin } from "@/test/projects/admin-fixture";
+import { request } from "@/test/projects/fixture";
 import { createProject, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { answer, device, payload, pushFixture } from "@/test/push/fixture";
 import type { Device, PushFixture } from "@/test/push/fixture";
@@ -125,4 +127,61 @@ test("a notification claimed while the password changes is not sent to the phone
   await push.pass(100);
   await push.pass();
   expect(push.service.received).toHaveLength(0);
+});
+
+test("a subscription held open across a password change is not saved", async () => {
+  const { port, admin } = push.f;
+  const other = (await instanceLogin(port, "127.0.0.1", admin)).session!;
+  const phone = device("phone");
+  const body = JSON.stringify(phone.subscription);
+  let finish!: () => void;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(Buffer.from(body.slice(0, 10)));
+      finish = () => {
+        controller.enqueue(Buffer.from(body.slice(10)));
+        controller.close();
+      };
+    },
+  });
+  const held = request(port, "127.0.0.1", DEVICES, {
+    method: "POST",
+    headers: {
+      cookie: other.cookie,
+      "x-csrf-token": other.csrf,
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(body)),
+    },
+    body: stream,
+  });
+  // The server has checked the session and waits for the rest of the body.
+  await Bun.sleep(200);
+  const changed = await push.f.call("PUT", "/api/instance/account/password", {
+    current: admin.password,
+    password: "a-new-password",
+  });
+  expect(changed.status).toBe(200);
+  finish();
+  expect((await held).status).toBe(401);
+  expect(await push.devices()).toEqual([]);
+});
+
+test("the inbox is not turned off unless its queue goes with the setting", async () => {
+  const phone = device("phone");
+  await waiting(phone, "main");
+  const turn = async (enabled: boolean) =>
+    (await push.f.call("PUT", "/api/instance/settings/inbox.enabled", enabled)).status;
+  const db = openDatabase(push.dataDir, "instance.db");
+  try {
+    db.run(
+      "CREATE TRIGGER stuck BEFORE DELETE ON push_outbox BEGIN SELECT RAISE(ABORT, 'stuck'); END",
+    );
+    expect(await turn(false)).toBe(500);
+    db.run("DROP TRIGGER stuck");
+  } finally {
+    db.close();
+  }
+  expect(await turn(false)).toBe(200);
+  expect(await turn(true)).toBe(200);
+  await delivers(phone, 2);
 });

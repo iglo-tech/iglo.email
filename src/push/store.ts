@@ -27,13 +27,21 @@ SELECT id,?,?,?,?,? FROM push_subscriptions WHERE true ON CONFLICT(subscription_
   ).changes;
 }
 
+/** Forgets everything queued, for every device. Runs in the caller's transaction. */
+export function removeQueued(db: Database) {
+  if (!db.inTransaction) {
+    throw new Error("Removing the queue requires a transaction");
+  }
+  db.run("DELETE FROM push_outbox");
+}
+
 /** Forgets every device, with what waits for it. Runs in the caller's transaction. */
 export function removeDevices(db: Database) {
   if (!db.inTransaction) {
     throw new Error("Removing the devices requires a transaction");
   }
   // Both by name: the CLI's connection does not enforce foreign keys.
-  db.run("DELETE FROM push_outbox");
+  removeQueued(db);
   db.run("DELETE FROM push_subscriptions");
 }
 
@@ -115,10 +123,16 @@ export function createPushStore(db: Database, clock: Clock) {
       one<PushTarget>(`SELECT ${TARGET} FROM push_subscriptions WHERE uuid=?`, uuid),
     /**
      * An upsert by endpoint; `old_endpoint` moves that record. `refresh` never adds one, and does
-     * not revive a subscription made with another key than `serverKey`.
+     * not revive a subscription made with another key than `serverKey`. `permit` runs first in
+     * the same transaction and throws when the caller may no longer write.
      */
-    save(input: PushSubscriptionInput, serverKey: string): PushSubscriptionRecord {
+    save(
+      input: PushSubscriptionInput,
+      serverKey: string,
+      permit: () => void,
+    ): PushSubscriptionRecord {
       return writeTransaction(db, () => {
+        permit();
         const find = (endpoint: string) =>
           one<{ id: bigint; vapid_key: string }>(
             "SELECT id,vapid_key FROM push_subscriptions WHERE endpoint=?",
@@ -250,16 +264,9 @@ ORDER BY next_attempt_at,id LIMIT ?`,
     holds: (claim: PushClaim) =>
       !!one("SELECT 1 FROM push_outbox WHERE id=? AND lease_until=?", claim.id, claim.lease),
     discard: (claim: PushClaim) => writeTransaction(db, () => void remove(claim)),
-    /** Forgets what is queued for one project, or for all of them. */
-    dropQueued(project?: string) {
-      writeTransaction(db, () => {
-        if (project === undefined) {
-          db.run("DELETE FROM push_outbox");
-        } else {
-          db.run("DELETE FROM push_outbox WHERE project=?", [project]);
-        }
-      });
-    },
+    /** Forgets what is queued for one project. */
+    forgetProject: (project: string) =>
+      writeTransaction(db, () => void db.run("DELETE FROM push_outbox WHERE project=?", [project])),
     delivered(claim: PushClaim) {
       writeTransaction(db, () => {
         remove(claim);

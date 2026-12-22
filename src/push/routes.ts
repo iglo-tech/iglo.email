@@ -134,12 +134,7 @@ export function createPush(options: {
     settings.read()["inbox.enabled"] === true &&
     options.projects().some(({ slug }) => slug === project);
   const loop = createPushLoop({ db, clock, logger, store, client, announces });
-  // Turned off, the inbox announces nothing it had queued, not even once it is on again.
-  const unsubscribe = settings.subscribe((next) => {
-    if (next["inbox.enabled"] !== true) {
-      store.dropQueued();
-    }
-  });
+
   const overview = createOverview({
     projects: options.projects,
     counts: options.counts,
@@ -214,7 +209,9 @@ export function createPush(options: {
   router.route("GET", "/api/instance/push/subscriptions", () => ok(store.list()));
   router.route("POST", "/api/instance/push/subscriptions", async (context) => {
     const input = await subscription(context.request);
-    return ok(store.save(input, await vapid.publicKey()));
+    const serverKey = await vapid.publicKey();
+    // The session can end while the body and the key are awaited: a password change must hold.
+    return ok(store.save(input, serverKey, () => void auth.authorize(context.request)));
   });
   router.route("DELETE", "/api/instance/push/subscriptions/:uuid", (context) => {
     if (!store.remove(context.params.uuid ?? "")) {
@@ -227,7 +224,7 @@ export function createPush(options: {
   return {
     handle: (request: Request, peer: string) => router.handle(app, request, peer),
     /** A deleted project's queued notifications. */
-    forget: (slug: string) => store.dropQueued(slug),
+    forget: (slug: string) => store.forgetProject(slug),
     /** Unread per project and the intake's counts, for the Projects page. */
     overview: overview.counts,
     start(_fail: (error: unknown) => void) {
@@ -235,7 +232,6 @@ export function createPush(options: {
     },
     /** A device test in flight is cut with it, and writes nothing after. */
     stop() {
-      unsubscribe();
       stopping.abort();
       return loop.stop();
     },
