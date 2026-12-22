@@ -339,6 +339,8 @@ From B192c (#321, review round 2): one stalled message cancels mail that waits b
 
 Also from its round 2, for showing mail safely: a quote or draft with more than 200,000 tags becomes its HTML source as escaped text, not its words; and the parser takes its whole 15 s on a message of unmatched end tags, while other intake waits for its one place.
 
+From its round 3, for showing mail: a `<` in a media query (`@media (width<=600px)`) is written as a CSS escape, so that query stops working; and a link to a place in the same message (`#top`) loses its address.
+
 New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
 
 ## Accepted trade-offs

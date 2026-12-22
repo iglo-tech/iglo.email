@@ -55,6 +55,7 @@ test("off, every inbox route is unknown to credentials that worked; on, all is b
     ["GET", "/api/instance/inbox/projects/other/threads"],
     ["GET", "/api/instance/inbox/summary"],
     ["GET", "/api/instance/inbox/unrouted"],
+    ["GET", "/api/instance/inbox/waiting"],
     ["GET", "/api/instance/push/key"],
     ["GET", "/api/instance/push/subscriptions"],
     ["GET", "/inbox"],

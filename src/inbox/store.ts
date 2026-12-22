@@ -1,3 +1,4 @@
+import { asciiAddress, asciiDomain } from "@/validation/settings";
 import type { StoredFile } from "@/inbox/files";
 import { refuseWhileHeld } from "@/settings/hold";
 import { verdicts, refused, references, addresses } from "@/inbox/columns";
@@ -106,8 +107,36 @@ function batch(ids: ReadonlyArray<string>) {
   return new Set(ids);
 }
 function untag(address: string) {
-  return normalize(address).replace(/\+[^@]*@/, "@");
+  const value = normalize(address);
+  if (value.includes('"')) {
+    return value;
+  }
+  const plus = value.indexOf("+");
+  const at = value.indexOf("@", plus + 1);
+  return plus >= 0 && at >= 0 ? value.slice(0, plus) + value.slice(at) : value;
 }
+function resolveMailbox(
+  value: string,
+  exact: (address: string) => string | undefined,
+  catchAll: (domain: string) => string | undefined,
+) {
+  const address = asciiAddress(normalize(value));
+  const base = untag(address);
+  const direct = !address.includes('"') && exact(address);
+  if (direct) {
+    return { mailbox: direct, address, catchAll: false };
+  }
+  const tagged = base !== address && exact(base);
+  if (tagged) {
+    return { mailbox: tagged, address: base, catchAll: false };
+  }
+  // A quoted local part can itself contain an @.
+  const at = address.lastIndexOf("@");
+  const domain = at < 0 ? "" : address.slice(at + 1);
+  const mailbox = domain && catchAll(domain);
+  return mailbox ? { mailbox, address: base, catchAll: true } : null;
+}
+
 function attachment(row: FileRow): Attachment {
   return {
     uuid: row.uuid,
@@ -192,27 +221,43 @@ export class InboxStore {
     return required(this.one<Box>("SELECT * FROM inbox_mailboxes WHERE uuid=?", uuid));
   }
   hasDomain(domain: string) {
-    return !!this.one("SELECT 1 FROM inbox_mailboxes WHERE catch_all_domain=?", normalize(domain));
+    return !!this.one(
+      "SELECT 1 FROM inbox_mailboxes WHERE catch_all_domain=?",
+      asciiDomain(normalize(domain)),
+    );
   }
   mailboxFor(value: string) {
-    const address = normalize(value);
-    for (const candidate of new Set([address, untag(address)])) {
-      const exact = this.one<{ mailbox: string; address: string }>(
-        "SELECT b.uuid mailbox,a.address FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id WHERE a.address=?",
-        candidate,
-      );
-      if (exact) {
-        return { ...exact, catchAll: false };
+    return resolveMailbox(
+      value,
+      (address) =>
+        this.one<{ mailbox: string }>(
+          "SELECT b.uuid mailbox FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id WHERE a.address=?",
+          address,
+        )?.mailbox,
+      (domain) =>
+        this.one<{ mailbox: string }>(
+          "SELECT uuid mailbox FROM inbox_mailboxes WHERE catch_all_domain=?",
+          domain,
+        )?.mailbox,
+    );
+  }
+  mailboxLookup() {
+    const addresses = new Map<string, string>();
+    const domains = new Map<string, string>();
+    for (const row of this.all<{ address: string; mailbox: string; domain: string | null }>(
+      "SELECT a.address,b.uuid mailbox,b.catch_all_domain domain FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id",
+    )) {
+      addresses.set(row.address, row.mailbox);
+      if (row.domain) {
+        domains.set(row.domain, row.mailbox);
       }
     }
-    const domain = address.split("@")[1];
-    const fallback =
-      domain &&
-      this.one<{ mailbox: string }>(
-        "SELECT uuid mailbox FROM inbox_mailboxes WHERE catch_all_domain=?",
-        domain,
+    return (value: string) =>
+      resolveMailbox(
+        value,
+        (address) => addresses.get(address),
+        (domain) => domains.get(domain),
       );
-    return fallback ? { ...fallback, address: untag(address), catchAll: true } : null;
   }
   private mailbox(row: Box): Mailbox {
     const count = must(
@@ -245,7 +290,7 @@ export class InboxStore {
   saveMailbox(input: MailboxInput, uuid?: string) {
     return writeTransaction(this.db, () => {
       const old = uuid ? this.box(uuid) : null;
-      const address = normalize(input.address ?? old?.address ?? "");
+      const address = asciiAddress(normalize(input.address ?? old?.address ?? ""));
       if (!address || !address.includes("@") || (old && address !== old.address)) {
         throw new HttpError(400, "Invalid mailbox address");
       }
@@ -254,12 +299,12 @@ export class InboxStore {
       const domain =
         input.catch_all_domain === undefined
           ? (old?.catch_all_domain ?? null)
-          : normalize(input.catch_all_domain ?? "") || null;
+          : asciiDomain(normalize(input.catch_all_domain ?? "")) || null;
       const aliases = input.aliases ?? (old ? this.mailbox(old).aliases : []);
       const entries = [
         { address, display_name: name },
         ...aliases.map((a) => ({
-          address: normalize(a.address),
+          address: asciiAddress(normalize(a.address)),
           display_name: plain(a.display_name),
         })),
       ];

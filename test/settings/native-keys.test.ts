@@ -92,7 +92,7 @@ function changed(list: number): Record<string, Record<string, unknown>> {
       "inbox.enabled": true,
       "inbox.ses_topic_arns": ["arn:aws:sns:eu-west-1:123456789012:inbox"],
       "inbox.s3_bucket": "example-mail",
-      "inbox.s3_prefix": "inbound/",
+      "inbox.s3_prefix": "incoming/",
       "inbox.s3_region": "eu-west-1",
       "inbox.s3_access_key": "AKIASYNTHETIC0000000",
       "inbox.s3_secret_key": "synthetic-inbox-secret",

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Draft, Mailbox } from "@/inbox/types";
 import { hostileShapes } from "@/test/inbox/hostile-shapes";
 import { TEAM } from "@/test/inbox/mail";
+import { fixture as intake } from "@/test/intake/fixture";
 import { draftOf, read, wired } from "@/test/inbox/wired";
 import { adminCredentials, prepareExecutable, startInstance } from "@/test/projects/fixture";
 import { openLifecycle } from "@/test/projects/lifecycle-fixture";
@@ -101,6 +102,22 @@ test("a device's test is answered however late the push service is", async () =>
       await f.call("POST", `/api/instance/push/subscriptions/${added.data.uuid}/test`),
     );
     expect(tested.data).toEqual({ accepted: true, error: null });
+  } finally {
+    await f.close();
+  }
+});
+
+test("a connection check is answered when S3 takes its time", async () => {
+  const f = await intake(false);
+  try {
+    f.s3.errors.set("list", "stall");
+    const checking = timed(f.call("POST", "/api/instance/inbox/check"));
+    await Bun.sleep(LONG + 500);
+    f.s3.errors.clear();
+    f.s3.release("list");
+    const { answer, ms } = await checking;
+    expect(ms).toBeGreaterThan(LONG);
+    expect(await answer.text()).toContain("empty");
   } finally {
     await f.close();
   }

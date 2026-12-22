@@ -33,11 +33,12 @@ const deliver = async (slug: string, subject: string) => {
 const intake = (states: ReadonlyArray<string>) => {
   const db = openDatabase(push.dataDir, "instance.db");
   const now = push.clock.now().toISOString();
+  const received = new Date(push.clock.now().getTime() - 10 * 60_000).toISOString();
   for (const [index, state] of states.entries()) {
     db.run(
       `INSERT INTO inbox_intake(ses_id,bucket,object_key,source,state,next_attempt_at,received_at,created_at,updated_at)
 VALUES(?,'bucket',?,'sns',?,?,?,?,?)`,
-      [`id-${index}`, `mail/${index}`, state, now, now, now, now],
+      [`id-${index}`, `mail/${index}`, state, now, received, now, now],
     );
   }
   db.close();

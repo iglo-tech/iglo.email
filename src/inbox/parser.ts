@@ -12,12 +12,16 @@ const MAX_OUTPUT = 128 * 1024 * 1024;
 
 export async function runParser() {
   endWithParent();
-  const mail = await parseMime(await Bun.stdin.bytes());
+  const mail = await parseMime(await Bun.stdin.bytes(), process.argv.at(-1) === "--routing");
   await Bun.write(Bun.stdout, serialize(mail, { binaryType: "nodebuffer" }));
 }
 
 if (import.meta.main) {
   await runParser();
+}
+
+export function parseRoutingHeaders(headers: Uint8Array, clock: Clock) {
+  return parseInChild(headers, clock, [...childCommand(parserArgument, "parser.ts"), "--routing"]);
 }
 
 function parsed(value: unknown): value is ParsedMail {

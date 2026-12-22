@@ -1,0 +1,305 @@
+import { expect } from "bun:test";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { openDatabase } from "@/db/connection";
+import { InboxStore } from "@/inbox/store";
+import type { UnroutedMessage } from "@/inbox/types";
+import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
+import { envelope, network, TOPIC } from "@/test/bounces/ses-fixture";
+import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
+import { request } from "@/test/projects/fixture";
+import { readJson } from "@/test/read-body";
+import { TestClock } from "@/test/server/fixture";
+import { waitWall } from "@/test/wait";
+
+export const inbound = "/webhooks/service/ses/inbound";
+export const unrouted = "/api/instance/inbox/unrouted";
+export const team = "team@example.com";
+export const other = "help@example.com";
+export const unknown = "new@example.org";
+export const secret = "synthetic-inbox-secret";
+const bucket = "example-mail";
+export const prefix = "inbound/";
+export const minute = 60_000;
+
+export function message(id: string, headers = "") {
+  return (
+    headers +
+    "From: Sender <sender@example.net>\r\nTo: Team <team@example.com>\r\nSubject: Private " +
+    id +
+    "\r\nMessage-ID: <" +
+    id +
+    "@example.net>\r\n\r\nBody"
+  );
+}
+
+async function fakeS3(clock: TestClock) {
+  const objects = new Map<
+    string,
+    { data: Uint8Array; time: string; headers: Record<string, string> }
+  >();
+  const calls: Array<string> = [];
+  const ranges: Array<string> = [];
+  const errors = new Map<string, string>();
+  const stalled = new Map<string, () => void>();
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const list = url.searchParams.has("list-type");
+    const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
+    const op = list ? "list" : req.method + " " + key;
+    calls.push(op);
+    if (req.headers.range) {
+      ranges.push(req.headers.range);
+    }
+    if (errors.get(op) === "stall") {
+      stalled.set(op, respond);
+      res.once("close", () => {
+        if (stalled.get(op) === respond) {
+          stalled.delete(op);
+        }
+      });
+      return;
+    }
+    respond();
+
+    function respond() {
+      const error = errors.get(op);
+      if (error === "truncate") {
+        res.writeHead(200, { "content-length": 9000, connection: "close" });
+        res.end("incomplete");
+        return;
+      }
+      if (error) {
+        res.writeHead(403);
+        res.end("<Error><Code>" + error + "</Code><Message>" + secret + "</Message></Error>");
+        return;
+      }
+      if (list) {
+        const after = url.searchParams.get("continuation-token") ?? "";
+        const keys = [...objects.keys()]
+          .filter((k) => k > after && k.startsWith(url.searchParams.get("prefix") ?? ""))
+          .sort();
+        const page = keys.slice(0, 2);
+        const more = keys.length > 2;
+        res.end(
+          "<ListBucketResult><IsTruncated>" +
+            more +
+            "</IsTruncated>" +
+            (more ? "<NextContinuationToken>" + page[1] + "</NextContinuationToken>" : "") +
+            page
+              .map(
+                (k) =>
+                  "<Contents><Key>" +
+                  k +
+                  "</Key><LastModified>" +
+                  objects.get(k)?.time +
+                  "</LastModified></Contents>",
+              )
+              .join("") +
+            "</ListBucketResult>",
+        );
+        return;
+      }
+      const object = objects.get(key);
+      if (req.method === "DELETE") {
+        objects.delete(key);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (!object) {
+        res.writeHead(404);
+        res.end("<Error><Code>NoSuchKey</Code></Error>");
+        return;
+      }
+      const sample = req.headers.range === "bytes=0-0";
+      const bytes = sample ? object.data.subarray(0, 1) : object.data;
+      res.writeHead(sample ? 206 : 200, { "content-length": bytes.length, ...object.headers });
+      res.end(bytes);
+    }
+  });
+  server.listen(0, PRIMARY);
+  await once(server, "listening");
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Missing HTTP address");
+  }
+  return {
+    endpoint: "http://" + PRIMARY + ":" + addr.port,
+    objects,
+    calls,
+    ranges,
+    errors,
+    release(op: string) {
+      const respond = stalled.get(op);
+      if (!respond) {
+        throw new Error("No stalled S3 request for " + op);
+      }
+      errors.delete(op);
+      stalled.delete(op);
+      respond();
+    },
+    put(
+      id: string,
+      body: string | Uint8Array = message(id),
+      age = 0,
+      headers: Record<string, string> = {},
+    ) {
+      objects.set(prefix + id, {
+        headers,
+        data: typeof body === "string" ? Buffer.from(body) : body,
+        time: new Date(clock.now().getTime() - age * minute).toISOString(),
+      });
+    },
+    has: (id: string) => objects.has(prefix + id),
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+export async function fixture(enabled = true) {
+  const clock = new TestClock();
+  const s3 = await fakeS3(clock);
+  const sns = network();
+  const transports = { inboxEndpoint: s3.endpoint, snsFetch: sns.fetch };
+  let live = await openLifecycle(clock, { transports });
+  const dataDir = live.dataDir;
+  await createProject(live, { slug: "alpha", name: "Alpha", hostname: "alpha.example.com" });
+  const project = (slug = "main") => {
+    const dir = projectDirectory(dataDir, slug);
+    const db = openDatabase(dir);
+    return new InboxStore(db, dir, clock);
+  };
+  const main = project();
+  main.saveMailbox({ address: team, catch_all_domain: "example.com" });
+  main.db.close();
+  const alpha = project("alpha");
+  alpha.saveMailbox({
+    address: other,
+    aliases: [{ address: "alias@example.com", display_name: "Alias" }],
+  });
+  alpha.db.close();
+  const call = (method: string, path: string, body?: unknown) => live.call(method, path, body);
+  const set = async (key: string, value: unknown) => {
+    const answer = await call("PUT", "/api/instance/settings/inbox." + key, value);
+    expect(answer.status, await answer.text()).toBe(200);
+  };
+  const settings = "/api/instance/settings";
+  const { data } = await readJson<{ data: object }>(await call("GET", settings));
+  const saved = await call("PUT", settings, {
+    ...data,
+    "inbox.ses_topic_arns": [TOPIC],
+    "inbox.s3_bucket": bucket,
+    "inbox.s3_prefix": prefix,
+    "inbox.s3_region": "eu-west-1",
+    "inbox.s3_access_key": "AKIASYNTHETIC0000000",
+    "inbox.s3_secret_key": secret,
+    "inbox.enabled": enabled,
+  });
+  expect(saved.status, await saved.text()).toBe(200);
+  const post = async (fields: Record<string, string>, bad = false, host = PRIMARY) => {
+    const body = envelope({ clock }, fields);
+    if (bad) {
+      body.Signature = "bad";
+    }
+    return (
+      await request(live.port, host, inbound, {
+        method: "POST",
+        headers: { "x-amz-sns-message-type": fields.Type ?? "Notification" },
+        body: JSON.stringify(body),
+      })
+    ).status;
+  };
+  const notify = (
+    id: string,
+    recipients = [team],
+    extra: {
+      spamVerdict?: { status: string };
+      virusVerdict?: { status: string };
+      dmarcVerdict?: { status: string };
+      dmarcPolicy?: "quarantine" | "none" | "reject";
+      action?: {
+        type: string;
+        bucketName: string | undefined;
+        objectKey: string | undefined;
+        kmsKeyArn?: string;
+      };
+    } = {},
+    topic = TOPIC,
+    bad = false,
+    host = PRIMARY,
+  ) =>
+    post(
+      {
+        TopicArn: topic,
+        Message: JSON.stringify({
+          notificationType: "Received",
+          mail: {
+            timestamp: clock.now().toISOString(),
+            messageId: id,
+            source: "sender@example.net",
+            destination: recipients,
+          },
+          receipt: {
+            timestamp: clock.now().toISOString(),
+            recipients,
+            spamVerdict: { status: "PASS" },
+            virusVerdict: { status: "PASS" },
+            spfVerdict: { status: "PASS" },
+            dkimVerdict: { status: "PASS" },
+            dmarcVerdict: { status: "GRAY" },
+            ...extra,
+            action: {
+              type: "S3",
+              topicArn: topic,
+              bucketName: bucket,
+              objectKey: prefix + id,
+              ...extra.action,
+            },
+          },
+        }),
+      },
+      bad,
+      host,
+    );
+  const list = async () =>
+    (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
+  const wait = (done: () => boolean | Promise<boolean>) =>
+    waitWall(done, {
+      // Release the loops’ zero-delay yields without timing out child processes during real I/O.
+      step: 0,
+      advance: (ms) => clock.advance(ms),
+      wallMs: 10_000,
+      describe: () => s3.calls.join(", "),
+    });
+  const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);
+  return {
+    clock,
+    s3,
+    sns,
+    notify,
+    post,
+    set,
+    list,
+    call,
+    wait,
+    project,
+    instanceDb,
+    get live() {
+      return live;
+    },
+    async restart(before?: () => void) {
+      await live.close(true);
+      expect(live.failures).toEqual([]);
+      before?.();
+      live = await openLifecycle(clock, { dataDir, transports });
+    },
+    async close() {
+      s3.close();
+      await live.close();
+      expect(live.failures).toEqual([]);
+    },
+  };
+}

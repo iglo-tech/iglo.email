@@ -31,7 +31,7 @@ const smtpTemplates = {
 // Settings edited as one entry per line.
 const lineKeys = [
   'app.from_email', 'privacy.domain_blocklist', 'privacy.domain_allowlist',
-  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns',
+  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns',
   'sources.private_hosts', 'validation.disposable_lists', 'validation.known_providers',
   'validation.dns_servers',
 ];
@@ -231,6 +231,26 @@ function component() {
       }
     },
 
+    inboxCheck: '',
+    inboxRevision: 0,
+    clearInboxCheck() {
+      this.inboxRevision++;
+      this.inboxCheck = '';
+    },
+    async doInboxCheck() {
+      const revision = this.inboxRevision;
+      let result;
+      this.inboxCheck = 'Checking the saved S3 settings…';
+      try {
+        result = await api('settings.checkInbox', '/instance/inbox/check', 'POST', {});
+      } catch (err) {
+        result = err.message;
+      }
+      if (revision === this.inboxRevision) {
+        this.inboxCheck = result;
+      }
+    },
+
     async doSESCheck() {
       this.sesCheck = null;
       try {
@@ -242,6 +262,7 @@ function component() {
 
     async init() {
       try {
+        this.clearInboxCheck();
         this.form = normalize(await read(base));
         this.$nextTick(() => this.buildSearchIndex());
       } catch (e) {
@@ -571,6 +592,7 @@ function component() {
       secret(form, 'upload.s3.aws_secret_access_key', 's3');
       secret(form, 'bounce.sendgrid_key', 'sendgrid');
       secret(form, 'ses.api_secret_access_key', 'ses');
+      secret(form, 'inbox.s3_secret_key', 'inbox S3');
       secret(form, 'source.password', 'source');
       secret(form['bounce.azure'], 'shared_secret', 'azure shared secret');
       secret(form['security.captcha']?.hcaptcha, 'secret', 'captcha');
@@ -629,6 +651,7 @@ function component() {
       this.smtpTestItem = null;
       u.toast(i18n.ts('globals.messages.updated', { name: i18n.t('globals.terms.settings') }), 'success');
       try {
+        this.clearInboxCheck();
         this.form = normalize(await read(base));
       } catch (e) {
         this.error = e.message;

@@ -181,6 +181,12 @@ export const differences: Array<Difference> = [
     applies: ["/api/inbox", "GET /api/bounces"],
   },
   {
+    area: "Inbound mail (B192b, D209)",
+    summary:
+      "The instance receives signed SES notices at /webhooks/service/ses/inbound. Only the instance admin can check S3, list and dismiss waiting mail or list, retry and discard unrouted mail.",
+    applies: [],
+  },
+  {
     area: "Inbox overview and Web Push (B192e, D208)",
     summary:
       "New instance routes for the inbox overview and push devices, with the instance session only and only while the inbox is on; they are not in this document. The Projects page shows unread, waiting and unrouted mail.",
