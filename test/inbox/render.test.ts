@@ -3,6 +3,8 @@
 import { expect, test } from "bun:test";
 // @ts-expect-error The corpus is plain JavaScript, shared with the Playwright specs.
 import { corpus } from "@/test/e2e/hostile-html.js";
+// @ts-expect-error Plain JavaScript, shared with the Playwright specs.
+import { fuzz, selfClosed } from "@/test/inbox/hostile-markup.js";
 import { documentBody, documentPage, sanitizeFragment } from "@/inbox/render";
 import { sesAcceptance } from "@/inbox/ses";
 import { asBody } from "@/test/read-body";
@@ -47,6 +49,55 @@ test("nothing that runs survives, and cleaning again changes nothing", async () 
     const once = sanitizeFragment(html);
     expect(sanitizeFragment(once)).toBe(once);
   }
+});
+
+const TAGS = new Set(
+  `a abbr acronym address article aside b bdi bdo big blockquote br caption center cite code col
+colgroup dd del details dfn dir div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header
+hgroup hr i img ins kbd li main mark menu nav nobr ol p pre q rp rt ruby s samp section small span
+strike strong style sub summary sup table tbody td tfoot th thead time tr tt u ul var wbr`.split(
+    /\s+/,
+  ),
+);
+const ATTRIBUTES =
+  /^(?: (?!on|src(?:doc|set)|href|src|background)[a-z-]+(?:="[^"<>]*")?| (?:href|src|background)="(?:https:|mailto:|data:image)[^"<>]*")*$/;
+/** Every `<` that does not begin a tag the sanitizer may write. */
+function stray(html: string) {
+  return html
+    .split("<")
+    .slice(1)
+    .filter((rest) => {
+      const tag = /^(?:\/([a-z0-9]+)|([a-z0-9]+)((?: [a-z-]+(?:="[^"<>]*")?)*))>/.exec(rest);
+      return !tag || !TAGS.has(tag[1] ?? tag[2] ?? "") || !ATTRIBUTES.test(tag[3] ?? "");
+    });
+}
+test("every < of the output begins a tag the sanitizer wrote, whatever a style hides", async () => {
+  for (const html of asBody<Array<string>>(selfClosed)) {
+    const shown = body(await page(html));
+    expect({ html, stray: stray(shown) }).toEqual({ html, stray: [] });
+    expect(shown).toContain("<p>Hello</p>");
+    expect(shown).toContain("<p>there</p>");
+    expect(sanitizeFragment(html)).toBe("<p>Hello</p><p>there</p>");
+  }
+  const random = asBody<(count: number, seed: number) => Array<string>>(fuzz);
+  for (const html of random(4000, 192)) {
+    const shown = body(documentBody({ html, text: "", inline: new Map() }));
+    expect({ html, stray: stray(shown) }).toEqual({ html, stray: [] });
+    const kept = sanitizeFragment(html);
+    expect({ html, stray: stray(kept), style: kept.includes("<style") }).toEqual({
+      html,
+      stray: [],
+      style: false,
+    });
+  }
+});
+
+test("ordinary markup is still shown: comments, old style wrappers, repeated attributes", async () => {
+  const html = `<!DOCTYPE html PUBLIC "x"><?xml:namespace prefix = o /><html><head><title>T</title><style type="text/css"><!-- .a > b { color: red } @media (width<600px) { p { margin: 0 } } --></style></head><body bgcolor="#fff"><![if !mso]><!--[if mso]><p>no</p><![endif]--><P CLASS=a class=b>1 < 2 <o:p>&nbsp;</o:p></P ><table><tr><td background="javascript:1" background="javascript:2" width=600>x</b></td x></tr></table><![endif]></body></html>`;
+  const shown = body(await page(html, false, "text only"));
+  expect(shown.replaceAll(/\s+/g, " ")).toBe(
+    String.raw`<style> .a > b { color: red } @media (width\3c 600px) { p { margin: 0 } } </style><div bgcolor="#fff"><p class="a">1 &lt; 2 &nbsp;</p><table><tr><td width="600">x</b></td></tr></table></div>`,
+  );
 });
 
 test("an element that cannot have content neither fails nor opens a quote", async () => {

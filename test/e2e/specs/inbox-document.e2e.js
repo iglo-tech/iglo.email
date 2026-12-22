@@ -1,9 +1,11 @@
 // The document of one email (docs/design/16-inbox.md, section 9) in a real browser, from a real
 // instance. It needs nothing from the stack run.ts starts. INBOX_BROWSERS=chromium,webkit,firefox
 // runs it in other engines too, where Playwright has them installed.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { test, expect, chromium, firefox, webkit } from "@playwright/test";
+import { promisify } from "node:util";
+import { selfClosed } from "../../inbox/hostile-markup.js";
 import { audit, corpus } from "../hostile-html.js";
 
 const engines = { chromium, firefox, webkit };
@@ -31,7 +33,7 @@ const shapes = [
   `<meta http-equiv="refresh" content="0;url=https://attacker.example/">`,
   `<base href="https://attacker.example/"><img src="a.png">`,
 ];
-const hostile = [...Object.values(corpus).flat(), ...shapes];
+const hostile = [...Object.values(corpus).flat(), ...shapes, ...selfClosed];
 const requests = `<style>@import url(https://attacker.example/a.css);
 @import "https://attacker.example/b.css";
 @font-face{font-family:x;src:url(https://attacker.example/f.woff)}
@@ -57,6 +59,8 @@ const newsletter = `<body style="height:100%!important;margin:0"><style>html,bod
 <table width="560"><tr><td width="280">Left column with words</td><td width="280">Right column with words</td></tr></table>
 </td></tr></table>${"<p>More</p>".repeat(30)}</body>`;
 
+/** The page a sanitized message has. Its text alone, whatever the reason, comes in the reader's colors. */
+const HTML_PAGE = ":root{color-scheme:light}";
 const settled = (page) => page.waitForTimeout(400);
 const height = (page) => page.evaluate(() => window.heights.at(-1));
 
@@ -194,6 +198,8 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       for (const [index, html] of hostile.entries()) {
         const response = await page.request.get(url(hostileUuids[index]));
         const document = await response.text();
+        expect(document, html).toContain(HTML_PAGE);
+        expect(document, html).not.toContain("could not be shown in full");
         const body = document.slice(document.indexOf("<body>") + 6);
         const found = await page.evaluate(
           async ([markup, check]) => {
@@ -237,11 +243,44 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       await context.close();
     });
 
+    test("random markup leaves nothing but the elements and attributes that are allowed", async () => {
+      const { stdout } = await promisify(execFile)(
+        "bun",
+        ["test/inbox/sanitized.ts", "3000", "192"],
+        { cwd: root, maxBuffer: 2 ** 28 },
+      );
+      const { context, page } = await app("");
+      const found = await page.evaluate(
+        ([documents, check]) => {
+          const read = new Function(`return ${check}`)();
+          const parse = (markup) => new DOMParser().parseFromString(markup, "text/html");
+          return documents.flatMap(({ html, shown, kept }) => {
+            const [whole, part] = [
+              parse(`<!doctype html><head></head><body>${shown}`),
+              parse(`<!doctype html><head></head><body>${kept}`),
+            ];
+            const bad = [
+              ...read(whole).filter((item) => item !== "style"),
+              ...read(part),
+              // Nothing may move out of the body, where the page's own markup is.
+              ...whole.head.childNodes,
+              ...part.head.childNodes,
+            ];
+            return bad.length ? [{ html, shown, kept, bad: bad.map(String) }] : [];
+          });
+        },
+        [JSON.parse(stdout), audit.toString()],
+      );
+      expect(found).toEqual([]);
+      await context.close();
+    });
+
     test("asks for nothing until the reader wants the images", async () => {
       const [uuid] = await store({ html: requests });
       const { context, page, outside } = await app(frame(uuid));
       await settled(page);
       expect(outside).toEqual([]);
+      expect(await (await page.request.get(url(uuid))).text()).toContain(HTML_PAGE);
       await page.goto("about:blank");
       const shown = await app(frame(uuid, "?images=1"));
       await settled(shown.page);

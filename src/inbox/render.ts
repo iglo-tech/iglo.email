@@ -1,8 +1,8 @@
 import { must } from "@/invariant";
 import { decodeReferences } from "@/messaging/plain";
 
-// Removed with everything inside them. HTMLRewriter reads the second row as raw text whatever the
-// browser does with it, so nothing in there can be trusted to be what it looks like.
+// Removed with everything inside them. Browsers and HTMLRewriter do not always agree where the ones
+// that hold raw text end, and `svg` and `math` change how what follows them is read.
 const DROPPED = new Set(
   `script iframe frame frameset object embed applet param base link meta svg math template audio
 video source track canvas portal select option optgroup input button datalist dialog
@@ -11,20 +11,44 @@ noscript noembed noframes xmp plaintext textarea title`.split(/\s+/),
 const RAW_TEXT = new Set(
   "script style iframe noscript noembed noframes xmp plaintext textarea title".split(" "),
 );
-const DOCUMENT_ATTRIBUTES = new Set(
-  `abbr align alt background bgcolor border cellpadding cellspacing class color cols colspan dir face
+/** What a document keeps; any other element leaves only its content. */
+const DOCUMENT_TAGS =
+  `a abbr acronym address article aside b bdi bdo big blockquote br caption center cite code col
+colgroup dd del details dfn dir div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header
+hgroup hr i img ins kbd li main mark menu nav nobr ol p pre q rp rt ruby s samp section small span
+strike strong style sub summary sup table tbody td tfoot th thead time tr tt u ul var wbr`.split(
+    /\s+/,
+  );
+const DOCUMENT_ATTRIBUTES =
+  `abbr align alt bgcolor border cellpadding cellspacing class color cols colspan dir face
 headers height hspace id lang noshade nowrap rows rowspan rules scope size span start style summary
-title type valign value vspace width`.split(/\s+/),
-);
-const UNWRAPPED = new Set(["html", "head", "form", "fieldset", "label", "map"]);
+title type valign value vspace width`.split(/\s+/);
 /** What the composer's editor keeps (web/inbox); any other element leaves only its content. */
-const FRAGMENT_TAGS = new Set(
+const FRAGMENT_TAGS =
   `a b blockquote br code div em h1 h2 h3 h4 h5 h6 hr i li ol p pre s span strike strong table tbody
-td tfoot th thead tr u ul`.split(/\s+/),
-);
-const FRAGMENT_ATTRIBUTES = new Set(["start"]);
+td tfoot th thead tr u ul`.split(/\s+/);
 /** The composer's own marks on a draft. A message being quoted is not the place to bring them from. */
 const MARKERS = ["data-signature", "data-quote"];
+/**
+ * Every tag the output can have, and nothing else a `<` could begin: the elements and attributes
+ * above, values without `<` and `>`, and addresses only of the schemes `link` and `image` give.
+ */
+function tags(names: ReadonlyArray<string>, attributes: ReadonlyArray<string>) {
+  return new RegExp(
+    String.raw`<(?:(${names.join("|")})((?: (?:(?:${attributes.join("|")})="[^"<>]*"|href="(?:https?:|mailto:|tel:)[^"<>]*"|(?:src|background)="(?:https:|data:image/)[^"<>]*"))*)[\s/]*>|/([a-z][a-z0-9:_-]*)?[^<>]*>|[!?][^<>]*>|)`,
+    "gi",
+  );
+}
+/** Where a quote begins and ends, until it is known which one folds. No message can bring them. */
+const QUOTE_MARKS = ["iglo-open", "iglo-close"];
+const DOCUMENT = {
+  names: new Set(DOCUMENT_TAGS),
+  tags: tags([...DOCUMENT_TAGS, ...QUOTE_MARKS], [...DOCUMENT_ATTRIBUTES, "target", "rel", "n"]),
+};
+const FRAGMENT = {
+  names: new Set(FRAGMENT_TAGS),
+  tags: tags(FRAGMENT_TAGS, ["start", "colspan", "rowspan", ...MARKERS]),
+};
 const MAX_SPAN = 1000;
 /** `colspan` and `rowspan` of a cell: a positive whole number, in digits alone. */
 function span(value: string) {
@@ -64,14 +88,55 @@ function image(value: string, inline: (cid: string) => string | undefined) {
 /** A page of nothing but tags is no page to read, and a browser is slow to build it. */
 const MAX_TAGS = 200_000;
 type Rewritten = HTMLRewriterTypes.Element;
+/** An element's attributes by lowercase name. The first of a repeated one counts, as in browsers. */
+type Attributes = Map<string, string>;
+function takeAttributes(element: Rewritten) {
+  const found: Attributes = new Map();
+  for (const [name, value] of Array.from(element.attributes)) {
+    if (name !== undefined) {
+      const key = name.toLowerCase();
+      if (!found.has(key)) {
+        found.set(key, decodeReferences(value ?? "", true));
+      }
+      element.removeAttribute(name);
+    }
+  }
+  return found;
+}
+/** A style sheet that no reader can leave early: it has no `<` to end it with. */
+function styleText(css: string) {
+  return css.replaceAll(/<!--|-->/g, " ").replaceAll("<", String.raw`\3c `);
+}
 /**
- * One pass over the markup. `visit` decides about an element that is not dropped. Every `<` of the
- * text is written as `&lt;`: once an element between them is gone, "<" and "img onerror=…" would
- * otherwise meet and become a tag. Null when the markup ends inside a tag or a comment that no
- * ending closes, where the reader of the result could see something else than this pass did, or has too
- * many tags.
+ * The output with every tag written again as this file knows it. Whatever HTMLRewriter took the
+ * message for, a `<` in here begins a tag it was told to keep; null if one begins anything else.
  */
-function rewrite(html: string, visit: (element: Rewritten) => void, onText: () => void) {
+function seal(html: string, allowed: typeof DOCUMENT) {
+  let broken = false;
+  const sealed = html.replaceAll(
+    allowed.tags,
+    (found, name?: string, attributes?: string, end?: string) => {
+      if (name !== undefined) {
+        return `<${name.toLowerCase()}${attributes}>`;
+      }
+      broken ||= found === "<";
+      return end && allowed.names.has(end.toLowerCase()) ? `</${end.toLowerCase()}>` : "";
+    },
+  );
+  return broken ? null : sealed;
+}
+/**
+ * One pass over the markup, in which HTMLRewriter only says what it sees: `visit` gets each element
+ * of `allowed` without its attributes and puts back those to keep, comments and doctypes go, and
+ * every `<` of text is written so that it is no tag. Null when the markup ends inside a tag or a
+ * comment that no ending closes, has too many tags, or does not pass `seal`.
+ */
+function rewrite(
+  html: string,
+  allowed: typeof DOCUMENT,
+  visit: (element: Rewritten, name: string, attributes: Attributes) => void,
+  onText: () => void,
+) {
   if (html.split("<", MAX_TAGS + 1).length > MAX_TAGS) {
     return null;
   }
@@ -79,12 +144,18 @@ function rewrite(html: string, visit: (element: Rewritten) => void, onText: () =
   for (const closing of ["", ">", '">', "'>", "-->", "</style>"]) {
     let complete = false;
     let raw = "";
+    let css = "";
     const result = new HTMLRewriter()
       .on("*", {
         element(element) {
           const name = element.tagName.toLowerCase();
           if (name === end) {
             complete = true;
+            element.remove();
+            return;
+          }
+          // A style has no elements: HTMLRewriter is mistaken about where it is.
+          if (raw === "style") {
             element.remove();
             return;
           }
@@ -96,8 +167,10 @@ function rewrite(html: string, visit: (element: Rewritten) => void, onText: () =
           }
           if (DROPPED.has(name)) {
             element.remove();
+          } else if (name === "body" || allowed.names.has(name)) {
+            visit(element, name, takeAttributes(element));
           } else {
-            visit(element);
+            element.removeAndKeepContent();
           }
         },
       })
@@ -109,6 +182,16 @@ function rewrite(html: string, visit: (element: Rewritten) => void, onText: () =
           comment.remove();
         },
         text(chunk) {
+          if (raw === "style") {
+            css += chunk.text;
+            if (chunk.lastInTextNode) {
+              chunk.replace(styleText(css), { html: true });
+              css = "";
+            } else {
+              chunk.remove();
+            }
+            return;
+          }
           if (raw) {
             return;
           }
@@ -123,25 +206,13 @@ function rewrite(html: string, visit: (element: Rewritten) => void, onText: () =
       .transform(`${html}${closing}<${end}></${end}>`);
     // Raw text that never ends takes the rest of the message with it, and it is removed.
     if (complete || DROPPED.has(raw)) {
-      return result;
+      return seal(result, allowed);
     }
   }
   return null;
 }
-function keepAttributes(element: Rewritten, allowed: ReadonlySet<string>) {
-  for (const [name] of Array.from(element.attributes)) {
-    if (name !== undefined && !allowed.has(name.toLowerCase())) {
-      element.removeAttribute(name);
-    }
-  }
-}
-function attribute(element: Rewritten, name: string) {
-  const value = element.getAttribute(name);
-  return value === null ? null : decodeReferences(value, true);
-}
-function put(element: Rewritten, name: string, value: string | null) {
-  element.removeAttribute(name);
-  if (value !== null) {
+function put(element: Rewritten, name: string, value: string | null | undefined) {
+  if (value !== null && value !== undefined) {
     element.setAttribute(name, escapeHtml(value));
   }
 }
@@ -154,30 +225,25 @@ export function sanitizeFragment(html: string, written = true) {
   return (
     rewrite(
       html,
-      (element) => {
-        const name = element.tagName.toLowerCase();
-        if (name === "style") {
-          element.remove();
-        } else if (FRAGMENT_TAGS.has(name)) {
-          const href = name === "a" ? attribute(element, "href") : null;
-          const cell = name === "td" || name === "th";
-          const spans = ["colspan", "rowspan"].flatMap((key) => {
-            const value = cell ? element.getAttribute(key) : null;
-            return value === null ? [] : [[key, span(value)] as const];
-          });
-          const marks =
-            written && name === "div"
-              ? MARKERS.filter((mark) => element.getAttribute(mark) === "")
-              : [];
-          keepAttributes(element, FRAGMENT_ATTRIBUTES);
-          if (href !== null) {
-            put(element, "href", link(href));
-          }
-          for (const [key, value] of [...spans, ...marks.map((mark) => [mark, ""] as const)]) {
-            put(element, key, value);
-          }
-        } else {
+      FRAGMENT,
+      (element, name, attributes) => {
+        if (name === "body") {
           element.removeAndKeepContent();
+          return;
+        }
+        put(element, "start", attributes.get("start"));
+        if (name === "a") {
+          put(element, "href", link(attributes.get("href") ?? ""));
+        }
+        if (name === "td" || name === "th") {
+          for (const key of ["colspan", "rowspan"]) {
+            put(element, key, span(attributes.get(key) ?? ""));
+          }
+        }
+        if (written && name === "div") {
+          for (const mark of MARKERS) {
+            put(element, mark, attributes.get(mark) === "" ? "" : null);
+          }
         }
       },
       () => {},
@@ -218,43 +284,34 @@ export function textFragment(text: string) {
 const DETAILS = '<summary aria-label="Quoted text" title="Quoted text">•••</summary>';
 
 function sanitizeDocument(html: string, inline: (cid: string) => string | undefined) {
-  const mark = "q" + crypto.randomUUID();
   let depth = 0;
   let quotes = 0;
   let before = false;
   let after = false;
   const result = rewrite(
     html,
-    (element) => {
-      const name = element.tagName.toLowerCase();
+    DOCUMENT,
+    (element, name, attributes) => {
       if (name === "style") {
-        keepAttributes(element, new Set());
         return;
       }
-      if (UNWRAPPED.has(name)) {
-        element.removeAndKeepContent();
-        return;
+      const quote = name === "blockquote" || QUOTE_CLASSES.test(attributes.get("class") ?? "");
+      for (const key of DOCUMENT_ATTRIBUTES) {
+        put(element, key, attributes.get(key));
       }
-      const href = ["a", "area"].includes(name) ? attribute(element, "href") : null;
-      const src = name === "img" ? attribute(element, "src") : null;
-      const quote = name === "blockquote" || QUOTE_CLASSES.test(attribute(element, "class") ?? "");
-      keepAttributes(element, DOCUMENT_ATTRIBUTES);
-      if (href !== null) {
-        const target = link(href);
+      if (name === "a") {
+        const target = link(attributes.get("href") ?? "");
         put(element, "href", target);
         if (target) {
-          element.setAttribute("target", "_blank");
-          element.setAttribute("rel", "noopener noreferrer");
+          put(element, "target", "_blank");
+          put(element, "rel", "noopener noreferrer");
         }
       }
-      if (src !== null) {
-        put(element, "src", image(src, inline));
+      if (name === "img") {
+        put(element, "src", image(attributes.get("src") ?? "", inline));
       }
-      const background = attribute(element, "background");
-      if (background !== null) {
-        put(element, "background", image(background, inline));
-      }
-      const style = attribute(element, "style");
+      put(element, "background", image(attributes.get("background") ?? "", inline));
+      const style = attributes.get("style");
       if (style && /cid:/i.test(style)) {
         put(
           element,
@@ -277,14 +334,14 @@ function sanitizeDocument(html: string, inline: (cid: string) => string | undefi
         if (depth === 0) {
           quotes++;
           after = false;
-          element.before(`<${mark} n="${quotes}">`, { html: true });
+          element.before(`<iglo-open n="${quotes}">`, { html: true });
         }
         depth++;
         element.onEndTag((tag) => {
           depth--;
           if (depth === 0) {
             after = false;
-            tag.after(`</${mark} n="${quotes}">`, { html: true });
+            tag.after(`<iglo-close n="${quotes}">`, { html: true });
           }
         });
       }
@@ -302,14 +359,12 @@ function sanitizeDocument(html: string, inline: (cid: string) => string | undefi
   // Only the quote a message ends with folds: an answer written between quoted parts stays readable.
   return (
     result &&
-    result.replaceAll(
-      new RegExp(`<(/?)${mark} n="(\\d+)">`, "g"),
-      (_, closing: string, n: string) =>
-        Number(n) !== quotes || after
-          ? ""
-          : closing
-            ? "</details>"
-            : `<details class="iglo-quote"${before || quotes > 1 ? "" : " open"}>${DETAILS}`,
+    result.replaceAll(/<iglo-(open|close) n="(\d+)">/g, (_, edge: string, n: string) =>
+      Number(n) !== quotes || after
+        ? ""
+        : edge === "close"
+          ? "</details>"
+          : `<details class="iglo-quote"${before || quotes > 1 ? "" : " open"}>${DETAILS}`,
     )
   );
 }
@@ -394,10 +449,13 @@ export function documentBody({ html, text, inline }: DocumentInput) {
   return clean === null ? page(TEXT_SCHEME, textDocument(text)) : page(HTML_SCHEME, clean);
 }
 /** What a message shows when `documentBody` did not finish: its words, in one linear pass. */
-export function fallbackBody(text: string) {
+export function fallbackBody(text: string, busy: boolean) {
+  const reason = busy
+    ? "Too many messages were being opened at once, so this one could not be shown in full. Reload to try again. Below is its text only."
+    : "This message could not be shown in full. Below is its text only; you can download the original.";
   return page(
     TEXT_SCHEME,
-    `<p><em>This message could not be shown in full. Below is its text only; you can download the original.</em></p><div class="iglo-text">${escapeHtml(text)}</div>`,
+    `<p><em>${reason}</em></p><div class="iglo-text">${escapeHtml(text)}</div>`,
   );
 }
 /**

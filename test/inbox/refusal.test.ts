@@ -246,16 +246,21 @@ test("a send this server signs reserves what the signer holds, and one of 25 MB 
   }
   const [one = "", two = "", three = ""] = drafts;
   const first = f.send("main", one);
-  await waitWall(() => f.sink.heldOpen() === 1);
+  await waitWall(() => f.sink.heldOpen() === 1, { wallMs: 20_000 });
   const second = f.send("main", two);
-  await waitWall(() => f.sink.heldOpen() === 2);
+  await waitWall(() => f.sink.heldOpen() === 2, { wallMs: 20_000 });
   const third = f.send("main", three);
   let refused = false;
   void third.then(({ status }) => (refused = status === 429));
-  await waitWall(() => {
-    f.clock.advance(100);
-    return refused || f.sink.heldOpen() === 3;
-  });
+  // Slowly, so that a busy host does not bring the first two to their own limit.
+  await waitWall(
+    async () => {
+      f.clock.advance(50);
+      await Bun.sleep(50);
+      return refused || f.sink.heldOpen() === 3;
+    },
+    { wallMs: 40_000 },
+  );
   expect(f.sink.heldOpen()).toBe(2);
   f.endpoint.hold = () => false;
   f.sink.release();

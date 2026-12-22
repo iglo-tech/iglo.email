@@ -1,14 +1,17 @@
 import { deserialize, serialize } from "bun:jsc";
 import type { Clock } from "@/clock";
-import { childCommand, runChild } from "@/inbox/child";
+import { childCommand, endWithParent, runChild } from "@/inbox/child";
 import type { ChildCommand } from "@/inbox/child";
 import { MAX_RAW, parseMime, failedMail } from "@/inbox/mime";
 import type { ParsedMail } from "@/inbox/mime";
 
 export const parserArgument = "__inbox-parse";
 const MAX_RSS_KIB = 512 * 1024;
+/** The decoded files of the largest message, and its words in two bytes a character. */
+const MAX_OUTPUT = 128 * 1024 * 1024;
 
 export async function runParser() {
+  endWithParent();
   const mail = await parseMime(await Bun.stdin.bytes());
   await Bun.write(Bun.stdout, serialize(mail, { binaryType: "nodebuffer" }));
 }
@@ -40,6 +43,7 @@ export async function parseInChild(
     clock,
     deadlineMs: 15_000,
     maxRssKiB: MAX_RSS_KIB,
+    maxOutput: MAX_OUTPUT,
   });
   if (bytes?.length) {
     try {

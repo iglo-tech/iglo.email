@@ -1,6 +1,8 @@
 // Work on a stranger's bytes happens in a process of its own: one that takes too long or too much
 // memory is killed, and the server only ever waits for it.
+import { dlopen, FFIType } from "bun:ffi";
 import { readFileSync } from "node:fs";
+import { constants } from "node:os";
 import { join } from "node:path";
 import type { Clock } from "@/clock";
 
@@ -14,11 +16,40 @@ export function childCommand(argument: string, file: string) {
     : [process.execPath, join(import.meta.dir, file)];
 }
 
+const PR_SET_PDEATHSIG = 1;
+/**
+ * For the child itself, before anything else: the kernel ends it when the server dies, however that
+ * happens. Work that never yields could not notice a closed pipe.
+ */
+export function endWithParent() {
+  if (process.platform === "linux") {
+    const libc = dlopen("libc.so.6", {
+      prctl: { args: [FFIType.i32, FFIType.u64], returns: FFIType.i32 },
+    });
+    libc.symbols.prctl(PR_SET_PDEATHSIG, constants.signals.SIGKILL);
+    libc.close();
+  }
+}
+
+/** What `source` gives, or null as soon as it is more than `most` bytes. */
+async function upTo(source: AsyncIterable<Uint8Array>, most: number) {
+  const chunks: Array<Uint8Array> = [];
+  let size = 0;
+  for await (const chunk of source) {
+    size += chunk.length;
+    if (size > most) {
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
 /** What the child wrote for `input`; null when it failed, ran out of time or grew too large. */
 export async function runChild(
   command: ChildCommand,
   input: Uint8Array,
-  limits: { clock: Clock; deadlineMs: number; maxRssKiB: number },
+  limits: { clock: Clock; deadlineMs: number; maxRssKiB: number; maxOutput: number },
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   try {
     const child =
@@ -45,8 +76,8 @@ export async function runChild(
       }
     }, 5);
     try {
-      const [code, bytes] = await Promise.all([child.exited, new Response(child.stdout).bytes()]);
-      return code === 0 ? bytes : null;
+      const bytes = await upTo(child.stdout, limits.maxOutput);
+      return bytes && (await child.exited) === 0 ? bytes : null;
     } finally {
       deadline.abort();
       clearInterval(watchdog);

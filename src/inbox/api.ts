@@ -426,9 +426,16 @@ export function createInboxApi(options: {
         "inbox:get",
         async (call) => {
           const uuid = param(call);
-          const { html_body: html, text_body: text } = store.body(uuid);
-          const inline = await inlineImages(uuid);
-          return renderer.document({ html, text, inline }, call.query.get("images") === "1");
+          store.body(uuid);
+          return renderer.document(
+            async () => {
+              call.recheck();
+              const { html_body: html, text_body: text } = store.body(uuid);
+              return { html, text, inline: await inlineImages(uuid) };
+            },
+            () => store.body(uuid).text_body,
+            call.query.get("images") === "1",
+          );
         },
       ],
       [
