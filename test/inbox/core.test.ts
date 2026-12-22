@@ -1182,3 +1182,54 @@ test("decoded text, HTML and attachments distinguish reused IDs across delivery 
     ),
   ).toMatchObject({ duplicate: true, message: first.message });
 });
+
+const inlineReport = (ids: Array<string>) =>
+  raw(
+    "inline@example.org",
+    "Images",
+    "Content-Type: multipart/related; boundary=b\r\n",
+    '--b\r\nContent-Type: text/html\r\n\r\n<img src="cid:left">\r\n' +
+      ids
+        .map(
+          (id, i) =>
+            "--b\r\nContent-Type: image/png\r\nContent-ID: <" +
+            id +
+            ">\r\nContent-Disposition: inline\r\n\r\nimage " +
+            i +
+            "\r\n",
+        )
+        .join("") +
+      "--b--\r\n",
+  );
+test("swapping inline Content-IDs preserves both messages", async () => {
+  await deliver(inlineReport(["left", "right"]), { mailbox });
+  const swapped = inlineReport(["right", "left"]);
+  expect((await deliver(swapped, { mailbox, imported: true })).duplicate).toBe(false);
+  expect((await deliver(swapped, { mailbox })).duplicate).toBe(true);
+});
+
+const encodedBody = (type: string, body: string, encoding = "base64") =>
+  raw(
+    type + "@example.org",
+    "Encoding",
+    "Content-Type: text/" +
+      type +
+      "; charset=utf-8\r\nContent-Transfer-Encoding: " +
+      encoding +
+      "\r\n",
+    encoding === "base64" ? Buffer.from(body).toString("base64") : body,
+  );
+test("text and HTML identity ignores decoder line endings but retains whitespace", async () => {
+  for (const type of ["plain", "html"]) {
+    const first = await deliver(encodedBody(type, "Hello", "quoted-printable"), { mailbox });
+    for (const body of ["Hello", "Hello\r\n\r\n", "Hello\n"]) {
+      expect(await deliver(encodedBody(type, body), { mailbox, imported: true })).toMatchObject({
+        duplicate: true,
+        message: first.message,
+      });
+    }
+    for (const body of ["Hello ", " Hello", "Hel\nlo"]) {
+      expect((await deliver(encodedBody(type, body), { mailbox })).duplicate).toBe(false);
+    }
+  }
+});

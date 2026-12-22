@@ -1,3 +1,4 @@
+import { validImapInclude } from "@/inbox/imap-options";
 import type { App } from "@/app";
 import { Router } from "@/server/router";
 import type { InboxStore } from "@/inbox/store";
@@ -48,8 +49,7 @@ function valid(value: unknown): value is ImapImportInput {
     field(password) &&
     (port === undefined ||
       (typeof port === "number" && Number.isInteger(port) && port > 0 && port <= 65_535)) &&
-    (include === undefined ||
-      (Array.isArray(include) && include.every((v) => v === "junk" || v === "drafts")))
+    (include === undefined || (Array.isArray(include) && include.every(validImapInclude)))
   );
 }
 function parse(bytes: Buffer) {

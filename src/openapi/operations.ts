@@ -1,5 +1,6 @@
 // Every documented route. Upstream's docs/swagger/collections.yaml is the starting point for the
 // ported ones; `native` marks those listmonk does not have.
+import { imapIncludes } from "@/inbox/imap-options";
 import { array, free, nullable, object, page, ref } from "@/openapi/schemas";
 import type { Schema } from "@/openapi/schemas";
 
@@ -1889,19 +1890,26 @@ const importJob = object({
   imported: integer,
   duplicates: integer,
   failed: integer,
-  failures: array(object({ folder: string, uid: integer, reason: string })),
+  failures: { ...array(object({ folder: string, uid: integer, reason: string })), maxItems: 100 },
   error: string,
   created_at: string,
   finished_at: nullable(string),
 });
-const imap = { native: true, tag: "Inbox", permissions: ["inbox:manage"], data: importJob };
+const imap = {
+  description:
+    "Job history stores the host, username and folder paths. It lists the first 100 failed messages with their folder, UID and reason. The password stays in memory for the job.",
+  native: true,
+  tag: "Inbox",
+  permissions: ["inbox:manage"],
+  data: importJob,
+};
 export const operations: Array<Operation> = [
   {
     ...imap,
     route: "POST /api/inbox/import/imap",
     id: "inboxImportImap",
     summary:
-      "Start a read-only TLS IMAP import with All Mail last. Include junk or drafts explicitly.",
+      "Start a read-only TLS IMAP import. All Mail follows ordinary folders and precedes trash and junk. Include junk or drafts explicitly.",
     errors: [404, 409],
     body: object(
       {
@@ -1910,7 +1918,7 @@ export const operations: Array<Operation> = [
         port: { ...integer, minimum: 1, maximum: 65_535, default: 993 },
         username: string,
         password: { ...string, writeOnly: true },
-        include: array({ type: "string", enum: ["junk", "drafts"] }),
+        include: array({ type: "string", enum: [...imapIncludes] }),
       },
       ["port", "include"],
     ),

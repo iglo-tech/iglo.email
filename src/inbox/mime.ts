@@ -133,6 +133,14 @@ export async function parseMime(raw: Uint8Array) {
   return parse(raw, false);
 }
 
+function textDigest(value = "") {
+  let end = value.length;
+  while (end && (value[end - 1] === "\n" || value[end - 1] === "\r")) {
+    end--;
+  }
+  return Bun.SHA256.hash(value.slice(0, end).replaceAll(/\r\n?/g, "\n"), "hex");
+}
+
 async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail> {
   if (raw.length > MAX_RAW) {
     throw new RangeError("Message too large");
@@ -170,9 +178,15 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
               mail.date ?? "",
               mail.from,
               mail.subject ?? "",
-              Bun.SHA256.hash(mail.text ?? "", "hex"),
-              Bun.SHA256.hash(mail.html ?? "", "hex"),
-              attachments.map((part) => Bun.SHA256.hash(part.bytes, "hex")),
+              textDigest(mail.text),
+              textDigest(mail.html),
+              attachments.map((part) => [
+                part.content_id,
+                part.content_type,
+                part.disposition,
+                part.filename,
+                Bun.SHA256.hash(part.bytes, "hex"),
+              ]),
             ]),
             "hex",
           )

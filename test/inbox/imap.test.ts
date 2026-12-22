@@ -51,10 +51,13 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
     expect(output).toContain("Junk");
     expect(output).toContain("Drafts");
     expect(server.state.fetched.slice(0, 3)).toEqual([1, 2, 2]);
+    const downloaded = server.state.fetched.length;
     expect(await f.cli(server.port)).toContain("0 imported, 6 duplicates");
+    expect(server.state.fetched).toHaveLength(downloaded);
     server.state.specialUse = true;
     const all = await f.job("POST", "imap", input);
     expect(await f.finish(all.uuid)).toMatchObject({ imported: 0, duplicates: 6 });
+    expect(server.state.fetched).toHaveLength(downloaded);
     expect((await f.status(all.uuid)).folders.map((v) => v.name)).toContain("Labels/Praca Ł");
     expect(server.state.examined.at(-1)).toBe("All Mail");
     expect(server.state.examined).not.toContain("Junk");
@@ -144,11 +147,13 @@ test("cancel, restart and repeat, retained malformed mail, failed UID and 40 MiB
       failed: 1,
       failures: [{ folder: "INBOX", uid: 2 }],
     });
+    server.state.fetched.length = 0;
     expect(await f.finish((await start()).uuid)).toMatchObject({
       imported: 0,
       duplicates: 3,
       failed: 1,
     });
+    expect(server.state.fetched).toEqual([2]);
   } finally {
     server.close();
     await f.stop();
@@ -394,12 +399,15 @@ test("Gmail imports archived-only mail last, skips flagged mail and downloads a 
     expect(first.skipped_folders.toSorted()).toEqual(["Drafts", "Junk"]);
     expect(first.folders.at(-1)).toEqual({ name: "Everything", total: 5, processed: 5 });
     expect(server.state.fetched).toEqual([1, 2]);
+    server.state.fetched.length = 0;
     expect(await f.finish((await start()).uuid)).toMatchObject({
       imported: 0,
       duplicates: 3,
       skipped: 3,
     });
+    expect(server.state.fetched).toEqual([]);
     const included = await f.cli(server.port, undefined, undefined, 0, "junk,drafts");
+    expect(server.state.fetched).toEqual([3, 4]);
     expect(included).toContain("2 imported, 3 duplicates, 0 failed, 1 skipped");
     expect(included).not.toContain("Skipped folders");
     await f.stop();

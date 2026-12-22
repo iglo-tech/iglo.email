@@ -1,3 +1,4 @@
+import { validImapInclude, imapIncludes } from "@/inbox/imap-options";
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
@@ -99,7 +100,9 @@ async function password() {
 
 export async function runInbox(args: Array<string>) {
   const usage = new Error(
-    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993] [--include junk,drafts]\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
+    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993] [--include " +
+      imapIncludes.join(",") +
+      "]\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
   );
   if (args.includes("--help")) {
     console.log(usage.message);
@@ -130,7 +133,7 @@ export async function runInbox(args: Array<string>) {
     throw usage;
   }
   const include = values.include?.split(",").map((s) => s.trim());
-  if (include?.some((s) => s !== "junk" && s !== "drafts")) {
+  if (include && !include.every(validImapInclude)) {
     throw usage;
   }
   const root = new URL(url);
