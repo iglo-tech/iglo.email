@@ -570,7 +570,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         this.remember(existing, sourceKey);
         return this.delivery(existing, meta, true);
       }
-      const key = rejected ? identityKey : mail.id.toLowerCase() || hash;
+      // Colons distinguish generated keys and suffixes from sender-controlled ids.
+      const id = mail.id.toLowerCase().replaceAll("%", "%25").replaceAll(":", "%3A");
+      const key = rejected ? identityKey : id || hash;
       const destination = normalize(meta.deliveredTo ?? box.address);
       const exact = this.one(
         "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",

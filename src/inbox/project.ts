@@ -1,5 +1,6 @@
 import { InboxStore } from "@/inbox/store";
 import { createInboxPurge } from "@/inbox/purge";
+import type { ParserSlot } from "@/inbox/deliver";
 import { createDelivery } from "@/inbox/deliver";
 import { createInboxApi } from "@/inbox/api";
 import { createInboxImport } from "@/inbox/import-routes";
@@ -9,13 +10,14 @@ import type { InstanceSettingsReader } from "@/settings/instance";
 export async function createProjectInbox(
   options: Omit<Parameters<typeof createInboxApi>[0], "store"> & {
     settings: InstanceSettingsReader;
+    parser: ParserSlot;
   },
 ) {
   const { app } = options;
   const store = new InboxStore(app.db, app.bootstrap.dataDir, app.clock);
   await store.prepare();
   const purge = createInboxPurge(store, app.logger);
-  const deliver = createDelivery(store);
+  const deliver = createDelivery(store, undefined, options.parser);
   const api = createInboxApi({ ...options, store });
   const importer = createInboxImport({ ...options, store, deliver });
   const sendsMail = () => store.sendsMail();
