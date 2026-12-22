@@ -1,5 +1,6 @@
 import type { App } from "@/app";
 import type { SnsClient } from "@/bounces/ses";
+import type { ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
 import type { Middleware } from "@/server/context";
 import { Router } from "@/server/router";
@@ -26,6 +27,7 @@ export function createIntake({
   projects,
   sns,
   endpoint,
+  parser,
   attention,
   limit,
 }: {
@@ -35,6 +37,7 @@ export function createIntake({
   projects: () => Array<RoutedInbox>;
   sns: SnsClient;
   endpoint: string | undefined;
+  parser: ParserSlot;
   attention: (line: string) => void;
   limit: Middleware;
 }) {
@@ -60,6 +63,7 @@ export function createIntake({
     projects,
     settings: () => settings.read(),
     storage: client,
+    parser,
     active,
     attention,
   });

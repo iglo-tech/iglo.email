@@ -905,6 +905,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     attention,
     limit: sesLimit,
     endpoint: config.inboxEndpoint,
+    parser: must(budgets, "budgets").inboxParser,
   }));
   const pushService = (push = createPush({ ...shared, counts: intakeService.counts }));
   const inboxApp = createInboxApp(instanceApp, instanceAuth);

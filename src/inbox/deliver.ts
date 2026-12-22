@@ -41,7 +41,7 @@ export class ParserSlot {
   private readonly live: Array<() => void> = [];
   private readonly imports: Array<() => void> = [];
 
-  async run(imported: boolean, work: () => Promise<Delivery>) {
+  async run<T>(imported: boolean, work: () => Promise<T>) {
     if (this.busy) {
       const queue = imported ? this.imports : this.live;
       const waiting = Promise.withResolvers<void>();

@@ -1,7 +1,7 @@
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
 import { parseInChild } from "@/inbox/parser";
-import type { Delivery } from "@/inbox/deliver";
+import type { Delivery, ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
 import type { Transport } from "@/intake/adapter";
@@ -52,6 +52,7 @@ function payload(
 export function intakeLoops(options: {
   app: App;
   store: IntakeStore;
+  parser: ParserSlot;
   projects: () => Array<RoutedInbox>;
   active: () => boolean;
   settings: () => Settings;
@@ -64,6 +65,13 @@ export function intakeLoops(options: {
   let nextSweep = 0;
   let changes = 0;
 
+  function readHeaders(raw: Uint8Array) {
+    return options.parser.run(false, async () => {
+      const { from, subject, to, cc } = await parseInChild(raw.slice(0, 256 * 1024), clock);
+      return { from, subject, to, cc };
+    });
+  }
+
   async function deliver(row: Row, raw: Uint8Array) {
     const route = routing(row);
     let verdicts = storedVerdicts(row);
@@ -72,7 +80,7 @@ export function intakeLoops(options: {
       const ses = trace(raw);
       verdicts = ses.verdicts;
       if (!route.remaining.length) {
-        headers = await parseInChild(raw.slice(0, 256 * 1024), clock);
+        headers = await readHeaders(raw);
         const all = projects();
         const named = [...headers.to, ...headers.cc]
           .values()
@@ -115,7 +123,7 @@ export function intakeLoops(options: {
       throw new Error("Delivery incomplete");
     }
     if (route.remaining.length || !route.mailboxes.length) {
-      headers ??= await parseInChild(raw.slice(0, 256 * 1024), clock);
+      headers ??= await readHeaders(raw);
       store.hold(row, route, headers.from, headers.subject);
       if (changes !== version) {
         store.addressesChanged();
