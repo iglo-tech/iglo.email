@@ -67,15 +67,23 @@ export function storedVerdicts(row: Row) {
   return result;
 }
 
-export function intakeStore({ db, clock }: App, attention: (line: string) => void) {
+export function intakeStore(
+  { db, clock }: Pick<App, "db" | "clock">,
+  attention: (line: string) => void,
+) {
   const at = () => clock.now().toISOString();
   let nextReminder = 0;
-  const count = (state: string) =>
-    Number(
-      db
-        .query<{ n: bigint }, [string]>("SELECT count(*) n FROM inbox_intake WHERE state=?")
-        .get(state)?.n ?? 0,
-    );
+  const counts = () => {
+    const cutoff = new Date(clock.now().getTime() - 10 * minute).toISOString();
+    const row = db
+      .query<{ waiting: bigint; unrouted: bigint }, [string]>(`
+      SELECT count(*) FILTER (WHERE state='failed' OR
+        (state='pending' AND (received_at<=? OR error<>'' OR attempts>1))) AS waiting,
+        count(*) FILTER (WHERE state='unrouted') AS unrouted
+      FROM inbox_intake WHERE state IN ('pending','unrouted','failed')`)
+      .get(cutoff);
+    return { waiting: Number(row?.waiting ?? 0), unrouted: Number(row?.unrouted ?? 0) };
+  };
   function retry(row: Row) {
     const attempts = Number(row.attempts);
     const due = new Date(clock.now().getTime() + minute * Math.min(60, 2 ** (attempts - 1)));
@@ -88,7 +96,7 @@ export function intakeStore({ db, clock }: App, attention: (line: string) => voi
     );
   }
   return {
-    counts: () => ({ waiting: count("pending"), unrouted: count("unrouted") }),
+    counts,
     insert(notice: Notice, source: Row["source"]) {
       const now = at();
       db.run(
@@ -122,7 +130,7 @@ export function intakeStore({ db, clock }: App, attention: (line: string) => voi
     },
     deferClaim(id: bigint) {
       db.run(
-        "UPDATE inbox_intake SET next_attempt_at=? WHERE id=? AND (lease_until IS NULL OR lease_until<=?)",
+        "UPDATE inbox_intake SET next_attempt_at=?,error='Retrying' WHERE id=? AND (lease_until IS NULL OR lease_until<=?)",
         [new Date(clock.now().getTime() + minute).toISOString(), id, at()],
       );
     },

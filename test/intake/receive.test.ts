@@ -10,6 +10,7 @@ import {
   message,
   secret,
 } from "@/test/intake/fixture";
+import { intakeStore } from "@/intake/store";
 import { TOPIC } from "@/test/bounces/ses-fixture";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY, deleteProject } from "@/test/projects/lifecycle-fixture";
@@ -178,6 +179,7 @@ test("one restored project waits while its peer receives the same message", asyn
       ?.unread(0).unread;
   await f.wait(() => unread("main") === 1);
   expect(unread("alpha")).toBe(0);
+  await f.wait(() => counts().waiting === 1);
   expect(f.s3.has("held-project")).toBe(true);
   await f.restart(() => {
     const alpha = f.project("alpha");
@@ -189,4 +191,47 @@ test("one restored project waits while its peer receives the same message", asyn
   await f.wait(() => !f.s3.has("held-project"));
   expect(unread("alpha")).toBe(1);
   expect(unread("main")).toBe(1);
+});
+
+function counts() {
+  const db = f.instanceDb();
+  try {
+    return intakeStore({ db, clock: f.clock }, () => {}).counts();
+  } finally {
+    db.close();
+  }
+}
+
+test("summary ignores fresh work, alerts on age and failed attempts, and lists unrouted separately", async () => {
+  await f.set("enabled", true);
+  f.s3.put("first");
+  f.s3.errors.set("GET inbound/first", "stall");
+  expect(await f.notify("first")).toBe(200);
+  await f.wait(() => f.s3.calls.includes("GET inbound/first"));
+  f.s3.put("queued");
+  expect(await f.notify("queued")).toBe(200);
+  await f.set("enabled", false);
+  expect(counts()).toEqual({ waiting: 0, unrouted: 0 });
+  f.clock.advance(minute);
+  await f.wait(() => counts().waiting === 1);
+  f.clock.advance(9 * minute);
+  expect(counts()).toEqual({ waiting: 2, unrouted: 0 });
+  f.s3.errors.clear();
+  await f.set("enabled", true);
+  await f.wait(() => !f.s3.has("first") && !f.s3.has("queued"));
+  expect(counts().waiting).toBe(0);
+  expect(await f.notify("missing")).toBe(200);
+  f.s3.put("unclaimed");
+  expect(await f.notify("unclaimed", [unknown])).toBe(200);
+  await f.wait(() => counts().unrouted === 1);
+  expect(counts()).toEqual({ waiting: 1, unrouted: 1 });
+  const main = f.project();
+  main.saveMailbox({ address: unknown });
+  main.db.close();
+  const db = f.instanceDb();
+  intakeStore({ db, clock: f.clock }, () => {}).addressesChanged();
+  db.close();
+  f.clock.advance(minute);
+  await f.wait(() => !f.s3.has("unclaimed"));
+  expect(counts()).toEqual({ waiting: 1, unrouted: 0 });
 });
