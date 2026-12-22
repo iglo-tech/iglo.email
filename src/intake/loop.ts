@@ -1,0 +1,281 @@
+import type { App } from "@/app";
+import { writeTransaction } from "@/db/transaction";
+import { parseInWorker } from "@/inbox/deliver";
+import type { Delivery } from "@/inbox/deliver";
+import type { RoutedInbox } from "@/inbox/project";
+import type { PushPayload } from "@/inbox/types";
+import type { Transport } from "@/intake/adapter";
+import { objectId, trace } from "@/intake/ses";
+import { minute, routing, storedVerdicts } from "@/intake/store";
+import type { IntakeStore, Row } from "@/intake/store";
+import { createLoop } from "@/loops/loop";
+import { HttpError } from "@/server/response";
+import type { Settings } from "@/settings/validate";
+
+function destination(projects: Array<RoutedInbox>, address: string) {
+  let fallback;
+  for (const project of projects) {
+    const match = project.mailboxFor(address);
+    if (!match) {
+      continue;
+    }
+    const target = { project, ...match };
+    if (match.address === address && !match.catchAll) {
+      return target;
+    }
+    if (!fallback || fallback.catchAll) {
+      fallback = target;
+    }
+  }
+  return fallback;
+}
+
+function payload(
+  projects: Array<RoutedInbox>,
+  slug: string,
+  delivery: Delivery,
+): PushPayload | null {
+  const { message, thread, push } = delivery;
+  if (!push) {
+    return null;
+  }
+  return {
+    id: message,
+    title: push.from.name || push.from.address,
+    body: [push.subject, push.snippet].filter(Boolean).join(" — ").slice(0, 300),
+    url: `/inbox/${slug}/t/${thread}`,
+    tag: message,
+    badge: projects.reduce((n, p) => n + p.unread(0).unread, 0),
+  };
+}
+
+export function intakeLoops(options: {
+  app: App;
+  store: IntakeStore;
+  projects: () => Array<RoutedInbox>;
+  active: () => boolean;
+  settings: () => Settings;
+  storage: () => Transport;
+  attention: (line: string) => void;
+}) {
+  const { app, store, projects, active, settings, storage, attention } = options;
+  const { db, clock, logger } = app;
+  let running: Promise<boolean> | undefined;
+  let nextSweep = 0;
+  let changes = 0;
+
+  async function deliver(row: Row, raw: Uint8Array) {
+    const route = routing(row);
+    let verdicts = storedVerdicts(row);
+    let headers;
+    if (row.source === "sweep") {
+      const ses = trace(raw);
+      verdicts = ses.verdicts;
+      if (!route.remaining.length) {
+        headers = await parseInWorker(raw.slice(0, 256 * 1024));
+        const all = projects();
+        const named = [...headers.to, ...headers.cc]
+          .values()
+          .map((a) => a.address)
+          .filter((address) => address && destination(all, address));
+        route.remaining = [...new Set([...ses.recipients, ...named])];
+      }
+    }
+    const version = changes;
+    let failed = false;
+    for (const address of route.remaining) {
+      if (!active()) {
+        throw new Error("Intake stopped");
+      }
+      const target = destination(projects(), address);
+      if (!target) {
+        continue;
+      }
+      const { project, mailbox } = target;
+      let push = null;
+      if (!route.mailboxes.includes(mailbox)) {
+        try {
+          const delivery = await project.deliver(raw, {
+            mailbox,
+            deliveredTo: target.address,
+            receivedAt: new Date(row.received_at),
+            verdicts,
+          });
+          push = payload(projects(), project.slug, delivery);
+        } catch {
+          failed = true;
+          continue;
+        }
+        route.mailboxes.push(mailbox);
+      }
+      route.remaining = route.remaining.filter((value) => value !== address);
+      store.record(row, route, push);
+    }
+    if (failed) {
+      throw new Error("Delivery incomplete");
+    }
+    if (route.remaining.length || !route.mailboxes.length) {
+      headers ??= await parseInWorker(raw.slice(0, 256 * 1024));
+      store.hold(row, route, headers.from, headers.subject);
+      if (changes !== version) {
+        store.addressesChanged();
+      }
+      return false;
+    }
+    return true;
+  }
+
+  function transport(row: Row) {
+    const current = settings();
+    if (
+      !active() ||
+      row.bucket !== current["inbox.s3_bucket"] ||
+      objectId(row.object_key, String(current["inbox.s3_prefix"])) !== row.ses_id
+    ) {
+      throw new Error("Intake configuration changed");
+    }
+    return storage();
+  }
+
+  async function process(row: Row) {
+    let delivered = row.state === "delivered";
+    try {
+      if (!delivered) {
+        const raw = await transport(row).read(row.object_key);
+        if (!raw) {
+          store.missing(row);
+          return false;
+        }
+        delivered = await deliver(row, raw);
+        if (!delivered) {
+          return false;
+        }
+      }
+      await transport(row).remove(row.object_key);
+      store.done(row);
+    } catch {
+      try {
+        store.retry(row);
+      } catch {
+        attention(`SES ${row.ses_id} could not record a retry. The lease will expire.`);
+      }
+    }
+    return delivered;
+  }
+  function run(id: bigint, manual: boolean) {
+    if (running) {
+      throw new HttpError(409, "An inbound message is being processed. Try again shortly.");
+    }
+    const row = store.claim(id, manual);
+    if (!row) {
+      throw new HttpError(409, "The message is no longer waiting or is being processed.");
+    }
+    running = process(row).finally(() => {
+      running = undefined;
+      delivery.wake();
+    });
+    return running;
+  }
+  const base = { db, clock, logger, batchSize: 1, leaseMs: 2 * minute };
+  const delivery = createLoop({
+    ...base,
+    intervalMs: minute,
+    claim(now) {
+      if (running || !active()) {
+        return [];
+      }
+      const row = store.due(now.toISOString());
+      return row ? [row.id] : [];
+    },
+    async process(id: bigint) {
+      try {
+        await run(id, false);
+      } catch {
+        attention("Could not claim inbound mail. Retrying.");
+        try {
+          store.deferClaim(id);
+        } catch {
+          await clock.sleep(1000, stop.signal).catch(() => {});
+        }
+      }
+    },
+  });
+  const stop = new AbortController();
+  const sweep = createLoop({
+    ...base,
+    intervalMs: 5 * minute,
+    claim(now) {
+      if (!active() || now.getTime() < nextSweep) {
+        return [];
+      }
+      nextSweep = now.getTime() + 5 * minute;
+      return [now.getTime()];
+    },
+    async process(now: number) {
+      try {
+        store.maintain();
+        const current = settings();
+        const bucket = String(current["inbox.s3_bucket"]);
+        const prefix = String(current["inbox.s3_prefix"]);
+        const client = storage();
+        let token;
+        do {
+          const page = await client.list(token);
+          if (
+            !active() ||
+            settings()["inbox.s3_bucket"] !== bucket ||
+            settings()["inbox.s3_prefix"] !== prefix
+          ) {
+            break;
+          }
+          writeTransaction(db, () => {
+            for (const { key, modified } of page.objects) {
+              const id = objectId(key, prefix);
+              if (id && modified.getTime() < now - 70 * minute) {
+                store.insert(
+                  { id, key, bucket, received: modified, recipients: [], verdicts: {} },
+                  "sweep",
+                );
+              }
+            }
+          });
+          delivery.wake();
+          token = page.next;
+        } while (token && active());
+      } catch {
+        if (active()) {
+          attention("Could not sweep the S3 inbox. Check the connection in instance settings.");
+        }
+      }
+    },
+  });
+  return {
+    wake: () => delivery.wake(),
+    addressesChanged() {
+      changes++;
+      store.addressesChanged();
+      delivery.wake();
+    },
+    retry: (id: bigint) => run(id, true),
+    configure() {
+      nextSweep = 0;
+      sweep.wake();
+      delivery.wake();
+    },
+    start(fail: (error: unknown) => void) {
+      try {
+        store.recover();
+      } catch {
+        attention("Could not reschedule interrupted inbox deliveries. Their leases will expire.");
+      }
+      for (const loop of [delivery, sweep]) {
+        void loop.done.catch(fail);
+        loop.start();
+      }
+    },
+    async stop() {
+      stop.abort();
+      await Promise.all([delivery.stop(), sweep.stop(), running]);
+    },
+  };
+}

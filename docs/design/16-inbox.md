@@ -166,6 +166,16 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 - **Everything else** goes to the inbox. When SPF, DKIM and DMARC all fail to confirm the sender, the message shows "We couldn't verify that this came from <domain>".
 - "Not spam" and "Report spam" move the thread. They train nothing.
 
+### As built (B192b)
+
+The instance Settings page has an Inbox tab. Save the settings before using **Check connection**. It lists the configured S3 prefix and reads an object when one is available. An empty prefix listing leaves read access untested. The check never writes or deletes. Use a dedicated prefix ending in `/` or a bucket used only for SES. The inbox needs explicit S3 credentials, separate from the sending account. The secret stays masked.
+
+The inbound route shares the provider request budget, SNS verifier and confirmation client with the bounce route. Only a signed `Received` notification with an S3 action, matching bucket and prefix and an object name matching the SES id can add mail. The receipt rule’s `receipt.recipients` gives the envelope. A repeated id acknowledges the original row unchanged, including one the sweep found. Disabled intake returns 404. A restore hold returns 503 and prevents both background jobs and the connection check.
+
+Intake processes one message at a time, including manual retries. Intake records the attempt and a two-minute lease before reading or parsing. On restart an unfinished lease triggers an attention line and backoff so other messages can go first. A project restore hold leaves that recipient pending while the others receive their copies. Each successful project delivery records the remaining addresses and the mailbox UUIDs already served in `recipients_json` and queues any push in one instance transaction. This also handles two aliases of one mailbox. The last delivery commits `delivered` before the S3 delete. Discard commits that same cleanup state. A restart there can only repeat the delete. A failed operation backs off from one minute to an hour. Only an explicit S3 `NoSuchKey` before delivery marks mail missing. A different bucket or prefix never redirects a pending read or delete. Restore the original settings to resume that work.
+
+The sweep runs on startup, after inbox configuration changes and every five minutes. It follows S3 continuation tokens, skips the setup object and leaves the first 70 minutes to SNS. Only the leading SES trace supplies the envelope and verdicts. The MIME worker reads the visible recipients. Unmatched envelope recipients wait for an address change, an explicit retry or discard. When a sweep finds no local recipient or envelope address, a retry checks the visible addresses again. The instance logs name SES ids for unrouted or missing mail, five failed attempts and mail still waiting after seven days. Completed rows keep their deduplication keys for 90 days.
+
 ## 5. Threading and Message-IDs
 
 **SES replaces the `Message-ID` header of every message it accepts** ([header fields](https://docs.aws.amazon.com/ses/latest/dg/header-fields.html)). Recipients see `<ses-id@email.amazonses.com>` in us-east-1 and `<ses-id@REGION.amazonses.com>` elsewhere; the id is in the SMTP reply (`250 Ok <ses-id>`). An answer therefore refers to an id we never set.

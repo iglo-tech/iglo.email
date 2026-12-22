@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Clock } from "@/clock";
 import { openInstance } from "@/projects/instance";
+import type { InstanceConfig } from "@/projects/instance";
 import { serveRouted } from "@/server/server";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import type { InstanceSession } from "@/test/projects/admin-fixture";
@@ -37,13 +38,18 @@ export interface LifecycleFixture {
  */
 export async function openLifecycle(
   clock: Clock,
-  options: { dataDir?: string; before?: (dataDir: string) => void } = {},
+  options: {
+    transports?: Pick<InstanceConfig, "snsFetch" | "inboxEndpoint">;
+    dataDir?: string;
+    before?: (dataDir: string) => void;
+  } = {},
 ): Promise<LifecycleFixture> {
   const admin = await adminCredentials();
   const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "iglo-email-b149a-")));
   options.before?.(dataDir);
   const instance = await openInstance(
     {
+      ...options.transports,
       dataDir,
       rootUrl: `http://${PRIMARY}`,
       listen: { host: PRIMARY, port: 0 },

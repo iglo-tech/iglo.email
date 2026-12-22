@@ -57,7 +57,7 @@ import { ingestionHeader } from "@/server/server";
 import type { IngestionHealth } from "@/server/server";
 import { HttpError, ok } from "@/server/response";
 import { defaults } from "@/settings/defaults";
-import { holdForInstance } from "@/settings/hold";
+import { holdForInstance, refuseWhileHeld } from "@/settings/hold";
 import { sessionDuration } from "@/settings/duration";
 import { createInstanceSettings, instanceLoginSettings } from "@/settings/instance";
 import type { InstanceSettingsStore } from "@/settings/instance";
@@ -132,6 +132,7 @@ export interface InstanceConfig {
   readonly sesEndpoint?: (region: string) => string;
   /** The SNS certificate and confirmation fetches; the network unless a test gives its stand-in. */
   readonly snsFetch?: SnsFetch;
+  readonly inboxEndpoint?: string;
 }
 
 interface Entry {
@@ -346,7 +347,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         name: entry.record.name,
         mailboxFor,
         unread,
-        deliver: (raw, meta) => counted(entry, () => deliver(raw, meta)),
+        deliver: (raw, meta) =>
+          counted(entry, () => {
+            refuseWhileHeld(entry.project.db);
+            return deliver(raw, meta);
+          }),
       };
     });
   const wire = async (record: ProjectRecord) => {
@@ -881,7 +886,25 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     settings: instanceSettings.reader,
     projects: inboxes,
   };
-  const intakeService = (intake = createIntake({ ...shared, sns: snsClient }));
+  // The bounce table's own peers: no project's slug is empty. The floor, or the largest
+  // project's setting, so one install's budget is unchanged.
+  const sesLimit = must(budgets, "budgets").limit("bounce", {
+    slug: "",
+    limit: () =>
+      Math.max(
+        must(budgets, "budgets").bounceWebhookPerMinute,
+        ...entries.map((entry) => entry.project.ses.bounceLimit()),
+      ),
+    page: sesPage,
+    clientAddress: instanceClientAddress,
+  });
+  const intakeService = (intake = createIntake({
+    ...shared,
+    sns: snsClient,
+    attention,
+    limit: sesLimit,
+    endpoint: config.inboxEndpoint,
+  }));
   const pushService = (push = createPush({ ...shared, counts: intakeService.counts }));
   const inboxApp = createInboxApp(instanceApp, instanceAuth);
   registerSesRoute(sesRouter, {
@@ -899,18 +922,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       };
     },
     page: sesPage,
-    // The bounce table's own peers: no project's slug is empty. The floor, or the largest
-    // project's setting, so one install's budget is unchanged.
-    limit: must(budgets, "budgets").limit("bounce", {
-      slug: "",
-      limit: () =>
-        Math.max(
-          must(budgets, "budgets").bounceWebhookPerMinute,
-          ...entries.map((entry) => entry.project.ses.bounceLimit()),
-        ),
-      page: sesPage,
-      clientAddress: instanceClientAddress,
-    }),
+    limit: sesLimit,
     projects: sesProjects,
     servedSeveral: () => unsureOfSeveral || registered.servedSeveral(),
     logger: instanceLogger,

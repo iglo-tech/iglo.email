@@ -1,35 +1,152 @@
 import type { App } from "@/app";
 import type { SnsClient } from "@/bounces/ses";
 import type { RoutedInbox } from "@/inbox/project";
+import type { Middleware } from "@/server/context";
+import { Router } from "@/server/router";
+import { HttpError, ok } from "@/server/response";
+import { sendingHeld } from "@/settings/hold";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
+import { intakeLoops } from "@/intake/loop";
+import { checkConnection, storage } from "@/intake/s3";
+import { notification } from "@/intake/ses";
+import { intakeStore } from "@/intake/store";
+
+const messageId = (value: string) => {
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new HttpError(400, "Invalid message ID.");
+  }
+  return Number(value);
+};
 
 export function createIntake({
   app,
+  auth,
+  settings,
+  projects,
+  sns,
+  endpoint,
+  attention,
+  limit,
 }: {
   app: App;
   auth: InstanceAuth;
   settings: InstanceSettingsReader;
   projects: () => Array<RoutedInbox>;
   sns: SnsClient;
+  endpoint: string | undefined;
+  attention: (line: string) => void;
+  limit: Middleware;
 }) {
-  const count = (state: string) =>
-    Number(
-      app.db
-        .query<{ n: bigint }, [string]>("SELECT count(*) n FROM inbox_intake WHERE state=?")
-        .get(state)?.n ?? 0,
-    );
+  const store = intakeStore(app, attention);
+  const router = new Router();
+  const stop = new AbortController();
+  const enabled = () => settings.read()["inbox.enabled"] === true;
+  const held = () => stop.signal.aborted || sendingHeld(app.db);
+  const active = () => enabled() && !held();
+  const current = () => {
+    if (!enabled()) {
+      throw new HttpError(404);
+    }
+    if (held()) {
+      throw new HttpError(503, "Receiving mail is on hold.");
+    }
+    return settings.read();
+  };
+  const client = () => storage(settings.read(), endpoint, app.clock, stop.signal);
+  const loops = intakeLoops({
+    app,
+    store,
+    projects,
+    settings: () => settings.read(),
+    storage: client,
+    active,
+    attention,
+  });
+  router.route(
+    "POST",
+    "/webhooks/service/ses/inbound",
+    async ({ request }) => {
+      const notice = await notification(request, sns, current, () => app.clock.now());
+      if (notice) {
+        try {
+          store.insert(notice, "sns");
+        } catch {
+          attention("Could not save an SES inbound notice.");
+          throw new HttpError(500);
+        }
+        loops.wake();
+      }
+      return ok(true);
+    },
+    (_c, next) => {
+      current();
+      return next();
+    },
+    limit,
+  );
+  const path = "/api/instance/inbox/unrouted";
+  router.route("GET", path, ({ request, url }) => {
+    auth.authorize(request);
+    const before = url.searchParams.get("before");
+    return ok(store.list(before === null ? 0 : messageId(before)));
+  });
+  router.route("POST", path + "/:id", async ({ request, params }) => {
+    auth.authorize(request);
+    current();
+    return ok({ delivered: await loops.retry(BigInt(messageId(params.id ?? ""))) });
+  });
+  router.route("DELETE", path + "/:id", ({ request, params }) => {
+    auth.authorize(request);
+    current();
+    if (!store.discard(BigInt(messageId(params.id ?? "")))) {
+      throw new HttpError(409, "The message is no longer waiting or is being processed.");
+    }
+    loops.wake();
+    return new Response(null, { status: 204 });
+  });
+  router.route("POST", "/api/instance/inbox/check", async ({ request }) => {
+    auth.authorize(request);
+    if (held()) {
+      throw new HttpError(503, "Receiving mail is on hold.");
+    }
+    return ok(await checkConnection(client));
+  });
+  let started = false;
+  let fail: ((error: unknown) => void) | undefined;
+  function configure() {
+    if (!fail || !active()) {
+      return;
+    }
+    if (!started) {
+      started = true;
+      loops.start(fail);
+    } else {
+      loops.configure();
+    }
+  }
+  const unsubscribe = settings.subscribe((next, previous) => {
+    if (
+      Object.keys(next).some(
+        (key) =>
+          key.startsWith("inbox.") && JSON.stringify(next[key]) !== JSON.stringify(previous[key]),
+      )
+    ) {
+      configure();
+    }
+  });
   return {
-    handle: async (_request: Request, _peer: string) => new Response(null, { status: 404 }),
-    addressesChanged() {
-      app.db.run("UPDATE inbox_intake SET next_attempt_at=? WHERE state='unrouted'", [
-        app.clock.now().toISOString(),
-      ]);
+    handle: (request: Request, peer: string) => router.handle(app, request, peer),
+    addressesChanged: () => loops.addressesChanged(),
+    counts: store.counts,
+    start(onFail: (error: unknown) => void) {
+      fail = onFail;
+      configure();
     },
-    counts: () => {
-      return { waiting: count("pending"), unrouted: count("unrouted") };
+    stop() {
+      unsubscribe();
+      stop.abort();
+      return loops.stop();
     },
-    start(_fail: (error: unknown) => void) {},
-    stop: async () => {},
   };
 }

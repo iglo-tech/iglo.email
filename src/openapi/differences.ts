@@ -175,6 +175,12 @@ export const differences: Array<Difference> = [
     applies: ["/api/roles"],
   },
   {
+    area: "Inbound mail (B192b, D209)",
+    summary:
+      "The instance receives signed SES notices at /webhooks/service/ses/inbound. Only the instance admin can check S3 or list, retry and discard unrouted mail.",
+    applies: [],
+  },
+  {
     area: "Assigned-role deletion",
     summary:
       "Reject deletion of roles assigned as either user or list roles with 400 cantDeleteRole.",
