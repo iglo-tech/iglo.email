@@ -50,7 +50,7 @@ web/inbox/                    the React app, its service worker and manifest
 
 - **No shared database handles** ([14-projects](14-projects.md#3-instance-store-and-composition)): the instance reaches a project through narrow functions (`mailboxFor(address)`, `deliver(raw, meta)`, `unread(limit)`, the inbox API handler), never its `Database`.
 - **No network inside a transaction:** S3, SES, IMAP and push requests all run outside one.
-- **Loops** use `createLoop` with the injected clock, and stop and drain with the instance's or project's other loops. A project delete waits for a delivery in progress.
+- **Loops** use `createLoop` with the injected clock, and stop and drain with the instance's or project's other loops. A project delete waits for a delivery in progress, counted like a request.
 - **CPU:** parsing a 40 MB message must not stall sending. Intake and import handle one message at a time; B192a measures the longest event-loop block on a 40 MB message and moves parsing to a `Worker` if it exceeds 200 ms (`docs/perf/B192-inbox.md`).
 
 ## 3. Data model
@@ -59,32 +59,40 @@ web/inbox/                    the React app, its service worker and manifest
 
 - **`inbox_mailboxes`**: `uuid`, `address` (lowercased), `display_name`, `signature_html`, `is_default`, `catch_all_domain` (nullable, unique: takes mail to any other address at that domain), timestamps.
 - **`inbox_addresses`**: every address that receives mail, a mailbox's own and its aliases: `address` (unique), `mailbox_id`, `display_name`, `is_alias`. One table, so one address can never be both a mailbox and another mailbox's alias.
-- **`inbox_threads`**: `uuid`, `mailbox_id`, `subject`, `normalized_subject`, `snippet`, `participants_json`, `folder` (`inbox`, `archive`, `spam`, `trash`), `trashed_at`, `unread_count`, `is_starred`, `message_count`, `has_attachments`, `has_sent`, `last_message_at`, timestamps.
-- **`inbox_messages`**: `uuid`, `thread_id`, `mailbox_id`, `direction` (`inbound`, `outbound`), `status` (inbound: `received`; outbound: `draft`, `sending`, `sent`, `unknown`, `failed`, `bounced`), `status_detail`, `is_read`, `rfc_message_id` (the id recipients see), `sent_message_id` (the id we set, when SES replaced it), `ses_id`, `in_reply_to`, `references_json`, `from_address`, `from_name`, `to_json`, `cc_json`, `bcc_json`, `reply_to_json`, `subject`, `text_body`, `html_body`, `raw_file`, `raw_size`, `dedupe_key`, `auth_json` (SES's verdicts), `delivered_to`, `message_at`, timestamps. `UNIQUE (mailbox_id, dedupe_key)`.
+- **`inbox_threads`**: `uuid`, `mailbox_id`, `subject`, `normalized_subject`, `snippet`, `participants_json`, `folder` (`inbox`, `archive`, `spam`, `trash`), `trashed_at`, `unread_count`, `is_starred`, `message_count`, `has_attachments`, `has_sent`, `last_message_at`, `merged_into` (nullable), timestamps. `trashed_at` is set on entering `trash` or `spam` and cleared on leaving, so the 30 days count from then.
+- **`inbox_messages`**: `uuid`, `thread_id`, `mailbox_id`, `direction` (`inbound`, `outbound`), `status` (inbound: `received`; outbound: `draft`, `sending`, `sent`, `unknown`, `failed`, `bounced`), `status_detail`, `is_read`, `rfc_message_id` (the id recipients see), `sent_message_id` (the id we set, when SES replaced it), `ses_id`, `in_reply_to`, `references_json`, `from_address`, `from_name`, `to_json`, `cc_json`, `bcc_json`, `reply_to_json`, `subject`, `text_body`, `html_body`, `raw_file`, `raw_size`, `dedupe_key`, `auth_json` (SES's verdicts), `delivered_to`, `message_at`, `revision`, `source_message_id` and `source_kind` (what a draft replies to or forwards), `resend_draft_id`, timestamps. `UNIQUE (mailbox_id, dedupe_key)`.
+- **`inbox_contacts`**: `(mailbox_id, address)` primary key, `name`, `last_at`; kept by the store as messages are written, so completing an address never scans mail.
 - **`inbox_refs`**: `(mailbox_id, ref)` primary key, `thread_id`. Every id a message carries or refers to (section 5).
 - **`inbox_attachments`**: `uuid`, `message_id`, `filename`, `content_type`, `content_id`, `disposition`, `size`, `file`.
 - **`inbox_messages_fts`**: FTS5 (`unicode61 remove_diacritics 2`) over subject, people and text body. It indexes a text form of HTML-only messages. Kept in step with triggers.
 - **`inbox_import_jobs`**: `uuid`, `mailbox_id`, `status` (`running`, `completed`, `failed`, `cancelled`), `host`, `username`, `folders_json`, counts, `error`, timestamps. Never a password or token. A job still `running` at start becomes `failed` ("interrupted; run it again").
 
+**Permissions:** B192a adds `inbox:get`, `inbox:send` and `inbox:manage` to the permission list **and to the stored Super Admin role in 0042**. That role must match the list exactly or the project refuses to start (`src/roles/roles.ts`), so an upgrade test starts from a 0041 database.
+
 **Folders are the thread's**, as in Gmail. "Sent" lists threads with a sent message, "Drafts" lists draft messages. A composed message's thread starts in `archive`, so it shows in Sent and not in the inbox; an answer moves it to `inbox`. New mail in an archived or trashed thread moves it back to `inbox`.
 
-`dedupe_key` is the normalized `Message-ID`, or `sha256:<raw>` when there is none. A second message with the same key and different content (a sender reusing an id) is kept under `<id>#sha256:<raw>`: same id and same `Date`, `From` and `Subject` is a duplicate, anything else is not. A message one sends to oneself arrives with the id of the stored outbound message: it does not become a second row, and its thread moves to `inbox` as unread.
+**When messages join or threads merge:**
+- A message that is not spam never joins a thread in `spam`. Spam registers nothing in `inbox_refs` until "Not spam", which registers its ids and may merge it.
+- A merge, and an import into an existing thread, takes the most visible folder (`inbox`, then `archive`, then `trash`) and clears `trashed_at` unless the result is `trash`. So one deleted message never takes its conversation to the trash, whatever the order of folders.
+- The thread merged away keeps its row with `merged_into`; its uuid still opens the surviving thread, because notifications and open tabs link to it.
+
+`dedupe_key` is the normalized `Message-ID`, or `sha256:<raw>` when there is none. A second message with the same key and different content (a sender reusing an id) is kept under `<id>#sha256:<raw>`: same id and same `Date`, `From` and `Subject` is a duplicate, anything else is not. A message sent from here has the key `sent:<uuid>`, so mail one sends to oneself is two rows in one thread, the sent one and the received one, whichever is recorded first.
 
 ### 3.2 Files
 
 ```text
 projects/<slug>/inbox/<uuid>      one flat directory, immutable files named by uuid
-projects/<slug>/stage/            files being written
+projects/<slug>/stage/            files being written, named `inbox-…` (the directory is shared with subscriber queries)
 ```
 
 - Each message keeps its raw source (`raw_file`, zstd) next to its extracted attachments. The original can always be downloaded and re-read after a parser defect.
-- **Order:** write to `stage/`, fsync, rename into `inbox/`, fsync the directory, then commit the rows. A crash leaves at most files with no row, removed by a sweep at start. Deleting commits the rows first, then unlinks.
-- Trash and spam are purged after 30 days, by the retention loop, with their files.
+- **Order:** write to `stage/`, fsync, rename into `inbox/`, fsync the directory, then commit the rows. A crash leaves at most files with no row, removed by a sweep at start, before any writer runs. Deleting commits the rows first, then unlinks.
+- Trash and spam are purged after 30 days. The purge has its own loop, not a `Purge` in the retention loop, because files may be unlinked only after its transaction commits.
 - **Backup:** `backup`, `backup --verify`, restore, and a deleted project's archive include `inbox/` as they do `uploads/` (B192h). Today's backup copies uploads only, so without this a restore would lose attachments.
 
 ### 3.3 Instance database (`migrations/instance/0007_inbox.sql`)
 
-- **`inbox_intake`**: one row per received message: `ses_id` (unique), `bucket`, `object_key`, `recipients_json`, `verdicts_json`, `source` (`sns`, `sweep`), `state` (`pending`, `unrouted`, `delivered`, `done`, `failed`), `attempts`, `next_attempt_at`, `lease_until`, `error`, `received_at`, timestamps. `delivered` still has its S3 object; `done` does not.
+- **`inbox_intake`**: one row per received message: `ses_id` (unique; the object key's last segment, which equals the notice's `mail.messageId`), `bucket`, `object_key` (unique together), `recipients_json`, `verdicts_json`, `source` (`sns`, `sweep`), `state` (`pending`, `unrouted`, `delivered`, `done`, `failed`), `attempts`, `next_attempt_at`, `lease_until`, `error`, `received_at`, timestamps. `delivered` still has its S3 object; `done` does not.
 - **`push_vapid_key`**: one row: `public_key`, `private_key_jwk`, created on first use. Stored as given, like SMTP passwords; the operations guide already tells operators to protect the directory.
 - **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`.
 - **`push_outbox`**: `id`, `subscription_id`, `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
@@ -105,20 +113,21 @@ projects/<slug>/stage/            files being written
 1. The route verifies the notice, inserts the `inbox_intake` row (`ses_id` conflict: already known, `200`), commits, answers `200` and wakes the loop. An insert that fails answers `500`, so SNS retries.
 2. The loop claims a row, fetches the object (at most 40 MB, SES's own limit) and routes it: each recipient in the notice is matched, lowercased, against every project's addresses, then catch-all domains. `user+tag@` matches `user@`.
 3. For each matching mailbox it calls that project's `deliver(raw, meta)`, which is idempotent by `dedupe_key`. A message to two mailboxes is stored once in each.
-4. When every matching mailbox has it, the row becomes `delivered` in one instance transaction that also queues the push notifications (section 8).
+4. When every recipient in the notice has a mailbox and each has the message, the row becomes `delivered` in one instance transaction that also queues the push notifications (section 8).
+   If some recipients match and others do not, the matching mailboxes get it at once and the row stays `unrouted` with the rest.
 5. Only then the S3 object is deleted, and the row becomes `done`. A failed delete is retried and never undoes a delivery.
 
 SNS deduplication needs no receipt table here: `ses_id` is unique. (`bounce_receipts` exists, but per project, for bounce notices.) `done` rows are pruned after 90 days.
 
 ### 4.3 Where mail could be lost
 
-S3 is the durable queue and SNS only the bell. A **sweep** lists the bucket prefix at start and every 5 minutes and creates a row for each object without one.
+S3 is the durable queue and SNS only the bell. A **sweep** lists the bucket prefix at start and every 5 minutes and creates a row for each object without one. It skips `AMAZON_SES_SETUP_NOTIFICATION`, which SES writes when a rule is saved.
 
 | Failure | What happens |
 |---|---|
 | Server down for less than SNS's retry window | SNS retries. Its HTTPS default is 3 retries about 20 s apart; the setup guide raises it to the maximum window, 1 hour. |
 | Server down longer, topic misconfigured, SNS gives up | The object stays in S3. The sweep takes objects older than 70 minutes, so it never races a retrying SNS. |
-| Swept message | The envelope is gone with the notice, so recipients come from SES's own `Received: … for <address>` line and from `To`, `Cc` and `Delivered-To`; verdicts from SES's `X-SES-*-Verdict` and `Authentication-Results` headers, the topmost ones only. If none of our addresses is named, the row is `unrouted`. |
+| Swept message | The envelope is gone with the notice, so recipients come from SES's own `Received: … for address` line and from `To` and `Cc`; verdicts from `X-SES-Spam-Verdict`, `X-SES-Virus-Verdict` and `Authentication-Results`, read only in the block SES itself put on top, so a sender cannot forge them. A missing verdict is shown as unchecked, never as a pass. If none of our addresses is named, the row is `unrouted`; other people's addresses in `To` are ignored. |
 | S3 fetch, delivery or a project fails | Retried with backoff from 1 minute to 1 hour, without end while the object exists; an attention line after the 5th attempt. The overview shows how many messages wait. |
 | Crash after the project commit, before the instance one | The message is delivered again: `dedupe_key` makes it a no-op and the push is queued then. |
 | Disk full or a database error | The transaction rolls back, staged files are removed, the row is retried, the object stays. |
@@ -126,7 +135,7 @@ S3 is the durable queue and SNS only the bell. A **sweep** lists the bucket pref
 | Unparseable or oversized parts | Stored with what could be read; the raw source is always downloadable. A parser error is never a reason to drop or loop. |
 | Object gone before delivery | `failed`, with an attention line naming the SES id. |
 | Bucket lifecycle rule | A backstop only, 30 days, longer than any plausible outage. Rows older than 7 days that still wait are attention lines. |
-| A restored copy of the instance | While the restore hold is on ([D67](09-decisions.md)) neither the loop nor the sweep runs, so a test restore never consumes production mail. The route answers `503`. |
+| A restored copy of the instance | While the restore hold is on ([D67](09-decisions.md)) neither the loop, the sweep nor the push loop runs, so a test restore never consumes production mail or notifies the owner's phone. The route answers `503`. |
 
 Known limit: a swept message sent to several addresses where one was only in `Bcc` reaches the named addresses only.
 
@@ -143,23 +152,25 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 
 **SES replaces the `Message-ID` header of every message it accepts** ([header fields](https://docs.aws.amazon.com/ses/latest/dg/header-fields.html)). Recipients see `<ses-id@email.amazonses.com>` in us-east-1 and `<ses-id@REGION.amazonses.com>` elsewhere; the id is in the SMTP reply (`250 Ok <ses-id>`). An answer therefore refers to an id we never set.
 
-- The emailer's `Outcome` gains the final SMTP reply. When the server is an SES endpoint, the id recipients see is built from it and stored as `rfc_message_id`; ours moves to `sent_message_id`. With another server ours stays.
+- The emailer's `Outcome` gains the final SMTP reply and the host of the server it used. When that is an SES endpoint, the id recipients see is built from it and stored as `rfc_message_id`; ours moves to `sent_message_id`. With another server ours stays.
 - Every id is registered in `inbox_refs`. An id at `amazonses.com` or a subdomain is registered and looked up as `ses:<local part>`, so the region form does not matter.
-- If the reply was lost (`unknown`), SES's Send or Delivery notice, which carries both ids, settles it.
+- If the reply was lost (`unknown`), SES's Send or Delivery notice settles it: it carries SES's id and, unless its headers were truncated, ours.
 - Our own replies put the visible ids in `In-Reply-To` and `References`.
 
-**Matching**, within one mailbox: any of the message's own id, `In-Reply-To` and `References` found in `inbox_refs` names the thread. Because references are registered too, an older message that arrives or is imported later joins the thread its answer created. When the ids name several threads they are merged into the oldest.
+**Matching**, within one mailbox: any of the message's own id, `In-Reply-To` and `References` found in `inbox_refs` names the thread. Because references are registered too, an older message that arrives or is imported later joins the thread its answer created. When the ids name several threads they are merged into the oldest. This also happens when an id becomes known later: storing the id SES gave a sent message joins a thread its answer or its own copy already started. At most 100 references are read per message.
 
 **Subject fallback** only for a message with a reply prefix (`Re:`, `Odp:`, `AW:` and the like) whose references matched nothing: the newest thread with the same normalized subject and the same correspondent, active in the last 30 days. Plain equal subjects ("Invoice") never merge.
 
 ## 6. Sending 1:1 mail
 
-- **Identity:** any of the project's inbox addresses. A reply defaults to the address the message was delivered to.
+- **Identity:** any of the project's inbox addresses. A reply defaults to the address the message was delivered to, without a `+tag`, or to the mailbox's own address for catch-all mail.
 - **Flow:** the draft row becomes `sending` in a transaction, then the message goes out on the dispatcher's transactional class, then the outcome is stored: `sent`, `failed` (nothing was accepted: the user can send again) or `unknown` (it may have been accepted). `unknown` is **never retried by itself**; the thread says so and offers "Send again". A `sending` row found at start becomes `unknown`. Saving before sending means a crash cannot lose the record of a message that went out.
-- **Idempotency:** a draft is sent once. A second request for the same draft gets the first one's result.
-- **Recipients:** every `To`, `Cc` and `Bcc` passes the project's address policy ([D206](09-decisions.md#d206-address-validation-one-policy-for-every-project-instance-wide-rules-b186-owner-request-2026-12-13)), instance checks only (`skipReason`), and a refusal names the address and the reason before anything is sent. The subscriber blocklist does **not** apply: someone who left a newsletter can still be answered. So 1:1 pushes pass their own copy policy instead of the project's `copyAllowed`. At most 50 recipients.
-- **Bounces:** the project's SES notice handling claims the ids of its 1:1 messages. A hard bounce marks the message `bounced` with SES's reason, moves the thread to the inbox as unread and sends a push. It is not a subscriber bounce.
-- **Limits:** 25 MB of attachments (SES accepts 40 MB after encoding), through the existing attachment budget.
+- **Idempotency:** a draft is sent once. A second request for the same draft gets the first one's state, also while it is `sending`. A refusal before sending (an address, the hold, a limit) leaves it a draft.
+- **Partly refused:** when the server accepts some recipients and refuses others, the message is `sent` and names the refused ones in the thread.
+- **Send again** (`failed`, `unknown`, `bounced`): `POST /messages/:uuid/resend` copies the message into a new draft with its own ids and attachments, which is then sent like any other. Repeating the call returns the same draft, so a retried request can never send twice.
+- **Recipients:** every `To`, `Cc` and `Bcc` passes the project's address policy ([D206](09-decisions.md#d206-address-validation-one-policy-for-every-project-instance-wide-rules-b186-owner-request-2026-12-13)), instance checks only (`skipReason`), and a refusal names the address and the reason before anything is sent. The subscriber blocklist does **not** apply: someone who left a newsletter can still be answered. So the dispatcher's sender takes a copy policy per push. `Cc` and `Bcc` go to the emailer as parsed address objects, because it splits header text on commas and a name such as "Kowalski, Jan" would break. An address refused for an earlier complaint or bounce names the instance address rule that would allow it. At most 50 recipients.
+- **Bounces:** the SES route asks each project whether it claims our id or SES's (`mail.messageId`; long threads truncate the headers, so ours can be missing). A claimed notice goes to the inbox **before** the bounce store sees it. A hard bounce marks the message `bounced` with SES's reason, moves the thread to the inbox as unread and queues a push. It is not a subscriber bounce. A crash between the project's commit and the instance's can lose that push, never the state in the thread.
+- **Limits:** 25 MB of attachments through the existing attachment budget, and the built message must stay under SES's 40 MB. A long `References` chain is cut to its first and latest ids.
 - No open or click tracking, no unsubscribe headers. While the restore hold is on, sending is refused with its reason.
 - Newsletters should use a subdomain (`news.example.com`) so campaigns do not affect the reputation of business mail.
 
@@ -172,7 +183,10 @@ One set of handlers (`src/inbox/api.ts`), mounted twice:
 | `/api/inbox/*` on the project's host | API users, project users, MCP | the project's, with `inbox:get`, `inbox:send`, `inbox:manage` |
 | `/api/instance/inbox/projects/:slug/*` on the instance host | the app | the instance session, with its CSRF token |
 
-The instance hands the request to that project's handler; the handler only ever sees its own project's store. JSON answers use the `{ "data": … }` envelope and existing error shape. Lists use a cursor (`before`), not page numbers. The shapes are `src/inbox/types.ts`; `src/openapi` documents them.
+The instance hands the request to that project's handler; the handler only ever sees its own project's store. These calls count as the project's requests, so a project delete drains them like its own.
+
+**Only the instance mount adds or changes the addresses that receive mail** (mailboxes, aliases, catch-alls), and it refuses one another project holds. Otherwise a token for project B could claim an address of project A and read its mail. On the project mount those calls are `403`; `inbox:manage` there covers names, signatures, deleting and import.
+ JSON answers use the `{ "data": … }` envelope and existing error shape. Lists use a cursor (`before`), not page numbers. The shapes are `src/inbox/types.ts`; `src/openapi` documents them.
 
 | Method and path | Does |
 |---|---|
@@ -186,7 +200,7 @@ The instance hands the request to that project's handler; the handler only ever 
 | `GET /messages/:uuid/raw`, `GET /attachments/:uuid` | downloads, streamed |
 | `POST /drafts`, `PUT/DELETE /drafts/:uuid` | `{ mailbox, from, to, cc, bcc, subject, html, reply_to_message?, forward_message?, revision }`; a stale `revision` is `409` |
 | `POST /drafts/:uuid/attachments`, `DELETE /drafts/:uuid/attachments/:uuid` | multipart, one file per request. A forward copies the original's attachments |
-| `POST /drafts/:uuid/send` | section 6 |
+| `POST /drafts/:uuid/send`, `POST /messages/:uuid/resend` | section 6 |
 | `GET /contacts?q=` | addresses from the mailbox's own mail, most recent first |
 | `POST /import/imap`, `GET /import/jobs`, `GET /import/jobs/:uuid`, `DELETE /import/jobs/:uuid` | section 10 |
 
@@ -201,16 +215,17 @@ Service workers, push subscriptions, cookies and installed apps all belong to on
 - On a project's own host `/inbox` redirects to `/inbox/<slug>/` on the instance host. Data stays separate per project; only the app is shared. Project users without the instance account have the API in Phase 1, not the app.
 - **Manifest** `/inbox/manifest.webmanifest`: `id` and `start_url` `/inbox/`, `scope` `/`, `display: standalone`, PNG icons 192, 512 and maskable, `apple-touch-icon`. The scope is `/` so that the sign-in page, outside `/inbox/`, stays in the app and shares its cookies.
 - **Service worker** `/inbox/sw.js`, scope `/inbox/`, `Cache-Control: no-cache`: `push`, `notificationclick` and `pushsubscriptionchange`. It caches no mail.
-- Signing in returns to the thread the notification named.
+- The manifest, `sw.js`, icons and bundles are served without a session, because browsers fetch them without cookies and a redirect breaks worker updates. Every other `/inbox/` page redirects to the instance sign-in, which returns to the thread the notification named.
 
 **Overview:** `GET /api/instance/inbox/summary` gives the unread total, the count per project, the newest unread threads across projects, messages waiting and `unrouted` ones. The app's start page and the instance admin's Projects page show it.
 
 **Push:**
 - Notified: new inbound mail in the inbox, and a bounce of one's own message. Not spam, not imports.
-- `push_outbox` rows are written with the intake state change, so a crash cannot lose a notification. The loop encrypts (RFC 8291, `aes128gcm`), signs (VAPID, RFC 8292) and posts straight to the browser vendor's endpoint: `TTL` 1 day, `Urgency: high`, 10 s timeout. `429` and `5xx` retry with backoff until `expires_at`, honouring `Retry-After`; `404` and `410` delete the subscription. `401` and `403` are attention lines.
+- `push_outbox` rows are written with the intake state change, so a crash cannot lose a notification. The loop encrypts (RFC 8291, `aes128gcm`), signs (VAPID, RFC 8292, `sub` the instance's `https:` URL) and posts straight to the browser vendor's endpoint: `TTL` 1 day, `Urgency: high`, 10 s timeout. `429` and `5xx` retry with backoff until `expires_at`, honouring `Retry-After`; `404` and `410` delete the subscription. `401` and `403` are attention lines.
 - The payload is `{ id, title, body, url, tag, badge }`: sender, subject, a short preview, and an app path. The `tag` is the message uuid, so a repeat replaces instead of doubling. The worker always shows a notification, since iOS revokes a subscription that receives silent pushes, and sets the app badge.
 - An endpoint must be a public `https:` address (the existing private-address guard, checked when connecting; no redirects).
 - `GET /api/instance/push/key`, `GET/POST /api/instance/push/subscriptions`, `DELETE …/:uuid`, `POST …/:uuid/test`. The app re-sends its subscription at each start, so a rotated one heals.
+- While reading, the badge follows the unread count and clears at zero.
 - iOS needs 16.4 or newer and "Add to Home Screen"; the app explains this when opened in Safari.
 
 ## 9. Showing email safely
@@ -221,22 +236,22 @@ Email HTML is hostile. Independent layers, any one of which holds alone against 
    `Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-…'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`, plus `Referrer-Policy: no-referrer`, `nosniff` and `no-store`.
 2. **An opaque origin.** `sandbox` without `allow-same-origin`, in the header and on the iframe, so also when the URL is opened directly. The document can never read our cookies, storage or API.
 3. **One script, ours.** `allow-scripts` with a per-response random nonce admits only the script that reports the document's height with `postMessage`. The app accepts it only from that frame's window, as a bounded number.
-4. **Sanitizing.** `HTMLRewriter` removes scripts, event handlers, frames, objects, forms, `base`, `link` and `meta`, and gives links `target="_blank" rel="noopener noreferrer"` and only `http`, `https`, `mailto` and `tel`.
+4. **Sanitizing.** `HTMLRewriter` removes scripts, event handlers, frames, objects, forms, `base`, `link`, `meta`, `svg`, `math`, `template`, and elements it reads as raw text (`noscript`, `noembed`, `noframes`, `xmp`, `plaintext`, `textarea`, `title`), and gives links `target="_blank" rel="noopener noreferrer"` and only `http`, `https`, `mailto` and `tel`.
 
 - **Remote images are blocked by the policy**, not by rewriting, which covers CSS too. "Show images" reloads with `images=1`, which adds `https:` to `img-src`. It is per message and never remembered.
 - **Inline `cid:` images:** the frame has an opaque origin, so its requests carry no session cookie and an authenticated URL would fail. The server writes them into the document as `data:` images (raster types only, up to 10 MB together; the rest stay ordinary attachments).
-- **The composer** is in the app's origin, so quoted mail is the dangerous path: `quote` is sanitized on the server, and the app runs DOMPurify over it before TipTap parses it. Quoted remote images are dropped.
+- **The composer** is in the app's origin, so any HTML it loads is dangerous: quoted mail, and also drafts and signatures, which a project's API token can write. All three are sanitized on the server when stored or served, and again with DOMPurify before TipTap parses them. Their remote images are dropped.
 - **Attachments:** `Content-Disposition: attachment`, `nosniff`, `Content-Security-Policy: sandbox`, `application/octet-stream` for everything except images, PDF and plain text. Nothing is shown inline as HTML or SVG.
 - Senders' names, subjects and filenames are plain text everywhere, with control and bidirectional override characters removed.
-- The app itself is served with `script-src 'self'`, no `unsafe-inline` scripts, and `frame-ancestors 'none'`.
+- The app itself is served with `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
 
 ## 10. One-off IMAP importer
 
-- `POST /api/inbox/import/imap` (`inbox:manage`), MCP tools `inbox_import_imap` and `inbox_import_status`, and `iglo.email inbox import-imap --project <slug> --mailbox <address> --host <host> --user <user>` with the password from `IMAP_PASSWORD` or a prompt, never an argument. The CLI calls the running server's API, because one process owns the data directory.
-- `imapflow` over TLS on 993, certificate checked, private addresses refused unless the setting allows them. The password lives in memory for the job; imapflow's logger is off; errors are mapped to fixed texts, so no server reply or credential reaches a log, a row or an API answer.
+- `POST /api/inbox/import/imap` (`inbox:manage`), MCP tools `inbox_import_imap` and `inbox_import_status`, and `iglo.email inbox import-imap --url <project url> --mailbox <address> --host <host> --user <user>` with the password from `IMAP_PASSWORD` or a prompt, never an argument. One process owns the data directory, so the CLI is a client of the running server: `--url` is the project's root URL and `IGLO_API_TOKEN` an API user's `name:token` with `inbox:manage`. `--project` is not needed, since the host names it.
+- `imapflow` over TLS on 993, certificate checked, private addresses refused as for webhooks (`webhooks.block_private_addresses`). The password lives in memory for the job; imapflow's logger is off; errors are mapped to fixed texts, so no server reply or credential reaches a log, a row or an API answer.
 - **Folders** by special use: inbox, sent, archive and trash. Others go to `archive`. Junk, drafts and Gmail's "All Mail" are skipped unless chosen; "All Mail" is read last and adds only what no other folder had.
 - One message at a time through the same parser, threading and `dedupe_key` as SES mail, so a second run adds nothing. Sent-folder mail becomes `outbound`, `sent`. The date is the message's own `Date`, or the server's internal date when that is missing or absurd. `\Seen` and `\Flagged` are kept. No push. Read-only: the source mailbox is opened with `EXAMINE`, and nothing there changes.
-- A message that fails is counted, with its folder and UID, and the job goes on. A lost connection is retried. One job per project at a time; it can be cancelled.
+- A message that fails is counted, with its folder and UID, and the job goes on. A lost connection is retried. One job per project at a time; it can be cancelled, and its mailbox cannot be deleted meanwhile. The subject fallback's 30 days count from the message's own date.
 
 ## 11. The app (`web/inbox/`)
 
@@ -259,15 +274,15 @@ Email HTML is hostile. Independent layers, any one of which holds alone against 
 
 ## 13. Tasks
 
-One PR each. B192a first; then b, c, d, e, f and h in parallel; g last.
+One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a also lands the shared seams**, so the parallel tasks fill in their own files instead of all editing `compose.ts` and `instance.ts`: the `inbox` member of `Project` with start, stop and recovery hooks; the dispatch points for `/inbox/`, push, intake and the inbox mount; the permissions; the `inbox.*` keys; the CLI entry; and `enqueuePush(db, …)`, which writes `push_outbox` inside the caller's transaction (b and c call it, e sends the rows). MCP tools are generated from the OpenAPI document, so c excludes the inbox operations there (Phase 2) and d leaves its two in.
 
 | Task | Scope | Owns |
 |---|---|---|
-| **B192a** | Both migrations, `types.ts`, store, files, MIME, threading, `deliver`, search, purge; parse measurement | `migrations/0042_inbox.sql`, `migrations/instance/0007_inbox.sql`, `src/inbox/{types,store,files,mime,threading,deliver}.ts` |
+| **B192a** | Both migrations, `types.ts`, store, files, MIME, threading, `deliver`, search, contacts, purge loop; permissions and their role upgrade; the shared seams; parse measurement | `migrations/0042_inbox.sql`, `migrations/instance/0007_inbox.sql`, `src/inbox/{types,store,files,mime,threading,deliver}.ts` |
 | **B192b** | SNS route, S3, routing, loop, sweep, verdicts, unrouted, settings with their admin fields | `src/intake/*`, `inbox.*` settings |
-| **B192c** | HTTP API on both mounts, permissions, `render.ts`, 1:1 sending, SMTP reply in `Outcome`, bounce claims, OpenAPI | `src/inbox/{api,send,render}.ts` |
-| **B192d** | IMAP importer: API, MCP, CLI | `src/inbox/imap-import.ts` |
-| **B192e** | VAPID, encryption, push loop and routes, summary, service worker and manifest | `src/push/*`, `web/inbox/{sw.ts,manifest}` |
-| **B192f** | The app and its build, `/inbox/` serving and redirects, browser checks | `web/inbox/*`, `scripts/assets-build.ts` |
+| **B192c** | HTTP API on both mounts, permissions, `render.ts`, 1:1 sending, SMTP reply in `Outcome`, bounce claims, OpenAPI | `src/inbox/{api,send,render}.ts`, `src/messaging/{email,dispatcher}.ts`, `src/bounces/ses-route.ts` |
+| **B192d** | IMAP importer: API, MCP, CLI | `src/inbox/{imap-import,import-routes}.ts`, the CLI command |
+| **B192e** | VAPID, encryption, push loop and routes, summary and its part of the admin Projects page | `src/push/*`, the `/api/instance/push` and summary routes |
+| **B192f** | The app with its service worker and manifest, its build, `/inbox/` serving and redirects, browser checks | `web/inbox/*`, `scripts/assets-build.ts` |
 | **B192h** | `inbox/` in backup, verify, restore and the deleted-project archive | `src/backup/*`, `src/projects/deleted.ts` |
 | **B192g** | Setup guide, compiled-binary end-to-end test, final documentation | `docs/operations.md`, `test/e2e` |

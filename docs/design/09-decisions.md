@@ -3054,7 +3054,8 @@ Corrects the plan of [D208](#d208-business-inbox-11-mail-pwa-web-push-and-react-
 - **Email is shown as a separate document with its policy in a response header**, at an opaque origin; inline images are embedded, because requests from that origin carry no cookie. The `csp` iframe attribute is Chromium-only and not used.
 - **SES's verdicts fill a spam folder.** No own filter.
 - **1:1 mail is recorded before it is sent**, its bounces appear in the thread, and the subscriber blocklist does not apply to it; the instance's address policy does.
-- **Backups include mail files** (new task B192h), and a held restore consumes no mail.
+- **Only the instance adds receiving addresses.** A project's API token could otherwise claim another project's address and read its mail.
+- **Backups include mail files** (new task B192h), and a held restore consumes no mail and sends no push.
 - **Dependencies** beyond D208's list, browser bundle or build only: `@cloudflare/kumo`, `@phosphor-icons/react`, `react-router` (MIT, what the adopted UI is built from) and `bun-plugin-tailwind` (MIT).
 - **Considered:**
   - *SQS between SNS and us.* It would keep the envelope through long outages, but adds a second AWS consumer path for a case the sweep already recovers.
