@@ -39,6 +39,7 @@ export interface LifecycleFixture {
 export async function openLifecycle(
   clock: Clock,
   options: {
+    transports?: Pick<InstanceConfig, "snsFetch" | "inboxEndpoint">;
     dataDir?: string;
     before?: (dataDir: string) => void;
     pushTransport?: InstanceConfig["pushTransport"];
@@ -49,6 +50,7 @@ export async function openLifecycle(
   options.before?.(dataDir);
   const instance = await openInstance(
     {
+      ...options.transports,
       dataDir,
       rootUrl: `http://${PRIMARY}`,
       listen: { host: PRIMARY, port: 0 },

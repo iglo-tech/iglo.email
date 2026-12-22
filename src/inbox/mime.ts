@@ -1,7 +1,9 @@
 import { isArrayBuffer } from "node:util/types";
 import PostalMime, { decodeWords } from "postal-mime";
 import type { Address as MimeAddress } from "postal-mime";
+import { visibleTokens } from "@/inbox/recipient-scan";
 import type { Address } from "@/inbox/types";
+import { asciiAddress } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
 const MAX_BODY = 1024 * 1024;
@@ -12,6 +14,22 @@ export function plain(value: string) {
 export function normalize(value: string) {
   return plain(value).toLowerCase();
 }
+export function routingAddress(value: string) {
+  // Only an @ outside quoted words separates the local part from the domain.
+  const quoted =
+    value.includes('"') && /^((?:[^@"\\]|"(?:[^"\\]|\\.)*")+)@([^@"]+)$/.exec(value.trim());
+  if (quoted && quoted[1] && quoted[2]) {
+    const local = quoted[1];
+    const bare = local.replaceAll(/\\(.)|"/g, "$1");
+    const atom =
+      /^[a-z0-9!#$%&'*+/=?^_`{|}~.-]+$/i.test(bare) &&
+      !bare.startsWith(".") &&
+      !bare.endsWith(".") &&
+      !bare.includes("..");
+    return asciiAddress((atom ? bare.toLowerCase() : local) + "@" + normalize(quoted[2]));
+  }
+  return asciiAddress(normalize(value));
+}
 export function cleanAddress({ name, address }: Address): Address {
   return { name: plain(name).slice(0, 512), address: normalize(address).slice(0, 512) };
 }
@@ -21,6 +39,7 @@ function addresses(list: Array<MimeAddress> = []) {
     .slice(0, 250)
     .map(cleanAddress);
 }
+
 export function snippet(text: string) {
   return plain(text.slice(0, 1024).replaceAll(/\s+/gu, " ")).slice(0, 200);
 }
@@ -68,6 +87,7 @@ export interface Part {
 export interface ParsedMail {
   identity: string | null;
   from: Address;
+  visibleRecipients?: Array<string>;
   to: Array<Address>;
   cc: Array<Address>;
   bcc: Array<Address>;
@@ -130,8 +150,8 @@ export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
   return { ...mail, failed: true };
 }
 
-export async function parseMime(raw: Uint8Array) {
-  return parse(raw, false);
+export async function parseMime(raw: Uint8Array, routing = false) {
+  return parse(raw, false, routing);
 }
 
 function contentHash(content: ArrayBuffer, text: boolean, root: boolean) {
@@ -250,7 +270,7 @@ function leafDigests(parser: PostalMime) {
   return "root" in parser && visit(parser.root, true) && parts.length ? parts : null;
 }
 
-async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail> {
+async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Promise<ParsedMail> {
   if (raw.length > MAX_RAW) {
     throw new RangeError("Message too large");
   }
@@ -258,7 +278,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
     const parser = new PostalMime({
       forceRfc822Attachments: true,
       maxNestingDepth: 32,
-      maxHeadersSize: 256 * 1024,
+      maxHeadersSize: routing ? MAX_RAW : 256 * 1024,
       maxPartCount: 512,
     });
     const mail = await parser.parse(raw);
@@ -293,7 +313,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
           ? new TextEncoder().encode(a.content)
           : new Uint8Array(a.content),
     }));
-    return {
+    const result: ParsedMail = {
       identity,
       from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },
       to: addresses(mail.to),
@@ -311,6 +331,16 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
       failed: !mail.headers.length,
       truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > MAX_BODY,
     };
+    if (routing) {
+      const found = new Set<string>();
+      // PostalMime can shorten an obsolete local part or join two addresses
+      // after an unmatched '<'. Its display list must not add recipients.
+      for (const token of visibleTokens(raw)) {
+        found.add(routingAddress(token));
+      }
+      result.visibleRecipients = [...found];
+    }
+    return result;
   } catch {
     if (!headersOnly) {
       return failedMail(raw);

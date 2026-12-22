@@ -152,7 +152,7 @@ export function createSesProject(deps: {
 }
 
 /** The body, up to SNS's own message limit; a larger one is refused before it is parsed. */
-const readSns = async (request: Request) => {
+export const readSns = async (request: Request) => {
   if (Number(request.headers.get("content-length")) > SES_BODY_LIMIT) {
     throw new HttpError(413);
   }
