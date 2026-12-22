@@ -3015,10 +3015,9 @@ Audit pass 5 (on 2e0172db) approved the sources and found two minor defects outs
   - *An account-level alert.* Needs an instance webhook, which does not exist; per-project alerts already fire before the account's rate crosses.
 - **Measurements:** `docs/perf/B191-ses-events.md`.
 
-
 ## D208. Business inbox, 1:1 mail, PWA Web Push and React SPA shell (owner, 2026-12-21)
 
-Directed by the owner on 2026-12-02 / 2026-12-21. Amends [D89](#d89-narrow-complete-product-scope-owner-2026-11-07) and [01-scope.md](01-scope.md). Design: [16-inbox.md](16-inbox.md).
+Directed by the owner on 2026-12-02 / 2026-12-21. Details corrected by [D209](#d209-inbox-design-corrections-before-coding-lead-2026-12-22) (no inline SNS payloads, the app on the instance host only). Amends [D89](#d89-narrow-complete-product-scope-owner-2026-11-07) and [01-scope.md](01-scope.md). Design: [16-inbox.md](16-inbox.md).
 
 - **Decision:** widen `iglo.email` into a single self-hosted business email platform (newsletters, lists, sequences, transactional mail, **plus** receiving mail, inbox and 1:1 sending) in the same repository and the same compiled Bun + SQLite executable.
 - **Transport (SES first, adapter boundary):**
@@ -3043,3 +3042,21 @@ Directed by the owner on 2026-12-02 / 2026-12-21. Amends [D89](#d89-narrow-compl
   - *Instance-wide unified mailbox DB.* Breaks D142 project isolation and complicates subscriber/sequence linking and project deletion.
   - *Alpine + Oat inbox UI.* Poor ergonomics for rich email threading, composer and mobile PWA, and invests further in a legacy UI stack.
 
+## D209. Inbox design corrections before coding (lead, 2026-12-22)
+
+Corrects the plan of [D208](#d208-business-inbox-11-mail-pwa-web-push-and-react-spa-shell-owner-2026-12-21) after checking it against AWS's documentation, browser behaviour and this code. The owner's decisions in D208 stand. Design: [16-inbox.md](16-inbox.md).
+
+- **S3 is the durable queue; SNS is only the bell.** SNS drops an HTTPS notice after at most one hour of retries, so mail that arrived during a longer outage would have stayed unseen in S3 until the lifecycle rule deleted it. An `inbox_intake` row is committed before SNS is answered, and a sweep of the bucket finds what SNS lost. The object is deleted only after every matching mailbox has committed.
+- **No inline SNS payloads.** That SES action bounces mail over 150 KB and keeps no copy. One path, through S3.
+- **Unknown recipients are held and shown**, not answered `200` and forgotten.
+- **Threads follow the id SES assigns.** SES replaces our `Message-ID`. The visible id comes from the SMTP reply and is matched by its local part, so the region's domain form does not matter. Equal subjects alone never merge threads.
+- **The app lives on the instance host only.** Installed apps, push subscriptions and cookies are per origin. One origin gives one install, one sign-in, one subscription, and taps that stay in the app. Project hosts redirect there. Data isolation is unchanged. Project users without the instance account get the web app in Phase 2.
+- **Email is shown as a separate document with its policy in a response header**, at an opaque origin; inline images are embedded, because requests from that origin carry no cookie. The `csp` iframe attribute is Chromium-only and not used.
+- **SES's verdicts fill a spam folder.** No own filter.
+- **1:1 mail is recorded before it is sent**, its bounces appear in the thread, and the subscriber blocklist does not apply to it; the instance's address policy does.
+- **Backups include mail files** (new task B192h), and a held restore consumes no mail.
+- **Dependencies** beyond D208's list, browser bundle or build only: `@cloudflare/kumo`, `@phosphor-icons/react`, `react-router` (MIT, what the adopted UI is built from) and `bun-plugin-tailwind` (MIT).
+- **Considered:**
+  - *SQS between SNS and us.* It would keep the envelope through long outages, but adds a second AWS consumer path for a case the sweep already recovers.
+  - *An app per project host with several subscriptions.* The owner would install and sign in once per project.
+  - *`allow-same-origin` without scripts in the mail frame.* Simple sizing and working cookies, but one missed script would run in our origin.
