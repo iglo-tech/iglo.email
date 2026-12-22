@@ -59,6 +59,37 @@ test("0041 roles upgrade on project start, repeated migration preserves custom r
   }
 });
 
+test("0042 fills each missing inbox grant without duplicating an existing one", async () => {
+  const clock = new TestClock();
+  for (const grant of permissions.filter((p) => p.startsWith("inbox:"))) {
+    const f = await openLifecycle(clock, {
+      before(root) {
+        const dir = projectDirectory(root, "main");
+        const db = openDatabase(dir);
+        runMigrations(db, dir, clock, productionMigrations.slice(0, 41));
+        const lists = createListReferences(db);
+        const roles = createRoles(db, lists);
+        roles.createUserRole(
+          "Super Admin",
+          permissions.filter((p) => !p.startsWith("inbox:") || p === grant),
+          clock.now().toISOString(),
+        );
+        runMigrations(db, dir, clock, productionMigrations);
+        db.run("PRAGMA user_version=41");
+        runMigrations(db, dir, clock, productionMigrations);
+        try {
+          expect(roles.primordial(clock.now().toISOString())).toBe(1n);
+        } finally {
+          roles.close();
+          lists.close();
+          db.close();
+        }
+      },
+    });
+    await f.close();
+  }
+});
+
 test("project isolation and a cut delivery fails without recreating the deleted directory", async () => {
   const clock = new TestClock();
   const f = await openLifecycle(clock);
