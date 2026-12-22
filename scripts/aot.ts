@@ -61,7 +61,15 @@ if (import.meta.main) {
   }
   const binary = await compiler(arch);
   const output = Bun.argv[2] ? `dist/iglo.email-${arch}` : "dist/iglo.email";
-  const args = ["build", "--compile", "--aot", "./src/main.ts", "--outfile", output];
+  const args = [
+    "build",
+    "--compile",
+    "--aot",
+    "./src/main.ts",
+    "./src/inbox/mime-worker.ts",
+    "--outfile",
+    output,
+  ];
   if (arch === process.arch) {
     await $`${binary} ${args}`;
   } else {

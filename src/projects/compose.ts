@@ -18,6 +18,9 @@ import { createSourceLogger } from "@/projects/logger";
 import { createTranslation } from "@/i18n/i18n";
 import { createClientAddress } from "@/server/client-address";
 import type { Router } from "@/server/router";
+import { createProjectInbox } from "@/inbox/project";
+import type { ProjectInbox } from "@/inbox/project";
+import type { InstanceAccess } from "@/inbox/api";
 import { createRouter } from "@/server/server";
 import type { IngestionHealth, RoutedServer } from "@/server/server";
 import { createListStore } from "@/lists/store";
@@ -143,6 +146,7 @@ import { registerMcpRoutes } from "@/mcp/routes";
  * budget here is one budget for the process, never one per project (invariant 7).
  */
 export interface ProjectServices {
+  readonly inbox?: InstanceAccess;
   readonly clock: Clock;
   readonly budgets: InstanceBudgets;
   /**
@@ -246,6 +250,7 @@ export interface ProjectDeliverability {
 
 /** A wired project. main() binds `router` on `app`, then calls start(), then stop() and close(). */
 export interface Project {
+  readonly inbox: ProjectInbox;
   readonly app: App;
   readonly db: Database;
   readonly router: Router;
@@ -357,6 +362,7 @@ export async function createProject(
   let summaryRefresh: ReturnType<typeof createSummaryRefresh> | undefined;
   let analyticsPurge: ReturnType<typeof createAnalyticsPurge> | undefined;
   let maintenance: ReturnType<typeof registerMaintenanceRoutes> | undefined;
+  let inbox: ProjectInbox | undefined;
   let importer: ReturnType<typeof createImporter> | undefined;
   let notifier: ReturnType<typeof createAdminNotifier> | undefined;
   // Read by the routes below, so it exists before them; requests only arrive after the bind.
@@ -378,6 +384,7 @@ export async function createProject(
     enrollments?.onDue(() => {});
     // D173: the source stream writes subscribers and enrollments, so it stops before any store.
     await sourceRecords?.stop();
+    await inbox?.stop().catch(() => {});
     await importer?.close();
     await maintenance?.close();
     const running = runner?.stop();
@@ -1319,12 +1326,24 @@ export async function createProject(
         };
       },
     });
+    inbox = await createProjectInbox({
+      app,
+      router,
+      auth,
+      sender,
+      policy: addressPolicy,
+      slug: options.slug,
+      settings: services.settings,
+      instance: services.inbox,
+    });
+    const projectInbox = inbox;
     return {
+      inbox,
       app,
       db,
       router,
       capacity: source,
-      ses: must(ses, "ses"),
+      ses: { ...must(ses, "ses"), inbox: projectInbox.ses },
       deliverability: {
         totals: (range) => must(deliverabilityStore, "deliverability").totals(range),
         window: (range) => must(deliverabilityStore, "deliverability").window(range),
@@ -1358,6 +1377,8 @@ export async function createProject(
           fail(new Error("Summary refresh failed")),
         );
         try {
+          projectInbox.recover();
+          projectInbox.start(fail);
           must(outbox, "outbox").start();
           must(runner, "runner").start();
           must(signups, "signups").start();
@@ -1400,6 +1421,7 @@ export async function createProject(
         const readerClose = must(analyticsReader, "analyticsReader").close();
         const messagingClose = must(sender, "sender").close();
         return [
+          projectInbox.stop(),
           importStop,
           recordsStop,
           maintenanceStop,

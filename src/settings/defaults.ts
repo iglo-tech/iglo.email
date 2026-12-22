@@ -42,6 +42,13 @@ export const defaults = {
   "messaging.max_send_rate": 14,
   // Native (B139, D154): the SES account's API access, an instance key. Validated, the secret masked,
   // stored; no sender reads them yet (B145, B142). Empty is none.
+  "inbox.enabled": false,
+  "inbox.ses_topic_arns": [],
+  "inbox.s3_bucket": "",
+  "inbox.s3_prefix": "",
+  "inbox.s3_region": "",
+  "inbox.s3_access_key": "",
+  "inbox.s3_secret_key": "",
   "ses.api_region": "",
   "ses.api_access_key_id": "",
   "ses.api_secret_access_key": "",

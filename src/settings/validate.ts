@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { validateAbsoluteUrl } from "@/config/bootstrap";
 import { validateDKIM } from "@/settings/dkim";
 import { validTrustedURL } from "@/settings/url";
@@ -114,6 +115,7 @@ const arrays = new Set([
   "security.trusted_urls",
   "security.trusted_proxies",
   "bounce.ses_topic_arns",
+  "inbox.ses_topic_arns",
   "upload.extensions",
   "smtp",
   "messengers",
@@ -138,6 +140,7 @@ const strings = new Set([
   "security.trusted_urls",
   "security.trusted_proxies",
   "bounce.ses_topic_arns",
+  "inbox.ses_topic_arns",
   "upload.extensions",
 ]);
 for (const key of strings) {
@@ -772,15 +775,44 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   next["sources.private_hosts"] = normalizePrivateHosts(next);
   // B186 (D206): the address validation keys; each refusal names the key and the entry.
   Object.assign(next, normalizeValidationSettings(next, fail));
-  next["bounce.ses_topic_arns"] = next["bounce.ses_topic_arns"]
-    .map((v: string) => trimSpace(v ?? ""))
-    .filter(Boolean);
-  if (next["bounce.ses_topic_arns"].length > 100) {
-    return fail("Invalid data: at most 100 SNS topic ARNs.");
+  const access = next["inbox.s3_access_key"];
+  const secret = next["inbox.s3_secret_key"];
+  if (!access) {
+    next["inbox.s3_secret_key"] = "";
+  } else if (!secret || /^•+$/.test(secret)) {
+    next["inbox.s3_secret_key"] = current["inbox.s3_secret_key"] ?? "";
   }
-  for (const arn of next["bounce.ses_topic_arns"]) {
-    if (!validTopicArn(arn)) {
-      return fail(`Invalid data: invalid SNS topic ARN: ${arn}`);
+  if (access && (!sesKeyId.test(access) || !sesSecretFormat.test(next["inbox.s3_secret_key"]))) {
+    return fail("Invalid inbox S3 credentials.");
+  }
+  if (next["inbox.s3_region"] && !sesRegion.test(next["inbox.s3_region"])) {
+    return fail("Invalid inbox.s3_region.");
+  }
+  const bucket = next["inbox.s3_bucket"];
+  if (
+    bucket &&
+    (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes("..") || isIP(bucket))
+  ) {
+    return fail("Invalid inbox.s3_bucket.");
+  }
+  const prefix = next["inbox.s3_prefix"];
+  if (
+    prefix &&
+    (Buffer.byteLength(prefix) > 1024 ||
+      /[\p{Cc}]/u.test(prefix) ||
+      prefix.split("/").some((part: string) => part === "." || part === ".."))
+  ) {
+    return fail("Invalid inbox.s3_prefix.");
+  }
+  for (const key of ["bounce.ses_topic_arns", "inbox.ses_topic_arns"]) {
+    next[key] = next[key].map((v: string) => trimSpace(v ?? "")).filter(Boolean);
+    if (next[key].length > 100) {
+      return fail("Invalid data: at most 100 SNS topic ARNs.");
+    }
+    for (const arn of next[key]) {
+      if (!validTopicArn(arn)) {
+        return fail(`Invalid data: invalid SNS topic ARN: ${arn}`);
+      }
     }
   }
   const oidc = next["security.oidc"];
@@ -862,6 +894,7 @@ export function masked(settings: Settings): Settings {
     "upload.s3.aws_secret_access_key",
     "bounce.sendgrid_key",
     "ses.api_secret_access_key",
+    "inbox.s3_secret_key",
     "source.password",
   ]) {
     if (out[key]) {

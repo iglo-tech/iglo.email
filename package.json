@@ -122,6 +122,7 @@
   "dependencies": {
     "liquidjs": "10.30.0",
     "nodemailer": "10.2.1",
+    "postal-mime": "4.2.1",
     "qrcode": "1.5.4",
     "saxes": "6.0.0"
   },

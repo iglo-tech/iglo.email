@@ -53,6 +53,17 @@ web/inbox/                    the React app, its service worker and manifest
 - **Loops** use `createLoop` with the injected clock, and stop and drain with the instance's or project's other loops. A project delete waits for a delivery in progress, counted like a request. One cut at the drain's deadline fails before it writes, never recreates the project's directory, and stays pending in the intake.
 - **CPU:** parsing a 40 MB message must not stall sending. Intake and import handle one message at a time; B192a measures the longest event-loop block on a 40 MB message and moves parsing to a `Worker` if it exceeds 200 ms (`docs/perf/B192-inbox.md`).
 
+### As built (B192a)
+
+`createProjectInbox` in `src/inbox/project.ts` prepares the files before the instance serves the project. Its synchronous recovery runs before the first loop claim. A late delivery through a stale project handle fails with 503. The instance supplies intake and push with `projects()`, a fresh array of `{ slug, name, mailboxFor, deliver, unread }`. A delivery and an instance API call both enter the same request counter as the project router. Removing the project denies new calls. A cut delivery fails its next active check before it can commit. Only preparation creates directories.
+
+- `mailboxFor(address)` returns `{ mailbox, address, catchAll }` or `null`. The mailbox is a UUID. Prefer an exact or untagged result across projects before using any catch-all.
+- `deliver(raw: Uint8Array | Blob, meta: DeliveryMeta)` returns a promise of `{ message, thread, duplicate, push }`. Both ids are UUIDs. The optional fields alongside `mailbox` are `deliveredTo`, `verdicts` (spam, virus, SPF, DKIM, DMARC and policy, lowercase keys), `imported`, `direction`, `folder`, `read`, `starred` and `receivedAt` (a Date). Mark imports explicitly. Their Date header wins if it falls between 1970 and one day after the supplied internal date. Live delivery uses receipt time. The push preview is `{ from, subject, snippet }` or null. A duplicate in the inbox returns the preview again so the instance can complete an interrupted transaction.
+- `unread(limit)` returns `{ unread, version, threads }`. Zero asks for counts only. `enqueuePush(db, payload, now)` in `src/push/store.ts` uses the caller's instance transaction and the payload id for deduplication per subscription.
+- `createInboxApi` and `createInboxImport` receive the project router and authentication, the store and an instance access object. The instance handler receives the original request and peer address. Its access object provides `auth()`, `heldElsewhere(value, domain)`, `addressesChanged()` and `push(payload)`. Call the address check and save synchronously, then notify intake. That notification makes unrouted rows due. Intake supplies the wake-up when its loop lands. The instance app, intake, push, import and API handlers return 404 until their tasks land. The CLI dispatches `inbox` to `runInbox(args)`.
+
+The AOT build embeds `mime-worker.ts` as a second entry point. Each delivery uses a fresh worker. The parser accepts up to 40 MiB, 256 KiB of headers across parts, 512 parts and 32 nesting levels. Attached messages stay attachments. Each address list keeps up to 250 entries. The searchable text and HTML projections keep up to 1 and 2 Mi UTF-16 code units respectively. A parse failure or truncated body is marked in the message detail. The raw source is retained in full. See [measurements](../perf/B192-inbox.md).
+
 ## 3. Data model
 
 ### 3.1 Project database (`migrations/0042_inbox.sql`)
@@ -99,6 +110,12 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 - **`push_outbox`**: `id`, `subscription_id`, `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
 
 0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). Both migrations ship whole in B192a, so parallel tasks never race for a number.
+
+### As built (B192a)
+
+Mailbox, thread, message, attachment and job rows use integer primary keys internally and public UUIDs. `inbox_state.version` changes on writes to mailboxes, threads, messages and attachments. `sendsMail()` reads the separate permanent sending flag. `beginSend(uuid, revision, localId, raw)` stores the built source and claims the draft once. The claim checks the project and instance restore holds. Only a true result permits dispatch. `settle(uuid, outcome)` records the result and `outbound(id)` looks up a local send. The SES route gets `SesProject.inbox` with `slug`, `sendsMail()`, `outbound(id)`, `settle(uuid, outcome)` and the optional instance `push(payload)`. B192c owns the SES notice handling, HTML sanitization and the sending policy check before the claim.
+
+Recovery changes sending messages to unknown and running imports to failed. The store maintains summaries in the message transaction. Thread pages use a time and integer id cursor, with separate draft and thread indexes. FTS5 stores only the index and folds Polish ł explicitly in addition to the tokenizer's diacritic removal. The hourly purge claims up to 25 expired conversations and unlinks after commit. A restart sweeps orphan UUIDs and only the inbox prefix in the shared staging directory. B192h still owns backup and restore of the file directory.
 
 ## 4. SES inbound
 
@@ -161,6 +178,12 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 **Matching**, within one mailbox: any of the message's own id, `In-Reply-To` and `References` found in `inbox_refs` names the thread. Because references are registered too, an older message that arrives or is imported later joins the thread its answer created. When the ids name several threads they are merged into the oldest. This also happens when an id becomes known later: storing the id SES gave a sent message joins a thread its answer or its own copy already started. At most 100 references are read per message.
 
 **Subject fallback** only for a message with a reply prefix (`Re:`, `Odp:`, `AW:` and the like) whose references matched nothing: the newest thread with the same normalized subject and the same correspondent, active in the last 30 days. Plain equal subjects ("Invoice") never merge.
+
+### As built (B192a)
+
+The store normalizes ids without angle brackets, keeps the first and last 99 reference ids when necessary and joins to the oldest matching integer thread id. It redirects earlier links directly to the survivor. Removing spam status registers the conversation again. A new SES id registers the sending row again. Reply-subject fallback checks the correspondent among received senders and outgoing To recipients within 30 days of the message date.
+
+A separate unique identity digest covers the normalized id, Date, From and Subject. This finds repeats of a reused id even if the second copy has different transport headers. Without an id the full source hash decides. A second check in the write transaction resolves concurrent deliveries. The loser discards its own files.
 
 ## 6. Sending 1:1 mail
 

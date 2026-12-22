@@ -34,6 +34,9 @@ export const permissions = [
   "settings:get",
   "settings:manage",
   "settings:maintain",
+  "inbox:get",
+  "inbox:send",
+  "inbox:manage",
 ] as const;
 
 interface RoleRow {
