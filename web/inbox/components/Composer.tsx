@@ -237,7 +237,7 @@ function ComposerForm({
     html: fields.html,
     label: "Message",
     placeholder: "Write your message",
-    autoFocus: isAnswer,
+    autoFocus: fields.to.length > 0,
     className: cn("px-4 py-3 md:px-6", isInline ? "min-h-40" : "min-h-52"),
     onChange: (html) => session.change({ html }),
     onFiles: (files) => session.addFiles(files),
@@ -447,7 +447,7 @@ function ComposerForm({
             slug={slug}
             mailbox={fields.mailbox}
             value={fields.to}
-            autoFocus={!isAnswer}
+            autoFocus={fields.to.length === 0}
             onChange={(to) => change({ to })}
           >
             {!isCopyShown && (

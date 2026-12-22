@@ -41,7 +41,7 @@ function Chip({
     >
       <button
         type="button"
-        className="min-w-0 truncate py-0.5 pl-2 max-md:py-2"
+        className="min-w-0 truncate py-0.5 pl-2 max-md:h-11 max-md:pl-3"
         title={isValid ? formatAddress(person) : "This isn't a full email address"}
         aria-label={`${isValid ? "" : "Not a full email address: "}${formatAddress(person)}. Edit`}
         onClick={onEdit}
@@ -52,7 +52,7 @@ function Chip({
       </button>
       <button
         type="button"
-        className="grid shrink-0 place-items-center px-1.5 py-1 text-kumo-subtle hover:text-kumo-default max-md:size-9"
+        className="grid shrink-0 place-items-center px-1.5 py-1 text-kumo-subtle hover:text-kumo-default max-md:size-11"
         aria-label={`Remove ${displayName(person)}`}
         onClick={onRemove}
       >
@@ -151,7 +151,7 @@ export function RecipientInput({
 
   return (
     <div className="relative flex items-start gap-2 border-b border-kumo-line px-4 py-1.5 md:px-6">
-      <label htmlFor={id} className="w-14 shrink-0 py-1.5 text-sm text-kumo-subtle max-md:py-2.5">
+      <label htmlFor={id} className="w-14 shrink-0 py-1.5 text-sm text-kumo-subtle max-md:py-3.5">
         {label}
       </label>
       <ul
@@ -177,7 +177,7 @@ export function RecipientInput({
             }}
           />
         ))}
-        <li className="min-w-20 flex-1">
+        <li className="min-w-20 flex-1 max-md:min-w-8">
           <input
             ref={input}
             id={id}
@@ -194,7 +194,7 @@ export function RecipientInput({
             aria-expanded={isListed}
             aria-controls={`${id}-list`}
             aria-activedescendant={isListed ? `${id}-${index}` : undefined}
-            className="w-full bg-transparent py-1 text-sm text-kumo-default outline-none max-md:h-10"
+            className="w-full bg-transparent py-1 text-sm text-kumo-default outline-none max-md:h-11"
             value={text}
             onFocus={() => setOpen(true)}
             onBlur={() => {

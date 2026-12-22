@@ -164,6 +164,7 @@ test("a draft changed elsewhere asks which version to keep", async ({ page, serv
   expect((await outbound(server, "Two windows"))[0].html).toBe("<p>Theirs</p>");
   await question.getByRole("button", { name: "Use the other version" }).click();
   await expect(panel.getByRole("textbox", { name: "Message" })).toHaveText("Theirs");
+  await expect(panel.getByRole("textbox", { name: "Message" })).toBeFocused();
 
   await server.mock("editDraft", { ...theirs, html: "<p>Theirs again</p>" });
   await panel.getByRole("textbox", { name: "Message" }).click();

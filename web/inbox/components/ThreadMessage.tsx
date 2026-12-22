@@ -89,7 +89,7 @@ function Recipients({
       <button
         type="button"
         aria-expanded={isOpen}
-        className="relative flex max-w-full items-center gap-1 rounded before:absolute before:-inset-x-1 before:-inset-y-3 before:content-[''] hover:text-kumo-default"
+        className="relative flex max-w-full items-center gap-1 rounded before:absolute before:-inset-x-1 before:-inset-y-3.5 before:content-[''] hover:text-kumo-default"
         onClick={() => setOpen(!isOpen)}
       >
         <span className="truncate">

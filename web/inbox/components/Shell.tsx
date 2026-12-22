@@ -86,7 +86,8 @@ function useLeftovers(): void {
 function Banners() {
   const isOnline = useIsOnline();
   const { isError, data } = useSummary();
-  if (isOnline && !(isError && data)) {
+  const isSignedOut = useUI((state) => state.isSignedOut);
+  if (isOnline && (isSignedOut || !(isError && data))) {
     return null;
   }
   return (

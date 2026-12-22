@@ -95,6 +95,9 @@ function ThreadRow({
   const isUnread = row.unread_count > 0;
   const isDrafts = list.view === "drafts";
   const names = rowNames(row, own, list.view);
+  // A long list would otherwise carry three hidden buttons with tooltips in every row.
+  const [isPointedAt, setPointedAt] = useState(false);
+  const [hasFocus, setFocus] = useState(false);
 
   const open = (event: MouseEvent) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
@@ -118,9 +121,13 @@ function ThreadRow({
       )}
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse" && !isDrafts) {
+          setPointedAt(true);
           prefetchThread(client, row.project, row.uuid);
         }
       }}
+      onPointerLeave={() => setPointedAt(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(event) => setFocus(event.currentTarget.contains(event.relatedTarget))}
     >
       <button
         type="button"
@@ -230,7 +237,7 @@ function ThreadRow({
         </button>
       )}
 
-      {!isDrafts && (
+      {!isDrafts && (isPointedAt || hasFocus) && (
         <div
           data-actions
           className="absolute top-1 right-12 z-10 hidden rounded-md bg-kumo-tint opacity-0 group-hover:opacity-100 has-focus-visible:opacity-100 md:flex"
@@ -454,7 +461,7 @@ function DeviceDrafts({ list }: { readonly list: ListRef }) {
 function titleOf(list: ListRef, projects: ReadonlyArray<ProjectMailboxes>): [string, string] {
   const project = projects.find((item) => item.slug === list.scope);
   const mailbox = project?.mailboxes.find((item) => item.uuid === list.mailbox);
-  const place = mailbox?.address ?? project?.name ?? list.scope ?? "All projects";
+  const place = mailbox?.address ?? project?.name ?? (list.scope ? "" : "All projects");
   if (list.q) {
     return ["Search results", place];
   }

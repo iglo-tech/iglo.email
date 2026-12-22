@@ -156,8 +156,8 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
           onChange={(event) => setPassword(event.target.value)}
         />
       </div>
-      <fieldset className="space-y-3">
-        <legend className="mb-3 text-sm font-medium">Also import</legend>
+      <fieldset className="flex flex-col items-start gap-3 max-md:gap-0">
+        <legend className="mb-3 max-md:mb-1 text-sm font-medium">Also import</legend>
         {provider === "gmail" && (
           <Checkbox
             label={`Archived mail (Gmail's "All Mail")`}

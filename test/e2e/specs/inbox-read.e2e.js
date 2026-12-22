@@ -287,7 +287,9 @@ test.describe("on a phone", () => {
       "/",
       "/acme/t/acme-redesign",
       "/acme/t/acme-newsletter",
+      "/acme/t/acme-draft?compose=acme/acme-draft-message",
       "/_/settings/mailboxes",
+      "/_/settings/mailboxes?edit=kite",
       "/_/settings/import",
       "/_/settings/unrouted",
       "/_/settings/notifications",
@@ -302,20 +304,33 @@ test.describe("on a phone", () => {
             !element.closest(".no-scrollbar, .truncate"),
         ).length;
         const small = document
-          .querySelectorAll("main button, main input:not([aria-hidden]), nav a")
+          .querySelectorAll(
+            "main button, main [role=checkbox], main input:not([aria-hidden]), nav a",
+          )
           .values()
           .filter((element) => element.checkVisibility() && !element.closest("[inert]"))
           .filter((element) => {
-            const box = (element.closest("label") ?? element).getBoundingClientRect();
+            const box = (
+              element.closest("label, form.h-9, [data-field]") ?? element
+            ).getBoundingClientRect();
             const before = getComputedStyle(element, "::before");
             const extra = before.position === "absolute" ? -2 * Number.parseFloat(before.top) : 0;
-            return box.width > 0 && Math.max(box.height, box.height + (extra || 0)) < 40;
+            return box.width > 0 && Math.max(box.height, box.height + (extra || 0)) < 44;
           })
           .map((element) => element.outerHTML.slice(0, 200))
           .toArray();
         return { wide, small, page: document.documentElement.scrollWidth };
       });
-      expect(found, path).toEqual({ wide: 0, small: [], page: PHONE.width });
+      expect.soft(found, path).toEqual({ wide: 0, small: [], page: PHONE.width });
     }
+  });
+
+  test("Undo is within a thumb's reach", async ({ page }) => {
+    await openInbox(page, "/acme/t/acme-newsletter");
+    await page.getByRole("button", { name: "Archive" }).click();
+    const undo = page.getByRole("button", { name: "Undo" });
+    await expect.poll(async () => (await undo.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await undo.click();
+    await expect(row(page, "Issue 48")).toBeVisible();
   });
 });

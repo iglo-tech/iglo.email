@@ -50,6 +50,30 @@ body {
   }
 }
 
+/* Kumo's hairline is nearly invisible on a dark page. */
+[role="checkbox"][data-unchecked]:not(:focus) {
+  --tw-ring-color: color-mix(in srgb, var(--text-color-kumo-subtle) 70%, transparent);
+}
+
+/* A finger needs 44px. */
+@media (max-width: 767px) {
+  label:has([role="checkbox"]) {
+    padding-block: 12px;
+  }
+  [role="switch"] {
+    position: relative;
+  }
+  [role="switch"]::before {
+    content: "";
+    position: absolute;
+    inset: -14px -4px;
+  }
+  [role="dialog"][aria-modal="false"] button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 /* Rows outside the screen cost nothing to lay out. */
 .thread-row {
   content-visibility: auto;
