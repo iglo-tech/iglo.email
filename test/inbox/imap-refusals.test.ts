@@ -10,14 +10,14 @@ test(
       s.loginLimit = "[ALERT] Account exceeded bandwidth limits";
       expect(await start()).toMatchObject({
         status: "failed",
-        error: expect.stringContaining("limiting"),
+        error: expect.stringContaining("temporarily unavailable"),
       });
       s.loginLimit = "";
       s.generic = true;
       s.limit = 1;
       expect(await start()).toMatchObject({
         status: "failed",
-        error: expect.stringContaining("limiting"),
+        error: expect.stringContaining("consecutive read failures"),
       });
       expect(s.fetched).toEqual([1, 1, 2]);
     }),
@@ -115,7 +115,7 @@ for (const bye of [true, false]) {
           expect(job).toMatchObject({
             status: "failed",
             imported: 1,
-            error: expect.stringContaining("limiting"),
+            error: expect.stringContaining("consecutive read failures"),
           });
           expect(job.failures.map((f) => f.uid)).toEqual([2, 3]);
           expect(s.connections).toBeLessThanOrEqual(5);

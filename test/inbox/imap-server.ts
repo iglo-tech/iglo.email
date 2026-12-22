@@ -52,6 +52,7 @@ export async function imapServer(
     alwaysDrop: 0,
     limit: 0,
     brokenListing: 0,
+    rangeFailure: "",
     dropListing: "",
     openFailure: (_folder: string): string => "",
     failure: (_folder: string, _uid: number, _listing: boolean): string => "",
@@ -169,9 +170,11 @@ export async function imapServer(
             }
             case "FETCH": {
               const [start, last] = arg!.split(":").map(Number);
-              const fault = Array.from({ length: (last ?? start!) - start! + 1 }, (_, i) =>
-                state.failure(folder, start! + i, true),
-              ).find(Boolean);
+              const fault =
+                (last !== undefined && state.rangeFailure) ||
+                Array.from({ length: (last ?? start!) - start! + 1 }, (_, i) =>
+                  state.failure(folder, start! + i, true),
+                ).find(Boolean);
               if (fault === "stall") {
                 continue;
               }

@@ -36,6 +36,9 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
     expect((await request(f.port, host, "/api/inbox/import/jobs")).status).toBe(403);
     const blocked = await f.job("POST", "imap", input);
     expect((await f.finish(blocked.uuid)).error).toBe("IMAP address refused");
+    const refused = await f.cli(server.port, undefined, undefined, 1);
+    expect(refused).toContain("Check --host");
+    expect(refused).not.toContain("Run the import again");
     expect(server.state.connections).toBe(0);
     await f.allow();
     const wrong = await f.job("POST", "imap", { ...input, password: "wrong-secret" });
@@ -43,6 +46,11 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
       status: "failed",
       error: "IMAP authentication failed",
     });
+    server.state.loginLimit = "Invalid credentials";
+    const denied = await f.cli(server.port, undefined, undefined, 1);
+    expect(denied).toContain("app password");
+    expect(denied).not.toContain("Run the import again");
+    server.state.loginLimit = "";
     server.state.specialUse = false;
     server.state.drop = 2;
     const output = await f.cli(server.port);

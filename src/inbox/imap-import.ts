@@ -438,7 +438,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
   const unreadable = new Set<number>();
   let prior = queue.first();
   let retrying = false;
-  const throttle = "IMAP server is limiting requests. Run the import again later.";
+  const throttle = "IMAP login temporarily unavailable. Try again later.";
   function persist() {
     try {
       cursor?.flush();
@@ -467,6 +467,10 @@ export async function importImap(input: ImapImportInput, options: Options) {
     const settled = outcome === "imported" || outcome === "duplicates";
     if (settled || outcome === "skipped") {
       state[outcome]++;
+      retries = 0;
+      if (settled && !known) {
+        consecutive = 0;
+      }
     } else {
       state.failed++;
       if (state.failures.length < 100) {
@@ -582,6 +586,9 @@ export async function importImap(input: ImapImportInput, options: Options) {
           }
           throw error;
         });
+        if (box) {
+          retries = 0;
+        }
         if (!box || folder.skip) {
           state.folders[index] = { ...progress, total: box?.exists ?? null };
           nextFolder(folder.skip ? undefined : "Unable to read folder");
@@ -610,9 +617,6 @@ export async function importImap(input: ImapImportInput, options: Options) {
           while (prior?.index === index && prior.uid) {
             active = prior.uid;
             const outcome = await processMessage(connection, folder, input, prior, seen, options);
-            if (outcome === "imported" || outcome === "duplicates") {
-              retries = consecutive = 0;
-            }
             finishUid(active, outcome);
             active = 0;
           }
@@ -625,6 +629,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
           const batch = await timed(connection, clock, () =>
             metadata(connection, seq, listingEnd, singles),
           );
+          retries = 0;
           listingEnd = 0;
           const ready = [];
           try {
@@ -658,9 +663,6 @@ export async function importImap(input: ImapImportInput, options: Options) {
             const outcome = known
               ? "duplicates"
               : await processMessage(connection, folder, input, item, seen, options);
-            if (!known && (outcome === "imported" || outcome === "duplicates")) {
-              retries = consecutive = 0;
-            }
             finishUid(uid, outcome, known);
             active = 0;
           }
@@ -706,7 +708,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
             nextFolder();
           }
           if (++consecutive >= 2) {
-            return throttle;
+            return "IMAP stopped after consecutive read failures.";
           }
         } else {
           retryUid = active;
@@ -719,7 +721,10 @@ export async function importImap(input: ImapImportInput, options: Options) {
           return "Some folders could not be imported";
         }
       }
-      if (retries >= (readingFolder ? 4 : 3)) {
+      if (retries >= (plan ? 4 : 3)) {
+        if (plan && index < plan.length) {
+          nextFolder("Unable to reconnect to read folder");
+        }
         return limit && !readingFolder ? throttle : "IMAP connection failed";
       }
     } finally {

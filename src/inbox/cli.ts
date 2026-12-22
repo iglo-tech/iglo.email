@@ -189,6 +189,11 @@ export async function runInbox(args: Array<string>) {
             : "Grant inbox:manage to the API user.",
         );
       }
+      if (response.status === 404 && path === "mailboxes") {
+        throw new Error(
+          "Mailbox address lookup is unavailable. Check the project URL or use --mailbox with a mailbox UUID.",
+        );
+      }
       if (response.status === 404 && path === "import/imap") {
         throw new Error("Mailbox not found. Check --mailbox and the project URL.");
       }
@@ -254,7 +259,23 @@ export async function runInbox(args: Array<string>) {
       console.error(job.error);
     }
     if (job.status !== "completed" || job.failed) {
-      console.error("Run the import again to continue with remaining messages and retry failures.");
+      switch (job.error) {
+        case "IMAP authentication failed":
+          console.error(
+            "Check --user and the IMAP password. Your provider may require an app password.",
+          );
+          break;
+        case "IMAP address refused":
+          console.error("Check --host. Use an IMAP server address allowed by this instance.");
+          break;
+        case "No selectable IMAP folders":
+          console.error("Check that the account has IMAP access to at least one folder.");
+          break;
+        default:
+          console.error(
+            "Run the import again to continue with remaining messages and retry failures.",
+          );
+      }
       process.exitCode = 1;
     }
   } finally {

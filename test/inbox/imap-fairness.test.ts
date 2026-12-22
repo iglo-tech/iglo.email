@@ -24,17 +24,92 @@ test("repeated runs cover every recovered message and name permanent failures", 
   const store = new InboxStore(db, root, clock);
   const folders = ["INBOX", "Broken", "Later", "Temporary", "Listing", "Work"];
   const count = 4;
-  const server = await imapServer(
-    root,
-    Object.fromEntries(
-      folders.map((name) => [
-        name,
-        { flag: "", count, message: (uid: number) => Buffer.from(name + uid) },
-      ]),
-    ),
+  const boxes = Object.fromEntries(
+    folders.map((name) => [
+      name,
+      { flag: "", count, message: (uid: number) => Buffer.from(name + uid) },
+    ]),
   );
+  const server = await imapServer(root, boxes);
   const downloads = new ImportDownloads();
+  async function attempt(mailbox: string, delivered: Set<string>) {
+    let latest: Progress | undefined;
+    const error = await importImap(
+      {
+        mailbox,
+        host: "127.0.0.1",
+        username: "test",
+        password: "fixture-secret",
+        port: server.port,
+      },
+      {
+        db,
+        ca,
+        clock,
+        downloads,
+        signal: new AbortController().signal,
+        blockPrivate: () => false,
+        save(state) {
+          latest = state;
+        },
+        async deliver(raw) {
+          const id = "text" in raw ? await raw.text() : Buffer.from(raw).toString();
+          expect(delivered.has(id)).toBe(false);
+          delivered.add(id);
+          return { duplicate: false, message: id, thread: id, push: null };
+        },
+      },
+    );
+    if (!latest) {
+      throw new Error("Missing progress");
+    }
+    return { latest, error };
+  }
   try {
+    for (const [mode, initial] of [
+      ["NO ranges refused", count],
+      ["drop", 1200],
+    ] as const) {
+      const mailbox = store.saveMailbox({ address: "ranges" + initial + "@example.com" }).uuid;
+      const delivered = new Set<string>();
+      boxes.INBOX!.count = initial;
+      expect((await attempt(mailbox, delivered)).error).toBe("");
+      server.state.fetched.length = 0;
+      server.state.rangeFailure = mode;
+      boxes.Work!.count++;
+      if (initial > count) {
+        boxes.INBOX!.count = 1300;
+      }
+      expect((await attempt(mailbox, delivered)).error).toBe("");
+      expect(delivered.has("Work5")).toBe(true);
+      expect(server.state.fetched).toHaveLength(initial === count ? 1 : 101);
+      if (initial > count) {
+        expect(delivered.has("INBOX1300")).toBe(true);
+      }
+      boxes.INBOX!.count = count;
+      boxes.Work!.count = count;
+      server.state.rangeFailure = "";
+    }
+    const interrupted = store.saveMailbox({ address: "interrupted@example.com" }).uuid;
+    const copies = new Set<string>();
+    server.state.failure = (_folder, uid, listing) => {
+      if (!listing && uid === 2) {
+        server.state.loginLimit = "[LIMIT] unavailable";
+        return "drop";
+      }
+      return "";
+    };
+    const stopped = await attempt(interrupted, copies);
+    expect(stopped.latest.folders[0]).toMatchObject({
+      name: "INBOX",
+      error: expect.stringContaining("reconnect"),
+    });
+    server.state.loginLimit = "";
+    server.state.failure = () => "";
+    server.state.examined.length = 0;
+    expect((await attempt(interrupted, copies)).error).toBe("");
+    expect(server.state.examined[0]).not.toBe("INBOX");
+    expect(copies.size).toBe(folders.length * count);
     for (const seed of [17, 103, 278]) {
       let random = seed;
       const pick = (n: number) => {
@@ -76,36 +151,7 @@ test("repeated runs cover every recovered message and name permanent failures", 
         return fault.lifetime === 2 || (!recovered && fault.lifetime === 1) ? fail(fault.kind) : "";
       };
       async function run() {
-        let latest: Progress | undefined;
-        await importImap(
-          {
-            mailbox,
-            host: "127.0.0.1",
-            username: "test",
-            password: "fixture-secret",
-            port: server.port,
-          },
-          {
-            db,
-            ca,
-            clock,
-            downloads,
-            signal: new AbortController().signal,
-            blockPrivate: () => false,
-            save(state) {
-              latest = state;
-            },
-            async deliver(raw) {
-              const id = "text" in raw ? await raw.text() : Buffer.from(raw).toString();
-              expect(delivered.has(id)).toBe(false);
-              delivered.add(id);
-              return { duplicate: false, message: id, thread: id, push: null };
-            },
-          },
-        );
-        if (!latest) {
-          throw new Error("Missing progress");
-        }
+        const { latest } = await attempt(mailbox, delivered);
         for (const f of latest.failures) {
           named.add(f.folder + f.uid);
         }

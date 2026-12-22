@@ -146,7 +146,7 @@ test(
         status: "failed",
         failed: 2,
         imported: 1,
-        error: expect.stringContaining("limiting"),
+        error: expect.stringContaining("consecutive read failures"),
       });
       expect(s.fetched).toEqual([1, 2, 2, 3]);
       s.limit = 0;
