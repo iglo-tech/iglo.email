@@ -104,8 +104,31 @@ function batch(ids: ReadonlyArray<string>) {
   return new Set(ids);
 }
 function untag(address: string) {
-  return normalize(address).replace(/\+[^@]*@/, "@");
+  const value = normalize(address);
+  const plus = value.indexOf("+");
+  const at = value.indexOf("@", plus + 1);
+  return plus >= 0 && at >= 0 ? value.slice(0, plus) + value.slice(at) : value;
 }
+function resolveMailbox(
+  value: string,
+  exact: (address: string) => string | undefined,
+  catchAll: (domain: string) => string | undefined,
+) {
+  const address = asciiAddress(normalize(value));
+  const base = untag(address);
+  const direct = exact(address);
+  if (direct) {
+    return { mailbox: direct, address, catchAll: false };
+  }
+  const tagged = base !== address && exact(base);
+  if (tagged) {
+    return { mailbox: tagged, address: base, catchAll: false };
+  }
+  const domain = address.split("@")[1];
+  const mailbox = domain && catchAll(domain);
+  return mailbox ? { mailbox, address: base, catchAll: true } : null;
+}
+
 function attachment(row: FileRow): Attachment {
   return {
     uuid: row.uuid,
@@ -191,24 +214,37 @@ export class InboxStore {
     );
   }
   mailboxFor(value: string) {
-    const address = asciiAddress(normalize(value));
-    for (const candidate of new Set([address, untag(address)])) {
-      const exact = this.one<{ mailbox: string; address: string }>(
-        "SELECT b.uuid mailbox,a.address FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id WHERE a.address=?",
-        candidate,
-      );
-      if (exact) {
-        return { ...exact, catchAll: false };
+    return resolveMailbox(
+      value,
+      (address) =>
+        this.one<{ mailbox: string }>(
+          "SELECT b.uuid mailbox FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id WHERE a.address=?",
+          address,
+        )?.mailbox,
+      (domain) =>
+        this.one<{ mailbox: string }>(
+          "SELECT uuid mailbox FROM inbox_mailboxes WHERE catch_all_domain=?",
+          domain,
+        )?.mailbox,
+    );
+  }
+  mailboxLookup() {
+    const addresses = new Map<string, string>();
+    const domains = new Map<string, string>();
+    for (const row of this.all<{ address: string; mailbox: string; domain: string | null }>(
+      "SELECT a.address,b.uuid mailbox,b.catch_all_domain domain FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id",
+    )) {
+      addresses.set(row.address, row.mailbox);
+      if (row.domain) {
+        domains.set(row.domain, row.mailbox);
       }
     }
-    const domain = address.split("@")[1];
-    const fallback =
-      domain &&
-      this.one<{ mailbox: string }>(
-        "SELECT uuid mailbox FROM inbox_mailboxes WHERE catch_all_domain=?",
-        domain,
+    return (value: string) =>
+      resolveMailbox(
+        value,
+        (address) => addresses.get(address),
+        (domain) => domains.get(domain),
       );
-    return fallback ? { ...fallback, address: untag(address), catchAll: true } : null;
   }
   private mailbox(row: Box): Mailbox {
     const count = must(

@@ -238,7 +238,12 @@ function received(address: string) {
 
 test("a late receipt cannot reroute a served alias to another project's catch-all", async () => {
   const alias = "alias@example.com";
-  f.s3.put("moved", message("moved", received(unknown)).replace(team, alias), 80);
+  const tagged = "alias+tag@example.com";
+  f.s3.put(
+    "moved",
+    message("moved", received(unknown) + "Cc: " + tagged + "\r\n").replace(team, alias),
+    80,
+  );
   await f.restart();
   await f.wait(async () => (await f.list()).length === 1);
   expect(unread("alpha")).toBe(1);
@@ -247,7 +252,7 @@ test("a late receipt cannot reroute a served alias to another project's catch-al
     alpha.saveMailbox({ aliases: [] }, alpha.mailboxes()[0]!.uuid);
     alpha.db.close();
   });
-  expect(await f.notify("moved", [alias.toUpperCase(), unknown])).toBe(200);
+  expect(await f.notify("moved", [alias.toUpperCase(), tagged, unknown])).toBe(200);
   await f.wait(async () => (await f.list()).length === 1);
   expect((await f.list())[0]?.recipients).toEqual([unknown]);
   expect(unread("main")).toBe(0);
@@ -277,23 +282,89 @@ test("sweep routing sees recipients beyond the display list and header limits", 
   expect(unread("alpha")).toBe(2);
 });
 
-test("a sweep cannot delete an object after incomplete recipient extraction", async () => {
-  f.s3.put(
-    "incomplete",
-    message("incomplete", received(team) + "broken header\r\nCc: " + other + "\r\n"),
-    80,
-  );
+test("sweep recovers visible recipients in malformed fields without routing body or subject text", async () => {
+  for (const [id, field] of [
+    ["angle", "To: Bad <a@example.org, help@example.com"],
+    ["folded", "Cc: Bad <a@example.org,\r\n HELP+Tag@Example.COM"],
+    ["broken", "broken header\r\nCc: alias@example.com"],
+  ] as const) {
+    f.s3.put(
+      id,
+      received(team) + field + "\r\nFrom: a@example.org\r\nSubject: " + id + "\r\n\r\nBody",
+      80,
+    );
+  }
+  f.s3.put("outside", message("outside " + other) + "\r\nTo: " + other, 80);
   await f.restart();
-  f.s3.put("next");
-  await f.wait(() => f.s3.calls.includes("GET inbound/incomplete"));
-  expect(await f.notify("next")).toBe(200);
-  await f.wait(() => !f.s3.has("next"));
+  await f.wait(() => !f.s3.objects.size);
+  expect(unread("main")).toBe(4);
+  expect(unread("alpha")).toBe(3);
+  expect(await f.list()).toEqual([]);
+});
+
+test("a Received token with repeated at signs is not an envelope address", async () => {
+  const trace =
+    "Return-Path: <sender@example.org>\r\n" + received("a" + "@".repeat(8192) + "example.org");
+  f.s3.put("invalid-for", message("invalid-for", trace), 80);
+  await f.restart();
+  await f.wait(async () => !f.s3.has("invalid-for") || (await f.list()).length > 0);
+  expect(f.s3.has("invalid-for")).toBe(false);
+  expect(unread("main")).toBe(1);
+});
+
+for (const source of ["sns", "sweep"]) {
+  test(
+    source + " commits 5000 catch-all recipients in one mailbox write",
+    async () => {
+      await f.set("enabled", false);
+      const db = f.instanceDb();
+      db.exec(`CREATE TABLE receipt_writes(id INTEGER);
+      CREATE TRIGGER count_writes AFTER UPDATE OF recipients_json ON inbox_intake
+      WHEN NEW.state IN ('pending','delivered')
+      BEGIN
+        INSERT INTO receipt_writes VALUES(NEW.id);
+        SELECT CASE WHEN (SELECT count(*) FROM receipt_writes) > 2 THEN RAISE(ABORT,'excess writes') END;
+      END`);
+      const writes = () =>
+        db.query<{ n: bigint }, []>("SELECT count(*) n FROM receipt_writes").get()?.n;
+      try {
+        const addresses = Array.from({ length: 5000 }, (_, i) => "z" + i + "@example.com");
+        f.s3.put(
+          source,
+          message(source, received(team)).replace("Team <" + team + ">", addresses.join(",\r\n ")),
+          source === "sns" ? 0 : 80,
+        );
+        await f.set("enabled", true);
+        if (source === "sns") {
+          expect(await f.notify(source, addresses)).toBe(200);
+        }
+        await f.wait(() => !f.s3.has(source) || writes() === 2n);
+        expect(writes()).toBe(1n);
+        expect(f.s3.has(source)).toBe(false);
+        expect(unread("main")).toBe(1);
+        expect(unread("alpha")).toBe(0);
+      } finally {
+        db.close();
+      }
+    },
+    30_000,
+  );
+}
+
+test("a real parser limit keeps the swept object until the signed envelope arrives", async () => {
+  // PostalMime charges at least 64 bytes per physical header line.
+  const headers = received(team) + "X: a\r\n".repeat(656_000) + "Cc: " + other + "\r\n";
+  f.s3.put("incomplete", message("incomplete", headers), 80);
+  await f.restart();
+  await f.wait(async () =>
+    (await (await f.call("GET", "/api/instance/inbox/waiting")).text()).includes(
+      "Could not read all recipients",
+    ),
+  );
   expect(f.s3.has("incomplete")).toBe(true);
   expect(f.s3.calls).not.toContain("DELETE inbound/incomplete");
-  expect(await (await f.call("GET", "/api/instance/inbox/waiting")).text()).toContain(
-    "Could not read all recipients",
-  );
   expect(await f.notify("incomplete", [team, other])).toBe(200);
   await f.wait(() => !f.s3.has("incomplete"));
+  expect(unread("main")).toBe(1);
   expect(unread("alpha")).toBe(1);
-});
+}, 30_000);

@@ -168,36 +168,21 @@ export async function notification(
   };
 }
 
-// A malformed line can make the MIME parser stop before a later To or Cc.
-// Check the entire top-level block before accepting a sweep's recipient list.
 export function sweepHeaders(raw: Uint8Array) {
   let start = 0;
   let fields = 0;
+  // At most Return-Path, Received, two verdicts, Received-SPF and Authentication-Results.
   let traceEnd = raw.length;
   while (start < raw.length) {
     const lf = raw.indexOf(10, start);
     const end = lf === -1 ? raw.length : lf;
-    const next = end + 1;
     if (end === start || (end === start + 1 && raw[start] === 13)) {
       break;
     }
-    if (raw[start] !== 32 && raw[start] !== 9) {
-      if (++fields === 7) {
-        traceEnd = start;
-      }
-      let i = start;
-      while (i < end && raw[i] !== 58) {
-        const byte = raw[i] ?? 0;
-        if (byte < 33 || byte > 126) {
-          return null;
-        }
-        i++;
-      }
-      if (i === start || raw[i] !== 58) {
-        return null;
-      }
+    if (raw[start] !== 32 && raw[start] !== 9 && ++fields === 7) {
+      traceEnd = start;
     }
-    start = next;
+    start = end + 1;
   }
   return { headers: raw.subarray(0, start), ...trace(raw.subarray(0, Math.min(start, traceEnd))) };
 }
@@ -217,7 +202,7 @@ function trace(raw: Uint8Array) {
   ) {
     return { recipients, verdicts };
   }
-  const address = /\sfor\s+<?([^<>\s;]+@[^<>\s;]+)>?\s*(?:;|$)/i.exec(received)?.[1];
+  const address = /\sfor\s+<?([^<>\s;@]+@[^<>\s;@]+)>?\s*(?:;|$)/i.exec(received)?.[1];
   if (address) {
     recipients.push(asciiAddress(normalize(address)));
   }

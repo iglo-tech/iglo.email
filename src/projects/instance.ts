@@ -341,11 +341,12 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   let push: ReturnType<typeof createPush> | undefined;
   const inboxes = (): Array<RoutedInbox> =>
     entries.map((entry) => {
-      const { mailboxFor, unread, deliver } = entry.project.inbox;
+      const { mailboxFor, mailboxLookup, unread, deliver } = entry.project.inbox;
       return {
         slug: entry.record.slug,
         name: entry.record.name,
         mailboxFor,
+        mailboxLookup,
         unread,
         deliver: (raw, meta) =>
           counted(entry, () => {

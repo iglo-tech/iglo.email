@@ -20,6 +20,24 @@ function addresses(list: Array<MimeAddress> = []) {
     .slice(0, 250)
     .map(cleanAddress);
 }
+// A missing quote or bracket can hide later mailboxes from the address parser.
+// Read the unfolded fields independently, including fields after a damaged line.
+function visibleTokens(headers: Uint8Array, found: Set<string>) {
+  const block = new TextDecoder().decode(headers).replaceAll(/\r?\n[ \t]+/g, " ");
+  for (const field of block.split(/\r?\n/)) {
+    if (!/^(?:to|cc)[ \t]*:/i.test(field)) {
+      continue;
+    }
+    // Consume a whole token before checking for @ so a long run without it is linear.
+    for (const [token] of field.matchAll(/[^\s<>()[\],;:"\\]+/gu)) {
+      const at = token.indexOf("@");
+      if (at > 0 && at < token.length - 1 && token.lastIndexOf("@") === at) {
+        found.add(normalize(token));
+      }
+    }
+  }
+}
+
 export function snippet(text: string) {
   return plain(text.slice(0, 1024).replaceAll(/\s+/gu, " ")).slice(0, 200);
 }
@@ -194,14 +212,16 @@ async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Pr
       truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > MAX_BODY,
     };
     if (routing) {
-      result.visibleRecipients = [];
+      const found = new Set<string>();
       for (const list of [mail.to, mail.cc]) {
         for (const entry of list ?? []) {
           for (const recipient of entry.group ?? [entry]) {
-            result.visibleRecipients.push(normalize(recipient.address));
+            found.add(normalize(recipient.address));
           }
         }
       }
+      visibleTokens(raw, found);
+      result.visibleRecipients = [...found];
     }
     return result;
   } catch {

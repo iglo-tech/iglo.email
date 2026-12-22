@@ -364,7 +364,7 @@ export function intakeStore(
           received_at: row.received_at,
         }));
     },
-    discard(id: bigint, matches: (address: string) => boolean) {
+    discard(id: bigint, matches: (addresses: Array<string>) => boolean) {
       const now = at();
       const row = db
         .query<Row, [bigint, string]>(
@@ -374,7 +374,7 @@ export function intakeStore(
       if (!row) {
         return false;
       }
-      if (routing(row).remaining.some(matches)) {
+      if (matches(routing(row).remaining)) {
         this.matched(row);
         return false;
       }
