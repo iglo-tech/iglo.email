@@ -36,13 +36,17 @@ export const keys = {
   contacts: (slug: string, mailbox: string, q: string) => ["contacts", slug, mailbox, q],
 } as const;
 
+const summaryOptions = {
+  queryKey: keys.summary,
+  queryFn: ({ signal }: { signal: AbortSignal }) => api.summary(signal),
+  staleTime: POLL_MS / 2,
+};
+
 export function useSummary() {
   return useQuery({
-    queryKey: keys.summary,
-    queryFn: ({ signal }) => api.summary(signal),
+    ...summaryOptions,
     refetchInterval: POLL_MS,
     refetchOnWindowFocus: "always",
-    staleTime: POLL_MS / 2,
   });
 }
 
@@ -77,13 +81,14 @@ export async function invalidateProject(client: QueryClient, slug: string): Prom
   ]);
 }
 
+export const mailboxOptions = (slug: string) => ({
+  queryKey: keys.mailboxes(slug),
+  queryFn: () => api.mailboxes(slug),
+  staleTime: 5 * 60_000,
+});
+
 export function useMailboxes(slug: string | null) {
-  return useQuery({
-    queryKey: keys.mailboxes(slug ?? ""),
-    queryFn: () => api.mailboxes(slug ?? ""),
-    enabled: slug !== null,
-    staleTime: 5 * 60_000,
-  });
+  return useQuery({ ...mailboxOptions(slug ?? ""), enabled: slug !== null });
 }
 
 export interface ProjectMailboxes extends ProjectSummary {
@@ -102,11 +107,7 @@ export function useProjects(): Projects {
   const summary = useSummary();
   const list = summary.data?.projects ?? [];
   const mailboxes = useQueries({
-    queries: list.map((project) => ({
-      queryKey: keys.mailboxes(project.slug),
-      queryFn: () => api.mailboxes(project.slug),
-      staleTime: 5 * 60_000,
-    })),
+    queries: list.map((project) => mailboxOptions(project.slug)),
   });
   return {
     projects: list.map((project, index) => ({
@@ -123,6 +124,21 @@ export function useProjects(): Projects {
         }
       }
     },
+  };
+}
+
+/** Every project with its mailboxes, waiting for what isn't loaded yet. */
+export async function loadProjects(
+  client: QueryClient,
+): Promise<Pick<Projects, "projects" | "isError">> {
+  const { projects } = await client.ensureQueryData(summaryOptions);
+  const mailboxes = await Promise.allSettled(
+    projects.map((project) => client.ensureQueryData(mailboxOptions(project.slug))),
+  );
+  const loaded = mailboxes.map((item) => (item.status === "fulfilled" ? item.value : null));
+  return {
+    projects: projects.map((project, index) => ({ ...project, mailboxes: loaded[index] ?? [] })),
+    isError: loaded.includes(null),
   };
 }
 

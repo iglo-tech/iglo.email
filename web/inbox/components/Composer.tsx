@@ -15,9 +15,9 @@ import { DraftFiles } from "@/web/inbox/components/Attachments";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { RecipientInput } from "@/web/inbox/components/RecipientInput";
 import type { RecipientField } from "@/web/inbox/components/RecipientInput";
-import { FormattingToolbar, useRichText } from "@/web/inbox/components/RichText";
+import { emailHtml, FormattingToolbar, useRichText } from "@/web/inbox/components/RichText";
 import { isAddress } from "@/web/inbox/lib/addresses";
-import { textOf } from "@/web/inbox/lib/html";
+import { canonicalHtml, splitQuote, textOf } from "@/web/inbox/lib/html";
 import { usePlace } from "@/web/inbox/lib/navigation";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { invalidateProject, useProjects } from "@/web/inbox/lib/queries";
@@ -68,6 +68,50 @@ function closedText({ isSaved, lost }: Exclude<Closed, string>, isKept: boolean)
         description:
           "This device has no room left. Keep this window open until you're connected again.",
       };
+}
+
+/** The original as it will be sent. It is never edited, so its tables and layout stay whole. */
+function QuotedText({
+  html,
+  isRemoved,
+  isLocked,
+  onRemove,
+  onRestore,
+}: {
+  readonly html: string;
+  readonly isRemoved: boolean;
+  readonly isLocked: boolean;
+  readonly onRemove: () => void;
+  readonly onRestore: () => void;
+}) {
+  const button = (label: string, onClick: () => void) => (
+    <Button size="sm" className="max-md:h-11" disabled={isLocked} onClick={onClick}>
+      {label}
+    </Button>
+  );
+  if (isRemoved) {
+    return (
+      <p className="flex items-center gap-3 px-4 pb-3 text-sm text-kumo-subtle md:px-6">
+        The quoted text is removed.
+        {button("Put it back", onRestore)}
+      </p>
+    );
+  }
+  return (
+    <section aria-label="Quoted text" className="border-t border-kumo-line px-4 py-3 md:px-6">
+      <div className="flex items-center justify-between gap-3 text-sm text-kumo-subtle">
+        <span>Quoted text, sent as it is</span>
+        {button("Remove quoted text", onRemove)}
+      </div>
+      <div
+        className="quoted-text text-[15px] text-kumo-subtle select-text"
+        // Like in the editor, a link here doesn't lead away from what is being written.
+        onClickCapture={(event) => event.preventDefault()}
+        // `splitQuote` cleaned it.
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    </section>
+  );
 }
 
 /** Opens the draft named in the URL and keeps it when the composer goes away, however that happens. */
@@ -272,18 +316,35 @@ function ComposerForm({
   const ccField = useRef<RecipientField>(null);
   const bccField = useRef<RecipientField>(null);
 
+  // Another version of the draft comes with a new `epoch`, and so with a new form.
+  const [{ own, quote }] = useState(() => splitQuote(fields.html));
+  const [isQuoteRemoved, setQuoteRemoved] = useState(false);
   const editor = useRichText({
-    html: fields.html,
+    html: own,
     label: "Message",
     placeholder: "Write your message",
     autoFocus: fields.to.length > 0,
-    className: cn("px-4 py-3 md:px-6", isInline ? "min-h-40" : "min-h-52"),
-    onChange: (html) => session.change({ html }),
+    className: cn(
+      "px-4 py-3 md:px-6",
+      isInline ? "min-h-40 scroll-mt-64 scroll-mb-16" : "min-h-52",
+    ),
+    onChange: (html) => session.change({ html: isQuoteRemoved ? html : html + quote }),
     onFiles: (files) => session.addFiles(files),
   });
   useEffect(() => {
     editor.setEditable(!isLocked, false);
   }, [editor, isLocked]);
+
+  const setQuoteKept = (isKept: boolean) => {
+    setQuoteRemoved(!isKept);
+    session.change({ html: emailHtml(editor) + (isKept ? quote : "") });
+  };
+
+  useEffect(() => {
+    if (isInline) {
+      editor.view.dom.scrollIntoView({ block: "nearest" });
+    }
+  }, []);
 
   useEffect(() => {
     if (blocked.times > 0) {
@@ -312,9 +373,12 @@ function ComposerForm({
       setProblem("");
       const moved = await session.move(nextSlug, { mailbox, from });
       if (!moved) {
+        // Putting the signature back is a change, which clears the reason.
+        const { error } = session.state();
         if (isReplaced) {
           replaceSignature(editor, next, signature);
         }
+        setProblem(error);
         block();
         return;
       }
@@ -473,7 +537,11 @@ function ComposerForm({
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       trySend();
-    } else if (event.key === "Escape" && !event.defaultPrevented) {
+    } else if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+      // The editor claims every Escape, though it does nothing with it. A list of suggestions does.
+      if (event.defaultPrevented && !editor.isFocused) {
+        return;
+      }
       event.preventDefault();
       place.closeCompose();
     }
@@ -679,9 +747,23 @@ function ComposerForm({
           onRemove={(uuid) => session.removeAttachment(uuid)}
           onDropUpload={(id) => session.dropUpload(id)}
         />
+        {quote && (
+          <QuotedText
+            html={quote}
+            isRemoved={isQuoteRemoved}
+            isLocked={isLocked}
+            onRemove={() => setQuoteKept(false)}
+            onRestore={() => setQuoteKept(true)}
+          />
+        )}
       </div>
 
-      <footer className="safe-bottom flex shrink-0 items-center gap-2 border-t border-kumo-line pt-1.5 [--edge:0.375rem] md:px-4 md:pt-2 md:[--edge:0.5rem]">
+      <footer
+        className={cn(
+          "safe-bottom flex shrink-0 items-center gap-2 border-t border-kumo-line bg-kumo-base pt-1.5 [--edge:0.375rem] md:px-4 md:pt-2 md:[--edge:0.5rem]",
+          isInline && "sticky bottom-0 z-10 rounded-b-lg",
+        )}
+      >
         {sendButton("max-md:hidden")}
         <FormattingToolbar editor={editor} className="min-w-0 flex-1 md:flex-initial">
           <IconButton
@@ -750,6 +832,13 @@ const recipientFields = [
   { field: "bcc", label: "Bcc" },
 ] as const;
 
+function quoteDifference(mine: string, theirs: string): ReadonlyArray<string> {
+  if (canonicalHtml(mine) === canonicalHtml(theirs)) {
+    return [];
+  }
+  return [theirs ? `Quoted text: ${textOf(theirs).slice(0, 200)}` : "Quoted text: removed"];
+}
+
 /** What else the other version has different, beside its text. */
 const differences = ({ fields }: DraftState, theirs: Draft): Array<string> => [
   ...(fields.from === theirs.from ? [] : [`From: ${theirs.from}`]),
@@ -758,6 +847,7 @@ const differences = ({ fields }: DraftState, theirs: Draft): Array<string> => [
       ? []
       : [`${label}: ${addresses(theirs[field])}`],
   ),
+  ...quoteDifference(splitQuote(fields.html).quote, splitQuote(theirs.html).quote),
 ];
 
 function ConflictBanner({
@@ -789,7 +879,9 @@ function ConflictBanner({
             {theirs && (
               <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
                 <strong className="block">{theirs.subject || "(no subject)"}</strong>
-                <span className="line-clamp-3">{textOf(theirs.html) || "(empty)"}</span>
+                <span className="line-clamp-3">
+                  {textOf(splitQuote(theirs.html).own) || "(empty)"}
+                </span>
                 {differences(state, theirs).map((line) => (
                   <span key={line} className="block">
                     {line}

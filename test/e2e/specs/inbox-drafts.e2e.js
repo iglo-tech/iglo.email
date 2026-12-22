@@ -10,6 +10,7 @@ import {
   openInbox,
   opens,
   outbound,
+  PHONE,
   row,
   saved,
   startMessage,
@@ -637,7 +638,7 @@ test("a draft opened again while it closes goes on where it was", async ({ page 
   await closeDraft(panel);
   await expect(panel).toHaveCount(0);
   await row(page, "Back again").getByRole("link").click();
-  await expect(panel.getByRole("progressbar")).toBeVisible();
+  await expect(panel.getByRole("progressbar")).toHaveCount(1);
   upload.release();
   await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
   await panel.getByRole("textbox", { name: "Subject" }).fill("Back again, and on");
@@ -682,6 +683,9 @@ test("moving to another project keeps a draft that was changed elsewhere", async
   await chooseSender(page, panel, /robin@acme\.example/);
   await expect.poll(() => inKite("Back to Acme")).toEqual([]);
   await expect.poll(() => outbound(server, "Back to Acme")).toHaveLength(1);
+
+  const from = panel.getByRole("combobox", { name: "From" });
+  await expect(from).toContainText("robin@acme.example");
 
   // Without a connection nothing moves and nothing is lost.
   await page.route("**/kite/drafts", (route) => route.abort());
@@ -851,4 +855,87 @@ test("deleting asks again when the draft changed elsewhere", async ({ page, serv
   await erase();
   await expect(page.getByText("Draft deleted")).toBeVisible();
   expect(await outbound(server, "Rescued")).toEqual([]);
+});
+
+const waysOut = {
+  "the close button": (page, panel) =>
+    panel.getByRole("button", { name: "Close and keep the draft" }).click(),
+  Back: (page) => page.goBack(),
+  Escape: (page) => page.keyboard.press("Escape"),
+  "another conversation": (page) => row(page, "Issue 48").getByRole("link").click(),
+  "another project": (page) => page.getByRole("link", { name: /^Kite/ }).first().click(),
+};
+
+for (const [way, leave] of Object.entries(waysOut)) {
+  test(`a file on its way is finished after leaving by ${way}`, async ({ page, server }) => {
+    const panel = await opens["a reply"](page);
+    await page.keyboard.type("With a file");
+    await saved(panel);
+    const upload = await hold(page, "**/attachments", withMethod("POST"));
+    await panel.locator('input[type="file"]').setInputFiles(oneFile);
+    await upload.isAsked;
+    await panel.getByRole("textbox", { name: "Message" }).focus();
+    await leave(page, panel);
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByText("Finishing the upload…")).toBeVisible();
+    await expect(page.getByText("Draft saved")).toHaveCount(0);
+    upload.release();
+    await expect(page.getByText("Draft saved")).toBeVisible();
+    const drafts = (await server.mock("messages", { slug: "acme" })).filter((item) =>
+      item.html.includes("With a file"),
+    );
+    expect(drafts).toMatchObject([{ status: "draft", files: ["plan.txt"] }]);
+  });
+}
+
+test.describe("on a phone", () => {
+  test.use({ viewport: PHONE, hasTouch: true, isMobile: true });
+
+  test("a notice shows its whole headline, with a reason and a button or without", async ({
+    page,
+    server,
+  }) => {
+    const isWhole = async (text) => {
+      const title = page.locator("[data-toast-title]", { hasText: text });
+      await expect(title).toBeVisible();
+      await expect
+        .poll(() =>
+          title.evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const text = range.getBoundingClientRect();
+            const [box, notice] = [element, element.closest("[role=dialog]")].map((item) =>
+              item.getBoundingClientRect(),
+            );
+            return {
+              isCut: element.scrollWidth > element.clientWidth + 1,
+              isInside:
+                text.left >= notice.left - 1 &&
+                text.right <= Math.min(notice.right, innerWidth) + 1 &&
+                text.width <= box.width + 1,
+              isReadable: box.width > 150,
+            };
+          }),
+        )
+        .toEqual({ isCut: false, isInside: true, isReadable: true });
+    };
+    const panel = await startMessage(page, "Notices");
+    await saved(panel);
+    const upload = await hold(page, "**/attachments", withMethod("POST"), broken);
+    await panel.locator('input[type="file"]').setInputFiles([
+      {
+        name: "a-rather-long-name-for-one-file-2026-final.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("a plan"),
+      },
+    ]);
+    await upload.isAsked;
+    await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+    await isWhole("Finishing the upload…");
+    upload.release();
+    await isWhole("Not attached: a-rather-long-name");
+    await openInbox(page, "/acme/t/acme-newsletter");
+    await page.getByRole("button", { name: "Archive" }).click();
+    await isWhole("Archived: Issue 48: Five papers worth touching");
+  });
 });

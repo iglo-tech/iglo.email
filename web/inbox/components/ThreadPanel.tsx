@@ -24,7 +24,7 @@ import { part } from "@/web/inbox/lib/part";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { ThreadMessage } from "@/web/inbox/components/ThreadMessage";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
-import { errorText, hasStatus } from "@/web/inbox/lib/api";
+import { errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { usePlace } from "@/web/inbox/lib/navigation";
@@ -202,14 +202,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
     heading.current?.focus({ preventScroll: true });
   }, []);
 
-  const answerBox = useRef<HTMLDivElement>(null);
   const inline = place.compose && place.isAnswer && !isPhone ? place.compose : null;
-  const inlineDraft = inline?.uuid;
-  useEffect(() => {
-    if (inlineDraft) {
-      answerBox.current?.scrollIntoView({ block: "nearest" });
-    }
-  }, [inlineDraft]);
 
   const show = (message: Message) => (
     <ThreadMessage
@@ -220,7 +213,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
       isExpanded={isExpanded(message)}
       isBeingWritten={place.compose?.uuid === message.uuid}
       onToggle={() => setToggled(new Map(toggled).set(message.uuid, !isExpanded(message)))}
-      onAnswer={(mode) => void compose.answer(slug, message, mode)}
+      onAnswer={(mode) => compose.answer(slug, message, mode)}
       onSendAgain={() => compose.sendAgain(slug, message)}
       onEditDraft={() => place.openCompose({ slug, uuid: message.uuid }, true)}
     />
@@ -231,7 +224,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
       <Button
         className="max-md:h-11 max-md:flex-1 max-md:justify-center"
         icon={<ArrowBendUpLeftIcon size={16} aria-hidden />}
-        onClick={() => void compose.answer(slug, newest, "reply")}
+        onClick={() => compose.answer(slug, newest, "reply")}
       >
         Reply
       </Button>
@@ -239,7 +232,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
         <Button
           className="max-md:h-11 max-md:flex-1 max-md:justify-center"
           icon={<ArrowBendDoubleUpLeftIcon size={16} aria-hidden />}
-          onClick={() => void compose.answer(slug, newest, "reply-all")}
+          onClick={() => compose.answer(slug, newest, "reply-all")}
         >
           Reply all
         </Button>
@@ -247,7 +240,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
       <Button
         className="max-md:h-11 max-md:flex-1 max-md:justify-center"
         icon={<ArrowBendUpRightIcon size={16} aria-hidden />}
-        onClick={() => void compose.answer(slug, newest, "forward")}
+        onClick={() => compose.answer(slug, newest, "forward")}
       >
         Forward
       </Button>
@@ -291,7 +284,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
             run.messages.map(show)
           ),
         )}
-        <div ref={answerBox} className="px-4 pt-2 pb-8 max-md:hidden md:px-6">
+        <div className="px-4 pt-2 pb-8 max-md:hidden md:px-6">
           {inline ? (
             <ErrorBoundary key={inline.uuid}>
               <Suspense fallback={<ComposerLoading />}>
@@ -345,7 +338,22 @@ export function ThreadPanel({ thread: ref }: { readonly thread: ItemRef }) {
       <div className="safe-top shrink-0 border-b border-kumo-line px-1 pb-1 [--edge:0.25rem] md:flex md:h-13 md:items-center md:px-3 md:pt-0 md:pb-0">
         <IconButton label="Back to the list" icon={ArrowLeftIcon} onClick={closeThread} />
       </div>
-      {thread.isError ? (
+      {isOffline(thread.failureReason) ? (
+        <div
+          role="alert"
+          className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+        >
+          <p className="font-semibold text-kumo-default">
+            This conversation isn't available offline
+          </p>
+          <p className="max-w-xs text-sm text-kumo-subtle">
+            It opens here when you're connected again.
+          </p>
+          <Button className="mt-2 max-md:h-11" onClick={() => void thread.refetch()}>
+            Try again
+          </Button>
+        </div>
+      ) : thread.isError ? (
         <div
           role="alert"
           className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"

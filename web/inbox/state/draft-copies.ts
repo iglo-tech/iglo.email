@@ -52,7 +52,7 @@ export interface StoredCopy {
 }
 
 /** Every copy on this device, the newest first. */
-const storedCopies = (): Array<StoredCopy> =>
+export const storedCopies = (): Array<StoredCopy> =>
   rememberedKeys(PREFIX)
     .flatMap((key) => {
       const [slug = "", uuid = ""] = key.slice(PREFIX.length).split("/");

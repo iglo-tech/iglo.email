@@ -300,6 +300,59 @@ test("the keyboard does the daily work", async ({ page, server }) => {
   await expect(page.getByRole("textbox", { name: "Search Acme Studio" })).toBeFocused();
 });
 
+for (const [key, folder] of [
+  ["e", "archive"],
+  ["#", "trash"],
+  ["!", "spam"],
+]) {
+  test(`after ${key} in the list the keyboard is on the next conversation`, async ({
+    page,
+    server,
+  }) => {
+    await openInbox(page, "/acme/inbox");
+    const items = page.getByRole("list", { name: "Conversations" }).getByRole("listitem");
+    await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+    await page.keyboard.press("j");
+    await page.keyboard.press("j");
+    const third = await items.nth(2).getByRole("link").getAttribute("href");
+    await page.keyboard.press(key);
+    await expect(row(page, "Issue 48")).toHaveCount(0);
+    await expect(items.nth(1).getByRole("link")).toBeFocused();
+    await expect(items.nth(1).getByRole("link")).toHaveAttribute("href", third);
+    await expect.poll(() => folderOf(server, "acme-newsletter")).toBe(folder);
+  });
+}
+
+test("after the last row leaves the list the keyboard is on the one before it", async ({
+  page,
+}) => {
+  await openInbox(page, "/northwind/inbox");
+  const items = page.getByRole("list", { name: "Conversations" }).getByRole("listitem");
+  await expect(items.first()).toBeVisible();
+  const count = await items.count();
+  await items.last().getByRole("link").focus();
+  await page.keyboard.press("e");
+  await expect(items).toHaveCount(count - 1);
+  await expect(items.last().getByRole("link")).toBeFocused();
+});
+
+test("a conversation never opened says that it isn't available offline", async ({
+  page,
+  context,
+}) => {
+  await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await context.setOffline(true);
+  await page.evaluate(() => {
+    history.pushState(null, "", "/inbox/acme/t/acme-hostile");
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(conversation(page).getByText("isn't available offline")).toBeVisible();
+  await context.setOffline(false);
+  await expect(conversation(page).getByRole("heading", { level: 2 })).toBeVisible();
+  await expect(page.getByText("isn't available offline")).toHaveCount(0);
+});
+
 test("search takes operators, and clearing it goes back", async ({ page }) => {
   await openInbox(page, "/acme/inbox");
   const search = page.getByRole("textbox", { name: "Search Acme Studio" });

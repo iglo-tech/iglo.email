@@ -4,14 +4,16 @@
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
 import { useKumoToastManager } from "@cloudflare/kumo";
-import type { DraftFields, Mailbox, Message } from "@/inbox/types";
+import { useQueryClient } from "@tanstack/react-query";
+import type { DraftFields, Mailbox, Message, Thread } from "@/inbox/types";
 import { replyRecipients } from "@/web/inbox/lib/addresses";
 import { api, errorText } from "@/web/inbox/lib/api";
 import { forwardedBlock, replyQuote, signatureBlock } from "@/web/inbox/lib/html";
 import { usePlace } from "@/web/inbox/lib/navigation";
-import { ownAddresses, useProjects } from "@/web/inbox/lib/queries";
+import type { ItemRef } from "@/web/inbox/lib/navigation";
+import { keys, loadProjects, mailboxOptions, ownAddresses } from "@/web/inbox/lib/queries";
 import { recall, remember } from "@/web/inbox/lib/storage";
-import { startDraft } from "@/web/inbox/state/draft";
+import { replyHere, startDraft } from "@/web/inbox/state/draft";
 
 export type ReplyMode = "reply" | "reply-all" | "forward";
 
@@ -35,11 +37,18 @@ function sendingAddress(message: Message, mailbox: Mailbox): string {
 }
 
 export function useCompose() {
+  const client = useQueryClient();
   const place = usePlace();
   const toasts = useKumoToastManager();
-  const { projects } = useProjects();
+  const fail = (error: unknown) =>
+    void toasts.add({
+      title: "That didn't work",
+      description: errorText(error),
+      variant: "error",
+    });
 
-  const startNew = (fields: Partial<DraftFields> = {}) => {
+  const startNew = async (fields: Partial<DraftFields> = {}) => {
+    const { projects, isError } = await loadProjects(client);
     const { scope, mailbox: chosen } = place.list;
     const [lastSlug, lastAddress] = recall(LAST_SENDER)?.split("/") ?? [];
     const candidates = projects
@@ -57,8 +66,8 @@ export function useCompose() {
       candidates[0];
     if (!sender) {
       toasts.add({
-        title: "Add a mailbox first",
-        description: "You can do that in Settings.",
+        title: isError ? "Your mailboxes didn't load" : "Add a mailbox first",
+        description: isError ? "Try again in a moment." : "You can do that in Settings.",
         variant: "warning",
       });
       return;
@@ -78,12 +87,33 @@ export function useCompose() {
     );
   };
 
+  /** The writer's reply to this message that is already on its way, here or in the conversation. */
+  const begunReply = async (slug: string, message: Message): Promise<ItemRef | null> => {
+    const here = replyHere(slug, message.uuid);
+    if (here) {
+      return here;
+    }
+    const thread = client.getQueryData<Thread>(keys.thread(slug, message.thread_uuid));
+    const drafts = thread?.messages.filter((item) => item.status === "draft") ?? [];
+    const found = await Promise.allSettled(drafts.map((item) => api.draft(slug, item.uuid)));
+    const reply = found.find(
+      (item) => item.status === "fulfilled" && item.value.reply_to_message === message.uuid,
+    );
+    return reply?.status === "fulfilled" ? { slug, uuid: reply.value.uuid } : null;
+  };
+
   const answer = async (slug: string, message: Message, mode: ReplyMode) => {
-    const mailbox = projects
-      .find((project) => project.slug === slug)
-      ?.mailboxes.find((item) => item.uuid === message.mailbox_uuid);
+    const mailbox = (await client.ensureQueryData(mailboxOptions(slug))).find(
+      (item) => item.uuid === message.mailbox_uuid,
+    );
     if (!mailbox) {
-      toasts.add({ title: "Still loading your mailboxes. Try again in a moment." });
+      toasts.add({ title: "The mailbox of this message is gone", variant: "warning" });
+      return;
+    }
+    const begun = mode === "forward" ? null : await begunReply(slug, message);
+    if (begun) {
+      toasts.add({ title: "You already started this reply" });
+      place.openCompose(begun, true);
       return;
     }
     let quoted = "";
@@ -128,9 +158,15 @@ export function useCompose() {
       const draft = await api.resend(slug, message.uuid);
       place.openCompose({ slug, uuid: draft.uuid }, true);
     } catch (error) {
-      toasts.add({ title: "That didn't work", description: errorText(error), variant: "error" });
+      fail(error);
     }
   };
 
-  return { startNew, answer, sendAgain, openDraft: place.openCompose };
+  return {
+    startNew: (fields?: Partial<DraftFields>) => void startNew(fields).catch(fail),
+    answer: (slug: string, message: Message, mode: ReplyMode) =>
+      void answer(slug, message, mode).catch(fail),
+    sendAgain,
+    openDraft: place.openCompose,
+  };
 }

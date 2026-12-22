@@ -17,6 +17,7 @@ import {
   readCopy,
   recallMissing,
   rememberMissing,
+  storedCopies,
 } from "@/web/inbox/state/draft-copies";
 import type { LocalCopy } from "@/web/inbox/state/draft-copies";
 
@@ -928,6 +929,20 @@ export function openDraft(ref: ItemRef): DraftSession {
   sessions.set(nameOf(ref), session);
   session.stay();
   return session;
+}
+
+/** A reply to a message that has something written in it, from what this device knows by itself. */
+export function replyHere(slug: string, message: string): ItemRef | null {
+  const isIt = (draft: ItemRef, replyTo: string | null) =>
+    draft.slug === slug && replyTo === message;
+  const open = [...sessions.values()].find(
+    (session) => !session.isUntouched() && isIt(session.ref, session.state().replyTo),
+  );
+  return (
+    open?.ref ??
+    storedCopies().find(({ ref, copy }) => copy.touched && isIt(ref, copy.reply_to_message))?.ref ??
+    null
+  );
 }
 
 interface DraftSource {

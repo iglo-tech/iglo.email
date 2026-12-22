@@ -99,6 +99,7 @@ export async function hold(
 
 export const outbound = async (server, subject) =>
   (await server.mock("messages", { slug: "acme" })).filter((item) => item.subject === subject);
+export const quoted = (panel) => panel.getByRole("region", { name: "Quoted text" });
 export const saved = (panel) => expect(panel.getByTestId("save-state")).toHaveText("Draft saved");
 
 export async function startMessage(page, subject, to = "ida@fjord.example") {
@@ -122,7 +123,10 @@ export const opens = {
   "a reply": async (page) => {
     await openInbox(page, "/acme/t/acme-redesign");
     await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
-    return composer(page, "Reply");
+    const panel = composer(page, "Reply");
+    // Before that, keys are shortcuts.
+    await expect(panel.getByRole("textbox", { name: "Message" })).toBeFocused();
+    return panel;
   },
   "a forward": async (page) => {
     await openInbox(page, "/acme/t/acme-redesign");

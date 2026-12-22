@@ -72,7 +72,7 @@ body {
     position: absolute;
     inset: -14px -4px;
   }
-  /* A notice is one row: what happened, its button, close. */
+  /* A notice: what happened and why in one column, its button and close beside them. */
   [role="dialog"][aria-modal="false"] button {
     min-width: 44px;
     min-height: 44px;
@@ -89,11 +89,13 @@ body {
     min-height: 44px;
     padding-right: 20px;
   }
+  h2[data-toast-title],
+  h2[data-toast-title] ~ [data-toast-description] {
+    grid-column: 1;
+    overflow-wrap: anywhere;
+  }
   h2[data-toast-title] {
-    overflow: hidden;
     font-size: 15px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   h2[data-toast-title]:has(+ div > button) {
     grid-row: 1 / span 2;
@@ -147,6 +149,20 @@ body {
   margin-top: 1em;
   color: var(--text-color-kumo-subtle);
 }
+/* The quote as a mail program shows it: without the app's own styles, and with the server's bar. */
+.quoted-text {
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+}
+.quoted-text * {
+  all: revert;
+}
+.quoted-text blockquote {
+  margin: 0 0 0 0.8ex;
+  border-left: 1px solid #ccc;
+  padding-left: 1ex;
+}
+
 .ProseMirror p.is-editor-empty:first-child::before {
   content: attr(data-placeholder);
   float: left;

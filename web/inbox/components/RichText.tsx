@@ -24,7 +24,7 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { cleanHtml } from "@/web/inbox/lib/html";
+import { editorHtml } from "@/web/inbox/lib/html";
 import { writeAboveSignature } from "@/web/inbox/lib/signature";
 import { IconButton } from "@/web/inbox/components/IconButton";
 
@@ -41,6 +41,8 @@ const Signature = Node.create({
     0,
   ],
 });
+
+const CARET_MARGIN = { top: 8, right: 0, bottom: 72, left: 0 };
 
 const LINK_PROTOCOLS = /^(https?|mailto|tel):/i;
 
@@ -63,7 +65,7 @@ const extensions = (placeholder: string) => [
 ];
 
 /** Mail programs close up an empty paragraph, so an empty line needs something in it. */
-const emailHtml = (editor: Editor) =>
+export const emailHtml = (editor: Editor) =>
   editor.getHTML().replaceAll(/<p([^>]*)><\/p>/g, "<p$1><br></p>");
 
 interface EditorOptions {
@@ -99,7 +101,7 @@ export function useRichText({
   };
   return useEditor({
     extensions: extensions(placeholder),
-    content: cleanHtml(html),
+    content: editorHtml(html),
     editable: isEditable,
     // TipTap's own way fails on phones: its first focus adds a last line while it is under way.
     onCreate: ({ editor }) => {
@@ -118,7 +120,10 @@ export function useRichText({
         "aria-label": label,
         class: cn("text-[15px] leading-relaxed text-kumo-default", className),
       },
-      transformPastedHTML: cleanHtml,
+      // The bar with Send lies over the end of a reply, so the caret stays above it.
+      scrollThreshold: CARET_MARGIN,
+      scrollMargin: CARET_MARGIN,
+      transformPastedHTML: editorHtml,
       handleDOMEvents: { click: writeAboveSignature },
       handlePaste: (_, event) => takeFiles(event.clipboardData),
       handleDrop: (_, event) => takeFiles(event.dataTransfer),

@@ -12,6 +12,7 @@ import {
   openInbox,
   opens,
   outbound,
+  quoted,
   PHONE,
   row,
   saved,
@@ -214,7 +215,7 @@ test("a reply goes below the conversation, quotes it and joins it", async ({ pag
   await expect(panel.getByRole("textbox", { name: "Subject" })).toHaveValue(
     "Re: New website for Fjord Hotel",
   );
-  await expect(panel.getByRole("blockquote")).toContainText("Two small wishes");
+  await expect(quoted(panel).getByRole("blockquote")).toContainText("Two small wishes");
   await expect(panel.getByRole("textbox", { name: "Message" })).toBeFocused();
   await page.keyboard.type("The build is ready.");
   await panel.getByRole("button", { name: "Send" }).click();
@@ -269,10 +270,10 @@ test.describe("hostile HTML in the composer", () => {
   }) => {
     await openInbox(page, "/acme/t/acme-hostile");
     await conversation(page).getByRole("button", { name: "Reply" }).last().click();
-    const body = composer(page, "Reply").getByRole("textbox", { name: "Message" });
-    await expectClean(page, body);
-    await expect(body).toContainText("Not a signature of yours");
-    await expect(body.locator("[data-signature]")).toHaveCount(1);
+    const panel = composer(page, "Reply");
+    await expectClean(page, quoted(panel));
+    await expect(quoted(panel)).toContainText("Not a signature of yours");
+    await expect(panel.locator("[data-signature]")).toHaveCount(1);
   });
 
   test("a draft is cleaned", async ({ page, server }) => {
@@ -551,4 +552,126 @@ test.describe("on an Android phone", () => {
     await page.keyboard.type("Fine by me");
     await expect(body.locator("> p").first()).toHaveText("Fine by me");
   });
+});
+
+for (const size of [
+  { width: 1400, height: 900 },
+  { width: 1366, height: 650 },
+]) {
+  test.describe(`on a ${size.width}x${size.height} screen`, () => {
+    test.use({ viewport: size });
+
+    test("a reply opens with its text box and Send in view, and Send stays", async ({ page }) => {
+      const panel = await opens["a reply"](page);
+      const body = panel.getByRole("textbox", { name: "Message" });
+      const send = panel.getByRole("button", { name: "Send" });
+      const tools = panel.getByRole("toolbar", { name: "Formatting" });
+      await expect(body).toBeFocused();
+      await expect(body.locator("> p").first()).toBeInViewport({ ratio: 0.99 });
+      const isClear = async () => {
+        const [text, bar] = [await body.boundingBox(), await tools.boundingBox()];
+        return bar.y - text.y;
+      };
+      await expect.poll(isClear).toBeGreaterThanOrEqual(150);
+      for (const control of [send, tools]) {
+        await expect(control).toBeInViewport({ ratio: 0.99 });
+      }
+      for (let line = 0; line < 30; line++) {
+        await page.keyboard.press("Enter");
+      }
+      await page.keyboard.type("The end");
+      await expect(body.getByText("The end")).toBeInViewport({ ratio: 0.99 });
+      const end = await body.getByText("The end").boundingBox();
+      expect(end.y + end.height).toBeLessThanOrEqual((await tools.boundingBox()).y + 1);
+      for (const control of [send, tools]) {
+        await expect(control).toBeInViewport({ ratio: 0.99 });
+      }
+    });
+  });
+}
+
+test("Escape closes the composer from everywhere in it and keeps the draft", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Escaped");
+  const places = {
+    text: panel.getByRole("textbox", { name: "Message" }),
+    toolbar: panel.getByRole("button", { name: "Bold" }),
+    subject: panel.getByRole("textbox", { name: "Subject" }),
+  };
+  for (const [name, place] of Object.entries(places)) {
+    await place.focus();
+    await page.keyboard.press("Escape");
+    await expect(panel, name).toHaveCount(0);
+    await expect.poll(async () => (await outbound(server, "Escaped")).length).toBe(1);
+    await page.getByRole("link", { name: "Drafts" }).click();
+    await row(page, "Escaped").getByRole("link").click();
+    await expect(places.text).toContainText("Hello Ida");
+  }
+  // A list of suggestions takes the first Escape for itself.
+  const to = panel.getByRole("combobox", { name: "To", exact: true });
+  await to.pressSequentially("nora");
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(panel).toBeVisible();
+});
+
+test("a second reply to the same message opens the one begun before", async ({ page, server }) => {
+  const panel = await opens["a reply"](page);
+  await page.keyboard.type("Begun before");
+  await saved(panel);
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(panel).toHaveCount(0);
+  const drafts = async () =>
+    (await server.mock("messages", { slug: "acme" })).filter(
+      (item) => item.status === "draft" && item.threadUuid === "acme-redesign",
+    );
+  const again = async () => {
+    await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
+    await expect(page.getByText("You already started this reply")).toBeVisible();
+    await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Begun before");
+    expect(await drafts()).toHaveLength(1);
+  };
+  // A window that has never seen the draft asks the server.
+  await page.reload();
+  await expect(conversation(page).getByText("Continue writing")).toBeVisible();
+  await again();
+  // An unused reply is no reason to stay: another one takes its place.
+  await panel.getByRole("button", { name: "Delete draft" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete draft" }).click();
+  await expect(panel).toHaveCount(0);
+  await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("textbox", { name: "Message" })).not.toContainText("Begun before");
+});
+
+test("a reply that is only on this device is found again too", async ({ page, context }) => {
+  const panel = await opens["a reply"](page);
+  await context.setOffline(true);
+  await page.keyboard.type("Written offline");
+  await expect(panel.getByTestId("save-state")).toHaveText("Offline. Kept on this device");
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
+  await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Written offline");
+});
+
+test("Compose and Reply pressed too early wait for the mailboxes", async ({ page }) => {
+  let mailboxes = await hold(page, "**/acme/mailboxes");
+  await openInbox(page, "/acme/inbox");
+  await mailboxes.isAsked;
+  await page.getByRole("button", { name: "Compose" }).click();
+  await expect(composer(page)).toHaveCount(0);
+  mailboxes.release();
+  await expect(composer(page)).toBeVisible();
+  await expect(page.getByText("Add a mailbox first")).toHaveCount(0);
+
+  await page.unroute("**/acme/mailboxes");
+  mailboxes = await hold(page, "**/acme/mailboxes");
+  await openInbox(page, "/acme/t/acme-redesign");
+  await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
+  mailboxes.release();
+  await expect(composer(page, "Reply").getByRole("textbox", { name: "Message" })).toBeFocused();
 });

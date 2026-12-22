@@ -120,7 +120,7 @@ export function useShortcuts(): void {
     const message = thread && thread.messages.findLast((item) => item.status !== "draft");
     if (slug && message) {
       const own = ownAddresses(projects.find((item) => item.slug === slug)?.mailboxes ?? []);
-      void compose.answer(
+      compose.answer(
         slug,
         message,
         mode === "reply-all" && !hasMoreRecipients(message, own) ? "reply" : mode,
@@ -128,9 +128,25 @@ export function useShortcuts(): void {
     }
   };
 
+  /** Takes the keyboard's place in the list along before its row leaves. */
+  const focusBeyond = (moving: ReadonlyArray<ProjectThread>) => {
+    const gone = new Set(moving.map(rowKey));
+    const at = focusedIndex();
+    const focused = rows[at];
+    if (!focused || !gone.has(rowKey(focused))) {
+      return;
+    }
+    const isStaying = (row: ProjectThread) => !gone.has(rowKey(row));
+    const next = rows.slice(at + 1).find(isStaying) ?? rows.slice(0, at).findLast(isStaying);
+    if (next) {
+      focusRow(rowKey(next));
+    }
+  };
+
   const move = (folder: "archive" | "trash" | "spam") => {
     const moving = targets().filter((row) => row.folder !== folder);
     if (moving.length > 0) {
+      focusBeyond(moving);
       triage.move(moving, folder);
     }
   };

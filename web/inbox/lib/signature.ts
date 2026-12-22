@@ -92,21 +92,6 @@ function wording(content: Node | Fragment): string {
   return JSON.stringify(parts);
 }
 
-/** Where a signature belongs in a message without one: above the quoted mail, or at the end. */
-function signaturePlace(doc: Node): number {
-  let place: number | undefined;
-  let before = 0;
-  doc.forEach((node, offset) => {
-    if (node.type.name === "blockquote") {
-      place ??= before;
-    } else if (node.textContent.startsWith("---------- Forwarded message")) {
-      place ??= offset;
-    }
-    before = node.textContent.endsWith("wrote:") ? offset : offset + node.nodeSize;
-  });
-  return place ?? doc.content.size;
-}
-
 /**
  * Puts another sender's signature in place of the previous one. One that was edited stays, and the
  * answer is false; one that was deleted doesn't come back.
@@ -118,7 +103,7 @@ export function replaceSignature(editor: Editor, previous: string, next: string)
   const old = signatureBlock(previous);
   if (!found) {
     if (!old && block) {
-      editor.commands.insertContentAt(signaturePlace(doc), block, { updateSelection: false });
+      editor.commands.insertContentAt(doc.content.size, block, { updateSelection: false });
     }
     return true;
   }
