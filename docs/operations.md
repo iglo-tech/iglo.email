@@ -274,6 +274,7 @@ breaks a rule stops the server at startup, and the message names the variable wi
       iglo-email.db     the project's database, with -wal and -shm while it is open
       stage/            IDs of a large subscriber selection while it runs; empty at rest
       uploads/          media files
+      inbox/            compressed mail sources and attachments
       .iglo-email-import/  the file of a running import
   backups/              backups with no --output
     pre-migration/      snapshots taken before migrations, of instance.db and each project
@@ -435,7 +436,7 @@ goes back to its queue unsent (it is kept in the final snapshot). The requests i
 finish, a message already handed to SMTP gets at most 5 seconds and is otherwise recorded as
 `unknown`, never resent, and its other background work stops under the usual stop deadlines. Then
 its database
-moves to `backups/deleted/<slug>-<time>.db`, with `<slug>-<time>.tar` holding its uploads and any
+moves to `backups/deleted/<slug>-<time>.db`, with `<slug>-<time>.tar` holding its uploads, inbox and any
 other file of its directory, before `projects/<slug>/` is removed. Keep those files even after a project is
 brought back: they also tell the server the instance has had several projects ([Restore](#restore)).
 A start that cannot list `backups/deleted` (a file there, or no permission) still serves, writes
@@ -1314,6 +1315,7 @@ newsletter-monday/         mode 0700
   iglo-email.db            mode 0600, the snapshot, with the restore hold in it
   iglo-email-backup.json   mode 0600, the relative path of the upload directory
   uploads/                 mode 0700, copies of the uploaded files, each mode 0600
+  inbox/                   mode 0700 when mail is present, files and .sha256 mode 0600
 ```
 
 An unknown slug exits nonzero and writes nothing. Every database is snapshotted and checked inside
@@ -1368,7 +1370,7 @@ server's commits, which one flush at the end did for up to 1.9 s.
 **Checkpoints and disk.** While the snapshot runs, a checkpoint cannot pass it, so the WAL grows
 with the writes of that time. It was 7.5 MiB at about 80 writes a second, and the WAL is reused
 afterwards. The WAL file keeps its size until the server stops. `backup` needs room for the live
-pages of the database and the uploads, about the size of the data directory. It checks this first
+pages of the database, uploads and mail files, about the size of the data directory. It checks this first
 and refuses if there is too little.
 
 **Failure.** The backup is built in `.iglo-email-backup-partial-<random>` beside its destination,
@@ -1396,6 +1398,16 @@ rm -rf /var/backups/iglo.email/.iglo-email-backup-partial-*
 A `--force` run killed while publishing can leave the old backup as
 `.iglo-email-backup-replaced-<random>`, with nothing at the final name. The next `backup` there
 warns about that too. Move it back, or remove it once the new backup is verified.
+
+**Mail.** Each run copies the sources and attachments referenced by each project snapshot.
+A purge that removes a file before it can be copied makes the command take a newer snapshot of
+that project. A file still referenced by the live database must be present. Both backup and
+`--verify` fail on missing mail, damaged compressed sources, wrong sizes or mismatched hashes.
+The inbox stores a source hash for some messages. For all files the backup records SHA-256
+checksums in `inbox/.sha256` to detect later changes, including changes that preserve size.
+These checksums cannot authenticate a backup or detect pre-existing same-size damage to a
+file without a stored hash. A bare database check covers no files. Older backups made before
+the inbox existed still work.
 
 **Media.** The database is copied first and the files after it. An upload that lands in between
 is a file with no row, which nothing serves. A file deleted in between is a row with no file:
@@ -1451,11 +1463,19 @@ Restore one project, from a whole backup's `projects/<slug>/` or from a `--proje
 ```sh
 systemctl stop iglo.email
 runuser -u iglo-email -- iglo.email backup --verify /var/backups/iglo.email/monday
+cp -a /var/backups/iglo.email/monday/projects/main /var/lib/iglo.email/main.restoring
+runuser -u iglo-email -- iglo.email backup --verify /var/lib/iglo.email/main.restoring
 mv /var/lib/iglo.email/projects/main /var/lib/iglo.email.main.before-restore
-cp -a /var/backups/iglo.email/monday/projects/main /var/lib/iglo.email/projects/main
+mv /var/lib/iglo.email/main.restoring /var/lib/iglo.email/projects/main
 systemctl start iglo.email
 curl -fsSi http://127.0.0.1:9000/health
 ```
+
+Start with no `main.restoring` directory. If copying stops or verification fails, keep the
+server stopped, discard the incomplete staging directory and repeat from the verified backup.
+Keep the entire project together, including the hidden checksum file. Preserve the service
+account ownership and restrict project directories to 0700 and files to 0600 before starting.
+If interrupted between the moves, finish the second move or put the original directory back.
 
 Restore the instance: the server reads `instance.db` alone, with no `-wal` or `-shm` beside it.
 

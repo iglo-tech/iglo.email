@@ -143,14 +143,7 @@ export class InboxStore {
     return this.clock.now().toISOString();
   }
   prepare() {
-    return this.files.prepare(
-      (name) =>
-        !!this.one(
-          "SELECT 1 FROM inbox_messages WHERE raw_file=? UNION ALL SELECT 1 FROM inbox_attachments WHERE file=?",
-          name,
-          name,
-        ),
-    );
+    return this.files.prepare((name) => referencesInboxFile(this.db, name));
   }
   stop() {
     this.stopped = true;
@@ -1077,4 +1070,39 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
       return required(this.message(uuid));
     });
   }
+}
+
+export function referencesInboxFile(db: Database, name: string) {
+  return !!db
+    .query(
+      "SELECT 1 FROM inbox_messages WHERE raw_file=? UNION ALL SELECT 1 FROM inbox_attachments WHERE file=?",
+    )
+    .get(name, name);
+}
+
+export interface InboxFileRow {
+  id: bigint;
+  file: string;
+  size: bigint;
+  hash: string | null;
+  kind: "message" | "attachment";
+}
+
+export function* inboxFiles(db: Database) {
+  if (
+    Number(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version) < 42
+  ) {
+    return;
+  }
+  yield* db
+    .query<InboxFileRow, []>(`SELECT id, raw_file file, raw_size size, 'message' kind,
+    CASE WHEN identity_key LIKE 'sha256:%' THEN identity_key
+         WHEN dedupe_key != rfc_message_id AND substr(dedupe_key,-72,8)='#sha256:' THEN substr(dedupe_key,-71) END hash
+    FROM inbox_messages WHERE raw_file IS NOT NULL ORDER BY id`)
+    .iterate();
+  yield* db
+    .query<InboxFileRow, []>(
+      "SELECT id,file,size,'attachment' kind,NULL hash FROM inbox_attachments ORDER BY id",
+    )
+    .iterate();
 }

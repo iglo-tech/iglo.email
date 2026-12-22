@@ -1,8 +1,8 @@
 // A live backup of a data directory, and the check of one. Not ported: listmonk has no backup
 // command. Design and limits are in docs/operations.md.
 //
-// A project's backup is a directory shaped like a project directory: `iglo-email.db`, the upload
-// directory at its relative path, and a manifest naming that path, which an absolute setting does
+// A project's backup is a directory shaped like a project directory: `iglo-email.db`, the mail
+// files, the upload directory at its relative path, and a manifest naming that path, which an absolute setting does
 // not say. A whole backup (14-projects section 12, D158) is shaped like a data directory:
 // `instance.db`, `projects/<slug>/` as a project's backup for every registered project, and a
 // manifest naming the projects. Either is built under one name that cannot be taken for a finished
@@ -24,6 +24,7 @@
 // hold (D67), and an upload path that resolves to the copied files if the live one went through an
 // alias, which a backup does not keep.
 import { Database } from "bun:sqlite";
+import { checkInbox, entries, inboxBytes } from "@/backup/inbox";
 import { must } from "@/invariant";
 import {
   chmodSync,
@@ -228,7 +229,7 @@ function readManifest(directory: string): Manifest {
 function refuseOddEntries(root: string): void {
   const pending = [root];
   for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    for (const entry of entries(directory)) {
       const path = join(directory, entry.name);
       if (entry.isSymbolicLink()) {
         throw new Error(`${path} is a symlink, which a backup never holds: not a backup`);
@@ -388,6 +389,7 @@ function inspect(
         `${target} names an upload directory outside it (${relative(target, uploadDirectory) || "."}): not a backup`,
       );
     }
+    checkInbox(db, target);
     const uploads = uploadedFiles(uploadDirectory);
     const held = new Set(uploads.map(({ name }) => name));
     report.uploadFiles = uploads.length;
@@ -1245,9 +1247,12 @@ export function createBackup(options: BackupOptions): BackupReport {
       options.force ?? false,
     );
     let needed = 0;
-    for (const { db, uploads } of included) {
+    for (const { db, uploads, data } of included) {
       const pages = single<bigint>(db, "page_count") - single<bigint>(db, "freelist_count");
       needed += Number(pages * single<bigint>(db, "page_size"));
+      if (uploads) {
+        needed += inboxBytes(db, data);
+      }
       needed += uploads ? uploadedFiles(uploads).reduce((sum, { size }) => sum + size, 0) : 0;
     }
     const available = (options.available ?? freeBytes)(realpathSync(folders.existing));
@@ -1285,23 +1290,43 @@ export function createBackup(options: BackupOptions): BackupReport {
       // VACUUM INTO refuses a path that exists, even an empty file (macOS's SQLite does), so the
       // flusher may start before the file does and waits for it.
       const copied = whileMade(made, () => {
-        flusher = Bun.spawn([process.execPath, flushChildArgument, snapshot], {
-          stdin: "pipe",
-          stdout: "ignore",
-          stderr: "ignore",
-        });
-        const since = clock.now().toISOString();
-        source.db.run("VACUUM INTO ?", [snapshot]);
-        chmodSync(snapshot, 0o600);
-        flusher.kill();
-        flusher = undefined;
-        if (source.uploads === undefined) {
-          sealInstance(snapshot, since);
-          sync(snapshot);
-          return undefined;
+        // Files precede delivery commits and outlive purge commits. If a
+        // purge wins the race to a file, keep immutable copies and take a
+        // later snapshot. Only the later snapshot decides which copies stay.
+        let complete = false;
+        let sealed: string | undefined;
+        do {
+          flusher = Bun.spawn([process.execPath, flushChildArgument, snapshot], {
+            stdin: "pipe",
+            stdout: "ignore",
+            stderr: "ignore",
+          });
+          const since = clock.now().toISOString();
+          source.db.run("VACUUM INTO ?", [snapshot]);
+          chmodSync(snapshot, 0o600);
+          flusher.kill();
+          flusher = undefined;
+          if (source.uploads === undefined) {
+            sealInstance(snapshot, since);
+            sync(snapshot);
+            return undefined;
+          }
+          options.beforeSeal?.();
+          sealed = sealSnapshot(snapshot, since, source.data);
+          const db = openSnapshot(snapshot);
+          try {
+            complete = checkInbox(db, target, source);
+          } finally {
+            db.close(true);
+          }
+          if (!complete) {
+            rmSync(snapshot);
+          }
+        } while (!complete);
+        const inbox = join(target, "inbox");
+        if (lstatSync(inbox, { throwIfNoEntry: false })) {
+          sync(inbox);
         }
-        options.beforeSeal?.();
-        const sealed = sealSnapshot(snapshot, since, source.data);
         sync(snapshot);
         return sealed;
       });

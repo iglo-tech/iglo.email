@@ -68,3 +68,16 @@ I built the control with `git archive 581128b75c2bb36f6ad580a398c95b3aa7e7bc34`,
 | 6 | 41 | 3.51 | 3.39 |
 
 Pooling all three runs per binary, the 900 transactional deliveries took 8.92 s on each (101/s). The 7,500 campaign deliveries took 7.50 s before and 7.32 s after (1,000 vs 1,025/s). The shorter pilot with 500 recipients per campaign had medians of 1,547 and 1,521/s respectively over three runs. There was no aggregate slowdown in the longer comparison. Shared host variation was considerable and the medians in the longer runs favored the control. This measurement cannot rule out a small regression or predict throughput during concurrent intake.
+
+## Backup and verification (B192h)
+
+On 2026-12-22 the same shared Linux x64 host ran compiled whole-instance backups on disk under `$TMPDIR`. One stopped project had 20,000 synthetic messages with distinct database identities, each with a separate copy of the same zstd-compressed MIME source and its 80 KiB random attachment. The 40,000 UUID files, databases and directories occupied 3,413,020,672 allocated bytes. There were no uploads. I timed one run per executable with shell `time`, including the check before publication, and measured the output with `du -sB1`. The separate verification column times `backup --verify` on that output.
+
+| Build | Backup (s) | Allocated bytes | Separate verification (s) |
+| --- | ---: | ---: | ---: |
+| B192a (8c6d734c), mail omitted | 1.281 | 30,879,744 | 0.537 |
+| B192h, mail included | 492.370 | 3,393,368,064 | 12.887 |
+
+The B192h backup ran during other local tests and used 11.7 s user and 14.9 s system CPU. Each file is copied and synced individually as for uploads. Allow for several minutes of disk waits on a busy host. Each retained copy adds about 3.16 GiB here, even if no mail changed. A forced replacement needs space for both copies until publication. The 32-byte checksums took 1,280,000 bytes. Cache state and competing writes vary. These single runs are capacity examples, not thresholds.
+
+Executable SHA-256 values were `954ec8dfcfb74532d8d163f2a5d25bad2d70782aa5ad7570c59c90c409b55ef6` (control), `f8026af1bb0d860d2a3593669a4a1d4a274b698eb7e93e7bf84aba84c283d74f` (backup) and `134565672cc08d4e4d64bce6f38cef3e8fec4ec25348eb2715e4cae155bb0e18` (separate verification after removing a second read of compressed sources).

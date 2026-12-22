@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { lstat, mkdir, open, opendir, rename, rm } from "node:fs/promises";
 import { constants } from "node:fs";
 
-const filename = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export const inboxFilename = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 async function syncDirectory(dir: string) {
   const file = await open(dir, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
@@ -19,7 +19,7 @@ export class InboxFiles {
     this.stage = join(root, "stage");
   }
   private path(name: string) {
-    if (!filename.test(name)) {
+    if (!inboxFilename.test(name)) {
       throw new Error("Invalid inbox file");
     }
     return join(this.dir, name);
@@ -34,7 +34,7 @@ export class InboxFiles {
         if (
           dir === this.stage
             ? item.name.startsWith("inbox-")
-            : filename.test(item.name) && !known(item.name)
+            : inboxFilename.test(item.name) && !known(item.name)
         ) {
           await rm(join(dir, item.name), { force: true });
         }
