@@ -16,3 +16,12 @@ The ranges are two runs, the second at a host load above 20. The summary is abou
 ## The loop
 
 The push loop is new, so it has no earlier figure. Once a second it takes one write transaction on `instance.db`. With the maximum of 20 devices and nothing due that took 0.2 to 0.3 ms (101-run median). Project databases and the sending path are not touched.
+
+With a backlog, 20 devices with 1,000 due notifications each, one claim takes 40 rows. The index on `(subscription_id, next_attempt_at, id)` replaced one on `(next_attempt_at, id)`, under which each device's rows were found by scanning and sorting.
+
+| Due index | Claim statements, median | Claim with its commit, median |
+| --- | ---: | ---: |
+| `(next_attempt_at, id)` | 80 ms | 109 ms |
+| `(subscription_id, next_attempt_at, id)` | 0.9 ms | 29 ms |
+
+Both were measured in one run at a host load around 80; the commit is a synchronous FULL write.

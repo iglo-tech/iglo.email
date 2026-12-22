@@ -1825,9 +1825,25 @@ section.sequences {
 
 /* Instance projects */
 .instance-projects {
-    /* A long name or hostname wraps rather than pushing Edit and Delete out of view. */
-    td:nth-child(-n+2) {
+    /* A long name wraps, so its unread count stays on a phone's first screen. */
+    td:first-child {
         overflow-wrap: anywhere;
+    }
+
+    /* A long hostname wraps rather than pushing Edit and Delete out of view. A phone scrolls
+       the table instead: there the same rule would break every hostname apart. */
+    @media (min-width: 768px) {
+        td:nth-child(2) {
+            overflow-wrap: anywhere;
+        }
+
+        td:last-child .hstack {
+            flex-wrap: nowrap;
+        }
+    }
+
+    td small a {
+        white-space: nowrap;
     }
 
     [role="alert"] a {

@@ -56,7 +56,8 @@ test("a device added after a removal is not held back by the removed one's 429",
   await push.f.call("DELETE", `${DEVICES}/${uuid}`);
   await push.subscribe(fresh);
   push.queue(payload());
-  await push.until(() => push.service.at("fresh").length === 1);
+  await push.pass();
+  expect(push.service.at("fresh")).toHaveLength(1);
 });
 
 test("a row claimed again is not settled by the attempt that lost it", async () => {
