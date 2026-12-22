@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS inbox_imap_folders (
     UNIQUE(mailbox_id, source)
 );
 CREATE TABLE IF NOT EXISTS inbox_imap_retry (
+    position INTEGER PRIMARY KEY,
     folder_id INTEGER NOT NULL REFERENCES inbox_imap_folders(id) ON DELETE CASCADE,
     uid INTEGER NOT NULL,
-    PRIMARY KEY(folder_id, uid)
-) WITHOUT ROWID;
+    UNIQUE(folder_id, uid)
+);

@@ -47,7 +47,7 @@ test(
         s.refused = [];
         s.fetched.length = 0;
         expect(await start()).toMatchObject({ status: "completed", failed: 0, imported: 5 });
-        expect(s.fetched).toEqual([3, 4, 5, 6, 7]);
+        expect(s.fetched).toEqual([5, 6, 7, 3, 4]);
       },
     ),
   60_000,

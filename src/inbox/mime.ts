@@ -134,10 +134,17 @@ export async function parseMime(raw: Uint8Array) {
   return parse(raw, false);
 }
 
-function contentHash(content: ArrayBuffer, text: boolean) {
+function contentHash(content: ArrayBuffer, text: boolean, root: boolean) {
   const bytes = new Uint8Array(content);
   if (!text) {
-    return Bun.SHA256.hash(bytes, "hex");
+    let end = bytes.length;
+    if (root && bytes[end - 1] === 10) {
+      end--;
+      if (bytes[end - 1] === 13) {
+        end--;
+      }
+    }
+    return Bun.SHA256.hash(bytes.subarray(0, end), "hex");
   }
   let end = bytes.length;
   while (end > 0) {
@@ -173,6 +180,9 @@ function record(value: unknown): value is {
   parsed?: unknown;
   value?: unknown;
   params?: unknown;
+  charset?: unknown;
+  format?: unknown;
+  delsp?: unknown;
   filename?: unknown;
   name?: unknown;
 } {
@@ -192,12 +202,12 @@ function structured(header: unknown) {
 // fall back to raw replay rather than deduplicating on rendered or partial content.
 function leafDigests(parser: PostalMime) {
   const parts: Array<Array<string>> = [];
-  function visit(node: unknown): boolean {
+  function visit(node: unknown, root = false): boolean {
     if (!record(node) || !Array.isArray(node.childNodes)) {
       return false;
     }
     if (node.childNodes.length) {
-      return node.childNodes.every(visit);
+      return node.childNodes.every((child) => visit(child));
     }
     const type = structured(node.contentType),
       disposition = structured(node.contentDisposition);
@@ -209,16 +219,35 @@ function leafDigests(parser: PostalMime) {
     if (typeof name !== "string") {
       return false;
     }
+    const text = type.value.startsWith("text/");
+    const parameters = [];
+    if (text) {
+      const { charset, format, delsp } = type.params;
+      if (
+        [charset, format, delsp].some((value) => value !== undefined && typeof value !== "string")
+      ) {
+        return false;
+      }
+      parameters.push(
+        String(charset || "utf-8")
+          .trim()
+          .toLowerCase()
+          .replace(/^utf8$/, "utf-8"),
+        String(format || "fixed").toLowerCase(),
+        String(delsp || "no").toLowerCase(),
+      );
+    }
     parts.push([
       type.value,
       decodeWords(name),
       cid.trim().replaceAll(/^<|>$/g, ""),
       disposition.value,
-      contentHash(node.content, type.value.startsWith("text/")),
+      ...parameters,
+      contentHash(node.content, text, root),
     ]);
     return true;
   }
-  return "root" in parser && visit(parser.root) && parts.length ? parts : null;
+  return "root" in parser && visit(parser.root, true) && parts.length ? parts : null;
 }
 
 async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail> {

@@ -12,7 +12,7 @@ test(
         "[Gmail]/Sent Mail": {
           ...box(3),
           flag: String.raw`\Sent`,
-          metadata: () => String.raw` X-GM-LABELS (\Sent)`,
+          metadata: () => " X-GM-LABELS ()",
         },
         Custom: { ...box(4), metadata: () => String.raw` X-GM-LABELS (\Sent)` },
         "Quotes/Sent": {
@@ -98,6 +98,28 @@ test(
           db.close();
         }
         expect(await start(["drafts"])).toMatchObject({ imported: 2, skipped: 0 });
+      },
+    ),
+  60_000,
+);
+
+test(
+  "trash and junk take priority in either flag order",
+  () =>
+    runImport(
+      {
+        One: { ...box(2), flag: String.raw`\Flagged \Trash` },
+        Two: { ...box(3), flag: String.raw`\Important \Junk` },
+        Three: { ...box(4), flag: String.raw`\Trash \Flagged` },
+        Four: { ...box(5), flag: String.raw`\Junk \Important` },
+        Trash: box(6),
+        Junk: box(7),
+      },
+      async (s, start) => {
+        const job = await start();
+        expect(job.skipped_folders.toSorted()).toEqual(["Four", "One", "Three", "Two"]);
+        expect(s.fetched).toHaveLength(2);
+        expect(job.imported).toBe(2);
       },
     ),
   60_000,

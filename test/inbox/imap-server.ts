@@ -52,6 +52,8 @@ export async function imapServer(
     alwaysDrop: 0,
     limit: 0,
     brokenListing: 0,
+    dropListing: "",
+    openFailure: (_folder: string): string => "",
     failure: (_folder: string, _uid: number, _listing: boolean): string => "",
     refused: Array<number>(),
     disconnect: 0,
@@ -98,6 +100,13 @@ export async function imapServer(
           const [tag, command, arg, range] = line.split(" ");
           let reply = "";
           const box = boxes[folder]!;
+          if (
+            folder === state.dropListing &&
+            (command === "FETCH" || (command === "UID" && arg === "SEARCH"))
+          ) {
+            socket.destroy();
+            return;
+          }
           switch (command) {
             case "CAPABILITY":
               reply =
@@ -137,7 +146,15 @@ export async function imapServer(
             case "EXAMINE": {
               folder = line.slice(line.indexOf("EXAMINE ") + 8).replaceAll('"', "");
               state.examined.push(folder);
-              if (state.refuse === folder) {
+              const fault = state.openFailure(folder);
+              if (fault === "drop") {
+                socket.destroy();
+                return;
+              }
+              if (fault === "stall") {
+                continue;
+              }
+              if (state.refuse === folder || fault) {
                 socket.write(tag + " NO denied\r\n");
                 continue;
               }
@@ -155,6 +172,9 @@ export async function imapServer(
               const fault = Array.from({ length: (last ?? start!) - start! + 1 }, (_, i) =>
                 state.failure(folder, start! + i, true),
               ).find(Boolean);
+              if (fault === "stall") {
+                continue;
+              }
               if (fault) {
                 if (fault === "drop") {
                   socket.destroy();
@@ -212,6 +232,9 @@ export async function imapServer(
               const uid = Number(range);
               state.fetched.push(uid);
               const fault = state.failure(folder, uid, false);
+              if (fault === "stall") {
+                continue;
+              }
               if (fault) {
                 if (fault === "drop") {
                   socket.destroy();

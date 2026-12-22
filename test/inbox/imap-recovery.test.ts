@@ -132,7 +132,7 @@ test(
         s.alwaysDrop = 0;
         s.fetched.length = 0;
         expect(await start()).toMatchObject({ imported: 2 });
-        expect(s.fetched).toEqual([1, 2]);
+        expect(s.fetched).toEqual([2, 1]);
       },
     ),
   60_000,

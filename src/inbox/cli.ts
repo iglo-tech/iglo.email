@@ -117,7 +117,7 @@ export async function runInbox(args: Array<string>) {
   const usage = new Error(
     "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993] [--include " +
       imapIncludes.join(",") +
-      "]\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
+      "]\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
   );
   if (args.includes("--help")) {
     console.log(usage.message);
@@ -254,6 +254,7 @@ export async function runInbox(args: Array<string>) {
       console.error(job.error);
     }
     if (job.status !== "completed" || job.failed) {
+      console.error("Run the import again to continue with remaining messages and retry failures.");
       process.exitCode = 1;
     }
   } finally {

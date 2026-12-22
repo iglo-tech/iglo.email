@@ -1245,9 +1245,44 @@ const flowed = (body: string, encoding = "base64") =>
       "\r\n",
     encoding === "base64" ? Buffer.from(body).toString("base64") : body,
   );
+const leaf = (type: string, body: string, encoding = "base64") =>
+  raw(
+    "leaf@example.org",
+    "Leaf",
+    "Content-Type: " + type + "\r\nContent-Transfer-Encoding: " + encoding + "\r\n",
+    body,
+  );
+const binary = "application/octet-stream";
 const longName = "x".repeat(512);
 const longBody = "a".repeat(1024 * 1024);
 for (const [label, left, right, duplicate] of [
+  [
+    "charset",
+    leaf("text/plain; charset=UTF-8", "w6k="),
+    leaf("text/plain; charset=iso-8859-1", "w6k="),
+    false,
+  ],
+  [
+    "format",
+    leaf("text/plain; format=flowed; delsp=yes", "QSANCkI="),
+    leaf("text/plain", "QSANCkI="),
+    false,
+  ],
+  [
+    "delsp",
+    leaf("text/plain; format=flowed; delsp=yes", "QSANCkI="),
+    leaf("text/plain; format=flowed", "QSANCkI="),
+    false,
+  ],
+  [
+    "defaults",
+    leaf("text/plain; charset=UTF-8; format=FIXED; delsp=NO", "QUI="),
+    leaf("text/plain", "QUI="),
+    true,
+  ],
+  ["single binary", leaf(binary, "=41=42", "quoted-printable"), leaf(binary, "QUI="), true],
+  ["binary CRLF", leaf(binary, "QUINCg=="), leaf(binary, "QUI="), true],
+  ["two binary endings", leaf(binary, "QUIKCg=="), leaf(binary, "QUI="), false],
   ["filename suffix", namedPart(longName + ".pdf"), namedPart(longName + ".doc"), false],
   ["filename tab", namedPart("a\tb.pdf"), namedPart("ab.pdf"), false],
   [
