@@ -1456,7 +1456,7 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
    | Receive mail through Amazon SES | `inbox.enabled` | On |
    | SNS topic ARNs | `inbox.ses_topic_arns` | `arn:aws:sns:us-east-1:111122223333:iglo-email-inbox` |
    | Bucket name | `inbox.s3_bucket` | `example-inbound-mail` |
-   | Object key prefix | `inbox.s3_prefix` | `inbound/`, ending in `/` and not starting with one |
+   | Object key prefix | `inbox.s3_prefix` | `inbound/`, which is already filled in. It must end in `/` and not start with one |
    | Bucket region | `inbox.s3_region` | `us-east-1` |
    | Access key ID | `inbox.s3_access_key` | The new user's key ID, starting with `AKIA` |
    | Secret access key | `inbox.s3_secret_key` | Its secret, shown masked afterwards |
@@ -1464,9 +1464,9 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
    The prefix must be the same, letter for letter, as in the policies above and the rule below. Do
    not keep anything else under it: iglo.email treats what it finds there as mail and deletes it
    after delivery.
-2. **Save**, then press **Check connection**. It tests the saved values. The bucket is still empty,
-   so the right answer now is "S3 listed the prefix. It is empty, so read permission could not be
-   checked." The other answers are under [Messages and what to do](#messages-and-what-to-do).
+2. **Save**, then press **Check connection**. It tests the saved values. No mail is waiting
+   yet, so the right answer now is "S3 listed the prefix but found no mail to test read access. If it
+   looks empty, check the prefix (for example inbound/)." The other answers are under [Messages and what to do](#messages-and-what-to-do).
 3. Open the app at `https://news.example.com/inbox/` and sign in with the instance admin account.
    Under **Settings > Mailboxes**, choose **Add mailbox** in the project the address belongs to, and
    add `hello@trial.example.com`.
@@ -1522,17 +1522,18 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
    - Action: one only, **Deliver to S3 bucket**, with the bucket `example-inbound-mail`, the object key
      prefix `inbound/` and the SNS topic `iglo-email-inbox`. Do not use the action "Publish to Amazon
      SNS topic": it bounces mail over 150 KB and leaves no copy.
-   - **Message encryption: off.** With it on, SES encrypts each message before it reaches S3, with a key
-     iglo.email cannot use. Such mail never becomes readable in the inbox and can be lost. The bucket's own SSE-S3
-     encryption is a different thing and is fine.
+   - **Message encryption: off.** With it on, SES encrypts each message before it reaches S3, and iglo.email
+     cannot read it. It leaves such mail in the bucket, where the lifecycle rule deletes it after 30
+     days. The bucket's own SSE-S3 encryption is a different thing and is fine.
    - IAM role: leave it empty. The two policies of step 3 are enough.
 
    If SES says it cannot write to the bucket or publish to the topic, compare the region, account ID,
    rule set name and rule name in both policies with the real ones.
 5. If you created the set, choose **Set as active**.
-6. Press **Check connection** again. SES writes a small test object when a rule is saved, so the
-   answer should now be "S3 listed the bucket and read an object successfully." The check does not
-   test the topic or the permission to delete; the trial does.
+6. Press **Check connection** again. SES writes a small test object, `AMAZON_SES_SETUP_NOTIFICATION`,
+   when a rule is saved. The check skips it, so the answer is the same as in step 4. The check cannot
+   test the topic or the permission to delete, and tests reading only while a message waits. The trial
+   tests all three.
 
 ### 6. Trial on a subdomain
 
@@ -1682,9 +1683,10 @@ Notifications page says so: allow it in the settings of the phone or browser fir
 warnings appear only when something needs you:
 
 - **"… late and not delivered yet"**: messages that were not delivered within 10 minutes or failed once.
-  iglo.email keeps trying, after 1 minute at first and later every hour, for as long as the message is in the
-  bucket. Read the instance Logs and fix the cause below. The app may word this as "being delivered right
-  now".
+  iglo.email keeps trying, after 1 minute at first and later every hour. Read the instance Logs and fix the
+  cause below. Messages that are encrypted, have no mail header or are gone from the bucket count too, and
+  those are not tried again. They keep the warning on until they are dismissed, which today only the
+  instance API can do (`/api/instance/inbox/waiting`, as the signed-in admin). The app may word all of this as "being delivered right now".
 - **"… matched no address"**: no mailbox takes the address. In the app, open **Settings > Mail without a
   mailbox**. **Add this address** delivers it, and anything else waiting for that address, by itself. **Try
   again** looks once more. **Delete** removes it for good, from S3 too. What you leave there is deleted by
@@ -1724,14 +1726,17 @@ takes longer, raise that number first.
 | Answer | What to do |
 |---|---|
 | S3 listed the bucket and read an object successfully. | Nothing |
-| S3 listed the prefix. It is empty, so read permission could not be checked. | Normal before the rule exists and whenever nothing waits. If you expected mail, compare the prefix with the rule's |
+| S3 listed the prefix but found no mail to test read access. If it looks empty, check the prefix (for example inbound/). | Normal whenever nothing waits. If you expected mail, compare the prefix with the rule's |
+| Leave Message encryption off in the SES receipt rule. Use the S3 bucket’s server-side encryption. | An encrypted message arrived. Turn Message encryption off in the rule. The answer stays while that message is on the waiting list |
+| The listed object disappeared. Check the connection again. / An S3 listing is still in progress. Try again shortly. | Press it again |
+| Use a dedicated S3 prefix ending in /, such as inbound/. … | Correct the prefix |
 | S3 rejected the credentials. Check the access key ID and secret. | Enter both parts of the key again, or create a new key |
-| Check the region against the bucket's region in S3. | Correct the bucket region |
-| S3 could not find the bucket. Check the bucket name. | Correct the bucket name |
+| Check the bucket region in S3, for example eu-west-1. | Correct the bucket region |
+| S3 could not find the bucket. Check the bucket name, for example example-mail. | Correct the bucket name |
 | Allow s3:ListBucket for the saved bucket and prefix. | Compare the IAM policy with step 3, including the `s3:prefix` value |
 | Allow s3:GetObject to read mail under this prefix. | The same, for the second statement |
-| Could not reach S3. Check the region and network connection. / S3 did not respond in time. | Check outbound HTTPS and DNS on the server |
-| Save the S3 bucket name first. (or region, or access key) | Fill in the field and save before you check |
+| Could not reach S3. Check the region (for example eu-west-1) and network connection. / S3 did not respond in time. | Check outbound HTTPS and DNS on the server |
+| Save the S3 bucket name first, for example example-mail. (or the region, or the key ID and secret) | Fill in the field and save before you check |
 
 **The instance Logs page** (`/admin/instance/logs`) and stderr. `<id>` is the message's SES ID, which is also its
 object's name in the bucket:
@@ -1742,20 +1747,24 @@ object's name in the bucket:
 | `SES <id> still needs processing after five attempts. Retrying.` | Press Check connection. Then check free disk space, and whether the project is held after a restore |
 | `SES <id> was interrupted. Retrying after backoff.` | The server stopped while it handled the message. Nothing, unless it repeats |
 | `SES <id> has waited over seven days.` | Act now: the lifecycle rule deletes it at 30 days |
+| `SES <id> could not be deleted from S3. Check s3:DeleteObject. Retrying.` | The mail is delivered. Compare the IAM policy with step 3 |
+| `SES <id> is encrypted. …` or `SES <id> stays in S3. Leave Message encryption off …` | Turn Message encryption off in the receipt rule, then ask the sender to send it again |
+| `SES <id> stays in S3. No mail header found. …` | It is not a mail message. Look at the object in S3 before the lifecycle rule deletes it |
 | `SES <id> disappeared from S3 before delivery.` | Someone or the lifecycle rule deleted it. It is lost: ask the sender to send it again |
 | `Could not sweep the S3 inbox. Check the connection in instance settings.` | Press Check connection |
+| `Refused SES inbound notice. …` | The rest of the line names the setting to correct: raw delivery, the topic ARN, or the bucket and prefix |
 | `Could not save an SES inbound notice.` | Check disk space. SNS tries again, and the message is still in S3 |
 | `A push service refused a notification for device …` | On that device, turn notifications off and on again |
 
-**Nothing arrives, and nothing is logged.** Check in this order:
+**Nothing arrives.** Check in this order:
 
 1. `dig +short MX example.com` shows only the SES host of the receiving region.
 2. The rule set is active, the rule is enabled, and its recipient conditions include the domain. If not, SES
    refuses the mail and the sender gets a bounce.
 3. If objects pile up under `inbound/`, SES works and the notice does not arrive. In SNS, check that the
    subscription is confirmed, raw delivery is off and the endpoint is right. A `404` in the delivery log means
-   that receiving is off, a `400` that the topic ARN, bucket or prefix does not match the settings. SNS does not
-   retry either one. The sweep collects that mail once the settings are right.
+   that receiving is off. A `400` is explained by a `Refused SES inbound notice.` line in the instance Logs. SNS
+   does not retry either one. The sweep collects that mail once the settings are right.
 
 **An import that stopped** names its reason. Starting it again is always safe:
 
