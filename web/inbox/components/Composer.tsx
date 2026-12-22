@@ -576,7 +576,7 @@ function ComposerForm({
             onClick={() => picker.current?.click()}
           />
         </FormattingToolbar>
-        <span className="flex-1" />
+        <span className="flex-1 max-md:hidden" />
         <IconButton
           side="top"
           label="Delete draft"

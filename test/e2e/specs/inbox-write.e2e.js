@@ -743,6 +743,8 @@ test.describe("on a phone", () => {
     const panel = composer(page, "Reply");
     await expect(panel).toBeInViewport({ ratio: 1 });
     expect((await panel.boundingBox()).height).toBe(PHONE.height);
+    const tools = await panel.getByRole("toolbar", { name: "Formatting" }).boundingBox();
+    expect(tools.width).toBeGreaterThan(PHONE.width * 0.75);
     // What an on-screen keyboard does to the page: the visible part gets shorter.
     await page.setViewportSize({ width: PHONE.width, height: 420 });
     await expect(panel.getByRole("button", { name: "Attach files" })).toBeInViewport({ ratio: 1 });
