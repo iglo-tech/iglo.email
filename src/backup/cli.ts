@@ -110,7 +110,8 @@ function print(databases: Array<Checked>): void {
         line(`Database: ${report.databaseBytes} bytes`) +
         (report.kind === "instance"
           ? ""
-          : line(`Uploads: ${report.uploadFiles} files, ${report.uploadBytes} bytes`)) +
+          : line(`Uploads: ${report.uploadFiles} files, ${report.uploadBytes} bytes`) +
+            line(`Mail: ${report.mailFiles} files`)) +
         (report.hold
           ? report.hold.releasedAt === null
             ? line(

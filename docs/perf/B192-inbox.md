@@ -123,3 +123,40 @@ With the merged core, the harness times parser launch through child exit, the re
 | Timed checkpoints, lazy IMAP import | 57.740 | 30.988 | 25.189 | 0.842 | 0.722 | 53.7 MiB | 159.5 ms |
 
 The second run took 115.5 ms per message. The parser still runs in a fresh, memory-limited process per message. Deferring imapflow also defers its logger dependency until an import connects. The largest directly avoidable cost was an extra synchronous progress commit on every message. The second run checkpoints roughly once per second and at folder boundaries. Raw mail still commits individually. Variations in storage and child times make these observations unsuitable as a fixed speedup estimate. Loopback IMAP and all other overhead together took 1.4 ms per message. These measurements do not predict the benefit of prefetch on a high-latency network.
+## Backup and verification (B192h)
+
+Measured 2026-12-22 on a shared Linux x64 host with Bun 1.5.0 and XFS under `$TMPDIR`. Each fixture had one project, 20,000 invented messages with distinct database identities, 40,000 UUID files and no uploads. Each message had separate copies of the same zstd-compressed MIME source and its 80 KiB random attachment. The timings cover a compiled whole-instance backup including its verification before publication. Allocated bytes come from `du -sB1`.
+
+### Stopped instance, historical controls
+
+These were single runs. Separate verification followed backup without dropping caches, so these are warm-cache observations.
+
+| Build | Backup (s) | Allocated bytes | Separate verification (s) |
+| --- | ---: | ---: | ---: |
+| B192a (8c6d734c), mail omitted | 1.281 | 30,879,744 | 0.537 |
+| Initial mail copy, one sync after every file | 492.370 | 3,393,368,064 | 12.887 |
+
+The initial copy used 11.7 s user and 14.9 s system CPU. The historical control and serial executable SHA-256 values were `954ec8dfcfb74532d8d163f2a5d25bad2d70782aa5ad7570c59c90c409b55ef6` and `f8026af1bb0d860d2a3593669a4a1d4a274b698eb7e93e7bf84aba84c283d74f`. Separate verification of the serial copy used `134565672cc08d4e4d64bce6f38cef3e8fec4ec25348eb2715e4cae155bb0e18`.
+
+### Running server, three runs per setting
+
+The two AOT builds came from `105edd17057a6715e785b7ff602eb7325c29e166` (B192a at `6b5ae77a`), differing only in `PARALLEL` in `src/backup/inbox.ts`. Both copied independent files, waited for every sync and streamed the bytes through SHA-256 against the database. The review changes to diagnostics and file counts came afterwards. SHA-256 of the eight-way executable was `98e33a69f2524acd67bb84162099c4fbab875142376cc7b9cdece1f9a79a2a4e`, and the 32-way executable was `18a98ba3e27fccf5b99ae930021f1697d973873e2233e4cb530480957df433a3`.
+
+All six backups read the same files on one running server. A single client created subscribers over HTTP, waiting 15 ms after each response. A Bun preload around the server's `Database.prototype.run` timed each project database `COMMIT` with `performance.now()`, including background commits. The server used WAL and synchronous FULL. The fixture used synchronous OFF only while seeding. Each run had a five-second baseline with the client active. After each backup the driver measured the directory and removed it before the next baseline. The subscriber database grew during the experiment. Output occupied 3,396,829,184 to 3,401,969,664 bytes. Budget about 3.16 GiB for **each** retained copy here, even without mail changes. Forced replacement needs space for both copies until publication.
+
+`PARALLEL` limits the syncs that are queued. Bun runs them on a thread pool of one thread per CPU thread, so on this 12-thread host the rows labelled 32 had 12 syncs in flight (counted in review) and the rows labelled 8 had 8. A host with 8 threads or fewer sees no difference between the settings, and one with 2 or 4 takes longer than these figures.
+
+The table follows execution order. Commit times are in milliseconds. Each percentile uses the sorted sample at index `floor((n - 1) × p)`. The last column subtracts that run's baseline p99 from its backup p99.
+
+| `PARALLEL` | Backup (s) | Baseline commits | Baseline p99 | Backup commits | p50 | p95 | p99 | Max | p99 change |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 71.25 | 105 | 74.10 | 1,618 | 24.63 | 59.44 | 127.30 | 272.19 | +53.20 |
+| 32 | 49.28 | 144 | 47.14 | 1,133 | 28.50 | 63.77 | 144.34 | 336.03 | +97.20 |
+| 32 | 32.91 | 160 | 40.75 | 854 | 17.68 | 60.21 | 134.50 | 203.78 | +93.74 |
+| 8 | 109.29 | 152 | 40.91 | 2,802 | 19.91 | 50.35 | 96.79 | 345.04 | +55.87 |
+| 8 | 124.01 | 133 | 86.02 | 3,532 | 14.88 | 43.11 | 80.41 | 217.84 | −5.61 |
+| 32 | 95.97 | 137 | 81.13 | 2,563 | 19.52 | 45.86 | 91.29 | 224.29 | +10.15 |
+
+I kept 32 because its median elapsed time was 49.28 s against 109.29 s with eight, a 55% reduction (31%, 70% and 23% in the three adjacent pairs). The cost was higher tail latency. The median of the three run-level p99 values was 134.50 ms with 32 and 96.79 ms with eight. The median paired p99 increase was 93.74 ms and 53.20 ms respectively. The worst individual commits were 336.03 and 345.04 ms. Shared CPU and disk load varied considerably, caches were not reset and the baselines were short. These runs support a local trade-off and give no latency guarantee.
+
+An earlier single running-server sample on a separate fixture took 39.875 s with 32 and 2.508 s for immediate warm-cache verification. Its commit p99 rose from 50.74 to 157.10 ms. That executable was `4f4304bc20a84cd1ae007680d80fbe8b8228d3b60c6a0572b47ffcc786605bb1`. The table excludes that sample and the preliminary pair that used a different verification algorithm.
