@@ -58,7 +58,7 @@ import { ingestionHeader } from "@/server/server";
 import type { IngestionHealth } from "@/server/server";
 import { HttpError, ok } from "@/server/response";
 import { defaults } from "@/settings/defaults";
-import { holdForInstance } from "@/settings/hold";
+import { holdForInstance, refuseWhileHeld } from "@/settings/hold";
 import { sessionDuration } from "@/settings/duration";
 import { createInstanceSettings, instanceLoginSettings } from "@/settings/instance";
 import type { InstanceSettingsStore } from "@/settings/instance";
@@ -133,6 +133,7 @@ export interface InstanceConfig {
   readonly sesEndpoint?: (region: string) => string;
   /** The SNS certificate and confirmation fetches; the network unless a test gives its stand-in. */
   readonly snsFetch?: SnsFetch;
+  readonly inboxEndpoint?: string;
   /** The push messages' name lookup and request; the network unless a test gives its stand-in. */
   readonly pushTransport?: PushTransport;
 }
@@ -343,13 +344,18 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   let push: ReturnType<typeof createPush> | undefined;
   const inboxes = (): Array<RoutedInbox> =>
     entries.map((entry) => {
-      const { mailboxFor, unread, deliver } = entry.project.inbox;
+      const { mailboxFor, mailboxLookup, unread, deliver } = entry.project.inbox;
       return {
         slug: entry.record.slug,
         name: entry.record.name,
         mailboxFor,
+        mailboxLookup,
         unread,
-        deliver: (raw, meta) => counted(entry, () => deliver(raw, meta)),
+        deliver: (raw, meta) =>
+          counted(entry, () => {
+            refuseWhileHeld(entry.project.db);
+            return deliver(raw, meta);
+          }),
       };
     });
   const heldElsewhere = (slug: string, value: string, domain: boolean) =>
@@ -890,7 +896,26 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     settings: instanceSettings.reader,
     projects: inboxes,
   };
-  const intakeService = (intake = createIntake({ ...shared, sns: snsClient }));
+  // The bounce table's own peers: no project's slug is empty. The floor, or the largest
+  // project's setting, so one install's budget is unchanged.
+  const sesLimit = must(budgets, "budgets").limit("bounce", {
+    slug: "",
+    limit: () =>
+      Math.max(
+        must(budgets, "budgets").bounceWebhookPerMinute,
+        ...entries.map((entry) => entry.project.ses.bounceLimit()),
+      ),
+    page: sesPage,
+    clientAddress: instanceClientAddress,
+  });
+  const intakeService = (intake = createIntake({
+    ...shared,
+    sns: snsClient,
+    attention,
+    limit: sesLimit,
+    endpoint: config.inboxEndpoint,
+    parser: must(budgets, "budgets").inboxParser,
+  }));
   const pushService = (push = createPush({
     ...shared,
     counts: intakeService.counts,
@@ -912,18 +937,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       };
     },
     page: sesPage,
-    // The bounce table's own peers: no project's slug is empty. The floor, or the largest
-    // project's setting, so one install's budget is unchanged.
-    limit: must(budgets, "budgets").limit("bounce", {
-      slug: "",
-      limit: () =>
-        Math.max(
-          must(budgets, "budgets").bounceWebhookPerMinute,
-          ...entries.map((entry) => entry.project.ses.bounceLimit()),
-        ),
-      page: sesPage,
-      clientAddress: instanceClientAddress,
-    }),
+    limit: sesLimit,
     projects: sesProjects,
     servedSeveral: () => unsureOfSeveral || registered.servedSeveral(),
     logger: instanceLogger,
