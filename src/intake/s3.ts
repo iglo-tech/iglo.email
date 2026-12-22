@@ -218,11 +218,13 @@ export function storage(
         if (offset !== size) {
           throw new ConnectionError("S3 returned an incomplete message.");
         }
-        const headers =
-          Buffer.from(bytes.buffer, 0, Math.min(bytes.length, 256 * 1024))
+        // RFC 5322 limits the first line to 998 bytes plus CRLF. A header
+        // found later in arbitrary binary data is not evidence of mail.
+        const first =
+          Buffer.from(bytes.buffer, 0, Math.min(bytes.length, 1000))
             .toString("latin1")
-            .split(/\r?\n\r?\n/, 1)[0] ?? "";
-        if (!/^[!-9;-~]+:/m.test(headers)) {
+            .split(/\r?\n/, 1)[0] ?? "";
+        if (first.length > 998 || !/^[!-9;-~]+:[\t -~\u0080-\u00ff]*$/.test(first)) {
           throw new UnsafeObjectError("headerless");
         }
         return bytes;

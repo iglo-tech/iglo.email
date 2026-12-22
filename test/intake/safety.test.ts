@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   fixture,
@@ -58,7 +59,7 @@ test("one native listing stays outstanding across concurrent checks, timeout, co
   await f.call("GET", "/health");
   expect(f.s3.calls).toEqual(["list"]);
   f.s3.put("recovered");
-  f.s3.releaseListing();
+  f.s3.release("list");
   await f.wait(async () => (await check()).includes("successfully"));
   expect(f.s3.calls).toEqual(["list", "list", "GET inbound/recovered"]);
 });
@@ -74,7 +75,7 @@ test("changing buckets invalidates a shared check and keeps its listing slot unt
   expect(await original).toContain("settings changed");
   expect(await changed).toContain("in progress");
   expect(f.s3.calls).toEqual(["list"]);
-  f.s3.releaseListing();
+  f.s3.release("list");
   f.s3.errors.set("list", "NoSuchBucket");
   await f.wait(async () => (await check()).includes("bucket name"));
   expect(f.s3.calls).toEqual(["list", "list"]);
@@ -269,3 +270,80 @@ test("credential changes wake failed reads and dismissing a pending object keeps
   expect(f.s3.has("stop")).toBe(true);
   expect(f.s3.calls.filter((c) => c === "GET inbound/stop")).toHaveLength(1);
 });
+
+test("binary data with a later header stays in S3, while an ordinary SES trace reaches the mailbox", async () => {
+  await f.set("enabled", true);
+  const bytes = randomBytes(200_000);
+  bytes.write("\u0000\r\nFrom: sender@example.org\r\n");
+  const invalid = [
+    bytes,
+    "From sender@example.org Fri Jan 2 01:00:00 2026\r\n" + message("mbox"),
+    "Bad Field: value\r\n" + message("space"),
+    "É: value\r\n" + message("high"),
+    ": value\r\n" + message("empty"),
+  ];
+  for (const [i, body] of invalid.entries()) {
+    const id = "notmail-" + i;
+    f.s3.put(id, body);
+    expect(await f.notify(id)).toBe(200);
+  }
+  const trace =
+    "Return-Path: <sender@example.org>\r\nReceived: from sender.example.org by inbound-smtp.eu-west-1.amazonaws.com with SMTP id mail for team@example.com; Fri, 2 Jan 2026 01:00:00 +0000\r\n";
+  f.s3.put("mail", message("mail", trace));
+  expect(await f.notify("mail")).toBe(200);
+  await f.wait(() => !f.s3.has("mail"));
+  expect(f.s3.calls.filter((c) => c.startsWith("DELETE"))).toEqual(["DELETE inbound/mail"]);
+  expect(await issues()).toHaveLength(invalid.length);
+  expect(
+    f.live.instance
+      .inboxes()
+      .find((p) => p.slug === "main")
+      ?.unread(0).unread,
+  ).toBe(1);
+});
+
+test("one refusal per reason per hour preserves an earlier warning through 5200 unsigned posts", async () => {
+  await f.set("enabled", true);
+  f.s3.put("stranded");
+  expect(await f.notify("stranded", [unknown])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  const post = async (body: string, host = PRIMARY) => {
+    const response = await request(f.live.port, host, inbound, { method: "POST", body });
+    await response.text();
+    return response.status;
+  };
+  for (let batch = 0; batch < 260; batch++) {
+    const statuses = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        post(
+          JSON.stringify({ untrusted: "private-" + batch + "-" + i }),
+          i % 2 ? PRIMARY : "other.example.org",
+        ),
+      ),
+    );
+    expect(statuses.every((status) => status === 400)).toBe(true);
+  }
+  for (let i = 0; i < 2; i++) {
+    expect(await post("x".repeat(256 * 1024 + 1))).toBe(413);
+    expect(await f.notify("wrong", [team], {}, "arn:aws:sns:eu-west-1:123456789012:wrong")).toBe(
+      400,
+    );
+    expect(await post('{"Type":"Notification"}')).toBe(400);
+  }
+  f.clock.advance(59 * minute);
+  expect(await post("{}")).toBe(400);
+  const logs = await f.live.logs();
+  expect(logs).toContain("SES stranded has unrouted recipients");
+  expect(logs).not.toContain("private-");
+  for (const reason of [
+    "raw message delivery",
+    "topic ARN",
+    "signature and timestamp",
+    "256 KiB",
+  ]) {
+    expect(logs.split(reason)).toHaveLength(2);
+  }
+  f.clock.advance(minute);
+  expect(await post("{}")).toBe(400);
+  expect((await f.live.logs()).split("raw message delivery")).toHaveLength(3);
+}, 30_000);

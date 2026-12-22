@@ -171,3 +171,63 @@ test("live mail takes the next turn ahead of a backlog of address rechecks", asy
     "GET inbound/second",
   ]);
 });
+
+test("a notice during a swept GET supersedes the sweep before it can delete a Bcc copy", async () => {
+  f.s3.put("inflight", message("inflight"), 80);
+  const get = "GET inbound/inflight";
+  f.s3.errors.set(get, "stall");
+  await f.restart();
+  await f.wait(() => f.s3.calls.includes(get));
+  expect(await f.notify("inflight", [team, other])).toBe(200);
+  f.s3.release(get);
+  await f.wait(() => !f.s3.has("inflight"));
+  expect(unread("main")).toBe(1);
+  expect(unread("alpha")).toBe(1);
+});
+
+test("an encryption warning revokes an in-flight SNS claim even when the source is unchanged", async () => {
+  const get = "GET inbound/revoked";
+  f.s3.put("revoked");
+  f.s3.errors.set(get, "stall");
+  expect(await f.notify("revoked")).toBe(200);
+  await f.wait(() => f.s3.calls.includes(get));
+  expect(
+    await f.notify("revoked", [team], {
+      action: {
+        type: "S3",
+        bucketName: "example-mail",
+        objectKey: "inbound/revoked",
+        kmsKeyArn: "arn:aws:kms:eu-west-1:123456789012:alias/example",
+      },
+    }),
+  ).toBe(200);
+  f.s3.release(get);
+  f.s3.put("next");
+  expect(await f.notify("next", [other])).toBe(200);
+  await f.wait(() => !f.s3.has("next"));
+  expect(f.s3.has("revoked")).toBe(true);
+  expect(unread("main")).toBe(0);
+});
+
+test("a late envelope keeps the swept recipient it does not name", async () => {
+  const trace =
+    "Received: from sender.example.org by inbound-smtp.eu-west-1.amazonaws.com with SMTP id merged for new@example.org; Fri, 2 Jan 2026 01:00:00 +0000\r\n";
+  f.s3.put("merged", message("merged", trace), 80);
+  await f.restart();
+  await f.wait(async () => (await f.list()).length === 1);
+  expect((await f.list())[0]?.recipients).toEqual([unknown]);
+  expect(await f.notify("merged", [other])).toBe(200);
+  await f.wait(
+    async () => unread("alpha") === 1 && (!f.s3.has("merged") || (await f.list()).length === 1),
+  );
+  expect(f.s3.has("merged")).toBe(true);
+  expect((await f.list())[0]?.recipients).toEqual([unknown]);
+  await f.restart(() => {
+    const main = f.project();
+    main.saveMailbox({ address: unknown });
+    main.db.close();
+  });
+  await f.wait(() => !f.s3.has("merged"));
+  expect(unread("main")).toBe(2);
+  expect(unread("alpha")).toBe(1);
+});

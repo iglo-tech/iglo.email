@@ -10,7 +10,7 @@ import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
 import { intakeLoops } from "@/intake/loop";
 import { checkConnection, ListingSlot, storage } from "@/intake/s3";
-import { notification } from "@/intake/ses";
+import { createRefusalLog, notification } from "@/intake/ses";
 import { intakeStore } from "@/intake/store";
 
 const messageId = (value: string) => {
@@ -42,6 +42,7 @@ export function createIntake({
   limit: Middleware;
 }) {
   const store = intakeStore(app, attention);
+  const refused = createRefusalLog(app.clock, attention);
   const router = new Router();
   const stop = new AbortController();
   const enabled = () => settings.read()["inbox.enabled"] === true;
@@ -72,7 +73,7 @@ export function createIntake({
     "POST",
     "/webhooks/service/ses/inbound",
     async ({ request }) => {
-      const notice = await notification(request, sns, current, () => app.clock.now(), attention);
+      const notice = await notification(request, sns, current, () => app.clock.now(), refused);
       if (notice) {
         try {
           store.insert(notice, "sns");
