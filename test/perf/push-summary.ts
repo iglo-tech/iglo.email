@@ -121,7 +121,7 @@ function claim(label: string) {
 }
 claim("idle claim, 20 devices");
 for (let i = 0; i < 1000; i++) {
-  writeTransaction(db, () => enqueuePush(db, message(), clock.now()));
+  writeTransaction(db, () => enqueuePush(db, "main", message(), clock.now()));
 }
 claim("claim, 20 devices with 1,000 due each");
 db.run("DROP INDEX push_due");

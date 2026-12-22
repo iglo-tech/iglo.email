@@ -10,20 +10,31 @@ export const MAX_SUBSCRIPTIONS = 20;
 export const OTHER_KEY =
   "This device was set up with another server key: turn notifications on again";
 
-export function enqueuePush(db: Database, payload: PushPayload, now: Date) {
+export function enqueuePush(db: Database, project: string, payload: PushPayload, now: Date) {
   if (!db.inTransaction) {
     throw new Error("Push enqueue requires a transaction");
   }
   return db.run(
-    `INSERT INTO push_outbox(subscription_id,dedupe,payload_json,next_attempt_at,expires_at)
-SELECT id,?,?,?,? FROM push_subscriptions WHERE true ON CONFLICT(subscription_id,dedupe) DO NOTHING`,
+    `INSERT INTO push_outbox(subscription_id,project,dedupe,payload_json,next_attempt_at,expires_at)
+SELECT id,?,?,?,?,? FROM push_subscriptions WHERE true ON CONFLICT(subscription_id,dedupe) DO NOTHING`,
     [
+      project,
       payload.id,
       JSON.stringify(payload),
       now.toISOString(),
       new Date(now.getTime() + 86_400_000).toISOString(),
     ],
   ).changes;
+}
+
+/** Forgets every device, with what waits for it. Runs in the caller's transaction. */
+export function removeDevices(db: Database) {
+  if (!db.inTransaction) {
+    throw new Error("Removing the devices requires a transaction");
+  }
+  // Both by name: the CLI's connection does not enforce foreign keys.
+  db.run("DELETE FROM push_outbox");
+  db.run("DELETE FROM push_subscriptions");
 }
 
 export interface PushTarget {
@@ -41,6 +52,8 @@ export interface PushClaim {
   /** This claim's lease: a row claimed again since is not this attempt's to settle. */
   readonly lease: string;
   readonly target: PushTarget;
+  /** The slug whose mail this announces. */
+  readonly project: string;
   readonly payload: string;
   readonly attempts: number;
   readonly expiresAt: string;
@@ -206,11 +219,12 @@ RETURNING subscription_id`,
         }
         for (const row of all<{
           id: bigint;
+          project: string;
           payload_json: string;
           attempts: bigint;
           expires_at: string;
         }>(
-          `SELECT id,payload_json,attempts,expires_at FROM push_outbox
+          `SELECT id,project,payload_json,attempts,expires_at FROM push_outbox
 WHERE subscription_id=? AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?)
 ORDER BY next_attempt_at,id LIMIT ?`,
           target.id,
@@ -223,6 +237,7 @@ ORDER BY next_attempt_at,id LIMIT ?`,
             id: row.id,
             lease,
             target,
+            project: row.project,
             payload: row.payload_json,
             attempts: Number(row.attempts) + 1,
             expiresAt: row.expires_at,
@@ -230,6 +245,20 @@ ORDER BY next_attempt_at,id LIMIT ?`,
         }
       }
       return claims;
+    },
+    /** Whether a claimed row is still queued, and still this claim's. */
+    holds: (claim: PushClaim) =>
+      !!one("SELECT 1 FROM push_outbox WHERE id=? AND lease_until=?", claim.id, claim.lease),
+    discard: (claim: PushClaim) => writeTransaction(db, () => void remove(claim)),
+    /** Forgets what is queued for one project, or for all of them. */
+    dropQueued(project?: string) {
+      writeTransaction(db, () => {
+        if (project === undefined) {
+          db.run("DELETE FROM push_outbox");
+        } else {
+          db.run("DELETE FROM push_outbox WHERE project=?", [project]);
+        }
+      });
     },
     delivered(claim: PushClaim) {
       writeTransaction(db, () => {

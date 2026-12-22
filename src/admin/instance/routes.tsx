@@ -551,7 +551,8 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
                   </label>
                 </div>
                 <small data-hint="">
-                  Changes the password in every project. Every other session ends.
+                  Changes the password in every project. Every other session ends, and notifications
+                  are turned off on every device.
                 </small>
               </section>
               <footer class="dialog-foot hstack justify-end mt-6">

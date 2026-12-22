@@ -74,8 +74,15 @@ export function pushService() {
       return (answers.get(pathname) ?? answer(201))();
     },
   });
+  let resolved = Promise.resolve();
+  const lookups = { waiting: 0 };
   const transport: PushTransport = {
-    lookup: async (hostname) => (hostname === PRIVATE_HOST ? ["10.0.0.7"] : [PUBLIC_ADDRESS]),
+    lookup: async (hostname) => {
+      lookups.waiting++;
+      await resolved;
+      lookups.waiting--;
+      return hostname === PRIVATE_HOST ? ["10.0.0.7"] : [PUBLIC_ADDRESS];
+    },
     fetch: asBody<typeof fetch>(async (input: URL, init: RequestInit) => {
       connected.push({ address: input.hostname, host: new Headers(init.headers).get("host") });
       return fetch(`http://127.0.0.1:${server.port}${input.pathname}`, init);
@@ -83,6 +90,14 @@ export function pushService() {
   };
   return {
     transport,
+    /** Name lookups under way. */
+    lookups,
+    /** Lookups started from now on wait until the returned function is called. */
+    holdLookups() {
+      const gate = Promise.withResolvers<void>();
+      resolved = gate.promise;
+      return () => gate.resolve();
+    },
     received,
     connected,
     at: (name: string) => received.filter((request) => request.path === `/send/${name}`),
@@ -205,7 +220,7 @@ export interface PushFixture {
   subscribe(target: Device): Promise<PushSubscriptionRecord>;
   devices(): Promise<Array<PushSubscriptionRecord>>;
   /** Queues a notification as intake does: in a transaction on instance.db. */
-  queue(value: PushPayload): number | bigint;
+  queue(value: PushPayload, project?: string): number | bigint;
   /** Moves the clock a second at a time until `done`. */
   until(done: () => boolean | Promise<boolean>, step?: number): Promise<void>;
   /** Moves the clock once and lets the requests it started arrive. */
@@ -266,10 +281,10 @@ async function open(
       const response = await f.call("GET", "/api/instance/push/subscriptions");
       return asBody<{ data: Array<PushSubscriptionRecord> }>(await response.json()).data;
     },
-    queue(value) {
+    queue(value, project = "main") {
       const db = openDatabase(dataDir, "instance.db");
       try {
-        return writeTransaction(db, () => enqueuePush(db, value, clock.now()));
+        return writeTransaction(db, () => enqueuePush(db, project, value, clock.now()));
       } finally {
         db.close();
       }
@@ -292,11 +307,12 @@ async function open(
   return fixture;
 }
 
-/** An instance with the projects `main` and `other`, each with one mailbox. */
+/** An instance with the inbox on and the projects `main` and `other`, each with one mailbox. */
 export async function pushFixture(): Promise<PushFixture> {
   const clock = new TestClock();
   const setup = await openLifecycle(clock);
   await createProject(setup, { slug: "other", name: "Other", hostname: "other.example.com" });
+  await setup.call("PUT", "/api/instance/settings/inbox.enabled", true);
   await setup.close(true);
   const mailboxes = new Map<string, string>();
   for (const slug of ["main", "other"]) {

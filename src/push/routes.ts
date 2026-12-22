@@ -130,7 +130,16 @@ export function createPush(options: {
   subject.protocol = "https:";
   const vapid = createVapid({ store, clock, subject: subject.href.replace(/\/+$/, "") });
   const client = createPushClient({ vapid, clock, transport: options.transport });
-  const loop = createPushLoop({ db, clock, logger, store, client });
+  const announces = (project: string) =>
+    settings.read()["inbox.enabled"] === true &&
+    options.projects().some(({ slug }) => slug === project);
+  const loop = createPushLoop({ db, clock, logger, store, client, announces });
+  // Turned off, the inbox announces nothing it had queued, not even once it is on again.
+  const unsubscribe = settings.subscribe((next) => {
+    if (next["inbox.enabled"] !== true) {
+      store.dropQueued();
+    }
+  });
   const overview = createOverview({
     projects: options.projects,
     counts: options.counts,
@@ -217,6 +226,8 @@ export function createPush(options: {
 
   return {
     handle: (request: Request, peer: string) => router.handle(app, request, peer),
+    /** A deleted project's queued notifications. */
+    forget: (slug: string) => store.dropQueued(slug),
     /** Unread per project and the intake's counts, for the Projects page. */
     overview: overview.counts,
     start(_fail: (error: unknown) => void) {
@@ -224,6 +235,7 @@ export function createPush(options: {
     },
     /** A device test in flight is cut with it, and writes nothing after. */
     stop() {
+      unsubscribe();
       stopping.abort();
       return loop.stop();
     },

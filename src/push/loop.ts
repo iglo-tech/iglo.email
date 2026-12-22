@@ -40,6 +40,7 @@ export function pushError(result: PushResult): string {
     timeout: "The push service did not answer in time",
     blocked: "The endpoint is not a public address",
     network: "The push service could not be reached",
+    withdrawn: "The notification was withdrawn",
   }[result.error];
 }
 
@@ -61,8 +62,10 @@ export function createPushLoop(options: {
   logger: ErrorLogger;
   store: PushStore;
   client: PushClient;
+  /** Whether a project's mail is still to be announced: it exists and the inbox is on. */
+  announces: (project: string) => boolean;
 }) {
-  const { db, clock, logger, store, client } = options;
+  const { db, clock, logger, store, client, announces } = options;
   // Kept by the device's uuid: a row id can come back after a removal.
   const active = new Map<string, number>();
   const running = new Set<Promise<void>>();
@@ -90,6 +93,9 @@ export function createPushLoop(options: {
 
   function settle(claim: PushClaim, result: PushResult) {
     const { uuid } = claim.target;
+    if (result.status === null && result.error === "withdrawn") {
+      return store.discard(claim);
+    }
     if (delivered(result)) {
       reported.delete(uuid);
       return store.delivered(claim);
@@ -127,6 +133,7 @@ export function createPushLoop(options: {
       payload,
       (Date.parse(claim.expiresAt) - clock.now().getTime()) / 1000,
       abandon.signal,
+      () => store.holds(claim) && announces(claim.project),
     );
     // Cut by the shutdown: the row keeps its lease and the next start sends it.
     if (!abandon.signal.aborted || result.status !== null) {

@@ -22,7 +22,7 @@ export type PushResult =
       /** The subscription was made for another server key: nothing sent to it can arrive. */
       readonly otherKey: boolean;
     }
-  | { readonly status: null; readonly error: "timeout" | "blocked" | "network" };
+  | { readonly status: null; readonly error: "timeout" | "blocked" | "network" | "withdrawn" };
 
 /**
  * Apple's explicit word that the subscription was made for another key: a whole, small JSON answer
@@ -72,12 +72,16 @@ export function createPushClient(options: {
   const transport: PushTransport = options.transport ?? {};
 
   return {
-    /** `ttl` in seconds. The timeout covers the name lookup too. */
+    /**
+     * `ttl` in seconds. The timeout covers the name lookup too. `wanted` is asked last, right
+     * before the request: a lookup can take long enough for the message to be withdrawn.
+     */
     async send(
       target: PushTarget,
       payload: PushPayload,
       ttl: number,
       signal: AbortSignal,
+      wanted: () => boolean = () => true,
     ): Promise<PushResult> {
       const url = new URL(target.endpoint);
       if (url.protocol !== "https:") {
@@ -107,6 +111,9 @@ export function createPushClient(options: {
             either.addEventListener("abort", () => reject(new Error("Aborted")), { once: true });
           }),
         ]);
+        if (!wanted()) {
+          return { status: null, error: "withdrawn" };
+        }
         const response = await (transport.fetch ?? fetch)(route.url, {
           method: "POST",
           redirect: "manual",

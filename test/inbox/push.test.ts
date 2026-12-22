@@ -25,7 +25,7 @@ test("push fanout rolls back with intake and a replay queues only once per devic
       tag: crypto.randomUUID(),
       badge: 1,
     };
-    const queue = () => enqueuePush(db, payload, clock.now());
+    const queue = () => enqueuePush(db, "main", payload, clock.now());
     expect(queue).toThrow();
     expect(() =>
       writeTransaction(db, () => {

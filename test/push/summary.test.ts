@@ -118,6 +118,7 @@ test("one project that cannot be read does not break the summary or the page", a
 test("the Projects page shows mail counts only while the inbox is on", async () => {
   await deliver("other", "unread");
   intake(["pending", "unrouted", "unrouted"]);
+  await push.f.call("PUT", "/api/instance/settings/inbox.enabled", false);
   const off = await row();
   expect(off).not.toContain("Unread mail");
   expect(off).not.toContain('href="/inbox/');

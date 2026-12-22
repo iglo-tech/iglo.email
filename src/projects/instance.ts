@@ -373,7 +373,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           auth: () => instanceAuth,
           heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
           addressesChanged: () => intake?.addressesChanged(),
-          push: (payload) => writeTransaction(db, () => enqueuePush(db, payload, clock.now())),
+          push: (payload) =>
+            writeTransaction(db, () => enqueuePush(db, record.slug, payload, clock.now())),
         },
         listen: config.listen,
         admin: {
@@ -679,6 +680,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       busy.add(slug);
       try {
         rebuild();
+        push?.forget(slug);
         // Its sending stops first (D157): grants go back, waiting pushes end not-started with their
         // claims handed back, and no slot request is answered while its HTTP requests drain. Pushes
         // in SMTP flight get the sender's 5 s close deadline; the shared pools are never cut.
