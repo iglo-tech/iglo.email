@@ -2,7 +2,7 @@
 // windows on one draft never write or clear each other's text.
 import type { Attachment, DraftFields } from "@/inbox/types";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
-import { forget, recall, remember, rememberedKeys } from "@/web/inbox/lib/storage";
+import { forget, recall, remember, rememberedKeys, unkeptKeys } from "@/web/inbox/lib/storage";
 
 const PREFIX = "iglo-inbox-draft/";
 const MISSING = "iglo-inbox-missing/";
@@ -13,10 +13,14 @@ export const newCopyKey = (draft: ItemRef) => `${PREFIX}${nameOf(draft)}/${crypt
 export const recallMissing = (draft: ItemRef): ReadonlyArray<string> =>
   recall(MISSING + nameOf(draft))?.split("\n") ?? [];
 
-export const rememberMissing = (draft: ItemRef, names: ReadonlyArray<string>): void =>
-  names.length > 0
-    ? void remember(MISSING + nameOf(draft), names.join("\n"))
-    : forget(MISSING + nameOf(draft));
+/** False when the list would be lost with the window. */
+export function rememberMissing(draft: ItemRef, names: ReadonlyArray<string>): boolean {
+  if (names.length > 0) {
+    return remember(MISSING + nameOf(draft), names.join("\n"));
+  }
+  forget(MISSING + nameOf(draft));
+  return true;
+}
 
 /** What one editor has that the server doesn't, or may not have. */
 export interface LocalCopy {
@@ -61,25 +65,44 @@ export const storedCopies = (): Array<StoredCopy> =>
     })
     .sort((a, b) => b.copy.changed_at.localeCompare(a.copy.changed_at));
 
+/** Whether closing the window would lose something that was written, also in a closed composer. */
+export const hasUnkeptCopies = (): boolean =>
+  unkeptKeys(PREFIX).some((key) => readCopy(key)?.touched);
+
+/** Copies whose editor is in this window. A browser that denies storage can deny locks too. */
+const claimed = new Set<string>();
+
 /** Copies whose editor is gone: an open one holds a lock named like its copy. */
 export async function leftovers(): Promise<Array<StoredCopy>> {
-  const { held = [] } = await navigator.locks.query();
-  const open = new Set(held.map((lock) => lock.name));
+  const locks = await navigator.locks.query().catch(() => null);
+  const open = new Set([...claimed, ...(locks?.held?.map((lock) => lock.name) ?? [])]);
   return storedCopies().filter(({ key }) => !open.has(key));
 }
 
 /** Takes the lock of a copy for as long as its editor lives. Null when another editor has it. */
 export function claim(key: string): Promise<(() => void) | null> {
+  if (claimed.has(key)) {
+    return Promise.resolve(null);
+  }
+  claimed.add(key);
   return new Promise((resolve) => {
-    void navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
-      if (lock) {
-        await new Promise<void>((release) => {
-          resolve(release);
-        });
-      } else {
-        resolve(null);
-      }
-    });
+    const letGo = () => claimed.delete(key);
+    navigator.locks
+      .request(key, { ifAvailable: true }, async (lock) => {
+        if (lock) {
+          await new Promise<void>((release) => {
+            resolve(() => {
+              letGo();
+              release();
+            });
+          });
+        } else {
+          letGo();
+          resolve(null);
+        }
+      })
+      // Without locks there is no storage either, so no other window has this copy.
+      .catch(() => resolve(letGo));
   });
 }
 

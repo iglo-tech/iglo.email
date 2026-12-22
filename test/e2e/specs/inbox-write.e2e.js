@@ -361,28 +361,6 @@ test("a send waits for a file on its way, and stops when it fails", async ({ pag
   ]);
 });
 
-test("a send whose answer is lost can be asked for again and goes out once", async ({
-  page,
-  server,
-}) => {
-  const panel = await startMessage(page, "Once");
-  await saved(panel);
-  let isLost = false;
-  await page.route("**/send", async (route) => {
-    if (isLost) {
-      return route.continue();
-    }
-    isLost = true;
-    await route.fetch();
-    return route.abort("connectionreset");
-  });
-  await panel.getByRole("button", { name: "Send" }).click();
-  await expect(panel.getByRole("alert")).toContainText("can't go out twice");
-  await panel.getByRole("button", { name: "Send" }).click();
-  await expect(page.getByText("Message sent")).toBeVisible();
-  expect(await outbound(server, "Once")).toMatchObject([{ status: "sent" }]);
-});
-
 test("a message being sent is asked for once and can't be changed", async ({ page, server }) => {
   const panel = await startMessage(page, "Only once");
   await saved(panel);

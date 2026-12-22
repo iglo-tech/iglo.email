@@ -13,7 +13,7 @@ import { usePlace } from "@/web/inbox/lib/navigation";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { keys, loadProjects, mailboxOptions, ownAddresses } from "@/web/inbox/lib/queries";
 import { recall, remember } from "@/web/inbox/lib/storage";
-import { replyHere, startDraft } from "@/web/inbox/state/draft";
+import { newDraft, replyHere, startDraft } from "@/web/inbox/state/draft";
 
 export type ReplyMode = "reply" | "reply-all" | "forward";
 
@@ -78,7 +78,7 @@ export function useCompose() {
         ? lastAddress
         : mailbox.address;
     place.openCompose(
-      startDraft(slug, {
+      startDraft(newDraft(slug), {
         mailbox: mailbox.uuid,
         from,
         html: EMPTY_LINE + signatureBlock(mailbox.signature_html),
@@ -131,7 +131,7 @@ export function useCompose() {
     place.openCompose(
       mode === "forward"
         ? startDraft(
-            slug,
+            newDraft(slug),
             {
               ...common,
               subject: prefixed(message.subject, "Fwd"),
@@ -140,7 +140,7 @@ export function useCompose() {
             { forward: message.uuid },
           )
         : startDraft(
-            slug,
+            newDraft(slug),
             {
               ...common,
               ...replyRecipients(message, ownAddresses([mailbox]), mode === "reply-all"),

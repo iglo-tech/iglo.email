@@ -23,9 +23,11 @@ import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { invalidateProject, useProjects } from "@/web/inbox/lib/queries";
 import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
 import { replaceSignature } from "@/web/inbox/lib/signature";
+import { isStorageWorking } from "@/web/inbox/lib/storage";
 import { rememberSender } from "@/web/inbox/state/compose";
 import { openDraft } from "@/web/inbox/state/draft";
-import type { Closed, DraftSession, DraftState } from "@/web/inbox/state/draft";
+import { useIsStorageWorking } from "@/web/inbox/state/storage";
+import type { Closed, DraftSession, DraftState, Seen } from "@/web/inbox/state/draft";
 
 const MAX_RECIPIENTS = 50;
 
@@ -45,7 +47,12 @@ function titleOf(state: DraftState): string {
   return state.replyTo ? "Reply" : "New message";
 }
 
-function closedText({ isSaved, lost }: Exclude<Closed, string>, { isKept, save }: DraftState) {
+const UNSURE = "We don't know yet if this was sent";
+
+function closedText(
+  { isSaved, isNotSent, lost }: Exclude<Closed, string>,
+  { save, conflict }: DraftState,
+) {
   if (lost.length > 0) {
     return {
       title: `Not attached: ${lost.join(", ")}`,
@@ -56,21 +63,24 @@ function closedText({ isSaved, lost }: Exclude<Closed, string>, { isKept, save }
     };
   }
   if (isSaved) {
-    return { title: "Draft saved" };
+    return { title: isNotSent ? "Not sent. Your draft is saved" : "Draft saved" };
   }
-  return isKept
-    ? {
-        title: "Draft kept on this device",
-        description:
-          save === "refused"
-            ? "The server didn't take it. Open it in Drafts to see why."
-            : "It will be saved when you're connected again.",
-      }
-    : {
-        title: "Draft not saved yet",
-        description:
-          "This device has no room left. Keep this window open until you're connected again.",
-      };
+  const notSent = isNotSent ? "Not sent. " : "";
+  if (!isStorageWorking()) {
+    return {
+      title: `${notSent}Draft not saved yet`,
+      description: "Keep this window open, and open the draft again to save it.",
+      variant: "warning" as const,
+    };
+  }
+  return {
+    title: `${notSent}Draft kept on this device`,
+    description: conflict
+      ? "It was changed, sent or deleted elsewhere. Open it in Drafts to decide."
+      : save === "refused"
+        ? "The server didn't take it. Open it in Drafts to see why."
+        : "It will be saved when you're connected again.",
+  };
 }
 
 /** The original as it will be sent. It is never edited, so its tables and layout stay whole. */
@@ -143,6 +153,12 @@ export function Composer({
           toasts.add({
             title: "Draft kept",
             description: "It was changed in another window.",
+          });
+        } else if (result === "unsure") {
+          toasts.add({
+            title: UNSURE,
+            description: "Look in Sent and in Drafts before you send it again.",
+            variant: "warning",
           });
         } else if (result !== "nothing") {
           toasts.add(closedText(result, opened.state()));
@@ -305,14 +321,27 @@ function ComposerForm({
   const toasts = useKumoToastManager();
   const place = usePlace();
   const { slug } = session.ref;
-  const { fields, conflict, isSending, missing } = state;
-  const isLocked = isSending || state.isMoving;
+  const { fields, conflict, missing } = state;
+  const isSending = state.send === "sending";
+  const isUnsure = state.send === "unknown";
+  const isLocked = isSending || isUnsure || state.isMoving;
+  const isStoring = useIsStorageWorking();
   const [isCopyShown, setCopyShown] = useState(fields.cc.length + fields.bcc.length > 0);
-  const [question, setQuestion] = useState<"discard" | "subject" | null>(null);
+  const [question, setQuestion] = useState<{
+    readonly about: "discard" | "subject";
+    readonly seen: Seen;
+  } | null>(null);
   const [problem, setProblem] = useState("");
-  /** Goes up with every send that didn't happen, to bring its reason into view. */
+  /** Goes up with everything that didn't happen, to bring its reason into view. */
   const [blocked, setBlocked] = useState({ times: 0, isInField: false });
   const notices = useRef<HTMLDivElement>(null);
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
   const [isDragged, setDragged] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const toField = useRef<RecipientField>(null);
@@ -359,6 +388,11 @@ function ComposerForm({
   }, [blocked]);
 
   const block = (isInField = false) => setBlocked(({ times }) => ({ times: times + 1, isInField }));
+
+  const refuse = (isInField = false) => {
+    session.refuseSend();
+    block(isInField);
+  };
 
   const change = (next: Partial<DraftFields>) => {
     setProblem("");
@@ -412,9 +446,9 @@ function ComposerForm({
     }
   };
 
-  const send = async () => {
+  const send = async (seen: Seen) => {
     setQuestion(null);
-    const message = await session.send();
+    const message = await session.send(seen);
     if (!message) {
       block();
       return;
@@ -428,10 +462,13 @@ function ComposerForm({
     const thread = { slug, uuid: message.thread_uuid };
     const isOpen = place.thread?.uuid === thread.uuid;
     const isTrouble = message.status !== "sent" && message.status !== "sending";
-    if (isTrouble && !isOpen) {
-      place.openThread(thread);
-    } else {
-      place.closeCompose();
+    // The writer may have gone elsewhere before it was known.
+    if (isShown.current) {
+      if (isTrouble && !isOpen) {
+        place.openThread(thread);
+      } else {
+        place.closeCompose();
+      }
     }
     if (isTrouble) {
       toasts.add({
@@ -478,13 +515,16 @@ function ComposerForm({
       .find(({ person }) => person);
 
   const trySend = () => {
+    if (isLocked) {
+      return;
+    }
     // Not from `state`: a button may have just answered one of them.
     const now = session.state();
     if (now.conflict || now.missing.length > 0) {
-      block();
+      refuse();
       return;
     }
-    session.see();
+    const seen = session.look();
     for (const field of [toField, ccField, bccField]) {
       field.current?.commit();
     }
@@ -495,25 +535,25 @@ function ComposerForm({
     if (count === 0) {
       setProblem("Add at least one recipient.");
       toField.current?.focus();
-      block(true);
+      refuse(true);
     } else if (wrong?.person) {
       setProblem(`"${wrong.person.address}" isn't a full email address.`);
       wrong.field.current?.focus();
-      block(true);
+      refuse(true);
     } else if (count > MAX_RECIPIENTS) {
       setProblem(
         `One message can go to ${MAX_RECIPIENTS} people at most. Send a campaign to reach more.`,
       );
-      block();
+      refuse();
     } else if (current.subject.trim()) {
-      void send();
+      void send(seen);
     } else {
-      setQuestion("subject");
+      setQuestion({ about: "subject", seen });
     }
   };
 
-  const deleteDraft = async () => {
-    const result = await session.discard();
+  const deleteDraft = async (seen: Seen) => {
+    const result = await session.discard(seen);
     if (!result) {
       block();
       return;
@@ -525,6 +565,12 @@ function ComposerForm({
         description: "It was deleted before, or it was sent. Look in Sent to be sure.",
         variant: "warning",
       });
+    } else if (result === "absent") {
+      toasts.add({
+        title: "The server doesn't have this draft",
+        description: "If it shows up in Drafts later, delete it there.",
+        variant: "warning",
+      });
     } else if (!session.isUntouched()) {
       toasts.add({ title: "Draft deleted" });
     }
@@ -532,14 +578,14 @@ function ComposerForm({
   };
 
   const discard = () => {
-    session.see();
+    const seen = session.look();
     const hasNothing =
       session.isUntouched() ||
       (!fields.subject && fields.to.length === 0 && textOf(fields.html).length === 0);
     if (hasNothing && !conflict && state.attachments.length + state.uploads.length === 0) {
-      void deleteDraft();
+      void deleteDraft(seen);
     } else {
-      setQuestion("discard");
+      setQuestion({ about: "discard", seen });
     }
   };
 
@@ -561,19 +607,23 @@ function ComposerForm({
   const isEmpty = session.isUntouched() && state.save === "saved";
   const status = isSending
     ? "Sending…"
-    : state.isMoving
-      ? "Moving…"
-      : conflict || shownProblem || missing.length > 0
-        ? blocked.times > 0
-          ? "Not sent"
-          : conflict || state.save === "refused"
-            ? "Not saved"
-            : "Needs your attention"
-        : isEmpty
-          ? ""
-          : state.save === "offline" && !state.isKept
-            ? "Offline. Not saved"
-            : saveText[state.save];
+    : isUnsure
+      ? UNSURE
+      : state.isMoving
+        ? "Moving…"
+        : state.sentAs
+          ? "Sent from another window"
+          : conflict || shownProblem || missing.length > 0
+            ? state.send === "notSent"
+              ? "Not sent"
+              : conflict || state.save === "refused"
+                ? "Not saved"
+                : "Needs your attention"
+            : isEmpty
+              ? ""
+              : state.save === "offline" && !isStoring
+                ? "Offline. Not saved"
+                : saveText[state.save];
   const sendButton = (className: string) => (
     <Button
       variant="primary"
@@ -620,7 +670,7 @@ function ComposerForm({
           label="Close and keep the draft"
           icon={XIcon}
           className="md:order-last"
-          disabled={isLocked}
+          disabled={isSending || state.isMoving}
           onClick={place.closeCompose}
         />
         <div className="min-w-0 flex-1 md:flex md:items-baseline md:gap-3">
@@ -638,6 +688,25 @@ function ComposerForm({
           !isInline && "overflow-y-auto overscroll-contain",
         )}
       >
+        {isUnsure && (
+          <div className="px-4 pt-3 md:px-6" role="alert">
+            <Banner
+              variant="alert"
+              title={UNSURE}
+              description={
+                <div>
+                  The connection was lost before the server answered. We keep looking, and it can't
+                  go out twice.
+                  <div className="mt-2">
+                    <Button size="sm" className="max-md:h-11" onClick={() => session.checkNow()}>
+                      Check now
+                    </Button>
+                  </div>
+                </div>
+              }
+            />
+          </div>
+        )}
         {(conflict || shownProblem || missing.length > 0) && (
           <div
             ref={notices}
@@ -681,11 +750,6 @@ function ComposerForm({
               </div>
             )}
           </div>
-        )}
-        {!state.isKept && (
-          <p className="px-4 pt-3 text-sm text-kumo-subtle md:px-6" role="status">
-            This device has no room left for a copy, so your draft is only kept on the server.
-          </p>
         )}
         <fieldset disabled={isLocked} className="contents">
           <legend className="sr-only">Message details</legend>
@@ -811,21 +875,29 @@ function ComposerForm({
         </div>
       )}
       <ConfirmDialog
-        isOpen={question === "discard"}
+        isOpen={question?.about === "discard"}
         title="Delete this draft?"
         confirm="Delete draft"
         isDestructive
         onClose={() => setQuestion(null)}
-        onConfirm={deleteDraft}
+        onConfirm={async () => {
+          if (question) {
+            await deleteDraft(question.seen);
+          }
+        }}
       >
         You can't get it back.
       </ConfirmDialog>
       <ConfirmDialog
-        isOpen={question === "subject"}
+        isOpen={question?.about === "subject"}
         title="Send without a subject?"
         confirm="Send"
         onClose={() => setQuestion(null)}
-        onConfirm={() => void send()}
+        onConfirm={() => {
+          if (question) {
+            void send(question.seen);
+          }
+        }}
       >
         People may take a message without a subject for spam.
       </ConfirmDialog>
@@ -849,16 +921,26 @@ function quoteDifference(mine: string, theirs: string): ReadonlyArray<string> {
   return [theirs ? `Quoted text: ${textOf(theirs).slice(0, 200)}` : "Quoted text: removed"];
 }
 
-/** What else the other version has different, beside its text. */
-const differences = ({ fields }: DraftState, theirs: Draft): Array<string> => [
-  ...(fields.from === theirs.from ? [] : [`From: ${theirs.from}`]),
-  ...recipientFields.flatMap(({ field, label }) =>
-    addresses(fields[field]) === addresses(theirs[field])
-      ? []
-      : [`${label}: ${addresses(theirs[field])}`],
-  ),
-  ...quoteDifference(splitQuote(fields.html).quote, splitQuote(theirs.html).quote),
-];
+/** What the other version has different, beside the words shown of it. */
+function differences(state: DraftState, theirs: Draft): Array<string> {
+  const { fields } = state;
+  const mine = splitQuote(fields.html);
+  const other = splitQuote(theirs.html);
+  const isSameWording =
+    fields.subject === theirs.subject &&
+    textOf(mine.own) === textOf(other.own) &&
+    canonicalHtml(mine.own) !== canonicalHtml(other.own);
+  return [
+    ...(fields.from === theirs.from ? [] : [`From: ${theirs.from}`]),
+    ...recipientFields.flatMap(({ field, label }) =>
+      addresses(fields[field]) === addresses(theirs[field])
+        ? []
+        : [`${label}: ${addresses(theirs[field])}`],
+    ),
+    ...quoteDifference(mine.quote, other.quote),
+    ...(isSameWording ? ["The words are the same: only formatting or line breaks differ."] : []),
+  ];
+}
 
 function ConflictBanner({
   session,
@@ -870,21 +952,41 @@ function ConflictBanner({
   readonly onMoved: (draft: ItemRef) => void;
 }) {
   const { closeCompose } = usePlace();
+  const isStoring = useIsStorageWorking();
+  const { sentAs } = state;
   const isGone = state.conflict === "gone";
   const theirs = state.conflict === "gone" ? null : state.conflict;
+  // A new draft remembers which files to ask about. When this device can't, that is decided here.
+  const lostFiles = isStoring ? [] : session.lostFiles();
   return (
     <div className="px-4 pt-3 md:px-6" role="alert">
       <Banner
         variant="alert"
         title={
-          isGone
-            ? "This draft was already sent or deleted"
-            : "This draft was changed in another window"
+          sentAs
+            ? "This draft was already sent from another window"
+            : isGone
+              ? "This draft was already sent or deleted"
+              : "This draft was changed in another window"
         }
         description={
           <div>
+            {sentAs && (
+              <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
+                <strong className="block">{sentAs.subject || "(no subject)"}</strong>
+                {recipientFields.map(({ field, label }) =>
+                  field === "to" || sentAs[field].length > 0 ? (
+                    <span key={field} className="block">
+                      {label}: {addresses(sentAs[field])}
+                    </span>
+                  ) : null,
+                )}
+              </blockquote>
+            )}
             {isGone
-              ? "What you wrote is still here. A new draft keeps the text, but not the files."
+              ? lostFiles.length > 0
+                ? `What you wrote is still here. These files are lost: ${lostFiles.join(", ")}.`
+                : `What you wrote is still here${sentAs ? " and wasn't sent" : ""}. A new draft keeps the text, but not the files.`
               : "Choose which text to keep. The other one is lost. Files stay as they are."}
             {theirs && (
               <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
@@ -905,9 +1007,14 @@ function ConflictBanner({
                   <Button
                     size="sm"
                     className="max-md:h-11"
-                    onClick={() => onMoved(session.keepText())}
+                    onClick={() => {
+                      const draft = session.keepText(lostFiles.length > 0);
+                      if (draft) {
+                        onMoved(draft);
+                      }
+                    }}
                   >
-                    Keep as a new draft
+                    {lostFiles.length > 0 ? "Keep without these files" : "Keep as a new draft"}
                   </Button>
                   <Button
                     size="sm"

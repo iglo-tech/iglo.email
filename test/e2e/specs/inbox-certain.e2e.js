@@ -1,0 +1,475 @@
+// What the inbox app may claim about a draft: sent, not sent or unknown, saved or not, deleted or not
+// (docs/design/16-inbox.md, section 11).
+import {
+  addRecipient,
+  broken,
+  composer,
+  expect,
+  hold,
+  oneFile,
+  openInbox,
+  opens,
+  outbound,
+  quoted,
+  row,
+  saved,
+  startMessage,
+  test,
+  withMethod,
+} from "../inbox-helpers.js";
+
+const UNSURE = "We don't know yet if this was sent";
+const NOTICE =
+  "This browser can't keep unsaved text. Stay online and don't close the window before it says Saved.";
+const CODE = "<pre><code>if ok:\n    commit()\n    notify()</code></pre>";
+
+const send = (panel) => panel.getByRole("button", { name: "Send", exact: true }).click();
+const state = (panel) => panel.getByTestId("save-state");
+const subject = (panel) => panel.getByRole("textbox", { name: "Subject" });
+
+/** The server takes the first send, and its answer never arrives. */
+async function loseAnswer(page) {
+  let isLost = false;
+  await page.route("**/send", async (route) => {
+    if (isLost) {
+      return route.fallback();
+    }
+    isLost = true;
+    await route.fetch();
+    return route.abort("connectionreset");
+  });
+}
+
+const fullDevice = (page) =>
+  page.addInitScript(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+  });
+
+/** Reloads and answers whether the page asked first; then it stays. */
+async function reloadAsks(page) {
+  const answer = Promise.race([
+    page.waitForEvent("dialog").then(async (dialog) => {
+      await dialog.dismiss();
+      return true;
+    }),
+    page.waitForEvent("load").then(() => false),
+  ]);
+  await page.evaluate(() => void setTimeout(() => location.reload()));
+  return answer;
+}
+
+/** The same draft in another browser. */
+async function elsewhere(browser, server, title) {
+  const [{ uuid }] = await outbound(server, title);
+  const context = await browser.newContext({ baseURL: server.origin });
+  const page = await context.newPage();
+  await openInbox(page, "/acme/drafts");
+  await row(page, title).getByRole("link").click();
+  return { context, page, panel: composer(page), uuid };
+}
+
+test("a send whose answer is lost is looked up, and never called not sent", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Lost answer");
+  await saved(panel);
+  await loseAnswer(page);
+  const looking = await hold(page, "**/drafts/*", withMethod("PUT"));
+  await send(panel);
+  await looking.isAsked;
+  await expect(state(panel)).toHaveText(UNSURE);
+  await expect(panel.getByRole("alert")).toContainText(UNSURE);
+  await expect(page.getByText(/not sent/i)).toHaveCount(0);
+  await expect(panel.getByRole("textbox", { name: "Message" })).toHaveAttribute(
+    "contenteditable",
+    "false",
+  );
+  looking.release();
+  await expect(page.getByText("Message sent")).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  expect(await outbound(server, "Lost answer")).toMatchObject([{ status: "sent" }]);
+});
+
+test("a send that never arrived is found to be not sent, and can be repeated", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Never arrived");
+  await saved(panel);
+  let isOffline = true;
+  const cut = (route) => (isOffline ? route.abort("connectionreset") : route.fallback());
+  await page.route("**/send", cut);
+  await page.route("**/drafts/*", cut);
+  // The connection must look fine until the click, or the draft isn't even asked for.
+  await send(panel);
+  await expect(state(panel)).toHaveText(UNSURE);
+  await panel.getByRole("button", { name: "Check now" }).click();
+  await expect(state(panel)).toHaveText(UNSURE);
+  isOffline = false;
+  await panel.getByRole("button", { name: "Check now" }).click();
+  await expect(state(panel)).toHaveText("Not sent");
+  await expect(panel.getByRole("alert")).toContainText("Not sent: the connection dropped");
+  await expect(page.getByText(UNSURE)).toHaveCount(0);
+  expect(await outbound(server, "Never arrived")).toMatchObject([{ status: "draft" }]);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Never arrived")).toMatchObject([{ status: "sent" }]);
+});
+
+test("a lost send that arrives after the look is refused", async ({ page, server }) => {
+  const panel = await startMessage(page, "Late arrival");
+  await saved(panel);
+  let late;
+  await page.route("**/send", async (route) => {
+    late = route.request();
+    return route.abort("connectionreset");
+  });
+  await send(panel);
+  await expect(state(panel)).toHaveText("Not sent");
+  const headers = await late.allHeaders();
+  const answer = await page.request.post(late.url(), { headers, data: late.postDataJSON() });
+  expect(answer.status()).toBe(409);
+  expect(await outbound(server, "Late arrival")).toMatchObject([{ status: "draft" }]);
+});
+
+test("closing while it isn't known says exactly that", async ({ page }) => {
+  const panel = await startMessage(page, "Closed early");
+  await saved(panel);
+  await loseAnswer(page);
+  await page.route("**/drafts/*", (route) => route.abort());
+  await send(panel);
+  await expect(state(panel)).toHaveText(UNSURE);
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByText(UNSURE)).toBeVisible();
+  await expect(page.getByText(/draft saved|not sent/i)).toHaveCount(0);
+});
+
+for (const [what, change] of [
+  [
+    "to someone else",
+    async (panel) => {
+      await panel.getByRole("button", { name: "Remove ida@fjord.example" }).click();
+      await addRecipient(panel, "To", "boss@example.com");
+    },
+  ],
+  ["under another subject", (panel) => subject(panel).fill("Another offer")],
+  [
+    "with another text",
+    async (panel) => {
+      await panel.getByRole("textbox", { name: "Message" }).click();
+      await panel.page().keyboard.type("Changed ");
+    },
+  ],
+]) {
+  test(`a draft another window sent ${what} isn't claimed as sent here`, async ({
+    page,
+    browser,
+    server,
+  }) => {
+    const panel = await startMessage(page, "Offer");
+    await saved(panel);
+    const other = await elsewhere(browser, server, "Offer");
+    await change(other.panel);
+    await saved(other.panel);
+    await send(other.panel);
+    await expect(other.page.getByText("Message sent")).toBeVisible();
+    await other.context.close();
+
+    await send(panel);
+    const notice = panel.getByRole("alert");
+    await expect(notice).toContainText("This draft was already sent from another window");
+    await expect(notice).toContainText(
+      what === "to someone else" ? "To: boss@example.com" : "To: ida@fjord.example",
+    );
+    await expect(notice).toContainText(what.includes("subject") ? "Another offer" : "Offer");
+    await expect(page.getByText("Message sent")).toHaveCount(0);
+    await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+    // Also closing it doesn't lose the text.
+    await page.reload();
+    await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+    await notice.getByRole("button", { name: "Keep as a new draft" }).click();
+    await expect
+      .poll(async () => (await outbound(server, "Offer")).filter((item) => item.status === "draft"))
+      .toMatchObject([{ html: expect.stringContaining("Hello Ida") }]);
+  });
+}
+
+test("the same draft sent from another window counts as sent", async ({
+  page,
+  browser,
+  server,
+}) => {
+  const panel = await startMessage(page, "Same offer");
+  await saved(panel);
+  const other = await elsewhere(browser, server, "Same offer");
+  await send(other.panel);
+  await expect(other.page.getByText("Message sent")).toBeVisible();
+  await other.context.close();
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Same offer")).toHaveLength(1);
+});
+
+/** Opens a draft that holds `html`. */
+async function openWith(page, server, title, html) {
+  const panel = await startMessage(page, title);
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, title);
+  await server.mock("editDraft", { slug: "acme", uuid, subject: title, html });
+  await page.reload();
+  await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("commit()");
+  return { panel, uuid };
+}
+
+test("indentation changed in code in another window is a question", async ({ page, server }) => {
+  const { panel, uuid } = await openWith(page, server, "Script", CODE);
+  await server.mock("editDraft", {
+    slug: "acme",
+    uuid,
+    subject: "Script",
+    html: CODE.replace("    notify", "notify"),
+  });
+  await send(panel);
+  const notice = panel.getByRole("alert");
+  await expect(notice).toContainText("changed in another window");
+  await expect(notice).toContainText("only formatting or line breaks differ");
+  expect(await outbound(server, "Script")).toMatchObject([{ status: "draft" }]);
+});
+
+test("a line break changed in code isn't overwritten by a new subject", async ({
+  page,
+  server,
+}) => {
+  const { panel, uuid } = await openWith(page, server, "Lines", CODE);
+  const theirs = CODE.replace("commit()\n    notify()", "commit() notify()");
+  await server.mock("editDraft", { slug: "acme", uuid, subject: "Lines", html: theirs });
+  await subject(panel).fill("Lines again");
+  await expect(panel.getByRole("alert")).toContainText("changed in another window");
+  expect(await outbound(server, "Lines")).toMatchObject([{ html: theirs }]);
+});
+
+test("spaces and lines in code stay, in the text and in the quote", async ({ page, server }) => {
+  const own =
+    "<pre>\n\nif ok:\n    <span>commit()</span>\n<span>    notify()</span></pre><p>Run <code>a  b</code></p>";
+  const quote = `<div data-quote=""><p>Ida wrote:</p><blockquote><pre>\n\n  one\n    <b>two</b></pre></blockquote></div>`;
+  const { panel } = await openWith(page, server, "Spaces", own + quote);
+  await expect(quoted(panel)).toContainText("two");
+  await subject(panel).fill("Spaces kept");
+  await saved(panel);
+  await panel.getByRole("textbox", { name: "Message" }).focus();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("!");
+  await saved(panel);
+  await expect.poll(async () => (await outbound(server, "Spaces kept"))[0].html).toContain("!");
+  const [{ html }] = await outbound(server, "Spaces kept");
+  expect(html).toContain("\nif ok:\n    commit()\n    notify()");
+  expect(html).toContain("a  b");
+  expect(html).toContain("<pre>\n\n  one\n    <b>two</b></pre>");
+});
+
+test("a full device is said once, and saving and sending go on", async ({ page, server }) => {
+  await fullDevice(page);
+  const panel = await startMessage(page, "No room");
+  await expect(page.getByText(NOTICE)).toHaveCount(1);
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await saved(panel);
+  await expect(page.getByText(NOTICE)).toHaveCount(0);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "No room")).toMatchObject([{ status: "sent" }]);
+});
+
+test("a device that fills up later is said then", async ({ page }) => {
+  const panel = await startMessage(page, "Room at first");
+  await saved(panel);
+  await expect(page.getByText(NOTICE)).toHaveCount(0);
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+  });
+  await page.keyboard.type(" and Per");
+  await expect(page.getByText(NOTICE)).toBeVisible();
+  await saved(panel);
+});
+
+test("a browser that denies storage still gets the app", async ({ page, server }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(globalThis, "localStorage", {
+      get() {
+        throw new DOMException("denied", "SecurityError");
+      },
+    });
+    LockManager.prototype.request = () => Promise.reject(new DOMException("no", "SecurityError"));
+    LockManager.prototype.query = () => Promise.reject(new DOMException("no", "SecurityError"));
+  });
+  const panel = await startMessage(page, "Denied");
+  await expect(page.getByText(NOTICE)).toBeVisible();
+  await saved(panel);
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await page.getByRole("link", { name: "Drafts" }).click();
+  await row(page, "Denied").getByRole("link").click();
+  await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Denied")).toMatchObject([{ status: "sent" }]);
+});
+
+test("on a full device a closed draft that isn't saved still warns, and is saved later", async ({
+  page,
+  server,
+}) => {
+  await fullDevice(page);
+  const panel = await startMessage(page, "Initial");
+  await saved(panel);
+  let isOffline = true;
+  await page.route("**/drafts/*", (route) =>
+    isOffline && route.request().method() === "PUT" ? route.abort() : route.fallback(),
+  );
+  await subject(panel).fill("Latest");
+  await expect(state(panel)).toHaveText("Offline. Not saved");
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(page.getByText("Draft not saved yet")).toBeVisible();
+  expect(await reloadAsks(page)).toBe(true);
+  isOffline = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(() => outbound(server, "Latest")).toHaveLength(1);
+  await expect.poll(() => reloadAsks(page)).toBe(false);
+});
+
+test("on a full device lost files are decided on before the new draft exists", async ({
+  page,
+  server,
+}) => {
+  await fullDevice(page);
+  const panel = await startMessage(page, "With a plan");
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, "With a plan");
+  await server.mock("deleteDraft", { slug: "acme", uuid });
+  await send(panel);
+  const notice = panel.getByRole("alert");
+  await expect(notice).toContainText("These files are lost: plan.txt.");
+  await expect(notice.getByRole("button", { name: "Keep as a new draft" })).toHaveCount(0);
+  expect(await outbound(server, "With a plan")).toEqual([]);
+  await notice.getByRole("button", { name: "Keep without these files" }).click();
+  await expect.poll(() => outbound(server, "With a plan")).toHaveLength(1);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+});
+
+test("a device that fills up at the question asks about the files again", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Filled up");
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, "Filled up");
+  await server.mock("deleteDraft", { slug: "acme", uuid });
+  await send(panel);
+  const notice = panel.getByRole("alert");
+  await expect(notice.getByRole("button", { name: "Keep as a new draft" })).toBeVisible();
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+  });
+  await notice.getByRole("button", { name: "Keep as a new draft" }).click();
+  await expect(notice).toContainText("These files are lost: plan.txt.");
+  expect(await outbound(server, "Filled up")).toEqual([]);
+  await notice.getByRole("button", { name: "Keep without these files" }).click();
+  await expect.poll(() => outbound(server, "Filled up")).toHaveLength(1);
+});
+
+test("a move asks to delete the old draft once, also when that is refused", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Moved once");
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, "Moved once");
+  let deletions = 0;
+  page.on("request", (request) => {
+    deletions += request.method() === "DELETE" ? 1 : 0;
+  });
+  const creation = await hold(page, "**/kite/drafts", withMethod("POST"));
+  await panel.getByRole("combobox", { name: "From" }).click();
+  await page.getByRole("option", { name: /fly@kite\.example/ }).click();
+  await creation.isAsked;
+  // Only the revision goes up: the text is the same.
+  await server.mock("raiseRevision", { slug: "acme", uuid });
+  creation.release();
+  await expect(page.getByText("There are two drafts now")).toBeVisible();
+  expect(deletions).toBe(1);
+  expect(await outbound(server, "Moved once")).toHaveLength(1);
+});
+
+test("deleting a draft the server may not have yet doesn't say it was deleted", async ({
+  page,
+}) => {
+  await page.route("**/drafts", (route) => route.abort("connectionreset"));
+  const panel = await startMessage(page, "Maybe there");
+  await expect(state(panel)).toHaveText("Offline. Kept on this device");
+  await panel.getByRole("button", { name: "Delete draft" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete draft" }).click();
+  await expect(page.getByText("The server doesn't have this draft")).toBeVisible();
+  await expect(page.getByText("Draft deleted")).toHaveCount(0);
+});
+
+test("a refused send and a failed move have their own words", async ({ page }) => {
+  const panel = await opens["a new message"](page);
+  await send(panel);
+  await expect(state(panel)).toHaveText("Not sent");
+  await addRecipient(panel, "To", "ida@fjord.example");
+  await saved(panel);
+  await page.route("**/kite/drafts", broken);
+  await panel.getByRole("combobox", { name: "From" }).click();
+  await page.getByRole("option", { name: /fly@kite\.example/ }).click();
+  await expect(panel.getByRole("alert")).toContainText("Not moved");
+  await expect(state(panel)).toHaveText("Needs your attention");
+});
+
+test("leaving during a send doesn't lead away from where the writer went", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Left early");
+  await saved(panel);
+  const sending = await hold(page, "**/send");
+  await send(panel);
+  await sending.isAsked;
+  await page.goBack();
+  await expect(panel).toHaveCount(0);
+  await page.getByRole("link", { name: "Drafts" }).click();
+  await expect(page).toHaveURL(/\/drafts$/);
+  sending.release();
+  await expect(page.getByText("Message sent")).toBeVisible();
+  await expect(page).toHaveURL(/\/drafts$/);
+  await expect(page.getByText(/draft saved|not sent/i)).toHaveCount(0);
+  expect(await outbound(server, "Left early")).toMatchObject([{ status: "sent" }]);
+});
+
+test("signed out on a full device, the window can stay open with its text", async ({
+  page,
+  server,
+}) => {
+  await fullDevice(page);
+  const panel = await startMessage(page, "Session over");
+  await saved(panel);
+  await server.mock("signOut");
+  await subject(panel).fill("Session over, still here");
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("only in this window");
+  await expect(dialog.getByRole("link", { name: "Sign in" })).toHaveAttribute("target", "_blank");
+  await server.mock("signIn");
+  await dialog.getByRole("button", { name: "I've signed in" }).click();
+  await subject(panel).fill("Session over, back again");
+  await saved(panel);
+  expect(await outbound(server, "Session over, back again")).toHaveLength(1);
+});

@@ -22,7 +22,7 @@ interface UIState {
   readonly undo: (() => void) | null;
   setSidebar: (open: boolean) => void;
   setHelp: (open: boolean) => void;
-  setSignedOut: () => void;
+  setSignedOut: (isSignedOut: boolean) => void;
   setNewRelease: () => void;
   setPushEnded: (ended: boolean) => void;
   toggleSelected: (rows: ReadonlyArray<ProjectThread>, on?: boolean) => void;
@@ -40,7 +40,7 @@ export const useUI = create<UIState>((set) => ({
   undo: null,
   setSidebar: (isSidebarOpen) => set({ isSidebarOpen }),
   setHelp: (isHelpOpen) => set({ isHelpOpen }),
-  setSignedOut: () => set({ isSignedOut: true }),
+  setSignedOut: (isSignedOut) => set({ isSignedOut }),
   setNewRelease: () => set({ hasNewRelease: true }),
   setPushEnded: (hasPushEnded) => {
     setPushHasEnded(hasPushEnded);

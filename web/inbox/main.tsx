@@ -24,7 +24,7 @@ const client = new QueryClient({
 });
 
 onSignedOut(() => {
-  useUI.getState().setSignedOut();
+  useUI.getState().setSignedOut(true);
   void dropPush();
 });
 

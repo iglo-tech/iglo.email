@@ -7,7 +7,7 @@
 import { Button, cn, Dialog } from "@cloudflare/kumo";
 import { PencilSimpleIcon, WifiSlashIcon, XIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Suspense, useEffect, useEffectEvent, useRef } from "react";
+import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
@@ -24,9 +24,10 @@ import { invalidateProject, keys, useFreshness, useSummary } from "@/web/inbox/l
 import { registerWorker, showBadge, syncPush } from "@/web/inbox/lib/push";
 import { hasNewRelease } from "@/web/inbox/lib/release";
 import { useCompose } from "@/web/inbox/state/compose";
-import { saveLeftovers } from "@/web/inbox/state/draft";
+import { hasUnsavedWork, saveLeftovers } from "@/web/inbox/state/draft";
 import { useEnableNotifications } from "@/web/inbox/state/notifications";
 import { focusRow, useShortcuts } from "@/web/inbox/state/shortcuts";
+import { useIsStorageWorking } from "@/web/inbox/state/storage";
 import { useUI } from "@/web/inbox/state/ui";
 import { useIsOnline, useIsPhone, useKeyboardAwareViewport } from "@/web/inbox/state/viewport";
 
@@ -153,7 +154,38 @@ function useLeftovers(): void {
   }, []);
 }
 
+/** Asks before the window closes with something that is nowhere else, also after its composer closed. */
+function useUnloadWarning(): void {
+  useEffect(() => {
+    const ask = (event: BeforeUnloadEvent) => {
+      if (hasUnsavedWork()) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, []);
+}
+
+function StorageNotice() {
+  const isWorking = useIsStorageWorking();
+  const [isDismissed, setDismissed] = useState(false);
+  return isWorking || isDismissed ? null : (
+    <p
+      role="status"
+      className="safe-top [p+&]:[--safe-top:0px] flex shrink-0 items-center gap-1 bg-kumo-warning-tint px-4 pb-1 [--edge:0.25rem] text-sm text-kumo-default"
+    >
+      <span className="min-w-0 flex-1">
+        This browser can't keep unsaved text. Stay online and don't close the window before it says
+        Saved.
+      </span>
+      <IconButton label="Dismiss" icon={XIcon} onClick={() => setDismissed(true)} />
+    </p>
+  );
+}
+
 function Banners() {
+  const isStoring = useIsStorageWorking();
   const isOnline = useIsOnline();
   const { isError, data } = useSummary();
   const isSignedOut = useUI((state) => state.isSignedOut);
@@ -168,13 +200,16 @@ function Banners() {
       <WifiSlashIcon size={16} className="shrink-0" aria-hidden />
       {isOnline
         ? "Can't reach the server. Trying again…"
-        : "You're offline. What you write is kept on this device."}
+        : isStoring
+          ? "You're offline. What you write is kept on this device."
+          : "You're offline. Keep this window open: what you write isn't saved."}
     </p>
   );
 }
 
 function SignedOutDialog() {
-  const isSignedOut = useUI((state) => state.isSignedOut);
+  const { isSignedOut, setSignedOut } = useUI();
+  const isStoring = useIsStorageWorking();
   const { pathname, search } = useLocation();
   const next = encodeURIComponent(`/inbox${pathname}${search}`);
   return (
@@ -182,14 +217,23 @@ function SignedOutDialog() {
       <Dialog size="sm" className="p-6">
         <Dialog.Title className="mb-2 text-base font-semibold">You've been signed out</Dialog.Title>
         <Dialog.Description className="mb-6 text-sm text-kumo-subtle">
-          Sign in again to carry on. What you were writing is kept on this device.
+          {isStoring
+            ? "Sign in again to carry on. What you were writing is kept on this device."
+            : "What you were writing is only in this window. Sign in in another one, then come back here."}
         </Dialog.Description>
         <a
           href={`/admin/instance/login?next=${next}`}
+          target={isStoring ? undefined : "_blank"}
+          rel="noreferrer"
           className="flex h-11 items-center justify-center rounded-md bg-kumo-brand text-sm font-medium text-white no-underline"
         >
           Sign in
         </a>
+        {!isStoring && (
+          <Button className="mt-3 h-11 w-full justify-center" onClick={() => setSignedOut(false)}>
+            I've signed in
+          </Button>
+        )}
       </Dialog>
     </Dialog.Root>
   );
@@ -321,6 +365,7 @@ export function Shell() {
   useWorker();
   useReleaseCheck();
   useLeftovers();
+  useUnloadWarning();
   const isSettings = pathname.startsWith("/_/");
 
   const unread = summary.data?.unread;
@@ -346,6 +391,7 @@ export function Shell() {
     <div className="app-viewport flex flex-col bg-kumo-base text-kumo-default">
       <ReleaseBanner />
       <Banners />
+      <StorageNotice />
       <div className="flex min-h-0 flex-1 [p+&]:[--safe-top:0px]">
         <SidebarSlot />
         <main className="flex min-w-0 flex-1 flex-col">

@@ -49,6 +49,7 @@ const weights: Record<string, number> = {
   "inbox-read.e2e.js": 45,
   "inbox-write.e2e.js": 45,
   "inbox-drafts.e2e.js": 60,
+  "inbox-certain.e2e.js": 40,
   "inbox-quote.e2e.js": 45,
   "inbox-app.e2e.js": 20,
   "forms.e2e.js": 23,

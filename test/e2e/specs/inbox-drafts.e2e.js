@@ -298,26 +298,6 @@ test("leaving during an upload warns first", async ({ page }) => {
   await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
 });
 
-test("deleting after a send without an answer doesn't claim the message is gone", async ({
-  page,
-  server,
-}) => {
-  const panel = await startMessage(page, "Too late to delete");
-  await saved(panel);
-  await page.route("**/send", async (route) => {
-    await route.fetch();
-    return route.abort("connectionreset");
-  });
-  await panel.getByRole("button", { name: "Send" }).click();
-  await expect(panel.getByRole("alert")).toContainText("can't go out twice");
-  await panel.getByRole("button", { name: "Delete draft" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Delete draft" }).click();
-  await expect(page.getByText("This was no longer a draft")).toBeVisible();
-  await expect(page.getByText("Look in Sent to be sure")).toBeVisible();
-  await expect(page.getByText("Draft deleted")).toHaveCount(0);
-  expect(await outbound(server, "Too late to delete")).toMatchObject([{ status: "sent" }]);
-});
-
 test("formatting added after a lost first save is saved too", async ({ page, server }) => {
   let isLost = false;
   await page.route("**/drafts", async (route) => {
@@ -339,20 +319,6 @@ test("formatting added after a lost first save is saved too", async ({ page, ser
   const [sent, ...others] = await outbound(server, "Same words");
   expect(others).toEqual([]);
   expect(sent.html).toContain("<strong>Hello Ida</strong>");
-});
-
-test("a full device doesn't stop saving and sending, and is said", async ({ page, server }) => {
-  await page.addInitScript(() => {
-    Storage.prototype.setItem = () => {
-      throw new DOMException("full", "QuotaExceededError");
-    };
-  });
-  const panel = await startMessage(page, "No room");
-  await expect(panel.getByText("This device has no room left")).toBeVisible();
-  await saved(panel);
-  expect((await outbound(server, "No room"))[0].html).toContain("Hello Ida");
-  await panel.getByRole("button", { name: "Send" }).click();
-  await expect(page.getByText("Message sent")).toBeVisible();
 });
 
 test("another window leaves an open draft alone", async ({ page, context, server }) => {

@@ -19,20 +19,29 @@ const options = {
   ADD_URI_SAFE_ATTR: ["start", "colspan", "rowspan"],
 };
 
-export const cleanHtml = (html: string): string => DOMPurify.sanitize(html, options);
+const clean = (html: string, attributes: ReadonlyArray<string> = options.ALLOWED_ATTR) =>
+  DOMPurify.sanitize(html, { ...options, ALLOWED_ATTR: [...attributes], RETURN_DOM: true }) ??
+  document.createElement("body");
 
-const parse = (html: string): HTMLElement =>
-  new DOMParser().parseFromString(html, "text/html").body;
+/** What the element holds, as HTML that parses to the same again. */
+function write(element: Element): string {
+  for (const code of element.querySelectorAll("pre")) {
+    // A parser drops one line break at the start.
+    if (code.textContent?.startsWith("\n") && code.firstChild?.nodeType === Node.TEXT_NODE) {
+      code.prepend("\n");
+    }
+  }
+  return element.innerHTML;
+}
+
+export const cleanHtml = (html: string): string => write(clean(html));
 
 /**
  * The original below a reply or forward: the last block of the draft, which the composer shows and
  * sends as it is. Marks inside it are dropped, so nothing in it passes for a quote or a signature.
  */
 const quoteBlock = (intro: string, original: string): string =>
-  `<div data-quote=""><p><br></p>${intro}${DOMPurify.sanitize(original, {
-    ...options,
-    ALLOWED_ATTR: ["href", "start", "colspan", "rowspan"],
-  })}</div>`;
+  `<div data-quote=""><p><br></p>${intro}${write(clean(original, ["href", "start", "colspan", "rowspan"]))}</div>`;
 
 /** A draft's HTML in two parts, both clean. */
 export interface DraftParts {
@@ -43,18 +52,13 @@ export interface DraftParts {
 }
 
 export function splitQuote(html: string): DraftParts {
-  const body = parse(
-    DOMPurify.sanitize(html, {
-      ...options,
-      ALLOWED_ATTR: [...options.ALLOWED_ATTR, "data-quote"],
-    }),
-  );
+  const body = clean(html, [...options.ALLOWED_ATTR, "data-quote"]);
   const last = body.lastElementChild;
   if (!last?.matches("div[data-quote]") || last.nextSibling?.nodeValue?.trim()) {
     return { own: cleanHtml(html), quote: "" };
   }
   last.remove();
-  return { own: cleanHtml(body.innerHTML), quote: last.outerHTML };
+  return { own: cleanHtml(write(body)), quote: `<div data-quote="">${write(last)}</div>` };
 }
 
 export const escapeHtml = (text: string): string =>
@@ -66,9 +70,23 @@ export const escapeHtml = (text: string): string =>
 
 const LINE = "p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre, td, th, br, hr";
 
-/** Clean HTML for the editor, which has no tables: a row becomes a line, with " | " between cells. */
+/**
+ * Clean HTML for the editor. It has no tables: a row becomes a line, with " | " between cells. Its
+ * code is text only, and spaces and line breaks in that are kept.
+ */
 export function editorHtml(html: string): string {
-  const body = parse(cleanHtml(html));
+  const body = clean(html);
+  for (const block of body.querySelectorAll("pre")) {
+    for (const line of block.querySelectorAll(LINE)) {
+      line.after("\n");
+    }
+    const code = document.createElement("code");
+    code.textContent = block.textContent;
+    block.replaceChildren(code);
+  }
+  for (const code of body.querySelectorAll<HTMLElement>("code")) {
+    code.style.whiteSpace = "pre";
+  }
   // From the inside out, so a table in a cell is text by the time its row is written.
   for (const table of [...body.querySelectorAll("table")].toReversed()) {
     const lines = [...table.rows].flatMap((row) => {
@@ -91,12 +109,12 @@ export function editorHtml(html: string): string {
     });
     table.replaceWith(...lines);
   }
-  return body.innerHTML;
+  return write(body);
 }
 
 /** The words of some HTML, for a preview, for comparing versions and for finding out if it is empty. */
 export function textOf(html: string): string {
-  const body = parse(cleanHtml(html));
+  const body = clean(html);
   for (const line of body.querySelectorAll(LINE)) {
     line.after(" ");
   }
@@ -112,18 +130,23 @@ const BLOCKS = new Set(["body", "div", "blockquote", "ul", "ol", "table", "tbody
 
 /**
  * One way to write what some HTML shows: text, formatting, links and layout. Two versions that look
- * the same compare as equal, though a server may write the same elements differently.
+ * the same compare as equal, though a server may write the same elements differently. Spaces and line
+ * breaks count in code only, where they are part of the text.
  */
 export function canonicalHtml(html: string): string {
-  const write = (node: Node): string => {
+  const describe = (node: Node, isCode: boolean): string => {
     if (node.nodeType !== Node.ELEMENT_NODE) {
+      if (isCode) {
+        return escapeHtml(node.nodeValue ?? "");
+      }
       const text = (node.nodeValue ?? "").replaceAll(/\s+/g, " ");
       const isBetweenBlocks = text === " " && BLOCKS.has(node.parentElement?.localName ?? "");
       return isBetweenBlocks ? "" : escapeHtml(text);
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- checked by its type above
     const element = node as Element;
-    const inner = [...element.childNodes].map(write).join("");
+    const isCodeInside = isCode || element.matches("pre, code");
+    const inner = [...element.childNodes].map((child) => describe(child, isCodeInside)).join("");
     if (element.localName === "span") {
       return inner;
     }
@@ -136,7 +159,7 @@ export function canonicalHtml(html: string): string {
     // An empty paragraph is written with a line break in it or without.
     return `<${name} ${details}>${name === "p" && inner === "<br ></br>" ? "" : inner}</${name}>`;
   };
-  return write(parse(cleanHtml(html)));
+  return describe(clean(html), false);
 }
 
 export const signatureBlock = (signature: string): string =>
