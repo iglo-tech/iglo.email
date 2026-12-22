@@ -253,12 +253,13 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       const found = await page.evaluate(
         ([documents, check]) => {
           const read = new Function(`return ${check}`)();
-          const parse = (markup) => new DOMParser().parseFromString(markup, "text/html");
           return documents.flatMap(({ html, shown, kept }) => {
-            const [whole, part] = [
-              parse(`<!doctype html><head></head><body>${shown}`),
-              parse(`<!doctype html><head></head><body>${kept}`),
-            ];
+            const [whole, part] = [shown, kept].map((markup) =>
+              new DOMParser().parseFromString(
+                `<!doctype html><head></head><body>${markup}`,
+                "text/html",
+              ),
+            );
             const bad = [
               ...read(whole).filter((item) => item !== "style"),
               ...read(part),

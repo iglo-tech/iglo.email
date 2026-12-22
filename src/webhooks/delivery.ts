@@ -48,13 +48,14 @@ const resolveAddresses = async (hostname: string) =>
   (await dnsLookup(hostname, { all: true, verbatim: true })).map(({ address }) => address);
 
 class Refused extends Error {}
+export const isRefused = (error: unknown) => error instanceof Refused;
 
 /**
  * With blocking on, every address of the host must be public and the request connects to the
  * one checked, so a second lookup cannot rebind it. The Host header and TLS name stay the
  * configured host's.
  */
-async function pinned(url: URL, transport: WebhookTransport) {
+export async function pinned(url: URL, transport: WebhookTransport) {
   const hostname = url.hostname.replaceAll(/^\[|\]$/g, "");
   const addresses = isIP(hostname)
     ? [hostname]

@@ -11,6 +11,7 @@ import { createApiUser, logIn, request, sessionHeaders } from "@/test/projects/f
 import type { Session } from "@/test/projects/fixture";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
+import { device } from "@/test/push/fixture";
 import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
@@ -106,6 +107,11 @@ export async function wired(
   try {
     life = await openLifecycle(clock, {
       snsFetch: network().fetch,
+      // A push service that is always down: what is queued stays queued, and nothing goes out.
+      pushTransport: {
+        lookup: async () => ["93.184.216.34"],
+        fetch: asBody<typeof fetch>(async () => new Response(null, { status: 503 })),
+      },
       ...(options.dataDir ? { dataDir: options.dataDir } : undefined),
     });
   } catch (error) {
@@ -153,12 +159,13 @@ export async function wired(
   }
 
   if (!options.dataDir) {
+    const phone = device("phone").subscription;
     const db = new Database(join(life.dataDir, "instance.db"));
     db.run("PRAGMA busy_timeout = 5000");
     db.run(
       `INSERT INTO push_subscriptions(uuid,endpoint,p256dh,auth,label,created_at)
-VALUES('device','https://push.example.com/1','','','Phone',?)`,
-      [clock.now().toISOString()],
+VALUES('device',?,?,?,'Phone',?)`,
+      [phone.endpoint, phone.keys.p256dh, phone.keys.auth, clock.now().toISOString()],
     );
     db.close();
   }

@@ -181,6 +181,12 @@ export const differences: Array<Difference> = [
     applies: ["/api/inbox", "GET /api/bounces"],
   },
   {
+    area: "Inbox overview and Web Push (B192e, D208)",
+    summary:
+      "New instance routes for the inbox overview and push devices, with the instance session only; they are not in this document. The Projects page shows unread, waiting and unrouted mail.",
+    applies: [],
+  },
+  {
     area: "Assigned-role deletion",
     summary:
       "Reject deletion of roles assigned as either user or list roles with 400 cantDeleteRole.",
@@ -877,7 +883,7 @@ export const differences: Array<Difference> = [
   {
     area: "Instance admin's copy proves its password (D201)",
     summary:
-      "The admin's copy changes its own password or email (PUT /api/profile, PUT /api/users/{id}) only with `current_password`, and enrols TOTP only with `password`; both write through to the instance account. Other users are unchanged. Upstream has no instance account.",
+      "The admin's copy changes its own password or email (PUT /api/profile, PUT /api/users/{id}) only with `current_password`, and enrols TOTP only with `password`; both write through to the instance account. A new password also removes every push device of the instance. Other users are unchanged. Upstream has no instance account.",
     applies: ["PUT /api/profile", "PUT /api/users/{id}", "/api/users/{id}/twofa"],
   },
   {
