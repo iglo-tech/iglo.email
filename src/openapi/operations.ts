@@ -2019,7 +2019,7 @@ const inbox: Array<Operation> = [
     summary: "A new draft from a failed, unknown or bounced message; asked again, the same draft.",
     native: true,
     permissions: ["inbox:send"],
-    errors: [404, 409],
+    errors: [400, 404, 409],
     data: ref("InboxDraft"),
   },
   {
