@@ -354,6 +354,14 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           }),
       };
     });
+  const heldElsewhere = (slug: string, value: string, domain: boolean) =>
+    entries.some(
+      (e) =>
+        e.record.slug !== slug &&
+        (domain
+          ? e.project.inbox.hasDomain(value)
+          : e.project.inbox.mailboxFor(value)?.catchAll === false),
+    );
   const wire = async (record: ProjectRecord) => {
     const admin = must(sync, "admin sync");
     const project = await createProject(
@@ -365,14 +373,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         instanceRootUrl: config.rootUrl,
         inbox: {
           auth: () => instanceAuth,
-          heldElsewhere: (value, domain) =>
-            entries.some(
-              (e) =>
-                e.record.slug !== record.slug &&
-                (domain
-                  ? e.project.inbox.hasDomain(value)
-                  : e.project.inbox.mailboxFor(value)?.catchAll === false),
-            ),
+          heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
           addressesChanged: () => intake?.addressesChanged(),
           push: (payload) => writeTransaction(db, () => enqueuePush(db, payload, clock.now())),
         },
@@ -933,6 +934,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     /** The instance host: `--root-url`'s host. */
     host: instanceHost,
     inboxes,
+    heldElsewhere,
     /** The projects being served, in registration order. */
     projects: (): ReadonlyArray<ProjectRecord> => entries.map((entry) => entry.record),
     /** The primary project's router, for main()'s `inspect` (the OpenAPI coverage test). */

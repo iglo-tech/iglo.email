@@ -22,14 +22,14 @@ CREATE TABLE IF NOT EXISTS inbox_threads (
  id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE,
  subject TEXT NOT NULL, normalized_subject TEXT NOT NULL, snippet TEXT NOT NULL DEFAULT '',
  participants_json TEXT NOT NULL DEFAULT '[]', recipients_json TEXT NOT NULL DEFAULT '[]',
- folder TEXT NOT NULL CHECK(folder IN ('inbox','archive','spam','trash')), trashed_at TEXT,
+ folder TEXT NOT NULL CHECK(folder IN ('inbox','archive','spam','trash')), trashed_at TEXT, spam_trash INTEGER NOT NULL DEFAULT 0,
  unread_count INTEGER NOT NULL DEFAULT 0, is_starred INTEGER NOT NULL DEFAULT 0, message_count INTEGER NOT NULL DEFAULT 0,
  has_attachments INTEGER NOT NULL DEFAULT 0, has_sent INTEGER NOT NULL DEFAULT 0, send_problem TEXT,
  last_message_at TEXT NOT NULL, merged_into INTEGER REFERENCES inbox_threads ON DELETE CASCADE,
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_redirects ON inbox_threads(merged_into) WHERE merged_into IS NOT NULL;
-CREATE INDEX IF NOT EXISTS inbox_subject ON inbox_threads(mailbox_id,normalized_subject,last_message_at DESC,id DESC) WHERE merged_into IS NULL AND folder!='spam';
+CREATE INDEX IF NOT EXISTS inbox_subject ON inbox_threads(mailbox_id,normalized_subject,last_message_at DESC,id DESC) WHERE merged_into IS NULL AND folder!='spam' AND spam_trash=0;
 CREATE INDEX IF NOT EXISTS inbox_expiry ON inbox_threads(trashed_at) WHERE trashed_at IS NOT NULL AND merged_into IS NULL;
 CREATE INDEX IF NOT EXISTS inbox_files_recent ON inbox_threads(last_message_at DESC,id DESC) WHERE merged_into IS NULL AND has_attachments=1;
 CREATE INDEX IF NOT EXISTS inbox_files_box ON inbox_threads(mailbox_id,last_message_at DESC,id DESC) WHERE merged_into IS NULL AND has_attachments=1;
@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS inbox_messages (
  direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),
  status TEXT NOT NULL CHECK(status IN ('received','draft','sending','sent','unknown','failed','bounced')),
  status_detail TEXT NOT NULL DEFAULT '', refused_json TEXT NOT NULL DEFAULT '[]', is_read INTEGER NOT NULL,
- rfc_message_id TEXT NOT NULL DEFAULT '', sent_message_id TEXT NOT NULL DEFAULT '', ses_id TEXT NOT NULL DEFAULT '',
+ rfc_message_id TEXT COLLATE NOCASE NOT NULL DEFAULT '', sent_message_id TEXT COLLATE NOCASE NOT NULL DEFAULT '', ses_id TEXT COLLATE NOCASE NOT NULL DEFAULT '',
  in_reply_to TEXT NOT NULL DEFAULT '', references_json TEXT NOT NULL DEFAULT '[]',
  from_address TEXT NOT NULL, from_name TEXT NOT NULL, to_json TEXT NOT NULL, cc_json TEXT NOT NULL, bcc_json TEXT NOT NULL,
  reply_to_json TEXT NOT NULL DEFAULT '[]', subject TEXT NOT NULL, snippet TEXT NOT NULL, text_body TEXT NOT NULL, html_body TEXT NOT NULL,

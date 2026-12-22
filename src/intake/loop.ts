@@ -1,6 +1,6 @@
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
-import { parseInWorker } from "@/inbox/deliver";
+import { parseInChild } from "@/inbox/parser";
 import type { Delivery } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
@@ -72,7 +72,7 @@ export function intakeLoops(options: {
       const ses = trace(raw);
       verdicts = ses.verdicts;
       if (!route.remaining.length) {
-        headers = await parseInWorker(raw.slice(0, 256 * 1024));
+        headers = await parseInChild(raw.slice(0, 256 * 1024), clock);
         const all = projects();
         const named = [...headers.to, ...headers.cc]
           .values()
@@ -115,7 +115,7 @@ export function intakeLoops(options: {
       throw new Error("Delivery incomplete");
     }
     if (route.remaining.length || !route.mailboxes.length) {
-      headers ??= await parseInWorker(raw.slice(0, 256 * 1024));
+      headers ??= await parseInChild(raw.slice(0, 256 * 1024), clock);
       store.hold(row, route, headers.from, headers.subject);
       if (changes !== version) {
         store.addressesChanged();
