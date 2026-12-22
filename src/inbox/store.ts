@@ -124,7 +124,9 @@ function resolveMailbox(
   if (tagged) {
     return { mailbox: tagged, address: base, catchAll: false };
   }
-  const domain = address.split("@")[1];
+  // A quoted local part can itself contain an @ after unquoting.
+  const at = address.lastIndexOf("@");
+  const domain = at < 0 ? "" : address.slice(at + 1);
   const mailbox = domain && catchAll(domain);
   return mailbox ? { mailbox, address: base, catchAll: true } : null;
 }

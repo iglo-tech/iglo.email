@@ -303,6 +303,37 @@ test("sweep recovers visible recipients in malformed fields without routing body
   expect(await f.list()).toEqual([]);
 });
 
+test("sweep recovers quoted and folded addresses after an unclosed bracket", async () => {
+  for (const [id, field] of [
+    ["quoted", 'To: Bad <a@example.org, "help"@example.com'],
+    ["comment", "To: Bad <a@example.org, help (desk)@example.com"],
+    ["domain-fold", "To: Bad <a@example.org, help@\r\n example.com"],
+  ] as const) {
+    f.s3.put(
+      id,
+      "From: sender@example.org\r\n" + field + "\r\nSubject: " + id + "\r\n\r\nBody",
+      80,
+    );
+  }
+  await f.restart();
+  await f.wait(() => !f.s3.objects.size);
+  expect(unread("main")).toBe(0);
+  expect(unread("alpha")).toBe(3);
+});
+
+test("a quoted local part of a foreign mailbox cannot route a copy here", async () => {
+  f.s3.put(
+    "foreign",
+    'From: sender@example.org\r\nTo: "help@example.com"@example.org\r\nSubject: Foreign\r\n\r\nBody',
+    80,
+  );
+  await f.restart();
+  await f.wait(async () => !f.s3.has("foreign") || (await f.list()).length === 1);
+  expect(unread("alpha")).toBe(0);
+  expect(unread("main")).toBe(0);
+  expect(f.s3.has("foreign")).toBe(true);
+});
+
 test("both addresses in an unclosed angle bracket reach their mailboxes without a for clause", async () => {
   f.s3.put(
     "unclosed",
