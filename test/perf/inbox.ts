@@ -81,10 +81,15 @@ try {
       finish.run(at, id);
     }
   }
-  sends();
-  console.log("100 sends 41", median(sends, 7));
+  const measureSends = !process.argv.includes("--storage-only");
+  if (measureSends) {
+    sends();
+    console.log("100 sends 41", median(sends, 7));
+  }
   runMigrations(db, root, clock, productionMigrations);
-  console.log("100 sends 42", median(sends, 7));
+  if (measureSends) {
+    console.log("100 sends 42", median(sends, 7));
+  }
   const store = new InboxStore(db, root, clock);
   await store.prepare();
   const mailbox = store.saveMailbox({ address: "team@example.org" }).uuid;
@@ -99,7 +104,10 @@ try {
     });
     const delivery = await timed(async () => {
       const result = await deliver(data, { mailbox });
-      if (store.attachments(result.message).length !== parts) {
+      if (
+        store.attachments(result.message).length !== parts ||
+        store.message(result.message)?.status_detail === "Unable to parse message"
+      ) {
         throw new Error("bad parser result");
       }
     });
@@ -156,11 +164,8 @@ SELECT id,uuid,id,1,CASE WHEN message_count=0 OR has_sent THEN 'outbound' ELSE '
   }
   const broad = { q: "from:sender subject:sample", mailbox };
   const page = store.threads(broad);
-  if (
-    !page.next ||
-    page.threads.length !== 50 ||
-    store.threads({ ...broad, before: page.next }).threads[0]?.uuid === page.threads[0]?.uuid
-  ) {
+  const next = page.next ? store.threads({ ...broad, before: page.next }) : null;
+  if (!next || new Set([...page.threads, ...next.threads].map((t) => t.uuid)).size !== 100) {
     throw new Error("Broad search failed to advance");
   }
   const unread = listQuery(db, { limit: 20 }, true);
@@ -175,7 +180,9 @@ SELECT id,uuid,id,1,CASE WHEN message_count=0 OR has_sent THEN 'outbound' ELSE '
     "unread",
     median(() => store.unread(20)),
   );
-  console.log("100 sends populated", median(sends, 7));
+  if (measureSends) {
+    console.log("100 sends populated", median(sends, 7));
+  }
 } finally {
   db.close();
   rmSync(root, { recursive: true, force: true });
