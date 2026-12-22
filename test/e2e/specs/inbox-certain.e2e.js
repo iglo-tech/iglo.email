@@ -158,6 +158,14 @@ for (const [what, change] of [
   ],
   ["under another subject", (panel) => subject(panel).fill("Another offer")],
   [
+    "with the same words formatted otherwise",
+    async (panel) => {
+      await panel.getByRole("textbox", { name: "Message" }).click();
+      await panel.page().keyboard.press("Control+a");
+      await panel.getByRole("button", { name: "Bold" }).click();
+    },
+  ],
+  [
     "with another text",
     async (panel) => {
       await panel.getByRole("textbox", { name: "Message" }).click();
@@ -212,6 +220,145 @@ test("the same draft sent from another window counts as sent", async ({
   await send(panel);
   await expect(page.getByText("Message sent")).toBeVisible();
   expect(await outbound(server, "Same offer")).toHaveLength(1);
+});
+
+test("a link removed in another window isn't claimed as sent here", async ({
+  page,
+  browser,
+  server,
+}) => {
+  const { panel, uuid } = await openWith(
+    page,
+    server,
+    "Linked",
+    '<p><a href="https://example.com/">commit()</a></p>',
+  );
+  await server.mock("editDraft", {
+    slug: "acme",
+    uuid,
+    subject: "Linked",
+    html: "<p>commit()</p>",
+  });
+  const other = await elsewhere(browser, server, "Linked");
+  await send(other.panel);
+  await expect(other.page.getByText("Message sent")).toBeVisible();
+  await other.context.close();
+  let quotes = 0;
+  page.on("request", (request) => {
+    quotes += request.url().endsWith("/quote") ? 1 : 0;
+  });
+  await send(panel);
+  await expect(panel.getByRole("alert")).toContainText("already sent from another window");
+  await expect(panel.getByRole("link", { name: "commit()" })).toBeVisible();
+  await expect(page.getByText("Message sent")).toHaveCount(0);
+  expect(quotes).toBe(0);
+});
+
+test("a file added in another window at the same revision isn't claimed as sent here", async ({
+  page,
+  browser,
+  server,
+}) => {
+  const panel = await startMessage(page, "One more file");
+  await saved(panel);
+  const other = await elsewhere(browser, server, "One more file");
+  await other.panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(other.panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+  await send(other.panel);
+  await expect(other.page.getByText("Message sent")).toBeVisible();
+  await other.context.close();
+  await send(panel);
+  await expect(panel.getByRole("alert")).toContainText("already sent from another window");
+  await expect(page.getByText("Message sent")).toHaveCount(0);
+});
+
+// What the app says about a submitted draft, by the message's status and by whose version it was.
+for (const { status, own, other, header, found } of [
+  {
+    status: "sent",
+    own: "Message sent",
+    other: "This draft was already sent from another window",
+    header: "Sent from another window",
+    found: "It was sent.",
+  },
+  {
+    status: "sending",
+    own: "Sending…",
+    other: "This draft is being sent from another window",
+    header: "Being sent from another window",
+    found: "It's being sent.",
+  },
+  {
+    status: "failed",
+    own: "Your message wasn't sent",
+    other: "Another window tried to send this draft, and that failed",
+    header: "Not sent",
+    found: "Sending it failed.",
+  },
+  {
+    status: "unknown",
+    own: "We don't know if this was sent",
+    other: "Another window tried to send this draft, and we don't know if it was sent",
+    header: "We don't know if this was sent",
+    found: "We don't know if it was sent.",
+  },
+  {
+    status: "bounced",
+    own: "Your message wasn't delivered",
+    other: "This draft was sent from another window, but not delivered",
+    header: "Sent from another window, not delivered",
+    found: "It was sent, but not delivered.",
+  },
+]) {
+  test(`this window's version is ${status}`, async ({ page, server }) => {
+    const panel = await startMessage(page, "Own version");
+    await saved(panel);
+    const [{ uuid }] = await outbound(server, "Own version");
+    await server.mock("nextSends", [{ status, detail: "" }]);
+    await send(panel);
+    await expect(page.getByRole("dialog").getByText(own, { exact: true })).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await openInbox(page, `/acme/drafts?compose=acme/${uuid}`);
+    await expect(page.getByText("This draft is no longer here")).toBeVisible();
+    await expect(page.getByText(found)).toBeVisible();
+  });
+
+  test(`another window's version is ${status}`, async ({ page, browser, server }) => {
+    const panel = await startMessage(page, "Two versions");
+    await saved(panel);
+    const elsewhereNow = await elsewhere(browser, server, "Two versions");
+    await subject(elsewhereNow.panel).fill("Two versions, changed");
+    await saved(elsewhereNow.panel);
+    await server.mock("nextSends", [{ status, detail: "" }]);
+    await send(elsewhereNow.panel);
+    await expect(elsewhereNow.panel).toHaveCount(0);
+    await elsewhereNow.context.close();
+
+    await send(panel);
+    const notice = panel.getByRole("alert");
+    await expect(notice).toContainText(other);
+    await expect(notice).toContainText("Two versions, changed");
+    await expect(notice).toContainText("To: ida@fjord.example");
+    await expect(state(panel)).toHaveText(header);
+    await expect(page.getByText(own, { exact: true })).toHaveCount(header === own ? 1 : 0);
+    await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+    // The same without pressing Send: a change is saved, and the draft is gone.
+    await page.reload();
+    await expect(notice).toContainText(other);
+  });
+}
+
+test("a draft deleted in another window is said to be deleted, not sent", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Deleted there");
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, "Deleted there");
+  await server.mock("deleteDraft", { slug: "acme", uuid });
+  await send(panel);
+  await expect(panel.getByRole("alert")).toContainText("This draft was deleted");
+  await expect(page.getByText(/already sent/)).toHaveCount(0);
 });
 
 /** Opens a draft that holds `html`. */
@@ -532,4 +679,76 @@ test("a draft that couldn't be deleted isn't called not sent", async ({ page }) 
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete draft" }).click();
   await expect(panel.getByRole("alert")).toContainText("The draft wasn't deleted");
   await expect(state(panel)).toHaveText("Needs your attention");
+});
+
+test("a window that knows nothing of a failed upload doesn't clear it", async ({
+  page,
+  context,
+  server,
+}) => {
+  const panel = await startMessage(page, "Two tabs");
+  await saved(panel);
+  const tab = await context.newPage();
+  await tab.goto(page.url());
+  const there = composer(tab);
+  await expect(there.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await page.route("**/attachments", broken);
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/plan\.txtThe/);
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(panel).toHaveCount(0);
+
+  // It was open before that, so it finds out when it matters.
+  await send(there);
+  await expect(there.getByRole("alert")).toContainText("plan.txt isn't attached");
+  await expect(state(there)).toHaveText("Not sent");
+  await tab.reload();
+  await expect(there.getByRole("alert")).toContainText("plan.txt isn't attached");
+  await send(there);
+  expect(await outbound(server, "Two tabs")).toMatchObject([{ status: "draft" }]);
+  await there.getByRole("button", { name: "Send without this file" }).click();
+  await expect(tab.getByText("Message sent")).toBeVisible();
+});
+
+test("reloading a window opened before a failed upload keeps the question", async ({
+  page,
+  context,
+}) => {
+  const panel = await startMessage(page, "Stale tab");
+  await saved(panel);
+  const tab = await context.newPage();
+  await tab.goto(page.url());
+  const there = composer(tab);
+  await expect(there.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await page.route("**/attachments", broken);
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/plan\.txtThe/);
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(panel).toHaveCount(0);
+  await tab.reload();
+  await expect(there.getByRole("alert")).toContainText("plan.txt isn't attached");
+});
+
+test("attaching the same file again settles its failure, one at a time", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Second try");
+  await saved(panel);
+  await page.route("**/attachments", broken);
+  const picker = panel.locator('input[type="file"]');
+  const files = panel.getByRole("list", { name: "Attachments" }).getByRole("listitem");
+  await picker.setInputFiles(oneFile);
+  await picker.setInputFiles(oneFile);
+  await expect(files.getByRole("alert")).toHaveCount(2);
+  await page.unroute("**/attachments");
+  await picker.setInputFiles(oneFile);
+  await expect(files).toHaveCount(2);
+  await expect(files.getByRole("alert")).toHaveCount(1);
+  await picker.setInputFiles(oneFile);
+  await expect(files).toHaveCount(2);
+  await expect(files.getByRole("alert")).toHaveCount(0);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Second try")).toMatchObject([{ files: ["plan.txt", "plan.txt"] }]);
 });

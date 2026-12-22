@@ -134,7 +134,7 @@ test("a revision the server raised by itself is taken over without a question", 
   await server.mock("raiseRevision", { slug: "acme", uuid });
   await panel.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText("Message sent")).toBeVisible();
-  expect(asked.slice(2)).toEqual(["POST 409", "POST 200"]);
+  expect(asked.slice(2)).toEqual(["POST 409", "PUT 200", "POST 200"]);
   expect((await outbound(server, "Late id"))[0].status).toBe("sent");
 });
 
@@ -953,6 +953,6 @@ test("a draft sent from another window while it moves is said to be gone", async
   await creation.isAsked;
   await server.mock("deleteDraft", { slug: "acme", uuid });
   creation.release();
-  await expect(page.getByText("The draft in Acme Studio was sent or deleted")).toBeVisible();
+  await expect(page.getByText("The draft in Acme Studio is gone")).toBeVisible();
   await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
 });

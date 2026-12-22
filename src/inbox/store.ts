@@ -409,6 +409,8 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
             row.resend_draft_id,
           )?.uuid ?? null)
         : null,
+      sent_revision:
+        row.direction === "inbound" || row.status === "draft" ? null : Number(row.revision),
     };
   }
   message(uuid: string) {

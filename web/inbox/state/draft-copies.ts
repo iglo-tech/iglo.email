@@ -9,17 +9,47 @@ const MISSING = "iglo-inbox-missing/";
 export const nameOf = (draft: ItemRef) => `${draft.slug}/${draft.uuid}`;
 export const newCopyKey = (draft: ItemRef) => `${PREFIX}${nameOf(draft)}/${crypto.randomUUID()}`;
 
-/** The files of the deleted draft that this one replaces, until the writer decides about them. */
-export const recallMissing = (draft: ItemRef): ReadonlyArray<string> =>
-  recall(MISSING + nameOf(draft))?.split("\n") ?? [];
+/** A file that belongs to a draft and isn't attached, until the writer decides about it. */
+export interface MissingFile {
+  readonly id: string;
+  readonly name: string;
+}
 
-/** False when the list would be lost with the window. */
-export function rememberMissing(draft: ItemRef, names: ReadonlyArray<string>): boolean {
-  if (names.length > 0) {
-    return remember(MISSING + nameOf(draft), names.join("\n"));
+const missingPrefix = (draft: ItemRef) => `${MISSING}${nameOf(draft)}/`;
+
+/** What every window on this device found missing, as it is now. */
+export const recallMissing = (draft: ItemRef): ReadonlyArray<MissingFile> =>
+  rememberedKeys(missingPrefix(draft))
+    .flatMap((key) => {
+      const name = recall(key);
+      return name === null ? [] : [{ id: key.slice(missingPrefix(draft).length), name }];
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+/**
+ * Each file has its own key, so a window adds or clears one without knowing about the others. False
+ * when it would be lost with the window.
+ */
+export const rememberMissing = (draft: ItemRef, { id, name }: MissingFile): boolean =>
+  remember(missingPrefix(draft) + id, name);
+
+export const forgetMissing = (draft: ItemRef, id: string): void =>
+  forget(missingPrefix(draft) + id);
+
+/** For a draft that is no more, or that never came to be. */
+export function forgetAllMissing(draft: ItemRef): void {
+  for (const key of rememberedKeys(missingPrefix(draft))) {
+    forget(key);
   }
-  forget(MISSING + nameOf(draft));
-  return true;
+}
+
+/** Hands a list to a new draft: all of it, or false and nothing. */
+export function handMissing(draft: ItemRef, names: ReadonlyArray<string>): boolean {
+  const isKept = names.every((name) => rememberMissing(draft, { id: crypto.randomUUID(), name }));
+  if (!isKept) {
+    forgetAllMissing(draft);
+  }
+  return isKept;
 }
 
 /** What one editor has that the server doesn't, or may not have. */

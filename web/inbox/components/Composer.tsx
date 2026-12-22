@@ -25,6 +25,7 @@ import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
 import { replaceSignature } from "@/web/inbox/lib/signature";
 import { isStorageWorking } from "@/web/inbox/lib/storage";
 import { rememberSender } from "@/web/inbox/state/compose";
+import { goneTexts, outcomeOf } from "@/web/inbox/state/outcome";
 import { openDraft } from "@/web/inbox/state/draft";
 import { useIsStorageWorking } from "@/web/inbox/state/storage";
 import type { Closed, DraftSession, DraftState, Seen } from "@/web/inbox/state/draft";
@@ -197,7 +198,7 @@ function ComposerPanel({
           {isGone ? "This draft is no longer here" : "The draft didn't open"}
         </p>
         <p className="max-w-xs text-sm text-kumo-subtle">
-          {isGone ? "It was sent or deleted." : state.error}
+          {isGone ? goneTexts(state.submitted).found : state.error}
         </p>
         <div className="flex gap-2">
           {!isGone && <Button onClick={() => session.retryLoad()}>Try again</Button>}
@@ -425,11 +426,11 @@ function ComposerForm({
           title:
             moved.source === "kept"
               ? "There are two drafts now"
-              : `The draft in ${project} was sent or deleted`,
+              : `The draft in ${project} is gone`,
           description:
             moved.source === "kept"
               ? `The one in ${project} was changed elsewhere or couldn't be reached, so it wasn't deleted.`
-              : "It happened in another window. Look in Sent there before you send this one.",
+              : "It was deleted, or someone pressed Send in another window. Look in Sent there before you send this one.",
           variant: "warning",
         });
       }
@@ -472,18 +473,13 @@ function ComposerForm({
     }
     if (isTrouble) {
       toasts.add({
-        title:
-          message.status === "unknown"
-            ? "We don't know if this was sent"
-            : "Your message wasn't sent",
+        ...outcomeOf(message).own,
         description: message.status_detail || "The conversation shows what you can do.",
-        variant: message.status === "unknown" ? "warning" : "error",
       });
     } else {
       const toast = String(
         toasts.add({
-          title: message.status === "sent" ? "Message sent" : "Sending…",
-          variant: "success",
+          ...outcomeOf(message).own,
           actions: isOpen
             ? undefined
             : [
@@ -562,7 +558,7 @@ function ComposerForm({
     if (result === "gone") {
       toasts.add({
         title: "This was no longer a draft",
-        description: "It was deleted before, or it was sent. Look in Sent to be sure.",
+        description: "It was deleted before, or someone pressed Send. Look in Sent to be sure.",
         variant: "warning",
       });
     } else if (result === "absent") {
@@ -611,8 +607,8 @@ function ComposerForm({
       ? UNSURE
       : state.isMoving
         ? "Moving…"
-        : state.sentAs
-          ? "Sent from another window"
+        : conflict === "gone" && state.submitted && state.submitted !== "deleted"
+          ? goneTexts(state.submitted).header
           : conflict || shownProblem || missing.length > 0
             ? state.send === "notSent"
               ? "Not sent"
@@ -730,8 +726,8 @@ function ComposerForm({
                   description={
                     <div>
                       {missing.length === 1
-                        ? `${missing.join("")} isn't attached. Attach it again, or send without it.`
-                        : `These aren't attached: ${missing.join(", ")}. Attach them again, or send without them.`}
+                        ? `${missing.map((file) => file.name).join("")} isn't attached. Attach it again, or send without it.`
+                        : `These aren't attached: ${missing.map((file) => file.name).join(", ")}. Attach them again, or send without them.`}
                       <div className="mt-2">
                         <Button
                           size="sm"
@@ -961,7 +957,7 @@ function ConflictBanner({
   const { closeCompose } = usePlace();
   const isStoring = useIsStorageWorking();
   const [isAsking, setAsking] = useState(false);
-  const { sentAs } = state;
+  const message = state.submitted === "deleted" ? null : state.submitted;
   const isGone = state.conflict === "gone";
   const theirs = state.conflict === "gone" ? null : state.conflict;
   // A new draft remembers which files to ask about. When this device can't, that is decided here.
@@ -970,22 +966,16 @@ function ConflictBanner({
     <div className="px-4 pt-3 md:px-6" role="alert">
       <Banner
         variant="alert"
-        title={
-          sentAs
-            ? "This draft was already sent from another window"
-            : isGone
-              ? "This draft was already sent or deleted"
-              : "This draft was changed somewhere else"
-        }
+        title={isGone ? goneTexts(state.submitted).title : "This draft was changed somewhere else"}
         description={
           <div>
-            {sentAs && (
+            {isGone && message && (
               <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
-                <strong className="block">{sentAs.subject || "(no subject)"}</strong>
+                <strong className="block">{message.subject || "(no subject)"}</strong>
                 {recipientFields.map(({ field, label }) =>
-                  field === "to" || sentAs[field].length > 0 ? (
+                  field === "to" || message[field].length > 0 ? (
                     <span key={field} className="block">
-                      {label}: {addresses(sentAs[field])}
+                      {label}: {addresses(message[field])}
                     </span>
                   ) : null,
                 )}
@@ -994,7 +984,7 @@ function ConflictBanner({
             {isGone
               ? lostFiles.length > 0
                 ? `What you wrote is still here. These files are lost: ${lostFiles.join(", ")}.`
-                : `What you wrote is still here${sentAs ? " and wasn't sent" : ""}. A new draft keeps the text, but not the files.`
+                : `What you wrote is still here${message ? " and wasn't sent" : ""}. A new draft keeps the text, but not the files.`
               : "Below is the other version. Which do you want? The one you don't choose is lost. Attached files stay."}
             {theirs && (
               <blockquote

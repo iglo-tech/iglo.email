@@ -39,6 +39,7 @@ const message = (fields: Partial<Message>): Message => ({
   has_virus: false,
   attachments: [],
   resend_draft_uuid: null,
+  sent_revision: null,
   ...fields,
 });
 

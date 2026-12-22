@@ -345,6 +345,8 @@ function wire(message: StoredMessage): Message {
     has_virus: message.virus,
     attachments: message.files.map(({ data: _, ...file }) => file),
     resend_draft_uuid: message.resendDraft,
+    sent_revision:
+      message.direction === "inbound" || message.status === "draft" ? null : message.revision,
   };
 }
 

@@ -6,11 +6,14 @@
 import type { Attachment, Draft, DraftFields, DraftSend, Message } from "@/inbox/types";
 import { api, ApiError, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { totalSize } from "@/web/inbox/lib/format";
-import { canonicalHtml, textOf } from "@/web/inbox/lib/html";
+import { canonicalHtml } from "@/web/inbox/lib/html";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { forget, isStorageWorking, remember } from "@/web/inbox/lib/storage";
 import {
   claim,
+  forgetAllMissing,
+  forgetMissing,
+  handMissing,
   hasUnkeptCopies,
   leftovers,
   nameOf,
@@ -20,7 +23,8 @@ import {
   rememberMissing,
   storedCopies,
 } from "@/web/inbox/state/draft-copies";
-import type { LocalCopy } from "@/web/inbox/state/draft-copies";
+import type { LocalCopy, MissingFile } from "@/web/inbox/state/draft-copies";
+import type { Submitted } from "@/web/inbox/state/outcome";
 
 const LOCAL_MS = 250;
 const SAVE_MS = 1200;
@@ -60,14 +64,14 @@ export interface DraftState {
    * Files that belong to this draft and aren't attached: the upload failed before the composer was
    * closed, or the draft they were in was deleted. The writer adds them again or goes without them.
    */
-  readonly missing: ReadonlyArray<string>;
+  readonly missing: ReadonlyArray<MissingFile>;
   readonly uploads: ReadonlyArray<Upload>;
   readonly save: SaveState;
   readonly saveError: string;
-  /** Another window's version, or `gone` when it was sent or deleted there. */
+  /** Another window's version, or `gone` when it was submitted or deleted there. */
   readonly conflict: Draft | "gone" | null;
-  /** What the server sent from this draft, when that isn't what this window shows. */
-  readonly sentAs: Message | null;
+  /** What became of a draft that is gone: another version was submitted, or it was deleted. */
+  readonly submitted: Submitted;
   readonly send: SendState;
   /** On its way to another project. */
   readonly isMoving: boolean;
@@ -98,7 +102,7 @@ const initial: DraftState = {
   save: "saved",
   saveError: "",
   conflict: null,
-  sentAs: null,
+  submitted: null,
   send: "idle",
   isMoving: false,
   error: "",
@@ -123,23 +127,6 @@ async function contentKey({ mailbox, from, to, cc, bcc, subject, html }: DraftFi
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
-
-/** Who gets a message, from whom and about what. */
-const envelopeOf = (
-  from: string,
-  { to, cc, bcc, subject }: Pick<DraftFields, "to" | "cc" | "bcc" | "subject">,
-): string =>
-  JSON.stringify([
-    from.toLowerCase(),
-    ...[to, cc, bcc].map((people) => people.map(({ address }) => address.toLowerCase()).sort()),
-    subject.replaceAll(/\s+/g, " ").trim(),
-  ]);
-
-/** A busy server quotes a message as plain text: one paragraph with line breaks. */
-const isPlain = (html: string): boolean => /^<p>(?:[^<]|<br>)*<\/p>$/.test(html);
-
-const isSameText = (mine: string, sent: string): boolean =>
-  canonicalHtml(mine) === canonicalHtml(sent) || (isPlain(sent) && textOf(mine) === textOf(sent));
 
 const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 
@@ -242,7 +229,9 @@ export class DraftSession {
   readonly #onPageHide = (event: PageTransitionEvent): void => {
     this.keepLocally();
     if (!event.persisted) {
-      this.#rememberFiles(true);
+      for (const id of this.#uploads.keys()) {
+        this.#rememberFailure(id);
+      }
       // At once, so a reloaded page finds the copy free.
       this.#unlock();
     }
@@ -268,7 +257,9 @@ export class DraftSession {
       await this.#take(draft);
     } catch (error) {
       this.#set(
-        hasStatus(error, 404) ? { phase: "gone" } : { phase: "error", error: errorText(error) },
+        hasStatus(error, 404)
+          ? { phase: "gone", submitted: await this.#askWhatBecameOfIt() }
+          : { phase: "error", error: errorText(error) },
       );
     }
   }
@@ -493,7 +484,7 @@ export class DraftSession {
       }
     } catch (error) {
       if (hasStatus(error, 404)) {
-        this.#set({ save: "unsaved", conflict: "gone" });
+        this.#isGone(await this.#askWhatBecameOfIt());
       } else {
         this.#retryLater(error);
       }
@@ -516,6 +507,8 @@ export class DraftSession {
     const theirs = await api.draft(this.ref.slug, this.ref.uuid);
     this.#showFiles(theirs, mark);
     if (await this.#isKnown(theirs)) {
+      // Only a save of this window makes the server's text exactly the one on the screen.
+      this.#isDirty ||= this.#revision !== theirs.revision;
       this.#revision = theirs.revision;
       return true;
     }
@@ -546,7 +539,7 @@ export class DraftSession {
   lostFiles(): ReadonlyArray<string> {
     const { missing, attachments, uploads } = this.#state;
     return [
-      ...missing,
+      ...missing.map((file) => file.name),
       ...attachments.map((file) => file.filename),
       ...uploads.map((file) => file.name),
     ];
@@ -559,9 +552,7 @@ export class DraftSession {
   keepText(isWithoutFiles: boolean): ItemRef | null {
     const { fields, replyTo } = this.#state;
     const ref = newDraft(this.ref.slug);
-    const missing = isWithoutFiles ? [] : this.lostFiles();
-    if (!rememberMissing(ref, missing)) {
-      rememberMissing(ref, []);
+    if (!isWithoutFiles && !handMissing(ref, this.lostFiles())) {
       return null;
     }
     startDraft(ref, fields, { touched: true, replyTo: replyTo ?? undefined });
@@ -570,28 +561,48 @@ export class DraftSession {
   }
 
   /** Lets go of what is only here. The server isn't asked for anything. */
-  dropText(): void {
+  dropText(isDraftGone = true): void {
     this.#forgetCopy();
-    this.#set({ uploads: [] });
-    this.#setMissing([]);
+    if (isDraftGone) {
+      forgetAllMissing(this.ref);
+    }
+    this.#set({ uploads: [], missing: [] });
     this.#stop();
   }
 
-  #setMissing(missing: ReadonlyArray<string>): void {
-    this.#set({ missing });
-    this.#rememberFiles();
+  /** Other windows add to the list and clear it too. This one's failed uploads are shown apart. */
+  #readMissing(): void {
+    const own = new Set(this.#state.uploads.map((file) => file.id));
+    this.#set({ missing: recallMissing(this.ref).filter((file) => !own.has(file.id)) });
   }
 
-  /** So files that didn't get there are still asked about when the draft is opened again. */
-  #rememberFiles(isLeaving = false): void {
-    const { missing, uploads } = this.#state;
-    const lost = uploads.filter((file) => isLeaving || file.error).map((file) => file.name);
-    rememberMissing(this.ref, [...missing, ...lost]);
+  /** So the file is still asked about when the draft is opened again, here or in another window. */
+  #rememberFailure(id: string): void {
+    const file = this.#state.uploads.find((item) => item.id === id);
+    if (file) {
+      rememberMissing(this.ref, file);
+    }
   }
 
-  /** The writer chose to go on without these files. */
+  /** A file that got there settles one failed upload of the same name. */
+  #settleFailure(name: string): void {
+    const { uploads } = this.#state;
+    const again = [...uploads.filter((file) => file.error), ...recallMissing(this.ref)].find(
+      (file) => file.name === name,
+    );
+    if (again) {
+      forgetMissing(this.ref, again.id);
+      this.#set({ uploads: uploads.filter((file) => file.id !== again.id) });
+    }
+    this.#readMissing();
+  }
+
+  /** The writer chose to go on without the files that are named on the screen. */
   goWithoutMissing(): void {
-    this.#setMissing([]);
+    for (const { id } of this.#state.missing) {
+      forgetMissing(this.ref, id);
+    }
+    this.#readMissing();
   }
 
   /** Shows the draft's files as the server has them, unless our own work on them ended meanwhile. */
@@ -644,7 +655,7 @@ export class DraftSession {
       };
       this.#set({ uploads: [...uploads, upload] });
       if (isTooBig) {
-        this.#rememberFiles();
+        this.#rememberFailure(id);
       } else {
         this.#track(this.#upload(id, file));
       }
@@ -656,7 +667,7 @@ export class DraftSession {
       uploads: this.#state.uploads.map((item) => (item.id === id ? { ...item, ...change } : item)),
     });
     if (change.error) {
-      this.#rememberFiles();
+      this.#rememberFailure(id);
     }
   }
 
@@ -680,15 +691,12 @@ export class DraftSession {
       );
       this.#fileChanges++;
       this.#uploaded.set(id, attachment);
-      const { attachments, uploads, missing } = this.#state;
+      const { attachments, uploads } = this.#state;
       this.#set({
         attachments: [...attachments.filter((item) => item.uuid !== attachment.uuid), attachment],
         uploads: uploads.filter((item) => item.id !== id),
       });
-      const again = missing.indexOf(file.name);
-      if (again >= 0) {
-        this.#setMissing(missing.toSpliced(again, 1));
-      }
+      this.#settleFailure(file.name);
     } catch (error) {
       this.#setUpload(id, {
         error: controller.signal.aborted
@@ -705,7 +713,7 @@ export class DraftSession {
   dropUpload(id: string): void {
     this.#uploads.get(id)?.abort();
     this.#set({ uploads: this.#state.uploads.filter((item) => item.id !== id) });
-    this.#rememberFiles();
+    forgetMissing(this.ref, id);
   }
 
   removeAttachment(uuid: string): void {
@@ -843,7 +851,7 @@ export class DraftSession {
    * draft: the screen says why.
    */
   async send(seen: Seen): Promise<Message | null> {
-    if (this.#isBusy() || this.#state.missing.length > 0) {
+    if (this.#isBusy()) {
       return null;
     }
     this.#set({ send: "sending", error: "" });
@@ -863,30 +871,35 @@ export class DraftSession {
     if (this.#state.uploads.length > 0) {
       this.#set({ error: "Not sent: a file wasn't attached. Remove it or add it again." });
     }
-    if (this.#state.error || !this.#areFilesSeen(seen, "sent")) {
+    // Another window may have failed to attach something meanwhile.
+    this.#readMissing();
+    if (this.#state.error || this.#state.missing.length > 0 || !this.#areFilesSeen(seen, "sent")) {
       return null;
     }
     let shown = this.#shown();
     // From a request until an answer that rules out that it was sent.
     let isUnclear = false;
     try {
-      const message = await this.#confirmed(seen, "sent", async (current) => {
-        shown = current;
+      const message = await this.#confirmed(seen, "sent", async () => {
+        if (this.#isDirty && !(await this.#isSaved("sent"))) {
+          return null;
+        }
+        shown = this.#shown();
         isUnclear = true;
         try {
-          return await api.sendDraft(this.ref.slug, this.ref.uuid, current);
+          return await api.sendDraft(this.ref.slug, this.ref.uuid, shown);
         } catch (error) {
           isUnclear = !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
           throw error;
         }
       });
-      return message && (await this.#checkSent(message, shown));
+      return message && this.#ownOrGone(message, shown);
     } catch (error) {
       if (isUnclear) {
         return this.#findOut(shown, error);
       }
       if (hasStatus(error, 404)) {
-        this.#isGone(null);
+        this.#isGone(await this.#askWhatBecameOfIt());
       } else {
         this.#set({ error: `Not sent. ${errorText(error)}` });
       }
@@ -895,30 +908,40 @@ export class DraftSession {
   }
 
   /** The server has this text no more, or never had it: it is kept here until the writer decides. */
-  #isGone(sentAs: Message | null): void {
+  #isGone(submitted: Submitted): void {
     this.#isDirty = true;
-    this.#set({ conflict: "gone", sentAs, save: "unsaved" });
+    this.#set({ conflict: "gone", submitted, save: "unsaved" });
     this.keepLocally();
   }
 
   /**
-   * The message, when it is what this window asked to send. The server answers a second request with
-   * what was sent before, which can be another window's version of the draft.
+   * The message, when it is this window's version: the server submitted the revision that this
+   * window's save returned, or that it opened and didn't change, with the files on the screen. A
+   * second request for a draft answers what was submitted before, which can be another version.
    */
-  async #checkSent(message: Message, shown: DraftSend): Promise<Message | null> {
-    const { fields } = this.#state;
+  #ownOrGone(message: Message, shown: DraftSend): Message | null {
     const files = new Set(shown.attachments);
-    const isSame =
-      envelopeOf(fields.from, fields) === envelopeOf(message.from.address, message) &&
+    if (
+      message.sent_revision === shown.revision &&
       message.attachments.length === files.size &&
-      message.attachments.every((file) => files.has(file.uuid)) &&
-      // A message doesn't come with its text, but a reply to it would quote that.
-      isSameText(fields.html, (await api.quote(this.ref.slug, message.uuid)).html);
-    if (isSame) {
+      message.attachments.every((file) => files.has(file.uuid))
+    ) {
       return message;
     }
     this.#isGone(message);
     return null;
+  }
+
+  /**
+   * The message a draft that is no draft any more became. No draft has this revision, so the request
+   * can't send anything.
+   */
+  async #askWhatBecameOfIt(): Promise<Submitted> {
+    try {
+      return await api.sendDraft(this.ref.slug, this.ref.uuid, { revision: 0, attachments: [] });
+    } catch (error) {
+      return hasStatus(error, 404) ? "deleted" : null;
+    }
   }
 
   /** Looks until it is certain whether a send without an answer went out, or the composer closes. */
@@ -934,8 +957,7 @@ export class DraftSession {
 
   /**
    * Saves the same text again. If that works, the server still had the draft, and its new revision
-   * makes it refuse the lost request should that arrive late. If the server has no such draft, asking
-   * once more can't send anything and tells what was sent. Null when there is still no answer.
+   * makes it refuse the lost request should that arrive late. Null when there is still no answer.
    */
   async #lookUp(shown: DraftSend, lost: unknown): Promise<LookedUp | null> {
     let isDraft: boolean | null;
@@ -957,7 +979,15 @@ export class DraftSession {
     if (isDraft === null) {
       return null;
     }
-    return isDraft ? this.#notTaken(lost) : this.#askWhatWasSent(shown);
+    if (isDraft) {
+      return this.#notTaken(lost);
+    }
+    const submitted = await this.#askWhatBecameOfIt();
+    if (submitted === "deleted") {
+      this.#isGone(submitted);
+      return { message: null };
+    }
+    return submitted && { message: this.#ownOrGone(submitted, shown) };
   }
 
   /** Null without an answer. */
@@ -967,19 +997,6 @@ export class DraftSession {
       return true;
     } catch (error) {
       return hasStatus(error, 404) ? false : null;
-    }
-  }
-
-  async #askWhatWasSent(shown: DraftSend): Promise<LookedUp | null> {
-    try {
-      const message = await api.sendDraft(this.ref.slug, this.ref.uuid, shown);
-      return { message: await this.#checkSent(message, shown) };
-    } catch (error) {
-      if (!hasStatus(error, 404)) {
-        return null;
-      }
-      this.#isGone(null);
-      return { message: null };
     }
   }
 
@@ -1070,8 +1087,9 @@ export class DraftSession {
       return null;
     }
     const draft = newDraft(slug);
-    if (!rememberMissing(draft, this.#state.missing)) {
-      rememberMissing(draft, []);
+    this.#readMissing();
+    const missing = this.#state.missing.map((file) => file.name);
+    if (!handMissing(draft, missing)) {
       this.#set({ error: "Not moved: decide about the missing files first." });
       return null;
     }
@@ -1094,13 +1112,13 @@ export class DraftSession {
         (error: unknown) => (hasStatus(error, 404) ? ("gone" as const) : ("kept" as const)),
       );
       moved = { draft, source };
-      this.dropText();
+      this.dropText(source !== "kept");
     } catch (error) {
       this.#set({ error: `Not moved. ${errorText(error)}` });
     } finally {
       this.#set({ isMoving: false });
       if (!moved) {
-        rememberMissing(draft, []);
+        forgetAllMissing(draft);
       }
     }
     return moved;
