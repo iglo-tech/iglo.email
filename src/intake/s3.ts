@@ -1,6 +1,8 @@
 import { S3Client } from "bun";
 import type { Clock } from "@/clock";
 import { MAX_RAW } from "@/inbox/mime";
+import { encryptionHint, UnsafeObjectError } from "@/intake/adapter";
+import { safeKey, validPrefix, prefixHint } from "@/intake/keys";
 import type { Transport } from "@/intake/adapter";
 import type { Settings } from "@/settings/validate";
 
@@ -18,19 +20,38 @@ function problem(code: unknown, listing: boolean) {
     case "IncorrectEndpoint":
     case "PermanentRedirect":
     case "IllegalLocationConstraintException":
-      return "Check the region against the bucket’s region in S3.";
+      return "Check the bucket region in S3, for example eu-west-1.";
     case "NoSuchBucket":
-      return "S3 could not find the bucket. Check the bucket name.";
+      return "S3 could not find the bucket. Check the bucket name, for example example-mail.";
     case "AccessDenied":
       return listing
         ? "Allow s3:ListBucket for the saved bucket and prefix."
         : "Allow s3:GetObject to read mail under this prefix.";
     default:
-      return "Could not reach S3. Check the region and network connection.";
+      return "Could not reach S3. Check the region (for example eu-west-1) and network connection.";
+  }
+}
+
+// Bun's native listing has no abort signal. Keep its slot until the native
+// promise settles, even if the caller times out or credentials change.
+export class ListingSlot {
+  private busy = false;
+
+  async list(client: S3Client, query: Bun.S3ListObjectsOptions) {
+    if (this.busy) {
+      throw new ConnectionError("An S3 listing is still in progress. Try again shortly.");
+    }
+    this.busy = true;
+    try {
+      return await client.list(query);
+    } finally {
+      this.busy = false;
+    }
   }
 }
 
 export function storage(
+  slot: ListingSlot,
   settings: Settings,
   endpoint: string | undefined,
   clock: Clock,
@@ -41,11 +62,14 @@ export function storage(
   const prefix = String(settings["inbox.s3_prefix"]);
   const accessKeyId = String(settings["inbox.s3_access_key"]);
   const secretAccessKey = String(settings["inbox.s3_secret_key"]);
+  if (!validPrefix(prefix)) {
+    throw new ConnectionError(prefixHint);
+  }
   if (!bucket) {
-    throw new ConnectionError("Save the S3 bucket name first.");
+    throw new ConnectionError("Save the S3 bucket name first, for example example-mail.");
   }
   if (!region) {
-    throw new ConnectionError("Save the S3 bucket’s region first.");
+    throw new ConnectionError("Save the S3 bucket’s region first, for example eu-west-1.");
   }
   if (!accessKeyId || !secretAccessKey) {
     throw new ConnectionError("Save the S3 access key ID and secret first.");
@@ -79,7 +103,7 @@ export function storage(
         }),
       ]);
     } catch (error) {
-      if (error instanceof ConnectionError) {
+      if (error instanceof ConnectionError || error instanceof UnsafeObjectError) {
         throw error;
       }
       throw new ConnectionError(
@@ -90,7 +114,12 @@ export function storage(
     }
   }
 
-  async function request(key: string, method: "GET" | "DELETE", signal: AbortSignal) {
+  async function request(
+    key: string,
+    method: "GET" | "DELETE",
+    signal: AbortSignal,
+    probe = false,
+  ) {
     if (!key.startsWith(prefix) || !safeKey(key)) {
       throw new ConnectionError("Check the S3 object prefix.");
     }
@@ -98,8 +127,21 @@ export function storage(
     if (decodeURIComponent(new URL(url).pathname) !== `/${bucket}/${key}`) {
       throw new ConnectionError("Check the S3 object prefix.");
     }
-    const response = await fetch(url, { method, signal, redirect: "manual", decompress: false });
-    if (response.status === (method === "GET" ? 200 : 204)) {
+    const response = await fetch(url, {
+      method,
+      signal,
+      headers: probe ? { Range: "bytes=0-0" } : {},
+      redirect: "manual",
+      decompress: false,
+    });
+    if (response.status === (method === "GET" ? 200 : 204) || (probe && response.status === 206)) {
+      if (
+        method === "GET" &&
+        Array.from(response.headers.keys()).some((name) => name.startsWith("x-amz-meta-x-amz-"))
+      ) {
+        await response.body?.cancel();
+        throw new UnsafeObjectError("encrypted");
+      }
       return response;
     }
     const code = await errorCode(response);
@@ -126,7 +168,7 @@ export function storage(
         if (token) {
           query.continuationToken = token;
         }
-        const page = await client.list(query);
+        const page = await slot.list(client, query);
         if (
           page.isTruncated &&
           (!page.nextContinuationToken || page.nextContinuationToken === token)
@@ -142,6 +184,13 @@ export function storage(
         };
       });
     },
+    probe(key) {
+      return bounded(false, async (signal) => {
+        const response = await request(key, "GET", signal, true);
+        await response?.body?.cancel();
+        return !!response;
+      });
+    },
     read(key) {
       return bounded(false, async (signal) => {
         const response = await request(key, "GET", signal);
@@ -149,6 +198,10 @@ export function storage(
           return null;
         }
         const size = Number(response.headers.get("content-length") ?? -1);
+        if (size === 0) {
+          await response.body?.cancel();
+          throw new UnsafeObjectError("headerless");
+        }
         if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_RAW || !response.body) {
           await response.body?.cancel();
           throw new ConnectionError("The S3 object has no valid message size (up to 40 MiB).");
@@ -164,6 +217,13 @@ export function storage(
         }
         if (offset !== size) {
           throw new ConnectionError("S3 returned an incomplete message.");
+        }
+        const headers =
+          Buffer.from(bytes.buffer, 0, Math.min(bytes.length, 256 * 1024))
+            .toString("latin1")
+            .split(/\r?\n\r?\n/, 1)[0] ?? "";
+        if (!/^[!-9;-~]+:/m.test(headers)) {
+          throw new UnsafeObjectError("headerless");
         }
         return bytes;
       });
@@ -200,28 +260,26 @@ async function errorCode(response: Response) {
   }
 }
 
-export function safeKey(key: string) {
-  return (
-    Buffer.byteLength(key) <= 1024 &&
-    !key.startsWith("/") &&
-    !/[\\\p{Cc}]/u.test(key) &&
-    !key.split("/").some((part) => part === "." || part === "..")
-  );
-}
-
-export async function checkConnection(get: () => Transport) {
+export async function checkConnection(get: () => Transport, encrypted: () => boolean) {
   try {
     const client = get();
     const { objects } = await client.list();
-    const first = objects.find((o) => !o.key.endsWith("/"));
-    if (!first) {
-      return "S3 listed the prefix. It is empty, so read permission could not be checked.";
+    if (encrypted()) {
+      return encryptionHint;
     }
-    if (!(await client.read(first.key))) {
+    const first = objects.find(
+      (o) => !o.key.endsWith("/") && !o.key.endsWith("AMAZON_SES_SETUP_NOTIFICATION"),
+    );
+    if (!first) {
+      return "S3 listed the prefix but found no mail to test read access. If it looks empty, check the prefix (for example inbound/).";
+    }
+    if (!(await client.probe(first.key))) {
       return "The listed object disappeared. Check the connection again.";
     }
     return "S3 listed the bucket and read an object successfully.";
   } catch (error) {
-    return error instanceof ConnectionError ? error.message : problem(null, true);
+    return error instanceof ConnectionError || error instanceof UnsafeObjectError
+      ? error.message
+      : problem(null, true);
   }
 }

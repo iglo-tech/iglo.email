@@ -75,22 +75,22 @@ test("project rollback and a crash at push enqueue replay safely across both com
   f.clock.advance(3 * minute);
   await f.wait(() => f.live.instance.inboxes().every((p) => p.unread(0).unread === 1));
   expect(f.s3.has("fanout")).toBe(true);
+  f.s3.errors.set("DELETE inbound/fanout", "AccessDenied");
   await f.restart(() => {
     const db = f.instanceDb();
     db.run("DROP TRIGGER interrupt_push");
     db.close();
   });
-  f.s3.errors.set("DELETE inbound/fanout", "AccessDenied");
   f.clock.advance(4 * minute);
   await f.wait(() => f.s3.calls.includes("DELETE inbound/fanout"));
+  await f.wait(async () => (await f.live.logs()).includes("s3:DeleteObject"));
   expect(f.s3.has("fanout")).toBe(true);
   for (const p of f.live.instance.inboxes()) {
     expect(p.unread(1).threads[0]?.message_count).toBe(1);
   }
   const reads = f.s3.calls.filter((c) => c === "GET inbound/fanout").length;
-  await f.restart();
   f.s3.errors.clear();
-  f.clock.advance(10 * minute);
+  await f.restart();
   await f.wait(() => !f.s3.has("fanout"));
   expect(f.s3.calls.filter((c) => c === "GET inbound/fanout")).toHaveLength(reads);
 });
@@ -109,6 +109,7 @@ test("an interrupted final commit retries only the idempotent delete and shutdow
   expect(await f.notify("waiting")).toBe(200);
   await f.wait(() => f.s3.calls.includes("GET inbound/waiting"));
   await f.restart(() => {
+    f.s3.errors.clear();
     const root = f.instanceDb();
     root.run("DROP TRIGGER finish");
     root.close();
@@ -161,11 +162,13 @@ test("sweep after an outage pages past setup, preserves a hidden envelope addres
   );
   expect(f.s3.calls.filter((c) => c === "list").length).toBeGreaterThanOrEqual(4);
   expect(f.s3.has("young")).toBe(true);
+  expect(f.s3.calls).not.toContain("GET inbound/young");
   expect(f.s3.has("hidden")).toBe(true);
   expect((await f.list())[0]?.recipients).toEqual([unknown]);
   expect(f.s3.calls).not.toContain("GET inbound/AMAZON_SES_SETUP_NOTIFICATION");
   expect(await f.notify("forged")).toBe(200);
   expect(await f.notify("hidden", [unknown, team])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
   const main = f.project();
   const checks = Object.fromEntries(
     main.unread(5).threads.map((t) => [t.subject, main.thread(t.uuid)?.messages[0]?.sender_check]),
@@ -195,13 +198,14 @@ test("SES spam, virus and DMARC policy, a parser failure and a 40 MiB source", a
   for (const [id, extra] of Object.entries({
     spam: { spamVerdict: fail },
     virus: { virusVerdict: fail },
-    reject: { dmarcVerdict: fail, dmarcPolicy: { status: "reject" } },
-    ordinary: { dmarcVerdict: fail, dmarcPolicy: { status: "none" } },
+    reject: { dmarcVerdict: fail, dmarcPolicy: "reject" as const },
+    quarantine: { dmarcVerdict: fail, dmarcPolicy: "quarantine" as const },
+    ordinary: { dmarcVerdict: fail, dmarcPolicy: "none" as const },
   })) {
     f.s3.put(id);
     expect(await f.notify(id, [team], extra)).toBe(200);
   }
-  f.s3.put("broken", "No headers");
+  f.s3.put("broken", "Subject: Incomplete\r\n" + "X".repeat(3 * 1024 * 1024));
   expect(await f.notify("broken")).toBe(200);
   const large = Buffer.alloc(40 * 1024 * 1024, 65);
   large.write(message("large"));
@@ -211,6 +215,7 @@ test("SES spam, virus and DMARC policy, a parser failure and a 40 MiB source", a
   const main = f.project();
   const spam = main.threads({ view: "spam" }).threads;
   expect(spam.map((t) => t.subject).sort()).toEqual([
+    "Private quarantine",
     "Private reject",
     "Private spam",
     "Private virus",

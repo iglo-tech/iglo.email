@@ -1188,7 +1188,7 @@ function Bounces({ t, side }: { t: Translation; side: SettingsSide }) {
 
 function Inbox() {
   return (
-    <div class="settings-items">
+    <div class="settings-items" {...{ "x-on:input": "clearInboxCheck()" }}>
       <fieldset class="card" data-keywords="inbox receive inbound mail ses amazon sns topic">
         <legend>Receive mail</legend>
         <Switch model="form['inbox.enabled']" label="Receive mail through Amazon SES" />
@@ -1204,7 +1204,8 @@ function Inbox() {
         </label>
         <p class="text-light">
           Use the S3 action in your SES receipt rule. Subscribe the topic to{" "}
-          <code>/webhooks/service/ses/inbound</code> on this instance.
+          <code>/webhooks/service/ses/inbound</code> on this instance. Leave raw delivery off. Leave
+          Message encryption off in SES and use the S3 bucket’s server-side encryption.
         </p>
       </fieldset>
       <fieldset
@@ -1223,7 +1224,7 @@ function Inbox() {
           name="inbox.s3_prefix"
           label="Object key prefix"
           placeholder="inbound/"
-          hint="Use a dedicated prefix for incoming mail. Delivered and discarded messages are deleted from S3."
+          hint="Use a dedicated prefix ending in /, such as inbound/. Delivered and discarded mail is deleted from S3."
         />
         <TextField
           model="form['inbox.s3_region']"
@@ -1245,7 +1246,8 @@ function Inbox() {
           hint="Leave the masked value unchanged to keep the saved secret."
         />
         <p class="text-light">
-          Save first. The check lists the bucket and reads one object if available.
+          Save first. You can check before enabling mail. This lists the prefix and requests one
+          byte of a message if available. It cannot verify the SNS topic or permission to delete.
         </p>
         <button
           type="button"

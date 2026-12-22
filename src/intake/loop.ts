@@ -4,6 +4,8 @@ import { parseInChild } from "@/inbox/parser";
 import type { Delivery, ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
+import { UnsafeObjectError } from "@/intake/adapter";
+import { asciiAddress } from "@/validation/settings";
 import type { Transport } from "@/intake/adapter";
 import { objectId, trace } from "@/intake/ses";
 import { minute, routing, storedVerdicts } from "@/intake/store";
@@ -63,7 +65,7 @@ export function intakeLoops(options: {
   const { db, clock, logger } = app;
   let running: Promise<boolean> | undefined;
   let nextSweep = 0;
-  let changes = 0;
+  let configuration = 0;
 
   function readHeaders(raw: Uint8Array) {
     return options.parser.run(false, async () => {
@@ -84,15 +86,15 @@ export function intakeLoops(options: {
         const all = projects();
         const named = [...headers.to, ...headers.cc]
           .values()
-          .map((a) => a.address)
+          .map((a) => asciiAddress(a.address))
           .filter((address) => address && destination(all, address));
         route.remaining = [...new Set([...ses.recipients, ...named])];
       }
     }
-    const version = changes;
+
     let failed = false;
     for (const address of route.remaining) {
-      if (!active()) {
+      if (!active() || !store.current(row)) {
         throw new Error("Intake stopped");
       }
       const target = destination(projects(), address);
@@ -114,6 +116,9 @@ export function intakeLoops(options: {
           failed = true;
           continue;
         }
+        if (!store.current(row)) {
+          return false;
+        }
         route.mailboxes.push(mailbox);
       }
       route.remaining = route.remaining.filter((value) => value !== address);
@@ -124,9 +129,9 @@ export function intakeLoops(options: {
     }
     if (route.remaining.length || !route.mailboxes.length) {
       headers ??= await readHeaders(raw);
-      store.hold(row, route, headers.from, headers.subject);
-      if (changes !== version) {
-        store.addressesChanged();
+      if (store.current(row)) {
+        const ready = route.remaining.some((address) => destination(projects(), address));
+        store.hold(row, route, headers.from, headers.subject, ready);
       }
       return false;
     }
@@ -145,11 +150,22 @@ export function intakeLoops(options: {
     return storage();
   }
 
-  async function process(row: Row) {
+  async function process(row: Row, manual: boolean) {
+    const version = configuration;
     let delivered = row.state === "delivered";
     try {
+      if (!manual && row.state === "unrouted") {
+        const { remaining } = routing(row);
+        if (remaining.length && !remaining.some((address) => destination(projects(), address))) {
+          store.park(row);
+          return false;
+        }
+      }
       if (!delivered) {
         const raw = await transport(row).read(row.object_key);
+        if (!store.current(row)) {
+          return false;
+        }
         if (!raw) {
           store.missing(row);
           return false;
@@ -159,11 +175,27 @@ export function intakeLoops(options: {
           return false;
         }
       }
-      await transport(row).remove(row.object_key);
-      store.done(row);
-    } catch {
       try {
-        store.retry(row);
+        await transport(row).remove(row.object_key);
+      } catch (error) {
+        if (active() && (row.state !== "delivered" || !row.error)) {
+          attention(
+            `SES ${row.ses_id} could not be deleted from S3. Check s3:DeleteObject. Retrying.`,
+          );
+        }
+        throw error;
+      }
+      store.done(row);
+    } catch (error) {
+      try {
+        if (!store.current(row)) {
+          return false;
+        }
+        if (error instanceof UnsafeObjectError) {
+          store.unsafe(row, error);
+        } else {
+          store.retry(row, version !== configuration);
+        }
       } catch {
         attention(`SES ${row.ses_id} could not record a retry. The lease will expire.`);
       }
@@ -178,7 +210,7 @@ export function intakeLoops(options: {
     if (!row) {
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
     }
-    running = process(row).finally(() => {
+    running = process(row, manual).finally(() => {
       running = undefined;
       delivery.wake();
     });
@@ -260,18 +292,20 @@ export function intakeLoops(options: {
   return {
     wake: () => delivery.wake(),
     addressesChanged() {
-      changes++;
       store.addressesChanged();
       delivery.wake();
     },
     retry: (id: bigint) => run(id, true),
     configure() {
+      configuration++;
+      store.configure();
       nextSweep = 0;
       sweep.wake();
       delivery.wake();
     },
     start(fail: (error: unknown) => void) {
       try {
+        store.configure();
         store.recover();
       } catch {
         attention("Could not reschedule interrupted inbox deliveries. Their leases will expire.");

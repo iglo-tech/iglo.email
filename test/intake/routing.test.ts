@@ -1,0 +1,173 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { fixture, message, minute, other, team, unknown } from "@/test/intake/fixture";
+
+let f: Awaited<ReturnType<typeof fixture>>;
+beforeEach(async () => {
+  f = await fixture();
+});
+afterEach(() => f.close());
+
+const unread = (slug: string) =>
+  f.live.instance
+    .inboxes()
+    .find((p) => p.slug === slug)
+    ?.unread(0).unread;
+
+test("a new alias at startup does not resurrect a copy deleted from the mailbox already served", async () => {
+  f.s3.put("alias");
+  expect(await f.notify("alias", [team, unknown])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  await f.restart();
+  expect(f.s3.calls.filter((c) => c === "GET inbound/alias")).toHaveLength(1);
+  const main = f.project();
+  const thread = main.unread(1).threads[0]!;
+  main.patch({ uuids: [thread.uuid], folder: "trash" });
+  await main.deleteThreads([thread.uuid]);
+  main.saveMailbox(
+    { aliases: [{ address: unknown, display_name: "New" }] },
+    main.mailboxes()[0]!.uuid,
+  );
+  main.db.close();
+  await f.restart();
+  await f.wait(() => !f.s3.has("alias"));
+  expect(unread("main")).toBe(0);
+  expect(await f.list()).toEqual([]);
+});
+
+test("a mailbox saved between the first lookup and the unrouted commit gets its copy", async () => {
+  f.s3.put("race");
+  expect(await f.notify("race", [unknown, team, other])).toBe(200);
+  await f.wait(() => unread("main") === 1);
+  const main = f.project();
+  main.saveMailbox({ address: unknown });
+  main.db.close();
+  await f.wait(() => !f.s3.has("race"));
+  expect(unread("main")).toBe(2);
+  expect(unread("alpha")).toBe(1);
+});
+
+test("a late envelope after a sweep recovers Bcc, and the same envelope cannot deliver twice", async () => {
+  f.s3.put(
+    "bcc",
+    "From: Sender <sender@example.org>\r\nTo: undisclosed-recipients:;\r\nSubject: Private\r\n\r\nBody",
+    80,
+  );
+  f.clock.advance(6 * minute);
+  await f.wait(async () => (await f.list()).length === 1);
+  expect((await f.list())[0]?.recipients).toEqual([]);
+  expect(await f.notify("bcc", [other])).toBe(200);
+  await f.wait(() => !f.s3.has("bcc"));
+  expect(await f.notify("bcc", [other])).toBe(200);
+  expect(unread("alpha")).toBe(1);
+  expect(await f.list()).toEqual([]);
+});
+
+test("the first sweep leaves 69-minute mail to SNS and the next sweep takes it", async () => {
+  f.s3.put("early", message("early"), 69);
+  f.s3.put("older", message("older"), 71);
+  await f.restart();
+  await f.wait(() => !f.s3.has("older"));
+  expect(f.s3.calls).not.toContain("GET inbound/early");
+  expect(f.s3.has("early")).toBe(true);
+  f.clock.advance(6 * minute);
+  await f.wait(() => !f.s3.has("early"));
+});
+
+test("an address, alias or catch-all with an international domain matches either spelling", async () => {
+  const main = f.project();
+  main.saveMailbox({
+    address: "info@bücher.example",
+    aliases: [{ address: "alias@bücher.example", display_name: "Alias" }],
+    catch_all_domain: "bücher.example",
+  });
+  main.db.close();
+  for (const [id, to] of [
+    ["one", "info@xn--bcher-kva.example"],
+    ["two", "alias+tag@xn--bcher-kva.example"],
+    ["three", "catch@xn--bcher-kva.example"],
+    ["four", "info@bücher.example"],
+  ] as const) {
+    f.s3.put(id);
+    expect(await f.notify(id, [to])).toBe(200);
+  }
+  await f.wait(() => !f.s3.objects.size);
+  expect(unread("main")).toBe(4);
+  const saved = f.project();
+  const addresses = saved
+    .unread(4)
+    .threads.map((t) => saved.thread(t.uuid)?.messages[0]?.delivered_to);
+  expect(addresses).toContain("alias@xn--bcher-kva.example");
+  saved.db.close();
+});
+
+test("quoted senders, comments and ambiguous results cannot supply a passing verdict", async () => {
+  const received =
+    "Received: from sender.example.org by inbound-smtp.eu-west-1.amazonaws.com with SMTP id abc for team@example.com; Fri, 2 Jan 2026 01:00:00 +0000\r\n";
+  const auth =
+    received +
+    "X-SES-Spam-Verdict: PASS\r\nX-SES-Virus-Verdict: PASS\r\nAuthentication-Results: amazonses.com; ";
+  for (const [id, results] of Object.entries({
+    spoof: 'spf=fail smtp.mailfrom="a; dmarc=pass"@example.org; dmarc=fail (p=reject)',
+    comment: "spf=fail (nested (failure; dkim=pass)); dmarc=fail (p=none)",
+    ambiguous: "dmarc=pass; dmarc=fail (p=none)",
+    dkim: "dkim=pass; dkim=fail",
+  })) {
+    f.s3.put(id, message(id, auth + results + "\r\n"), 80);
+  }
+  f.s3.put(
+    "bare",
+    message("bare", received + "Authentication-Results: amazonses.com; spf=pass\r\n"),
+    80,
+  );
+  f.s3.put(
+    "outside",
+    message(
+      "outside",
+      received + "X-SES-RECEIPT: example\r\nAuthentication-Results: amazonses.com; dmarc=pass\r\n",
+    ),
+    80,
+  );
+  f.clock.advance(6 * minute);
+  await f.wait(() => f.s3.objects.size === 0);
+  const main = f.project();
+  expect(main.threads({ view: "spam" }).threads.map((t) => t.subject)).toEqual(["Private spoof"]);
+  expect(
+    Object.fromEntries(
+      main
+        .unread(10)
+        .threads.map((t) => [t.subject, main.thread(t.uuid)?.messages[0]?.sender_check]),
+    ),
+  ).toEqual({
+    "Private dkim": "verified",
+    "Private ambiguous": "unverified",
+    "Private comment": "unverified",
+    "Private outside": "unchecked",
+    "Private bare": "unchecked",
+  });
+  main.db.close();
+});
+
+test("live mail takes the next turn ahead of a backlog of address rechecks", async () => {
+  for (const id of ["first", "second"]) {
+    f.s3.put(id);
+    expect(await f.notify(id, [unknown])).toBe(200);
+  }
+  await f.wait(async () => (await f.list()).length === 2);
+  f.s3.calls.length = 0;
+  f.s3.errors.set("GET inbound/first", "stall");
+  await f.restart(() => {
+    const main = f.project();
+    main.saveMailbox({ address: unknown });
+    main.db.close();
+  });
+  await f.wait(() => f.s3.calls.includes("GET inbound/first"));
+  f.s3.put("live");
+  expect(await f.notify("live")).toBe(200);
+  f.clock.advance(30_001);
+  await f.wait(() => !f.s3.has("second"));
+  expect(f.s3.calls.filter((c) => c.startsWith("GET"))).toEqual([
+    "GET inbound/first",
+    "GET inbound/live",
+    "GET inbound/second",
+  ]);
+});

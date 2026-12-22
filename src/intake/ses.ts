@@ -1,10 +1,11 @@
-import { MAX_RECIPIENTS, parseSns, topicAllowed } from "@/bounces/ses";
+import { parseSns, topicAllowed } from "@/bounces/ses";
 import type { SnsClient } from "@/bounces/ses";
 import { readSns } from "@/bounces/ses-route";
 import type { Verdicts } from "@/inbox/deliver";
+import { asciiAddress } from "@/validation/settings";
 import { normalize } from "@/inbox/mime";
 import type { Notice } from "@/intake/adapter";
-import { safeKey } from "@/intake/s3";
+import { safeKey, validPrefix } from "@/intake/keys";
 import { HttpError } from "@/server/response";
 import type { Settings } from "@/settings/validate";
 
@@ -14,6 +15,7 @@ interface SesFields {
   action?: unknown;
   bucketName?: unknown;
   objectKey?: unknown;
+  kmsKeyArn?: unknown;
   recipients?: unknown;
   notificationType?: unknown;
   type?: unknown;
@@ -31,13 +33,10 @@ function fields(value: unknown): SesFields {
   return value && typeof value === "object" ? value : {};
 }
 
-function invalid(): never {
-  throw new HttpError(400, "Invalid SES inbound notice.");
-}
-
 export function objectId(key: string, prefix: string) {
   const id = key.slice(key.lastIndexOf("/") + 1);
-  return key.startsWith(prefix) &&
+  return validPrefix(prefix) &&
+    key.startsWith(prefix) &&
     safeKey(key) &&
     /^[a-zA-Z0-9_-]{1,256}$/.test(id) &&
     id !== "AMAZON_SES_SETUP_NOTIFICATION"
@@ -50,23 +49,41 @@ export async function notification(
   sns: SnsClient,
   current: () => Settings,
   now: () => Date,
+  attention: (line: string) => void,
 ): Promise<Notice | null> {
-  const message = parseSns(await readSns(request));
+  function invalid(
+    reason = "Use the S3 action in the SES receipt rule and check the bucket and prefix.",
+  ): never {
+    attention("Refused SES inbound notice. " + reason);
+    throw new HttpError(400, "Invalid SES inbound notice.");
+  }
+  const message = parseSns(
+    await readSns(request).catch((error: unknown) => {
+      if (error instanceof HttpError && error.status === 413) {
+        attention(
+          "Refused oversized SES notice. Use the S3 action and keep SNS notifications within 256 KiB.",
+        );
+      }
+      throw error;
+    }),
+  );
+  if (!message?.Type) {
+    invalid("Turn off raw message delivery on the SNS subscription.");
+  }
   if (
-    !message ||
     message.Type !== request.headers.get("x-amz-sns-message-type") ||
     !(await sns.verify(message))
   ) {
-    invalid();
+    invalid("Check the SNS signature and timestamp.");
   }
   const settings = current();
   const topics: unknown = settings["inbox.ses_topic_arns"];
   if (!Array.isArray(topics) || !topicAllowed(message.TopicArn, topics)) {
-    invalid();
+    invalid("Add the receiving topic ARN in Inbox settings.");
   }
   if (message.Type === "SubscriptionConfirmation") {
     if (!(await sns.confirm(message))) {
-      invalid();
+      invalid("Check the SNS subscription confirmation and try again.");
     }
     return null;
   }
@@ -94,13 +111,16 @@ export async function notification(
     typeof bucket !== "string" ||
     !bucket ||
     bucket !== settings["inbox.s3_bucket"] ||
-    typeof key !== "string" ||
-    !Array.isArray(recipients) ||
-    !recipients.length ||
-    recipients.length > MAX_RECIPIENTS ||
-    recipients.some((r) => typeof r !== "string" || r.length > 512 || !normalize(r))
+    typeof key !== "string"
   ) {
     invalid();
+  }
+  if (
+    !Array.isArray(recipients) ||
+    !recipients.length ||
+    recipients.some((r) => typeof r !== "string" || r.length > 512 || !normalize(r))
+  ) {
+    invalid("Check the envelope recipients in the SES receipt rule.");
   }
   const id = objectId(key, String(settings["inbox.s3_prefix"]));
   if (!id || id !== mail.messageId) {
@@ -113,7 +133,7 @@ export async function notification(
       verdicts[name] = status.toUpperCase();
     }
   }
-  const policy = fields(receipt.dmarcPolicy).status;
+  const policy = receipt.dmarcPolicy;
   if (typeof policy === "string") {
     verdicts.policy = policy;
   }
@@ -123,7 +143,8 @@ export async function notification(
     bucket,
     key,
     received: Number.isFinite(time) ? new Date(time) : now(),
-    recipients: [...new Set(recipients.map(normalize))],
+    recipients: [...new Set(recipients.map((address: string) => asciiAddress(normalize(address))))],
+    encrypted: Boolean(action.kmsKeyArn),
     verdicts,
   };
 }
@@ -137,12 +158,16 @@ export function trace(raw: Uint8Array) {
   const received = lines[index++] ?? "";
   const verdicts: Verdicts = {};
   const recipients: Array<string> = [];
-  if (!/^received:.*\sby inbound-smtp\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?\s/i.test(received)) {
+  if (
+    !/^received:.*\sby inbound-smtp\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?\s+with (?:E?SMTP\w*) id [\w-]+(?:\s|;)/i.test(
+      received,
+    )
+  ) {
     return { recipients, verdicts };
   }
   const address = /\sfor\s+<?([^<>\s;]+@[^<>\s;]+)>?\s*(?:;|$)/i.exec(received)?.[1];
   if (address) {
-    recipients.push(normalize(address));
+    recipients.push(asciiAddress(normalize(address)));
   }
   for (const name of ["spam", "virus"] as const) {
     const match = /^x-ses-(spam|virus)-verdict:\s*(\w+)\s*$/i.exec(lines[index] ?? "");
@@ -151,21 +176,33 @@ export function trace(raw: Uint8Array) {
       index++;
     }
   }
-  if (/^received-spf:/i.test(lines[index] ?? "")) {
+  const receivedSpf = /^received-spf:/i.test(lines[index] ?? "");
+  if (receivedSpf) {
     index++;
   }
   const auth = lines[index] ?? "";
   if (/^authentication-results:\s*amazonses\.com\s*;/i.test(auth)) {
-    for (const result of auth.split(";")) {
-      const check = /^\s*(spf|dkim|dmarc)\s*=\s*(\w+)/i.exec(result);
+    for (const result of results(auth)) {
+      const check = /^\s*(spf|dkim|dmarc)\s*=\s*(\w+)(?=\s|\(|$)/i.exec(result);
       const name = check?.[1]?.toLowerCase();
       if ((name === "spf" || name === "dkim" || name === "dmarc") && check?.[2]) {
-        if (verdicts[name] !== "PASS") {
-          verdicts[name] = check[2].toUpperCase();
+        const status = check[2].toUpperCase();
+        // A bare Authentication-Results immediately after Received could be the
+        // sender's first header when SES supplied no checks.
+        if (status === "PASS" && !receivedSpf && !(verdicts.spam && verdicts.virus)) {
+          continue;
         }
-        if (name === "dmarc") {
+        if (name === "dkim") {
+          if (verdicts.dkim !== "PASS") {
+            verdicts.dkim = status;
+          }
+        } else {
+          verdicts[name] =
+            verdicts[name] === undefined || verdicts[name] === status ? status : "FAIL";
+        }
+        if (name === "dmarc" && status === "FAIL") {
           const policy = /\b(?:p|policy)\s*=\s*(reject|quarantine|none)\b/i.exec(result)?.[1];
-          if (policy) {
+          if (policy && policy.toLowerCase() !== "none") {
             verdicts.policy = policy;
           }
         }
@@ -173,4 +210,35 @@ export function trace(raw: Uint8Array) {
     }
   }
   return { recipients, verdicts };
+}
+
+// Authentication-Results can echo a quoted envelope sender or a nested comment.
+// Only top-level semicolons start a result.
+function* results(header: string) {
+  let quote = false;
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < header.length; i++) {
+    const ch = header[i];
+    if (ch === "\\" && (quote || depth)) {
+      i++;
+    } else if (ch === '"' && !depth) {
+      quote = !quote;
+    } else if (!quote) {
+      if (ch === "(") {
+        depth++;
+      } else if (ch === ")") {
+        if (!depth) {
+          return;
+        }
+        depth--;
+      } else if (ch === ";" && !depth) {
+        yield header.slice(start, i);
+        start = i + 1;
+      }
+    }
+  }
+  if (!quote && !depth) {
+    yield header.slice(start);
+  }
 }

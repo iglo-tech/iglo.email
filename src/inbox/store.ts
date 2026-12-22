@@ -1,3 +1,4 @@
+import { asciiAddress, asciiDomain } from "@/validation/settings";
 import type { StoredFile } from "@/inbox/files";
 import { refuseWhileHeld } from "@/settings/hold";
 import { verdicts, refused, references, addresses } from "@/inbox/columns";
@@ -184,10 +185,13 @@ export class InboxStore {
     return required(this.one<Box>("SELECT * FROM inbox_mailboxes WHERE uuid=?", uuid));
   }
   hasDomain(domain: string) {
-    return !!this.one("SELECT 1 FROM inbox_mailboxes WHERE catch_all_domain=?", normalize(domain));
+    return !!this.one(
+      "SELECT 1 FROM inbox_mailboxes WHERE catch_all_domain=?",
+      asciiDomain(normalize(domain)),
+    );
   }
   mailboxFor(value: string) {
-    const address = normalize(value);
+    const address = asciiAddress(normalize(value));
     for (const candidate of new Set([address, untag(address)])) {
       const exact = this.one<{ mailbox: string; address: string }>(
         "SELECT b.uuid mailbox,a.address FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id WHERE a.address=?",
@@ -237,7 +241,7 @@ export class InboxStore {
   saveMailbox(input: MailboxInput, uuid?: string) {
     return writeTransaction(this.db, () => {
       const old = uuid ? this.box(uuid) : null;
-      const address = normalize(input.address ?? old?.address ?? "");
+      const address = asciiAddress(normalize(input.address ?? old?.address ?? ""));
       if (!address || !address.includes("@") || (old && address !== old.address)) {
         throw new HttpError(400, "Invalid mailbox address");
       }
@@ -246,12 +250,12 @@ export class InboxStore {
       const domain =
         input.catch_all_domain === undefined
           ? (old?.catch_all_domain ?? null)
-          : normalize(input.catch_all_domain ?? "") || null;
+          : asciiDomain(normalize(input.catch_all_domain ?? "")) || null;
       const aliases = input.aliases ?? (old ? this.mailbox(old).aliases : []);
       const entries = [
         { address, display_name: name },
         ...aliases.map((a) => ({
-          address: normalize(a.address),
+          address: asciiAddress(normalize(a.address)),
           display_name: plain(a.display_name),
         })),
       ];

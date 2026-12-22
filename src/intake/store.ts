@@ -1,8 +1,9 @@
 import type { Verdicts } from "@/inbox/deliver";
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
-import type { Address, PushPayload, UnroutedMessage } from "@/inbox/types";
-import type { Notice } from "@/intake/adapter";
+import type { Address, PushPayload, UnroutedMessage, WaitingMessage } from "@/inbox/types";
+import { encryptionHint, noHeaders } from "@/intake/adapter";
+import type { Notice, UnsafeObjectError } from "@/intake/adapter";
 import { enqueuePush } from "@/push/store";
 
 export const minute = 60_000;
@@ -14,7 +15,8 @@ export interface Row {
   object_key: string;
   recipients_json: string;
   verdicts_json: string;
-  state: "pending" | "unrouted" | "delivered";
+  state: "pending" | "unrouted" | "delivered" | "failed";
+  error: string;
   source: "sweep" | "sns";
   attempts: bigint;
   received_at: string;
@@ -73,18 +75,19 @@ export function intakeStore(
 ) {
   const at = () => clock.now().toISOString();
   let nextReminder = 0;
+  const cutoff = () => new Date(clock.now().getTime() - 10 * minute).toISOString();
+  const waiting =
+    "(state='failed' OR (state='pending' AND (received_at<=? OR error<>'' OR attempts>1)))";
   const counts = () => {
-    const cutoff = new Date(clock.now().getTime() - 10 * minute).toISOString();
     const row = db
       .query<{ waiting: bigint; unrouted: bigint }, [string]>(`
-      SELECT count(*) FILTER (WHERE state='failed' OR
-        (state='pending' AND (received_at<=? OR error<>'' OR attempts>1))) AS waiting,
+      SELECT count(*) FILTER (WHERE ${waiting}) AS waiting,
         count(*) FILTER (WHERE state='unrouted') AS unrouted
       FROM inbox_intake WHERE state IN ('pending','unrouted','failed')`)
-      .get(cutoff);
+      .get(cutoff());
     return { waiting: Number(row?.waiting ?? 0), unrouted: Number(row?.unrouted ?? 0) };
   };
-  function retry(row: Row) {
+  function retry(row: Row, immediate = false) {
     const attempts = Number(row.attempts);
     const due = new Date(clock.now().getTime() + minute * Math.min(60, 2 ** (attempts - 1)));
     if (attempts === 5) {
@@ -92,18 +95,25 @@ export function intakeStore(
     }
     db.run(
       "UPDATE inbox_intake SET error='Retrying',lease_until=NULL,next_attempt_at=?,updated_at=? WHERE id=?",
-      [due.toISOString(), at(), row.id],
+      [immediate ? at() : due.toISOString(), at(), row.id],
     );
   }
   return {
     counts,
+    encrypted(bucket: string, prefix: string) {
+      return !!db
+        .query(
+          "SELECT 1 FROM inbox_intake WHERE state='failed' AND error=? AND bucket=? AND instr(object_key,?)=1 LIMIT 1",
+        )
+        .get("encrypted", bucket, prefix);
+    },
     insert(notice: Notice, source: Row["source"]) {
       const now = at();
-      db.run(
-        `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,verdicts_json,source,next_attempt_at,received_at,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?)
+      const result = db.run(
+        `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,verdicts_json,source,next_attempt_at,received_at,created_at,updated_at,state,error)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(ses_id) DO UPDATE SET state='pending',next_attempt_at=excluded.next_attempt_at,updated_at=excluded.updated_at
-        WHERE excluded.source='sweep' AND inbox_intake.state='failed'
+        WHERE excluded.source='sweep' AND inbox_intake.state='failed' AND inbox_intake.error='Object missing'
           AND inbox_intake.bucket=excluded.bucket AND inbox_intake.object_key=excluded.object_key`,
         [
           notice.id,
@@ -116,8 +126,45 @@ export function intakeStore(
           notice.received.toISOString(),
           now,
           now,
+          notice.encrypted ? "failed" : "pending",
+          notice.encrypted ? "encrypted" : "",
         ],
       );
+      if (source !== "sns") {
+        return;
+      }
+      if (notice.encrypted) {
+        const updated = db.run(
+          `UPDATE inbox_intake SET state='failed',error=?,lease_until=NULL,updated_at=?
+          WHERE ses_id=? AND bucket=? AND object_key=? AND state!='done' AND error!=?`,
+          ["encrypted", now, notice.id, notice.bucket, notice.key, "encrypted"],
+        );
+        if (result.changes || updated.changes) {
+          attention(`SES ${notice.id} is encrypted. ${encryptionHint}`);
+        }
+      } else if (!result.changes) {
+        const swept = db
+          .query<
+            Row,
+            [string, string, string]
+          >(`SELECT * FROM inbox_intake WHERE ses_id=? AND bucket=? AND object_key=?
+          AND source='sweep' AND state IN ('unrouted','pending')`)
+          .get(notice.id, notice.bucket, notice.key);
+        if (swept) {
+          const route = routing(swept);
+          route.remaining = [...new Set([...route.remaining, ...notice.recipients])];
+          db.run(
+            `UPDATE inbox_intake SET source='sns',state='pending',recipients_json=?,verdicts_json=?,
+            next_attempt_at=?,updated_at=?,lease_until=NULL WHERE id=?`,
+            [JSON.stringify(route), JSON.stringify(notice.verdicts), now, now, swept.id],
+          );
+        }
+      }
+    },
+    current(row: Row) {
+      return !!db
+        .query("SELECT 1 FROM inbox_intake WHERE id=? AND source=? AND lease_until IS NOT NULL")
+        .get(row.id, row.source);
     },
     due(now: string) {
       return db
@@ -125,7 +172,7 @@ export function intakeStore(
           { id: bigint },
           [string, string]
         >(`SELECT id FROM inbox_intake WHERE state IN ('pending','unrouted','delivered')
-        AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_attempt_at,id LIMIT 1`)
+        AND next_attempt_at<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY state='unrouted',next_attempt_at,id LIMIT 1`)
         .get(now, now);
     },
     deferClaim(id: bigint) {
@@ -166,15 +213,36 @@ export function intakeStore(
         }
       });
     },
-    hold(row: Row, route: Routing, from: Address, subject: string) {
+    hold(row: Row, route: Routing, from: Address, subject: string, ready: boolean) {
       db.run(
         `UPDATE inbox_intake SET state='unrouted',recipients_json=?,from_address=?,from_name=?,subject=?,attempts=0,
-        lease_until=NULL,error='',next_attempt_at='9999-12-31',updated_at=? WHERE id=?`,
-        [JSON.stringify(route), from.address, from.name, subject, at(), row.id],
+        lease_until=NULL,error='',next_attempt_at=?,updated_at=? WHERE id=?`,
+        [
+          JSON.stringify(route),
+          from.address,
+          from.name,
+          subject,
+          ready ? at() : "9999-12-31",
+          at(),
+          row.id,
+        ],
       );
       if (row.state !== "unrouted") {
         attention(`SES ${row.ses_id} has unrouted recipients.`);
       }
+    },
+    park(row: Row) {
+      db.run(
+        "UPDATE inbox_intake SET attempts=0,lease_until=NULL,next_attempt_at='9999-12-31' WHERE id=?",
+        [row.id],
+      );
+    },
+    unsafe(row: Row, error: UnsafeObjectError) {
+      db.run(
+        "UPDATE inbox_intake SET state='failed',lease_until=NULL,error=?,updated_at=? WHERE id=?",
+        [error.reason, at(), row.id],
+      );
+      attention(`SES ${row.ses_id} stays in S3. ${error.message}`);
     },
     missing(row: Row) {
       db.run(
@@ -190,6 +258,12 @@ export function intakeStore(
       );
     },
     retry,
+    configure() {
+      db.run(
+        "UPDATE inbox_intake SET next_attempt_at=? WHERE state IN ('pending','delivered','unrouted') AND lease_until IS NULL",
+        [at()],
+      );
+    },
     recover() {
       // The data-directory lock excludes a live claimant. An unfinished attempt may have
       // crashed the parser, so give other mail a turn even after a long outage.
@@ -203,6 +277,35 @@ export function intakeStore(
     },
     addressesChanged() {
       db.run("UPDATE inbox_intake SET next_attempt_at=? WHERE state='unrouted'", [at()]);
+    },
+    waiting(before: number): Array<WaitingMessage> {
+      return db
+        .query<Row, [string, number, number]>(`SELECT * FROM inbox_intake WHERE ${waiting}
+        AND (?=0 OR id<?) ORDER BY id DESC LIMIT 100`)
+        .all(cutoff(), before, before)
+        .map((row) => ({
+          id: Number(row.id),
+          ses_id: row.ses_id,
+          received_at: row.received_at,
+          reason:
+            row.error === "encrypted"
+              ? encryptionHint
+              : row.error === "headerless"
+                ? noHeaders
+                : row.error || "Waiting for delivery",
+          delete_from_s3: row.error === "headerless",
+        }));
+    },
+    dismiss(id: bigint) {
+      // Only a confirmed non-mail object can be discarded here. Never delete
+      // unreadable data or an object that reappears after a missing-key response.
+      return db.run(
+        `UPDATE inbox_intake SET state=CASE WHEN error=? THEN 'delivered' ELSE 'done' END,
+        error=CASE WHEN error=? THEN '' ELSE 'Dismissed' END,attempts=0,next_attempt_at=?,updated_at=?,
+        recipients_json='[]',verdicts_json='{}',from_name='',from_address='',subject=''
+        WHERE id=? AND lease_until IS NULL AND ${waiting}`,
+        ["headerless", "headerless", at(), at(), id, cutoff()],
+      ).changes;
     },
     list(before: number): Array<UnroutedMessage> {
       return db
@@ -228,7 +331,7 @@ export function intakeStore(
     },
     maintain() {
       const now = clock.now().getTime();
-      db.run("DELETE FROM inbox_intake WHERE state='done' AND updated_at<?", [
+      db.run("DELETE FROM inbox_intake WHERE state='done' AND error='' AND updated_at<?", [
         new Date(now - 90 * day).toISOString(),
       ]);
       if (now >= nextReminder) {
