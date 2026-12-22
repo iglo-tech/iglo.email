@@ -113,7 +113,7 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 1. The route verifies the notice, inserts the `inbox_intake` row (`ses_id` conflict: already known, `200`), commits, answers `200` and wakes the loop. An insert that fails answers `500`, so SNS retries.
 2. The loop claims a row, fetches the object (at most 40 MB, SES's own limit) and routes it: each recipient in the notice is matched, lowercased, against every project's addresses, then catch-all domains. `user+tag@` matches `user@`.
 3. For each matching mailbox it calls that project's `deliver(raw, meta)`, which is idempotent by `dedupe_key`. A message to two mailboxes is stored once in each.
-4. When every recipient in the notice has a mailbox and each has the message, the row becomes `delivered` in one instance transaction that also queues the push notifications (section 8).
+4. When every recipient in the notice has a mailbox and each has the message, the row becomes `delivered`. Every instance transaction that records a delivery also queues its push notifications (section 8).
    If some recipients match and others do not, the matching mailboxes get it at once and the row stays `unrouted` with the rest.
 5. Only then the S3 object is deleted, and the row becomes `done`. A failed delete is retried and never undoes a delivery.
 
