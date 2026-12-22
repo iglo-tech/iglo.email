@@ -86,10 +86,23 @@ function ids(header = "") {
   if (/^[^\s()<>@,;:"]+@[^\s()<>@,;:"]+$/.test(value) && value.length <= 998) {
     return [messageId(value)];
   }
+  const tokens = /\\.|[()]|<[^<>\s]{1,998}>/g;
+  const unmatched: Array<number> = [];
+  for (const match of value.matchAll(tokens)) {
+    if (match[0] === "(") {
+      unmatched.push(match.index);
+    } else if (match[0] === ")") {
+      unmatched.pop();
+    }
+  }
   let depth = 0;
+  let skipped = 0;
   const values: Array<string> = [];
-  for (const [token] of value.matchAll(/\\.|[()]|<[^<>\s]{1,998}>/g)) {
-    if (token === "(") {
+  for (const match of value.matchAll(tokens)) {
+    const token = match[0];
+    if (match.index === unmatched[skipped]) {
+      skipped++;
+    } else if (token === "(") {
       depth++;
     } else if (token === ")") {
       depth = Math.max(0, depth - 1);
@@ -161,7 +174,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
       html,
       attachments,
       failed: !mail.headers.length,
-      truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > text.length,
+      truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > MAX_BODY,
     };
   } catch {
     if (!headersOnly) {

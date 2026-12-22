@@ -36,8 +36,38 @@ export function spam(v: Verdicts) {
     (v.dmarc === "FAIL" && ["quarantine", "reject"].includes(v.policy?.toLowerCase() ?? ""))
   );
 }
-export function createDelivery(store: InboxStore, command?: Array<string>) {
-  return async (raw: Uint8Array | Blob, meta: DeliveryMeta): Promise<Delivery> => {
+export class ParserSlot {
+  private busy = false;
+  private readonly live: Array<() => void> = [];
+  private readonly imports: Array<() => void> = [];
+
+  async run(imported: boolean, work: () => Promise<Delivery>) {
+    if (this.busy) {
+      const queue = imported ? this.imports : this.live;
+      const waiting = Promise.withResolvers<void>();
+      queue.push(waiting.resolve);
+      await waiting.promise;
+    }
+    this.busy = true;
+    try {
+      return await work();
+    } finally {
+      const next = this.live.shift() ?? this.imports.shift();
+      if (next) {
+        next();
+      } else {
+        this.busy = false;
+      }
+    }
+  }
+}
+
+export function createDelivery(
+  store: InboxStore,
+  command?: Array<string>,
+  slot = new ParserSlot(),
+) {
+  const deliver = async (raw: Uint8Array | Blob, meta: DeliveryMeta): Promise<Delivery> => {
     store.checkActive();
     if ("arrayBuffer" in raw && raw.size > MAX_RAW) {
       throw new RangeError("Message too large");
@@ -77,5 +107,9 @@ export function createDelivery(store: InboxStore, command?: Array<string>) {
     } finally {
       await store.files.discard(files.map((f) => f.name));
     }
+  };
+  return async (raw: Uint8Array | Blob, meta: DeliveryMeta) => {
+    store.checkActive();
+    return slot.run(!!meta.imported, () => deliver(raw, meta));
   };
 }

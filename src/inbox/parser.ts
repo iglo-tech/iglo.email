@@ -76,6 +76,7 @@ export async function parseInChild(
       clearInterval(watchdog);
       if (child.exitCode === null) {
         kill();
+        await child.exited;
       }
     }
   } catch {
