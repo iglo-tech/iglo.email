@@ -113,7 +113,38 @@ Over the four runs of each, 1,200 transactional messages took 34.13 s before and
 
 ## Rendering a message
 
-The document is built on the main thread when a message is opened. 2 MB of ordinary HTML took 170 to 320 ms. Floods of tags took at most about 75 ms, because a message with more than 200,000 tags is shown as text. The slowest input found, 2 MB of attributes that never close, took about 0.9 s.
+Measured 2026-12-22 with `test/inbox/measure.ts` on the compiled executable, on the same shared 12-thread host. "Before" is `d1b843a5`, where the document was built in the server (SHA-256 `d3b6a1683f57496102c35afa6b0f9b6e964687dd2bf07ca8207e6d45a8d42198`). "After" builds it in a child process. Opening times are medians of 9 to 15 requests over HTTP. A second client asked for `/api/health` with 5 ms between requests, and its slowest answer bounds the longest gap in the event loop.
+
+| Ordinary HTML | Before, load about 60 | After, load about 60 | After, load about 10 |
+| --- | ---: | ---: | ---: |
+| 20 kB | 2.8, 9.8 and 2.8 ms | 156 and 198 ms | 21 ms |
+| 200 kB | 25, 41 and 160 ms | 211 and 495 ms | 42 ms |
+| 2 MB | not finished in the 12 s allowed | 1,110 ms | 181 ms |
+
+The child costs what starting the executable costs: a median of 31 ms over 15 starts at a load of about 20, with 45 MB of memory. With five times more work than threads on the host it was 150 to 200 ms. There is no quiet "before" run. Other requests gain: their slowest answer during these opens was 17 to 376 ms before, and 48 to 167 ms after at the same load (2 to 5 ms at the lower one).
+
+| Hostile message, after | Open at 1 MB | Open at 2 MB | Slowest other answer |
+| --- | ---: | ---: | ---: |
+| `https://` and many `)` | 30 ms | 35 ms | 0.4 ms |
+| Nested `url(cid:` in one style | 28 ms | 38 ms | 1.5 ms |
+| One attribute, repeated | deadline | deadline | 3.4 ms |
+| Many attributes on one tag | deadline | deadline | 5.1 ms |
+| 99,000 open and 99,000 unmatched end tags | deadline | deadline | 70 ms (load 54) |
+
+All but the last row are from the run at a load of about 10; at 54, the slowest other answer to any shape was 94 ms. Before, the first of these shapes stopped the server: it still answered nothing after five minutes, when I killed it. The deadline in these runs was 2 s. At a load of 54 the 2 MB ordinary message also missed it and showed as text, so I set it to 4 s, about twenty times what that message takes on a quieter host.
+
+## Memory of a send with 25 MiB of files
+
+`test/inbox/measure.ts <executable> send` uploads the files, starts the server again, resets the kernel's peak (`VmHWM`) and sends the message to a loopback sink.
+
+| Build | Files | Before sending | Peak | Growth |
+| --- | --- | ---: | ---: | ---: |
+| Before | 20 MiB (25 MiB got 429) | 125 MiB | 192, 193, 192 MiB | 67 MiB |
+| After | 22 and 3 MiB | 125 MiB | 139, 133, 136 MiB | 8 to 14 MiB |
+| After, DKIM signed by us | 22 and 3 MiB | 96 and 124 MiB | 119 and 137 MiB | 13 to 24 MiB |
+| After | 1 kB | 125 MiB | 126 and 127 MiB | 2 MiB |
+
+So a send now reserves once the size of its files, 25 MiB of the 128 MiB budget, where it reserved six times that. The files repeated random 64 KiB blocks, and the sink read as fast as it could.
 
 ## Backup and verification (B192h)
 
