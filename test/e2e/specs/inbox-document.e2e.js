@@ -236,7 +236,7 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       );
       for (const [index, html] of hostile.entries()) {
         // A meta refresh is a navigation no policy stops: only its removal does, proven above.
-        if (/http-equiv="refresh"/.test(html)) {
+        if (/http-equiv="?refresh/.test(html)) {
           continue;
         }
         await page.goto(`${origin}/raw/${index}`);
