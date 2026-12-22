@@ -22,7 +22,15 @@ const FRAGMENT_TAGS = new Set(
   `a b blockquote br code div em h1 h2 h3 h4 h5 h6 hr i li ol p pre s span strike strong table tbody
 td tfoot th thead tr u ul`.split(/\s+/),
 );
-const FRAGMENT_ATTRIBUTES = new Set(["start", "data-signature"]);
+const FRAGMENT_ATTRIBUTES = new Set(["start"]);
+/** The composer's own marks on a draft. A message being quoted is not the place to bring them from. */
+const MARKERS = ["data-signature", "data-quote"];
+const MAX_SPAN = 1000;
+/** `colspan` and `rowspan` of a cell: a positive whole number, in digits alone. */
+function span(value: string) {
+  const cells = /^\s*(\d{1,9})\s*$/.exec(value)?.[1];
+  return Number(cells) > 0 ? String(Math.min(Number(cells), MAX_SPAN)) : null;
+}
 const QUOTE_CLASSES =
   /(?:^|\s)(?:gmail_quote|yahoo_quoted|protonmail_quote|tutanota_quote)(?:\s|$)/;
 
@@ -138,8 +146,11 @@ function put(element: Rewritten, name: string, value: string | null) {
   }
 }
 
-/** Markup for the composer: quoted mail, drafts and signatures. It has no images and no styles. */
-export function sanitizeFragment(html: string) {
+/**
+ * Markup for the composer, without images and styles. `written` is what the user keeps, a draft or a
+ * signature, with the composer's marks; without it, a message to quote loses them.
+ */
+export function sanitizeFragment(html: string, written = true) {
   return (
     rewrite(
       html,
@@ -149,9 +160,21 @@ export function sanitizeFragment(html: string) {
           element.remove();
         } else if (FRAGMENT_TAGS.has(name)) {
           const href = name === "a" ? attribute(element, "href") : null;
+          const cell = name === "td" || name === "th";
+          const spans = ["colspan", "rowspan"].flatMap((key) => {
+            const value = cell ? element.getAttribute(key) : null;
+            return value === null ? [] : [[key, span(value)] as const];
+          });
+          const marks =
+            written && name === "div"
+              ? MARKERS.filter((mark) => element.getAttribute(mark) === "")
+              : [];
           keepAttributes(element, FRAGMENT_ATTRIBUTES);
           if (href !== null) {
             put(element, "href", link(href));
+          }
+          for (const [key, value] of [...spans, ...marks.map((mark) => [mark, ""] as const)]) {
+            put(element, key, value);
           }
         } else {
           element.removeAndKeepContent();
@@ -160,6 +183,33 @@ export function sanitizeFragment(html: string) {
       () => {},
     ) ?? textFragment(html)
   );
+}
+/**
+ * A draft's markup for `plainText`, which sets the cells of a row apart by a space only: here a bar
+ * goes between them, and a paragraph around a cell's text does not break the row.
+ */
+export function rowsForText(html: string) {
+  let first = true;
+  return new HTMLRewriter()
+    .on("tr", {
+      element() {
+        first = true;
+      },
+    })
+    .on("td,th", {
+      element(cell) {
+        if (!first) {
+          cell.prepend("| ");
+        }
+        first = false;
+      },
+    })
+    .on("td>p:first-child,th>p:first-child", {
+      element(paragraph) {
+        paragraph.removeAndKeepContent();
+      },
+    })
+    .transform(html);
 }
 export function textFragment(text: string) {
   return text.trim() ? `<p>${escapeHtml(text.trim()).replaceAll(/\r\n?|\n/g, "<br>")}</p>` : "";

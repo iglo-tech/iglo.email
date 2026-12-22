@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import { createConnection } from "node:net";
 import PostalMime from "postal-mime";
 import { must } from "@/invariant";
-import type { Mailbox } from "@/inbox/types";
+import type { Draft, Mailbox, Quote } from "@/inbox/types";
 import { hardBounce, sesEvent } from "@/test/deliverability/fixture";
 import { mail, TEAM } from "@/test/inbox/mail";
 import { SES_HOST, sesId, wired } from "@/test/inbox/wired";
@@ -301,4 +301,36 @@ test("with one project, a bounce of a 1:1 message never touches a subscriber", a
   expect((await f.thread("main", lost.thread_uuid)).messages[0]?.status).toBe("bounced");
   expect(await state()).toEqual(before);
   expect((await f.project("main", "GET", "/api/bounces")).data.total).toBe(0);
+});
+
+const table = (rows: ReadonlyArray<string>) => `<table><tbody>${rows.join("")}</tbody></table>`;
+test("a quoted original travels in its marked block, and its table reads as rows in plain text", async () => {
+  const received = await f.deliver(
+    "main",
+    team.uuid,
+    mail({
+      html: `<div data-quote=""><div data-signature="">Ana</div>${table([
+        '<tr><td colspan="2">Design</td><td>1</td><td>200</td></tr>',
+        "<tr><td><p>Code</p></td><td><p>2</p></td><td><p>300</p></td></tr>",
+      ])}</div>`,
+    }),
+  );
+  const { data: quote } = await f.app<Quote>("main", "GET", `/messages/${received.message}/quote`);
+  expect(quote.html).not.toContain("data-");
+  expect(quote.html).toContain('<td colspan="2">Design</td>');
+  const html = `<p>Yes</p><div data-quote=""><p>Ana wrote:</p><blockquote>${quote.html.trim()}</blockquote></div>`;
+  const { data } = await f.draft("main", team, { html });
+  expect(data.html).toBe(html);
+  f.endpoint.reply = () => null;
+  await f.send("main", data.uuid);
+  const again = await f.app<Draft>("main", "POST", `/messages/${data.uuid}/resend`);
+  expect(again.data.html).toBe(html);
+  const out = await PostalMime.parse(last().data);
+  expect(out.html).toContain('<div data-quote=""><p>Ana wrote:</p>');
+  expect(out.text?.split("\n").map((line) => line.trim())).toEqual(
+    expect.arrayContaining(["Yes", "Design | 1 | 200", "Code | 2 | 300"]),
+  );
+  // Quoting the sent answer starts over with no mark.
+  const chain = await f.app<Quote>("main", "GET", `/messages/${data.uuid}/quote`);
+  expect(chain.data.html).not.toContain("data-quote");
 });

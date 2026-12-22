@@ -7,10 +7,14 @@ import {
   documentBody,
   documentPage,
   fallbackBody,
+  rowsForText,
   sanitizeFragment,
   textFragment,
 } from "@/inbox/render";
 import type { DocumentInput } from "@/inbox/render";
+import { textOfClean } from "@/inbox/mime";
+import { plainText } from "@/messaging/plain";
+import { createMessageBudget } from "@/templates/renderer";
 import { HttpError } from "@/server/response";
 import { createByteGate } from "@/tx/gate";
 import type { ByteGate } from "@/tx/gate";
@@ -22,8 +26,24 @@ const RENDER_CHILDREN = 2;
 const RENDER_WAIT_MS = 5000;
 const MAX_RSS_KIB = 256 * 1024;
 
-type Job = { kind: "document"; input: DocumentInput } | { kind: "fragment"; html: string };
+type Job =
+  | { kind: "document"; input: DocumentInput }
+  | { kind: "fragment"; html: string; written: boolean }
+  | { kind: "text"; html: string };
 
+function output(job: Job) {
+  switch (job.kind) {
+    case "document": {
+      return documentBody(job.input);
+    }
+    case "fragment": {
+      return sanitizeFragment(job.html, job.written);
+    }
+    case "text": {
+      return plainText(rowsForText(job.html), createMessageBudget());
+    }
+  }
+}
 const isJob = (value: unknown): value is Job =>
   !!value && typeof value === "object" && "kind" in value;
 
@@ -32,10 +52,7 @@ export async function runRenderer() {
   if (!isJob(job)) {
     throw new Error("Invalid render job");
   }
-  await Bun.write(
-    Bun.stdout,
-    job.kind === "document" ? documentBody(job.input) : sanitizeFragment(job.html),
-  );
+  await Bun.write(Bun.stdout, await output(job));
 }
 
 if (import.meta.main) {
@@ -50,6 +67,8 @@ export const createRenderSlots = (clock: Clock) =>
     maxHolders: RENDER_CHILDREN,
     waitMs: RENDER_WAIT_MS,
   });
+
+const busy = () => new HttpError(429, "Too many messages are being saved or opened. Try again.");
 
 export function createRenderer(options: {
   clock: Clock;
@@ -73,10 +92,13 @@ export function createRenderer(options: {
       slot.release();
     }
   }
-  const fragment = async (html: string) => {
-    const clean = html.trim() ? await run({ kind: "fragment", html }) : "";
-    return clean === null || typeof clean === "string" ? clean : new TextDecoder().decode(clean);
-  };
+  /** The words of `job`'s result, or why there is none. */
+  async function words(job: Exclude<Job, { kind: "document" }>) {
+    const result = job.html.trim() ? await run(job) : "";
+    return result === null || typeof result === "string"
+      ? result
+      : new TextDecoder().decode(result);
+  }
   return {
     /** The message's document; its text alone when that cannot be made in time. */
     async document(input: DocumentInput, images: boolean) {
@@ -86,14 +108,14 @@ export function createRenderer(options: {
     },
     /** A message to quote in an answer, by the same rule. */
     async quote(html: string, text: string) {
-      const clean = await fragment(html);
+      const clean = await words({ kind: "fragment", html, written: false });
       return clean === "busy" ? textFragment(text) : clean || textFragment(text);
     },
     /** Markup written here, which is refused rather than kept uncleaned. */
     async written(html: string) {
-      const clean = await fragment(html);
+      const clean = await words({ kind: "fragment", html, written: true });
       if (clean === "busy") {
-        throw new HttpError(429, "Too many messages are being saved or opened. Try again.");
+        throw busy();
       }
       if (clean === null) {
         throw new HttpError(
@@ -102,6 +124,14 @@ export function createRenderer(options: {
         );
       }
       return clean;
+    },
+    /** The plain-text part of a cleaned draft. */
+    async plain(html: string) {
+      const text = await words({ kind: "text", html });
+      if (text === "busy") {
+        throw busy();
+      }
+      return text || textOfClean(html);
     },
   };
 }

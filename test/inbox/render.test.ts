@@ -63,6 +63,18 @@ test("an element that cannot have content neither fails nor opens a quote", asyn
   }
 });
 
+test("marks and cell spans stay in what the user writes, and marks not in a quote", () => {
+  const cells =
+    '<table><tr><td colspan="2" rowspan=" 03 ">a</td><th colspan="9999">b</th><td colspan="0" rowspan="-1">c</td><td colspan="1e3">d</td></tr></table>';
+  const kept =
+    '<table><tr><td colspan="2" rowspan="3">a</td><th colspan="1000">b</th><td>c</td><td>d</td></tr></table>';
+  const html = `<div data-signature="">S</div><p colspan="2" data-quote="">p</p><div data-quote="x">x</div><div data-quote="" onclick="x()">${cells}<script>1</script></div>`;
+  expect(sanitizeFragment(html)).toBe(
+    `<div data-signature="">S</div><p>p</p><div>x</div><div data-quote="">${kept}</div>`,
+  );
+  expect(sanitizeFragment(html, false)).toBe(`<div>S</div><p>p</p><div>x</div><div>${kept}</div>`);
+});
+
 test("links end before punctuation, and inline images are found in styles", async () => {
   const text = body(await page("", false, "See (https://example.com/a?b=1). Or ana@example.net!"));
   expect(text).toContain('(<a href="https://example.com/a?b=1"');

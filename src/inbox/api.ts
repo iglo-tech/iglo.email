@@ -319,8 +319,8 @@ export function createInboxApi(options: {
   instance: InstanceAccess | undefined;
 }) {
   const { app, store, auth, attachments, instance } = options;
-  const send = createInboxSend(options);
   const renderer = createRenderer({ clock: app.clock, slots: options.renderSlots });
+  const send = createInboxSend({ ...options, renderer });
   const instanceRouter = new Router();
 
   function saveMailbox(input: MailboxInput, uuid?: string) {

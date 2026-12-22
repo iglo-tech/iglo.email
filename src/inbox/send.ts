@@ -3,14 +3,12 @@ import type { App } from "@/app";
 import { sesAcceptance } from "@/inbox/ses";
 import type { InboxStore, Settlement } from "@/inbox/store";
 import type { Address, Draft, DraftSend, Message } from "@/inbox/types";
-import { textOfClean } from "@/inbox/mime";
+import type { Renderer } from "@/inbox/renderer";
 import { references } from "@/inbox/columns";
 import type { Composed, MessageHeaders, Outcome } from "@/messaging/email";
 import type { Sender } from "@/messaging/dispatcher";
-import { plainText } from "@/messaging/plain";
 import { HttpError } from "@/server/response";
 import { refuseWhileHeld } from "@/settings/hold";
-import { createMessageBudget } from "@/templates/renderer";
 import type { ByteGate } from "@/tx/gate";
 import type { AddressPolicy } from "@/validation/policy";
 
@@ -101,8 +99,9 @@ export function createInboxSend(options: {
   sender: Pick<Sender, "compose">;
   /** The process's one attachment budget, shared with transactional mail. */
   attachments: ByteGate;
+  renderer: Pick<Renderer, "plain">;
 }) {
-  const { app, store, policy, sender } = options;
+  const { app, store, policy, sender, renderer } = options;
   const running = new Map<string, Promise<Message>>();
 
   async function compose(draft: Draft, from: Address) {
@@ -113,7 +112,7 @@ export function createInboxSend(options: {
       "<blockquote>",
       '<blockquote type="cite" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">',
     )}</div>`;
-    const text = (await plainText(html, createMessageBudget())) || textOfClean(body.html_body);
+    const text = await renderer.plain(html);
     const ids = references(body.references_json).filter((id) => id && id.length <= MAX_REFERENCE);
     const chain =
       ids.length > LATEST_REFERENCES + 1 ? [ids[0] ?? "", ...ids.slice(-LATEST_REFERENCES)] : ids;
