@@ -336,7 +336,7 @@ export interface InboxSummary {
   readonly projects: ReadonlyArray<ProjectSummary>;
   /** The newest unread inbox threads across projects, at most 20. */
   readonly threads: ReadonlyArray<ProjectThread>;
-  /** Received messages that are late: not delivered 10 minutes after they arrived, or after a failed attempt. */
+  /** Pending for at least ten minutes, retried or failed, including missing and unsafe objects. */
   readonly waiting: number;
   readonly unrouted: number;
 }
@@ -373,6 +373,7 @@ export interface WaitingMessage {
   readonly reason: string;
   /** True only when dismissal explicitly discards a headerless object from S3. */
   readonly delete_from_s3: boolean;
+  readonly dismiss_label: "Delete original from S3" | "Dismiss";
 }
 
 export interface UnroutedRetry {

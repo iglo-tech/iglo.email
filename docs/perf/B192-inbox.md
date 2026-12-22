@@ -129,3 +129,29 @@ The table follows execution order. Commit times are in milliseconds. Each percen
 I kept 32 because its median elapsed time was 49.28 s against 109.29 s with eight, a 55% reduction (31%, 70% and 23% in the three adjacent pairs). The cost was higher tail latency. The median of the three run-level p99 values was 134.50 ms with 32 and 96.79 ms with eight. The median paired p99 increase was 93.74 ms and 53.20 ms respectively. The worst individual commits were 336.03 and 345.04 ms. Shared CPU and disk load varied considerably, caches were not reset and the baselines were short. These runs support a local trade-off and give no latency guarantee.
 
 An earlier single running-server sample on a separate fixture took 39.875 s with 32 and 2.508 s for immediate warm-cache verification. Its commit p99 rose from 50.74 to 157.10 ms. That executable was `4f4304bc20a84cd1ae007680d80fbe8b8228d3b60c6a0572b47ffcc786605bb1`. The table excludes that sample and the preliminary pair that used a different verification algorithm.
+
+## B192b intake scheduling
+
+With 50,000 unrouted rows due together after an address change, the old query at `6848ed66` used `inbox_due` and a temporary B-tree for ordering. SQLite now merges the pending and delivered scans of that index and looks up the first unrouted row only if both are empty. `EXPLAIN QUERY PLAN` showed no temporary sort for either lookup.
+
+| First row due | Previous median (ms) | Indexed median (ms) |
+| --- | ---: | ---: |
+| One pending row after 50,000 unrouted rows | 9.307 | 0.021 |
+| First unrouted row after removing that pending row | 10.634 | 0.026 |
+
+Bun 1.5.0, in-memory SQLite with the instance 0007 schema and safe integers. All rows had the same due time and no lease. Each pair ran the previous query and the new `intakeStore.due` with that time and checked the selected ID. Each median covers 31 pairs after one warm-up pair. The timings cover selection alone and vary with host load.
+
+## B192b catch-all deliveries
+
+A local two-project instance received a message with `team@example.com` in the SES trace and a folded To list of `z0@example.com` through `z4999@example.com`. One mailbox owned the domain. The signed SNS case also named the list in the envelope. The HTTP S3 fixture held the raw object. Timing began with enabling the sweep or posting SNS and ended when S3 received the delete. A 1 ms interval sampled `performance.now()` in the server process and advanced the test clock by zero to release the loop’s yields.
+
+| Source | Addresses in To | Median elapsed (ms) | Longest gap (ms) |
+| --- | ---: | ---: | ---: |
+| Sweep | 1 | 139.7 | 23.1 |
+| Sweep | 5,000 | 208.2 | 20.8 |
+| SNS | 1 | 88.5 | 20.3 |
+| SNS | 5,000 | 123.7 | 34.1 |
+
+Three runs per row on Bun 1.5.0. With 500 addresses, a separate single sweep at `d79b692e` took 4,520 ms and the longest gap was 4,369 ms. Grouping by mailbox brought that sample to 152 ms with an 18 ms gap. Load varied on the shared machine. An earlier run during development saw a 141.5 ms gap at 5,000 addresses. The regression tests count the durable writes per mailbox, independently of timing.
+
+For a leading Received field ending in `for `, repeated `@` and `>x`, the sweep header reader took 4.7, 7.7, 12.8 and 23.6 microseconds per call at 2,000, 4,000, 8,000 and 16,000 repetitions respectively. Each figure is the median of 31 batches of 100 calls after one warm-up batch.

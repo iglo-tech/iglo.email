@@ -86,10 +86,21 @@ test("mail without a mailbox leads to adding its address", async ({ page }) => {
 });
 
 test("late mail is listed with its reason and can be dismissed", async ({ page, server }) => {
-  const late = { received_at: new Date(0).toISOString(), delete_from_s3: false };
+  const late = {
+    received_at: new Date(0).toISOString(),
+    delete_from_s3: false,
+    dismiss_label: "Dismiss",
+  };
   await server.mock("waiting", [
     { ...late, id: 7, ses_id: "late-one", reason: "The project is on hold" },
-    { ...late, id: 9, ses_id: "late-two", reason: "No mail headers", delete_from_s3: true },
+    {
+      ...late,
+      id: 9,
+      ses_id: "late-two",
+      reason: "No mail headers",
+      delete_from_s3: true,
+      dismiss_label: "Delete original from S3",
+    },
   ]);
   await openInbox(page, "/_/settings/unrouted");
   const first = page.getByRole("listitem").filter({ hasText: "late-one" });
@@ -106,7 +117,7 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   const second = page.getByRole("listitem").filter({ hasText: "late-two" });
   await second.getByRole("button", { name: "Dismiss" }).click();
   await expect(question).toContainText("deleted from Amazon S3 too");
-  await question.getByRole("button", { name: "Dismiss" }).click();
+  await question.getByRole("button", { name: "Delete original from S3" }).click();
   await expect(page.getByText("no longer waiting")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Late mail" })).toHaveCount(0);
 });

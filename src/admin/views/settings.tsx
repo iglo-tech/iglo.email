@@ -1186,6 +1186,82 @@ function Bounces({ t, side }: { t: Translation; side: SettingsSide }) {
   );
 }
 
+function Inbox() {
+  return (
+    <div class="settings-items" {...{ "x-on:input": "clearInboxCheck()" }}>
+      <fieldset class="card" data-keywords="inbox receive inbound mail ses amazon sns topic">
+        <legend>Receive mail</legend>
+        <Switch model="form['inbox.enabled']" label="Receive mail through Amazon SES" />
+        <label data-field="">
+          SNS topic ARNs
+          <textarea
+            rows="3"
+            name="inbox.ses_topic_arns"
+            x-model="form['inbox.ses_topic_arns']"
+            placeholder="arn:aws:sns:eu-west-1:123456789012:inbox"
+          ></textarea>
+          <Hint>Enter one topic per line. An empty list blocks all notifications.</Hint>
+        </label>
+        <p class="text-light">
+          Use the S3 action in your SES receipt rule. Subscribe the topic to{" "}
+          <code>/webhooks/service/ses/inbound</code> on this instance. Leave raw delivery off. Leave
+          Message encryption off in SES and use the S3 bucket’s server-side encryption.
+        </p>
+      </fieldset>
+      <fieldset
+        class="card"
+        data-keywords="inbox s3 bucket prefix region aws access key secret connection"
+      >
+        <legend>Amazon S3</legend>
+        <TextField
+          model="form['inbox.s3_bucket']"
+          name="inbox.s3_bucket"
+          label="Bucket name"
+          placeholder="example-mail"
+        />
+        <TextField
+          model="form['inbox.s3_prefix']"
+          name="inbox.s3_prefix"
+          label="Object key prefix"
+          placeholder="inbound/"
+          hint="Use a dedicated prefix ending in /, such as inbound/. Delivered and discarded mail is deleted from S3."
+        />
+        <TextField
+          model="form['inbox.s3_region']"
+          name="inbox.s3_region"
+          label="Bucket region"
+          placeholder="eu-west-1"
+        />
+        <TextField
+          model="form['inbox.s3_access_key']"
+          name="inbox.s3_access_key"
+          label="Access key ID"
+          placeholder="AKIA…"
+        />
+        <TextField
+          model="form['inbox.s3_secret_key']"
+          name="inbox.s3_secret_key"
+          label="Secret access key"
+          type="password"
+          hint="Leave the masked value unchanged to keep the saved secret."
+        />
+        <p class="text-light">
+          Save first. You can check before enabling mail. This lists the prefix and requests one
+          byte of a message if available. It cannot verify the SNS topic or permission to delete.
+        </p>
+        <button
+          type="button"
+          x-bind:disabled="isLoading('settings.checkInbox')"
+          {...{ "x-on:click.prevent": "doInboxCheck()" }}
+        >
+          Check connection
+        </button>
+        <p role="status" x-text="inboxCheck"></p>
+      </fieldset>
+    </div>
+  );
+}
+
 /**
  * The SES account's API access (B139, D154): stored and masked. The capacity forecast reads the
  * account with it (B145a); "Check SES account" reads it now with the saved keys.
@@ -1575,6 +1651,7 @@ export function settingsPage(
         ["smtp", t.T("settings.smtp.name"), <Smtp t={t} canManage={canManage} />],
         ["bounces", t.T("globals.terms.bounces"), <Bounces t={t} side={side} />],
         ["ses", "Amazon SES", <Ses />],
+        ["inbox", "Inbox", <Inbox />],
         ["appearance", t.T("globals.terms.appearance"), <Appearance t={t} side={side} />],
       ];
   const title = project ? t.T("globals.terms.settings") : "Instance settings";

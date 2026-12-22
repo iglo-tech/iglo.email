@@ -78,7 +78,7 @@ function WaitingMail() {
       <ConfirmDialog
         isOpen={doomed !== null}
         title="Stop trying to deliver this?"
-        confirm="Dismiss"
+        confirm={doomed?.dismiss_label ?? "Dismiss"}
         isDestructive
         onClose={() => setDoomed(null)}
         onConfirm={async () => {

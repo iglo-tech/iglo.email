@@ -9,7 +9,7 @@ export const parserArgument = "__inbox-parse";
 const MAX_RSS_KIB = 512 * 1024;
 
 export async function runParser() {
-  const mail = await parseMime(await Bun.stdin.bytes());
+  const mail = await parseMime(await Bun.stdin.bytes(), process.argv.at(-1) === "--routing");
   await Bun.write(Bun.stdout, serialize(mail, { binaryType: "nodebuffer" }));
 }
 
@@ -21,6 +21,10 @@ function parserCommand() {
   return import.meta.path.startsWith("/$bunfs/")
     ? [process.execPath, parserArgument]
     : [process.execPath, join(import.meta.dir, "parser.ts")];
+}
+
+export function parseRoutingHeaders(headers: Uint8Array, clock: Clock) {
+  return parseInChild(headers, clock, [...parserCommand(), "--routing"]);
 }
 
 function parsed(value: unknown): value is ParsedMail {
