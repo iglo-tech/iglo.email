@@ -841,6 +841,8 @@ test("a password reset by email in one project reaches the instance and the othe
       .exec(mail.replaceAll("=\r\n", "").replaceAll("=3D", "="))![0]
       .replaceAll("&amp;", "&"),
   );
+  await subscribeDevice();
+  expect(pushRows()).toBe(1);
   const reset = await request(port, A, link.pathname + link.search, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -850,6 +852,7 @@ test("a password reset by email in one project reaches the instance and the othe
     }).toString(),
   });
   expect(reset.status).toBe(302);
+  expect(pushRows()).toBe(0);
   admin = { user: admin.user, password: "reset-password-3" };
   const signedIn = await signIn(admin);
   expect(signedIn.session).toBeDefined();
