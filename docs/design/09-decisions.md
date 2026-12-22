@@ -3014,3 +3014,32 @@ Audit pass 5 (on 2e0172db) approved the sources and found two minor defects outs
   - *Failing `/health` on a stale feed.* An orchestrator would restart a healthy server over a night with no mail.
   - *An account-level alert.* Needs an instance webhook, which does not exist; per-project alerts already fire before the account's rate crosses.
 - **Measurements:** `docs/perf/B191-ses-events.md`.
+
+
+## D208. Business inbox, 1:1 mail, PWA Web Push and React SPA shell (owner, 2026-12-21)
+
+Directed by the owner on 2026-12-02 / 2026-12-21. Amends [D89](#d89-narrow-complete-product-scope-owner-2026-11-07) and [01-scope.md](01-scope.md). Design: [16-inbox.md](16-inbox.md).
+
+- **Decision:** widen `iglo.email` into a single self-hosted business email platform (newsletters, lists, sequences, transactional mail, **plus** receiving mail, inbox and 1:1 sending) in the same repository and the same compiled Bun + SQLite executable.
+- **Transport (SES first, adapter boundary):**
+  - **Inbound:** Amazon SES Receipt Rules → S3 (temporary buffer up to 40 MB, auto-deleted after durable ingest or via bucket lifecycle) + SNS notification to `iglo.email` (with inline SNS support for messages ≤150 KB). Reuses the existing SNS signature verification (`src/bounces/ses.ts`) and Bun's native S3 client (`Bun.s3`).
+  - **Outbound 1:1:** sent through the instance's Amazon SES configuration (high priority, never queued behind bulk campaigns), keeping the "SES only" operational simplicity of D89 while putting inbound/outbound behind narrow interfaces so Cloudflare Email Routing/Sending can be added later once Cloudflare supports full email sending.
+  - **No continuous external mailbox sync or Zoho API.** Existing mailboxes migrate once through an **IMAP importer** exposed via API, **MCP** and CLI; IMAP credentials are supplied per run and never stored in the database.
+- **Isolation and central notifications:**
+  - Mailboxes, aliases, threads, messages and attachments live **per project** in each project's SQLite database and data directory, matching [D142](#d142-one-instance-serves-several-projects-owner-2026-11-23). This keeps per-project isolation intact and enables direct local joins with subscribers, campaigns and sequences in Phase 2.
+  - At the **instance** level, `iglo.email` exposes a central "needs attention" unread overview across projects and **native mobile background notifications via PWA + W3C Web Push (RFC 8030 / RFC 8291 / VAPID)** — direct HTTPS push to APNs/FCM with locally generated VAPID keys, zero third-party push relays.
+- **UI stack (embedded React SPA):**
+  - Rather than building a mail client from scratch in the inherited listmonk Alpine + Oat stack (which is itself a candidate for future replacement), the inbox UI is a **React 19 + Tailwind + TipTap SPA** adapted from `cloudflare/agentic-inbox` (Apache-2.0, compatible with AGPL-3.0), borrowing PWA/Web Push and mobile UX patterns from `hieunc229/mailflare` (AGPL-3.0).
+  - Built by `Bun.build` inside `scripts/assets-build.ts` and embedded in the single compiled executable — no Node.js or Next.js runtime.
+- **New dependencies authorized under D89:**
+  - `postal-mime` (MIT) for RFC 5322 / MIME parsing,
+  - `imapflow` (MIT) for the one-off IMAP importer,
+  - React 19, Tailwind CSS, TipTap, Zustand, `@tanstack/react-query`, `dompurify` (MIT/Apache-2.0) for the browser-only SPA bundle (zero server runtime footprint),
+  - W3C Web Push encryption (native Web Crypto / small MIT RFC 8291 helper).
+  - All licenses are compatible with AGPL-3.0 and bundled into `assets/admin/licenses` by `scripts/assets-build.ts`.
+- **Considered:**
+  - *Continuous Zoho Mail API / IMAP sync.* Locks into Zoho (30 req/min API limit, paid plan for IMAP, two-way sync conflicts) and keeps a mailbox subscription.
+  - *Self-hosted port 25 MX.* Operational burden of spam filtering, RBLs, greylisting and port-25 blocks; an HTTP/SNS intake boundary keeps the option open to place a thin MTA in front later.
+  - *Instance-wide unified mailbox DB.* Breaks D142 project isolation and complicates subscriber/sequence linking and project deletion.
+  - *Alpine + Oat inbox UI.* Poor ergonomics for rich email threading, composer and mobile PWA, and invests further in a legacy UI stack.
+
