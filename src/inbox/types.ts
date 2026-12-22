@@ -87,8 +87,10 @@ export interface ThreadSummary {
   readonly mailbox_uuid: string;
   readonly subject: string;
   readonly snippet: string;
-  /** People in order of appearance, at most 10, the mailbox's own addresses included. */
+  /** Who wrote, in order of their first message, at most 10, the mailbox itself included. */
   readonly participants: ReadonlyArray<Address>;
+  /** Whom the newest sent message went to (`To`), at most 10; empty when none was sent. */
+  readonly recipients: ReadonlyArray<Address>;
   readonly folder: Folder;
   readonly unread_count: number;
   readonly is_starred: boolean;
@@ -98,7 +100,7 @@ export interface ThreadSummary {
   readonly last_message_at: string;
   /**
    * The newest draft in the thread. The `drafts` view has one row per draft instead: there
-   * `draft_uuid` is that draft, `participants` its recipients, and `subject`, `snippet` and
+   * `draft_uuid` is that draft, and `recipients`, `subject`, `snippet`, `has_attachments` and
    * `last_message_at` are its own.
    */
   readonly draft_uuid: string | null;
