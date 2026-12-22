@@ -258,6 +258,39 @@ const settings = (): Schema =>
     SOURCE_KEYS,
   );
 
+const inboxFolder = choice("inbox", "archive", "spam", "trash");
+const person = object({
+  name: { ...string, description: "Empty when the message gave none." },
+  address: string,
+});
+const people = array(ref("InboxAddress"));
+const inboxAlias = object({ address: string, display_name: string });
+const threadSummary = {
+  uuid,
+  mailbox_uuid: uuid,
+  subject: string,
+  snippet: string,
+  participants: people,
+  recipients: people,
+  folder: inboxFolder,
+  unread_count: integer,
+  is_starred: boolean,
+  message_count: { ...integer, description: "Drafts are not counted." },
+  has_attachments: boolean,
+  last_message_at: time,
+  draft_uuid: nullable(uuid),
+  send_problem: { type: ["string", "null"], enum: ["failed", "unknown", "bounced", null] },
+};
+const draftFields = {
+  mailbox: uuid,
+  from: { ...string, description: "The mailbox's address or one of its aliases." },
+  to: people,
+  cc: people,
+  bcc: people,
+  subject: string,
+  html: string,
+};
+
 export const schemas = {
   Error: {
     ...object({ message: string, code: errorCode }),
@@ -1209,6 +1242,101 @@ export const schemas = {
     campaign: nullable(ref("BounceCampaign")),
   }),
   BounceCampaign: object({ id: integer, name: string }),
+  InboxAddress: person,
+  InboxMailbox: object({
+    uuid,
+    address: string,
+    display_name: string,
+    signature_html: string,
+    is_default: boolean,
+    catch_all_domain: {
+      ...nullable(string),
+      description: "The mailbox takes mail to every other address at this domain.",
+    },
+    aliases: array(inboxAlias),
+    unread_count: integer,
+    thread_count: integer,
+  }),
+  InboxMailboxInput: input({
+    address: string,
+    display_name: string,
+    signature_html: string,
+    is_default: boolean,
+    catch_all_domain: nullable(string),
+    aliases: array(inboxAlias),
+  }),
+  InboxThreadPage: object({
+    threads: array(object(threadSummary)),
+    next: { ...nullable(string), description: "The cursor for `before`; null on the last page." },
+  }),
+  InboxThread: object({ ...threadSummary, messages: array(ref("InboxMessage")) }),
+  InboxThreadsPatch: input(
+    {
+      uuids: { ...array(string), minItems: 1, maxItems: 200 },
+      read: { ...boolean, description: "false marks the newest received message unread." },
+      starred: boolean,
+      folder: inboxFolder,
+    },
+    ["uuids"],
+  ),
+  InboxMessage: object({
+    uuid,
+    thread_uuid: uuid,
+    mailbox_uuid: uuid,
+    direction: choice("inbound", "outbound"),
+    status: {
+      ...choice("received", "draft", "sending", "sent", "unknown", "failed", "bounced"),
+      description: "unknown: the server may have accepted it. It is never sent again by itself.",
+    },
+    status_detail: string,
+    refused: {
+      ...array(object({ address: string, reason: string })),
+      description: "Recipients the server refused while it accepted others.",
+    },
+    is_read: boolean,
+    from: ref("InboxAddress"),
+    to: people,
+    cc: people,
+    bcc: people,
+    reply_to: people,
+    delivered_to: string,
+    subject: string,
+    snippet: string,
+    message_at: time,
+    has_remote_images: boolean,
+    sender_check: choice("verified", "unverified", "unchecked"),
+    has_virus: boolean,
+    attachments: array(ref("InboxAttachment")),
+    resend_draft_uuid: nullable(uuid),
+  }),
+  InboxAttachment: object({ uuid, filename: string, content_type: string, size: integer }),
+  InboxDraftInput: input(
+    {
+      ...draftFields,
+      uuid: nullable(uuid),
+      reply_to_message: nullable(uuid),
+      forward_message: nullable(uuid),
+    },
+    Object.keys(draftFields),
+  ),
+  InboxDraftUpdate: {
+    ...input({ ...draftFields, revision: integer }, [...Object.keys(draftFields), "revision"]),
+    additionalProperties: true,
+  },
+  InboxDraftSend: object({
+    revision: integer,
+    attachments: { ...array(uuid), description: "The uuids of its attachments, in any order." },
+  }),
+  InboxDraft: object({
+    ...draftFields,
+    uuid,
+    thread_uuid: uuid,
+    revision: integer,
+    reply_to_message: nullable(uuid),
+    forward_message: nullable(uuid),
+    attachments: array(ref("InboxAttachment")),
+    updated_at: time,
+  }),
   AddressVerdict: {
     ...object({
       email: { ...string, description: "The input as given." },

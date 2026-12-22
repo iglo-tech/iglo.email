@@ -79,6 +79,40 @@ export const EXCLUDED_OPERATIONS = {
     "Maintenance: irreversible bulk delete of unconfirmed subscriptions.",
   deleteAnalytics: "Maintenance: irreversible delete of analytics history.",
 
+  // The inbox (D208) gets agent tools of its own in Phase 2, with an approval step before sending.
+  getInboxMailboxes: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  createInboxMailbox:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  updateInboxMailbox:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  deleteInboxMailbox:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxThreads: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  updateInboxThreads:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  deleteInboxThreads:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxThread: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  getInboxMessageDocument: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  getInboxMessageQuote: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  getInboxMessageRaw: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  resendInboxMessage:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxAttachment: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  createInboxDraft:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxDraft: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  updateInboxDraft:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  deleteInboxDraft:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  addInboxDraftAttachment:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  deleteInboxDraftAttachment:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  sendInboxDraft: "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxContacts: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+
   // Whole-settings replace: each key changes through updateSettingByKey, one at a time.
   updateSettings: "Replaces every setting at once; settings change one key at a time.",
 } satisfies Record<string, string>;

@@ -91,3 +91,26 @@ I built the control with `git archive 581128b75c2bb36f6ad580a398c95b3aa7e7bc34`,
 | 6 | 41 | 3.51 | 3.39 |
 
 Pooling all three runs per binary, the 900 transactional deliveries took 8.92 s on each (101/s). The 7,500 campaign deliveries took 7.50 s before and 7.32 s after (1,000 vs 1,025/s). The shorter pilot with 500 recipients per campaign had medians of 1,547 and 1,521/s respectively over three runs. There was no aggregate slowdown in the longer comparison. Shared host variation was considerable and the medians in the longer runs favored the control. This measurement cannot rule out a small regression or predict throughput during concurrent intake.
+
+# 1:1 sending and message rendering (B192c)
+
+## Existing sending
+
+B192c lets the emailer build a message before sending it and keeps the server's replies in the outcome, on the path every campaign and transactional message takes. The control is `git archive 3ecbd555` (B192a before this change), with a frozen install and the project's AOT build. The harness and its arguments are those of the end-to-end section above. Runs alternated on the same shared host, whose load average was 45 to 60 on 12 threads throughout, so the absolute rates are far below that section's. SHA-256 of the control was `c613f29d24c513762f6c61bad2a19701013235b942c26774bfd4b4ed6b888924` and of the candidate `6ec392dc990248c01338bd72dc368c0bf4cd032355cafbfd01a824bb023bd325`. The candidate predates the merge of `23b81002`, which changes inbox storage only.
+
+| Run order | Build | 300 transactional (s) | 2,500 campaign (s) |
+| ---: | --- | ---: | ---: |
+| 1 | after | 6.25 | 2.93 |
+| 2 | before | 9.53 | 6.04 |
+| 3 | before | 8.65 | 5.54 |
+| 4 | after | 6.63 | 5.36 |
+| 5 | after | 5.02 | 4.66 |
+| 6 | before | 8.08 | 5.43 |
+| 7 | before | 7.87 | 5.00 |
+| 8 | after | 6.68 | 6.53 |
+
+Over the four runs of each, 1,200 transactional messages took 34.13 s before and 24.58 s after, and 10,000 campaign messages 22.01 s before and 19.48 s after. Nothing in the change should make sending faster, so the difference is most likely the host's. The runs show no slowdown, but on a host this busy they cannot rule out a small one.
+
+## Rendering a message
+
+The document is built on the main thread when a message is opened. 2 MB of ordinary HTML took 170 to 320 ms. Floods of tags took at most about 75 ms, because a message with more than 200,000 tags is shown as text. The slowest input found, 2 MB of attributes that never close, took about 0.9 s.

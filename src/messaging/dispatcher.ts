@@ -16,6 +16,7 @@
 import type { Clock } from "@/clock";
 import { createEmailer, rootDomain } from "@/messaging/email";
 import type {
+  Composed,
   Dispatch,
   EmailerDispatch,
   Message,
@@ -83,6 +84,15 @@ export interface Sender {
    * it is transactional and takes the next start. Throws only from the hold check otherwise.
    */
   push(message: Message, delivery?: SenderDelivery): Dispatch;
+  /**
+   * Builds a 1:1 message without sending it (D208): the caller stores the bytes, then sends them as
+   * a transactional push. `copyAllowed` stands in for the project's own copy policy, whose
+   * subscriber blocklist does not apply to such mail. Undefined without a server to send it with.
+   */
+  compose(
+    message: Message,
+    copyAllowed: (address: string) => boolean,
+  ): Promise<Composed | undefined>;
   /** The SMTP settings test: a transactional start, waited for at most 10 s. */
   test(server: SMTPServer, message: Message, rootUrl: string): Dispatch;
   /**
@@ -616,6 +626,26 @@ export function createDispatcher(options: DispatcherOptions) {
         };
         const dispatch = emailer.push(message, push);
         return track(dispatch, slot);
+      },
+      async compose(message, copyAllowed) {
+        context.refuse();
+        const own = { ...pushContext(context.rootUrl()), copyAllowed };
+        const composed = await emailer.compose(message, own);
+        return (
+          composed && {
+            messageId: composed.messageId,
+            raw: composed.raw,
+            send() {
+              context.refuse();
+              return track(
+                composed.send({
+                  context: own,
+                  ...(startNow(member) ? undefined : { wait: transactionalWait(member) }),
+                }),
+              );
+            },
+          }
+        );
       },
       test(server, message, rootUrl) {
         context.refuse();

@@ -36,12 +36,11 @@ test("0041 roles upgrade on project start, repeated migration preserves custom r
       "/inbox/",
       "/api/instance/inbox/summary",
       "/api/instance/push/key",
-      "/api/instance/inbox/projects/main/threads",
-      "/api/inbox/threads",
       "/webhooks/service/ses/inbound",
     ]) {
       expect((await f.call(path.startsWith("/webhooks") ? "POST" : "GET", path)).status).toBe(404);
     }
+    expect((await f.call("GET", "/api/instance/inbox/projects/main/threads")).status).toBe(200);
     await f.close(true);
     const dir = projectDirectory(f.dataDir, "main");
     const db = openDatabase(dir);
@@ -112,17 +111,18 @@ test("project isolation and a cut delivery fails without recreating the deleted 
     expect(live.instance.heldElsewhere("other", "team@example.org", false)).toBe(false);
     expect(live.instance.heldElsewhere("main", "example.net", true)).toBe(true);
     expect(live.instance.heldElsewhere("main", "any@example.net", false)).toBe(false);
-    for (const path of [
-      "/api/instance/inbox/summary",
-      "/api/instance/push/key",
-      "/api/instance/inbox/projects/main/threads",
-    ]) {
+    for (const [path, answer] of [
+      ["/api/instance/inbox/summary", ""],
+      ["/api/instance/push/key", ""],
+      ["/api/instance/inbox/projects/main/threads", "invalid session"],
+    ] as const) {
       const onHost = (host: string) =>
         live.instance.dispatch(
           new Request("http://" + host + path, { headers: { host } }),
           "127.0.0.1",
         );
-      expect(await (await onHost("127.0.0.1")).text()).toBe("");
+      const own = await (await onHost("127.0.0.1")).text();
+      expect(answer ? own.includes(answer) : own === "").toBe(true);
       expect(await (await onHost("other.example.com")).text()).toContain("unknown endpoint");
     }
     await other.deliver(Buffer.from("Subject: test\r\n\r\nhello"), { mailbox });

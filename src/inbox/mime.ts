@@ -54,6 +54,7 @@ export function textOf(html: string) {
     .trim()
     .slice(0, MAX_BODY);
 }
+/** Without brackets, in its own spelling: other mail clients match ids case by case. */
 export function messageId(value = "") {
   return plain(value).replaceAll(/^<|>$/g, "").slice(0, 998);
 }

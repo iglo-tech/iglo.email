@@ -1,0 +1,79 @@
+// B192c: the message renderer without a browser: what it lets through, and SES's reply. The browser
+// proof is test/e2e/specs/inbox-document.e2e.js.
+import { expect, test } from "bun:test";
+// @ts-expect-error The corpus is plain JavaScript, shared with the Playwright specs.
+import { corpus } from "@/test/e2e/hostile-html.js";
+import { messageDocument, sanitizeFragment } from "@/inbox/render";
+import { sesAcceptance } from "@/inbox/ses";
+import { asBody } from "@/test/read-body";
+
+const none = () => undefined;
+const page = async (html: string, images = false, text = "") =>
+  messageDocument({ html, text, images, inline: none }).text();
+const body = (document: string) => document.slice(document.indexOf("<body>") + 6);
+const hostile = asBody<Array<string>>(Object.values(corpus).flat());
+const RUNS =
+  /^(?:script|iframe|frame|object|embed|base|meta|form|svg|math|link)(?: |$)| (?:on[a-z]+|srcdoc)=| \w+=\s*javascript:/i;
+/** Every element as a parser sees it: markup inside a style or a title is only text. */
+function elements(html: string) {
+  const found: Array<string> = [];
+  new HTMLRewriter()
+    .on("*", {
+      element(element) {
+        const attributes = [...element.attributes].map(
+          ([name, value]) => ` ${name}=${value.trimStart().slice(0, 11)}`,
+        );
+        found.push(element.tagName + attributes.join(""));
+      },
+    })
+    .transform(html);
+  return found;
+}
+const policy = (images: boolean) =>
+  messageDocument({ html: "<p>x</p>", text: "", images, inline: none }).headers.get(
+    "content-security-policy",
+  ) ?? "";
+const nonce = (value: string) => /'nonce-([^']+)'/.exec(value)?.[1];
+
+test("nothing that runs survives, and cleaning again changes nothing", async () => {
+  expect(hostile.length).toBeGreaterThan(20);
+  for (const html of hostile) {
+    for (const cleaned of [body(await page(html, true)), sanitizeFragment(html)]) {
+      expect(elements(cleaned).filter((element) => RUNS.test(element))).toEqual([]);
+    }
+    const once = sanitizeFragment(html);
+    expect(sanitizeFragment(once)).toBe(once);
+  }
+});
+
+test("the document's policy: its own script by nonce, a sandbox, images only when asked", async () => {
+  expect(policy(false)).toContain("sandbox allow-scripts");
+  expect(policy(false)).not.toContain("allow-same-origin");
+  expect(policy(false)).not.toContain("https:");
+  expect(policy(true)).toMatch(/img-src[^;]*https:/);
+  expect(nonce(policy(false))).toBeTruthy();
+  expect(nonce(policy(false))).not.toBe(nonce(policy(false)));
+});
+
+test("a flood of tags is shown as text, quickly", async () => {
+  const document = await page("<b>x".repeat(300_000), false, "x".repeat(300_000));
+  expect(body(document)).not.toContain("<b>");
+  expect(body(document)).toContain("xxx");
+});
+
+test("only an SES endpoint's reply names the id recipients see", () => {
+  const id = "0100018f1c2d3e4f-0a1b2c3d-1111-2222-3333-444455556666-000000";
+  const visible = (host: string, reply = `250 Ok ${id}`) =>
+    sesAcceptance(reply, host)?.visibleId ?? null;
+  expect(visible("email-smtp.us-east-1.amazonaws.com")).toBe(`<${id}@email.amazonses.com>`);
+  expect(visible("email-smtp.eu-west-1.amazonaws.com")).toBe(`<${id}@eu-west-1.amazonses.com>`);
+  expect(visible("EMAIL-SMTP-FIPS.us-west-2.amazonaws.com")).toBe(
+    `<${id}@us-west-2.amazonses.com>`,
+  );
+  expect(visible("vpce-0a1b-2c3d.email-smtp.eu-central-1.vpce.amazonaws.com")).toBe(
+    `<${id}@eu-central-1.amazonses.com>`,
+  );
+  expect(visible("smtp.example.com")).toBeNull();
+  expect(visible("email-smtp.eu-west-1.amazonaws.com.example.net")).toBeNull();
+  expect(visible("email-smtp.eu-west-1.amazonaws.com", "250 2.0.0 Queued")).toBeNull();
+});

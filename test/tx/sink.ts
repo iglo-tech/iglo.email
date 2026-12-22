@@ -13,7 +13,7 @@ export interface Captured {
  * `pauseMs` stops reading after each chunk: an SMTP server on a slow link. `discardData` keeps
  * no message text, so a memory measurement does not count the sink's own copy (B26). `hold` keeps a
  * matching message's final reply back, with its connection open, until `release()`: a send in SMTP
- * flight for as long as a test needs.
+ * flight for as long as a test needs. `reply` answers a message as a certain server would.
  */
 export async function startSink(
   options: {
@@ -22,6 +22,8 @@ export async function startSink(
     discardData?: boolean | undefined;
     clock?: Clock | undefined;
     hold?: ((to: Array<string>) => boolean) | undefined;
+    /** The final reply to a message; null closes the connection instead, after the whole message. */
+    reply?: ((message: Captured) => string | null) | undefined;
   } = {},
 ) {
   const messages: Array<Captured> = [];
@@ -54,7 +56,12 @@ export async function startSink(
               held.push({ message: current, socket });
             } else {
               messages.push(current);
-              socket.write("250 queued\r\n");
+              const reply = options.reply ? options.reply(current) : "250 queued";
+              if (reply === null) {
+                socket.destroy();
+              } else {
+                socket.write(`${reply}\r\n`);
+              }
             }
             current = { from: "", to: [], data: "" };
           } else if (!options.discardData) {

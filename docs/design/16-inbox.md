@@ -190,6 +190,10 @@ The store keeps original id spelling without angle brackets and folds case only 
 
 A separate unique identity digest covers the normalized id, Date, From and Subject. This finds repeats of a reused id even if the second copy has different transport headers. Mail with no id or only fallback headers uses the full source hash alone. Each recognized transport variant gets a replay key even when it matches an existing message. A second check in the write transaction resolves concurrent deliveries. The loser discards its own files.
 
+### As built (B192c)
+
+`In-Reply-To` and `References` go out as the parent message spelled them. A chain of more than 21 ids goes out as its first and latest 20; the draft keeps all of them. When an SES endpoint accepts a message, its reply names SES's own id, and the Message-ID recipients see is `<id@<region>.amazonses.com>`, or `<id@email.amazonses.com>` in us-east-1. Both the id and that Message-ID are stored with the message, so an answer to either joins the conversation. The region comes from the endpoint's host name (also for FIPS and VPC endpoints), and any other server keeps our Message-ID.
+
 ## 6. Sending 1:1 mail
 
 - **Identity:** any of the project's inbox addresses. A reply defaults to the address the message was delivered to, without a `+tag`, or to the mailbox's own address for catch-all mail.
@@ -202,6 +206,13 @@ A separate unique identity digest covers the normalized id, Date, From and Subje
 - **Limits:** 25 MB of attachments through the existing attachment budget, and the built message must stay under SES's 40 MB. A long `References` chain is cut to its first and latest ids.
 - No open or click tracking, no unsubscribe headers. While the restore hold is on, sending is refused with its reason.
 - Newsletters should use a subdomain (`news.example.com`) so campaigns do not affect the reputation of business mail.
+
+### As built (B192c)
+
+`createInboxSend` (`src/inbox/send.ts`) checks everything that can refuse a draft before `beginSend`: the hold, the revision and attachments the user saw (409), 1 to 50 recipients, the address policy, that the identity still belongs to the mailbox, room in the attachment budget (429), a mail server (503) and the size (413). The emailer's `compose` picks the server and builds the source, the store keeps it in the claiming transaction, and only then does the message go out. The stored source is the bytes sent, apart from a DKIM signature the transport adds.
+
+- A 4xx or 5xx reply to the message itself is `failed`, because the server answered that it did not take it. A connection that breaks after `DATA` without an answer is `unknown`. For campaigns, sequences and transactional mail both stay ambiguous, as before.
+- `claimSesNotice` (`src/inbox/ses.ts`) runs before a notice is routed to a project. It looks for SES's id, then ours. Send, Delivery and every other event confirms `sent`, which also settles an `unknown` message and teaches it SES's id. The region of the visible Message-ID is then the SNS topic's. A hard bounce or a `Reject` marks the message `bounced`; the push has the id `bounce:<message uuid>`, so a repeated notice adds none. A soft bounce or a complaint is claimed and changes nothing else.
 
 ## 7. HTTP API
 
@@ -234,6 +245,10 @@ The instance hands the request to that project's handler; the handler only ever 
 | `POST /import/imap`, `GET /import/jobs`, `GET /import/jobs/:uuid`, `DELETE /import/jobs/:uuid` | section 10 |
 
 Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `/api/instance/push/*`.
+
+### As built (B192c)
+
+`createInboxApi` registers one table of routes on both mounts. Reads need `inbox:get`; drafts, attachments, sending, "Send again" and `PATCH /threads` need `inbox:send`; mailbox changes and `DELETE /threads` need `inbox:manage`. Access is checked again after a body is read. An address another project holds is refused in the same synchronous turn as the write, so two projects cannot both claim it. Deletes of a mailbox, a draft or an attachment answer 204. Every answer is `no-store`. On the project mount `POST /mailboxes` always answers 403, and so does a `PUT` that names `aliases` or `catch_all_domain`, even unchanged. MCP offers none of these routes until Phase 2. The role editor lists the three permissions in a group of their own, and a new role starts without them.
 
 ## 8. One installed app, one push subscription
 
@@ -273,6 +288,16 @@ Email HTML is hostile. Independent layers, any one of which holds alone against 
 - **Attachments:** `Content-Disposition: attachment`, `nosniff`, `Content-Security-Policy: sandbox`, `application/octet-stream` for everything except images, PDF and plain text. Nothing is shown inline as HTML or SVG.
 - Senders' names, subjects and filenames are plain text everywhere, with control and bidirectional override characters removed.
 - The app itself is served with `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`.
+
+### As built (B192c)
+
+`src/inbox/render.ts` builds the document and the fragments for the composer.
+
+- Every `<` that is only text is written as `&lt;`, so removing one element can never join its neighbours into a tag. An unfinished comment or tag at the end of a message is dropped. A message with more than 200,000 tags is shown as its plain text.
+- `http:` and protocol-relative images are requested over `https:`; the policy allows nothing else.
+- Quoted history at the end of a message (`blockquote`, Gmail, Yahoo, Proton and Tutanota wrappers, `>` lines in plain text) is folded into a `<details>`.
+- Below 640 px fixed widths are released, so a newsletter made for a desktop fits a phone. HTML mail keeps a white page; plain text follows the reader's color scheme.
+- `test/e2e/specs/inbox-document.e2e.js` proves the layers in a real browser, on a real instance: nothing of the hostile corpus runs, nothing is requested without consent, and cookies, storage, the parent page and the API are out of reach. It repeats the check with the sanitizer alone and with the policy alone. One exception: the sandbox does not stop a frame from navigating itself, so only the sanitizer stops a `meta` refresh. It passes in Chromium, Firefox and WebKit (Playwright 1.64.1, `INBOX_BROWSERS=chromium,firefox,webkit`). A `SameSite=Lax` cookie is sent with the frame's own load in all three. Playwright's WebKit is not Safari itself.
 
 ## 10. One-off IMAP importer
 

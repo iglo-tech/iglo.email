@@ -1335,6 +1335,7 @@ export async function createProject(
       policy: addressPolicy,
       slug: options.slug,
       settings: services.settings,
+      attachments: budgets.attachments,
       instance: services.inbox,
     });
     const projectInbox = inbox;

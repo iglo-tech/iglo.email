@@ -5,6 +5,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SnsFetch } from "@/bounces/ses";
 import type { Clock } from "@/clock";
 import { openInstance } from "@/projects/instance";
 import { serveRouted } from "@/server/server";
@@ -37,7 +38,7 @@ export interface LifecycleFixture {
  */
 export async function openLifecycle(
   clock: Clock,
-  options: { dataDir?: string; before?: (dataDir: string) => void } = {},
+  options: { dataDir?: string; before?: (dataDir: string) => void; snsFetch?: SnsFetch } = {},
 ): Promise<LifecycleFixture> {
   const admin = await adminCredentials();
   const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "iglo-email-b149a-")));
@@ -48,6 +49,7 @@ export async function openLifecycle(
       rootUrl: `http://${PRIMARY}`,
       listen: { host: PRIMARY, port: 0 },
       seed: { admin: { user: admin.user, password: admin.password } },
+      ...(options.snsFetch ? { snsFetch: options.snsFetch } : undefined),
     },
     clock,
   );

@@ -44,6 +44,7 @@ const refused = new Map<number, string>([
   [406, "Refused, without a retry."],
   [409, "Conflict."],
   [413, "Too large."],
+  [415, "Not the media type this route takes."],
   [422, "The result is too large for this read."],
   [429, "Too many requests."],
   [499, "The client closed the request before the answer."],
@@ -139,6 +140,7 @@ function build(operation: Operation) {
       : {}),
     responses: {
       ...(content ? { 200: { description: "OK", content } } : {}),
+      ...(operation.empty ? { 204: { description: "Done." } } : {}),
       ...Object.fromEntries(
         statusesOf(operation).map((status) => [
           status,

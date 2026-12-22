@@ -175,6 +175,12 @@ export const differences: Array<Difference> = [
     applies: ["/api/roles"],
   },
   {
+    area: "Inbox and 1:1 mail (B192c, D208)",
+    summary:
+      "listmonk has no inbox: every /api/inbox route is native. A 1:1 message passes the address policy but not the subscriber's status, runs no template and is never tracked, retried or listed under /api/sends. Its bounces and complaints stay on the message: they add no bounce record and change no subscriber.",
+    applies: ["/api/inbox", "GET /api/bounces"],
+  },
+  {
     area: "Assigned-role deletion",
     summary:
       "Reject deletion of roles assigned as either user or list roles with 400 cantDeleteRole.",

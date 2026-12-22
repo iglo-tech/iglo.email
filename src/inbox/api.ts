@@ -1,11 +1,30 @@
 import type { App } from "@/app";
+import { MAX_RAW, normalize } from "@/inbox/mime";
+import { messageDocument, sanitizeFragment, textFragment } from "@/inbox/render";
+import { createInboxSend } from "@/inbox/send";
 import type { InboxStore } from "@/inbox/store";
+import type {
+  Address,
+  Alias,
+  DraftCreate,
+  DraftFields,
+  Folder,
+  MailboxInput,
+  PushPayload,
+  ThreadQuery,
+  ThreadsPatch,
+  View,
+} from "@/inbox/types";
+import type { Sender } from "@/messaging/dispatcher";
+import type { RequestContext } from "@/server/context";
+import { HttpError, ok } from "@/server/response";
+import { Router } from "@/server/router";
+import { bindJSON } from "@/server/validation";
+import { sanitizeEmail } from "@/subscribers/email";
+import type { ByteGate } from "@/tx/gate";
 import type { Authentication } from "@/users/auth";
 import type { InstanceAuth } from "@/users/instance-auth";
 import type { AddressPolicy } from "@/validation/policy";
-import type { Sender } from "@/messaging/dispatcher";
-import type { Router } from "@/server/router";
-import type { PushPayload } from "@/inbox/types";
 
 export interface InstanceAccess {
   auth(): InstanceAuth;
@@ -14,7 +33,277 @@ export interface InstanceAccess {
   push: (payload: PushPayload) => void;
 }
 
-export function createInboxApi(_options: {
+const FOLDERS = ["inbox", "archive", "spam", "trash"] as const satisfies ReadonlyArray<Folder>;
+const VIEWS = [...FOLDERS, "sent", "drafts", "starred"] as const satisfies ReadonlyArray<View>;
+type Writable<T> = { -readonly [Key in keyof T]: T[Key] };
+const oneOf = <T extends string>(values: ReadonlyArray<T>, value: string): value is T =>
+  values.some((item) => item === value);
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const MAX_FILE = 25 * 1024 * 1024;
+/** Room for the multipart boundaries and part headers around the file. */
+const MAX_UPLOAD = MAX_FILE + 64 * 1024;
+/** The body, the parsed form and the file written from it. */
+const UPLOAD_COPIES = 3;
+/** The stored bytes, their base64 text and the document around it. */
+const DOCUMENT_COPIES = 5;
+const MAX_HTML = 4 * 1024 * 1024;
+const MAX_LISTED = 500;
+/** 10 MB of inline images as `data:` text. One image used often counts each time. */
+const MAX_INLINE_TEXT = 14 * 1024 * 1024;
+const SHOWN_TYPES = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp)|application\/pdf|text\/plain)$/;
+
+type Fields = ReadonlyMap<string, unknown>;
+const invalid = (name: string) => new HttpError(400, `Invalid ${name}`);
+function record(value: unknown, name = "request body"): Fields {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw invalid(name);
+  }
+  return new Map(Object.entries(value));
+}
+function text(fields: Fields, name: string, limit: number) {
+  const value = fields.get(name);
+  if (typeof value !== "string") {
+    throw invalid(name);
+  }
+  if (value.length > limit) {
+    throw new HttpError(413, `${name} is too long`);
+  }
+  return value;
+}
+function optional<T>(fields: Fields, name: string, read: () => T): T | undefined {
+  return fields.get(name) === undefined || fields.get(name) === null ? undefined : read();
+}
+function flag(fields: Fields, name: string) {
+  const value = fields.get(name);
+  if (typeof value !== "boolean") {
+    throw invalid(name);
+  }
+  return value;
+}
+function list(fields: Fields, name: string, limit: number): Array<unknown> {
+  const value = fields.get(name);
+  if (!Array.isArray(value) || value.length > limit) {
+    throw invalid(name);
+  }
+  return value;
+}
+const people = (fields: Fields, name: string): Array<Address> =>
+  list(fields, name, MAX_LISTED).map((item) => {
+    const person = record(item, name);
+    return { name: text(person, "name", 512), address: text(person, "address", 512) };
+  });
+const uuids = (fields: Fields, name = "uuids", limit = 200) =>
+  list(fields, name, limit).map((value) => {
+    if (typeof value !== "string") {
+      throw invalid(name);
+    }
+    return value;
+  });
+function revisionOf(fields: Fields) {
+  const revision = fields.get("revision");
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
+    throw invalid("revision");
+  }
+  return revision;
+}
+
+function draftFields(fields: Fields): DraftFields {
+  return {
+    mailbox: text(fields, "mailbox", 64),
+    from: text(fields, "from", 512),
+    to: people(fields, "to"),
+    cc: people(fields, "cc"),
+    bcc: people(fields, "bcc"),
+    subject: text(fields, "subject", 2000),
+    html: sanitizeFragment(text(fields, "html", MAX_HTML)),
+  };
+}
+function draftCreate(fields: Fields): DraftCreate {
+  const uuid = optional(fields, "uuid", () => text(fields, "uuid", 64));
+  if (uuid !== undefined && !UUID.test(uuid)) {
+    throw invalid("uuid");
+  }
+  const reply = optional(fields, "reply_to_message", () => text(fields, "reply_to_message", 64));
+  const forward = optional(fields, "forward_message", () => text(fields, "forward_message", 64));
+  const draft: Writable<DraftCreate> = draftFields(fields);
+  if (uuid !== undefined) {
+    draft.uuid = uuid;
+  }
+  if (reply !== undefined) {
+    draft.reply_to_message = reply;
+  }
+  if (forward !== undefined) {
+    draft.forward_message = forward;
+  }
+  return draft;
+}
+function fullAddress(value: string) {
+  const address = sanitizeEmail(normalize(value));
+  if (!address) {
+    throw new HttpError(400, "Enter a full email address.");
+  }
+  return address;
+}
+function mailboxInput(fields: Fields): MailboxInput {
+  const input: Writable<MailboxInput> = {};
+  if (fields.get("address") !== undefined) {
+    input.address = fullAddress(text(fields, "address", 512));
+  }
+  if (fields.get("display_name") !== undefined) {
+    input.display_name = text(fields, "display_name", 512);
+  }
+  if (fields.get("signature_html") !== undefined) {
+    input.signature_html = sanitizeFragment(text(fields, "signature_html", MAX_HTML));
+  }
+  if (fields.get("is_default") !== undefined) {
+    input.is_default = flag(fields, "is_default");
+  }
+  if (fields.get("catch_all_domain") !== undefined) {
+    const domain =
+      fields.get("catch_all_domain") === null
+        ? ""
+        : normalize(text(fields, "catch_all_domain", 255));
+    if (domain && !sanitizeEmail("x@" + domain)) {
+      throw invalid("catch_all_domain");
+    }
+    input.catch_all_domain = domain || null;
+  }
+  if (fields.get("aliases") !== undefined) {
+    input.aliases = list(fields, "aliases", MAX_LISTED).map((item): Alias => {
+      const alias = record(item, "aliases");
+      return {
+        address: fullAddress(text(alias, "address", 512)),
+        display_name: text(alias, "display_name", 512),
+      };
+    });
+  }
+  return input;
+}
+function threadsPatch(fields: Fields): ThreadsPatch {
+  const patch: Writable<ThreadsPatch> = { uuids: uuids(fields) };
+  if (fields.has("folder")) {
+    const folder = text(fields, "folder", 16);
+    if (!oneOf(FOLDERS, folder)) {
+      throw invalid("folder");
+    }
+    patch.folder = folder;
+  }
+  if (fields.has("read")) {
+    patch.read = flag(fields, "read");
+  }
+  if (fields.has("starred")) {
+    patch.starred = flag(fields, "starred");
+  }
+  return patch;
+}
+function limitOf(query: URLSearchParams) {
+  const value = query.get("limit");
+  if (value !== null && !/^\d{1,3}$/.test(value)) {
+    throw invalid("limit");
+  }
+  return value === null ? undefined : Number(value);
+}
+function threadQuery(params: URLSearchParams): ThreadQuery {
+  const query: Writable<ThreadQuery> = {};
+  const view = params.get("view");
+  if (view) {
+    if (!oneOf(VIEWS, view)) {
+      throw invalid("view");
+    }
+    query.view = view;
+  }
+  const limit = limitOf(params);
+  if (limit !== undefined) {
+    query.limit = limit;
+  }
+  for (const name of ["mailbox", "q", "before"] as const) {
+    const value = params.get(name);
+    if (value) {
+      query[name] = value;
+    }
+  }
+  return query;
+}
+
+/** One file for saving, never for showing: whatever it is, it is not a page of this origin. */
+function download(
+  body: ReadableStream,
+  file: { filename: string; content_type: string; size?: number },
+) {
+  const ascii = file.filename.replaceAll(/[^ -~]|["\\%]/g, "_");
+  const encoded = encodeURIComponent(file.filename.toWellFormed()).replaceAll(
+    /['()*]/g,
+    (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase(),
+  );
+  const headers = new Headers({
+    "Content-Type": SHOWN_TYPES.test(file.content_type)
+      ? file.content_type
+      : "application/octet-stream",
+    "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`,
+    "Content-Security-Policy": "sandbox",
+  });
+  if (file.size !== undefined) {
+    headers.set("Content-Length", String(file.size));
+  }
+  return new Response(body, { headers });
+}
+
+async function uploadedFile(request: Request) {
+  const type = request.headers.get("content-type") ?? "";
+  if (type.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") {
+    throw new HttpError(415);
+  }
+  let size = 0;
+  const bounded = request.body?.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.length;
+        if (size > MAX_UPLOAD) {
+          controller.error(new Error("Upload too large"));
+        } else {
+          controller.enqueue(chunk);
+        }
+      },
+    }),
+  );
+  let form: FormData;
+  try {
+    form = await new Response(bounded ?? null, { headers: { "content-type": type } }).formData();
+  } catch {
+    throw new HttpError(size > MAX_UPLOAD ? 413 : 400);
+  }
+  const file = form.get("file");
+  if (!file || typeof file === "string") {
+    throw new HttpError(400, "Choose a file.");
+  }
+  return file;
+}
+
+type Permission = "inbox:get" | "inbox:send" | "inbox:manage";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+interface Call extends Pick<RequestContext, "request" | "params"> {
+  readonly query: URLSearchParams;
+  /** Whether the instance session asks: only it decides which addresses receive mail. */
+  readonly instance: boolean;
+  /** The JSON body. Reading it takes time, so the caller's access is checked again after it. */
+  json(): Promise<Fields>;
+  recheck(): void;
+}
+
+const param = (call: Call, name = "uuid") => call.params[name] ?? "";
+function found<T>(value: T | null): T {
+  if (value === null) {
+    throw new HttpError(404);
+  }
+  return value;
+}
+
+/**
+ * The inbox API (docs/design/16-inbox.md, section 7): one set of handlers, on the project's router
+ * under `/api/inbox` and, for the instance's app, under `/api/instance/inbox/projects/<slug>`. The
+ * returned function answers the second.
+ */
+export function createInboxApi(options: {
   app: App;
   store: InboxStore;
   slug: string;
@@ -22,7 +311,297 @@ export function createInboxApi(_options: {
   auth: Authentication;
   policy: AddressPolicy;
   sender: Sender;
+  attachments: ByteGate;
   instance: InstanceAccess | undefined;
 }) {
-  return async (_request: Request, _peer: string) => new Response(null, { status: 404 });
+  const { app, store, auth, attachments, instance } = options;
+  const send = createInboxSend(options);
+  const instanceRouter = new Router();
+
+  function saveMailbox(input: MailboxInput, uuid?: string) {
+    // The check and the write share one synchronous turn: of two projects asking for an address at
+    // once, the second finds it held.
+    const addresses = [input.address, ...(input.aliases ?? []).map((alias) => alias.address)];
+    if (
+      addresses.some((address) => address && instance?.heldElsewhere(address, false)) ||
+      (input.catch_all_domain && instance?.heldElsewhere(input.catch_all_domain, true))
+    ) {
+      throw new HttpError(409, "Another project already receives mail for this address.");
+    }
+    const saved = store.saveMailbox(input, uuid);
+    if (input.address || input.aliases || input.catch_all_domain) {
+      instance?.addressesChanged();
+    }
+    return saved;
+  }
+
+  /** The inline images of a message, by Content-ID, as `data:` URLs. */
+  async function inlineImages(uuid: string) {
+    const embedded = store.attachments(uuid).filter((part) => part.disposition === "embedded");
+    const size = embedded.reduce((sum, part) => sum + part.size, 0);
+    const held = size ? await attachments.acquire(size * DOCUMENT_COPIES) : null;
+    const images = new Map<string, string>();
+    try {
+      // Without room for them the message still opens; its images show again on the next load.
+      for (const part of held ? embedded : []) {
+        const bytes = await new Response(store.attachment(part.uuid).stream).bytes();
+        images.set(part.content_id, `data:${part.content_type};base64,${bytes.toBase64()}`);
+      }
+    } finally {
+      held?.release();
+    }
+    let left = MAX_INLINE_TEXT;
+    return (cid: string) => {
+      const image = images.get(cid);
+      if (!image || image.length > left) {
+        return undefined;
+      }
+      left -= image.length;
+      return image;
+    };
+  }
+
+  const routes: Array<[Method, string, Permission, (call: Call) => Promise<Response> | Response]> =
+    [
+      ["GET", "/mailboxes", "inbox:get", () => ok(store.mailboxes())],
+      [
+        "POST",
+        "/mailboxes",
+        "inbox:manage",
+        async (call) => {
+          if (!call.instance) {
+            throw new HttpError(403, "Mailboxes are added in the instance's inbox.");
+          }
+          const input = mailboxInput(await call.json());
+          if (!input.address) {
+            throw invalid("address");
+          }
+          return ok(saveMailbox(input));
+        },
+      ],
+      [
+        "PUT",
+        "/mailboxes/:uuid",
+        "inbox:manage",
+        async (call) => {
+          const input = mailboxInput(await call.json());
+          if (
+            !call.instance &&
+            (input.aliases !== undefined || input.catch_all_domain !== undefined)
+          ) {
+            throw new HttpError(403, "Receiving addresses are changed in the instance's inbox.");
+          }
+          return ok(saveMailbox(input, param(call)));
+        },
+      ],
+      [
+        "DELETE",
+        "/mailboxes/:uuid",
+        "inbox:manage",
+        async (call) => {
+          await store.deleteMailbox(param(call), call.query.get("delete_mail") === "true");
+          return new Response(null, { status: 204 });
+        },
+      ],
+      ["GET", "/threads", "inbox:get", (call) => ok(store.threads(threadQuery(call.query)))],
+      ["GET", "/threads/:uuid", "inbox:get", (call) => ok(found(store.thread(param(call))))],
+      [
+        "PATCH",
+        "/threads",
+        "inbox:send",
+        async (call) => ok(store.patch(threadsPatch(await call.json()))),
+      ],
+      [
+        "DELETE",
+        "/threads",
+        "inbox:manage",
+        async (call) => ok(await store.deleteThreads(uuids(await call.json()))),
+      ],
+      [
+        "GET",
+        "/messages/:uuid/document",
+        "inbox:get",
+        async (call) => {
+          const uuid = param(call);
+          const { html_body: html, text_body: text } = store.body(uuid);
+          const inline = await inlineImages(uuid);
+          const images = call.query.get("images") === "1";
+          return messageDocument({ html, text, images, inline });
+        },
+      ],
+      [
+        "GET",
+        "/messages/:uuid/quote",
+        "inbox:get",
+        (call) => {
+          const body = store.body(param(call));
+          return ok({
+            html: body.html_body ? sanitizeFragment(body.html_body) : textFragment(body.text_body),
+          });
+        },
+      ],
+      [
+        "GET",
+        "/messages/:uuid/raw",
+        "inbox:get",
+        (call) =>
+          download(store.raw(param(call)), {
+            filename: "message.eml",
+            content_type: "message/rfc822",
+          }),
+      ],
+      [
+        "POST",
+        "/messages/:uuid/resend",
+        "inbox:send",
+        async (call) => ok(await store.resend(param(call))),
+      ],
+      [
+        "GET",
+        "/attachments/:uuid",
+        "inbox:get",
+        (call) => {
+          const { stream, ...file } = store.attachment(param(call));
+          return download(stream, file);
+        },
+      ],
+      [
+        "POST",
+        "/drafts",
+        "inbox:send",
+        async (call) => ok(await store.createDraft(draftCreate(await call.json()))),
+      ],
+      ["GET", "/drafts/:uuid", "inbox:get", (call) => ok(store.draft(param(call)))],
+      [
+        "PUT",
+        "/drafts/:uuid",
+        "inbox:send",
+        async (call) => {
+          const fields = await call.json();
+          return ok(
+            store.updateDraft(param(call), {
+              ...draftFields(fields),
+              revision: revisionOf(fields),
+            }),
+          );
+        },
+      ],
+      [
+        "DELETE",
+        "/drafts/:uuid",
+        "inbox:send",
+        async (call) => {
+          await store.deleteDraft(param(call));
+          return new Response(null, { status: 204 });
+        },
+      ],
+      [
+        "POST",
+        "/drafts/:uuid/attachments",
+        "inbox:send",
+        async (call) => {
+          store.draft(param(call));
+          const declared = Number(call.request.headers.get("content-length"));
+          if (declared > MAX_UPLOAD) {
+            throw new HttpError(413);
+          }
+          const held = await attachments.acquire((declared || MAX_UPLOAD) * UPLOAD_COPIES);
+          if (!held) {
+            throw new HttpError(429, "Too many attachments are being added. Try again.");
+          }
+          try {
+            const file = await uploadedFile(call.request);
+            const bytes = await file.bytes();
+            call.recheck();
+            return ok(
+              await store.addAttachment(
+                param(call),
+                file.name.slice(0, 512) || "attachment",
+                file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream",
+                bytes,
+              ),
+            );
+          } finally {
+            held.release();
+          }
+        },
+      ],
+      [
+        "DELETE",
+        "/drafts/:uuid/attachments/:attachment",
+        "inbox:send",
+        async (call) => {
+          await store.deleteAttachment(param(call), param(call, "attachment"));
+          return new Response(null, { status: 204 });
+        },
+      ],
+      [
+        "POST",
+        "/drafts/:uuid/send",
+        "inbox:send",
+        async (call) =>
+          ok(
+            await send(param(call), async () => {
+              const fields = await call.json();
+              return {
+                revision: revisionOf(fields),
+                attachments: uuids(fields, "attachments", 512),
+              };
+            }),
+          ),
+      ],
+      [
+        "GET",
+        "/contacts",
+        "inbox:get",
+        (call) =>
+          ok(
+            store.contacts(
+              call.query.get("q") ?? "",
+              call.query.get("mailbox") || undefined,
+              limitOf(call.query),
+            ),
+          ),
+      ],
+    ];
+
+  for (const [method, path, permission, handler] of routes) {
+    const answer = async (context: RequestContext, recheck: () => void, mounted: boolean) => {
+      const response = await handler({
+        request: context.request,
+        params: context.params,
+        query: context.url.searchParams,
+        instance: mounted,
+        recheck,
+        async json() {
+          if (Number(context.request.headers.get("content-length")) > MAX_RAW) {
+            throw new HttpError(413);
+          }
+          const body = record(await bindJSON(context.request));
+          recheck();
+          return body;
+        },
+      });
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    };
+    options.router.route(
+      method,
+      "/api/inbox" + path,
+      (context) => answer(context, () => auth.revalidate(context, permission), false),
+      auth.middleware(permission),
+    );
+    if (instance) {
+      instanceRouter.route(
+        method,
+        `/api/instance/inbox/projects/${options.slug}${path}`,
+        (context) => answer(context, () => void instance.auth().authorize(context.request), true),
+      );
+    }
+  }
+  instanceRouter.use((context, next) => {
+    instance?.auth().authorize(context.request);
+    return next();
+  });
+  return (request: Request, peer: string) => instanceRouter.handle(app, request, peer);
 }

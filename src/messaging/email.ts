@@ -1,5 +1,6 @@
 // SMTP messenger adapted from listmonk internal/messenger/email/email.go and models/messages.go at 6fcd95f.
 import nodemailer from "nodemailer";
+import MailComposer from "nodemailer/lib/mail-composer";
 import { createConnection, isIP } from "node:net";
 import type { Socket } from "node:net";
 import type { Clock } from "@/clock";
@@ -31,6 +32,10 @@ export interface SMTPServer {
 }
 /** Extra message headers by name; a repeated name carries several values. */
 export type MessageHeaders = Record<string, string | Array<string>>;
+export interface NamedAddress {
+  readonly name: string;
+  readonly address: string;
+}
 export interface Message {
   from: string;
   to: Array<string>;
@@ -49,6 +54,17 @@ export interface Message {
   }>;
   messageId?: string;
   messenger?: string;
+  /**
+   * A 1:1 message's mailboxes, already parsed (D208). They are the message's From, To, Cc and Bcc
+   * and its envelope, whatever `email_headers` says: header text is split on commas, which would
+   * break a name such as "Kowalski, Jan". A server's Cc and Bcc apply only where these name none.
+   */
+  mailboxes?: {
+    readonly from: NamedAddress;
+    readonly to: ReadonlyArray<NamedAddress>;
+    readonly cc: ReadonlyArray<NamedAddress>;
+    readonly bcc: ReadonlyArray<NamedAddress>;
+  };
 }
 export type Outcome = {
   messageId: string;
@@ -57,7 +73,23 @@ export type Outcome = {
   accepted: Array<string>;
   rejected: Array<string>;
   retry?: "transient";
+  /**
+   * The server's final reply: the acceptance, the refusal of the login or of every recipient, or,
+   * with `ambiguous`, a 4xx or 5xx to the message itself.
+   */
+  reply?: string;
+  /** The host of the server that accepted the message. */
+  host?: string;
+  /** Recipients refused by an accepted message, with the server's reply to each. */
+  refusals?: Array<{ address: string; reply: string }>;
 };
+/** A message built before it is sent, so its exact bytes can be stored first (D208). */
+export interface Composed<T extends Dispatch = Dispatch, A extends Array<unknown> = []> {
+  readonly messageId: string;
+  /** The bytes that go out, except a DKIM signature the transport adds. Bcc is not among them. */
+  readonly raw: Uint8Array;
+  send(...args: A): T;
+}
 export interface Dispatch {
   messageId: string;
   result: Promise<Outcome>;
@@ -299,15 +331,16 @@ function build(
           })
           .join(",")
       : undefined;
-  const cc = filtered(headers.get("cc")?.value);
+  const own = input.mailboxes;
+  const cc = own?.cc.length ? undefined : filtered(headers.get("cc")?.value);
   headers.delete("cc");
-  const bcc = filtered(headers.get("bcc")?.value);
+  const bcc = own?.bcc.length ? undefined : filtered(headers.get("bcc")?.value);
   headers.delete("bcc");
   headers.delete("message-id");
-  const from = headers.get("from")?.value ?? input.from;
-  const to = headers.get("to")?.value ?? [...input.to];
-  const subject = headers.get("subject")?.value ?? input.subject;
-  const date = headers.get("date")?.value ?? now;
+  const from = own ? { ...own.from } : (headers.get("from")?.value ?? input.from);
+  const to = own ? own.to.map((a) => ({ ...a })) : (headers.get("to")?.value ?? [...input.to]);
+  const subject = own ? input.subject : (headers.get("subject")?.value ?? input.subject);
+  const date = own ? now : (headers.get("date")?.value ?? now);
   for (const field of [
     "from",
     "to",
@@ -339,10 +372,13 @@ function build(
   // Nodemailer 10 supports explicit address objects here. The separately pinned
   // @types/nodemailer 8 envelope type omits them. Keep this adapter at the SDK
   // boundary so an already parsed mailbox cannot be expanded as an address list.
+  const named = own
+    ? new Set([...own.to, ...own.cc, ...own.bcc].map(({ address }) => address))
+    : input.to;
   const envelope = {
     from: one(returnPath || input.from),
     to: [
-      ...input.to.map(one),
+      ...Array.from(named, one),
       ...(cc ? cc.split(",").map((value) => one(trimSpace(value))) : []),
       ...(bcc ? bcc.split(",").map((value) => one(trimSpace(value))) : []),
     ],
@@ -353,8 +389,8 @@ function build(
     subject,
     messageId: id,
     date,
-    ...(cc ? { cc } : {}),
-    ...(bcc ? { bcc } : {}),
+    ...(own?.cc.length ? { cc: own.cc.map((a) => ({ ...a })) } : cc ? { cc } : {}),
+    ...(own?.bcc.length ? { bcc: own.bcc.map((a) => ({ ...a })) } : bcc ? { bcc } : {}),
     envelope,
     ...(input.contentType === "plain"
       ? { text: Buffer.from(input.body) }
@@ -536,6 +572,7 @@ export function createEmailer(options: {
     delivery: PushDelivery,
     temporary = false,
     startedAt = options.clock.now().getTime(),
+    built?: { envelope: ReturnType<typeof build>["envelope"]; raw: Buffer; messageId: string },
   ): EmailerDispatch {
     const { context } = delivery;
     const copies = delivery.copies ?? true;
@@ -569,16 +606,18 @@ export function createEmailer(options: {
     if (!server || !validServer(server) || !/^<[^<>\s@]+@[^<>\s@]+>$/.test(messageId)) {
       return local();
     }
-    let data: ReturnType<typeof build>;
+    let data: ReturnType<typeof build> | NonNullable<typeof built>;
     try {
-      data = build(
-        server,
-        message,
-        messageId,
-        options.clock.now(),
-        (address) => context.copyAllowed(address),
-        copies,
-      );
+      data =
+        built ??
+        build(
+          server,
+          message,
+          messageId,
+          options.clock.now(),
+          (address) => context.copyAllowed(address),
+          copies,
+        );
     } catch {
       return local();
     }
@@ -697,7 +736,14 @@ export function createEmailer(options: {
           queuedPool.active++;
           // The executor turns a synchronous throw from the transport into a rejection, so
           // nothing after the hand-off to a pool can throw out of `push`.
-          void new Promise<{ accepted: Array<unknown>; rejected: Array<unknown> }>((resolve) => {
+          void new Promise<{
+            accepted: Array<unknown>;
+            rejected: Array<unknown>;
+            rejectedErrors?:
+              | Array<{ recipient?: string | undefined; response?: string | undefined }>
+              | undefined;
+            response: string;
+          }>((resolve) => {
             resolve(queuedPool.transport.sendMail(data));
           })
             .then((info) =>
@@ -707,6 +753,16 @@ export function createEmailer(options: {
                 stage: "smtp-complete",
                 accepted: info.accepted.map(String),
                 rejected: info.rejected.map(String),
+                reply: info.response,
+                host: server.host,
+                ...(info.rejectedErrors?.length
+                  ? {
+                      refusals: info.rejectedErrors.map((error) => ({
+                        address: error.recipient ?? "",
+                        reply: error.response ?? "",
+                      })),
+                    }
+                  : {}),
               }),
             )
             .catch((error: unknown) => {
@@ -744,6 +800,7 @@ export function createEmailer(options: {
                   stage: "setup",
                   accepted: [],
                   rejected: [],
+                  ...(e.response ? { reply: e.response } : {}),
                   ...(e.ownerConnectRefused ||
                   (e.command?.startsWith("AUTH ") &&
                     e.responseCode &&
@@ -774,6 +831,7 @@ export function createEmailer(options: {
                   stage: "recipients",
                   accepted: [],
                   rejected,
+                  reply: e.rejectedErrors.map((r) => r.response).join("; "),
                   ...(e.rejectedErrors.some(
                     (r) => r.responseCode !== undefined && r.responseCode < 500,
                   )
@@ -799,6 +857,9 @@ export function createEmailer(options: {
                   stage: rejected.length ? "recipients" : "unknown",
                   accepted: [],
                   rejected,
+                  ...(e.command === "DATA" && e.responseCode && e.responseCode >= 400
+                    ? { reply: e.response ?? "" }
+                    : {}),
                 });
               }
             });
@@ -832,9 +893,9 @@ export function createEmailer(options: {
    */
   function push(message: Message, delivery: PushDelivery): EmailerDispatch {
     const startedAt = options.clock.now().getTime();
-    if (closed) {
-      return dispatch(undefined, message, delivery, false, startedAt);
-    }
+    return dispatch(closed ? undefined : choose(message), message, delivery, false, startedAt);
+  }
+  function choose(message: Message): SMTPServer | undefined {
     const servers = structuredClone(options.smtp()).filter((s) => s.enabled);
     reconcile(servers);
     let bucket =
@@ -855,10 +916,44 @@ export function createEmailer(options: {
       bucket = exact.length ? exact : domains.length ? domains : bucket;
     }
     const index = bucket.length ? selection(bucket.length) : -1;
-    return dispatch(bucket[index], message, delivery, false, startedAt);
+    return bucket[index];
+  }
+  /**
+   * Picks the server and builds the message now, to be sent later. Undefined when no server can take
+   * it; throws when the message cannot be built.
+   */
+  async function compose(
+    message: Message,
+    context: PushContext,
+  ): Promise<Composed<EmailerDispatch, [PushDelivery]> | undefined> {
+    const server = closed ? undefined : choose(message);
+    if (!server || !validServer(server)) {
+      return undefined;
+    }
+    const messageId = message.messageId ?? `<${id()}@${context.domain}>`;
+    const data = build(
+      server,
+      message,
+      messageId,
+      options.clock.now(),
+      (address) => context.copyAllowed(address),
+      true,
+    );
+    const raw = await new MailComposer({ ...data, newline: "windows" }).compile().build();
+    return {
+      messageId,
+      raw,
+      send: (delivery) =>
+        dispatch(server, { ...message, messageId }, delivery, false, undefined, {
+          envelope: data.envelope,
+          raw,
+          messageId,
+        }),
+    };
   }
   return {
     push,
+    compose,
     /** The SMTP settings test: a temporary pool for `server`, with Cc/Bcc kept. */
     test: (server: SMTPServer, message: Message, delivery: PushDelivery) => {
       const startedAt = options.clock.now().getTime();
