@@ -222,7 +222,7 @@ export function intakeStore(
           now.toISOString(),
         );
     },
-    record(row: Row, route: Routing, push: PushPayload | null) {
+    record(row: Row, route: Routing, push: PushPayload | null, regroup: boolean) {
       const now = clock.now();
       return writeTransaction(db, () => {
         // A signed envelope may have replaced the sweep during the project commit.
@@ -240,18 +240,20 @@ export function intakeStore(
           mergeRecipients(route, routing(merged).remaining);
         }
         db.run(
-          `UPDATE inbox_intake SET recipients_json=?,state=?,updated_at=?,error='' WHERE id=?`,
+          `UPDATE inbox_intake SET recipients_json=?,state=?,updated_at=?,error='',
+            lease_until=CASE WHEN ? THEN NULL ELSE lease_until END WHERE id=?`,
           [
             JSON.stringify(route),
             route.remaining.length ? "pending" : "delivered",
             now.toISOString(),
+            regroup ? 1 : 0,
             row.id,
           ],
         );
         if (push) {
           enqueuePush(db, push, now);
         }
-        return current;
+        return current && !regroup;
       });
     },
     hold(row: Row, route: Routing, from: Address, subject: string, ready: boolean) {

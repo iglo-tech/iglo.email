@@ -46,6 +46,41 @@ test("a mailbox saved between the first lookup and the unrouted commit gets its 
   expect(unread("alpha")).toBe(1);
 });
 
+test("an alias moving to another project during a grouped delivery gets one copy there", async () => {
+  const alpha = f.project("alpha");
+  const main = f.project();
+  const db = f.instanceDb();
+  try {
+    // Drop the second recipient onto main's catch-all as alpha commits its copy.
+    alpha.db.exec(`CREATE TRIGGER release_alias AFTER INSERT ON inbox_messages BEGIN
+      DELETE FROM inbox_addresses WHERE address='alias@example.com';
+    END`);
+    db.exec(`CREATE TABLE receipt_writes(id INTEGER);
+      CREATE TRIGGER count_writes AFTER UPDATE OF recipients_json ON inbox_intake
+      WHEN NEW.state IN ('pending','delivered')
+      BEGIN INSERT INTO receipt_writes VALUES(NEW.id); END`);
+    f.s3.put("transfer");
+    expect(await f.notify("transfer", [other, "alias@example.com"])).toBe(200);
+    await f.wait(() => !f.s3.has("transfer"));
+    for (const [store, address] of [
+      [alpha, other],
+      [main, "alias@example.com"],
+    ] as const) {
+      const inbox = store.unread(1);
+      expect(inbox.unread).toBe(1);
+      expect(store.thread(inbox.threads[0]!.uuid)?.messages.map((m) => m.delivered_to)).toEqual([
+        address,
+      ]);
+    }
+    expect(db.query("SELECT count(*) n FROM receipt_writes").get()).toEqual({ n: 2n });
+    expect(f.s3.calls.filter((c) => c === "DELETE inbound/transfer")).toHaveLength(1);
+  } finally {
+    db.close();
+    main.db.close();
+    alpha.db.close();
+  }
+});
+
 test("a late envelope after a sweep recovers Bcc, and the same envelope cannot deliver twice", async () => {
   f.s3.put(
     "bcc",

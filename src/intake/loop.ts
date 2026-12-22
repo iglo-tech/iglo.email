@@ -173,11 +173,22 @@ export function intakeLoops(options: {
         }
         route.mailboxes.push(mailbox);
       }
-      route.remaining = route.remaining.filter((value) => !group.addresses.has(value));
-      for (const address of group.addresses) {
+      // An alias can move while the project parses and writes its copy.
+      // Keep the ownership check and the instance commit in the same turn.
+      const owner = lookup(projects(), group.addresses.size);
+      let regroup = false;
+      route.remaining = route.remaining.filter((address) => {
+        if (!group.addresses.has(address)) {
+          return true;
+        }
+        if (owner(address)?.mailbox !== mailbox) {
+          regroup = true;
+          return true;
+        }
         route.served.push(address);
-      }
-      if (!store.record(row, route, push)) {
+        return false;
+      });
+      if (!store.record(row, route, push, regroup)) {
         return false;
       }
     }
