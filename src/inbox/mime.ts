@@ -55,7 +55,7 @@ export function textOf(html: string) {
     .slice(0, MAX_BODY);
 }
 export function messageId(value = "") {
-  return normalize(value).replaceAll(/^<|>$/g, "").slice(0, 998);
+  return plain(value).replaceAll(/^<|>$/g, "").slice(0, 998);
 }
 export interface Part {
   filename: string;
@@ -82,10 +82,44 @@ export interface ParsedMail {
   truncated: boolean;
 }
 function ids(header = "") {
-  const values = header.match(/<[^<>\s]+>|[^<>\s]+/g) ?? [];
-  return (values.length > 100 ? [values[0] ?? "", ...values.slice(-99)] : values).map(messageId);
+  const value = header.trim();
+  if (/^[^\s()<>@,;:"]+@[^\s()<>@,;:"]+$/.test(value) && value.length <= 998) {
+    return [messageId(value)];
+  }
+  let depth = 0;
+  const values: Array<string> = [];
+  for (const [token] of value.matchAll(/\\.|[()]|<[^<>\s]{1,998}>/g)) {
+    if (token === "(") {
+      depth++;
+    } else if (token === ")") {
+      depth = Math.max(0, depth - 1);
+    } else if (!depth && token.startsWith("<")) {
+      if (values.length === 100) {
+        values.splice(1, 1);
+      }
+      values.push(messageId(token));
+    }
+  }
+  return values;
 }
-export async function parseMime(raw: Uint8Array): Promise<ParsedMail> {
+export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
+  const prefix = new TextDecoder().decode(raw.subarray(0, 32 * 1024));
+  const fields = (prefix.split(/\r?\n\r?\n/, 1)[0] ?? "")
+    .replaceAll(/\r?\n[ \t]+/g, " ")
+    .split(/\r?\n/)
+    .filter((line) =>
+      /^(from|subject|date|message-id|to|cc|reply-to|in-reply-to|references):/i.test(line),
+    )
+    .map((line) => line.slice(0, 4096));
+  const mail = await parse(new TextEncoder().encode(fields.join("\r\n") + "\r\n\r\n"), true);
+  return { ...mail, failed: true };
+}
+
+export async function parseMime(raw: Uint8Array) {
+  return parse(raw, false);
+}
+
+async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail> {
   if (raw.length > MAX_RAW) {
     throw new RangeError("Message too large");
   }
@@ -97,7 +131,8 @@ export async function parseMime(raw: Uint8Array): Promise<ParsedMail> {
       maxPartCount: 512,
     });
     const html = (mail.html ?? "").slice(0, 2 * MAX_BODY);
-    const text = mail.text?.slice(0, MAX_BODY) || textOf(html);
+    const body = mail.text?.slice(0, MAX_BODY);
+    const text = body?.trim() ? body : textOf(html);
     const attachments = mail.attachments.map((a) => ({
       filename: plain(a.filename ?? "").slice(0, 512) || "attachment",
       content_type: normalize(a.mimeType).slice(0, 256),
@@ -119,7 +154,7 @@ export async function parseMime(raw: Uint8Array): Promise<ParsedMail> {
       replyTo: addresses(mail.replyTo),
       subject: plain(mail.subject ?? "").slice(0, 2000),
       date: mail.date ?? "",
-      id: messageId(mail.messageId),
+      id: ids(mail.messageId)[0] ?? "",
       inReplyTo: ids(mail.inReplyTo)[0] ?? "",
       references: ids(mail.references),
       text,
@@ -129,6 +164,9 @@ export async function parseMime(raw: Uint8Array): Promise<ParsedMail> {
       truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > text.length,
     };
   } catch {
+    if (!headersOnly) {
+      return failedMail(raw);
+    }
     return {
       from: { name: "", address: "" },
       to: [],

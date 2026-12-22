@@ -66,6 +66,10 @@ function queryTerms(
   if (q.length > 2048) {
     throw new HttpError(400, "Query too long");
   }
+  if (q.includes("\0")) {
+    conditions.push("0");
+    return "";
+  }
   const terms: Array<string> = [];
   for (const [token] of q.matchAll(/(?:[^\s"]+|"[^"]*")+/gu)) {
     if (token === "has:attachment") {
@@ -112,7 +116,12 @@ function queryTerms(
   }
   return terms.join(" AND ");
 }
-export function listQuery(query: ThreadQuery = {}, onlyUnread = false, threadId?: bigint) {
+export function listQuery(
+  db: Database,
+  query: ThreadQuery = {},
+  onlyUnread = false,
+  threadId?: bigint,
+) {
   const limit = pageSize(query.limit);
   const q = query.q?.trim() ?? "";
   const view = query.view ?? (q ? undefined : "inbox");
@@ -148,11 +157,19 @@ export function listQuery(query: ThreadQuery = {}, onlyUnread = false, threadId?
     }
     const match = queryTerms(q, conditions, values, drafts);
     if (match) {
-      conditions.push(
-        drafts
-          ? "d.id IN (SELECT rowid FROM inbox_messages_fts WHERE inbox_messages_fts MATCH ?)"
-          : "t.id IN (SELECT m.thread_id FROM inbox_messages_fts CROSS JOIN inbox_messages m ON m.id=inbox_messages_fts.rowid WHERE inbox_messages_fts MATCH ?)",
-      );
+      // For broad matches, walk threads in cursor order instead of sorting every hit.
+      const hits = "SELECT rowid FROM inbox_messages_fts WHERE inbox_messages_fts MATCH ?";
+      if (drafts) {
+        conditions.push(`d.id IN (${hits})`);
+      } else if (db.query(hits + " LIMIT 1 OFFSET 4096").get(match)) {
+        conditions.push(
+          `EXISTS(SELECT 1 FROM inbox_messages m INDEXED BY inbox_conversation WHERE m.thread_id=t.id AND m.id IN (${hits}))`,
+        );
+      } else {
+        conditions.push(
+          "t.id IN (SELECT m.thread_id FROM inbox_messages_fts CROSS JOIN inbox_messages m ON m.id=inbox_messages_fts.rowid WHERE inbox_messages_fts MATCH ?)",
+        );
+      }
       values.push(match);
     }
     if (query.before) {
@@ -181,7 +198,7 @@ export function listThreads(
   onlyUnread = false,
   threadId?: bigint,
 ): ThreadPage {
-  const { sql, values, limit } = listQuery(query, onlyUnread, threadId);
+  const { sql, values, limit } = listQuery(db, query, onlyUnread, threadId);
   const rows = db.query<Row, Array<SQLQueryBindings>>(sql).all(...values);
   const last = rows.length > limit ? rows[limit - 1] : null;
   return {

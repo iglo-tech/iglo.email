@@ -23,6 +23,7 @@ import type {
   Draft,
   DraftCreate,
   DraftUpdate,
+  DraftSend,
   DraftFields,
   Attachment,
   RefusedRecipient,
@@ -488,11 +489,13 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
     );
   }
   duplicate(meta: DeliveryMeta, identity: string): Delivery | null {
-    const row = this.one<MessageRow>(
-      `SELECT ${fields} FROM inbox_messages WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND identity_key=?`,
-      meta.mailbox,
-      identity,
-    );
+    const find = (key: string) =>
+      this.one<MessageRow>(
+        `SELECT ${fields} FROM inbox_messages WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND identity_key=?`,
+        meta.mailbox,
+        key,
+      );
+    const row = (spam(meta.verdicts ?? {}) && find("verdict:" + identity)) || find(identity);
     return row ? this.delivery(row, meta, true) : null;
   }
   private delivery(row: MessageRow, meta: DeliveryMeta, duplicate: boolean): Delivery {
@@ -502,7 +505,10 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
       thread: thread.uuid,
       duplicate,
       push:
-        !meta.imported && thread.folder === "inbox" && row.direction === "inbound"
+        !meta.imported &&
+        !spam(meta.verdicts ?? {}) &&
+        thread.folder === "inbox" &&
+        row.direction === "inbound"
           ? { from: from(row), subject: row.subject, snippet: row.snippet }
           : null,
     };
@@ -532,7 +538,14 @@ VALUES(?,?,?,?,?,?,?,?) RETURNING *`,
       const outbound = meta.direction === "outbound";
       const auth = meta.verdicts ?? {};
       const folder = spam(auth) ? "spam" : (meta.folder ?? (outbound ? "archive" : "inbox"));
-      const key = mail.id || hash;
+      const rejected = spam(auth);
+      const key = rejected ? "verdict:" + identity : mail.id.toLowerCase() || hash;
+      const destination = normalize(meta.deliveredTo ?? box.address);
+      const exact = this.one(
+        "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
+        box.id,
+        destination,
+      );
       const used = this.one(
         "SELECT 1 FROM inbox_messages WHERE mailbox_id=? AND dedupe_key=?",
         box.id,
@@ -581,9 +594,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
           must(files[0], "inbox row"),
           size,
           used ? key + "#" + hash : key,
-          identity,
+          rejected ? "verdict:" + identity : identity,
           JSON.stringify(auth),
-          outbound ? "" : untag(meta.deliveredTo ?? box.address),
+          outbound ? "" : exact ? destination : untag(destination),
           at,
           now.toISOString(),
           now.toISOString(),
@@ -628,6 +641,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
           continue;
         }
         if (input.folder) {
+          if ((row.folder === "spam" || row.spam_trash) && !discarded(input.folder)) {
+            for (const sender of this.all<Address & { message_at: string }>(
+              "SELECT from_address address,from_name name,message_at FROM inbox_messages WHERE thread_id=? AND direction='inbound'",
+              row.id,
+            )) {
+              this.track(row.mailbox_id, sender.message_at, [sender]);
+            }
+          }
           row = this.threading.move(row, input.folder, now);
         }
         if (input.starred !== undefined) {
@@ -678,7 +699,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${
   }
   claimExpired(now: Date, limit: number) {
     return this.all<{ id: bigint }>(
-      "SELECT id FROM inbox_threads WHERE merged_into IS NULL AND trashed_at<=? ORDER BY trashed_at LIMIT ?",
+      "SELECT id FROM inbox_threads t WHERE merged_into IS NULL AND trashed_at<=? AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE thread_id=t.id AND status='draft') ORDER BY trashed_at LIMIT ?",
       new Date(now.getTime() - MONTH).toISOString(),
       limit,
     ).map((t) => this.drop(t.id));
@@ -974,7 +995,12 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
     );
     await this.files.remove(deleted.file);
   }
-  async beginSend(uuid: string, revision: number, localId: string, raw: Uint8Array) {
+  async beginSend(
+    uuid: string,
+    { revision, attachments }: DraftSend,
+    localId: string,
+    raw: Uint8Array,
+  ) {
     if (required(this.row(uuid)).status !== "draft") {
       return false;
     }
@@ -992,6 +1018,11 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
         }
         if (Number(row.revision) !== revision) {
           throw new HttpError(409, "Draft changed");
+        }
+        const parts = this.parts(row.id);
+        const ids = new Set(attachments);
+        if (parts.length !== attachments.length || parts.some((part) => !ids.has(part.uuid))) {
+          throw new HttpError(409, "Draft attachments changed. Reload the draft before sending.");
         }
         const now = this.now();
         refuseWhileHeld(this.db);

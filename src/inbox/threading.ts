@@ -6,7 +6,7 @@ import { must } from "@/invariant";
 
 export const MONTH = 30 * 86_400_000;
 export function ref(value: string) {
-  const id = messageId(value);
+  const id = messageId(value).toLowerCase();
   const ses = /^([^@]+)@(?:[a-z0-9-]+\.)*amazonses\.com$/.exec(id);
   return ses ? "ses:" + ses[1] : id;
 }
@@ -29,6 +29,7 @@ export interface ThreadRow {
   mailbox_id: bigint;
   folder: Folder;
   trashed_at: string | null;
+  spam_trash: bigint;
   is_starred: bigint;
   message_count: bigint;
 }
@@ -94,7 +95,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING *`)
         ThreadRow,
         [bigint, string, string, string, string, string]
       >(`SELECT t.* FROM inbox_threads t
-WHERE t.mailbox_id=? AND t.normalized_subject=? AND t.merged_into IS NULL AND t.folder!='spam'
+WHERE t.mailbox_id=? AND t.normalized_subject=? AND t.merged_into IS NULL AND t.folder!='spam' AND t.spam_trash=0
 AND t.last_message_at BETWEEN ? AND ? AND EXISTS (
  SELECT 1 FROM inbox_messages m WHERE m.thread_id=t.id AND m.status!='draft' AND
  ((m.direction='inbound' AND m.from_address=?) OR (m.direction='outbound' AND
@@ -152,7 +153,7 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
     return this.get(target.id);
   }
   register(thread: ThreadRow, now: string, message?: bigint) {
-    if (thread.folder === "spam") {
+    if (thread.folder === "spam" || thread.spam_trash) {
       return thread;
     }
     const rows = this.db
@@ -198,8 +199,10 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
     if (thread.folder === folder) {
       return thread;
     }
-    this.db.run("UPDATE inbox_threads SET folder=?,trashed_at=? WHERE id=?", [
+    const isolated = thread.folder === "spam" || !!thread.spam_trash;
+    this.db.run("UPDATE inbox_threads SET folder=?,spam_trash=?,trashed_at=? WHERE id=?", [
       folder,
+      isolated && folder === "trash",
       discarded(folder) ? now : null,
       thread.id,
     ]);
@@ -207,7 +210,7 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
       this.db.run("DELETE FROM inbox_refs WHERE thread_id=?", [thread.id]);
     }
     const moved = this.get(thread.id);
-    return thread.folder === "spam" ? this.register(moved, now) : moved;
+    return isolated && !discarded(folder) ? this.register(moved, now) : moved;
   }
   refresh(id: bigint, now: string) {
     const participants: Array<Address> = [];
@@ -239,7 +242,7 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
     }
     this.db.run(
       `UPDATE inbox_threads SET (message_count,unread_count,has_attachments)=(
- SELECT count(*),coalesce(sum(1-is_read),0),coalesce(max(EXISTS(SELECT 1 FROM inbox_attachments WHERE message_id=m.id)),0)
+ SELECT count(*),coalesce(sum(1-is_read),0),coalesce(max(EXISTS(SELECT 1 FROM inbox_attachments WHERE message_id=m.id AND disposition!='embedded')),0)
  FROM inbox_messages m WHERE thread_id=? AND status!='draft'),
  participants_json=?,recipients_json=?,has_sent=?,send_problem=?,snippet=?,last_message_at=?,updated_at=? WHERE id=?`,
       [

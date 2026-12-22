@@ -25,16 +25,16 @@ const raw = (id: string, subject = "Invoice", headers = "", body = "Hello") =>
   );
 const receive = (id: string, refs = "", meta: Partial<DeliveryMeta> = {}, subject = "Invoice") =>
   deliver(raw(id, subject, refs ? "References: " + refs + "\r\n" : ""), { mailbox, ...meta });
-const draft = () =>
-  store.createDraft({
-    mailbox,
-    from: address,
-    to: [{ address, name: "" }],
-    cc: [],
-    bcc: [],
-    subject: "Invoice",
-    html: "<p>Text</p>",
-  });
+const draftFields = () => ({
+  mailbox,
+  from: address,
+  to: [{ address, name: "" }],
+  cc: [],
+  bcc: [],
+  subject: "Invoice",
+  html: "<p>Text</p>",
+});
+const draft = () => store.createDraft(draftFields());
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "inbox-"));
   db = openDatabase(dir);
@@ -148,11 +148,21 @@ for (const early of [true, false]) {
     expect(store.threads({ view: "drafts" }).threads[0]?.draft_uuid).toBe(d.uuid);
     expect(store.sendsMail()).toBe(false);
     expect(
-      await store.beginSend(d.uuid, d.revision, "local@example.com", raw("local@example.com")),
+      await store.beginSend(
+        d.uuid,
+        { revision: d.revision, attachments: [] },
+        "local@example.com",
+        raw("local@example.com"),
+      ),
     ).toBe(true);
     expect(store.sendsMail()).toBe(true);
     expect(
-      await store.beginSend(d.uuid, d.revision, "local@example.com", raw("local@example.com")),
+      await store.beginSend(
+        d.uuid,
+        { revision: d.revision, attachments: [] },
+        "local@example.com",
+        raw("local@example.com"),
+      ),
     ).toBe(false);
     if (early) {
       await receive("answer", "<abc@eu-west-1.amazonses.com>");
@@ -179,9 +189,14 @@ test("draft revision, attachments, resend, sending from trash or spam", async ()
     const next = store.updateDraft(d.uuid, { ...d, subject: "Saved" });
     expect(next.revision).toBe(d.revision + 1);
     expect(() => store.updateDraft(d.uuid, d)).toThrow();
-    await store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("data"));
+    const part = await store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("data"));
     store.patch({ uuids: [d.thread_uuid], folder });
-    await store.beginSend(d.uuid, next.revision, d.uuid, raw(d.uuid));
+    await store.beginSend(
+      d.uuid,
+      { revision: next.revision, attachments: [part.uuid] },
+      d.uuid,
+      raw(d.uuid),
+    );
     expect(store.thread(d.thread_uuid)?.folder).toBe("archive");
     store.settle(d.uuid, { status: "failed", detail: "refused" });
     const copy = await store.resend(d.uuid);
@@ -252,7 +267,12 @@ test("UTF-8, ISO-8859-2, HTML, Polish search and operators", async () => {
 test("hostile structure falls back to original, bounded references, inline ids", async () => {
   const bad = raw("bad", "bad", "X: y\r\n".repeat(60_000));
   const a = await deliver(bad, { mailbox });
-  expect(store.message(a.message)?.status_detail).not.toBe("");
+  expect(store.message(a.message)).toMatchObject({
+    status_detail: "Unable to parse message",
+    subject: "bad",
+    from: { address: "ana@example.org" },
+  });
+  expect(store.body(a.message).rfc_message_id).toBe("bad");
   expect(await new Response(store.raw(a.message)).text()).toBe(bad.toString());
   expect(
     (await parseMime(raw("x", "x", "References: " + "<id> ".repeat(5000) + "\r\n"))).references
@@ -264,7 +284,14 @@ test("hostile structure falls back to original, bounded references, inline ids",
   expect(
     (await parseMime(raw("x", "x", multipart, part + "--b--"))).attachments[0]?.content_id,
   ).toBe("cid");
-  expect((await parseMime(raw("x", "x", multipart, part.repeat(3000)))).failed).toBe(true);
+  const excess = raw("limit@example.org", "Too many parts", multipart, part.repeat(3000));
+  const over = await deliver(excess, { mailbox });
+  expect(store.message(over.message)).toMatchObject({
+    status_detail: "Unable to parse message",
+    subject: "Too many parts",
+    from: { address: "ana@example.org" },
+  });
+  expect(store.body(over.message).rfc_message_id).toBe("limit@example.org");
   expect(
     (
       await parseMime(
@@ -328,7 +355,12 @@ test("concurrent delivery, mailbox conflicts and deletion", async () => {
 });
 test("an accepted send can learn its SES id later, then bounce and return to the inbox", async () => {
   const d = await draft();
-  await store.beginSend(d.uuid, d.revision, "first@example.com", raw("first@example.com"));
+  await store.beginSend(
+    d.uuid,
+    { revision: d.revision, attachments: [] },
+    "first@example.com",
+    raw("first@example.com"),
+  );
   store.settle(d.uuid, {
     status: "sent",
     refused: [{ address: "a@example.com", reason: "refused" }],
@@ -391,7 +423,7 @@ test("a restore hold leaves the draft unclaimed and no files behind", async () =
   placeRestoreHold(db, clock.now().toISOString());
   expect(
     await store
-      .beginSend(d.uuid, d.revision, "id@example.com", raw("held"))
+      .beginSend(d.uuid, { revision: d.revision, attachments: [] }, "id@example.com", raw("held"))
       .catch((error: unknown) => error),
   ).toMatchObject({ status: 503 });
   expect(store.sendsMail()).toBe(false);
@@ -412,4 +444,330 @@ test("recovery releases the mailbox of an interrupted import", async () => {
   store.recover();
   await store.deleteMailbox(mailbox, true);
   expect(store.mailboxes()).toHaveLength(0);
+});
+
+test("the startup sweep preserves referenced files while dropping orphans", async () => {
+  const a = await receive("keep");
+  const d = await draft();
+  const part = await store.addAttachment(d.uuid, "keep.txt", "text/plain", Buffer.from("keep"));
+  await store.files.put(raw("orphan"), true);
+  await store.prepare();
+  expect(readdirSync(join(dir, "inbox"))).toHaveLength(2);
+  expect(await new Response(store.raw(a.message)).text()).toBe(raw("keep").toString());
+  expect(await new Response(store.attachment(part.uuid).stream).text()).toBe("keep");
+});
+
+test("an explicit tagged alias remains a valid reply identity", async () => {
+  const alias = "ana+team@example.com";
+  store.saveMailbox({ aliases: [{ address: alias, display_name: "Team" }] }, mailbox);
+  const received = await receive("tagged", "", { deliveredTo: alias });
+  expect(store.message(received.message)?.delivered_to).toBe(alias);
+  expect(
+    (
+      await store.createDraft({
+        ...draftFields(),
+        uuid: crypto.randomUUID(),
+        from: alias,
+        reply_to_message: received.message,
+      })
+    ).from,
+  ).toBe(alias);
+});
+
+test("spam stays out of contacts and subject fallback until restored", async () => {
+  const a = await receive("spam", "", { verdicts: { spam: "FAIL" } });
+  expect(store.contacts("ana")).toEqual([]);
+  store.patch({ uuids: [a.thread], folder: "inbox" });
+  expect(store.contacts("ana")).toEqual([{ address: "ana@example.org", name: "Ana" }]);
+  store.patch({ uuids: [a.thread], folder: "spam" });
+  const b = await receive(
+    "new",
+    "",
+    { verdicts: { dmarc: "FAIL", policy: "none" } },
+    "Re: Invoice",
+  );
+  expect(b.thread).not.toBe(a.thread);
+  expect(store.thread(b.thread)?.folder).toBe("inbox");
+});
+
+test("a reply draft and a restored thread outlive the old trash deadline", async () => {
+  const a = await receive("old"),
+    b = await receive("restore");
+  store.patch({ uuids: [a.thread, b.thread], folder: "trash" });
+  clock.advance(29 * 86_400_000);
+  store.patch({ uuids: [b.thread], folder: "archive" });
+  const reply = await store.createDraft({
+    ...draftFields(),
+    uuid: crypto.randomUUID(),
+    reply_to_message: a.message,
+  });
+  clock.advance(86_400_000);
+  const loop = createInboxPurge(store, {
+    error: () => {
+      throw new Error("purge");
+    },
+  });
+  loop.start();
+  await clock.whenSleeping();
+  await loop.stop();
+  expect(store.draft(reply.uuid)).toEqual(reply);
+  expect(store.thread(b.thread)?.folder).toBe("archive");
+});
+
+test("a second merge keeps old notification links pointed at the survivor", async () => {
+  const a = await receive("first"),
+    b = await receive("second"),
+    c = await receive("third");
+  await receive("link", "<second> <third>");
+  await receive("another", "<first> <second>");
+  for (const old of [b, c]) {
+    expect(store.thread(old.thread)?.uuid).toBe(a.thread);
+  }
+});
+
+test("a claim rejects stale text and changed attachments even with the same count", async () => {
+  const d = await draft();
+  const next = store.updateDraft(d.uuid, { ...d, subject: "edited" });
+  const claim = (revision: number, parts: Array<string>) =>
+    store.beginSend(d.uuid, { revision, attachments: parts }, "new@example.org", raw("outgoing"));
+  expect(await claim(d.revision, []).catch((error: unknown) => error)).toMatchObject({
+    status: 409,
+  });
+  const file = () => store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("content"));
+  const a = await file();
+  expect(await claim(next.revision, []).catch((error: unknown) => error)).toMatchObject({
+    status: 409,
+  });
+  await store.deleteAttachment(d.uuid, a.uuid);
+  const b = await file();
+  expect(await claim(next.revision, [a.uuid]).catch((error: unknown) => error)).toMatchObject({
+    status: 409,
+  });
+  expect(store.sendsMail()).toBe(false);
+  expect(store.draft(d.uuid).revision).toBe(next.revision);
+  const c = await file();
+  expect(
+    await claim(next.revision, [b.uuid, b.uuid]).catch((error: unknown) => error),
+  ).toMatchObject({ status: 409 });
+  expect(await claim(next.revision, [c.uuid, b.uuid])).toBe(true);
+  expect(await claim(0, [])).toBe(false);
+  store.settle(d.uuid, { status: "sent" });
+  for (const status of ["unknown", "failed"] as const) {
+    expect(store.settle(d.uuid, { status }).status).toBe("sent");
+  }
+});
+
+const bad = () =>
+  deliver(raw("shared", "Subject", "", "untrusted"), {
+    mailbox,
+    verdicts: { dmarc: "FAIL", policy: "reject" },
+  });
+const good = () =>
+  deliver(raw("shared", "Subject", "", "trusted"), { mailbox, verdicts: { dmarc: "PASS" } });
+
+for (const order of ["bad first", "good first", "together"]) {
+  test("a verdict cannot swallow a good copy, " + order, async () => {
+    const [a, b] =
+      order === "together"
+        ? await Promise.all([bad(), good()])
+        : order === "bad first"
+          ? ([await bad(), await good()] as const)
+          : await good().then(async (accepted) => [await bad(), accepted] as const);
+    expect(b.duplicate).toBe(false);
+    expect(b.push).not.toBeNull();
+    expect(a.push).toBeNull();
+    expect(store.threads().threads.map((t) => t.uuid)).toEqual([b.thread]);
+    expect(store.body(b.message).text_body.trim()).toBe("trusted");
+    if (order === "bad first" || !a.duplicate) {
+      expect(store.thread(a.thread)?.folder).toBe("spam");
+      expect(store.body(a.message).text_body.trim()).toBe("untrusted");
+      expect(a.thread).not.toBe(b.thread);
+    } else {
+      expect(a.message).toBe(b.message);
+    }
+    const files = readdirSync(join(dir, "inbox"));
+    expect((await bad()).duplicate).toBe(true);
+    expect((await bad()).push).toBeNull();
+    expect((await good()).duplicate).toBe(true);
+    expect(readdirSync(join(dir, "inbox"))).toEqual(files);
+    for (const folder of ["spam", "trash"] as const) {
+      store.patch({ uuids: [b.thread], folder });
+      expect(await good()).toMatchObject({ message: b.message, duplicate: true, push: null });
+    }
+  });
+}
+
+for (const [failure, code] of [
+  ["throws", "throw new Error()"],
+  ["exits", "process.exit(0)"],
+  ["hangs", "setInterval(()=>{},1000)"],
+] as const) {
+  test("a parser that " + failure + " stores the original with safe headers", async () => {
+    const input = raw("lost@example.org", "Saved");
+    const delivery = createDelivery(store, [process.execPath, "-e", code])(input, { mailbox });
+    if (failure === "hangs") {
+      await clock.whenSleeping();
+      clock.advance(30_000);
+    }
+    const message = (await delivery).message;
+    expect(store.message(message)).toMatchObject({
+      subject: "Saved",
+      from: { address: "ana@example.org" },
+      status_detail: "Unable to parse message",
+    });
+    expect(store.body(message).rfc_message_id).toBe("lost@example.org");
+    expect(await new Response(store.raw(message)).text()).toBe(input.toString());
+    expect(clock.sleeping).toBe(0);
+  });
+}
+
+test("spam moved to trash remains isolated until an explicit restore", async () => {
+  const real = await receive("real");
+  for (const folder of ["archive", "inbox", null] as const) {
+    const junk = await receive(
+      crypto.randomUUID(),
+      "<real>",
+      { verdicts: { spam: "FAIL" } },
+      "Re: Invoice",
+    );
+    store.patch({ uuids: [junk.thread], folder: "trash" });
+    const reopened = new InboxStore(db, dir, clock);
+    expect(reopened.thread(junk.thread)?.folder).toBe("trash");
+    expect(reopened.thread(real.thread)?.uuid).not.toBe(junk.thread);
+    expect((await receive(crypto.randomUUID(), "<real>")).thread).toBe(real.thread);
+    if (folder) {
+      reopened.patch({ uuids: [junk.thread], folder });
+      expect(reopened.thread(junk.thread)?.uuid).toBe(real.thread);
+    } else {
+      expect(await reopened.deleteThreads([junk.thread])).toEqual({ changed: 1 });
+      expect(reopened.thread(real.thread)?.folder).toBe("inbox");
+    }
+  }
+  const isolated = await receive("unique", "", { verdicts: { spam: "FAIL" } }, "Other");
+  store.patch({ uuids: [isolated.thread], folder: "trash" });
+  expect((await receive("clean", "", {}, "Re: Other")).thread).not.toBe(isolated.thread);
+});
+
+test("id spelling survives replies and comments never link unrelated mail", async () => {
+  const id = "CAF+AbCdEfGh=XyZ@mail.example.org";
+  const original = await deliver(
+    raw(
+      "",
+      "Original",
+      "Message-ID: <" +
+        id +
+        "> (added by postmaster@example.org)\r\nReferences: <Prior@x> (was cut by gateway)\r\n",
+    ),
+    { mailbox },
+  );
+  const reply = await store.createDraft({ ...draftFields(), reply_to_message: original.message });
+  expect(store.body(reply.uuid)).toMatchObject({
+    in_reply_to: id,
+    references_json: JSON.stringify(["Prior@x", id]),
+  });
+  const one = await deliver(
+    raw(
+      "one",
+      "Answer",
+      "In-Reply-To: Your message of Mon, 1 Dec 2025 <" + id.toLowerCase() + ">\r\n",
+    ),
+    { mailbox },
+  );
+  expect(one.thread).toBe(original.thread);
+  const two = await deliver(
+    raw(
+      "two",
+      "Another",
+      "In-Reply-To: Your message of Mon, 1 Dec 2025 <other@x>\r\nReferences: <different@x> (was cut by gateway)\r\n",
+    ),
+    { mailbox },
+  );
+  expect(two.thread).not.toBe(one.thread);
+  expect(store.body(two.message).in_reply_to).toBe("other@x");
+  const parsed = await parseMime(
+    raw(
+      "",
+      "Third",
+      "Message-ID: bare@x\r\nIn-Reply-To: words only\r\nReferences: text (comment <fake@x>) <Yes@x>\r\n",
+    ),
+  );
+  expect(parsed).toMatchObject({ id: "bare@x", inReplyTo: "", references: ["Yes@x"] });
+  const d = await draft();
+  await store.beginSend(
+    d.uuid,
+    { revision: d.revision, attachments: [] },
+    "Local@Example.org",
+    raw("Local@Example.org"),
+  );
+  store.settle(d.uuid, { status: "sent", visibleId: "SesId@email.amazonses.com", sesId: "SesId" });
+  expect(store.body(d.uuid)).toMatchObject({
+    rfc_message_id: "SesId@email.amazonses.com",
+    sent_message_id: "Local@Example.org",
+  });
+  expect(store.outbound("local@example.org")?.uuid).toBe(d.uuid);
+});
+
+test("blank alternative uses HTML for search and preview, and a NUL cannot reach FTS", async () => {
+  const a = await deliver(
+    raw(
+      "alt",
+      "Alternative",
+      "Content-Type: multipart/alternative; boundary=b\r\n",
+      "--b\r\nContent-Type: text/plain\r\n\r\n  \r\n--b\r\nContent-Type: text/html\r\n\r\n<p>Findable</p>\r\n--b--",
+    ),
+    { mailbox },
+  );
+  expect(a.push?.snippet).toBe("Findable");
+  expect(store.threads({ q: "Findable" }).threads).toHaveLength(1);
+  expect(store.threads({ q: "Findable\0" }).threads).toEqual([]);
+});
+
+const image = (cid: string, size: number) =>
+  "--b\r\nContent-Type: image/png\r\nContent-ID: <" +
+  cid +
+  ">\r\nContent-Disposition: inline; filename=logo.png\r\n\r\n" +
+  "x".repeat(size) +
+  "\r\n";
+
+test("inline signature logos, image budget and virus download refusal", async () => {
+  const related = "Content-Type: multipart/related; boundary=b\r\n";
+  const html =
+    '--b\r\nContent-Type: text/html\r\n\r\n<img src="cid:logo"><img src="cid:extra">\r\n';
+  const logo = await deliver(raw("logo", "Logo", related, html + image("logo", 10) + "--b--"), {
+    mailbox,
+  });
+  expect(store.thread(logo.thread)?.has_attachments).toBe(false);
+  expect(store.threads({ q: "has:attachment" }).threads).toHaveLength(0);
+  const large = await deliver(
+    raw(
+      "budget",
+      "Photos",
+      related,
+      html + image("logo", 6 * 1024 * 1024) + image("extra", 6 * 1024 * 1024) + "--b--",
+    ),
+    { mailbox },
+  );
+  expect(store.attachments(large.message).map((p) => p.disposition)).toEqual([
+    "embedded",
+    "inline",
+  ]);
+  const virus = await deliver(raw("bad", "Virus", related, html + image("logo", 10) + "--b--"), {
+    mailbox,
+    verdicts: { virus: "FAIL" },
+  });
+  const part = store.message(virus.message)!.attachments[0]!;
+  expect(() => store.attachment(part.uuid)).toThrow();
+});
+
+test("raw byte and address limits apply before the store writes", async () => {
+  expect(
+    await deliver(new Uint8Array(40 * 1024 * 1024 + 1), { mailbox }).catch(
+      (error: unknown) => error,
+    ),
+  ).toBeInstanceOf(RangeError);
+  expect(store.threads().threads).toEqual([]);
+  const recipients = Array.from({ length: 300 }, (_, i) => "person" + i + "@example.org");
+  expect(
+    (await parseMime(raw("to", "People", "Cc: " + recipients.join(", ") + "\r\n"))).cc,
+  ).toHaveLength(250);
 });
