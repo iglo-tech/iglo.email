@@ -284,6 +284,9 @@ breaks a rule stops the server at startup, and the message names the variable wi
 The databases hold SMTP passwords, API tokens, password hashes, webhook secrets
 and subscriber data, stored as given. Protect the directory with the host's permissions and disk
 encryption. Never copy a database of a running server by hand: use `backup`.
+`instance.db` also holds the private key that signs push messages, the devices subscribed to them and
+the queued notifications. A backup carries all three, so a restored copy notifies the same phones as
+the original once its hold is released.
 
 **Earlier data directories are refused.** A data directory with `iglo-email.db` at its root comes
 from a release before projects. The server exits nonzero with one line and writes nothing; nothing
@@ -348,7 +351,7 @@ command prints its own options with `--help`.
 | `iglo.email backup [--project <slug>] [--output <path>] [--force]` | Snapshots `instance.db` and every project, or one project, beside a running server ([Backups](#backups)) |
 | `iglo.email backup --verify <path>` | Checks a backup read-only and prints its versions and holds |
 | `iglo.email backup --release-hold --consent-reconciled [--project <slug>]` | Ends a restored database's hold: `instance.db`'s, or that project's; exits 3 while a database is still held ([Restore](#restore)) |
-| `iglo.email reset-password --user <name>` | Sets a password read from stdin. The admin's name changes the admin account in `instance.db` and its copy in every project; any other name is a user of the primary project ([Locked out](#locked-out-of-a-restored-install)) |
+| `iglo.email reset-password --user <name>` | Sets a password read from stdin. The admin's name changes the admin account in `instance.db` and its copy in every project, and removes every push device; any other name is a user of the primary project ([Locked out](#locked-out-of-a-restored-install)) |
 | `iglo.email reset-totp --user <name>` | Turns a user's TOTP off, with the same rule for the admin's name ([Lost TOTP device](#a-user-lost-their-totp-device)) |
 | `iglo.email --help`, `--version` | Print the help or the version |
 
