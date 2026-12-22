@@ -283,6 +283,9 @@ breaks a rule stops the server at startup, and the message names the variable wi
 The databases hold SMTP passwords, API tokens, password hashes, webhook secrets
 and subscriber data, stored as given. Protect the directory with the host's permissions and disk
 encryption. Never copy a database of a running server by hand: use `backup`.
+`instance.db` also holds the private key that signs push messages, the devices subscribed to them and
+the queued notifications. A backup carries all three, so a restored copy notifies the same phones as
+the original once its hold is released.
 
 **Earlier data directories are refused.** A data directory with `iglo-email.db` at its root comes
 from a release before projects. The server exits nonzero with one line and writes nothing; nothing

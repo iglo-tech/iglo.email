@@ -8,7 +8,7 @@ import { createPushClient } from "@/push/client";
 import type { PushTransport } from "@/push/client";
 import { importReceiverKey } from "@/push/encrypt";
 import { createPushLoop, delivered, expired, pushError } from "@/push/loop";
-import { createPushStore } from "@/push/store";
+import { createPushStore, OTHER_KEY } from "@/push/store";
 import { createOverview } from "@/push/summary";
 import { createVapid } from "@/push/vapid";
 import type { RequestContext } from "@/server/context";
@@ -130,12 +130,15 @@ export function createPush(options: {
   subject.protocol = "https:";
   const vapid = createVapid({ store, clock, subject: subject.href.replace(/\/+$/, "") });
   const client = createPushClient({ vapid, clock, transport: options.transport });
-  const loop = createPushLoop({ db, clock, logger, store, client, vapid });
+  const loop = createPushLoop({ db, clock, logger, store, client });
   const overview = createOverview({
     projects: options.projects,
     counts: options.counts,
     logger,
   });
+
+  const stopping = new AbortController();
+  const testing = new Set<Promise<unknown>>();
 
   /** Whether mail can arrive. */
   function receiving() {
@@ -155,6 +158,9 @@ export function createPush(options: {
     if (!target) {
       throw new HttpError(404);
     }
+    if (!target.current) {
+      return ok({ accepted: false, error: OTHER_KEY } satisfies PushTest);
+    }
     const id = crypto.randomUUID();
     const payload: PushPayload = {
       id,
@@ -164,13 +170,21 @@ export function createPush(options: {
       tag: id,
       badge: overview.counts().unread,
     };
-    const result = await client.send(target, payload, TEST_TTL, context.request.signal);
+    const signal = AbortSignal.any([context.request.signal, stopping.signal]);
+    const result = await client.send(target, payload, TEST_TTL, signal);
+    // Cut by a shutdown or a client that left: that says nothing about the device.
+    if (result.status === null && signal.aborted) {
+      return ok({ accepted: false, error: "The test was interrupted" } satisfies PushTest);
+    }
     let error: string | null = null;
     if (delivered(result)) {
       store.succeeded(target);
     } else if (expired(result)) {
       store.gone(target);
       error = "The push service no longer knows this device";
+    } else if (result.status !== null && result.otherKey) {
+      error = OTHER_KEY;
+      store.unbind(target);
     } else {
       error = pushError(result);
       store.failed(target, error);
@@ -190,16 +204,25 @@ export function createPush(options: {
     ok({ public_key: await vapid.publicKey() }),
   );
   router.route("GET", "/api/instance/push/subscriptions", () => ok(store.list()));
-  router.route("POST", "/api/instance/push/subscriptions", async (context) =>
-    ok(store.save(await subscription(context.request))),
-  );
+  router.route("POST", "/api/instance/push/subscriptions", async (context) => {
+    const input = await subscription(context.request);
+    return ok(store.save(input, await vapid.publicKey()));
+  });
   router.route("DELETE", "/api/instance/push/subscriptions/:uuid", (context) => {
     if (!store.remove(context.params.uuid ?? "")) {
       throw new HttpError(404);
     }
     return new Response(null, { status: 204 });
   });
-  router.route("POST", "/api/instance/push/subscriptions/:uuid/test", test);
+  router.route("POST", "/api/instance/push/subscriptions/:uuid/test", async (context) => {
+    const work = test(context);
+    testing.add(work);
+    try {
+      return await work;
+    } finally {
+      testing.delete(work);
+    }
+  });
 
   return {
     handle: (request: Request, peer: string) => router.handle(app, request, peer),
@@ -208,6 +231,10 @@ export function createPush(options: {
     start(_fail: (error: unknown) => void) {
       loop.start();
     },
-    stop: () => loop.stop(),
+    /** The databases close after this: no test is left that could write to them. */
+    async stop() {
+      stopping.abort();
+      await Promise.all([loop.stop(), Promise.allSettled(testing)]);
+    },
   };
 }

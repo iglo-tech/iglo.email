@@ -7,6 +7,8 @@ import { must } from "@/invariant";
 import { HttpError } from "@/server/response";
 
 export const MAX_SUBSCRIPTIONS = 20;
+export const OTHER_KEY =
+  "This device was set up with another server key: turn notifications on again";
 
 export function enqueuePush(db: Database, payload: PushPayload, now: Date) {
   if (!db.inTransaction) {
@@ -26,6 +28,8 @@ SELECT id,?,?,?,? FROM push_subscriptions WHERE true ON CONFLICT(subscription_id
 
 export interface PushTarget {
   readonly id: bigint;
+  /** 1 when the subscription was made with the server's present key. */
+  readonly current: bigint;
   readonly uuid: string;
   readonly endpoint: string;
   readonly p256dh: string;
@@ -34,14 +38,21 @@ export interface PushTarget {
 
 export interface PushClaim {
   readonly id: bigint;
+  /** This claim's lease: a row claimed again since is not this attempt's to settle. */
+  readonly lease: string;
   readonly target: PushTarget;
   readonly payload: string;
   readonly attempts: number;
   readonly expiresAt: string;
 }
 
-const TARGET = "id,uuid,endpoint,p256dh,auth";
-const RECORD = "uuid,label,created_at,last_success_at,last_error";
+const SERVER_KEY = "(SELECT public_key FROM push_vapid_key WHERE id=1)";
+const TARGET = `id,uuid,endpoint,p256dh,auth,vapid_key IS ${SERVER_KEY} current`;
+/** The app shows `last_error` after "The last notification failed: ". */
+const RECORD = `uuid,label,created_at,last_success_at,CASE
+WHEN vapid_key IS NOT ${SERVER_KEY} THEN '${OTHER_KEY}'
+WHEN expired>0 THEN expired||iif(expired=1,' notification',' notifications')||' expired unsent'||coalesce('. '||last_error,'')
+ELSE last_error END last_error`;
 
 export function createPushStore(db: Database, clock: Clock) {
   const one = <T>(sql: string, ...values: Array<SQLQueryBindings>) =>
@@ -53,19 +64,26 @@ export function createPushStore(db: Database, clock: Clock) {
   /** An endpoint the browser replaced meanwhile is not this attempt's to judge. */
   const failed = (target: PushTarget, error: string) =>
     db.run(
-      "UPDATE push_subscriptions SET failures=failures+1,last_error=? WHERE id=? AND endpoint=?",
-      [error, target.id, target.endpoint],
+      "UPDATE push_subscriptions SET failures=failures+1,last_error=? WHERE uuid=? AND endpoint=?",
+      [error, target.uuid, target.endpoint],
     );
   const succeeded = (target: PushTarget) =>
     db.run(
-      "UPDATE push_subscriptions SET failures=0,last_error=NULL,last_success_at=? WHERE id=? AND endpoint=?",
-      [now(), target.id, target.endpoint],
+      "UPDATE push_subscriptions SET failures=0,last_error=NULL,expired=0,last_success_at=? WHERE uuid=? AND endpoint=?",
+      [now(), target.uuid, target.endpoint],
     );
   const gone = (target: PushTarget) =>
-    db.run("DELETE FROM push_subscriptions WHERE id=? AND endpoint=?", [
-      target.id,
+    db.run("DELETE FROM push_subscriptions WHERE uuid=? AND endpoint=?", [
+      target.uuid,
       target.endpoint,
     ]);
+  const unbind = (target: PushTarget) =>
+    db.run("UPDATE push_subscriptions SET vapid_key='' WHERE uuid=? AND endpoint=?", [
+      target.uuid,
+      target.endpoint,
+    ]);
+  const remove = (claim: PushClaim) =>
+    db.run("DELETE FROM push_outbox WHERE id=? AND lease_until=?", [claim.id, claim.lease]);
 
   return {
     vapidKey: () =>
@@ -82,12 +100,21 @@ export function createPushStore(db: Database, clock: Clock) {
     list: () => all<PushSubscriptionRecord>(`SELECT ${RECORD} FROM push_subscriptions ORDER BY id`),
     target: (uuid: string) =>
       one<PushTarget>(`SELECT ${TARGET} FROM push_subscriptions WHERE uuid=?`, uuid),
-    /** An upsert by endpoint; `old_endpoint` moves that record, `refresh` never adds one. */
-    save(input: PushSubscriptionInput): PushSubscriptionRecord {
+    /**
+     * An upsert by endpoint; `old_endpoint` moves that record. `refresh` never adds one, and does
+     * not revive a subscription made with another key than `serverKey`.
+     */
+    save(input: PushSubscriptionInput, serverKey: string): PushSubscriptionRecord {
       return writeTransaction(db, () => {
         const find = (endpoint: string) =>
-          one<{ id: bigint }>("SELECT id FROM push_subscriptions WHERE endpoint=?", endpoint);
+          one<{ id: bigint; vapid_key: string }>(
+            "SELECT id,vapid_key FROM push_subscriptions WHERE endpoint=?",
+            endpoint,
+          );
         const existing = find(input.endpoint);
+        if (input.refresh && existing && existing.vapid_key !== serverKey) {
+          throw new HttpError(404);
+        }
         const replaced =
           input.old_endpoint && input.old_endpoint !== input.endpoint
             ? find(input.old_endpoint)
@@ -112,26 +139,30 @@ export function createPushStore(db: Database, clock: Clock) {
           }
           return must(
             one<PushSubscriptionRecord>(
-              `INSERT INTO push_subscriptions(uuid,endpoint,p256dh,auth,label,created_at)
-VALUES(?,?,?,?,?,?) RETURNING ${RECORD}`,
+              `INSERT INTO push_subscriptions(uuid,endpoint,p256dh,auth,label,created_at,vapid_key)
+VALUES(?,?,?,?,?,?,?) RETURNING ${RECORD}`,
               crypto.randomUUID(),
               input.endpoint,
               input.keys.p256dh,
               input.keys.auth,
               input.label,
               now(),
+              serverKey,
             ),
             "subscription",
           );
         }
         return must(
           one<PushSubscriptionRecord>(
-            `UPDATE push_subscriptions SET endpoint=?,p256dh=?,auth=?,label=?,
-failures=iif(endpoint=?,failures,0),last_error=iif(endpoint=?,last_error,NULL) WHERE id=? RETURNING ${RECORD}`,
+            `UPDATE push_subscriptions SET endpoint=?,p256dh=?,auth=?,label=?,vapid_key=?,
+failures=iif(endpoint=?,failures,0),last_error=iif(endpoint=?,last_error,NULL),
+expired=iif(endpoint=?,expired,0) WHERE id=? RETURNING ${RECORD}`,
             input.endpoint,
             input.keys.p256dh,
             input.keys.auth,
             input.label,
+            serverKey,
+            input.endpoint,
             input.endpoint,
             input.endpoint,
             id,
@@ -149,15 +180,23 @@ failures=iif(endpoint=?,failures,0),last_error=iif(endpoint=?,last_error,NULL) W
     recover() {
       db.run("UPDATE push_outbox SET lease_until=NULL WHERE lease_until IS NOT NULL");
     },
-    /** Runs in the loop's transaction. `free` is how many more a subscription may have in flight. */
-    claim(at: Date, leaseUntil: Date, free: (subscription: bigint) => number): Array<PushClaim> {
+    /** Runs in the loop's transaction. `free` is how many more a device may have in flight. */
+    claim(at: Date, leaseUntil: Date, free: (device: string) => number): Array<PushClaim> {
       const time = at.toISOString();
-      db.run("DELETE FROM push_outbox WHERE expires_at<=?", [time]);
+      const lease = leaseUntil.toISOString();
+      for (const row of all<{ subscription_id: bigint }>(
+        `DELETE FROM push_outbox WHERE expires_at<=? AND (lease_until IS NULL OR lease_until<=?)
+RETURNING subscription_id`,
+        time,
+        time,
+      )) {
+        db.run("UPDATE push_subscriptions SET expired=expired+1 WHERE id=?", [row.subscription_id]);
+      }
       const claims: Array<PushClaim> = [];
       for (const target of all<PushTarget>(
-        `SELECT ${TARGET} FROM push_subscriptions ORDER BY id`,
+        `SELECT ${TARGET} FROM push_subscriptions WHERE vapid_key=${SERVER_KEY} ORDER BY id`,
       )) {
-        const slots = free(target.id);
+        const slots = free(target.uuid);
         if (slots < 1) {
           continue;
         }
@@ -175,12 +214,10 @@ ORDER BY next_attempt_at,id LIMIT ?`,
           time,
           slots,
         )) {
-          db.run("UPDATE push_outbox SET lease_until=? WHERE id=?", [
-            leaseUntil.toISOString(),
-            row.id,
-          ]);
+          db.run("UPDATE push_outbox SET lease_until=? WHERE id=?", [lease, row.id]);
           claims.push({
             id: row.id,
+            lease,
             target,
             payload: row.payload_json,
             attempts: Number(row.attempts) + 1,
@@ -192,24 +229,36 @@ ORDER BY next_attempt_at,id LIMIT ?`,
     },
     delivered(claim: PushClaim) {
       writeTransaction(db, () => {
-        db.run("DELETE FROM push_outbox WHERE id=?", [claim.id]);
+        remove(claim);
         succeeded(claim.target);
       });
     },
     retry(claim: PushClaim, error: string, at: Date) {
       writeTransaction(db, () => {
-        db.run("UPDATE push_outbox SET attempts=?,next_attempt_at=?,lease_until=NULL WHERE id=?", [
-          claim.attempts,
-          at.toISOString(),
-          claim.id,
-        ]);
+        db.run(
+          "UPDATE push_outbox SET attempts=?,next_attempt_at=?,lease_until=NULL WHERE id=? AND lease_until=?",
+          [claim.attempts, at.toISOString(), claim.id, claim.lease],
+        );
         failed(claim.target, error);
       });
     },
     drop(claim: PushClaim, error: string) {
       writeTransaction(db, () => {
-        db.run("DELETE FROM push_outbox WHERE id=?", [claim.id]);
+        remove(claim);
         failed(claim.target, error);
+      });
+    },
+    /** Its rows wait: they go with the record when the device is set up again. */
+    unbind(target: PushTarget, claim?: PushClaim) {
+      writeTransaction(db, () => {
+        unbind(target);
+        failed(target, OTHER_KEY);
+        if (claim) {
+          db.run("UPDATE push_outbox SET lease_until=NULL WHERE id=? AND lease_until=?", [
+            claim.id,
+            claim.lease,
+          ]);
+        }
       });
     },
     gone: (target: PushTarget) => writeTransaction(db, () => void gone(target)),

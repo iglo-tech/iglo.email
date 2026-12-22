@@ -108,7 +108,7 @@ function HeldMail(props: { inbox: InboxOverview }) {
       <p>
         {waiting ? (
           <span data-testid="inbox-waiting">
-            {counted(waiting, "message is", "messages are")} waiting to be delivered.{" "}
+            {counted(waiting, "message is", "messages are")} late and not delivered yet.{" "}
           </span>
         ) : null}
         {unrouted ? (
@@ -156,7 +156,6 @@ export function ProjectsBody(props: {
                 <tr>
                   <th>Name</th>
                   <th>Hostnames</th>
-                  {props.inbox ? <th class="align-right">Unread mail</th> : null}
                   <th class="align-right">Queued marketing</th>
                   <th class="align-right">Running campaigns</th>
                   <th class="align-right">Sent (24 h)</th>
@@ -184,6 +183,21 @@ export function ProjectsBody(props: {
                       ) : null}
                       <br />
                       <small class="text-light">{project.slug}</small>
+                      {props.inbox ? (
+                        <small data-testid="project-unread">
+                          {" · "}
+                          {typeof unread.get(project.slug) === "number" ? (
+                            <a
+                              href={`/inbox/${encodeURIComponent(project.slug)}/`}
+                              aria-label={`Unread mail in ${project.name}: ${unread.get(project.slug)}`}
+                            >
+                              {String(unread.get(project.slug))} unread
+                            </a>
+                          ) : (
+                            "unread –"
+                          )}
+                        </small>
+                      ) : null}
                       {project.deleteError === null ? null : (
                         <p role="alert" data-variant="danger" data-testid="project-delete-failed">
                           Not served: its delete stopped at {project.deleteError}. Delete it again
@@ -202,20 +216,6 @@ export function ProjectsBody(props: {
                         </>
                       ))}
                     </td>
-                    {props.inbox ? (
-                      <td class="align-right" data-testid="project-unread">
-                        {typeof unread.get(project.slug) === "number" ? (
-                          <a
-                            href={`/inbox/${encodeURIComponent(project.slug)}/`}
-                            aria-label={`Unread mail in ${project.name}: ${unread.get(project.slug)}`}
-                          >
-                            {String(unread.get(project.slug))}
-                          </a>
-                        ) : (
-                          "–"
-                        )}
-                      </td>
-                    ) : null}
                     <td class="align-right" data-testid="project-queued">
                       {project.activity ? String(project.activity.queuedMarketing) : "–"}
                     </td>

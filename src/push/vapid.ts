@@ -7,6 +7,17 @@ const CURVE = { name: "ECDSA", namedCurve: "P-256" };
 /** RFC 8292 allows 24 h; half of it leaves room for a push service's skewed clock. */
 const LIFETIME_MS = 12 * 3_600_000;
 const RENEW_MS = 3_600_000;
+/** Apple's limit on how often a refusal may bring a new token. */
+const REPLACE_MS = 3_600_000;
+
+interface Token {
+  readonly signed: number;
+  readonly expires: number;
+  readonly header: Promise<string>;
+  /** `header` once signed. */
+  value?: string;
+  accepted: boolean;
+}
 
 function isKey(value: unknown): value is JsonWebKey {
   return typeof value === "object" && value !== null && "d" in value;
@@ -21,7 +32,7 @@ export function createVapid(options: {
   subject: string;
 }) {
   const { store, clock, subject } = options;
-  const tokens = new Map<string, { value: string; expires: number }>();
+  const tokens = new Map<string, Token>();
   let loaded: Promise<{ publicKey: string; privateKey: CryptoKey }> | undefined;
 
   async function load() {
@@ -48,37 +59,67 @@ export function createVapid(options: {
       throw error;
     }));
 
+  async function sign(audience: string, expires: number) {
+    const { publicKey, privateKey } = await key();
+    const unsigned = `${encode({ typ: "JWT", alg: "ES256" })}.${encode({ aud: audience, exp: expires / 1000, sub: subject })}`;
+    const signature = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      privateKey,
+      Buffer.from(unsigned),
+    );
+    return `vapid t=${unsigned}.${Buffer.from(signature).toString("base64url")}, k=${publicKey}`;
+  }
+
   return {
     publicKey: async () => (await key()).publicKey,
     /** The `Authorization` header for one push service, its token reused until near expiry. */
-    async authorization(audience: string): Promise<string> {
-      const { publicKey, privateKey } = await key();
+    authorization(audience: string): Promise<string> {
       const now = clock.now().getTime();
-      let token = tokens.get(audience);
-      if (!token || token.expires - now < RENEW_MS || token.expires - now > LIFETIME_MS) {
-        const expires = Math.floor((now + LIFETIME_MS) / 1000);
-        const unsigned = `${encode({ typ: "JWT", alg: "ES256" })}.${encode({ aud: audience, exp: expires, sub: subject })}`;
-        const signature = await crypto.subtle.sign(
-          { name: "ECDSA", hash: "SHA-256" },
-          privateKey,
-          Buffer.from(unsigned),
-        );
-        for (const [other, value] of tokens) {
-          if (value.expires <= now) {
-            tokens.delete(other);
-          }
-        }
-        token = {
-          value: `${unsigned}.${Buffer.from(signature).toString("base64url")}`,
-          expires: expires * 1000,
-        };
-        tokens.set(audience, token);
+      const current = tokens.get(audience);
+      if (current && current.expires - now >= RENEW_MS && current.expires - now <= LIFETIME_MS) {
+        return current.header;
       }
-      return `vapid t=${token.value}, k=${publicKey}`;
+      for (const [other, value] of tokens) {
+        if (value.expires <= now) {
+          tokens.delete(other);
+        }
+      }
+      const expires = Math.floor((now + LIFETIME_MS) / 1000) * 1000;
+      // Stored before it is signed, so that callers arriving meanwhile share this signing.
+      const token: Token = {
+        signed: now,
+        expires,
+        accepted: false,
+        header: sign(audience, expires).then(
+          (value) => (token.value = value),
+          (error: unknown) => {
+            tokens.delete(audience);
+            throw error;
+          },
+        ),
+      };
+      tokens.set(audience, token);
+      return token.header;
     },
-    /** A refused token is not offered again. */
-    forget(audience: string) {
-      tokens.delete(audience);
+    accepted(audience: string, header: string) {
+      const token = tokens.get(audience);
+      if (token?.value === header) {
+        token.accepted = true;
+      }
+    },
+    /**
+     * True when the fault is the device's: the push service has taken this very token for another
+     * one. Otherwise the token is replaced, though not within an hour of its signing.
+     */
+    refused(audience: string, header: string): boolean {
+      const token = tokens.get(audience);
+      if (token?.value !== header) {
+        return false;
+      }
+      if (!token.accepted && clock.now().getTime() - token.signed >= REPLACE_MS) {
+        tokens.delete(audience);
+      }
+      return token.accepted;
     },
   };
 }

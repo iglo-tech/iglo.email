@@ -319,7 +319,7 @@ export interface InboxSummary {
   readonly projects: ReadonlyArray<ProjectSummary>;
   /** The newest unread inbox threads across projects, at most 20. */
   readonly threads: ReadonlyArray<ProjectThread>;
-  /** Received messages not yet delivered: `pending` rows. */
+  /** Received messages that are late: not delivered 10 minutes after they arrived, or after a failed attempt. */
   readonly waiting: number;
   readonly unrouted: number;
 }

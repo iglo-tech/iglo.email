@@ -126,7 +126,7 @@ test("the Projects page shows mail counts only while the inbox is on", async () 
   const on = await row();
   expect(on).toContain("Unread mail");
   expect(on).toContain('href="/inbox/other/" aria-label="Unread mail in Other: 1"');
-  expect(on).toContain("1 message is waiting to be delivered.");
+  expect(on).toContain("1 message is late and not delivered yet.");
   expect(on).toContain("2 messages matched no address.");
   expect(on).toContain('href="/inbox/"');
 });

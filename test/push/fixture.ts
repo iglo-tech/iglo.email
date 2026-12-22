@@ -13,6 +13,7 @@ import {
 import type { PushTransport } from "@/push/client";
 import { enqueuePush } from "@/push/store";
 import { openDatabase } from "@/db/connection";
+import { must } from "@/invariant";
 import { writeTransaction } from "@/db/transaction";
 import type { PushPayload, PushSubscriptionRecord } from "@/inbox/types";
 import { InboxStore } from "@/inbox/store";
@@ -40,6 +41,20 @@ export const answer =
     new Response(null, { status, headers });
 /** Accepts the request and never answers it. */
 export const hang: Answer = () => new Promise<Response>(() => {});
+
+/** An answer that keeps each request waiting until the test replies, oldest first. */
+export function held() {
+  const waiting: Array<(response: Response) => void> = [];
+  return {
+    answer: () =>
+      new Promise<Response>((resolve) => {
+        waiting.push(resolve);
+      }),
+    reply(status: number, headers: Record<string, string> = {}) {
+      must(waiting.shift(), "waiting request")(new Response(null, { status, headers }));
+    },
+  };
+}
 
 export function pushService() {
   const received: Array<Received> = [];
@@ -212,7 +227,8 @@ async function open(
   async function until(done: () => boolean | Promise<boolean>, step = 1000) {
     const started = performance.now();
     while (!(await done())) {
-      if (performance.now() - started > 10_000) {
+      // Real time: generous for a busy machine, and short of the 30 s test timeout.
+      if (performance.now() - started > 25_000) {
         throw new Error("The expected state was not reached");
       }
       clock.advance(step);

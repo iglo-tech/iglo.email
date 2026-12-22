@@ -77,6 +77,14 @@ export class TestClock implements Clock {
     });
   }
 
+  /** A step of the wall clock: the time moves and pending sleeps keep what is left of them. */
+  jump(milliseconds: number): void {
+    this.time += milliseconds;
+    for (const sleeper of this.sleepers) {
+      sleeper.due += milliseconds;
+    }
+  }
+
   advance(milliseconds: number): void {
     this.time += milliseconds;
     for (const sleeper of this.sleepers) {

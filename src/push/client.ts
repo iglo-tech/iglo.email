@@ -14,7 +14,12 @@ const DAY_SECONDS = 86_400;
 export type PushTransport = Pick<WebhookTransport, "lookup" | "fetch">;
 
 export type PushResult =
-  | { readonly status: number; readonly retryAfterMs: number | null }
+  | {
+      readonly status: number;
+      readonly retryAfterMs: number | null;
+      /** The subscription was made for another server key: nothing sent to it can arrive. */
+      readonly otherKey: boolean;
+    }
   | { readonly status: null; readonly error: "timeout" | "blocked" | "network" };
 
 /** The longest wait a push service can ask for: a queued message is not kept longer. */
@@ -89,9 +94,16 @@ export function createPushClient(options: {
           ...route.tls,
         });
         void response.body?.cancel().catch(() => {});
+        let otherKey = false;
+        if (response.ok) {
+          vapid.accepted(url.origin, authorization);
+        } else if (response.status === 401 || response.status === 403) {
+          otherKey = vapid.refused(url.origin, authorization);
+        }
         return {
           status: response.status,
           retryAfterMs: retryAfter(response.headers.get("retry-after"), clock.now().getTime()),
+          otherKey,
         };
       } catch (error) {
         return {

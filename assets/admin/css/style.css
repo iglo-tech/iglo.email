@@ -1823,6 +1823,18 @@ section.sequences {
     }
 }
 
+/* Instance projects */
+.instance-projects {
+    /* A long name or hostname wraps rather than pushing Edit and Delete out of view. */
+    td:nth-child(-n+2) {
+        overflow-wrap: anywhere;
+    }
+
+    [role="alert"] a {
+        text-decoration: underline;
+    }
+}
+
 /* Logs */
 .log-view {
     .lines {

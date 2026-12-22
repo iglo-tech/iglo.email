@@ -11,7 +11,6 @@ import type { RunningLoop } from "@/loops/loop";
 import type { PushClient, PushResult } from "@/push/client";
 import { MAX_SUBSCRIPTIONS } from "@/push/store";
 import type { PushClaim, PushStore, PushTarget } from "@/push/store";
-import type { Vapid } from "@/push/vapid";
 import { sendingHeld } from "@/settings/hold";
 
 /** Requests in flight per device: a slow push service holds its own slots and nobody else's. */
@@ -62,14 +61,14 @@ export function createPushLoop(options: {
   logger: ErrorLogger;
   store: PushStore;
   client: PushClient;
-  vapid: Vapid;
 }) {
-  const { db, clock, logger, store, client, vapid } = options;
-  const active = new Map<bigint, number>();
+  const { db, clock, logger, store, client } = options;
+  // Kept by the device's uuid: a row id can come back after a removal.
+  const active = new Map<string, number>();
   const running = new Set<Promise<void>>();
-  const reported = new Map<bigint, number>();
+  const reported = new Map<string, number>();
   /** Devices whose push service asked this sender to wait, with the time it may go on. */
-  const paused = new Map<bigint, number>();
+  const paused = new Map<string, number>();
   let failures = 0;
   const stopping = new AbortController();
   const abandon = new AbortController();
@@ -78,11 +77,11 @@ export function createPushLoop(options: {
 
   function report(target: PushTarget, result: PushResult) {
     const now = clock.now().getTime();
-    const last = reported.get(target.id);
+    const last = reported.get(target.uuid);
     if (last !== undefined && now - last < REPORT_MS) {
       return;
     }
-    reported.set(target.id, now);
+    reported.set(target.uuid, now);
     logger.attention(
       `A push service refused a notification for device ${target.uuid}: ${pushError(result)}`,
       "A push service refused a notification",
@@ -90,16 +89,19 @@ export function createPushLoop(options: {
   }
 
   function settle(claim: PushClaim, result: PushResult) {
+    const { uuid } = claim.target;
     if (delivered(result)) {
-      reported.delete(claim.target.id);
+      reported.delete(uuid);
       return store.delivered(claim);
     }
     if (expired(result)) {
       return store.gone(claim.target);
     }
     if (unauthorized(result)) {
-      vapid.forget(new URL(claim.target.endpoint).origin);
       report(claim.target, result);
+    }
+    if (result.status !== null && result.otherKey) {
+      return store.unbind(claim.target, claim);
     }
     if (!retryable(result)) {
       report(claim.target, result);
@@ -109,7 +111,7 @@ export function createPushLoop(options: {
     const backoff = Math.min(FIRST_RETRY_MS * 2 ** (claim.attempts - 1), MAX_RETRY_MS);
     const at = clock.now().getTime() + Math.max(backoff, asked ?? 0);
     if (result.status === 429 && asked !== null) {
-      paused.set(claim.target.id, at);
+      paused.set(uuid, Math.max(paused.get(uuid) ?? 0, at));
     }
     store.retry(claim, pushError(result), new Date(at));
   }
@@ -145,23 +147,32 @@ export function createPushLoop(options: {
       claim: (now, lease) => {
         const claims = sendingHeld(db)
           ? []
-          : store.claim(now, lease, (id) =>
-              (paused.get(id) ?? 0) > now.getTime() ? 0 : PER_SUBSCRIPTION - (active.get(id) ?? 0),
+          : store.claim(now, lease, (device) =>
+              (paused.get(device) ?? 0) > now.getTime()
+                ? 0
+                : PER_SUBSCRIPTION - (active.get(device) ?? 0),
             );
+        for (const state of [paused, reported]) {
+          for (const device of state.keys()) {
+            if (!store.target(device)) {
+              state.delete(device);
+            }
+          }
+        }
         failures = 0;
         return claims;
       },
       process(claim) {
-        const id = claim.target.id;
-        active.set(id, (active.get(id) ?? 0) + 1);
+        const device = claim.target.uuid;
+        active.set(device, (active.get(device) ?? 0) + 1);
         const work = attempt(claim)
           .catch((error: unknown) => logger.error(error))
           .finally(() => {
-            const left = must(active.get(id), "active push") - 1;
+            const left = must(active.get(device), "active push") - 1;
             if (left) {
-              active.set(id, left);
+              active.set(device, left);
             } else {
-              active.delete(id);
+              active.delete(device);
             }
             running.delete(work);
             loop?.wake();

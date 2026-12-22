@@ -3,7 +3,7 @@
 import { openDatabase } from "@/db/connection";
 import { InboxStore } from "@/inbox/store";
 import { projectDirectory } from "@/projects/layout";
-import { createPushStore } from "@/push/store";
+import { createPushStore, enqueuePush } from "@/push/store";
 import { writeTransaction } from "@/db/transaction";
 import { createProject, openLifecycle } from "@/test/projects/lifecycle-fixture";
 import { TestClock } from "@/test/server/fixture";
@@ -69,6 +69,18 @@ async function measure(label: string) {
   }
 }
 
+const message = () => {
+  const id = crypto.randomUUID();
+  return {
+    id,
+    title: "Ada Example",
+    body: "Can we move the call?",
+    url: "/inbox/",
+    tag: id,
+    badge: 1,
+  };
+};
+
 await measure("2,000 unread a project");
 for (const slug of slugs) {
   const db = openDatabase(projectDirectory(setup.dataDir, slug));
@@ -77,23 +89,47 @@ for (const slug of slugs) {
 }
 await measure("all unread");
 
-// The loop's claim with every device allowed and nothing due, once a second.
+// The loop's claim with every device allowed, once a second.
 const db = openDatabase(setup.dataDir, "instance.db");
 const store = createPushStore(db, clock);
+store.createVapidKey("measurement", "{}");
 for (let i = 0; i < 20; i++) {
-  store.save({
-    endpoint: `https://push.example.net/send/${i}`,
-    keys: { p256dh: "unused", auth: "unused" },
-    label: "Device",
-  });
+  store.save(
+    {
+      endpoint: `https://push.example.net/send/${i}`,
+      keys: { p256dh: "unused", auth: "unused" },
+      label: "Device",
+    },
+    "measurement",
+  );
 }
-const claims: Array<number> = [];
-for (let i = 0; i < 101; i++) {
-  const start = performance.now();
-  writeTransaction(db, () => store.claim(clock.now(), clock.now(), () => 2));
-  claims.push(performance.now() - start);
+const lease = new Date(clock.now().getTime() + 60_000);
+function claim(label: string) {
+  const times: Array<number> = [];
+  const statements: Array<number> = [];
+  for (let i = 0; i < 101; i++) {
+    const start = performance.now();
+    writeTransaction(db, () => {
+      const inside = performance.now();
+      store.claim(clock.now(), lease, () => 2);
+      statements.push(performance.now() - inside);
+    });
+    times.push(performance.now() - start);
+    db.run("UPDATE push_outbox SET lease_until=NULL WHERE lease_until IS NOT NULL");
+  }
+  console.log(`${label}: median ${median(times)} ms, statements ${median(statements)} ms`);
 }
-console.log(`idle claim, 20 devices: median ${median(claims)} ms`);
+claim("idle claim, 20 devices");
+for (let i = 0; i < 1000; i++) {
+  writeTransaction(db, () => enqueuePush(db, message(), clock.now()));
+}
+claim("claim, 20 devices with 1,000 due each");
+db.run("DROP INDEX push_due");
+db.run("CREATE INDEX push_due ON push_outbox(next_attempt_at,id)");
+claim("the same with the earlier index on (next_attempt_at,id)");
+// Opening the instance again must not try to send to these made-up devices.
+db.run("DELETE FROM push_subscriptions");
+db.run("DELETE FROM push_vapid_key");
 db.close();
 const last = await openLifecycle(clock, { dataDir: setup.dataDir });
 await last.close();
