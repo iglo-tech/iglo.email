@@ -180,6 +180,10 @@ The SES message log (migration 41, [D207](09-decisions.md#d207-ses-events-make-t
 
 The realtime stream's own state (migration 36, [15-external-sources](15-external-sources.md) section 4), owned by `src/sources/stream-store.ts`; no source data beyond record IDs and their stamps. `source_stream_markers`: `topic` (one per subscribed event name, or the users filter, keyed by a digest of the source's URL, collection and field or filter), `marker` (PocketBase date text). `source_stream_seen`: the dedupe entries `(kind, record_id, stamp)`, `kind` `event` or `user`, pruned relative to the markers through `idx_source_stream_seen_stamp`. `source_stream_retries`: the per-record retry queue: `kind`, `record_id`, `stamp` (unique together), `attempts`, `first_failed_at`, `next_attempt_at` (also the claim lease), `last_error` (at most 500 characters), `terminal`; due rows found through `idx_source_stream_retries_due`, terminal rows deleted 30 days after they became terminal.
 
+### Inbox (migration 42, B192a)
+
+The project owns `inbox_mailboxes` and the unique receiving names in `inbox_addresses`. Conversations live in `inbox_threads`, with redirects for merges. `inbox_messages` holds received mail, drafts and outbound states. `inbox_replays` maps each uncompressed source digest to the message that accepted it in that mailbox, with separate keys for verdict-rejected mail. The project keeps attachment metadata in `inbox_attachments` and immutable files under `inbox/`. `inbox_refs`, `inbox_contacts` and `inbox_messages_fts` support threading, address completion and search. `inbox_import_jobs` records progress without credentials. One `inbox_state` row holds the version for polling, the draft revision counter and the permanent sending flag. See [Inbox section 3](16-inbox.md#3-data-model).
+
 ## Instance database
 
 `instance.db`, with its own migration manifest in `migrations/instance/`. Each table belongs to one module ([Projects](14-projects.md) section 3):
@@ -190,6 +194,8 @@ The realtime stream's own state (migration 36, [15-external-sources](15-external
 | `hostnames` (instance migration 1) | `src/projects/registry.ts` | `hostname` (lowercase, no port, unique), `project` → projects (cascade), `kind` (`main`, one per project, or `extra`) |
 | `admin_account`, `admin_sessions` (instance migration 2, B140) | `src/users/account.ts` | The one admin account (row `id = 1`: username, password hash, TOTP, email) and its `instance_session` rows with their CSRF value and expiry |
 | `settings` (instance migration 3, B139) | `src/settings/instance.ts` | The instance settings, in the project `settings` table's shape; `restore.hold` here holds every project ([D158](09-decisions.md#d158-backup-and-restore-per-database-b144a-lead-2026-11-25)) |
+| `inbox_intake` (instance migration 7, B192a) | `src/intake/` | Unique SES id and bucket/key, pending recipients, verdicts, state, retry and lease times |
+| `push_vapid_key`, `push_subscriptions`, `push_outbox` (instance migration 7, B192a) | `src/push/` | One signing key, subscriptions by endpoint, one queued notification per subscription and deduplication key |
 
 The SES account snapshot, the dispatcher's grants and the handoff tokens are held in memory only.
 

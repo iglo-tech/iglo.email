@@ -1,0 +1,218 @@
+import PostalMime from "postal-mime";
+import type { Address as MimeAddress } from "postal-mime";
+import type { Address } from "@/inbox/types";
+
+export const MAX_RAW = 40 * 1024 * 1024;
+const MAX_BODY = 1024 * 1024;
+
+export function plain(value: string) {
+  return value.replaceAll(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim();
+}
+export function normalize(value: string) {
+  return plain(value).toLowerCase();
+}
+export function cleanAddress({ name, address }: Address): Address {
+  return { name: plain(name).slice(0, 512), address: normalize(address).slice(0, 512) };
+}
+function addresses(list: Array<MimeAddress> = []) {
+  return list
+    .flatMap((a) => a.group ?? [a])
+    .slice(0, 250)
+    .map(cleanAddress);
+}
+export function snippet(text: string) {
+  return plain(text.slice(0, 1024).replaceAll(/\s+/gu, " ")).slice(0, 200);
+}
+export function textOf(html: string) {
+  const entities = new Map(
+    Object.entries({
+      amp: "&",
+      lt: "<",
+      gt: ">",
+      quot: '"',
+      apos: "'",
+      nbsp: " ",
+    }),
+  );
+  const visible = new HTMLRewriter()
+    .on("script,style,head", {
+      element(element) {
+        element.remove();
+      },
+    })
+    .transform(html.slice(0, 2 * MAX_BODY));
+  return visible
+    .replaceAll(/<[^<>]*>/g, " ")
+    .replaceAll(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[0-9a-f]{1,6});/gi, (_, code: string) => {
+      const n = Number(code.slice(1).replace(/^x/i, "0x"));
+      return (
+        entities.get(code.toLowerCase()) ??
+        (n > 0 && n <= 0x10_ff_ff ? String.fromCodePoint(n) : "")
+      );
+    })
+    .replaceAll(/\s+/gu, " ")
+    .trim()
+    .slice(0, MAX_BODY);
+}
+export function messageId(value = "") {
+  return plain(value).replaceAll(/^<|>$/g, "").slice(0, 998);
+}
+export interface Part {
+  filename: string;
+  content_type: string;
+  content_id: string;
+  disposition: string;
+  bytes: Uint8Array;
+}
+export interface ParsedMail {
+  identity: string | null;
+  from: Address;
+  to: Array<Address>;
+  cc: Array<Address>;
+  bcc: Array<Address>;
+  replyTo: Array<Address>;
+  subject: string;
+  date: string;
+  id: string;
+  inReplyTo: string;
+  references: Array<string>;
+  text: string;
+  html: string;
+  attachments: Array<Part>;
+  failed: boolean;
+  truncated: boolean;
+}
+function ids(header = "") {
+  const value = header.trim();
+  if (/^[^\s()<>@,;:"]+@[^\s()<>@,;:"]+$/.test(value) && value.length <= 998) {
+    return [value];
+  }
+  const tokens = /\\.|[()]|<[^<>\s]{1,998}>/g;
+  const unmatched: Array<number> = [];
+  for (const match of value.matchAll(tokens)) {
+    if (match[0] === "(") {
+      unmatched.push(match.index);
+    } else if (match[0] === ")") {
+      unmatched.pop();
+    }
+  }
+  let depth = 0;
+  let skipped = 0;
+  const values: Array<string> = [];
+  for (const match of value.matchAll(tokens)) {
+    const token = match[0];
+    if (match.index === unmatched[skipped]) {
+      skipped++;
+    } else if (token === "(") {
+      depth++;
+    } else if (token === ")") {
+      depth = Math.max(0, depth - 1);
+    } else if (!depth && token.startsWith("<")) {
+      if (values.length === 100) {
+        values.splice(1, 1);
+      }
+      values.push(token.slice(1, -1));
+    }
+  }
+  return values;
+}
+export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
+  const prefix = new TextDecoder().decode(raw.subarray(0, 32 * 1024));
+  const fields = (prefix.split(/\r?\n\r?\n/, 1)[0] ?? "")
+    .replaceAll(/\r?\n[ \t]+/g, " ")
+    .split(/\r?\n/)
+    .filter((line) =>
+      /^(from|subject|date|message-id|to|cc|reply-to|in-reply-to|references):/i.test(line),
+    )
+    .map((line) => line.slice(0, 4096));
+  const mail = await parse(new TextEncoder().encode(fields.join("\r\n") + "\r\n\r\n"), true);
+  return { ...mail, failed: true };
+}
+
+export async function parseMime(raw: Uint8Array) {
+  return parse(raw, false);
+}
+
+async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail> {
+  if (raw.length > MAX_RAW) {
+    throw new RangeError("Message too large");
+  }
+  try {
+    const mail = await PostalMime.parse(raw, {
+      forceRfc822Attachments: true,
+      maxNestingDepth: 32,
+      maxHeadersSize: 256 * 1024,
+      maxPartCount: 512,
+    });
+    const decodedId = ids(mail.messageId)[0] ?? "";
+    const id = messageId(decodedId);
+    const identity =
+      id && !headersOnly && mail.headers.length
+        ? Bun.SHA256.hash(
+            JSON.stringify([
+              decodedId.toLowerCase(),
+              mail.date ?? "",
+              mail.from,
+              mail.subject ?? "",
+            ]),
+            "hex",
+          )
+        : null;
+    const html = (mail.html ?? "").slice(0, 2 * MAX_BODY);
+    const body = mail.text?.slice(0, MAX_BODY);
+    const text = body?.trim() ? body : textOf(html);
+    const attachments = mail.attachments.map((a) => ({
+      filename: plain(a.filename ?? "").slice(0, 512) || "attachment",
+      content_type: normalize(a.mimeType).slice(0, 256),
+      content_id: plain(a.contentId ?? "")
+        .replaceAll(/^<|>$/g, "")
+        .slice(0, 998),
+      disposition: a.disposition === "inline" ? "inline" : "attachment",
+      bytes: ArrayBuffer.isView(a.content)
+        ? a.content
+        : typeof a.content === "string"
+          ? new TextEncoder().encode(a.content)
+          : new Uint8Array(a.content),
+    }));
+    return {
+      identity,
+      from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },
+      to: addresses(mail.to),
+      cc: addresses(mail.cc),
+      bcc: addresses(mail.bcc),
+      replyTo: addresses(mail.replyTo),
+      subject: plain(mail.subject ?? "").slice(0, 2000),
+      date: mail.date ?? "",
+      id,
+      inReplyTo: messageId(ids(mail.inReplyTo)[0]),
+      references: ids(mail.references).map(messageId),
+      text,
+      html,
+      attachments,
+      failed: !mail.headers.length,
+      truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > MAX_BODY,
+    };
+  } catch {
+    if (!headersOnly) {
+      return failedMail(raw);
+    }
+    return {
+      identity: null,
+      from: { name: "", address: "" },
+      to: [],
+      cc: [],
+      bcc: [],
+      replyTo: [],
+      subject: "",
+      date: "",
+      id: "",
+      inReplyTo: "",
+      references: [],
+      text: "",
+      html: "",
+      attachments: [],
+      failed: true,
+      truncated: false,
+    };
+  }
+}

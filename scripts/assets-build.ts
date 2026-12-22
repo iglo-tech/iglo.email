@@ -43,6 +43,7 @@ if (!built.success) {
 const packages = [
   "saxes",
   "liquidjs",
+  "postal-mime",
   "nodemailer",
   "qrcode",
   "@alpinejs/csp",

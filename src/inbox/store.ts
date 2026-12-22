@@ -1,0 +1,1178 @@
+import type { StoredFile } from "@/inbox/files";
+import { refuseWhileHeld } from "@/settings/hold";
+import { verdicts, refused, references, addresses } from "@/inbox/columns";
+import { must } from "@/invariant";
+import type { Database, SQLQueryBindings } from "bun:sqlite";
+import type { Clock } from "@/clock";
+import { writeTransaction } from "@/db/transaction";
+import { InboxFiles } from "@/inbox/files";
+import { plain, normalize, messageId, snippet, textOf, MAX_RAW } from "@/inbox/mime";
+import type { ParsedMail, Part } from "@/inbox/mime";
+import { Threading, MONTH, discarded, normalizedSubject } from "@/inbox/threading";
+import { contacts, listThreads, pageSize } from "@/inbox/search";
+import { spam } from "@/inbox/deliver";
+import type { DeliveryMeta, Delivery } from "@/inbox/deliver";
+import type {
+  Address,
+  Mailbox,
+  MailboxInput,
+  Alias,
+  Message,
+  Thread,
+  ThreadsPatch,
+  ThreadQuery,
+  Draft,
+  DraftCreate,
+  DraftUpdate,
+  DraftSend,
+  DraftFields,
+  Attachment,
+  RefusedRecipient,
+} from "@/inbox/types";
+import { HttpError } from "@/server/response";
+
+interface Box {
+  id: bigint;
+  uuid: string;
+  address: string;
+  display_name: string;
+  signature_html: string;
+  is_default: bigint;
+  catch_all_domain: string | null;
+}
+interface MessageRow {
+  id: bigint;
+  uuid: string;
+  mailbox_id: bigint;
+  thread_id: bigint;
+  direction: Message["direction"];
+  status: Message["status"];
+  status_detail: string;
+  refused_json: string;
+  from_name: string;
+  from_address: string;
+  to_json: string;
+  cc_json: string;
+  bcc_json: string;
+  reply_to_json: string;
+  is_read: bigint;
+  subject: string;
+  snippet: string;
+  message_at: string;
+  delivered_to: string;
+  auth_json: string;
+  has_remote_images: bigint;
+  rfc_message_id: string;
+  sent_message_id: string;
+  ses_id: string;
+  in_reply_to: string;
+  references_json: string;
+  raw_file: string | null;
+  revision: bigint;
+  updated_at: string;
+  source_kind: string | null;
+  source_message_id: bigint | null;
+  resend_draft_id: bigint | null;
+}
+interface FileRow {
+  uuid: string;
+  filename: string;
+  content_type: string;
+  content_id: string;
+  disposition: string;
+  size: bigint;
+  file: string;
+}
+export interface Settlement {
+  status: "sent" | "unknown" | "failed" | "bounced";
+  detail?: string;
+  refused?: ReadonlyArray<RefusedRecipient>;
+  sesId?: string;
+  visibleId?: string;
+}
+function required<T>(row: T | null | undefined): T {
+  if (!row) {
+    throw new HttpError(404);
+  }
+  return row;
+}
+function batch(ids: ReadonlyArray<string>) {
+  if (!ids.length || ids.length > 200) {
+    throw new HttpError(400, "Expected 1 to 200 threads");
+  }
+  return new Set(ids);
+}
+function untag(address: string) {
+  return normalize(address).replace(/\+[^@]*@/, "@");
+}
+function attachment(row: FileRow): Attachment {
+  return {
+    uuid: row.uuid,
+    filename: row.filename,
+    size: Number(row.size),
+    content_type: row.content_type,
+  };
+}
+function replyReferences(source: MessageRow, parent: string) {
+  const refs = references(source.references_json);
+  if (parent) {
+    refs.push(parent);
+  }
+  return JSON.stringify(refs.length > 100 ? [refs[0], ...refs.slice(-99)] : refs);
+}
+function from(row: MessageRow) {
+  return { name: row.from_name, address: row.from_address };
+}
+function remote(html: string) {
+  return /(?:src\s*=\s*["']?|url\(\s*["']?)(?:https?:)?\/\//i.test(html);
+}
+const fields = `id,uuid,mailbox_id,thread_id,direction,status,status_detail,refused_json,from_name,from_address,to_json,cc_json,bcc_json,reply_to_json,is_read,
+subject,snippet,message_at,delivered_to,auth_json,has_remote_images,rfc_message_id,sent_message_id,ses_id,in_reply_to,references_json,raw_file,
+revision,updated_at,source_kind,source_message_id,resend_draft_id`;
+
+export class InboxStore {
+  readonly files: InboxFiles;
+  private readonly threading: Threading;
+  private stopped = false;
+  constructor(
+    readonly db: Database,
+    dir: string,
+    readonly clock: Clock,
+  ) {
+    this.files = new InboxFiles(dir);
+    this.threading = new Threading(db);
+  }
+  private one<T>(sql: string, ...args: Array<SQLQueryBindings>) {
+    return this.db.query<T, Array<SQLQueryBindings>>(sql).get(...args);
+  }
+  private all<T>(sql: string, ...args: Array<SQLQueryBindings>) {
+    return this.db.query<T, Array<SQLQueryBindings>>(sql).all(...args);
+  }
+  private now() {
+    return this.clock.now().toISOString();
+  }
+  prepare() {
+    return this.files.prepare(
+      (name) =>
+        !!this.one(
+          "SELECT 1 FROM inbox_messages WHERE raw_file=? UNION ALL SELECT 1 FROM inbox_attachments WHERE file=?",
+          name,
+          name,
+        ),
+    );
+  }
+  stop() {
+    this.stopped = true;
+  }
+  checkActive() {
+    if (this.stopped) {
+      throw new HttpError(503, "Project stopped");
+    }
+  }
+  recover() {
+    writeTransaction(this.db, () => {
+      const now = this.now();
+      for (const row of this.all<{ thread_id: bigint }>(
+        "UPDATE inbox_messages SET status='unknown',updated_at=? WHERE status='sending' RETURNING thread_id",
+        now,
+      )) {
+        this.threading.refresh(row.thread_id, now);
+      }
+      this.db.run(
+        "UPDATE inbox_import_jobs SET status='failed',error='interrupted; run it again',updated_at=?,finished_at=? WHERE status='running'",
+        [now, now],
+      );
+    });
+  }
+  sendsMail() {
+    return !!this.one<{ sends_mail: bigint }>("SELECT sends_mail FROM inbox_state")?.sends_mail;
+  }
+  private box(uuid: string) {
+    return required(this.one<Box>("SELECT * FROM inbox_mailboxes WHERE uuid=?", uuid));
+  }
+  hasDomain(domain: string) {
+    return !!this.one("SELECT 1 FROM inbox_mailboxes WHERE catch_all_domain=?", normalize(domain));
+  }
+  mailboxFor(value: string) {
+    const address = normalize(value);
+    for (const candidate of new Set([address, untag(address)])) {
+      const exact = this.one<{ mailbox: string; address: string }>(
+        "SELECT b.uuid mailbox,a.address FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id WHERE a.address=?",
+        candidate,
+      );
+      if (exact) {
+        return { ...exact, catchAll: false };
+      }
+    }
+    const domain = address.split("@")[1];
+    const fallback =
+      domain &&
+      this.one<{ mailbox: string }>(
+        "SELECT uuid mailbox FROM inbox_mailboxes WHERE catch_all_domain=?",
+        domain,
+      );
+    return fallback ? { ...fallback, address: untag(address), catchAll: true } : null;
+  }
+  private mailbox(row: Box): Mailbox {
+    const count = must(
+      this.one<{ total: bigint; unread: bigint }>(
+        `SELECT count(*) total,count(*) FILTER(WHERE unread_count>0 AND folder='inbox') unread FROM inbox_threads WHERE mailbox_id=? AND merged_into IS NULL`,
+        row.id,
+      ),
+      "inbox row",
+    );
+    return {
+      uuid: row.uuid,
+      address: row.address,
+      display_name: row.display_name,
+      signature_html: row.signature_html,
+      is_default: !!row.is_default,
+      catch_all_domain: row.catch_all_domain,
+      aliases: this.all<Alias>(
+        "SELECT address,display_name FROM inbox_addresses WHERE mailbox_id=? AND is_alias=1 ORDER BY address",
+        row.id,
+      ),
+      thread_count: Number(count.total),
+      unread_count: Number(count.unread),
+    };
+  }
+  mailboxes() {
+    return this.all<Box>("SELECT * FROM inbox_mailboxes ORDER BY address").map((row) =>
+      this.mailbox(row),
+    );
+  }
+  saveMailbox(input: MailboxInput, uuid?: string) {
+    return writeTransaction(this.db, () => {
+      const old = uuid ? this.box(uuid) : null;
+      const address = normalize(input.address ?? old?.address ?? "");
+      if (!address || !address.includes("@") || (old && address !== old.address)) {
+        throw new HttpError(400, "Invalid mailbox address");
+      }
+      const name = plain(input.display_name ?? old?.display_name ?? "");
+      const signature = input.signature_html ?? old?.signature_html ?? "";
+      const domain =
+        input.catch_all_domain === undefined
+          ? (old?.catch_all_domain ?? null)
+          : normalize(input.catch_all_domain ?? "") || null;
+      const aliases = input.aliases ?? (old ? this.mailbox(old).aliases : []);
+      const entries = [
+        { address, display_name: name },
+        ...aliases.map((a) => ({
+          address: normalize(a.address),
+          display_name: plain(a.display_name),
+        })),
+      ];
+      if (entries.some((a) => !a.address.includes("@")) || domain?.includes("@")) {
+        throw new HttpError(400, "Invalid address");
+      }
+      if (
+        new Set(entries.map((a) => a.address)).size !== entries.length ||
+        entries.some((a) =>
+          this.one(
+            "SELECT 1 FROM inbox_addresses WHERE address=? AND mailbox_id!=?",
+            a.address,
+            old?.id ?? 0,
+          ),
+        ) ||
+        this.one(
+          "SELECT 1 FROM inbox_mailboxes WHERE catch_all_domain=? AND id!=?",
+          domain,
+          old?.id ?? 0,
+        )
+      ) {
+        throw new HttpError(409, "Address already held");
+      }
+      const primary =
+        input.is_default ??
+        (old ? !!old.is_default : !this.one("SELECT 1 FROM inbox_mailboxes LIMIT 1"));
+      if (primary) {
+        this.db.run("UPDATE inbox_mailboxes SET is_default=0 WHERE is_default=1");
+      }
+      const now = this.now();
+      const box = must(
+        this.one<Box>(
+          `INSERT INTO inbox_mailboxes(uuid,address,display_name,signature_html,is_default,catch_all_domain,created_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uuid) DO UPDATE SET display_name=excluded.display_name,signature_html=excluded.signature_html,is_default=excluded.is_default,catch_all_domain=excluded.catch_all_domain,updated_at=excluded.updated_at RETURNING *`,
+          old?.uuid ?? crypto.randomUUID(),
+          address,
+          name,
+          signature,
+          primary,
+          domain,
+          now,
+          now,
+        ),
+        "inbox row",
+      );
+      this.db.run("DELETE FROM inbox_addresses WHERE mailbox_id=?", [box.id]);
+      for (const a of entries) {
+        this.db.run(
+          "INSERT INTO inbox_addresses(address,mailbox_id,display_name,is_alias) VALUES(?,?,?,?)",
+          [a.address, box.id, a.display_name, a.address !== address],
+        );
+      }
+      return this.mailbox(box);
+    });
+  }
+  async deleteMailbox(uuid: string, deleteMail = false) {
+    const names = writeTransaction(this.db, () => {
+      const box = this.box(uuid);
+      if (
+        this.one(
+          "SELECT 1 FROM inbox_import_jobs WHERE status='running' AND mailbox_id=?",
+          box.id,
+        ) ||
+        (!deleteMail && this.one("SELECT 1 FROM inbox_threads WHERE mailbox_id=?", box.id))
+      ) {
+        throw new HttpError(409, "Mailbox in use");
+      }
+      const names = this.filenames("mailbox_id", box.id);
+      this.db.run("DELETE FROM inbox_mailboxes WHERE id=?", [box.id]);
+      return names;
+    });
+    await this.files.discard(names);
+  }
+  private filenames(key: "mailbox_id" | "thread_id" | "id", id: bigint) {
+    return this.all<{ file: string }>(
+      `SELECT raw_file file FROM inbox_messages WHERE ${key}=? AND raw_file IS NOT NULL
+UNION ALL SELECT file FROM inbox_attachments WHERE message_id IN (SELECT id FROM inbox_messages WHERE ${key}=?)`,
+      id,
+      id,
+    ).map((a) => a.file);
+  }
+  private track(box: bigint, at: string, people: ReadonlyArray<Address>) {
+    for (const p of people) {
+      const address = normalize(p.address);
+      if (address) {
+        this.db
+          .query(`INSERT INTO inbox_contacts(mailbox_id,address,name,last_at) VALUES(?,?,?,?)
+ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name,''),name),last_at=excluded.last_at WHERE last_at<=excluded.last_at`)
+          .run(box, address, p.name, at);
+      }
+    }
+  }
+  contacts(q = "", mailbox?: string, limit?: number) {
+    return contacts(this.db, q, mailbox, limit);
+  }
+  threads(query?: ThreadQuery) {
+    return listThreads(this.db, query);
+  }
+  unread(limit: number) {
+    const state = must(
+      this.one<{ version: bigint; unread: bigint }>(
+        `SELECT version,(SELECT count(*) FROM inbox_threads INDEXED BY inbox_unread WHERE folder='inbox' AND unread_count>0 AND merged_into IS NULL) unread FROM inbox_state`,
+      ),
+      "inbox row",
+    );
+    return {
+      unread: Number(state.unread),
+      version: String(state.version),
+      threads: limit === 0 ? [] : listThreads(this.db, { limit: pageSize(limit) }, true).threads,
+    };
+  }
+  private row(uuid: string) {
+    return this.one<MessageRow>(`SELECT ${fields} FROM inbox_messages WHERE uuid=?`, uuid);
+  }
+  private parts(id: bigint) {
+    return this.all<FileRow>("SELECT * FROM inbox_attachments WHERE message_id=? ORDER BY id", id);
+  }
+  private describe(row: MessageRow): Message {
+    const auth = verdicts(row.auth_json);
+    const checks = [auth.spf, auth.dkim, auth.dmarc];
+    return {
+      uuid: row.uuid,
+      thread_uuid: this.threading.get(row.thread_id).uuid,
+      mailbox_uuid: must(
+        this.one<Box>("SELECT uuid FROM inbox_mailboxes WHERE id=?", row.mailbox_id),
+        "inbox row",
+      ).uuid,
+      direction: row.direction,
+      status: row.status,
+      status_detail: row.status_detail,
+      refused: refused(row.refused_json),
+      is_read: !!row.is_read,
+      from: from(row),
+      to: addresses(row.to_json),
+      cc: addresses(row.cc_json),
+      bcc: addresses(row.bcc_json),
+      reply_to: addresses(row.reply_to_json),
+      delivered_to: row.delivered_to,
+      subject: row.subject,
+      snippet: row.snippet,
+      message_at: row.message_at,
+      has_remote_images: !!row.has_remote_images,
+      sender_check: checks.includes("PASS")
+        ? "verified"
+        : checks.some(Boolean)
+          ? "unverified"
+          : "unchecked",
+      has_virus: auth.virus === "FAIL",
+      attachments: this.parts(row.id)
+        .filter((a) => a.disposition !== "embedded")
+        .map(attachment),
+      resend_draft_uuid: row.resend_draft_id
+        ? (this.one<MessageRow>(
+            "SELECT uuid FROM inbox_messages WHERE id=? AND status='draft'",
+            row.resend_draft_id,
+          )?.uuid ?? null)
+        : null,
+    };
+  }
+  message(uuid: string) {
+    const row = this.row(uuid);
+    return row ? this.describe(row) : null;
+  }
+  thread(uuid: string): Thread | null {
+    const t = this.threading.find(uuid);
+    if (!t) {
+      return null;
+    }
+    const summary = must(listThreads(this.db, {}, false, t.id).threads[0], "inbox row");
+    return {
+      ...summary,
+      messages: this.all<MessageRow>(
+        `SELECT ${fields} FROM inbox_messages WHERE thread_id=? ORDER BY message_at,id`,
+        t.id,
+      ).map((m) => this.describe(m)),
+    };
+  }
+  body(uuid: string) {
+    return required(
+      this.one<{
+        text_body: string;
+        html_body: string;
+        rfc_message_id: string;
+        sent_message_id: string;
+        in_reply_to: string;
+        references_json: string;
+        auth_json: string;
+      }>(
+        "SELECT text_body,html_body,rfc_message_id,sent_message_id,in_reply_to,references_json,auth_json FROM inbox_messages WHERE uuid=?",
+        uuid,
+      ),
+    );
+  }
+  attachments(uuid: string) {
+    return this.parts(required(this.row(uuid)).id).map((a) => ({
+      ...attachment(a),
+      disposition: a.disposition,
+      content_id: a.content_id,
+    }));
+  }
+  raw(uuid: string) {
+    const row = required(this.row(uuid));
+    if (verdicts(row.auth_json).virus === "FAIL") {
+      throw new HttpError(403);
+    }
+    return this.files.read(required(row.raw_file), true);
+  }
+  attachment(uuid: string) {
+    const row = required(
+      this.one<FileRow & { auth_json: string }>(
+        "SELECT a.*,m.auth_json FROM inbox_attachments a JOIN inbox_messages m ON m.id=a.message_id WHERE a.uuid=?",
+        uuid,
+      ),
+    );
+    if (verdicts(row.auth_json).virus === "FAIL") {
+      throw new HttpError(403);
+    }
+    return { ...attachment(row), stream: this.files.read(row.file) };
+  }
+  private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: StoredFile) {
+    return attachment(
+      must(
+        this.one<FileRow>(
+          `INSERT INTO inbox_attachments(uuid,message_id,filename,content_type,content_id,disposition,size,file,sha256)
+VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
+          crypto.randomUUID(),
+          id,
+          plain(part.filename),
+          plain(part.content_type),
+          part.content_id,
+          part.disposition,
+          size,
+          file.name,
+          file.sha256,
+        ),
+        "inbox row",
+      ),
+    );
+  }
+  duplicate(meta: DeliveryMeta, hash: string): Delivery | null {
+    const find = (key: string) =>
+      this.one<MessageRow>(
+        `SELECT ${fields} FROM inbox_messages WHERE id=(
+          SELECT message_id FROM inbox_replays WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND source_key=?)`,
+        meta.mailbox,
+        key,
+      );
+    const row = (spam(meta.verdicts ?? {}) && find("verdict:" + hash)) || find(hash);
+    return row ? this.delivery(row, meta, true) : null;
+  }
+  private remember(row: MessageRow, key: string) {
+    this.db.run("INSERT INTO inbox_replays(mailbox_id,source_key,message_id) VALUES(?,?,?)", [
+      row.mailbox_id,
+      key,
+      row.id,
+    ]);
+  }
+  private delivery(row: MessageRow, meta: DeliveryMeta, duplicate: boolean): Delivery {
+    const thread = this.threading.get(row.thread_id);
+    return {
+      message: row.uuid,
+      thread: thread.uuid,
+      duplicate,
+      push:
+        !meta.imported &&
+        !spam(meta.verdicts ?? {}) &&
+        thread.folder === "inbox" &&
+        row.direction === "inbound"
+          ? { from: from(row), subject: row.subject, snippet: row.snippet }
+          : null,
+    };
+  }
+  receive(
+    mail: ParsedMail,
+    meta: DeliveryMeta,
+    identity: string,
+    hash: string,
+    files: Array<StoredFile>,
+    size: number,
+  ): Delivery {
+    return writeTransaction(this.db, () => {
+      const replay = this.duplicate(meta, hash);
+      if (replay) {
+        return replay;
+      }
+      const box = this.box(meta.mailbox);
+      const now = this.clock.now();
+      const received = meta.receivedAt ?? now;
+      const date = Date.parse(mail.date);
+      const at = (
+        meta.imported && date >= 0 && date <= received.getTime() + 86_400_000
+          ? new Date(date)
+          : received
+      ).toISOString();
+      const outbound = meta.direction === "outbound";
+      const auth = meta.verdicts ?? {};
+      const folder = spam(auth) ? "spam" : (meta.folder ?? (outbound ? "archive" : "inbox"));
+      const rejected = spam(auth);
+      const sourceKey = rejected ? "verdict:" + hash : hash;
+      const identityKey = rejected ? "verdict:" + identity : identity;
+      const find = (key: string) =>
+        this.one<MessageRow>(
+          `SELECT ${fields} FROM inbox_messages WHERE mailbox_id=? AND identity_key=?`,
+          box.id,
+          key,
+        );
+      const existing = find(identityKey) ?? (rejected && find(identity));
+      if (existing) {
+        this.remember(existing, sourceKey);
+        return this.delivery(existing, meta, true);
+      }
+      // Colons distinguish generated keys and suffixes from sender-controlled ids.
+      const id = mail.id.toLowerCase().replaceAll("%", "%25").replaceAll(":", "%3A");
+      const key = rejected ? identityKey : id || hash;
+      const destination = normalize(meta.deliveredTo ?? box.address);
+      const exact = this.one(
+        "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
+        box.id,
+        destination,
+      );
+      const used = this.one(
+        "SELECT 1 FROM inbox_messages WHERE mailbox_id=? AND dedupe_key=?",
+        box.id,
+        key,
+      );
+      const thread = this.threading.link({
+        mailbox: box.id,
+        ids: [mail.id, mail.inReplyTo, ...mail.references],
+        subject: mail.subject,
+        correspondent: outbound ? (mail.to[0]?.address ?? "") : mail.from.address,
+        at,
+        now: now.toISOString(),
+        folder,
+        starred: !!meta.starred,
+      });
+      const original = must(files[0], "inbox source");
+      const row = must(
+        this.one<MessageRow>(
+          `INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,status_detail,is_read,rfc_message_id,in_reply_to,references_json,
+from_address,from_name,to_json,cc_json,bcc_json,reply_to_json,subject,snippet,text_body,html_body,has_remote_images,raw_file,raw_file_sha256,raw_size,dedupe_key,identity_key,auth_json,delivered_to,message_at,created_at,updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${fields}`,
+          crypto.randomUUID(),
+          thread.id,
+          box.id,
+          outbound ? "outbound" : "inbound",
+          outbound ? "sent" : "received",
+          mail.failed
+            ? "Unable to parse message"
+            : mail.truncated
+              ? "Body truncated. Download original for full message."
+              : "",
+          meta.read ?? outbound,
+          mail.id,
+          mail.inReplyTo,
+          JSON.stringify(mail.references),
+          mail.from.address,
+          mail.from.name,
+          JSON.stringify(mail.to),
+          JSON.stringify(mail.cc),
+          JSON.stringify(mail.bcc),
+          JSON.stringify(mail.replyTo),
+          mail.subject,
+          snippet(mail.text),
+          mail.text,
+          mail.html,
+          remote(mail.html),
+          original.name,
+          original.sha256,
+          size,
+          used ? key + "#" + hash : key,
+          identityKey,
+          JSON.stringify(auth),
+          outbound ? "" : exact ? destination : untag(destination),
+          at,
+          now.toISOString(),
+          now.toISOString(),
+        ),
+        "inbox row",
+      );
+      this.remember(row, sourceKey);
+      let budget = 10 * 1024 * 1024;
+      const inlineIds = new Set(
+        [...mail.html.matchAll(/cid:([^"'<>\s)]+)/gi)].map((match) => match[1]),
+      );
+      for (const [i, part] of mail.attachments.entries()) {
+        const embed =
+          auth.virus !== "FAIL" &&
+          part.content_id &&
+          /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(part.content_type) &&
+          part.bytes.length <= budget &&
+          inlineIds.has(part.content_id);
+        if (embed) {
+          budget -= part.bytes.length;
+        }
+        this.addFile(
+          row.id,
+          { ...part, disposition: embed ? "embedded" : part.disposition },
+          part.bytes.length,
+          must(files[i + 1], "inbox row"),
+        );
+      }
+      if (folder !== "spam") {
+        this.track(box.id, at, [mail.from, ...mail.to, ...mail.cc, ...mail.bcc, ...mail.replyTo]);
+      }
+      this.threading.refresh(thread.id, now.toISOString());
+      return this.delivery(row, meta, false);
+    });
+  }
+  patch(input: ThreadsPatch) {
+    return writeTransaction(this.db, () => {
+      let changed = 0;
+      const now = this.now();
+      for (const uuid of batch(input.uuids)) {
+        let row = this.threading.find(uuid);
+        if (!row) {
+          continue;
+        }
+        if (input.folder) {
+          if ((row.folder === "spam" || row.spam_trash) && !discarded(input.folder)) {
+            for (const sender of this.all<Address & { message_at: string }>(
+              "SELECT from_address address,from_name name,message_at FROM inbox_messages WHERE thread_id=? AND direction='inbound'",
+              row.id,
+            )) {
+              this.track(row.mailbox_id, sender.message_at, [sender]);
+            }
+          }
+          row = this.threading.move(row, input.folder, now);
+        }
+        if (input.starred !== undefined) {
+          this.db.run("UPDATE inbox_threads SET is_starred=? WHERE id=?", [input.starred, row.id]);
+        }
+        if (input.read) {
+          this.db.run("UPDATE inbox_messages SET is_read=1 WHERE thread_id=? AND is_read=0", [
+            row.id,
+          ]);
+        } else if (input.read === false) {
+          this.db.run(
+            "UPDATE inbox_messages SET is_read=0 WHERE id=(SELECT id FROM inbox_messages WHERE thread_id=? AND direction='inbound' ORDER BY message_at DESC,id DESC LIMIT 1)",
+            [row.id],
+          );
+        }
+        this.threading.refresh(row.id, now);
+        changed++;
+      }
+      return { changed };
+    });
+  }
+  private drop(id: bigint) {
+    const names = this.filenames("thread_id", id);
+    this.db.run("DELETE FROM inbox_threads WHERE id=?", [id]);
+    return names;
+  }
+  async deleteThreads(uuids: ReadonlyArray<string>) {
+    const files: Array<string> = [];
+    const changed = writeTransaction(this.db, () => {
+      let count = 0;
+      for (const uuid of batch(uuids)) {
+        const t = this.threading.find(uuid);
+        if (!t) {
+          continue;
+        }
+        if (!discarded(t.folder)) {
+          throw new HttpError(409, "Move to trash first");
+        }
+        for (const file of this.drop(t.id)) {
+          files.push(file);
+        }
+        count++;
+      }
+      return count;
+    });
+    await this.files.discard(files);
+    return { changed };
+  }
+  claimExpired(now: Date, limit: number) {
+    return this.all<{ id: bigint }>(
+      "SELECT id FROM inbox_threads t WHERE merged_into IS NULL AND trashed_at<=? AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE thread_id=t.id AND status='draft') ORDER BY trashed_at LIMIT ?",
+      new Date(now.getTime() - MONTH).toISOString(),
+      limit,
+    ).map((t) => this.drop(t.id));
+  }
+  private draftRow(uuid: string) {
+    const row = required(this.row(uuid));
+    if (row.status !== "draft") {
+      throw new HttpError(404);
+    }
+    return row;
+  }
+  draft(uuid: string): Draft {
+    const row = this.draftRow(uuid);
+    const message = this.describe(row);
+    const source = row.source_message_id
+      ? (this.one<MessageRow>("SELECT uuid FROM inbox_messages WHERE id=?", row.source_message_id)
+          ?.uuid ?? null)
+      : null;
+    return {
+      uuid,
+      thread_uuid: message.thread_uuid,
+      mailbox: message.mailbox_uuid,
+      from: message.from.address,
+      to: message.to,
+      cc: message.cc,
+      bcc: message.bcc,
+      subject: message.subject,
+      html: this.body(uuid).html_body,
+      revision: Number(row.revision),
+      reply_to_message: row.source_kind === "reply" ? source : null,
+      forward_message: row.source_kind === "forward" ? source : null,
+      attachments: message.attachments,
+      updated_at: row.updated_at,
+    };
+  }
+  private nextRevision() {
+    return must(
+      this.one<{ draft_revision: bigint }>(
+        "UPDATE inbox_state SET draft_revision=draft_revision+1 RETURNING draft_revision",
+      ),
+      "inbox state",
+    ).draft_revision;
+  }
+  private draftValues(input: DraftFields, box: Box) {
+    const sender = normalize(input.from);
+    const who = this.one<Alias>(
+      "SELECT display_name FROM inbox_addresses WHERE address=? AND mailbox_id=?",
+      sender,
+      box.id,
+    );
+    if (!who) {
+      throw new HttpError(400, "Unknown sending identity");
+    }
+    const text = textOf(input.html);
+    return [
+      sender,
+      who.display_name,
+      ...[input.to, input.cc, input.bcc].map((list) =>
+        JSON.stringify(list.map((a) => ({ name: plain(a.name), address: a.address }))),
+      ),
+      plain(input.subject),
+      snippet(text),
+      text,
+      input.html,
+      remote(input.html),
+    ];
+  }
+  async createDraft(input: DraftCreate) {
+    if (input.reply_to_message && input.forward_message) {
+      throw new HttpError(400);
+    }
+    const uuid = input.uuid ?? crypto.randomUUID();
+    if (this.row(uuid)) {
+      return this.draft(uuid);
+    }
+    const source = input.reply_to_message ?? input.forward_message;
+    return this.copyDraft(input, uuid, source ? required(this.row(source)) : null, false);
+  }
+  private async copyDraft(
+    input: DraftCreate,
+    uuid: string,
+    source: MessageRow | null,
+    resend: boolean,
+  ) {
+    const files: Array<StoredFile> = [];
+    const parts =
+      source && (resend || input.forward_message)
+        ? this.parts(source.id).filter((a) => a.disposition !== "embedded")
+        : [];
+    if (parts.reduce((sum, part) => sum + Number(part.size), 0) > 25 * 1024 * 1024) {
+      throw new HttpError(413);
+    }
+    if (parts.length && source && verdicts(source.auth_json).virus === "FAIL") {
+      throw new HttpError(403);
+    }
+    try {
+      for (const part of parts) {
+        this.checkActive();
+        files.push(await this.files.put(await new Response(this.files.read(part.file)).bytes()));
+      }
+      this.checkActive();
+      let created = false;
+      const result = writeTransaction(this.db, () => {
+        if (this.row(uuid)) {
+          return this.draft(uuid);
+        }
+        if (source) {
+          const current = required(this.row(source.uuid));
+          if (resend && current.resend_draft_id) {
+            return this.existingResend(current.resend_draft_id);
+          }
+          source = current;
+        }
+        const box = this.box(input.mailbox);
+        const now = this.now();
+        const reply = !!input.reply_to_message;
+        if ((reply || resend) && source?.mailbox_id !== box.id) {
+          throw new HttpError(400, "Different mailbox");
+        }
+        const thread =
+          source && (reply || resend)
+            ? this.threading.get(source.thread_id)
+            : this.threading.create({
+                mailbox: box.id,
+                ids: [],
+                subject: plain(input.subject),
+                correspondent: "",
+                at: now,
+                now,
+                folder: "archive",
+                starred: false,
+              });
+        const parent = reply
+          ? (source?.rfc_message_id ?? "")
+          : resend
+            ? (source?.in_reply_to ?? "")
+            : "";
+        const row = must(
+          this.one<MessageRow>(
+            `INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,is_read,from_address,from_name,to_json,cc_json,bcc_json,
+subject,snippet,text_body,html_body,has_remote_images,dedupe_key,message_at,created_at,updated_at,source_message_id,source_kind,in_reply_to,references_json,revision)
+VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${fields}`,
+            uuid,
+            thread.id,
+            box.id,
+            ...this.draftValues(input, box),
+            "sent:" + uuid,
+            now,
+            now,
+            now,
+            source?.id ?? null,
+            resend ? "resend" : reply ? "reply" : source ? "forward" : null,
+            parent,
+            source && (reply || resend) ? replyReferences(source, reply ? parent : "") : "[]",
+            this.nextRevision(),
+          ),
+          "inbox row",
+        );
+        for (const [i, part] of parts.entries()) {
+          this.addFile(row.id, part, Number(part.size), must(files[i], "inbox row"));
+        }
+        if (resend && source) {
+          this.db.run("UPDATE inbox_messages SET resend_draft_id=? WHERE id=?", [
+            row.id,
+            source.id,
+          ]);
+        }
+        created = true;
+        return this.draft(uuid);
+      });
+      if (created) {
+        files.length = 0;
+      }
+      return result;
+    } finally {
+      await this.files.discard(files.map((f) => f.name));
+    }
+  }
+  private existingResend(id: bigint) {
+    const target = required(
+      this.one<MessageRow>("SELECT uuid,status FROM inbox_messages WHERE id=?", id),
+    );
+    if (target.status !== "draft") {
+      throw new HttpError(409, "Already resent");
+    }
+    return this.draft(target.uuid);
+  }
+  async resend(uuid: string) {
+    const row = required(this.row(uuid));
+    if (row.resend_draft_id) {
+      return this.existingResend(row.resend_draft_id);
+    }
+    if (!["failed", "unknown", "bounced"].includes(row.status)) {
+      throw new HttpError(409);
+    }
+    const m = this.describe(row);
+    return this.copyDraft(
+      {
+        mailbox: m.mailbox_uuid,
+        from: m.from.address,
+        to: m.to,
+        cc: m.cc,
+        bcc: m.bcc,
+        subject: m.subject,
+        html: this.body(uuid).html_body,
+      },
+      crypto.randomUUID(),
+      row,
+      true,
+    );
+  }
+  updateDraft(uuid: string, input: DraftUpdate) {
+    return writeTransaction(this.db, () => {
+      const row = this.draftRow(uuid);
+      const box = this.box(input.mailbox);
+      if (input.revision !== Number(row.revision)) {
+        throw new HttpError(409, "Draft changed");
+      }
+      const now = this.now();
+      let thread = row.thread_id;
+      if (box.id !== row.mailbox_id) {
+        if (row.source_kind === "reply") {
+          throw new HttpError(409, "Different mailbox");
+        }
+        thread = this.threading.create({
+          mailbox: box.id,
+          ids: [],
+          subject: plain(input.subject),
+          correspondent: "",
+          at: now,
+          now,
+          folder: "archive",
+          starred: false,
+        }).id;
+      }
+      this.db.run(
+        `UPDATE inbox_messages SET thread_id=?,mailbox_id=?,from_address=?,from_name=?,to_json=?,cc_json=?,bcc_json=?,subject=?,snippet=?,text_body=?,html_body=?,has_remote_images=?,revision=?,message_at=?,updated_at=? WHERE id=?`,
+        [thread, box.id, ...this.draftValues(input, box), this.nextRevision(), now, now, row.id],
+      );
+      if (row.thread_id !== thread) {
+        this.threading.refresh(row.thread_id, now);
+      }
+      this.db.run(
+        "UPDATE inbox_threads SET subject=?,normalized_subject=?,last_message_at=? WHERE id=? AND message_count=0",
+        [plain(input.subject), normalizedSubject(input.subject), now, thread],
+      );
+      return this.draft(uuid);
+    });
+  }
+  async deleteDraft(uuid: string) {
+    const files = writeTransaction(this.db, () => {
+      const row = this.draftRow(uuid);
+      const files = this.filenames("id", row.id);
+      this.db.run("DELETE FROM inbox_messages WHERE id=?", [row.id]);
+      this.threading.refresh(row.thread_id, this.now());
+      return files;
+    });
+    await this.files.discard(files);
+  }
+  async addAttachment(uuid: string, filename: string, type: string, bytes: Uint8Array) {
+    this.draftRow(uuid);
+    if (bytes.length > 25 * 1024 * 1024) {
+      throw new HttpError(413);
+    }
+    const file = await this.files.put(bytes);
+    try {
+      this.checkActive();
+      return writeTransaction(this.db, () => {
+        const row = this.draftRow(uuid);
+        const parts = this.parts(row.id);
+        if (
+          parts.length >= 512 ||
+          parts.reduce((sum, a) => sum + Number(a.size), bytes.length) > 25 * 1024 * 1024
+        ) {
+          throw new HttpError(413);
+        }
+        return this.addFile(
+          row.id,
+          { filename, content_type: type, disposition: "attachment", content_id: "" },
+          bytes.length,
+          file,
+        );
+      });
+    } catch (error) {
+      await this.files.remove(file.name);
+      throw error;
+    }
+  }
+  async deleteAttachment(uuid: string, part: string) {
+    const row = this.draftRow(uuid);
+    const deleted = required(
+      this.one<FileRow>(
+        "DELETE FROM inbox_attachments WHERE uuid=? AND message_id=? RETURNING file",
+        part,
+        row.id,
+      ),
+    );
+    await this.files.remove(deleted.file);
+  }
+  async beginSend(
+    uuid: string,
+    { revision, attachments }: DraftSend,
+    localId: string,
+    raw: Uint8Array,
+  ) {
+    if (required(this.row(uuid)).status !== "draft") {
+      return false;
+    }
+    if (raw.length > MAX_RAW) {
+      throw new HttpError(413);
+    }
+    const file = await this.files.put(raw, true);
+    let claimed = false;
+    try {
+      this.checkActive();
+      claimed = writeTransaction(this.db, () => {
+        const row = required(this.row(uuid));
+        if (row.status !== "draft") {
+          return false;
+        }
+        if (Number(row.revision) !== revision) {
+          throw new HttpError(409, "Draft changed");
+        }
+        const parts = this.parts(row.id);
+        if (
+          !this.one(
+            "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
+            row.mailbox_id,
+            row.from_address,
+          )
+        ) {
+          throw new HttpError(409, "Unknown sending identity");
+        }
+        const ids = new Set(attachments);
+        if (parts.length !== attachments.length || parts.some((part) => !ids.has(part.uuid))) {
+          throw new HttpError(409, "Draft attachments changed. Reload the draft before sending.");
+        }
+        const now = this.now();
+        refuseWhileHeld(this.db);
+        this.db.run("UPDATE inbox_state SET sends_mail=1 WHERE sends_mail=0");
+        this.db.run(
+          "UPDATE inbox_messages SET status='sending',rfc_message_id=?,raw_file=?,raw_file_sha256=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
+          [messageId(localId), file.name, file.sha256, raw.length, now, now, row.id],
+        );
+        let t = this.threading.get(row.thread_id);
+        if (discarded(t.folder)) {
+          t = this.threading.move(t, "archive", now);
+        }
+        t = this.threading.register(t, now, row.id);
+        this.threading.refresh(t.id, now);
+        this.track(row.mailbox_id, now, [
+          ...addresses(row.to_json),
+          ...addresses(row.cc_json),
+          ...addresses(row.bcc_json),
+        ]);
+        return true;
+      });
+      return claimed;
+    } finally {
+      if (!claimed) {
+        await this.files.remove(file.name);
+      }
+    }
+  }
+  outbound(id: string) {
+    const key = messageId(id);
+    if (!key) {
+      return null;
+    }
+    const row = this.one<MessageRow>(
+      `SELECT uuid FROM inbox_messages WHERE direction='outbound' AND status!='draft' AND identity_key IS NULL AND (rfc_message_id=? OR sent_message_id=? OR ses_id=?) LIMIT 1`,
+      key,
+      key,
+      key,
+    );
+    return row ? this.message(row.uuid) : null;
+  }
+  settle(uuid: string, outcome: Settlement) {
+    return writeTransaction(this.db, () => {
+      const row = required(this.row(uuid));
+      if (row.direction !== "outbound" || row.status === "draft") {
+        throw new HttpError(409);
+      }
+      const now = this.now();
+      const order = ["sending", "unknown", "failed", "sent", "bounced"];
+      const advance = order.indexOf(outcome.status) > order.indexOf(row.status);
+      const status = advance ? outcome.status : row.status;
+      const bounce = advance && status === "bounced";
+      const detail =
+        advance || (status === outcome.status && !row.status_detail)
+          ? plain(outcome.detail ?? "")
+          : row.status_detail;
+      const recipients = refused(row.refused_json);
+      const known = new Set(recipients.map((r) => normalize(r.address)));
+      for (const recipient of outcome.refused ?? []) {
+        const address = normalize(recipient.address);
+        if (!known.has(address)) {
+          recipients.push(recipient);
+          known.add(address);
+        }
+      }
+      const refusals = JSON.stringify(recipients);
+      const sesId = row.ses_id || messageId(outcome.sesId);
+      const visible = row.sent_message_id
+        ? row.rfc_message_id
+        : messageId(outcome.visibleId) || row.rfc_message_id;
+      const replaced = visible !== row.rfc_message_id;
+      const local = replaced ? row.rfc_message_id : row.sent_message_id;
+      if (
+        !advance &&
+        !replaced &&
+        sesId === row.ses_id &&
+        detail === row.status_detail &&
+        refusals === row.refused_json
+      ) {
+        return this.describe(row);
+      }
+      this.db.run(
+        `UPDATE inbox_messages SET status=?,status_detail=?,refused_json=?,rfc_message_id=?,sent_message_id=?,ses_id=?,updated_at=?,is_read=? WHERE id=?`,
+        [status, detail, refusals, visible, local, sesId, now, bounce ? 0 : row.is_read, row.id],
+      );
+      if (replaced) {
+        this.db.run(
+          `UPDATE inbox_messages SET in_reply_to=?,references_json=?,revision=?,updated_at=?
+          WHERE source_message_id=? AND source_kind='reply' AND status='draft'`,
+          [visible, replyReferences(row, visible), this.nextRevision(), now, row.id],
+        );
+      }
+      let t = this.threading.get(row.thread_id);
+      if (bounce) {
+        t = this.threading.move(t, "inbox", now);
+      }
+      if (replaced || sesId !== row.ses_id) {
+        t = this.threading.register(t, now, row.id);
+      }
+      this.threading.refresh(t.id, now);
+      return required(this.message(uuid));
+    });
+  }
+}

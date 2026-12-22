@@ -169,6 +169,12 @@ export const differences: Array<Difference> = [
     applies: ["PUT /api/roles/users/{id}", "PUT /api/roles/lists/{id}"],
   },
   {
+    area: "Inbox permissions and settings (B192a, D208)",
+    summary:
+      "Super Admin gains inbox:get, inbox:send and inbox:manage. Receiving settings are instance-wide and the S3 secret is masked.",
+    applies: ["/api/roles"],
+  },
+  {
     area: "Assigned-role deletion",
     summary:
       "Reject deletion of roles assigned as either user or list roles with 400 cantDeleteRole.",
