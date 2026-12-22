@@ -3031,7 +3031,7 @@ Directed by the owner on 2026-12-02 / 2026-12-21. Details corrected by [D209](#d
   - Rather than building a mail client from scratch in the inherited listmonk Alpine + Oat stack (which is itself a candidate for future replacement), the inbox UI is a **React 19 + Tailwind + TipTap SPA** adapted from `cloudflare/agentic-inbox` (Apache-2.0, compatible with AGPL-3.0), borrowing PWA/Web Push and mobile UX patterns from `hieunc229/mailflare` (AGPL-3.0).
   - Built by `Bun.build` inside `scripts/assets-build.ts` and embedded in the single compiled executable — no Node.js or Next.js runtime.
 - **New dependencies authorized under D89:**
-  - `postal-mime` (MIT) for RFC 5322 / MIME parsing,
+  - `postal-mime` (MIT-0) for RFC 5322 / MIME parsing,
   - `imapflow` (MIT) for the one-off IMAP importer,
   - React 19, Tailwind CSS, TipTap, Zustand, `@tanstack/react-query`, `dompurify` (MIT/Apache-2.0) for the browser-only SPA bundle (zero server runtime footprint),
   - W3C Web Push encryption (native Web Crypto / small MIT RFC 8291 helper).
