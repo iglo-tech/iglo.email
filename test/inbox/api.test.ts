@@ -235,6 +235,17 @@ test("only the instance decides which addresses receive mail, one project each",
   for (const address of ["", "nobody", "a b@example.com", "a@", "<a@example.com>"]) {
     expect((await f.app("main", "POST", "/mailboxes", { address })).status).toBe(400);
   }
+  for (const address of ['"help desk"@example.com', '"help"@example.com']) {
+    for (const [method, path, body] of [
+      ["POST", "/mailboxes", { address }],
+      ["PUT", `/mailboxes/${team.uuid}`, { address }],
+      ["PUT", `/mailboxes/${team.uuid}`, { aliases: [{ address, display_name: "" }] }],
+    ] as const) {
+      const answer = await f.app("main", method, path, body);
+      expect(answer.status).toBe(400);
+      expect(answer.message).toContain("quotation marks");
+    }
+  }
   // Two projects ask at once: one gets it, and one alone.
   for (const body of [
     (n: number) => ({ address: `race${n}@example.com` }),

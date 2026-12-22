@@ -729,6 +729,10 @@ export async function runOpenApiContract(target: {
     );
     // B192c (D208): the inbox. Only the instance adds a mailbox. Nothing receives mail here, so the
     // conversations are the ones it writes: one the server refuses, sent again, and one it takes.
+    // While the inbox is off its routes are not there.
+    const whileOff = await send("GET", "/api/inbox/mailboxes");
+    check(whileOff.status === 404, `inbox-off ${whileOff.status}`);
+    await configure("PUT", "/api/settings/inbox.enabled", { body: true });
     const instance = await instanceClient(target.baseUrl, target.admin);
     const added = await instance.call("/api/instance/inbox/projects/main/mailboxes", "POST", {
       address: "team@inbox.example.test",

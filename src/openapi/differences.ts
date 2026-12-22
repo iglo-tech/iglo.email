@@ -177,13 +177,13 @@ export const differences: Array<Difference> = [
   {
     area: "Inbox and 1:1 mail (B192c, D208)",
     summary:
-      "listmonk has no inbox: every /api/inbox route is native. A 1:1 message passes the address policy but not the subscriber's status, runs no template and is never tracked, retried or listed under /api/sends. Its bounces and complaints stay on the message: they add no bounce record and change no subscriber.",
+      "listmonk has no inbox: every /api/inbox route is native, and answers 404 while the instance setting `inbox.enabled` is off, whatever the credentials. A 1:1 message passes the address policy but not the subscriber's status, runs no template and is never tracked, retried or listed under /api/sends. Its bounces and complaints stay on the message: they add no bounce record and change no subscriber.",
     applies: ["/api/inbox", "GET /api/bounces"],
   },
   {
     area: "Inbox overview and Web Push (B192e, D208)",
     summary:
-      "New instance routes for the inbox overview and push devices, with the instance session only; they are not in this document. The Projects page shows unread, waiting and unrouted mail.",
+      "New instance routes for the inbox overview and push devices, with the instance session only and only while the inbox is on; they are not in this document. The Projects page shows unread, waiting and unrouted mail.",
     applies: [],
   },
   {

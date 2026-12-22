@@ -162,6 +162,11 @@ export interface Message {
   readonly attachments: ReadonlyArray<Attachment>;
   /** The draft "Send again" already made from this message and that is not sent yet. */
   readonly resend_draft_uuid: string | null;
+  /**
+   * The revision of the draft that was submitted, whatever became of the message: whoever asks again
+   * or lost the answer can tell whether it was their version. Null for a draft and received mail.
+   */
+  readonly sent_revision: number | null;
 }
 
 export interface RefusedRecipient {

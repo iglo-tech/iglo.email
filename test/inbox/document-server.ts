@@ -11,6 +11,7 @@ import { openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody } from "@/test/read-body";
 
 const f = await openLifecycle(createRealClock());
+await f.call("PUT", "/api/instance/settings/inbox.enabled", true);
 const made = await f.call("POST", "/api/instance/inbox/projects/main/mailboxes", {
   address: TEAM,
 });

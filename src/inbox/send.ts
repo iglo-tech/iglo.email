@@ -3,6 +3,7 @@ import type { App } from "@/app";
 import { sesAcceptance } from "@/inbox/ses";
 import type { InboxStore, Settlement } from "@/inbox/store";
 import type { Address, Draft, DraftSend, Message } from "@/inbox/types";
+import { SMALL_TEXT } from "@/inbox/renderer";
 import type { Renderer } from "@/inbox/renderer";
 import { references } from "@/inbox/columns";
 import type { Composed, MessageHeaders, Outcome } from "@/messaging/email";
@@ -71,8 +72,11 @@ function settlement(outcome: Outcome): Settlement {
   return { status: "failed", detail: detail.slice(0, 1000), refused };
 }
 
-/** Passes a message on, unless it has a line no server has to take. */
-async function* lines(source: AsyncIterable<Uint8Array>) {
+/**
+ * Passes a message on, unless it has a line no server has to take. `ready` runs after the last piece,
+ * when the message is about to be claimed.
+ */
+async function* lines(source: AsyncIterable<Uint8Array>, ready: () => void) {
   let length = 0;
   for await (const chunk of source) {
     let start = 0;
@@ -91,6 +95,7 @@ async function* lines(source: AsyncIterable<Uint8Array>) {
     }
     yield chunk;
   }
+  ready();
 }
 
 const listed = (address: Address) => ({
@@ -106,19 +111,25 @@ export function createInboxSend(options: {
   /** The process's one attachment budget, shared with transactional mail. */
   attachments: ByteGate;
   renderer: Pick<Renderer, "plain">;
+  /** Throws once the inbox is off. */
+  stillOn: () => void;
 }) {
-  const { app, store, policy, sender, renderer } = options;
+  const { app, store, policy, sender, renderer, stillOn } = options;
   const running = new Map<string, Promise<Message>>();
 
-  async function compose(draft: Draft, from: Address) {
+  async function compose(draft: Draft, from: Address, refuse: () => void) {
     const [to, cc, bcc] = [draft.to.map(listed), draft.cc.map(listed), draft.bcc.map(listed)];
-    const body = store.body(draft.uuid);
     // The stored markup is already clean, so a quote opens with exactly this tag.
-    const html = `<div>${body.html_body.replaceAll(
-      "<blockquote>",
-      '<blockquote type="cite" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">',
-    )}</div>`;
-    const text = await renderer.plain(html);
+    const markup = () =>
+      `<div>${store
+        .body(draft.uuid)
+        .html_body.replaceAll(
+          "<blockquote>",
+          '<blockquote type="cite" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">',
+        )}</div>`;
+    const text = await renderer.plain(markup);
+    const html = markup();
+    const body = store.body(draft.uuid);
     const ids = references(body.references_json).filter((id) => id && id.length <= MAX_REFERENCE);
     const chain =
       ids.length > LATEST_REFERENCES + 1 ? [ids[0] ?? "", ...ids.slice(-LATEST_REFERENCES)] : ids;
@@ -148,7 +159,7 @@ export function createInboxSend(options: {
           headers,
           attachments,
         },
-        (address) => !policy.skipReason(address),
+        { copyAllowed: (address) => !policy.skipReason(address), refuse },
       );
     } catch (error) {
       if (error instanceof HttpError) {
@@ -184,12 +195,20 @@ export function createInboxSend(options: {
     if (!from) {
       throw new HttpError(400, `${draft.from} is no longer an address of this mailbox.`);
     }
-    const message = await compose(draft, { name: from.display_name, address: from.address });
+    let off = false;
+    const message = await compose(draft, { name: from.display_name, address: from.address }, () => {
+      off = true;
+      stillOn();
+      off = false;
+    });
     const files = draft.attachments.reduce((sum, part) => sum + part.size, 0);
-    const size = Math.ceil(files * (message.signed ? SIGNED_COPIES : COPIES));
+    const written = store.body(uuid).html_body.length;
+    // The markup and its plain text are held until the message is out. Ordinary ones never wait.
+    const texts = written > SMALL_TEXT ? 2 * written : 0;
+    const size = Math.ceil((files + texts) * (message.signed ? SIGNED_COPIES : COPIES));
     const held = size ? await options.attachments.acquire(size) : null;
     if (size && !held) {
-      throw new HttpError(429, "Too many messages with attachments are being sent. Try again.");
+      throw new HttpError(429, "Too many large messages are being sent. Try again.");
     }
     try {
       if (
@@ -197,7 +216,7 @@ export function createInboxSend(options: {
           uuid,
           seen,
           message.messageId,
-          lines(message.raw()),
+          lines(message.raw(), stillOn),
           from.display_name,
         )
       ) {
@@ -209,6 +228,12 @@ export function createInboxSend(options: {
           } catch {
             // The hold was placed in between: nothing was handed to the emailer.
             outcome = { status: "failed", detail: "Sending is on hold." };
+          }
+          if (off) {
+            outcome = {
+              status: "failed",
+              detail: "The inbox was turned off before this went out.",
+            };
           }
           store.settle(uuid, outcome);
         } finally {

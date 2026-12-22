@@ -1,7 +1,8 @@
 // Opt-in measurement of a compiled executable (docs/perf/B192-inbox.md):
 //   bun test/inbox/measure.ts <executable> render [repeats] [ordinary]
 //   bun test/inbox/measure.ts <executable> send [MiB,MiB] [dkim|plain] [sends at once]
-// `render` opens an ordinary message and each hostile shape while another client asks for a small
+//   bun test/inbox/measure.ts <executable> drafts [saves at once]
+// `drafts` saves drafts of 3.9 MB at the same moment and reads the peak memory. `render` opens an ordinary message and each hostile shape while another client asks for a small
 // answer every 5 ms; `send` sends messages with 25 MiB of random files each to a slow
 // server and reads the peak memory.
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -77,6 +78,7 @@ const peak = (pid: number) =>
 const round = (value: number) => Math.round(value * 10) / 10;
 
 let server = await start();
+await server.client.put("inbox.enabled", true);
 const sink = await startSink({ discardData: true, pauseMs: mode === "send" ? 5 : undefined });
 try {
   const box = await server.call<Mailbox>("POST", "/mailboxes", {
@@ -143,6 +145,32 @@ try {
         );
         const { data } = asBody<{ data?: Message }>(await answer.json());
         return data?.status ?? answer.status;
+      }),
+    );
+    console.log({
+      answers: answers.join(" "),
+      ms: round(performance.now() - from),
+      idleMiB: round(before),
+      peakMiB: round(peak(server.child.pid)),
+    });
+  } else if (mode === "drafts") {
+    const html = "<p>Some <b>words</b> and more of them.</p>\n".repeat(95_000).slice(0, 3_900_000);
+    writeFileSync(`/proc/${server.child.pid}/clear_refs`, "5");
+    const before = peak(server.child.pid);
+    const from = performance.now();
+    const answers = await Promise.all(
+      Array.from({ length: Number(process.argv[4] ?? 40) }, async () => {
+        const answer = await server.client.call(`${server.inbox}/drafts`, "POST", {
+          mailbox: box.uuid,
+          from: box.address,
+          to: [],
+          cc: [],
+          bcc: [],
+          subject: "Large",
+          html,
+        });
+        await answer.body?.cancel();
+        return answer.status;
       }),
     );
     console.log({

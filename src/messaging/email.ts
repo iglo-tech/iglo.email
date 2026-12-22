@@ -315,6 +315,14 @@ const refusalsOf = (errors: Array<RefusedRecipient> | undefined) =>
         })),
       }
     : {};
+function permitted(context: PushContext) {
+  try {
+    context.refuse();
+    return true;
+  } catch {
+    return false;
+  }
+}
 const safeValue = (value: string) => !/[\r\n\0]/.test(value);
 const headerName = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 function bareAddress(value: string): string {
@@ -742,12 +750,8 @@ export function createEmailer(options: {
         }
         return;
       }
-      try {
-        context.refuse();
-      } catch {
-        if (!settled) {
-          complete(localOutcome());
-        }
+      if (!permitted(context)) {
+        complete(localOutcome());
         return;
       }
 
@@ -811,6 +815,11 @@ export function createEmailer(options: {
           );
         },
         start() {
+          // A 1:1 message can have waited here for long, and its permission to go may have ended.
+          if (composed && !permitted(context)) {
+            complete(localOutcome());
+            return;
+          }
           queued.started = true;
           queuedPool.active++;
           // The executor turns a synchronous throw from the transport into a rejection, so

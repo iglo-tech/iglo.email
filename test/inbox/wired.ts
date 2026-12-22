@@ -136,6 +136,7 @@ export async function wired(
       await life.call("GET", "/api/instance/settings"),
     );
     await settings({
+      "inbox.enabled": true,
       "messaging.max_send_rate": 0,
       smtp: [
         {

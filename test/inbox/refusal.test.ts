@@ -193,10 +193,12 @@ const inboxFiles = () => join(projectDirectory(f.dataDir, "main"), "inbox");
 for (const [what, change] of [
   ["replaced", (path: string) => writeFile(path, "world")],
   ["missing", (path: string) => rm(path)],
+  ["missing, and was empty,", (path: string) => rm(path)],
 ] as const) {
   test(`a draft whose stored file is ${what} is refused and stays a draft`, async () => {
     const { data } = await f.draft("main", team);
-    await f.upload("main", data.uuid, "a.txt", "text/plain", Buffer.from("hello"));
+    const text = Buffer.from(what.includes("empty") ? "" : "hello");
+    expect((await f.upload("main", data.uuid, "a.txt", "text/plain", text)).status).toBe(200);
     const [stored] = await readdir(inboxFiles());
     await change(join(inboxFiles(), must(stored, "file")));
     const answer = await f.send("main", data.uuid);

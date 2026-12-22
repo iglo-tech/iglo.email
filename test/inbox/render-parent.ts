@@ -22,7 +22,7 @@ const renderer = createRenderer({
   command: [executable, renderArgument],
 });
 await Promise.all([
-  renderer.quote(html("one attribute"), ""),
+  renderer.quote(() => ({ html: html("many attributes"), text: "" })),
   parseInChild(Buffer.from(mail({ html: html("unmatched end tags") })), clock, [
     executable,
     parserArgument,

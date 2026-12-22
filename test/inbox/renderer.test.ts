@@ -38,7 +38,7 @@ test("a message that never finishes shows its text, and holds up no other for lo
   const { clock, renderer, slots } = setup(never);
   const stuck = [1, 2].map(() => open(renderer, input("<p>x</p>", "1 < 2 https://a.example")));
   const written = renderer.written("<p>x</p>").catch(error);
-  const quote = renderer.quote("<p>x</p>", "a\nb");
+  const quote = renderer.quote(() => ({ html: "<p>x</p>", text: "a\nb" }));
   expect(slots.stats()).toMatchObject({ holders: 2, waiting: 2 });
   await waitWall(() => clock.sleeping === 4);
   clock.advance(RENDER_DEADLINE_MS);
@@ -168,7 +168,7 @@ test("hostile shapes leave the server responsive", async () => {
     let done = false;
     const work = Promise.all([
       open(renderer, input(html, text)),
-      html ? renderer.quote(html, "") : undefined,
+      html ? renderer.quote(() => ({ html, text: "" })) : undefined,
     ]).finally(() => (done = true));
     // The injected clock stands for the deadline once a shape has had a moment of real time.
     const deadline = setTimeout(() => !done && clock.advance(RENDER_DEADLINE_MS), 500);

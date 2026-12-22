@@ -56,7 +56,8 @@ import type { PageSite } from "@/public/layout";
 import { Router } from "@/server/router";
 import { ingestionHeader } from "@/server/server";
 import type { IngestionHealth } from "@/server/server";
-import { HttpError, ok } from "@/server/response";
+import { errorResponse, HttpError, ok } from "@/server/response";
+import { inboxOff, inboxOn, needsInbox } from "@/inbox/switch";
 import { defaults } from "@/settings/defaults";
 import { holdForInstance } from "@/settings/hold";
 import { sessionDuration } from "@/settings/duration";
@@ -815,8 +816,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     projectRootUrl: rootUrlOf,
     settings: instanceSettings,
     projects,
-    inbox: () =>
-      instanceSettings.read()["inbox.enabled"] === true ? must(push, "push").overview() : null,
+    inbox: () => (inboxOn(instanceSettings) ? must(push, "push").overview() : null),
     // The login limit's address honours security.trusted_proxies, as a project's login does.
     clientAddress: instanceClientAddress,
     ses: sesAccount,
@@ -895,6 +895,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     ...shared,
     counts: intakeService.counts,
     transport: config.pushTransport,
+    idle: (request, seconds) => server?.timeout(request, seconds),
   }));
   const inboxApp = createInboxApp(instanceApp, instanceAuth);
   registerSesRoute(sesRouter, {
@@ -949,6 +950,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const hostname = requestHostname(request.headers.get("host"));
       const claimed = hosts.get(hostname);
       const { pathname } = new URL(request.url);
+      if (needsInbox(pathname) && !inboxOn(instanceSettings)) {
+        const response = errorResponse(inboxOff(), request.method);
+        response.headers.set("X-Content-Type-Options", "nosniff");
+        return Promise.resolve(response);
+      }
       // The instance routes come first on the instance host and on a host no project claims
       // (section 2); on a project's own host these paths are that project's.
       const instanceOrigin = !claimed || hostname === instanceHost;

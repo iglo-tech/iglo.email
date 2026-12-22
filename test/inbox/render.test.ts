@@ -100,6 +100,35 @@ test("ordinary markup is still shown: comments, old style wrappers, repeated att
   );
 });
 
+const NEWSLETTER = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Winter news</title><meta charset="utf-8"><!--[if mso]><style>td{font-family:Arial}</style><![endif]--><style type="text/css">body{margin:0} .btn a{color:#fff} td > p{margin:0}
+@media only screen and (max-width:600px){.w{width:100%!important}}</style></head><body><STYLE><!-- .late{color:red} --></STYLE><table class="w" width="600"><tr><td><p>Hello customer</p><span class="btn"><a href="https://shop.example/buy"><button type="button">Buy now</button></a></span></td></tr></table></body></html>`;
+test("a newsletter keeps its styles when shown, and leaves none of them in a quote", async () => {
+  const shown = body(await page(NEWSLETTER));
+  expect(shown).toContain(".btn a{color:#fff}");
+  expect(shown).toContain(">Buy now</a>");
+  for (const written of [true, false]) {
+    expect(sanitizeFragment(NEWSLETTER, written)).toBe(
+      '<table><tr><td><p>Hello customer</p><span><a href="https://shop.example/buy">Buy now</a></span></td></tr></table>',
+    );
+  }
+  expect(sanitizeFragment("<p>Hello</p><style>p{color:red}")).toBe("<p>Hello</p>");
+});
+
+test("an end tag that runs into the next tag is no reason to show source", async () => {
+  const html = "<div><b>One</b></div<br><p>Two</p></p <i>three</i>";
+  for (const cleaned of [body(await page(html, false, "text only")), sanitizeFragment(html)]) {
+    expect(cleaned).toContain("<b>One</b>");
+    expect(cleaned).toContain("<p>Two</p>");
+    expect(cleaned).toContain("three");
+    expect(stray(cleaned)).toEqual([]);
+  }
+});
+
+test("an answer below a quote in a paragraph that never ends stays in sight", async () => {
+  const html = '<p>Hi</p><p class="gmail_quote">On Monday Ana wrote<p>My answer</p>';
+  expect(body(await page(html))).not.toContain("<details");
+});
+
 test("an element that cannot have content neither fails nor opens a quote", async () => {
   for (const html of [
     '<p>Hi</p><br class="gmail_quote"><p>there</p>',

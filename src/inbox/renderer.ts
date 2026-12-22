@@ -51,6 +51,7 @@ function output(job: Job) {
     }
   }
 }
+type Words = Exclude<Job, { kind: "document" }>;
 const isJob = (value: unknown): value is Job =>
   !!value && typeof value === "object" && "kind" in value;
 
@@ -77,7 +78,50 @@ export const createRenderSlots = (clock: Clock) =>
     maxWaiters: RENDER_WAITERS,
   });
 
-const busy = () => new HttpError(429, "Too many messages are being saved or opened. Try again.");
+/** Up to this many bytes a request holds nothing worth counting, so it never waits for a large one. */
+export const SMALL_TEXT = 64 * 1024;
+/** What a request that brings markup may send: 4 million characters of it, and the other fields. */
+export const MAX_WRITTEN = 16 * 1024 * 1024;
+/** The body, its text, the markup in it and the cleaned result. */
+const WRITTEN_COPIES = 4;
+/** The bodies of all of them together: a body arrives whether or not it is its request's turn. */
+const MAX_IN_LINE = 4 * MAX_WRITTEN;
+/**
+ * What the requests with large markup hold together. One over the limit is refused at once; the
+ * others read their body when it is their turn.
+ */
+export function createTextGate(clock: Clock) {
+  const work = createByteGate({
+    clock,
+    maxBytes: MAX_WRITTEN * WRITTEN_COPIES,
+    maxHolders: RENDER_WAITERS,
+    waitMs: RENDER_WAIT_MS,
+    maxWaiters: RENDER_WAITERS,
+  });
+  let inLine = 0;
+  return {
+    /** Room for a body of `bytes`, given back by the function this returns; null without any. */
+    async enter(bytes: number) {
+      if (inLine + bytes > MAX_IN_LINE) {
+        return null;
+      }
+      inLine += bytes;
+      const room = await work.acquire(bytes * WRITTEN_COPIES);
+      if (!room) {
+        inLine -= bytes;
+        return null;
+      }
+      return () => {
+        inLine -= bytes;
+        room.release();
+      };
+    },
+  };
+}
+export type TextGate = ReturnType<typeof createTextGate>;
+
+export const busy = () =>
+  new HttpError(429, "Too many messages are being saved or opened. Try again.");
 
 export function createRenderer(options: {
   clock: Clock;
@@ -86,14 +130,13 @@ export function createRenderer(options: {
 }) {
   const command = options.command ?? childCommand(renderArgument, "renderer.ts");
   /** Null when the child did not finish; "busy" without a place for one in time. */
-  async function run(job: Job | (() => Promise<Job>)) {
+  async function run(load: () => Promise<Job>) {
     const slot = await options.slots.acquire(1);
     if (!slot) {
       return "busy";
     }
     try {
-      const ready = typeof job === "function" ? await job() : job;
-      return await runChild(command, serialize(ready, { binaryType: "nodebuffer" }), {
+      return await runChild(command, serialize(await load(), { binaryType: "nodebuffer" }), {
         clock: options.clock,
         deadlineMs: RENDER_DEADLINE_MS,
         maxRssKiB: MAX_RSS_KIB,
@@ -103,9 +146,9 @@ export function createRenderer(options: {
       slot.release();
     }
   }
-  /** The words of `job`'s result, or why there is none. */
-  async function words(job: Exclude<Job, { kind: "document" }>) {
-    const result = job.html.trim() ? await run(job) : "";
+  /** The words of a job's result, or why there is none. */
+  async function words(load: () => Words) {
+    const result = await run(async () => load());
     return result === null || typeof result === "string"
       ? result
       : new TextDecoder().decode(result);
@@ -122,14 +165,17 @@ export function createRenderer(options: {
         images,
       );
     },
-    /** A message to quote in an answer, by the same rule. */
-    async quote(html: string, text: string) {
-      const clean = await words({ kind: "fragment", html, written: false });
-      return clean === "busy" ? textFragment(text) : clean || textFragment(text);
+    /** A message to quote in an answer, by the same rule. `load` is for its turn too. */
+    async quote(load: () => { html: string; text: string }) {
+      const clean = await words(() => ({ kind: "fragment", html: load().html, written: false }));
+      return clean && clean !== "busy" ? clean : textFragment(load().text);
     },
     /** Markup written here, which is refused rather than kept uncleaned. */
     async written(html: string) {
-      const clean = await words({ kind: "fragment", html, written: true });
+      if (!html.trim()) {
+        return "";
+      }
+      const clean = await words(() => ({ kind: "fragment", html, written: true }));
       if (clean === "busy") {
         throw busy();
       }
@@ -141,13 +187,13 @@ export function createRenderer(options: {
       }
       return clean;
     },
-    /** The plain-text part of a cleaned draft. */
-    async plain(html: string) {
-      const text = await words({ kind: "text", html });
+    /** The plain-text part of a cleaned draft, loaded at its turn. */
+    async plain(load: () => string) {
+      const text = await words(() => ({ kind: "text", html: load() }));
       if (text === "busy") {
         throw busy();
       }
-      return text || textOfClean(html);
+      return text || textOfClean(load());
     },
   };
 }

@@ -423,6 +423,9 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
             row.resend_draft_id,
           )?.uuid ?? null)
         : null,
+      // Only a draft's revision changes, so from the claim on this is the one that was submitted.
+      sent_revision:
+        row.direction === "outbound" && row.status !== "draft" ? Number(row.revision) : null,
     };
   }
   message(uuid: string) {
@@ -494,15 +497,18 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
     return this.checked(this.file(uuid));
   }
   private async *checked(row: FileRow) {
+    const damaged = () =>
+      new HttpError(400, `The stored file "${row.filename}" is missing or damaged.`);
+    if (!(await this.files.exists(row.file))) {
+      throw damaged();
+    }
     const digest = new Bun.SHA256();
-    if (await this.files.exists(row.file)) {
-      for await (const chunk of this.files.read(row.file)) {
-        digest.update(chunk);
-        yield chunk;
-      }
+    for await (const chunk of this.files.read(row.file)) {
+      digest.update(chunk);
+      yield chunk;
     }
     if (digest.digest("hex") !== row.sha256) {
-      throw new HttpError(400, `The stored file "${row.filename}" is missing or damaged.`);
+      throw damaged();
     }
   }
   private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: StoredFile) {

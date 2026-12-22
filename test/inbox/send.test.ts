@@ -226,7 +226,10 @@ test("two requests for one draft send it once, and a later one gets its state", 
   const { data } = await f.draft("main", team);
   const both = [f.send("main", data.uuid), f.send("main", data.uuid)];
   await waitWall(() => f.sink.heldOpen() === 1);
-  expect((await f.thread("main", data.thread_uuid)).messages[0]?.status).toBe("sending");
+  expect((await f.thread("main", data.thread_uuid)).messages[0]).toMatchObject({
+    status: "sending",
+    sent_revision: data.revision,
+  });
   // The other tab: the draft can no longer change.
   const update = { ...data, revision: data.revision };
   expect((await f.app("main", "PUT", `/drafts/${data.uuid}`, update)).status).toBe(404);
@@ -277,7 +280,9 @@ test("only what the user saw is sent", async () => {
   expect(sent.data.status).toBe("sent");
   // Once it is out, the body no longer matters.
   const again = await f.send("main", data.uuid, { revision: 99, attachments: [] });
-  expect(again.data).toMatchObject({ uuid: data.uuid, status: "sent" });
+  const submitted = { uuid: data.uuid, status: "sent", sent_revision: data.revision };
+  expect(sent.data).toMatchObject(submitted);
+  expect(again.data).toMatchObject(submitted);
   expect(f.sink.messages).toHaveLength(1);
 });
 
@@ -285,7 +290,10 @@ test("a refused, a dropped and a partly refused message", async () => {
   f.endpoint.reply = () => "554 Message rejected: address is not verified.";
   const refused = await f.draft("main", team);
   const failed = await f.send("main", refused.data.uuid);
-  expect(failed.data.status).toBe("failed");
+  expect(failed.data).toMatchObject({
+    status: "failed",
+    sent_revision: refused.data.revision,
+  });
   expect(failed.data.status_detail).toContain("554 Message rejected");
   expect(await sendProblem(failed.data.thread_uuid)).toBe("failed");
 
@@ -308,7 +316,7 @@ test("a refused, a dropped and a partly refused message", async () => {
   f.endpoint.reply = () => null;
   const lost = await f.draft("main", team);
   const unknown = await f.send("main", lost.data.uuid);
-  expect(unknown.data.status).toBe("unknown");
+  expect(unknown.data).toMatchObject({ status: "unknown", sent_revision: lost.data.revision });
   const before = f.sink.messages.length;
   f.clock.advance(3_600_000);
   expect((await f.send("main", lost.data.uuid)).data.status).toBe("unknown");
@@ -429,8 +437,9 @@ test("a crash while sending leaves the message, unknown, and sends it no second 
   await f.close();
   f = await wired({ dataDir: copy });
   const thread = await f.thread("main", data.thread_uuid);
-  expect(thread.messages).toMatchObject([{ uuid: data.uuid, status: "unknown" }]);
-  expect((await f.send("main", data.uuid)).data.status).toBe("unknown");
+  const left = { uuid: data.uuid, status: "unknown", sent_revision: data.revision };
+  expect(thread.messages).toMatchObject([left]);
+  expect((await f.send("main", data.uuid)).data).toMatchObject(left);
   expect(f.sink.messages).toEqual([]);
   await rm(copy, { recursive: true, force: true });
 });

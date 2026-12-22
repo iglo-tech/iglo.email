@@ -88,11 +88,12 @@ export interface Sender {
   /**
    * Builds a 1:1 message without sending it (D208): the caller stores the bytes, then sends them as
    * a transactional push. `copyAllowed` stands in for the project's own copy policy, whose
-   * subscriber blocklist does not apply to such mail. Undefined without a server to send it with.
+   * subscriber blocklist does not apply to such mail. `refuse` throws once the message may no longer
+   * go out; it is asked until the message has a connection. Undefined without a server to send it with.
    */
   compose(
     message: Message<Readable>,
-    copyAllowed: (address: string) => boolean,
+    own: Pick<PushContext, "copyAllowed" | "refuse">,
   ): Composed | undefined;
   /** The SMTP settings test: a transactional start, waited for at most 10 s. */
   test(server: SMTPServer, message: Message, rootUrl: string): Dispatch;
@@ -629,9 +630,16 @@ export function createDispatcher(options: DispatcherOptions) {
         const dispatch = emailer.push(message, push);
         return track(dispatch, slot);
       },
-      compose(message, copyAllowed) {
+      compose(message, policy) {
         context.refuse();
-        const own = { ...pushContext(context.rootUrl()), copyAllowed };
+        const own: PushContext = {
+          ...pushContext(context.rootUrl()),
+          copyAllowed: policy.copyAllowed,
+          refuse() {
+            context.refuse();
+            policy.refuse();
+          },
+        };
         const composed = emailer.compose(message, own);
         return (
           composed && {
@@ -639,7 +647,7 @@ export function createDispatcher(options: DispatcherOptions) {
             raw: () => composed.raw(),
             signed: composed.signed,
             send(source) {
-              context.refuse();
+              own.refuse();
               return track(
                 composed.send(source, {
                   context: own,

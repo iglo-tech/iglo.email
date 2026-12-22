@@ -1309,6 +1309,11 @@ export const schemas = {
     has_virus: boolean,
     attachments: array(ref("InboxAttachment")),
     resend_draft_uuid: nullable(uuid),
+    sent_revision: {
+      ...nullable(integer),
+      description:
+        "The revision of the draft that was submitted, whatever became of the message. Null for a draft and for received mail.",
+    },
   }),
   InboxAttachment: object({ uuid, filename: string, content_type: string, size: integer }),
   InboxDraftInput: input(

@@ -5,7 +5,7 @@ import { decodeReferences } from "@/messaging/plain";
 // that hold raw text end, and `svg` and `math` change how what follows them is read.
 const DROPPED = new Set(
   `script iframe frame frameset object embed applet param base link meta svg math template audio
-video source track canvas portal select option optgroup input button datalist dialog
+video source track canvas portal select option optgroup input datalist dialog
 noscript noembed noframes xmp plaintext textarea title`.split(/\s+/),
 );
 const RAW_TEXT = new Set(
@@ -35,7 +35,7 @@ const MARKERS = ["data-signature", "data-quote"];
  */
 function tags(names: ReadonlyArray<string>, attributes: ReadonlyArray<string>) {
   return new RegExp(
-    String.raw`<(?:(${names.join("|")})((?: (?:(?:${attributes.join("|")})="[^"<>]*"|href="(?:https?:|mailto:|tel:)[^"<>]*"|(?:src|background)="(?:https:|data:image/)[^"<>]*"))*)[\s/]*>|/([a-z][a-z0-9:_-]*)?[^<>]*>|[!?][^<>]*>|)`,
+    String.raw`<(?:(${names.join("|")})((?: (?:(?:${attributes.join("|")})="[^"<>]*"|href="(?:https?:|mailto:|tel:)[^"<>]*"|(?:src|background)="(?:https:|data:image/)[^"<>]*"))*)[\s/]*>|/(?:([a-z][a-z0-9:_-]*)(?=[\s/>]))?[^>]*>|[!?][^<>]*>|)`,
     "gi",
   );
 }
@@ -55,6 +55,8 @@ function span(value: string) {
   const cells = /^\s*(\d{1,9})\s*$/.exec(value)?.[1];
   return Number(cells) > 0 ? String(Math.min(Number(cells), MAX_SPAN)) : null;
 }
+/** They often come without an end tag, so where a quote in one ends is not known. */
+const UNCLOSED = new Set("p li dt dd td tr tbody thead tfoot th".split(" "));
 const QUOTE_CLASSES =
   /(?:^|\s)(?:gmail_quote|yahoo_quoted|protonmail_quote|tutanota_quote)(?:\s|$)/;
 
@@ -112,6 +114,11 @@ function styleText(css: string) {
  * message for, a `<` in here begins a tag it was told to keep; null if one begins anything else.
  */
 function seal(html: string, allowed: typeof DOCUMENT) {
+  // So every end tag below finds its end, and one that runs into another tag takes it along, as in
+  // a browser.
+  if (html.lastIndexOf("<") > html.lastIndexOf(">")) {
+    return null;
+  }
   let broken = false;
   const sealed = html.replaceAll(
     allowed.tags,
@@ -141,6 +148,8 @@ function rewrite(
     return null;
   }
   const end = "e" + crypto.randomUUID();
+  const dropped = (name: string) =>
+    DROPPED.has(name) || (name === "style" && !allowed.names.has(name));
   for (const closing of ["", ">", '">', "'>", "-->", "</style>"]) {
     let complete = false;
     let raw = "";
@@ -165,7 +174,7 @@ function rewrite(
               raw = "";
             });
           }
-          if (DROPPED.has(name)) {
+          if (dropped(name)) {
             element.remove();
           } else if (name === "body" || allowed.names.has(name)) {
             visit(element, name, takeAttributes(element));
@@ -182,7 +191,7 @@ function rewrite(
           comment.remove();
         },
         text(chunk) {
-          if (raw === "style") {
+          if (raw === "style" && !dropped(raw)) {
             css += chunk.text;
             if (chunk.lastInTextNode) {
               chunk.replace(styleText(css), { html: true });
@@ -205,7 +214,7 @@ function rewrite(
       })
       .transform(`${html}${closing}<${end}></${end}>`);
     // Raw text that never ends takes the rest of the message with it, and it is removed.
-    if (complete || DROPPED.has(raw)) {
+    if (complete || dropped(raw)) {
       return seal(result, allowed);
     }
   }
@@ -326,11 +335,7 @@ function sanitizeDocument(html: string, inline: (cid: string) => string | undefi
       if (name === "body") {
         element.tagName = "div";
       }
-      if (
-        quote &&
-        element.canHaveContent &&
-        !["td", "tr", "tbody", "thead", "tfoot", "th", "li"].includes(name)
-      ) {
+      if (quote && element.canHaveContent && !UNCLOSED.has(name)) {
         if (depth === 0) {
           quotes++;
           after = false;

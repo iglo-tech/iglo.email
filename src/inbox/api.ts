@@ -1,7 +1,7 @@
 import type { App } from "@/app";
-import { MAX_RAW, normalize } from "@/inbox/mime";
-import { createRenderer } from "@/inbox/renderer";
-import type { Renderer } from "@/inbox/renderer";
+import { normalize } from "@/inbox/mime";
+import { busy, createRenderer, MAX_WRITTEN, SMALL_TEXT } from "@/inbox/renderer";
+import type { Renderer, TextGate } from "@/inbox/renderer";
 import { createInboxSend } from "@/inbox/send";
 import type { InboxStore } from "@/inbox/store";
 import type {
@@ -25,6 +25,9 @@ import { bindJSON } from "@/server/validation";
 import { sanitizeEmail } from "@/subscribers/email";
 import type { ByteGate } from "@/tx/gate";
 import type { Authentication } from "@/users/auth";
+import { inboxOff, inboxOn } from "@/inbox/switch";
+import { IDLE_SECONDS } from "@/server/server";
+import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
 import type { AddressPolicy } from "@/validation/policy";
 
@@ -143,7 +146,12 @@ async function draftCreate(fields: Fields, renderer: Renderer): Promise<DraftCre
 function fullAddress(value: string) {
   const address = sanitizeEmail(normalize(value));
   if (!address) {
-    throw new HttpError(400, "Enter a full email address.");
+    throw new HttpError(
+      400,
+      value.includes('"')
+        ? "An address with quotation marks cannot receive mail here. Enter it without them."
+        : "Enter a full email address.",
+    );
   }
   return address;
 }
@@ -291,6 +299,8 @@ interface Call extends Pick<RequestContext, "request" | "params"> {
   /** The JSON body. Reading it takes time, so the caller's access is checked again after it. */
   json(): Promise<Fields>;
   recheck(): void;
+  /** Reads from the client, which may be silent only as long as anywhere else. */
+  reading<T>(read: () => Promise<T>): Promise<T>;
 }
 
 const param = (call: Call, name = "uuid") => call.params[name] ?? "";
@@ -316,11 +326,22 @@ export function createInboxApi(options: {
   sender: Sender;
   attachments: ByteGate;
   renderSlots: ByteGate;
+  /** The process's budget for requests with large markup. */
+  texts: TextGate;
+  /** How long this request's connection may stay silent, in seconds; 0 is without end. */
+  idle: (request: Request, seconds: number) => void;
   instance: InstanceAccess | undefined;
+  settings: InstanceSettingsReader;
 }) {
   const { app, store, auth, attachments, instance } = options;
   const renderer = createRenderer({ clock: app.clock, slots: options.renderSlots });
-  const send = createInboxSend({ ...options, renderer });
+  /** The inbox can be turned off while a request is under way: it starts nothing after that. */
+  const stillOn = () => {
+    if (!inboxOn(options.settings)) {
+      throw inboxOff();
+    }
+  };
+  const send = createInboxSend({ ...options, renderer, stillOn });
   const instanceRouter = new Router();
 
   function saveMailbox(input: MailboxInput, uuid?: string) {
@@ -443,8 +464,15 @@ export function createInboxApi(options: {
         "/messages/:uuid/quote",
         "inbox:get",
         async (call) => {
-          const { html_body: html, text_body: text } = store.body(param(call));
-          return ok({ html: await renderer.quote(html, text) });
+          const uuid = param(call);
+          store.body(uuid);
+          return ok({
+            html: await renderer.quote(() => {
+              call.recheck();
+              const { html_body: html, text_body: text } = store.body(uuid);
+              return { html, text };
+            }),
+          });
         },
       ],
       [
@@ -518,7 +546,7 @@ export function createInboxApi(options: {
             throw new HttpError(429, "Too many attachments are being added. Try again.");
           }
           try {
-            const file = await uploadedFile(call.request);
+            const file = await call.reading(() => uploadedFile(call.request));
             const bytes = await file.bytes();
             call.recheck();
             return ok(
@@ -565,24 +593,57 @@ export function createInboxApi(options: {
     ];
 
   for (const [method, path, permission, handler] of routes) {
-    const answer = async (context: RequestContext, recheck: () => void, mounted: boolean) => {
-      const response = await handler({
-        request: context.request,
-        params: context.params,
-        query: context.url.searchParams,
-        instance: mounted,
-        recheck,
-        async json() {
-          if (Number(context.request.headers.get("content-length")) > MAX_RAW) {
-            throw new HttpError(413);
-          }
-          const body = record(await bindJSON(context.request));
-          recheck();
-          return body;
-        },
-      });
-      response.headers.set("Cache-Control", "no-store");
-      return response;
+    const answer = async (context: RequestContext, access: () => void, mounted: boolean) => {
+      const recheck = () => {
+        stillOn();
+        access();
+      };
+      const { request } = context;
+      const patient = () => options.idle(request, 0);
+      const impatient = () => options.idle(request, IDLE_SECONDS);
+      const reading = async <T>(read: () => Promise<T>) => {
+        impatient();
+        try {
+          return await read();
+        } finally {
+          patient();
+        }
+      };
+      const held: Array<() => void> = [];
+      // It may wait for a renderer, for room or for a mail server, each for a limited time. A
+      // connection cut meanwhile would leave the user not knowing whether their mail went out.
+      patient();
+      try {
+        const response = await handler({
+          request,
+          params: context.params,
+          query: context.url.searchParams,
+          instance: mounted,
+          recheck,
+          reading,
+          async json() {
+            const declared = Number(request.headers.get("content-length") ?? MAX_WRITTEN);
+            if (declared > MAX_WRITTEN) {
+              throw new HttpError(413);
+            }
+            if (declared > SMALL_TEXT) {
+              const room = await options.texts.enter(declared);
+              if (!room) {
+                throw busy();
+              }
+              held.push(room);
+            }
+            const body = record(await reading(() => bindJSON(request)));
+            recheck();
+            return body;
+          },
+        });
+        response.headers.set("Cache-Control", "no-store");
+        return response;
+      } finally {
+        held.forEach((leave) => leave());
+        impatient();
+      }
     };
     options.router.route(
       method,
