@@ -176,7 +176,7 @@ test("missing, short, altered and unsafe mail fail by id", async () => {
   expect(existsSync(out)).toBe(false);
 });
 
-test("backup checks stored source hashes even before a checksum index exists", async () => {
+test("backup checks stored source hashes even on the live files", async () => {
   await seed();
   open(data, "other", 41);
   const dir = files(data);
@@ -184,7 +184,7 @@ test("backup checks stored source hashes even before a checksum index exists", a
   writeFileSync(join(dir, source), Bun.zstdCompressSync(raw("edit")));
   const result = await backup();
   expect(result.exitCode).toBe(1);
-  expect(result.stderr).toContain("Corrupt message 1");
+  expect(result.stderr).toContain("Checksum mismatch for message 1");
   expect(existsSync(out)).toBe(false);
 });
 
@@ -235,7 +235,7 @@ test("a purge between snapshot and copy advances the snapshot to include concurr
     expect(await new Response(restored.raw(stable.message)).bytes()).toEqual(
       new Uint8Array(raw("stable")),
     );
-    expect(readdirSync(join(out, "inbox"))).toHaveLength(5);
+    expect(readdirSync(join(out, "inbox"))).toHaveLength(4);
   } finally {
     db.close();
   }

@@ -5,6 +5,7 @@ import { createRealClock } from "@/clock";
 import { openDatabase } from "@/db/connection";
 import { runMigrations, productionMigrations } from "@/db/migrations";
 import { InboxStore } from "@/inbox/store";
+import { parserArgument, runParser } from "@/inbox/parser";
 import { createDelivery } from "@/inbox/deliver";
 import { parseMime } from "@/inbox/mime";
 import { listQuery } from "@/inbox/search";
@@ -56,6 +57,10 @@ function median(fn: () => unknown, n = 11) {
   });
   return Number(times.sort((a, b) => a - b)[Math.floor(n / 2)]!.toFixed(3));
 }
+if (process.argv[2] === parserArgument) {
+  await runParser();
+  process.exit(0);
+}
 const clock = createRealClock();
 const root = mkdtempSync(join(tmpdir(), "inbox-bench-"));
 const db = openDatabase(root);
@@ -76,10 +81,15 @@ try {
       finish.run(at, id);
     }
   }
-  sends();
-  console.log("100 sends 41", median(sends, 7));
+  const measureSends = !process.argv.includes("--storage-only");
+  if (measureSends) {
+    sends();
+    console.log("100 sends 41", median(sends, 7));
+  }
   runMigrations(db, root, clock, productionMigrations);
-  console.log("100 sends 42", median(sends, 7));
+  if (measureSends) {
+    console.log("100 sends 42", median(sends, 7));
+  }
   const store = new InboxStore(db, root, clock);
   await store.prepare();
   const mailbox = store.saveMailbox({ address: "team@example.org" }).uuid;
@@ -94,8 +104,11 @@ try {
     });
     const delivery = await timed(async () => {
       const result = await deliver(data, { mailbox });
-      if (store.attachments(result.message).length !== parts) {
-        throw new Error("bad worker result");
+      if (
+        store.attachments(result.message).length !== parts ||
+        store.message(result.message)?.status_detail === "Unable to parse message"
+      ) {
+        throw new Error("bad parser result");
       }
     });
     console.log({ parts, size: data.length, direct, delivery });
@@ -133,7 +146,7 @@ SELECT id,uuid,id,1,CASE WHEN message_count=0 OR has_sent THEN 'outbound' ELSE '
   ];
   for (const query of queries) {
     for (const filter of [query, { ...query, mailbox }]) {
-      const { sql, values } = listQuery(filter);
+      const { sql, values } = listQuery(db, filter);
       const plan = db
         .query<{ detail: string }, typeof values>("EXPLAIN QUERY PLAN " + sql)
         .all(...values)
@@ -149,7 +162,13 @@ SELECT id,uuid,id,1,CASE WHEN message_count=0 OR has_sent THEN 'outbound' ELSE '
       );
     }
   }
-  const unread = listQuery({ limit: 20 }, true);
+  const broad = { q: "from:sender subject:sample", mailbox };
+  const page = store.threads(broad);
+  const next = page.next ? store.threads({ ...broad, before: page.next }) : null;
+  if (!next || new Set([...page.threads, ...next.threads].map((t) => t.uuid)).size !== 100) {
+    throw new Error("Broad search failed to advance");
+  }
+  const unread = listQuery(db, { limit: 20 }, true);
   console.log(
     "unread plan",
     db
@@ -161,7 +180,9 @@ SELECT id,uuid,id,1,CASE WHEN message_count=0 OR has_sent THEN 'outbound' ELSE '
     "unread",
     median(() => store.unread(20)),
   );
-  console.log("100 sends populated", median(sends, 7));
+  if (measureSends) {
+    console.log("100 sends populated", median(sends, 7));
+  }
 } finally {
   db.close();
   rmSync(root, { recursive: true, force: true });

@@ -1315,7 +1315,7 @@ newsletter-monday/         mode 0700
   iglo-email.db            mode 0600, the snapshot, with the restore hold in it
   iglo-email-backup.json   mode 0600, the relative path of the upload directory
   uploads/                 mode 0700, copies of the uploaded files, each mode 0600
-  inbox/                   mode 0700 when mail is present, files and .sha256 mode 0600
+  inbox/                   mode 0700 when mail is present, each file mode 0600
 ```
 
 An unknown slug exits nonzero and writes nothing. Every database is snapshotted and checked inside
@@ -1401,12 +1401,11 @@ warns about that too. Move it back, or remove it once the new backup is verified
 
 **Mail.** Each run copies the sources and attachments referenced by each project snapshot.
 A purge that removes a file before it can be copied makes the command take a newer snapshot of
-that project. A file still referenced by the live database must be present. Both backup and
-`--verify` fail on missing mail, damaged compressed sources, wrong sizes or mismatched hashes.
-The inbox stores a source hash for some messages. For all files the backup records SHA-256
-checksums in `inbox/.sha256` to detect later changes, including changes that preserve size.
-These checksums cannot authenticate a backup or detect pre-existing same-size damage to a
-file without a stored hash. A bare database check covers no files. Older backups made before
+that project. A file still referenced by the live database must be present. Once the file set
+is complete, the command syncs up to 32 files at a time before publication. Both backup and
+`--verify` check every source and attachment against its SHA-256 in the project database.
+Missing or altered mail fails the command with the message or attachment id.
+A bare database check covers no files. Older backups made before
 the inbox existed still work.
 
 **Media.** The database is copied first and the files after it. An upload that lands in between
@@ -1473,7 +1472,7 @@ curl -fsSi http://127.0.0.1:9000/health
 
 Start with no `main.restoring` directory. If copying stops or verification fails, keep the
 server stopped, discard the incomplete staging directory and repeat from the verified backup.
-Keep the entire project together, including the hidden checksum file. Preserve the service
+Keep the entire project together, including the inbox. Preserve the service
 account ownership and restrict project directories to 0700 and files to 0600 before starting.
 If interrupted between the moves, finish the second move or put the original directory back.
 

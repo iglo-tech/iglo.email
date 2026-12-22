@@ -1,7 +1,8 @@
+import type { StoredFile } from "@/inbox/files";
 import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
 import { MAX_RAW } from "@/inbox/mime";
-import type { ParsedMail } from "@/inbox/mime";
+import { parseInChild } from "@/inbox/parser";
 
 export interface Verdicts {
   spam?: string;
@@ -35,25 +36,7 @@ export function spam(v: Verdicts) {
     (v.dmarc === "FAIL" && ["quarantine", "reject"].includes(v.policy?.toLowerCase() ?? ""))
   );
 }
-export async function parseInWorker(raw: Uint8Array) {
-  if (raw.length > MAX_RAW) {
-    throw new RangeError("Message too large");
-  }
-  const worker = new Worker(new URL("mime-worker.ts", import.meta.url));
-  try {
-    return await new Promise<ParsedMail>((resolve, reject) => {
-      worker.onmessage = (e: MessageEvent<ParsedMail>) => resolve(e.data);
-      worker.onerror = (e) => {
-        e.preventDefault();
-        reject(new Error("Inbox parser stopped"));
-      };
-      worker.postMessage(raw);
-    });
-  } finally {
-    worker.terminate();
-  }
-}
-export function createDelivery(store: InboxStore) {
+export function createDelivery(store: InboxStore, command?: Array<string>) {
   return async (raw: Uint8Array | Blob, meta: DeliveryMeta): Promise<Delivery> => {
     store.checkActive();
     if ("arrayBuffer" in raw && raw.size > MAX_RAW) {
@@ -61,17 +44,20 @@ export function createDelivery(store: InboxStore) {
     }
     const bytes = "arrayBuffer" in raw ? new Uint8Array(await raw.arrayBuffer()) : raw;
     store.checkActive();
-    const mail = await parseInWorker(bytes);
+    const mail = await parseInChild(bytes, store.clock, command);
     store.checkActive();
     const hash = "sha256:" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
     const identity = mail.id
-      ? Bun.SHA256.hash(JSON.stringify([mail.id, mail.date, mail.from, mail.subject]), "hex")
+      ? Bun.SHA256.hash(
+          JSON.stringify([mail.id.toLowerCase(), mail.date, mail.from, mail.subject]),
+          "hex",
+        )
       : hash;
     const replay = store.duplicate(meta, identity);
     if (replay) {
       return replay;
     }
-    const files: Array<string> = [];
+    const files: Array<StoredFile> = [];
     try {
       files.push(await store.files.put(bytes, true));
       for (const part of mail.attachments) {
@@ -85,7 +71,7 @@ export function createDelivery(store: InboxStore) {
       }
       return result;
     } finally {
-      await store.files.discard(files);
+      await store.files.discard(files.map((f) => f.name));
     }
   };
 }

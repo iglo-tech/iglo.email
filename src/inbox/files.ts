@@ -11,6 +11,11 @@ async function syncDirectory(dir: string) {
     await file.close();
   }
 }
+export interface StoredFile {
+  name: string;
+  sha256: string;
+}
+
 export class InboxFiles {
   private readonly dir: string;
   private readonly stage: string;
@@ -42,21 +47,31 @@ export class InboxFiles {
     }
     await syncDirectory(this.root);
   }
-  async put(bytes: Uint8Array, raw = false) {
+  async put(bytes: Uint8Array, raw = false): Promise<StoredFile> {
     const name = crypto.randomUUID();
     const path = join(this.stage, "inbox-" + name);
     const data = raw ? await Bun.zstdCompress(bytes) : bytes;
+    const digest = new Bun.SHA256();
     const file = await open(path, "wx", 0o600);
     try {
       try {
-        await file.writeFile(data);
+        let offset = 0;
+        while (offset < data.length) {
+          const chunk = data.subarray(offset, offset + 1024 * 1024);
+          const { bytesWritten } = await file.write(chunk, 0, chunk.length, offset);
+          if (!bytesWritten) {
+            throw new Error("Incomplete inbox write");
+          }
+          digest.update(chunk.subarray(0, bytesWritten));
+          offset += bytesWritten;
+        }
         await file.sync();
       } finally {
         await file.close();
       }
       await rename(path, this.path(name));
       await syncDirectory(this.dir);
-      return name;
+      return { name, sha256: digest.digest("hex") };
     } catch (error) {
       await rm(path, { force: true });
       await this.remove(name);
