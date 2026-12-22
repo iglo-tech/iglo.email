@@ -330,7 +330,7 @@ export interface InboxSummary {
   readonly projects: ReadonlyArray<ProjectSummary>;
   /** The newest unread inbox threads across projects, at most 20. */
   readonly threads: ReadonlyArray<ProjectThread>;
-  /** Received messages not yet delivered: `pending` rows. */
+  /** Received messages that are late: not delivered 10 minutes after they arrived, or after a failed attempt. */
   readonly waiting: number;
   readonly unrouted: number;
 }
@@ -372,8 +372,8 @@ export interface PushKey {
 }
 
 /**
- * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`: the app sends its
- * subscription at each start, which also tells it which record is this device.
+ * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`, unless `refresh` is set:
+ * the app sends its subscription at each start, which also tells it which record is this device.
  */
 export interface PushSubscriptionInput {
   readonly endpoint: string;
@@ -382,6 +382,12 @@ export interface PushSubscriptionInput {
   readonly label: string;
   /** The endpoint the browser replaced: its record is updated instead of adding one. */
   readonly old_endpoint?: string;
+  /**
+   * Set by the sync at start: refresh a record the server still has. 404, with nothing added or
+   * changed, when it knows neither endpoint or a record under either was made with another server
+   * key. Absent when the person turns notifications on.
+   */
+  readonly refresh?: true;
 }
 
 export interface PushSubscriptionRecord {

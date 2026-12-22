@@ -15,12 +15,13 @@ CREATE TABLE IF NOT EXISTS push_vapid_key (
 );
 CREATE TABLE IF NOT EXISTS push_subscriptions (
  id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, endpoint TEXT UNIQUE NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
- label TEXT NOT NULL, created_at TEXT NOT NULL, last_success_at TEXT, last_error TEXT, failures INTEGER NOT NULL DEFAULT 0
+ label TEXT NOT NULL, created_at TEXT NOT NULL, last_success_at TEXT, last_error TEXT, failures INTEGER NOT NULL DEFAULT 0,
+ vapid_key TEXT NOT NULL DEFAULT '', expired INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS push_outbox (
- id INTEGER PRIMARY KEY, subscription_id INTEGER NOT NULL REFERENCES push_subscriptions ON DELETE CASCADE,
- dedupe TEXT NOT NULL, payload_json TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL,
+ id INTEGER PRIMARY KEY AUTOINCREMENT, subscription_id INTEGER NOT NULL REFERENCES push_subscriptions ON DELETE CASCADE,
+ project TEXT NOT NULL, dedupe TEXT NOT NULL, payload_json TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL,
  lease_until TEXT, expires_at TEXT NOT NULL, UNIQUE(subscription_id,dedupe)
 );
-CREATE INDEX IF NOT EXISTS push_due ON push_outbox(next_attempt_at,id);
+CREATE INDEX IF NOT EXISTS push_due ON push_outbox(subscription_id,next_attempt_at,id);
 CREATE INDEX IF NOT EXISTS push_expiry ON push_outbox(expires_at);

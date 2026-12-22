@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { prepareNamedQueries } from "@/db/queries";
 import { writeTransaction } from "@/db/transaction";
+import { removeDevices } from "@/push/store";
 import sql from "@/users/account.sql" with { type: "text" };
 
 /** What a copy shares with the account: the password hash and the second factor. */
@@ -63,6 +64,7 @@ export function createAdminAccountStore(db: Database, clock: Clock) {
      */
     setCredentials(credentials: AdminCredentials, keepSession = ""): boolean {
       return writeTransaction(db, () => {
+        const before = get();
         const changed = queries
           .get("set-credentials")
           .run(credentials.password, credentials.twofaType, credentials.twofaKey, now());
@@ -70,6 +72,10 @@ export function createAdminAccountStore(db: Database, clock: Clock) {
           return false;
         }
         queries.get("delete-sessions").run(keepSession, keepSession);
+        // A new password also silences every push device: a lost phone must stop receiving mail.
+        if (before && before.password !== credentials.password) {
+          removeDevices(db);
+        }
         return true;
       });
     },

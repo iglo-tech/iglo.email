@@ -45,7 +45,7 @@ src/intake/                   instance side; owns the intake tables
   ses.ts          the SNS route, S3 reads, listing and deletes
   loop.ts         fetch, route, deliver, clean up; the bucket sweep
 src/push/                     instance side; owns the push tables
-  vapid.ts  encrypt.ts  client.ts  store.ts  loop.ts  routes.ts
+  vapid.ts  encrypt.ts  client.ts  store.ts  loop.ts  summary.ts  routes.ts
 web/inbox/                    the React app, its service worker and manifest
 ```
 
@@ -60,7 +60,7 @@ web/inbox/                    the React app, its service worker and manifest
 
 - `mailboxFor(address)` returns `{ mailbox, address, catchAll }` or `null`. The mailbox is a UUID. Prefer an exact or untagged result across projects before using any catch-all.
 - `deliver(raw: Uint8Array | Blob, meta: DeliveryMeta)` returns a promise of `{ message, thread, duplicate, push }`. Both ids are UUIDs. The optional fields alongside `mailbox` are `deliveredTo`, `verdicts` (spam, virus, SPF, DKIM, DMARC and policy, lowercase keys), `imported`, `direction`, `folder`, `read`, `starred` and `receivedAt` (a Date). Mark imports explicitly. Their Date header wins if it falls between 1970 and one day after the supplied internal date. Live delivery uses receipt time. The push preview is `{ from, subject, snippet }` or null. An exact replay uses the raw digest before launching a parser. A duplicate in the inbox returns the preview again so the instance can complete an interrupted transaction.
-- `unread(limit)` returns `{ unread, version, threads }`. Zero asks for counts only. `enqueuePush(db, payload, now)` in `src/push/store.ts` uses the caller's instance transaction and the payload id for deduplication per subscription.
+- `unread(limit)` returns `{ unread, version, threads }`. Zero asks for counts only. `enqueuePush(db, project, payload, now)` in `src/push/store.ts` uses the caller's instance transaction and the payload id for deduplication per subscription.
 - `createInboxApi` and `createInboxImport` receive the project router and authentication, the store and an instance access object. The instance handler receives the original request and peer address. Its access object provides `auth()`, `heldElsewhere(value, domain)`, `addressesChanged()` and `push(payload)`. Call the address check and save synchronously, then notify intake. That notification makes unrouted rows due. Intake supplies the wake-up when its loop lands. The instance app, intake, push, import and API handlers return 404 until their tasks land. The CLI dispatches `inbox` to `runInbox(args)`.
 
 One parser slot in the instance budgets serves intake and imports across all projects. The slot covers reading the source through committing and releasing the parsed bytes. Waiting live deliveries go before queued imports, in arrival order within each group. Importers pass `imported: true` and await each delivery before fetching another message.
@@ -112,8 +112,8 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 
 - **`inbox_intake`**: one row per received message: `ses_id` (unique; the object key's last segment, which equals the notice's `mail.messageId`), `bucket`, `object_key` (unique together), `recipients_json`, `verdicts_json`, `source` (`sns`, `sweep`), `state` (`pending`, `unrouted`, `delivered`, `done`, `failed`), `attempts`, `next_attempt_at`, `lease_until`, `error`, `received_at`, timestamps. `delivered` still has its S3 object; `done` does not.
 - **`push_vapid_key`**: one row: `public_key`, `private_key_jwk`, created on first use. Stored as given, like SMTP passwords; the operations guide already tells operators to protect the directory.
-- **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`.
-- **`push_outbox`**: `id`, `subscription_id`, `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
+- **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`, `vapid_key` (the server key the subscription was made with), `expired` (notifications that expired unsent since the last delivery).
+- **`push_outbox`**: `id` (never reused), `subscription_id`, `project` (the slug whose mail it announces), `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
 
 0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). Both migrations ship whole in B192a, so parallel tasks never race for a number.
 
@@ -251,7 +251,7 @@ Service workers, push subscriptions, cookies and installed apps all belong to on
 - **Service worker** `/inbox/sw.js`, scope `/inbox/`, `Cache-Control: no-cache`: `push`, `notificationclick` and `pushsubscriptionchange`. It caches no mail.
 - The manifest, `sw.js`, icons and bundles are served without a session, because browsers fetch them without cookies and a redirect breaks worker updates. Every other `/inbox/` page redirects to the instance sign-in, which returns to the thread the notification named.
 
-**Overview:** `GET /api/instance/inbox/summary` gives the unread total, the count per project, the newest unread threads across projects, messages waiting and `unrouted` ones. The app's start page and the instance admin's Projects page show it.
+**Overview:** `GET /api/instance/inbox/summary` gives the unread total, the count per project, the newest unread threads across projects, late messages (`waiting`: not delivered 10 minutes after they arrived, or after a failed attempt) and `unrouted` ones. The app's start page and the instance admin's Projects page show it.
 
 **Push:**
 - Notified: new inbound mail in the inbox, and a bounce of one's own message. Not spam, not imports.
@@ -261,6 +261,24 @@ Service workers, push subscriptions, cookies and installed apps all belong to on
 - `GET /api/instance/push/key`, `GET/POST /api/instance/push/subscriptions`, `DELETE …/:uuid`, `POST …/:uuid/test`. The app re-sends its subscription at each start, so a rotated one heals.
 - While reading, the badge follows the unread count and clears at zero.
 - iOS needs 16.4 or newer and "Add to Home Screen"; the app explains this when opened in Safari.
+
+### As built (B192e)
+
+`src/push/` holds `vapid.ts`, `encrypt.ts`, `client.ts`, `store.ts`, `loop.ts`, `summary.ts` and `routes.ts`, with Web Crypto and no new dependency.
+
+- **VAPID:** the key pair is made on first use and kept. `sub` is the root URL with the `https` scheme. A token lasts 12 hours, is reused for one push service's origin (concurrent first calls share one signing) and is renewed in its last hour. A small step of the clock backwards keeps it. A `401` or `403` replaces it only if it is at least an hour old. Tokens are kept in memory, so a restart signs a new one, however recent the last.
+- **A device bound to another key:** each subscription keeps the public key it was made with. When that is not the server's key (lost, or a restored database), nothing is sent to it, the list says so and a `refresh` that touches its record, under either endpoint, answers `404` and changes nothing; subscribing without `refresh` records the present key. A push service that names the mismatch (a whole JSON answer of at most 1 KiB whose `reason` is Apple's `VapidPkHashMismatch`) marks the device the same way; a bare `401` or `403` can be a passing fault, so it is only retried. Its queued notifications wait for it to be set up again.
+- **What ends notifications:** a new admin password, by the Account page, the API, the reset link sent by email or the CLI, removes every device and everything queued in the transaction that ends the sessions (a TOTP change does not). Deleting a project removes its queued notifications and turning the inbox off removes all of them, in the transaction that saves the setting. A subscription is saved only if its session still holds in the transaction that writes it. Right before each request the loop checks that the row is still queued and its project is served with the inbox on. A project that only cannot be read keeps its queue. A sign-out leaves the device: the app removes its own first.
+- **Expired unsent:** a notification removed at the end of its day is counted on its device and shown in `last_error` until a delivery succeeds.
+- **Payload:** one `aes128gcm` record in a body of at most 4,096 bytes. A longer payload has its `body`, then its `title`, cut at a character and ended with `…`.
+- **Request:** `TTL` is what is left of the queued message's day (60 s for a test), `Urgency: high`, `Topic` 32 characters of the tag's SHA-256. Each connection resolves the name, refuses it unless every address is public and connects to the address it checked. This check is not governed by `webhooks.block_private_addresses`. No redirect is followed. The name lookup and request share 10 seconds.
+- **Loop:** it reads once a second, with at most two requests in flight per device and 20 devices, so one device never holds up another. A claim is a 60-second lease, cleared at start. A timeout, a network failure, a refused address, `401`, `403`, `408`, `429` and `5xx` retry after 30 s, doubling to 1 hour, until the message expires; `Retry-After` can lengthen the wait, up to a day. A `429` that names a wait holds back every message of that device for the longest wait still asked (in memory: a restart asks again). A claim settles only its own row, and what is kept per device follows its uuid. Any other answer drops the message. `404` and `410` delete the device, unless its endpoint changed during the request. `401`, `403` and a dropped message are attention lines that name the device's uuid, at most one an hour per device. A failed database read starts a new loop after 1 s, doubling to 60 s.
+- **Delivery is at least once.** A crash, or a shutdown that cut the request, between the service accepting a message and the row's removal sends it again with the same tag. A shutdown gives requests in flight 5 seconds. A device test in flight is cut at once and records nothing.
+- **Restore hold:** the loop claims nothing and the test route answers `503` `held`.
+- **Devices:** at most 20; one more is `409`. Subscribing is an upsert by `endpoint`; with `refresh`, which the app sends at each start, a device the server no longer has is `404` and stays removed, whether the owner removed it or its push service ended it. A label is plain text of at most 100 characters. An endpoint must be an `https:` URL without credentials and not a private address; its name is checked at each connection. A device's `last_error` is a fixed text, never an endpoint. `POST …/test` sends at once, outside the queue, and answers `{ accepted, error }`.
+- **Overview:** a project whose inbox cannot be read is listed with `unread` 0 and `version` `""`, with one attention line until it reads again. The admin Projects page shows `–` for it. That page shows unread mail under each project's name, and late and unrouted mail when there is any, only while `inbox.enabled` is on.
+
+Measurements are in [B192-push](../perf/B192-push.md).
 
 ## 9. Showing email safely
 
