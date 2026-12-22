@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { writeTransaction } from "@/db/transaction";
+import { createPushStore } from "@/push/store";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { fixture, team, other, unknown, minute, message } from "@/test/intake/fixture";
+import { device } from "@/test/push/fixture";
 
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
@@ -47,6 +50,33 @@ test("an insert failure returns 500, fetch failures leave S3 intact, a missing k
       .find((p) => p.slug === "main")
       ?.unread(0).unread,
   ).toBe(2);
+});
+
+test("intake queues each notification for the project that received the copy", async () => {
+  const phone = device("phone");
+  const subscribed = await f.call("POST", "/api/instance/push/subscriptions", phone.subscription);
+  expect(subscribed.status).toBe(200);
+  f.s3.put("projects");
+  expect(await f.notify("projects", [team, other])).toBe(200);
+  await f.wait(() => !f.s3.has("projects"));
+
+  // Claim the notifications before advancing the clock to the push sender's next poll.
+  const db = f.instanceDb();
+  try {
+    const store = createPushStore(db, f.clock);
+    const now = f.clock.now();
+    const claims = writeTransaction(db, () =>
+      store.claim(now, new Date(now.getTime() + minute), () => 2),
+    );
+    expect(claims.map((row) => row.project).sort()).toEqual(["alpha", "main"]);
+    for (const project of f.live.instance.inboxes()) {
+      const thread = project.unread(1).threads[0]!;
+      const claim = claims.find((row) => row.project === project.slug);
+      expect(claim?.payload).toContain(`/inbox/${project.slug}/t/${thread.uuid}`);
+    }
+  } finally {
+    db.close();
+  }
 });
 
 test("project rollback and a crash at push enqueue replay safely across both commits, delete retries do not refetch", async () => {

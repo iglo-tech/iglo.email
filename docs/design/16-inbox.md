@@ -195,6 +195,7 @@ The sweep runs on startup, after inbox configuration changes and every five minu
 - When the notice never arrives and the SES trace names only one recipient, stray quotes in To or Cc can hide another recipient or make a display name look like an address.
 - Unrouted mail waits for a gap when live mail is continuously due.
 - A crash between the project commit and the intake record leaves the address pending. If it moves to another project before restart, replay uses the current owner. In a SIGKILL test with a moved alias both projects got a copy. Check other ownership changes for missed or unintended copies.
+- If every address in a mailbox group moves or is removed after such a crash and before replay, the old owner's copy stays stored and unread but its notification is never sent.
 
 ## 5. Threading and Message-IDs
 
