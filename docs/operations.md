@@ -271,7 +271,9 @@ providers' keys, the S3, SES, OIDC and captcha secrets, and the source password
 ([D210](design/09-decisions.md#d210-a-masked-secret-sent-back-keeps-the-stored-one-2026-12-22)).
 
 - **Keep:** send the mask back, or an empty value. A read saved back unchanged changes no secret. The
-  source password is kept only for the same source URL and identity.
+  source password is kept only for the same source URL and identity. An SMTP server, bounce mailbox or
+  messenger keeps its password by `uuid`, also when its host or username changes in the same save: to
+  move one to another provider, send that provider's password.
 - **Set:** send the new value. Any value that holds a character other than `•` is a new secret and is
   stored as sent (the SES key and a DKIM key are also checked for their format). A secret made only of
   `•` cannot be set.
@@ -279,7 +281,7 @@ providers' keys, the S3, SES, OIDC and captcha secrets, and the source password
   empty SES key ID or an empty source URL. Removing a server, mailbox or messenger removes its secret.
   The other secrets can be replaced, not cleared.
 - **Refused (`400`):** a mask with no stored secret behind it, such as an item copied without its
-  `uuid`. Send the secret itself.
+  `uuid`. Send the secret itself. A save that clears the secret ignores the mask instead.
 
 The instance Settings page's SMTP test (`POST /api/instance/settings/smtp/test`) reads a masked or
 empty password the same way: it logs in with the saved server's password, found by `uuid`. It does so

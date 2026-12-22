@@ -2,6 +2,7 @@
 // blank password of a saved server is the stored one, for the server it was stored for; a project's
 // own SMTP test reads no instance secret. The sink records the login it receives.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
 import { createRealClock } from "@/clock";
@@ -19,9 +20,20 @@ setDefaultTimeout(60_000);
 const USER = "synthetic-user";
 const SECRET = "synthetic-smtp-password";
 
-/** A loopback server that takes AUTH PLAIN for USER and SECRET only, and records each login. */
+const { privateKey } = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+});
+const dkim = { domain_name: "example.test", key_selector: "synthetic", private_key: privateKey };
+
+/**
+ * A loopback server that takes AUTH PLAIN for USER and SECRET only, and records each login and the
+ * DKIM selector of each message ("" for an unsigned one).
+ */
 async function authSink() {
   const logins: Array<string> = [];
+  const selectors: Array<string> = [];
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
@@ -30,6 +42,7 @@ async function authSink() {
     socket.setEncoding("latin1");
     let buffer = "";
     let inData = false;
+    let message = "";
     socket.write("220 auth.test ESMTP\r\n");
     socket.on("data", (chunk: string) => {
       buffer += chunk;
@@ -40,7 +53,12 @@ async function authSink() {
         if (inData) {
           if (line === ".") {
             inData = false;
+            const signature = /^DKIM-Signature:.*?(?=^\S)/ms.exec(message)?.[0] ?? "";
+            selectors.push(/\bs=([^;\s]+)/.exec(signature)?.[1] ?? "");
+            message = "";
             socket.write("250 queued\r\n");
+          } else {
+            message += `${line}\n`;
           }
         } else if (verb === "EHLO") {
           socket.write("250-auth.test\r\n250 AUTH PLAIN\r\n");
@@ -72,6 +90,8 @@ async function authSink() {
     port: address.port,
     /** The passwords received since the last call. */
     logins: () => logins.splice(0),
+    /** The DKIM selectors of the messages received since the last call. */
+    selectors: () => selectors.splice(0),
     async close() {
       for (const socket of sockets) {
         socket.destroy();
@@ -110,6 +130,7 @@ beforeAll(async () => {
       tls_type: "none",
       username: USER,
       password: SECRET,
+      dkim,
     },
   ]);
   expect(saved.status).toBe(200);
@@ -138,10 +159,27 @@ test("a saved server tested as read logs in with its stored password, and so doe
   }
 });
 
+test("a masked or blank DKIM key signs with the stored one, and a key of another type is refused", async () => {
+  sink.selectors();
+  for (const private_key of ["•", "•".repeat(privateKey.length), ""]) {
+    expect((await check({ dkim: { ...dkim, private_key } })).status).toBe(200);
+    expect(sink.selectors()).toEqual([dkim.key_selector]);
+  }
+  expect((await check({ dkim: null })).status).toBe(200);
+  expect(sink.selectors()).toEqual([""]);
+  for (const private_key of [false, 0, null, ["•"], { "•": "•" }]) {
+    const answer = await check({ dkim: { ...dkim, private_key } });
+    expect({ private_key, status: answer.status }).toEqual({ private_key, status: 400 });
+  }
+  expect((await check({ uuid: "", password: SECRET })).status).toBe(400);
+  expect(sink.selectors()).toEqual([]);
+  sink.logins();
+});
+
 test("a typed password is the one tested, right or wrong", async () => {
   expect((await check({ password: "wrong-password" })).status).toBe(500);
   expect(sink.logins()).toContain("wrong-password");
-  expect((await check({ password: SECRET, uuid: "" })).status).toBe(200);
+  expect((await check({ password: SECRET, uuid: "", dkim: null })).status).toBe(200);
   expect(sink.logins()).toEqual([SECRET]);
 });
 
@@ -175,10 +213,11 @@ test("a mask for a server that is not saved is refused before a connection", asy
 
 test("a project's SMTP test never uses the instance's stored password", async () => {
   const session = await projectSession(f, PRIMARY);
-  const send = (password: string) =>
+  const send = (password: string, change: Server = { dkim: null }) =>
     projectCall(f, PRIMARY, session, "POST", "/api/settings/smtp/test", {
       ...server,
       password,
+      ...change,
       email: "recipient@example.test",
     });
   const masked = await send(String(server.password));
@@ -191,4 +230,8 @@ test("a project's SMTP test never uses the instance's stored password", async ()
   expect((await send("")).status).toBe(500);
   expect(sink.logins()).not.toContain(SECRET);
   expect((await send(SECRET)).status).toBe(200);
+  // Nor does it sign with the instance's stored key.
+  sink.selectors();
+  expect((await send(SECRET, {})).status).toBe(400);
+  expect(sink.selectors()).toEqual([]);
 });

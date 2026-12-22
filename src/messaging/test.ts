@@ -159,7 +159,9 @@ function parse(value: unknown, stored: SavedServers) {
     }
     try {
       const dkim = item.dkim as { domain_name: string; key_selector: string; private_key: string };
-      const kept = !dkim.private_key || isMask(dkim.private_key) ? saved?.dkim : undefined;
+      // Only text stands for the saved key; validateDKIM refuses any other type.
+      const key: unknown = dkim.private_key;
+      const kept = typeof key === "string" && (!key || isMask(key)) ? saved?.dkim : undefined;
       server.dkim = validateDKIM(kept ? { ...dkim, private_key: kept.private_key } : dkim);
     } catch {
       throw new HttpError(400, "Invalid SMTP configuration.");
