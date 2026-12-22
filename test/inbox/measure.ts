@@ -173,7 +173,10 @@ try {
         const answer = await fetch(`${server.origin}${server.inbox}/drafts`, {
           method: "POST",
           headers: { cookie, "x-csrf-token": csrf, "content-type": "application/json" },
-          body: process.argv[5] === "chunked" ? new Blob([body]).stream() : body,
+          body:
+            process.argv[5] === "chunked"
+              ? new Blob([body]).stream().pipeThrough(new TransformStream())
+              : body,
         });
         await answer.body?.cancel();
         return answer.status;

@@ -180,9 +180,9 @@ Review round 3 found that drafts waiting for a renderer held their markup. `meas
 | At their turn, without the limit on bodies | 40 | 0 | 127 MiB | 423 and 459 MiB |
 | After | 17 | 23 | 128 MiB | 357 and 375 MiB; 425 and 428 MiB in review |
 | After, bodies counted as they arrive | 17 | 23 | 129 MiB | 349 and 364 MiB |
-| The same, without a declared length (`chunked`) | 17 and 18 | 23 and 22 | 128 MiB | 349 and 359 MiB |
+| The same, without a declared length (`chunked`) | 4 and 5 | 36 and 35 | 126 MiB | 290 and 309 MiB |
 
-The bodies of refused requests still arrive and count until they are collected. A draft of up to 64 KiB never waits for this and is never refused for it.
+The bodies of refused requests still arrive and count until they are collected. Without a declared length nobody knows how much room a body will need, so many large ones at once take it from each other and more are refused; one or a few at a time are saved like any other. A draft of up to 64 KiB never waits for this and is never refused for it.
 
 ## Backup and verification (B192h)
 

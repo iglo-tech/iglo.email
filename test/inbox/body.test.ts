@@ -31,8 +31,10 @@ async function send<T>(
   type = JSON_TYPE,
 ) {
   const blob = new Blob([new Uint8Array(Buffer.from(body))]);
-  return raw<T>(method, path, way === "undeclared" ? blob.stream() : blob, type);
+  return raw<T>(method, path, way === "undeclared" ? unmeasured(blob) : blob, type);
 }
+/** Bun still declares the length of a blob's own stream. */
+const unmeasured = (blob: Blob) => blob.stream().pipeThrough(new TransformStream());
 async function raw<T>(
   method: string,
   path: string,
@@ -133,6 +135,18 @@ for (const way of WAYS) {
     }
   });
 }
+
+test("the undeclared bodies here have no length", async () => {
+  using server = Bun.serve({
+    port: 0,
+    fetch: (seen) => Response.json(seen.headers.get("content-length")),
+  });
+  const body = new Blob(["x".repeat(100_000)]);
+  const lengths = [body, unmeasured(body)].map(async (sent) =>
+    (await fetch(server.url, { method: "POST", body: sent })).text(),
+  );
+  expect(await Promise.all(lengths)).toEqual(['"100000"', "null"]);
+});
 
 test("a body that never ends is stopped as soon as it passes the limit", async () => {
   const { data: draft } = await f.draft("main", team);
