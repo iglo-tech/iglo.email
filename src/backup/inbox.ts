@@ -67,7 +67,7 @@ export function inboxBytes(db: Database, data: string, slug: string) {
 }
 
 const flush = promisify(fsync);
-const PARALLEL = 8;
+const PARALLEL = 32;
 
 // The parent waits synchronously for this helper before it can verify or publish.
 export async function flushMail(directory: string, parent: number, expected: number) {
