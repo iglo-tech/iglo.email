@@ -1,51 +1,12 @@
 import { expect, test } from "bun:test";
-import { fixture, host, password, mail } from "@/test/inbox/imap-fixture";
-import { imapServer } from "@/test/inbox/imap-server";
+import { mail, box, runImport } from "@/test/inbox/imap-fixture";
 import { openDatabase } from "@/db/connection";
 import { InboxStore } from "@/inbox/store";
 import { createRealClock } from "@/clock";
-import type { ImportJob, ImapImportInput } from "@/inbox/types";
-
-const box = (id: number) => ({ flag: "", count: 1, message: () => mail(id) });
-async function run(
-  boxes: Parameters<typeof imapServer>[1],
-  work: (
-    state: Awaited<ReturnType<typeof imapServer>>["state"],
-    start: (include?: ImapImportInput["include"]) => Promise<ImportJob>,
-    dir: string,
-  ) => Promise<void>,
-) {
-  const f = await fixture();
-  const server = await imapServer(f.directory, boxes);
-  try {
-    await f.allow();
-    await work(
-      server.state,
-      async (include) =>
-        f.finish(
-          (
-            await f.job("POST", "imap", {
-              host,
-              port: server.port,
-              mailbox: f.mailbox,
-              username: "test",
-              password,
-              include,
-            })
-          ).uuid,
-        ),
-      f.dir,
-    );
-  } finally {
-    server.close();
-    await f.stop();
-    await f.cleanup();
-  }
-}
 test(
   "unsolicited updates, incorrect sizes, UIDVALIDITY and resume",
   () =>
-    run(
+    runImport(
       {
         INBOX: {
           flag: "",
@@ -75,9 +36,14 @@ test(
         expect(await start()).toMatchObject({ status: "completed", imported: 3, failed: 0 });
         await start();
         expect(s.fetched).toEqual([1, 2, 3]);
-        s.validity++;
+        s.uidNext = 3;
         await start();
         expect(s.fetched).toEqual([1, 2, 3, 1, 2, 3]);
+        s.fetched.length = 0;
+        s.uidNext = 4;
+        s.validity++;
+        await start();
+        expect(s.fetched).toEqual([1, 2, 3]);
       },
     ),
   60_000,
@@ -85,12 +51,14 @@ test(
 test(
   "repeated English roles, unread messages and trash after ordinary folders",
   () =>
-    run(
+    runImport(
       {
         "INBOX.Trash": box(2),
         "Deleted Messages": box(3),
         Work: box(2),
         "All Mail": box(10),
+        Enviados: box(11),
+        Gesendet: box(12),
         Sent: box(4),
         "Sent Messages": box(5),
         "Sent Items": box(6),
@@ -103,17 +71,28 @@ test(
         s.delimiter = ".";
         s.unseen = true;
         const job = await start();
-        expect(job.skipped_folders.toSorted()).toEqual(["INBOX.Junk", "INBOX.spam"]);
+        expect(job.skipped_folders.toSorted()).toEqual([
+          "Deleted Messages",
+          "INBOX.Junk",
+          "INBOX.Trash",
+          "INBOX.spam",
+        ]);
         expect(s.examined.indexOf("Work")).toBeLessThan(s.examined.indexOf("All Mail"));
         expect(s.examined.indexOf("All Mail")).toBeLessThan(s.examined.indexOf("INBOX.Trash"));
-        await start(["junk"]);
+        for (const name of job.skipped_folders) {
+          expect(job.folders.find((f) => f.name === name)).toMatchObject({
+            total: 1,
+            processed: 0,
+            skip_reason: expect.stringContaining("Move messages"),
+          });
+        }
         const db = openDatabase(dir);
         try {
           const store = new InboxStore(db, dir, createRealClock());
+          expect(store.threads({ view: "trash" }).threads).toHaveLength(0);
+          expect(store.threads({ view: "spam" }).threads).toHaveLength(0);
           for (const [view, subjects] of [
-            ["sent", [4, 5, 6]],
-            ["spam", [7, 8]],
-            ["trash", [3]],
+            ["sent", [4, 5, 6, 11, 12]],
             ["archive", [2, 10]],
           ] as const) {
             const names = store.threads({ view }).threads.map((t) => t.subject);
@@ -135,7 +114,7 @@ test(
 test(
   "one folder refusal or broken UID leaves later mail reachable and retries only gaps",
   () =>
-    run(
+    runImport(
       { INBOX: { flag: "", count: 3, message: (i) => mail(i + 1) }, Broken: box(5), Later: box(6) },
       async (s, start) => {
         s.refuse = "Broken";
@@ -161,7 +140,7 @@ test(
 test(
   "LIMIT stops before the next UID, resuming after the last commit",
   () =>
-    run({ INBOX: { flag: "", count: 5, message: (i) => mail(i + 1) } }, async (s, start) => {
+    runImport({ INBOX: { flag: "", count: 5, message: (i) => mail(i + 1) } }, async (s, start) => {
       s.limit = 2;
       expect(await start()).toMatchObject({
         status: "failed",
@@ -180,7 +159,7 @@ test(
 test(
   "expunge preserves the missing UID in the result",
   () =>
-    run({ INBOX: { flag: "", count: 2, message: (i) => mail(i + 1) } }, async (s, start) => {
+    runImport({ INBOX: { flag: "", count: 2, message: (i) => mail(i + 1) } }, async (s, start) => {
       s.expunge = 2;
       expect(await start()).toMatchObject({
         imported: 1,
@@ -194,7 +173,7 @@ test(
 test(
   "an over-limit literal cannot pass a small advertised size and only 100 reasons are retained",
   () =>
-    run(
+    runImport(
       {
         INBOX: {
           flag: "",
@@ -216,25 +195,5 @@ test(
         expect(s.fetched).toEqual([1, 102]);
       },
     ),
-  60_000,
-);
-test(
-  "login connection limits and repeated refusals ask for a later retry",
-  () =>
-    run({ INBOX: { flag: "", count: 10, message: mail } }, async (s, start) => {
-      s.loginLimit = true;
-      expect(await start()).toMatchObject({
-        status: "failed",
-        error: expect.stringContaining("limiting"),
-      });
-      s.loginLimit = false;
-      s.generic = true;
-      s.limit = 1;
-      expect(await start()).toMatchObject({
-        status: "failed",
-        error: expect.stringContaining("limiting"),
-      });
-      expect(s.fetched).toEqual([1, 2, 3, 4]);
-    }),
   60_000,
 );

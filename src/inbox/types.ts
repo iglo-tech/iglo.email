@@ -278,7 +278,7 @@ export interface ImapImportInput {
   readonly username: string;
   readonly password: string;
   /** Folders that are skipped by default. */
-  readonly include?: ReadonlyArray<"junk" | "drafts">;
+  readonly include?: ReadonlyArray<"drafts">;
 }
 
 export interface ImportJob {
@@ -309,6 +309,7 @@ export interface ImportJob {
 }
 
 export interface ImportFolder {
+  readonly skip_reason?: string;
   readonly error?: string;
   readonly name: string;
   /** Null until the folder is opened. */

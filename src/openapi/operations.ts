@@ -1881,9 +1881,16 @@ const importJob = object({
   host: string,
   username: string,
   folders: array(
-    object({ name: string, total: nullable(integer), processed: integer, error: string }, [
-      "error",
-    ]),
+    object(
+      {
+        name: string,
+        total: nullable(integer),
+        processed: integer,
+        error: string,
+        skip_reason: string,
+      },
+      ["error", "skip_reason"],
+    ),
   ),
   skipped_folders: array(string),
   skipped: integer,
@@ -1909,7 +1916,7 @@ export const operations: Array<Operation> = [
     route: "POST /api/inbox/import/imap",
     id: "inboxImportImap",
     summary:
-      "Start a read-only TLS IMAP import. All Mail follows ordinary folders and precedes trash and junk. Include junk or drafts explicitly.",
+      "Start a read-only TLS IMAP import. All Mail follows ordinary folders. Trash and junk are always skipped. Drafts are opt-in.",
     errors: [404, 409],
     body: object(
       {

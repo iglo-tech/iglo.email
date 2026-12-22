@@ -30,6 +30,7 @@ function record(value: unknown): value is {
   uid?: unknown;
   reason?: unknown;
   error?: unknown;
+  skip_reason?: unknown;
 } {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -103,7 +104,9 @@ function progress(foldersJson: string, failuresJson: string) {
       ) {
         throw new Error("Invalid folder");
       }
-      const entry = { name: row.name, processed: row.processed, total: row.total };
+      const base = { name: row.name, processed: row.processed, total: row.total };
+      const entry =
+        typeof row.skip_reason === "string" ? { ...base, skip_reason: row.skip_reason } : base;
       return typeof row.error === "string" ? { ...entry, error: row.error } : entry;
     }),
     failures: failures.flatMap((row: unknown) => {

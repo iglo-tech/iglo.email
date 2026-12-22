@@ -51,8 +51,13 @@ export async function imapServer(
     drop: 0,
     alwaysDrop: 0,
     limit: 0,
+    brokenListing: 0,
+    refused: Array<number>(),
+    disconnect: 0,
+    bye: false,
+    uidNext: 0,
     generic: false,
-    loginLimit: false,
+    loginLimit: "",
     refuse: "",
     unsolicited: false,
     validity: 1,
@@ -102,7 +107,7 @@ export async function imapServer(
               break;
             case "LOGIN":
               if (state.loginLimit) {
-                socket.write(tag + " NO too many connections\r\n");
+                socket.write(tag + " NO " + state.loginLimit + "\r\n");
                 continue;
               }
               if (!line.includes("fixture-secret")) {
@@ -140,11 +145,16 @@ export async function imapServer(
                 boxes[folder]!.count +
                 " EXISTS\r\n* OK [UIDVALIDITY " +
                 state.validity +
-                "] valid\r\n";
+                "] valid\r\n" +
+                (state.uidNext ? "* OK [UIDNEXT " + state.uidNext + "] next\r\n" : "");
               break;
             }
             case "FETCH": {
               const [start, last] = arg!.split(":").map(Number);
+              if (state.brokenListing >= start! && state.brokenListing <= (last ?? start!)) {
+                socket.write(tag + " NO [SERVERBUG] listing\r\n");
+                continue;
+              }
               for (let i = start!; i <= (last ?? start!); i++) {
                 if (i === state.omitOnce) {
                   state.omitOnce = 0;
@@ -171,11 +181,27 @@ export async function imapServer(
             }
             case "UID": {
               if (arg === "SEARCH") {
+                if (state.generic) {
+                  socket.write(tag + " NO refused\r\n");
+                  continue;
+                }
                 reply = "* SEARCH " + (Number(range) + state.offset) + "\r\n";
                 break;
               }
               const uid = Number(range);
               state.fetched.push(uid);
+              if (state.disconnect && uid >= state.disconnect) {
+                if (state.bye) {
+                  socket.end("* BYE [UNAVAILABLE] Account exceeded limits\r\n");
+                } else {
+                  socket.destroy();
+                }
+                return;
+              }
+              if (state.refused.includes(uid) && folder !== "All Mail") {
+                socket.write(tag + " NO [SERVERBUG] refused\r\n");
+                continue;
+              }
               if (state.limit && uid >= state.limit) {
                 socket.write(tag + (state.generic ? " NO refused" : " NO [LIMIT] quota") + "\r\n");
                 continue;

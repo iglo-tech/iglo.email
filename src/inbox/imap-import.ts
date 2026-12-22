@@ -20,48 +20,36 @@ export interface Progress {
   failures: Array<{ folder: string; uid: number; reason: string }>;
 }
 
-const names = new Map(
-  Object.entries({
-    sent: "sent",
-    "sent messages": "sent",
-    "sent items": "sent",
-    junk: "junk",
-    spam: "junk",
-    trash: "trash",
-    "deleted messages": "trash",
-    "deleted items": "trash",
-    drafts: "drafts",
-    "all mail": "all",
-  }),
-);
 const rank = (folder: SourceFolder) =>
-  folder.inbox ? 0 : folder.sent ? 1 : folder.junk ? 5 : folder.trash ? 4 : folder.all ? 3 : 2;
-async function folders(client: ImapFlow, input: ImapImportInput, skipped: Array<string>) {
+  folder.skip ? 4 : folder.inbox ? 0 : folder.sent ? 1 : folder.all ? 3 : 2;
+async function folders(client: ImapFlow, input: ImapImportInput) {
+  const { specialUse } = await import("imapflow/lib/special-use.js");
   const result = [];
   for (const item of await client.list()) {
     const flags = Array.from(item.flags, (f) => f.toLowerCase());
     if (flags.includes(String.raw`\noselect`) || flags.includes(String.raw`\nonexistent`)) {
       continue;
     }
-    const fallback = names.get(item.name.trim().toLowerCase());
     const use =
       flags.find((f) => /^\\(sent|junk|drafts|trash|archive|all|allmail|spam|inbox)$/.test(f)) ??
-      (fallback ? "\\" + fallback : item.specialUse?.toLowerCase());
-    const all = use === String.raw`\all` || use === String.raw`\allmail`;
-    const junk = use === String.raw`\junk` || use === String.raw`\spam`;
-    const optional = junk ? "junk" : use === String.raw`\drafts` ? "drafts" : null;
-    if (optional && !input.include?.includes(optional)) {
-      skipped.push(item.path.replaceAll(input.password, "[hidden]"));
-      continue;
-    }
-    const inbox = use === String.raw`\inbox` || (!use && item.path.toLowerCase() === "inbox");
+      specialUse(false, item).flag?.toLowerCase() ??
+      item.specialUse?.toLowerCase();
+    const discarded =
+      use === String.raw`\junk` || use === String.raw`\spam` || use === String.raw`\trash`;
+    const skip = discarded
+      ? "Move messages you want to keep to another folder and run the import again."
+      : use === String.raw`\drafts` && !input.include?.includes("drafts")
+        ? "Include drafts to import this folder."
+        : "";
     result.push({
       name: item.path,
-      all,
+      skip,
+      all:
+        use === String.raw`\all` ||
+        use === String.raw`\allmail` ||
+        (!use && item.name.toLowerCase() === "all mail"),
+      inbox: use === String.raw`\inbox` || (!use && item.path.toLowerCase() === "inbox"),
       sent: use === String.raw`\sent`,
-      inbox,
-      junk,
-      trash: use === String.raw`\trash`,
     });
   }
   return result.sort((a, b) => rank(a) - rank(b));
@@ -130,44 +118,60 @@ interface SourceFolder {
   name: string;
   inbox: boolean;
   sent: boolean;
-  junk: boolean;
-  trash: boolean;
+  skip: string;
   all: boolean;
 }
 
-function allMailFolder(
-  input: ImapImportInput,
-  msg: { flags?: Set<string> | undefined; labels?: Set<string> | undefined },
-) {
+type Markers = { flags?: Set<string> | undefined; labels?: Set<string> | undefined };
+function destination(input: ImapImportInput, folder: SourceFolder, ...rows: Array<Markers>) {
   const markers = new Set(
-    [...(msg.flags ?? []), ...(msg.labels ?? [])].map((v) => v.toLowerCase()),
+    rows
+      .flatMap((row) => [...(row.flags ?? []), ...(row.labels ?? [])])
+      .map((m) => m.toLowerCase()),
   );
   if (
-    markers.has(String.raw`\trash`) ||
-    markers.has(String.raw`\deleted`) ||
-    (!input.include?.includes("drafts") && markers.has(String.raw`\draft`))
+    [String.raw`\trash`, String.raw`\deleted`, String.raw`\spam`, String.raw`\junk`, "$junk"].some(
+      (v) => markers.has(v),
+    )
   ) {
-    return "skipped";
+    return;
   }
-  if ([String.raw`\spam`, String.raw`\junk`, "$junk"].some((v) => markers.has(v))) {
-    return input.include?.includes("junk") ? "spam" : "skipped";
+  if (markers.has(String.raw`\draft`)) {
+    return input.include?.includes("drafts") ? { sent: false, inbox: false } : undefined;
   }
-  return "archive";
+  return {
+    sent: folder.sent || (folder.all && markers.has(String.raw`\sent`)),
+    inbox: folder.inbox || (folder.all && markers.has(String.raw`\inbox`)),
+  };
 }
 
+const refusedAll = new Error("Commands refused");
+function refused(error: unknown) {
+  return (
+    error instanceof Error &&
+    "responseStatus" in error &&
+    error.responseStatus === "NO" &&
+    !limited(error)
+  );
+}
 const localFailure = new Error("Local storage failure");
-function limited(error: unknown) {
+function limited(error: unknown, login = false) {
   if (!(error instanceof Error)) {
     return false;
   }
+
   const details = [
+    "reason" in error && error.reason,
     error.message,
     "response" in error && error.response,
     "responseText" in error && error.responseText,
     "serverResponseCode" in error && error.serverResponseCode,
     "code" in error && error.code,
   ].join(" ");
-  return /\b(limit|overquota|unavailable|ethrottle|quota|throttl\w*)\b|too many|rate limit|try again later/i.test(
+  if (login && /\b(inuse|serverbug)\b/i.test(details)) {
+    return true;
+  }
+  return /\b(limits?|overquota|unavailable|ethrottle|quota|throttl\w*)\b|too many|rate limit|try again later/i.test(
     details,
   );
 }
@@ -197,13 +201,27 @@ async function timed<T>(client: ImapFlow, clock: Clock, work: () => Promise<T>) 
   }
 }
 
+async function checkAvailability(client: ImapFlow, clock: Clock) {
+  const probe = await timed(client, clock, () => client.search({ seq: "1" }, { uid: true })).catch(
+    (error: unknown) => {
+      if (refused(error)) {
+        throw refusedAll;
+      }
+      throw error;
+    },
+  );
+  if (!probe) {
+    throw refusedAll;
+  }
+}
+
 async function copy(
   client: ImapFlow,
   folder: SourceFolder,
   input: ImapImportInput,
   uid: number,
   size: number | undefined,
-  spam: boolean,
+  row: Markers,
   options: Options,
 ) {
   if (size !== undefined && size > MAX_RAW) {
@@ -215,7 +233,7 @@ async function copy(
       {
         source: { maxLength: MAX_RAW + 1 },
         flags: true,
-        labels: folder.all,
+        labels: true,
         internalDate: true,
         uid: true,
       },
@@ -232,22 +250,16 @@ async function copy(
     return "Message exceeds 40 MiB";
   }
   options.signal.throwIfAborted();
-  const destination = folder.all ? allMailFolder(input, msg) : undefined;
-  if (destination === "skipped") {
+  const target = destination(input, folder, row, msg);
+  if (!target) {
     return "skipped";
   }
   const result = await options
     .deliver(msg.source, {
       mailbox: input.mailbox,
       imported: true,
-      direction: folder.sent ? "outbound" : "inbound",
-      folder: folder.inbox
-        ? "inbox"
-        : folder.junk || spam || destination === "spam"
-          ? "spam"
-          : folder.trash
-            ? "trash"
-            : "archive",
+      direction: target.sent ? "outbound" : "inbound",
+      folder: target.inbox ? "inbox" : "archive",
       read: msg.flags?.has(String.raw`\Seen`) ?? false,
       starred: msg.flags?.has(String.raw`\Flagged`) ?? false,
       receivedAt:
@@ -263,7 +275,22 @@ async function copy(
 
 async function metadata(client: ImapFlow, start: number, end: number, all: boolean) {
   const fields = { uid: true, size: true, flags: all, labels: all };
-  const rows = await client.fetchAll(start + ":" + end, fields);
+  type Rows = Awaited<ReturnType<ImapFlow["fetchAll"]>>;
+  async function range(first: number, last: number): Promise<Rows> {
+    try {
+      return await client.fetchAll(first + ":" + last, fields);
+    } catch (error) {
+      if (!client.usable || !refused(error)) {
+        throw error;
+      }
+      if (first === last) {
+        return [];
+      }
+      const mid = Math.floor((first + last) / 2);
+      return [...(await range(first, mid)), ...(await range(mid + 1, last))];
+    }
+  }
+  const rows = await range(start, end);
   const bySequence = new Map<number, (typeof rows)[number]>();
   for (const row of rows) {
     if (!row.uid || row.seq < start || row.seq > end) {
@@ -278,7 +305,14 @@ async function metadata(client: ImapFlow, start: number, end: number, all: boole
   const result = [];
   let previous = 0;
   for (let seq = start; seq <= end; seq++) {
-    const row = bySequence.get(seq) ?? (await client.fetchOne(String(seq), fields));
+    const row =
+      bySequence.get(seq) ??
+      (await client.fetchOne(String(seq), fields).catch((error: unknown) => {
+        if (client.usable && refused(error)) {
+          return false as const;
+        }
+        throw error;
+      }));
     let uid: number;
     if (row && row.seq === seq && row.uid) {
       uid = row.uid;
@@ -337,8 +371,7 @@ async function processMessage(
   if (missing || !row) {
     return "Metadata unavailable";
   }
-  const destination = folder.all ? allMailFolder(input, row) : undefined;
-  if (destination === "skipped") {
+  if (!destination(input, folder, row)) {
     return "skipped";
   }
   const entry = client.capabilities.has("X-GM-EXT-1") ? seen.lookup(row.emailId) : undefined;
@@ -346,7 +379,7 @@ async function processMessage(
     return "duplicates";
   }
   const outcome = await options.downloads.run(options.signal, () =>
-    copy(client, folder, input, uid, row.size, destination === "spam", options),
+    copy(client, folder, input, uid, row.size, row, options),
   );
   if (!folder.all && (outcome === "imported" || outcome === "duplicates")) {
     entry?.remember();
@@ -388,7 +421,8 @@ export async function importImap(input: ImapImportInput, options: Options) {
   let checkpoint = 0;
   let cursor: ReturnType<typeof checkpoints> | undefined;
   const outstanding = new Set<number>();
-  let refusals = 0;
+  let refusals = 0,
+    disconnects = 0;
   const throttle = "IMAP server is limiting requests. Run the import again later.";
   function persist() {
     try {
@@ -478,14 +512,22 @@ export async function importImap(input: ImapImportInput, options: Options) {
 
       await timed(connection, clock, () => connection.connect());
       if (!plan) {
-        const skipped: Array<string> = [];
-        plan = await timed(connection, clock, () => folders(connection, input, skipped));
-        state.skipped_folders = skipped;
-        state.folders = plan.map(({ name }) => ({
-          name: name.replaceAll(input.password, "[hidden]"),
-          total: null,
-          processed: 0,
-        }));
+        plan = await timed(connection, clock, () => folders(connection, input));
+        if (!plan.length) {
+          return "No selectable IMAP folders";
+        }
+        state.folders = plan.map(({ name, skip }) => {
+          const progress = {
+            name: name.replaceAll(input.password, "[hidden]"),
+            total: null,
+            processed: 0,
+          };
+          if (!skip) {
+            return progress;
+          }
+          state.skipped_folders.push(progress.name);
+          return { ...progress, skip_reason: skip };
+        });
         persist();
       }
       readingFolder = true;
@@ -495,13 +537,18 @@ export async function importImap(input: ImapImportInput, options: Options) {
         const box = await timed(connection, clock, () =>
           connection.mailboxOpen(folder.name, { readOnly: true }),
         );
+        if (folder.skip) {
+          state.folders[index] = { ...progress, total: box.exists };
+          nextFolder();
+          continue;
+        }
         if (!box.uidValidity || (validity !== undefined && box.uidValidity !== validity)) {
           nextFolder("Mailbox changed. Run the import again.");
           continue;
         }
         validity = box.uidValidity;
         try {
-          cursor ??= checkpoints(options.db, input, folder.name, validity);
+          cursor ??= checkpoints(options.db, input, folder.name, validity, box.uidNext);
         } catch {
           throw localFailure;
         }
@@ -538,8 +585,25 @@ export async function importImap(input: ImapImportInput, options: Options) {
             }
             const outcome = known
               ? "duplicates"
-              : await processMessage(connection, folder, input, item, seen, options);
-            refusals = 0;
+              : await processMessage(connection, folder, input, item, seen, options).catch(
+                  (error: unknown) => {
+                    if (!connection.usable || !refused(error)) {
+                      throw error;
+                    }
+                    return "Server refused message";
+                  },
+                );
+            if (outcome === "Server refused message") {
+              if (++refusals === 4) {
+                await checkAvailability(connection, clock);
+                refusals = 0;
+              }
+            } else if (!known) {
+              refusals = 0;
+              if (outcome === "imported" || outcome === "duplicates") {
+                disconnects = 0;
+              }
+            }
             finishUid(uid, outcome, known);
             active = 0;
           }
@@ -563,7 +627,13 @@ export async function importImap(input: ImapImportInput, options: Options) {
       if (error === localFailure) {
         return "Local delivery or storage failed. Check storage and run the import again.";
       }
-      const limit = limited(error);
+      if (error === refusedAll) {
+        return throttle;
+      }
+      const limit = limited(error, !readingFolder);
+      if (active && !client?.usable && ++disconnects > 4) {
+        return throttle;
+      }
       if (
         !limit &&
         error instanceof Error &&
@@ -572,13 +642,8 @@ export async function importImap(input: ImapImportInput, options: Options) {
       ) {
         return "IMAP authentication failed";
       }
-      const refused =
-        error instanceof Error && "responseStatus" in error && error.responseStatus === "NO";
-      if (refused && !limit && active && client?.usable && ++refusals < 4) {
-        finishUid(active, "Server refused message");
-        retries = refusals - 1;
-      } else if (retries >= 3) {
-        if (limit || refusals >= 4) {
+      if (retries >= 3) {
+        if (limit) {
           return throttle;
         }
         if (!readingFolder) {

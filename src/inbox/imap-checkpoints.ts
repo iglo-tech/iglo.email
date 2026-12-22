@@ -3,7 +3,13 @@ import { writeTransaction } from "@/db/transaction";
 import type { ImapImportInput } from "@/inbox/types";
 import { must } from "@/invariant";
 
-export function checkpoints(db: Database, input: ImapImportInput, path: string, validity: bigint) {
+export function checkpoints(
+  db: Database,
+  input: ImapImportInput,
+  path: string,
+  validity: bigint,
+  uidNext: number | undefined,
+) {
   const source = Bun.SHA256.hash(
     JSON.stringify([input.host.toLowerCase(), input.port ?? 993, input.username, path]),
     "hex",
@@ -11,8 +17,8 @@ export function checkpoints(db: Database, input: ImapImportInput, path: string, 
   const key = [input.mailbox, source, String(validity)] as const;
   const folder = writeTransaction(db, () => {
     db.run(
-      "DELETE FROM inbox_imap_folders WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND source=? AND validity<>?",
-      [...key],
+      "DELETE FROM inbox_imap_folders WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND source=? AND (validity<>? OR high_uid>=?)",
+      [...key, uidNext ?? null],
     );
     return must(
       db

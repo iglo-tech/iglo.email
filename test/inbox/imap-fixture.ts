@@ -6,8 +6,8 @@ import { openDatabase } from "@/db/connection";
 import { projectDirectory } from "@/projects/layout";
 import { InboxStore } from "@/inbox/store";
 import { createDelivery } from "@/inbox/deliver";
-import type { ImportJob } from "@/inbox/types";
-import { certificate } from "@/test/inbox/imap-server";
+import type { ImportJob, ImapImportInput } from "@/inbox/types";
+import { certificate, imapServer } from "@/test/inbox/imap-server";
 import {
   adminCredentials,
   prepareExecutable,
@@ -178,4 +178,41 @@ export async function fixture(withOther = false) {
     },
     cleanup: prepared.cleanup,
   };
+}
+
+export const box = (id: number) => ({ flag: "", count: 1, message: () => mail(id) });
+export async function runImport(
+  boxes: Parameters<typeof imapServer>[1],
+  work: (
+    state: Awaited<ReturnType<typeof imapServer>>["state"],
+    start: (include?: ImapImportInput["include"]) => Promise<ImportJob>,
+    dir: string,
+  ) => Promise<void>,
+) {
+  const f = await fixture();
+  const server = await imapServer(f.directory, boxes);
+  try {
+    await f.allow();
+    await work(
+      server.state,
+      async (include) =>
+        f.finish(
+          (
+            await f.job("POST", "imap", {
+              host,
+              port: server.port,
+              mailbox: f.mailbox,
+              username: "test",
+              password,
+              include,
+            })
+          ).uuid,
+        ),
+      f.dir,
+    );
+  } finally {
+    server.close();
+    await f.stop();
+    await f.cleanup();
+  }
 }

@@ -59,14 +59,14 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
     expect(await f.finish(all.uuid)).toMatchObject({ imported: 0, duplicates: 6 });
     expect(server.state.fetched).toHaveLength(downloaded);
     expect((await f.status(all.uuid)).folders.map((v) => v.name)).toContain("Labels/Praca Ł");
-    expect(server.state.examined.at(-1)).toBe("All Mail");
-    expect(server.state.examined).not.toContain("Junk");
+    expect(output).toContain("Move messages you want to keep");
+    expect((await f.call("POST", base + "imap", { ...input, include: ["junk"] })).status).toBe(400);
     const included = await f.job("POST", "imap", {
       ...input,
-      include: ["junk", "drafts"],
+      include: ["drafts"],
       host: "localhost",
     });
-    expect(await f.finish(included.uuid)).toMatchObject({ status: "completed", duplicates: 8 });
+    expect(await f.finish(included.uuid)).toMatchObject({ status: "completed", duplicates: 7 });
     expect(server.state.examined).toContain("Drafts");
     expect(server.state.examined).toContain("Junk");
     await f.stop();
@@ -397,7 +397,11 @@ test("Gmail imports archived-only mail last, skips flagged mail and downloads a 
       failed: 0,
     });
     expect(first.skipped_folders.toSorted()).toEqual(["Drafts", "Junk"]);
-    expect(first.folders.at(-1)).toEqual({ name: "Everything", total: 5, processed: 5 });
+    expect(first.folders.find((f) => f.name === "Everything")).toEqual({
+      name: "Everything",
+      total: 5,
+      processed: 5,
+    });
     expect(server.state.fetched).toEqual([1, 2]);
     server.state.fetched.length = 0;
     expect(await f.finish((await start()).uuid)).toMatchObject({
@@ -406,16 +410,16 @@ test("Gmail imports archived-only mail last, skips flagged mail and downloads a 
       skipped: 3,
     });
     expect(server.state.fetched).toEqual([]);
-    const included = await f.cli(server.port, undefined, undefined, 0, "junk,drafts");
-    expect(server.state.fetched).toEqual([3, 4]);
-    expect(included).toContain("2 imported, 3 duplicates, 0 failed, 1 skipped");
-    expect(included).not.toContain("Skipped folders");
+    const included = await f.cli(server.port, undefined, undefined, 0, "drafts");
+    expect(server.state.fetched).toEqual([3]);
+    expect(included).toContain("1 imported, 3 duplicates, 0 failed, 2 skipped");
+    expect(included).toContain("Junk");
     await f.stop();
     const db = openDatabase(f.dir);
     try {
       const store = new InboxStore(db, f.dir, createRealClock());
       expect(store.threads({ view: "inbox" }).threads.map((t) => t.subject)).toContain("Letter 2");
-      expect(store.threads({ view: "spam" }).threads.map((t) => t.subject)).toContain("Letter 5");
+      expect(store.threads({ view: "spam" }).threads).toHaveLength(0);
       expect(store.threads({ view: "archive" }).threads.map((t) => t.subject)).toContain(
         "Letter 3",
       );

@@ -17,6 +17,8 @@ function record(value: unknown): value is {
   skipped?: unknown;
   skipped_folders?: unknown;
   error?: unknown;
+  skip_reason?: unknown;
+  total?: unknown;
   folders?: unknown;
   failures?: unknown;
   name?: unknown;
@@ -55,6 +57,17 @@ function readJob(value: unknown) {
     ),
     error: value.error,
     issues: [
+      ...(Array.isArray(value.folders) ? value.folders : []).flatMap((f: unknown) =>
+        record(f) && typeof f.name === "string" && typeof f.skip_reason === "string"
+          ? [
+              JSON.stringify(f.name) +
+                " (" +
+                (typeof f.total === "number" ? f.total : "unknown") +
+                " messages) " +
+                f.skip_reason,
+            ]
+          : [],
+      ),
       ...(Array.isArray(value.folders) ? value.folders : []).flatMap((f: unknown) =>
         record(f) && typeof f.error === "string" && typeof f.name === "string"
           ? [JSON.stringify(f.name) + " " + f.error]
