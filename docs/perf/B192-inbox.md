@@ -155,3 +155,15 @@ A local two-project instance received a message with `team@example.com` in the S
 Three runs per row on Bun 1.5.0. With 500 addresses, a separate single sweep at `d79b692e` took 4,520 ms and the longest gap was 4,369 ms. Grouping by mailbox brought that sample to 152 ms with an 18 ms gap. Load varied on the shared machine. An earlier run during development saw a 141.5 ms gap at 5,000 addresses. The regression tests count the durable writes per mailbox, independently of timing.
 
 For a leading Received field ending in `for `, repeated `@` and `>x`, the sweep header reader took 4.7, 7.7, 12.8 and 23.6 microseconds per call at 2,000, 4,000, 8,000 and 16,000 repetitions respectively. Each figure is the median of 31 batches of 100 calls after one warm-up batch.
+
+## B192i retention
+
+On Bun 1.5.0 with in-memory SQLite, seed 30,000 intake rows in migration 7, all done, dated 30 January 2026. Compare the store at `4be8c376` with migration 8 on the same database. Then mark every row kept. The clock reads 1 February. Figures are median microseconds per call over 11 batches after one warm-up, 1,000 calls per batch for selecting work and 50 for summary counts.
+
+| Rows | Select next due row | Read counts |
+| --- | ---: | ---: |
+| Done, before | 1.13 | 2.13 |
+| Done, after, default 0 | 1.62 | 2.35 |
+| Kept, 30 days | 2.29 | 644.52 |
+
+Changing 30 to 0 selected the first expired original in 1.51 microseconds. The expiry query uses the partial index on ingest time. The separate count scans retained entries and grows with their number. These timings exclude S3, parsing and file writes.

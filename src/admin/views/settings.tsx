@@ -1224,7 +1224,15 @@ function Inbox() {
           name="inbox.s3_prefix"
           label="Object key prefix"
           placeholder="inbound/"
-          hint="Use a dedicated prefix ending in /, such as inbound/. Delivered and discarded mail is deleted from S3."
+          hint="Use a dedicated prefix ending in /, such as inbound/."
+        />
+        <NumberField
+          model="form['inbox.s3_keep_days']"
+          name="inbox.s3_keep_days"
+          label="Days to keep delivered mail in S3"
+          min="0"
+          step="1"
+          hint="Use 30 for the first few weeks. Even if you delete mail forever, the original stays in S3 until this period ends. Set 0 to delete all kept originals and remove new ones after delivery."
         />
         <TextField
           model="form['inbox.s3_region']"
@@ -1247,7 +1255,8 @@ function Inbox() {
         />
         <p class="text-light">
           Save first. You can check before enabling mail. This lists the prefix and requests one
-          byte of a message if available. It cannot verify the SNS topic or permission to delete.
+          byte of a message if available. It cannot verify the SNS topic, permission to delete or
+          the bucket lifecycle.
         </p>
         <button
           type="button"

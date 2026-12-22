@@ -148,6 +148,11 @@ export function ProjectsBody(props: {
         </div>
       ) : null}
       {props.inbox ? <HeldMail inbox={props.inbox} /> : null}
+      {props.inbox?.kept ? (
+        <p data-testid="inbox-kept">
+          {counted(props.inbox.kept, "delivered original", "delivered originals")} kept in S3.
+        </p>
+      ) : null}
       <div class="card page-content">
         {props.projects.length ? (
           <div class="table">

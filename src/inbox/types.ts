@@ -322,6 +322,7 @@ export interface InboxSummary {
   /** Pending for at least ten minutes, retried or failed, including missing and unsafe objects. */
   readonly waiting: number;
   readonly unrouted: number;
+  readonly kept: number;
 }
 
 export interface ProjectSummary {

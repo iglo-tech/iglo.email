@@ -913,6 +913,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     sns: snsClient,
     attention,
     limit: sesLimit,
+    keepOpen: (request) => server?.timeout(request, 0),
     endpoint: config.inboxEndpoint,
     parser: must(budgets, "budgets").inboxParser,
   }));

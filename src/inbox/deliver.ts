@@ -15,6 +15,7 @@ export interface Verdicts {
 }
 export interface DeliveryMeta {
   mailbox: string;
+  repair?: string;
   deliveredTo?: string;
   verdicts?: Verdicts;
   imported?: boolean;
@@ -79,7 +80,7 @@ export function createDelivery(
       throw new RangeError("Message too large");
     }
     const hash = "sha256:" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-    const replay = store.duplicate(meta, hash);
+    const replay = !meta.repair && store.duplicate(meta, hash);
     if (replay) {
       return replay;
     }
@@ -94,6 +95,19 @@ export function createDelivery(
         files.push(await store.files.put(part.bytes));
       }
       store.checkActive();
+      if (meta.repair) {
+        const { delivery, obsolete } = store.repair(
+          meta.repair,
+          meta,
+          mail,
+          hash,
+          files,
+          bytes.length,
+        );
+        files.length = 0;
+        await store.files.discard(obsolete);
+        return delivery;
+      }
       const result = store.receive(mail, meta, identity, hash, files, bytes.length);
       if (!result.duplicate) {
         files.length = 0;

@@ -9,7 +9,7 @@ import { writeTransaction } from "@/db/transaction";
 import { InboxFiles } from "@/inbox/files";
 import { plain, normalize, messageId, snippet, textOf, MAX_RAW } from "@/inbox/mime";
 import type { ParsedMail, Part } from "@/inbox/mime";
-import { Threading, MONTH, discarded, normalizedSubject } from "@/inbox/threading";
+import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/threading";
 import { contacts, listThreads, pageSize } from "@/inbox/search";
 import { spam } from "@/inbox/deliver";
 import type { DeliveryMeta, Delivery } from "@/inbox/deliver";
@@ -569,6 +569,116 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
           : null,
     };
   }
+  private addParts(
+    id: bigint,
+    mail: ParsedMail,
+    files: Array<StoredFile>,
+    virus: string | undefined,
+  ) {
+    let budget = 10 * 1024 * 1024;
+    const inlineIds = new Set(
+      [...mail.html.matchAll(/cid:([^"'<>\s)]+)/gi)].map((match) => match[1]),
+    );
+    for (const [i, part] of mail.attachments.entries()) {
+      const embed =
+        virus !== "FAIL" &&
+        part.content_id &&
+        /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(part.content_type) &&
+        part.bytes.length <= budget &&
+        inlineIds.has(part.content_id);
+      if (embed) {
+        budget -= part.bytes.length;
+      }
+      this.addFile(
+        id,
+        { ...part, disposition: embed ? "embedded" : part.disposition },
+        part.bytes.length,
+        must(files[i + 1], "inbox row"),
+      );
+    }
+  }
+  repair(
+    uuid: string,
+    meta: DeliveryMeta,
+    mail: ParsedMail,
+    hash: string,
+    files: Array<StoredFile>,
+    size: number,
+  ) {
+    return writeTransaction(this.db, () => {
+      const row = required(this.row(uuid));
+      const box = this.box(meta.mailbox);
+      if (row.mailbox_id !== box.id || row.direction !== "inbound" || mail.failed) {
+        throw new HttpError(409, "Cannot repair this copy");
+      }
+      // Later deliveries can share Message-ID, date, sender and subject
+      // with the first while carrying different bodies or verdicts.
+      const source = this.one<{ source_key: string }>(
+        "SELECT source_key FROM inbox_replays WHERE message_id=? ORDER BY rowid LIMIT 1",
+        row.id,
+      );
+      if (source?.source_key !== (spam(meta.verdicts ?? {}) ? "verdict:" + hash : hash)) {
+        throw new HttpError(409, "This object is not the original copy");
+      }
+      const now = this.now();
+      const original = must(files[0], "inbox source");
+      const obsolete = this.filenames("id", row.id);
+      const auth = meta.verdicts ?? {};
+      this.db.run(
+        `UPDATE inbox_messages SET status_detail=?,rfc_message_id=?,in_reply_to=?,references_json=?,
+          from_address=?,from_name=?,to_json=?,cc_json=?,bcc_json=?,reply_to_json=?,subject=?,snippet=?,
+          text_body=?,html_body=?,has_remote_images=?,raw_file=?,raw_file_sha256=?,raw_size=?,auth_json=?,updated_at=?
+          WHERE id=?`,
+        [
+          mail.truncated ? "Body truncated. Download original for full message." : "",
+          mail.id,
+          mail.inReplyTo,
+          JSON.stringify(mail.references),
+          mail.from.address,
+          mail.from.name,
+          JSON.stringify(mail.to),
+          JSON.stringify(mail.cc),
+          JSON.stringify(mail.bcc),
+          JSON.stringify(mail.replyTo),
+          mail.subject,
+          snippet(mail.text),
+          mail.text,
+          mail.html,
+          remote(mail.html),
+          original.name,
+          original.sha256,
+          size,
+          JSON.stringify(auth),
+          now,
+          row.id,
+        ],
+      );
+      this.db.run("DELETE FROM inbox_attachments WHERE message_id=?", [row.id]);
+      this.addParts(row.id, mail, files, auth.virus);
+      const thread = this.threading.get(row.thread_id);
+      this.db.run(
+        `UPDATE inbox_threads SET subject=?,normalized_subject=? WHERE id=?
+        AND ?=(SELECT min(id) FROM inbox_messages WHERE thread_id=?)`,
+        [mail.subject, normalizedSubject(mail.subject), thread.id, row.id, thread.id],
+      );
+      // Repair must never move replies by merging two existing conversations.
+      if (thread.folder !== "spam" && !thread.spam_trash) {
+        for (const id of [mail.id, mail.inReplyTo, ...mail.references]) {
+          if (id) {
+            this.db.run(
+              "INSERT OR IGNORE INTO inbox_refs(mailbox_id,ref,thread_id) VALUES(?,?,?)",
+              [box.id, ref(id), thread.id],
+            );
+          }
+        }
+      }
+      this.threading.refresh(thread.id, now);
+      return {
+        obsolete,
+        delivery: { message: row.uuid, thread: thread.uuid, duplicate: false, push: null },
+      };
+    });
+  }
   receive(
     mail: ParsedMail,
     meta: DeliveryMeta,
@@ -677,27 +787,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         "inbox row",
       );
       this.remember(row, sourceKey);
-      let budget = 10 * 1024 * 1024;
-      const inlineIds = new Set(
-        [...mail.html.matchAll(/cid:([^"'<>\s)]+)/gi)].map((match) => match[1]),
-      );
-      for (const [i, part] of mail.attachments.entries()) {
-        const embed =
-          auth.virus !== "FAIL" &&
-          part.content_id &&
-          /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(part.content_type) &&
-          part.bytes.length <= budget &&
-          inlineIds.has(part.content_id);
-        if (embed) {
-          budget -= part.bytes.length;
-        }
-        this.addFile(
-          row.id,
-          { ...part, disposition: embed ? "embedded" : part.disposition },
-          part.bytes.length,
-          must(files[i + 1], "inbox row"),
-        );
-      }
+      this.addParts(row.id, mail, files, auth.virus);
       if (folder !== "spam") {
         this.track(box.id, at, [mail.from, ...mail.to, ...mail.cc, ...mail.bcc, ...mail.replyTo]);
       }

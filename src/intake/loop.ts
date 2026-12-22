@@ -79,7 +79,8 @@ export function intakeLoops(options: {
 }) {
   const { app, store, projects, active, settings, storage, attention } = options;
   const { db, clock, logger } = app;
-  let running: Promise<boolean> | undefined;
+  let running: Promise<unknown> | undefined;
+  const keepDays = () => Number(settings()["inbox.s3_keep_days"]);
   let nextSweep = 0;
   let configuration = 0;
 
@@ -91,7 +92,7 @@ export function intakeLoops(options: {
   }
 
   function checkClaim(row: Row) {
-    if (!active() || !store.current(row)) {
+    if (!active() || (row.state !== "kept" && !store.current(row))) {
       throw new Error("Intake stopped");
     }
   }
@@ -135,6 +136,7 @@ export function intakeLoops(options: {
         if (headers.failed || !headers.visibleRecipients) {
           return null;
         }
+        route.envelope = ses.recipients;
         route.remaining = ses.recipients;
         visible = headers.visibleRecipients;
       }
@@ -164,6 +166,7 @@ export function intakeLoops(options: {
             verdicts,
           });
           push = payload(projects(), project.slug, delivery);
+          route.copies.push({ mailbox, project: project.slug, message: delivery.message });
         } catch {
           failed = true;
           continue;
@@ -185,7 +188,11 @@ export function intakeLoops(options: {
         route.served.push(address);
         return false;
       });
-      if (!store.record(row, route, project.slug, push, regroup)) {
+      const keep = keepDays() > 0;
+      if (keep && !route.remaining.length) {
+        route.hash = Bun.SHA256.hash(raw, "hex");
+      }
+      if (!store.record(row, route, project.slug, push, regroup, keep, verdicts)) {
         return false;
       }
     }
@@ -215,9 +222,105 @@ export function intakeLoops(options: {
     return storage();
   }
 
+  async function reingest(id?: bigint) {
+    const result = {
+      repaired: 0,
+      delivered: 0,
+      skipped: 0,
+      failed: 0,
+      note: "Permanently deleted copies are not restored.",
+    };
+    const version = configuration;
+    let row = store.nextKept(0n, id);
+    if (id && !row) {
+      throw new HttpError(409, "This original is no longer kept.");
+    }
+    const check = () => {
+      if (!active() || version !== configuration) {
+        throw new HttpError(503, "Receiving stopped or settings changed. Retry re-ingest.");
+      }
+    };
+    while (row) {
+      check();
+      try {
+        const raw = await transport(row).read(row.object_key);
+        const route = routing(row);
+        if (!raw || route.hash !== Bun.SHA256.hash(raw, "hex")) {
+          throw new Error("Missing or changed original");
+        }
+        const meta = { receivedAt: new Date(row.received_at), verdicts: storedVerdicts(row) };
+        for (const copy of route.copies) {
+          check();
+          const project = projects().find((p) => p.slug === copy.project);
+          if (!project) {
+            result.skipped++;
+            continue;
+          }
+          try {
+            await project.deliver(raw, { ...meta, mailbox: copy.mailbox, repair: copy.message });
+            result.repaired++;
+          } catch (error) {
+            if (error instanceof HttpError && error.status === 404) {
+              result.skipped++;
+            } else {
+              result.failed++;
+            }
+          }
+        }
+        // A signed envelope must never be expanded from sender-controlled To/Cc fields.
+        const served = new Set(route.served);
+        const missing = route.envelope.filter((address) => !served.has(address));
+        if (row.source === "sweep") {
+          const ses = sweepHeaders(raw);
+          const headers = await options.parser.run(false, () =>
+            parseRoutingHeaders(ses.headers, clock),
+          );
+          if (headers.failed || !headers.visibleRecipients) {
+            throw new Error("Cannot recover recipients");
+          }
+          for (const address of headers.visibleRecipients) {
+            if (!served.has(address)) {
+              missing.push(address);
+            }
+          }
+        }
+        if (missing.length) {
+          const { groups } = await groupRecipients(row, [], missing);
+          for (const [mailbox, group] of groups) {
+            check();
+            const target = destination(projects(), group.first);
+            if (!target || target.mailbox !== mailbox) {
+              result.failed++;
+              continue;
+            }
+            if (!route.mailboxes.includes(mailbox)) {
+              const copy = await target.project.deliver(raw, {
+                ...meta,
+                mailbox,
+                deliveredTo: target.address,
+              });
+              route.mailboxes.push(mailbox);
+              route.copies.push({ mailbox, project: target.project.slug, message: copy.message });
+              result.delivered++;
+            }
+            for (const address of group.addresses) {
+              route.served.push(address);
+            }
+            store.repaired(row, route);
+          }
+        }
+      } catch {
+        result.failed++;
+      }
+      check();
+      row = id ? null : store.nextKept(row.id);
+    }
+    return result;
+  }
+
   async function process(row: Row, manual: boolean) {
     const version = configuration;
-    let delivered = row.state === "delivered";
+    let delivered = row.state === "delivered" || row.state === "kept";
     try {
       if (row.state === "unrouted") {
         const { remaining } = routing(row);
@@ -246,14 +349,14 @@ export function intakeLoops(options: {
           return false;
         }
         delivered = result;
-        if (!delivered) {
-          return false;
+        if (!delivered || row.state === "kept") {
+          return delivered;
         }
       }
       try {
         await transport(row).remove(row.object_key);
       } catch (error) {
-        if (active() && (row.state !== "delivered" || !row.error)) {
+        if (active() && (!["delivered", "kept"].includes(row.state) || !row.error)) {
           attention(
             `SES ${row.ses_id} could not be deleted from S3. Check s3:DeleteObject. Retrying.`,
           );
@@ -285,11 +388,15 @@ export function intakeLoops(options: {
     if (!row) {
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
     }
-    running = process(row, manual).finally(() => {
+    return exclusive(process(row, manual));
+  }
+  function exclusive<T>(job: Promise<T>) {
+    const work = job.finally(() => {
       running = undefined;
       delivery.wake();
     });
-    return running;
+    running = work.catch(() => {});
+    return work;
   }
   const base = { db, clock, logger, batchSize: 1, leaseMs: 2 * minute };
   const delivery = createLoop({
@@ -299,7 +406,7 @@ export function intakeLoops(options: {
       if (running || !active()) {
         return [];
       }
-      const row = store.due(now.toISOString());
+      const row = store.due(now.toISOString(), keepDays());
       return row ? [row.id] : [];
     },
     async process(id: bigint) {
@@ -341,7 +448,7 @@ export function intakeLoops(options: {
             settings()["inbox.s3_bucket"] !== bucket ||
             settings()["inbox.s3_prefix"] !== prefix
           ) {
-            break;
+            return;
           }
           writeTransaction(db, () => {
             for (const { key, modified } of page.objects) {
@@ -357,9 +464,17 @@ export function intakeLoops(options: {
           delivery.wake();
           token = page.next;
         } while (token && active());
+        if (!token && active() && current === settings()) {
+          store.swept();
+        }
       } catch {
         if (active()) {
           attention("Could not sweep the S3 inbox. Check the connection in instance settings.");
+          try {
+            store.sweepFailed();
+          } catch {
+            attention("Could not record the S3 listing failure.");
+          }
         }
       }
     },
@@ -369,6 +484,12 @@ export function intakeLoops(options: {
     addressesChanged() {
       store.addressesChanged();
       delivery.wake();
+    },
+    reingest(id?: bigint) {
+      if (running) {
+        throw new HttpError(409, "An inbound message is being processed. Try again shortly.");
+      }
+      return exclusive(reingest(id));
     },
     retry: (id: bigint) => run(id, true),
     discard(id: bigint) {

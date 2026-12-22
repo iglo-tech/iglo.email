@@ -181,6 +181,12 @@ export const differences: Array<Difference> = [
     applies: [],
   },
   {
+    area: "Retained inbound mail (B192i, D211)",
+    summary:
+      "Only the instance admin can list retained originals and re-ingest one or all without sending notifications.",
+    applies: [],
+  },
+  {
     area: "Inbox overview and Web Push (B192e, D208)",
     summary:
       "New instance routes for the inbox overview and push devices, with the instance session only; they are not in this document. The Projects page shows unread, waiting and unrouted mail.",
