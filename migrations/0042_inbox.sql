@@ -1,9 +1,16 @@
-UPDATE roles SET permissions=json_insert(permissions,'$[#]','inbox:get','$[#]','inbox:send','$[#]','inbox:manage')
+UPDATE roles SET permissions=json_insert(permissions,'$[#]','inbox:get')
 WHERE id=1 AND type='user' AND name='Super Admin'
-AND NOT EXISTS (SELECT 1 FROM json_each(permissions) WHERE value IN ('inbox:get','inbox:send','inbox:manage'));
+AND NOT EXISTS (SELECT 1 FROM json_each(permissions) WHERE value='inbox:get');
+UPDATE roles SET permissions=json_insert(permissions,'$[#]','inbox:send')
+WHERE id=1 AND type='user' AND name='Super Admin'
+AND NOT EXISTS (SELECT 1 FROM json_each(permissions) WHERE value='inbox:send');
+UPDATE roles SET permissions=json_insert(permissions,'$[#]','inbox:manage')
+WHERE id=1 AND type='user' AND name='Super Admin'
+AND NOT EXISTS (SELECT 1 FROM json_each(permissions) WHERE value='inbox:manage');
 
 CREATE TABLE IF NOT EXISTS inbox_state (
- id INTEGER PRIMARY KEY CHECK(id=1), sends_mail INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0
+ id INTEGER PRIMARY KEY CHECK(id=1), sends_mail INTEGER NOT NULL DEFAULT 0,
+ draft_revision INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO inbox_state(id) VALUES(1);
 
@@ -72,6 +79,12 @@ CREATE INDEX IF NOT EXISTS inbox_drafts ON inbox_messages(message_at DESC,id DES
 CREATE INDEX IF NOT EXISTS inbox_box_drafts ON inbox_messages(mailbox_id,message_at DESC,id DESC) WHERE status='draft';
 CREATE INDEX IF NOT EXISTS inbox_thread_drafts ON inbox_messages(thread_id,message_at DESC,id DESC) WHERE status='draft';
 CREATE INDEX IF NOT EXISTS inbox_sending ON inbox_messages(status) WHERE status='sending';
+CREATE TABLE IF NOT EXISTS inbox_replays (
+ mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE,
+ source_key TEXT NOT NULL, message_id INTEGER NOT NULL REFERENCES inbox_messages ON DELETE CASCADE,
+ PRIMARY KEY(mailbox_id,source_key)
+);
+CREATE INDEX IF NOT EXISTS inbox_replay_message ON inbox_replays(message_id);
 CREATE TABLE IF NOT EXISTS inbox_attachments (
  id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, message_id INTEGER NOT NULL REFERENCES inbox_messages ON DELETE CASCADE,
  filename TEXT NOT NULL, content_type TEXT NOT NULL, content_id TEXT NOT NULL, disposition TEXT NOT NULL,

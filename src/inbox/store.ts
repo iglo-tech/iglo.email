@@ -113,6 +113,13 @@ function attachment(row: FileRow): Attachment {
     content_type: row.content_type,
   };
 }
+function replyReferences(source: MessageRow, parent: string) {
+  const refs = references(source.references_json);
+  if (parent) {
+    refs.push(parent);
+  }
+  return JSON.stringify(refs.length > 100 ? [refs[0], ...refs.slice(-99)] : refs);
+}
 function from(row: MessageRow) {
   return { name: row.from_name, address: row.from_address };
 }
@@ -328,11 +335,12 @@ UNION ALL SELECT file FROM inbox_attachments WHERE message_id IN (SELECT id FROM
   }
   private track(box: bigint, at: string, people: ReadonlyArray<Address>) {
     for (const p of people) {
-      if (p.address) {
+      const address = normalize(p.address);
+      if (address) {
         this.db
           .query(`INSERT INTO inbox_contacts(mailbox_id,address,name,last_at) VALUES(?,?,?,?)
 ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name,''),name),last_at=excluded.last_at WHERE last_at<=excluded.last_at`)
-          .run(box, p.address, p.name, at);
+          .run(box, address, p.name, at);
       }
     }
   }
@@ -483,15 +491,23 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       ),
     );
   }
-  duplicate(meta: DeliveryMeta, identity: string): Delivery | null {
+  duplicate(meta: DeliveryMeta, hash: string): Delivery | null {
     const find = (key: string) =>
       this.one<MessageRow>(
-        `SELECT ${fields} FROM inbox_messages WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND identity_key=?`,
+        `SELECT ${fields} FROM inbox_messages WHERE id=(
+          SELECT message_id FROM inbox_replays WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND source_key=?)`,
         meta.mailbox,
         key,
       );
-    const row = (spam(meta.verdicts ?? {}) && find("verdict:" + identity)) || find(identity);
+    const row = (spam(meta.verdicts ?? {}) && find("verdict:" + hash)) || find(hash);
     return row ? this.delivery(row, meta, true) : null;
+  }
+  private remember(row: MessageRow, key: string) {
+    this.db.run("INSERT INTO inbox_replays(mailbox_id,source_key,message_id) VALUES(?,?,?)", [
+      row.mailbox_id,
+      key,
+      row.id,
+    ]);
   }
   private delivery(row: MessageRow, meta: DeliveryMeta, duplicate: boolean): Delivery {
     const thread = this.threading.get(row.thread_id);
@@ -517,7 +533,7 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     size: number,
   ): Delivery {
     return writeTransaction(this.db, () => {
-      const replay = this.duplicate(meta, identity);
+      const replay = this.duplicate(meta, hash);
       if (replay) {
         return replay;
       }
@@ -534,7 +550,22 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       const auth = meta.verdicts ?? {};
       const folder = spam(auth) ? "spam" : (meta.folder ?? (outbound ? "archive" : "inbox"));
       const rejected = spam(auth);
-      const key = rejected ? "verdict:" + identity : mail.id.toLowerCase() || hash;
+      const sourceKey = rejected ? "verdict:" + hash : hash;
+      const identityKey = rejected ? "verdict:" + identity : identity;
+      const find = (key: string) =>
+        this.one<MessageRow>(
+          `SELECT ${fields} FROM inbox_messages WHERE mailbox_id=? AND identity_key=?`,
+          box.id,
+          key,
+        );
+      const existing = find(identityKey) ?? (rejected && find(identity));
+      if (existing) {
+        this.remember(existing, sourceKey);
+        return this.delivery(existing, meta, true);
+      }
+      // Colons distinguish generated keys and suffixes from sender-controlled ids.
+      const id = mail.id.toLowerCase().replaceAll("%", "%25").replaceAll(":", "%3A");
+      const key = rejected ? identityKey : id || hash;
       const destination = normalize(meta.deliveredTo ?? box.address);
       const exact = this.one(
         "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
@@ -591,7 +622,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           original.sha256,
           size,
           used ? key + "#" + hash : key,
-          rejected ? "verdict:" + identity : identity,
+          identityKey,
           JSON.stringify(auth),
           outbound ? "" : exact ? destination : untag(destination),
           at,
@@ -600,6 +631,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         ),
         "inbox row",
       );
+      this.remember(row, sourceKey);
       let budget = 10 * 1024 * 1024;
       const inlineIds = new Set(
         [...mail.html.matchAll(/cid:([^"'<>\s)]+)/gi)].map((match) => match[1]),
@@ -732,6 +764,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
       updated_at: row.updated_at,
     };
   }
+  private nextRevision() {
+    return must(
+      this.one<{ draft_revision: bigint }>(
+        "UPDATE inbox_state SET draft_revision=draft_revision+1 RETURNING draft_revision",
+      ),
+      "inbox state",
+    ).draft_revision;
+  }
   private draftValues(input: DraftFields, box: Box) {
     const sender = normalize(input.from);
     const who = this.one<Alias>(
@@ -826,16 +866,11 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           : resend
             ? (source?.in_reply_to ?? "")
             : "";
-        const refs: Array<string> =
-          source && (reply || resend) ? references(source.references_json) : [];
-        if (reply && parent) {
-          refs.push(parent);
-        }
         const row = must(
           this.one<MessageRow>(
             `INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,is_read,from_address,from_name,to_json,cc_json,bcc_json,
-subject,snippet,text_body,html_body,has_remote_images,dedupe_key,message_at,created_at,updated_at,source_message_id,source_kind,in_reply_to,references_json)
-VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${fields}`,
+subject,snippet,text_body,html_body,has_remote_images,dedupe_key,message_at,created_at,updated_at,source_message_id,source_kind,in_reply_to,references_json,revision)
+VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${fields}`,
             uuid,
             thread.id,
             box.id,
@@ -847,7 +882,8 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
             source?.id ?? null,
             resend ? "resend" : reply ? "reply" : source ? "forward" : null,
             parent,
-            JSON.stringify(refs.length > 100 ? [refs[0], ...refs.slice(-99)] : refs),
+            source && (reply || resend) ? replyReferences(source, reply ? parent : "") : "[]",
+            this.nextRevision(),
           ),
           "inbox row",
         );
@@ -929,8 +965,8 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
         }).id;
       }
       this.db.run(
-        `UPDATE inbox_messages SET thread_id=?,mailbox_id=?,from_address=?,from_name=?,to_json=?,cc_json=?,bcc_json=?,subject=?,snippet=?,text_body=?,html_body=?,has_remote_images=?,revision=revision+1,message_at=?,updated_at=? WHERE id=?`,
-        [thread, box.id, ...this.draftValues(input, box), now, now, row.id],
+        `UPDATE inbox_messages SET thread_id=?,mailbox_id=?,from_address=?,from_name=?,to_json=?,cc_json=?,bcc_json=?,subject=?,snippet=?,text_body=?,html_body=?,has_remote_images=?,revision=?,message_at=?,updated_at=? WHERE id=?`,
+        [thread, box.id, ...this.draftValues(input, box), this.nextRevision(), now, now, row.id],
       );
       if (row.thread_id !== thread) {
         this.threading.refresh(row.thread_id, now);
@@ -1017,6 +1053,15 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
           throw new HttpError(409, "Draft changed");
         }
         const parts = this.parts(row.id);
+        if (
+          !this.one(
+            "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
+            row.mailbox_id,
+            row.from_address,
+          )
+        ) {
+          throw new HttpError(409, "Unknown sending identity");
+        }
         const ids = new Set(attachments);
         if (parts.length !== attachments.length || parts.some((part) => !ids.has(part.uuid))) {
           throw new HttpError(409, "Draft attachments changed. Reload the draft before sending.");
@@ -1068,39 +1113,57 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING
         throw new HttpError(409);
       }
       const now = this.now();
-      const bounce = outcome.status === "bounced";
+      const order = ["sending", "unknown", "failed", "sent", "bounced"];
+      const advance = order.indexOf(outcome.status) > order.indexOf(row.status);
+      const status = advance ? outcome.status : row.status;
+      const bounce = advance && status === "bounced";
+      const detail =
+        advance || (status === outcome.status && !row.status_detail)
+          ? plain(outcome.detail ?? "")
+          : row.status_detail;
+      const recipients = refused(row.refused_json);
+      const known = new Set(recipients.map((r) => normalize(r.address)));
+      for (const recipient of outcome.refused ?? []) {
+        const address = normalize(recipient.address);
+        if (!known.has(address)) {
+          recipients.push(recipient);
+          known.add(address);
+        }
+      }
+      const refusals = JSON.stringify(recipients);
+      const sesId = row.ses_id || messageId(outcome.sesId);
+      const visible = row.sent_message_id
+        ? row.rfc_message_id
+        : messageId(outcome.visibleId) || row.rfc_message_id;
+      const replaced = visible !== row.rfc_message_id;
+      const local = replaced ? row.rfc_message_id : row.sent_message_id;
       if (
-        row.status === "bounced" ||
-        (row.status === "sent" &&
-          !bounce &&
-          (outcome.status !== "sent" || !!row.ses_id || !outcome.sesId))
+        !advance &&
+        !replaced &&
+        sesId === row.ses_id &&
+        detail === row.status_detail &&
+        refusals === row.refused_json
       ) {
         return this.describe(row);
       }
-      const visible = messageId(outcome.visibleId) || row.rfc_message_id;
-      const local =
-        visible !== row.rfc_message_id
-          ? row.sent_message_id || row.rfc_message_id
-          : row.sent_message_id;
       this.db.run(
         `UPDATE inbox_messages SET status=?,status_detail=?,refused_json=?,rfc_message_id=?,sent_message_id=?,ses_id=?,updated_at=?,is_read=? WHERE id=?`,
-        [
-          outcome.status,
-          plain(outcome.detail ?? ""),
-          outcome.refused ? JSON.stringify(outcome.refused) : row.refused_json,
-          visible,
-          local,
-          messageId(outcome.sesId) || row.ses_id,
-          now,
-          !bounce,
-          row.id,
-        ],
+        [status, detail, refusals, visible, local, sesId, now, bounce ? 0 : row.is_read, row.id],
       );
+      if (replaced) {
+        this.db.run(
+          `UPDATE inbox_messages SET in_reply_to=?,references_json=?,revision=?,updated_at=?
+          WHERE source_message_id=? AND source_kind='reply' AND status='draft'`,
+          [visible, replyReferences(row, visible), this.nextRevision(), now, row.id],
+        );
+      }
       let t = this.threading.get(row.thread_id);
       if (bounce) {
         t = this.threading.move(t, "inbox", now);
       }
-      t = this.threading.register(t, now, row.id);
+      if (replaced || sesId !== row.ses_id) {
+        t = this.threading.register(t, now, row.id);
+      }
       this.threading.refresh(t.id, now);
       return required(this.message(uuid));
     });
