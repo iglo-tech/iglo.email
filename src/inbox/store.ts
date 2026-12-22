@@ -152,14 +152,7 @@ export class InboxStore {
     return this.clock.now().toISOString();
   }
   prepare() {
-    return this.files.prepare(
-      (name) =>
-        !!this.one(
-          "SELECT 1 FROM inbox_messages WHERE raw_file=? UNION ALL SELECT 1 FROM inbox_attachments WHERE file=?",
-          name,
-          name,
-        ),
-    );
+    return this.files.prepare((name) => referencesInboxFile(this.db, name));
   }
   stop() {
     this.stopped = true;
@@ -1175,4 +1168,37 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       return required(this.message(uuid));
     });
   }
+}
+
+export function referencesInboxFile(db: Database, name: string) {
+  return !!db
+    .query(
+      "SELECT 1 FROM inbox_messages WHERE raw_file=? UNION ALL SELECT 1 FROM inbox_attachments WHERE file=?",
+    )
+    .get(name, name);
+}
+
+export interface InboxFileRow {
+  id: bigint;
+  file: string;
+  thread: string;
+  hash: string;
+  kind: "message" | "attachment";
+}
+
+export function* inboxFiles(db: Database) {
+  if (
+    Number(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version) < 42
+  ) {
+    return;
+  }
+  yield* db
+    .query<
+      InboxFileRow,
+      []
+    >(`SELECT m.id, m.raw_file file, t.uuid thread, 'message' kind, m.raw_file_sha256 hash
+    FROM inbox_messages m LEFT JOIN inbox_threads t ON t.id=m.thread_id WHERE m.raw_file IS NOT NULL
+    UNION ALL SELECT a.id,a.file,t.uuid,'attachment',a.sha256 FROM inbox_attachments a
+    LEFT JOIN inbox_messages m ON m.id=a.message_id LEFT JOIN inbox_threads t ON t.id=m.thread_id`)
+    .iterate();
 }
