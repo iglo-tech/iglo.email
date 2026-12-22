@@ -268,6 +268,7 @@ test("only what the user saw is sent", async () => {
   const file = await f.upload("main", data.uuid, "a.txt", "text/plain", Buffer.from("A"));
   const attachments = [file.data.uuid];
   for (const seen of [
+    { revision: 0, attachments: [] },
     { revision: data.revision, attachments: [] },
     { revision: data.revision + 1, attachments },
     { revision: data.revision, attachments: [...attachments, crypto.randomUUID()] },
@@ -279,11 +280,19 @@ test("only what the user saw is sent", async () => {
   const sent = await f.send("main", data.uuid, { revision: data.revision, attachments });
   expect(sent.data.status).toBe("sent");
   // Once it is out, the body no longer matters.
-  const again = await f.send("main", data.uuid, { revision: 99, attachments: [] });
+  const again = await f.send("main", data.uuid, { revision: 0, attachments: [] });
   const submitted = { uuid: data.uuid, status: "sent", sent_revision: data.revision };
   expect(sent.data).toMatchObject(submitted);
   expect(again.data).toMatchObject(submitted);
   expect(f.sink.messages).toHaveLength(1);
+});
+
+test("no draft has revision 0, so asking with it sends nothing", async () => {
+  const { data } = await f.draft("main", team);
+  expect(data.revision).toBeGreaterThan(0);
+  expect((await f.send("main", data.uuid, { revision: 0, attachments: [] })).status).toBe(409);
+  expect(f.sink.messages).toEqual([]);
+  expect((await f.app("main", "GET", `/drafts/${data.uuid}`)).data).toEqual(data);
 });
 
 test("a refused, a dropped and a partly refused message", async () => {

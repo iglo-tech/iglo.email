@@ -1,6 +1,6 @@
 // B192c: rendering in a child process: what a hostile message costs, and what is shown instead.
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   createRenderer,
@@ -123,15 +123,17 @@ test("sixty messages opened at once are all shown, and wait without their conten
 
 const childrenOf = (pid: number) =>
   readFileSync(`/proc/${pid}/task/${pid}/children`, "utf-8").split(" ").filter(Boolean);
-/** Hundredths of a second this process has worked. */
-function worked(pid: string) {
-  const path = `/proc/${pid}/stat`;
-  return existsSync(path) ? Number(readFileSync(path, "utf-8").split(") ")[1]?.split(" ")[11]) : 0;
+/** What the kernel says of a process after its name; empty once it is gone, also while asking. */
+function status(pid: string) {
+  try {
+    return readFileSync(`/proc/${pid}/stat`, "utf-8").split(") ")[1] ?? "";
+  } catch {
+    return "";
+  }
 }
-const running = (pid: string) => {
-  const path = `/proc/${pid}/stat`;
-  return existsSync(path) && !/\) Z /.test(readFileSync(path, "utf-8"));
-};
+/** Hundredths of a second this process has worked. */
+const worked = (pid: string) => Number(status(pid).split(" ")[11] ?? 0);
+const running = (pid: string) => !["", "Z"].includes(status(pid).split(" ")[0] ?? "");
 test("the children end with a server that is killed", async () => {
   await ensureProductionBuild();
   const server = Bun.spawn(

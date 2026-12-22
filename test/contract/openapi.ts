@@ -791,7 +791,26 @@ export async function runOpenApiContract(target: {
         params: { uuid: draft.uuid },
         body: { revision: draft.revision, attachments: [] },
       });
+    // A client that lost its draft asks what became of it with revision 0, which no draft has.
+    const ask = async (uuid: string, expect: number) =>
+      asBody<{ data?: { status: string; sent_revision: number } }>(
+        (
+          await op("POST /api/inbox/drafts/{uuid}/send", {
+            params: { uuid },
+            body: { revision: 0, attachments: [] },
+            expect,
+          })
+        ).body,
+      ).data;
+    await ask(saved.uuid, 409);
+    const unsent = await op("GET /api/inbox/drafts/{uuid}", { params: { uuid: saved.uuid } });
+    check(unsent.body.data.revision === saved.revision, "inbox-asked-not-sent");
     check((await sendDraft(saved)).body.data.status === "failed", "inbox-refused");
+    const became = await ask(saved.uuid, 200);
+    check(
+      became?.status === "failed" && became.sent_revision === saved.revision,
+      "inbox-asked-after",
+    );
     const again = (
       await op("POST /api/inbox/messages/{uuid}/resend", { params: { uuid: refusedDraft.uuid } })
     ).body.data;

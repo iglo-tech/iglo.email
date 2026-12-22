@@ -2113,7 +2113,7 @@ const inbox: Array<Operation> = [
     tag: "Inbox",
     summary: "Send a draft once, and answer the message in the state it reached.",
     description:
-      "The body names the draft as the user saw it: another revision or another set of attachments is 409 and nothing is sent. Repeating the call never sends again; it answers the message as it is now. `status` tells what happened: `sent`, `failed` with the server's words in `status_detail`, or `unknown` when the connection broke before the server answered. A recipient the address policy refuses is 400 and the draft stays.",
+      "The body names the draft as the user saw it: another revision or another set of attachments is 409 and nothing is sent. A draft's revision is never 0, so revision 0 only asks. Once the draft was submitted, the call never sends again: whatever the body names, it answers the message as it is now, with the revision that went out in `sent_revision`. `status` tells what happened: `sent`, `failed` with the server's words in `status_detail`, or `unknown` when the connection broke before the server answered. A recipient the address policy refuses is 400 and the draft stays.",
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxDraftSend"),
