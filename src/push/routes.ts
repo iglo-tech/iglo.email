@@ -171,8 +171,8 @@ export function createPush(options: {
     };
     const signal = AbortSignal.any([context.request.signal, stopping.signal]);
     const result = await client.send(target, payload, TEST_TTL, signal);
-    // Cut by a shutdown or a client that left: that says nothing about the device.
-    if (result.status === null && signal.aborted) {
+    // Cut by a shutdown or a client that left, whatever had arrived: nothing is recorded.
+    if (signal.aborted) {
       return ok({ accepted: false, error: "The test was interrupted" } satisfies PushTest);
     }
     let error: string | null = null;

@@ -10,7 +10,7 @@ import type { WebhookTransport } from "@/webhooks/delivery";
 const TIMEOUT_MS = 10_000;
 const DAY_SECONDS = 86_400;
 /** More than the JSON a push service explains a refusal with. */
-const REASON_LENGTH = 1024;
+const REASON_BYTES = 1024;
 
 /** The resolver and the request. There is no switch for the public-address check. */
 export type PushTransport = Pick<WebhookTransport, "lookup" | "fetch">;
@@ -25,21 +25,33 @@ export type PushResult =
   | { readonly status: null; readonly error: "timeout" | "blocked" | "network" };
 
 /**
- * Apple's explicit word that the subscription was made for another key. A bare 401 or 403 can be a
- * passing fault and says no such thing.
+ * Apple's explicit word that the subscription was made for another key: a whole, small JSON answer
+ * with that `reason`. Anything else, a bare 401 or 403 included, can be a passing fault.
  */
 async function namesKeyMismatch(response: Response): Promise<boolean> {
   const reader = response.body?.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
+  const chunks: Array<Uint8Array> = [];
+  let size = 0;
   let done = !reader;
-  while (reader && !done && text.length < REASON_LENGTH) {
+  while (reader && !done && size <= REASON_BYTES) {
     const part = await reader.read();
     done = part.done;
-    text += decoder.decode(part.value, { stream: true });
+    if (part.value) {
+      chunks.push(part.value);
+      size += part.value.byteLength;
+    }
   }
   void reader?.cancel().catch(() => {});
-  return text.includes('"VapidPkHashMismatch"');
+  if (size > REASON_BYTES) {
+    return false;
+  }
+  const body: unknown = await new Response(Buffer.concat(chunks)).json().catch(() => null);
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "reason" in body &&
+    body.reason === "VapidPkHashMismatch"
+  );
 }
 
 /** The longest wait a push service can ask for: a queued message is not kept longer. */

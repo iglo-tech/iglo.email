@@ -116,9 +116,11 @@ export function createPushStore(db: Database, clock: Clock) {
           input.old_endpoint && input.old_endpoint !== input.endpoint
             ? find(input.old_endpoint)
             : null;
-        // The record kept or moved: a new endpoint does not change the key it was made with.
-        const kept = existing ?? replaced;
-        if (input.refresh && kept && kept.vapid_key !== serverKey) {
+        // Neither record a refresh touches may be another key's: a new endpoint keeps its key.
+        if (
+          input.refresh &&
+          [existing, replaced].some((record) => record && record.vapid_key !== serverKey)
+        ) {
           throw new HttpError(404);
         }
         if (replaced && existing) {

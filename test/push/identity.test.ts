@@ -22,6 +22,22 @@ afterEach(async () => {
 const save = (body: unknown) => push.f.call("POST", DEVICES, body);
 const tokens = (target: Device) =>
   push.service.at(target.name).map((request) => vapid(request).token);
+const INTERRUPTED = { data: { accepted: false, error: "The test was interrupted" } };
+const deviceTest = (uuid: string) =>
+  push.f
+    .call("POST", `${DEVICES}/${uuid}/test`)
+    .then((response) => response.json())
+    .catch(() => "cut");
+/** As the server stops: its loops and the listener together, then the databases. */
+async function stopServer() {
+  const { instance } = push.f;
+  let stopped = false;
+  void Promise.allSettled([...instance.stop(), instance.stopServer()]).then(() => {
+    stopped = true;
+  });
+  await push.until(() => stopped);
+  await instance.close();
+}
 
 test("a late answer settles nothing of a device added since", async () => {
   const first = device("first");
@@ -151,6 +167,59 @@ test("a device the push service says has another key is set aside and the others
   expect(received.toSorted()).toEqual(messages.map((message) => message.id).toSorted());
 });
 
+test("only a complete, small answer whose reason is the mismatch sets a device aside", async () => {
+  const named = '{"reason":"VapidPkHashMismatch"}';
+  const answers = {
+    listed: '{"reason":"Forbidden","possibleReasons":["VapidPkHashMismatch"]}',
+    nested: `{"error":${named}}`,
+    truncated: named.slice(0, -1),
+    padded: " ".repeat(3000) + named,
+    casing: '{"reason":"vapidpkhashmismatch"}',
+  };
+  const devices = Object.keys(answers).map((name) => device(name));
+  for (const target of devices) {
+    await push.subscribe(target);
+  }
+  for (const [name, body] of Object.entries(answers)) {
+    push.service.on(name, () => new Response(body, { status: 403 }));
+  }
+  push.queue(payload());
+  await push.until(() => push.service.received.length === devices.length);
+  await push.pass();
+  expect((await push.devices()).map((item) => [item.label, item.last_error])).toEqual(
+    devices.map((target) => [target.name, "The push service answered HTTP 403"]),
+  );
+  for (const target of devices) {
+    push.service.on(target.name, answer(201));
+  }
+  await push.until(() => push.service.received.length === 2 * devices.length);
+  await push.pass();
+  expect((await push.devices()).map((item) => item.last_error)).toEqual(devices.map(() => null));
+});
+
+test("a refresh leaves both records alone when either has another key", async () => {
+  const phone = device("phone");
+  await push.subscribe(phone);
+  push = await push.restart((dataDir) => {
+    const db = openDatabase(dataDir, "instance.db");
+    db.run("DELETE FROM push_vapid_key");
+    db.close();
+  });
+  const current = device("current");
+  await push.subscribe(current);
+  const message = payload();
+  push.queue(message);
+  await push.until(() => push.service.at("current").length === 1);
+  const merge = { ...current.subscription, old_endpoint: phone.endpoint, refresh: true };
+  expect((await save(merge)).status).toBe(404);
+  expect(await push.devices()).toHaveLength(2);
+  // The old record kept its mail for an explicit setup.
+  const renewed = device("renewed");
+  expect((await save({ ...renewed.subscription, old_endpoint: phone.endpoint })).status).toBe(200);
+  await push.until(() => push.service.at("renewed").length === 1);
+  expect(renewed.payload(push.service.at("renewed")[0]!)).toEqual(message);
+});
+
 test("a phone refused once is tried again and recovers, across a restart too", async () => {
   const phone = device("phone");
   await push.subscribe(phone);
@@ -271,24 +340,37 @@ test("a shutdown answers a device test at once and leaves the closed database al
   push.service.on("phone", hang);
   const errors = spyOn(console, "error");
   try {
-    const tested = push.f
-      .call("POST", `${DEVICES}/${uuid}/test`)
-      .then((response) => response.json())
-      .catch(() => "cut");
+    const tested = deviceTest(uuid);
     await push.until(() => push.service.received.length === 1, 10);
-    // As the server stops: its loops and the listener together, then the databases.
-    const { instance } = push.f;
-    let stopped = false;
-    void Promise.allSettled([...instance.stop(), instance.stopServer()]).then(() => {
-      stopped = true;
-    });
-    await push.until(() => stopped);
-    await instance.close();
-    expect(await tested).toEqual({
-      data: { accepted: false, error: "The test was interrupted" },
-    });
+    await stopServer();
+    expect(await tested).toEqual(INTERRUPTED);
     expect(errors.mock.calls.map(String).join("\n")).not.toContain("Database has closed");
   } finally {
     errors.mockRestore();
   }
+});
+
+test("a device test cut while its refusal is still arriving records nothing", async () => {
+  const phone = device("phone");
+  const { uuid } = await push.subscribe(phone);
+  // A status and the start of a body that never ends.
+  push.service.on(
+    "phone",
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(" ".repeat(10)));
+          },
+        }),
+        { status: 403 },
+      ),
+  );
+  const tested = deviceTest(uuid);
+  await push.until(() => push.service.received.length === 1, 10);
+  await Bun.sleep(200);
+  await stopServer();
+  expect(await tested).toEqual(INTERRUPTED);
+  push = await push.restart();
+  expect((await push.devices())[0]?.last_error).toBeNull();
 });
