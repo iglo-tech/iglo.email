@@ -1,4 +1,5 @@
-import PostalMime from "postal-mime";
+import { isArrayBuffer } from "node:util/types";
+import PostalMime, { decodeWords } from "postal-mime";
 import type { Address as MimeAddress } from "postal-mime";
 import type { Address } from "@/inbox/types";
 
@@ -133,12 +134,91 @@ export async function parseMime(raw: Uint8Array) {
   return parse(raw, false);
 }
 
-function textDigest(value = "") {
-  let end = value.length;
-  while (end && (value[end - 1] === "\n" || value[end - 1] === "\r")) {
+function contentHash(content: ArrayBuffer, text: boolean) {
+  const bytes = new Uint8Array(content);
+  if (!text) {
+    return Bun.SHA256.hash(bytes, "hex");
+  }
+  let end = bytes.length;
+  while (end > 0) {
+    const byte = bytes[end - 1] ?? 0;
+    if (byte !== 32 && (byte < 9 || byte > 13)) {
+      break;
+    }
     end--;
   }
-  return Bun.SHA256.hash(value.slice(0, end).replaceAll(/\r\n?/g, "\n"), "hex");
+  const body = bytes.subarray(0, end);
+  const first = body.indexOf(13);
+  if (first < 0) {
+    return Bun.SHA256.hash(body, "hex");
+  }
+  const normalized = body.slice();
+  let offset = first;
+  for (let i = first; i < end; i++) {
+    const byte = body[i] ?? 0;
+    normalized[offset++] = byte === 13 ? 10 : byte;
+    if (byte === 13 && body[i + 1] === 10) {
+      i++;
+    }
+  }
+  return Bun.SHA256.hash(normalized.subarray(0, offset), "hex");
+}
+
+function record(value: unknown): value is {
+  childNodes?: unknown;
+  contentType?: unknown;
+  contentDisposition?: unknown;
+  contentId?: unknown;
+  content?: unknown;
+  parsed?: unknown;
+  value?: unknown;
+  params?: unknown;
+  filename?: unknown;
+  name?: unknown;
+} {
+  return !!value && typeof value === "object";
+}
+function structured(header: unknown) {
+  if (!record(header) || !record(header.parsed)) {
+    return;
+  }
+  const { value, params } = header.parsed;
+  if (typeof value === "string" && record(params)) {
+    return { value, params };
+  }
+}
+
+// PostalMime 4.2 retains the transfer-decoded tree internally. If its shape changes,
+// fall back to raw replay rather than deduplicating on rendered or partial content.
+function leafDigests(parser: PostalMime) {
+  const parts: Array<Array<string>> = [];
+  function visit(node: unknown): boolean {
+    if (!record(node) || !Array.isArray(node.childNodes)) {
+      return false;
+    }
+    if (node.childNodes.length) {
+      return node.childNodes.every(visit);
+    }
+    const type = structured(node.contentType),
+      disposition = structured(node.contentDisposition);
+    const cid = node.contentId ?? "";
+    if (!type || !disposition || typeof cid !== "string" || !isArrayBuffer(node.content)) {
+      return false;
+    }
+    const name = disposition.params.filename || type.params.name || "";
+    if (typeof name !== "string") {
+      return false;
+    }
+    parts.push([
+      type.value,
+      decodeWords(name),
+      cid.trim().replaceAll(/^<|>$/g, ""),
+      disposition.value,
+      contentHash(node.content, type.value.startsWith("text/")),
+    ]);
+    return true;
+  }
+  return "root" in parser && visit(parser.root) && parts.length ? parts : null;
 }
 
 async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail> {
@@ -146,14 +226,28 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
     throw new RangeError("Message too large");
   }
   try {
-    const mail = await PostalMime.parse(raw, {
+    const parser = new PostalMime({
       forceRfc822Attachments: true,
       maxNestingDepth: 32,
       maxHeadersSize: 256 * 1024,
       maxPartCount: 512,
     });
+    const mail = await parser.parse(raw);
     const decodedId = ids(mail.messageId)[0] ?? "";
     const id = messageId(decodedId);
+    const parts = id && !headersOnly && mail.headers.length ? leafDigests(parser) : null;
+    const identity = parts
+      ? Bun.SHA256.hash(
+          JSON.stringify([
+            decodedId.toLowerCase(),
+            mail.date ?? "",
+            mail.from,
+            mail.subject ?? "",
+            parts,
+          ]),
+          "hex",
+        )
+      : null;
     const html = (mail.html ?? "").slice(0, 2 * MAX_BODY);
     const body = mail.text?.slice(0, MAX_BODY);
     const text = body?.trim() ? body : textOf(html);
@@ -170,27 +264,6 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
           ? new TextEncoder().encode(a.content)
           : new Uint8Array(a.content),
     }));
-    const identity =
-      id && !headersOnly && mail.headers.length
-        ? Bun.SHA256.hash(
-            JSON.stringify([
-              decodedId.toLowerCase(),
-              mail.date ?? "",
-              mail.from,
-              mail.subject ?? "",
-              textDigest(mail.text),
-              textDigest(mail.html),
-              attachments.map((part) => [
-                part.content_id,
-                part.content_type,
-                part.disposition,
-                part.filename,
-                Bun.SHA256.hash(part.bytes, "hex"),
-              ]),
-            ]),
-            "hex",
-          )
-        : null;
     return {
       identity,
       from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },

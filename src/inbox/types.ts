@@ -290,7 +290,7 @@ export interface ImportJob {
   readonly folders: ReadonlyArray<ImportFolder>;
   /** Selectable folders excluded by the import options. */
   readonly skipped_folders: ReadonlyArray<string>;
-  /** Excluded messages in All Mail, counted in processed. */
+  /** Excluded messages in scanned folders, counted in processed. */
   readonly skipped: number;
   readonly imported: number;
   /** Already here, so left alone. */

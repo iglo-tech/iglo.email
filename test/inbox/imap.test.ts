@@ -29,7 +29,7 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
       message: (i) => (i === 1 ? mail(2) : mail(4)),
     },
     Junk: { ...shared, flag: String.raw`\Junk` },
-    Drafts: { ...shared, flag: String.raw`\Drafts` },
+    Drafts: { ...shared, flag: String.raw`\Drafts`, message: () => mail(17) },
   });
   const input = { host, port: server.port, mailbox: f.mailbox, username: "test", password };
   try {
@@ -66,13 +66,20 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
       include: ["drafts"],
       host: "localhost",
     });
-    expect(await f.finish(included.uuid)).toMatchObject({ status: "completed", duplicates: 7 });
+    expect(await f.finish(included.uuid)).toMatchObject({
+      status: "completed",
+      imported: 1,
+      duplicates: 6,
+    });
     expect(server.state.examined).toContain("Drafts");
     expect(server.state.examined).toContain("Junk");
     await f.stop();
     const db = openDatabase(f.dir);
     try {
       const store = new InboxStore(db, f.dir, createRealClock());
+      expect(store.threads({ view: "archive" }).threads.map((t) => t.subject)).toContain(
+        "Letter 17",
+      );
       const thread = store.threads({ view: "sent" }).threads[0]!;
       expect(thread).toMatchObject({ message_count: 2, is_starred: true, folder: "inbox" });
       const messages = store.thread(thread.uuid)!.messages;

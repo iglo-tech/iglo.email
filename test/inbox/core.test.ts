@@ -1201,13 +1201,6 @@ const inlineReport = (ids: Array<string>) =>
         .join("") +
       "--b--\r\n",
   );
-test("swapping inline Content-IDs preserves both messages", async () => {
-  await deliver(inlineReport(["left", "right"]), { mailbox });
-  const swapped = inlineReport(["right", "left"]);
-  expect((await deliver(swapped, { mailbox, imported: true })).duplicate).toBe(false);
-  expect((await deliver(swapped, { mailbox })).duplicate).toBe(true);
-});
-
 const encodedBody = (type: string, body: string, encoding = "base64") =>
   raw(
     type + "@example.org",
@@ -1222,14 +1215,62 @@ const encodedBody = (type: string, body: string, encoding = "base64") =>
 test("text and HTML identity ignores decoder line endings but retains whitespace", async () => {
   for (const type of ["plain", "html"]) {
     const first = await deliver(encodedBody(type, "Hello", "quoted-printable"), { mailbox });
-    for (const body of ["Hello", "Hello\r\n\r\n", "Hello\n"]) {
+    for (const body of ["Hello", "Hello\r\n\r\n", "Hello\n", "Hello "]) {
       expect(await deliver(encodedBody(type, body), { mailbox, imported: true })).toMatchObject({
         duplicate: true,
         message: first.message,
       });
     }
-    for (const body of ["Hello ", " Hello", "Hel\nlo"]) {
+    for (const body of [" Hello", "Hel\nlo"]) {
       expect((await deliver(encodedBody(type, body), { mailbox })).duplicate).toBe(false);
     }
   }
 });
+
+const namedPart = (name: string, bytes = "QQ==") =>
+  raw(
+    "part@example.org",
+    "Files",
+    'Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="' +
+      name +
+      '"\r\n',
+    bytes,
+  );
+const flowed = (body: string, encoding = "base64") =>
+  raw(
+    "flow@example.org",
+    "Flow",
+    "Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\nContent-Transfer-Encoding: " +
+      encoding +
+      "\r\n",
+    encoding === "base64" ? Buffer.from(body).toString("base64") : body,
+  );
+const longName = "x".repeat(512);
+const longBody = "a".repeat(1024 * 1024);
+for (const [label, left, right, duplicate] of [
+  ["filename suffix", namedPart(longName + ".pdf"), namedPart(longName + ".doc"), false],
+  ["filename tab", namedPart("a\tb.pdf"), namedPart("ab.pdf"), false],
+  [
+    "swapped inline Content-IDs",
+    inlineReport(["left", "right"]),
+    inlineReport(["right", "left"]),
+    false,
+  ],
+  ["flowed trailing spaces", flowed("A=20", "quoted-printable"), flowed("A "), true],
+  ["flowed soft wrap", flowed("A \r\nB"), flowed("AB"), false],
+  ["line breaks", encodedBody("plain", "a\r\nb"), encodedBody("plain", "a\nb"), true],
+  ["long body", encodedBody("plain", longBody + "x"), encodedBody("plain", longBody + "y"), false],
+  ["attachment only", namedPart("a"), namedPart("a", "Qg=="), false],
+  ["empty body", encodedBody("plain", ""), encodedBody("plain", "", "quoted-printable"), true],
+] as const) {
+  test("leaf content identity across delivery and import: " + label, async () => {
+    const first = await deliver(left, { mailbox });
+    const other = await deliver(
+      Buffer.concat([Buffer.from("Received: by example.org\r\n"), right]),
+      { mailbox, imported: true },
+    );
+    expect(other.duplicate).toBe(duplicate);
+    expect(other.message === first.message).toBe(duplicate);
+    expect((await deliver(right, { mailbox })).message).toBe(other.message);
+  });
+}

@@ -132,6 +132,12 @@ For the identity comparison I alternated the parser from `7fdcba7f` and the new 
 
 A 500-message AOT run during sustained CPU contention took 203.859 seconds, including 134.349 seconds waiting for parser processes. Peak RSS was 54.2 MiB and the longest gap was 599 ms. The host was running twelve concurrent CPU benchmarks during this sample. Its wall time is unsuitable for a comparison with the earlier runs.
 
+### Identity from transfer-decoded MIME leaves
+
+Compared with `6036371e`, hashing the original leaves showed no measurable extra CPU cost for these plain-text fixtures. For a 100-byte body the median fell from 48.92 to 36.16 microseconds per message (−12.76 µs). For a 1 MiB body it fell from 3.603 to 3.496 milliseconds (−0.107 ms). Treat the small differences as observations on a shared host.
+
+Both versions ran in one Bun process with PostalMime 4.2.1. I alternated the order of the two versions each round, discarded one warm-up round and took the median of 11 rounds. Each batch called `parseMime` on the same UTF-8 text/plain message with a Message-ID, From and Subject and a body of repeated ASCII x bytes. The 100-byte batch had 2,000 calls and the 1 MiB batch had 20. The measure is user plus system CPU from `process.cpuUsage()` divided by the batch size. It excludes child startup, storage and IMAP.
+
 ## Backup and verification (B192h)
 
 Measured 2026-12-22 on a shared Linux x64 host with Bun 1.5.0 and XFS under `$TMPDIR`. Each fixture had one project, 20,000 invented messages with distinct database identities, 40,000 UUID files and no uploads. Each message had separate copies of the same zstd-compressed MIME source and its 80 KiB random attachment. The timings cover a compiled whole-instance backup including its verification before publication. Allocated bytes come from `du -sB1`.

@@ -57,22 +57,21 @@ function readJob(value: unknown) {
     ),
     error: value.error,
     issues: [
-      ...(Array.isArray(value.folders) ? value.folders : []).flatMap((f: unknown) =>
-        record(f) && typeof f.name === "string" && typeof f.skip_reason === "string"
-          ? [
-              JSON.stringify(f.name) +
-                " (" +
-                (typeof f.total === "number" ? f.total : "unknown") +
-                " messages) " +
-                f.skip_reason,
-            ]
-          : [],
-      ),
-      ...(Array.isArray(value.folders) ? value.folders : []).flatMap((f: unknown) =>
-        record(f) && typeof f.error === "string" && typeof f.name === "string"
-          ? [JSON.stringify(f.name) + " " + f.error]
-          : [],
-      ),
+      ...(Array.isArray(value.folders) ? value.folders : []).flatMap((f: unknown) => {
+        if (!record(f) || typeof f.name !== "string") {
+          return [];
+        }
+        const name = JSON.stringify(f.name),
+          issues = [];
+        if (typeof f.skip_reason === "string") {
+          const count = typeof f.total === "number" ? f.total : "unknown";
+          issues.push(name + " (" + count + " messages) " + f.skip_reason);
+        }
+        if (typeof f.error === "string") {
+          issues.push(name + " " + f.error);
+        }
+        return issues;
+      }),
       ...(Array.isArray(value.failures) ? value.failures : []).flatMap((f: unknown) =>
         record(f) &&
         typeof f.folder === "string" &&
