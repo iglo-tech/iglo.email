@@ -56,6 +56,7 @@ function binary(value: unknown, length: number) {
 function object(value: unknown): value is {
   endpoint?: unknown;
   old_endpoint?: unknown;
+  refresh?: unknown;
   label?: unknown;
   keys?: unknown;
   p256dh?: unknown;
@@ -93,8 +94,11 @@ async function subscription(request: Request): Promise<PushSubscriptionInput> {
   if (!auth) {
     throw invalid("keys.auth");
   }
+  if (input.refresh !== undefined && input.refresh !== true) {
+    throw invalid("refresh");
+  }
   const label = typeof input.label === "string" ? plain(input.label).trim() : "";
-  const fields = {
+  const fields: { -readonly [K in keyof PushSubscriptionInput]: PushSubscriptionInput[K] } = {
     endpoint: endpoint(input.endpoint, "endpoint"),
     keys: {
       p256dh: Buffer.from(p256dh).toString("base64url"),
@@ -102,10 +106,13 @@ async function subscription(request: Request): Promise<PushSubscriptionInput> {
     },
     label: Array.from(label).slice(0, LABEL_LENGTH).join("") || "Device",
   };
-  if (input.old_endpoint === undefined || input.old_endpoint === null) {
-    return fields;
+  if (input.old_endpoint !== undefined && input.old_endpoint !== null) {
+    fields.old_endpoint = endpoint(input.old_endpoint, "old_endpoint");
   }
-  return { ...fields, old_endpoint: endpoint(input.old_endpoint, "old_endpoint") };
+  if (input.refresh) {
+    fields.refresh = true;
+  }
+  return fields;
 }
 
 export function createPush(options: {

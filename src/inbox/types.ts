@@ -350,8 +350,8 @@ export interface PushKey {
 }
 
 /**
- * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`: the app sends its
- * subscription at each start, which also tells it which record is this device.
+ * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`, unless `refresh` is set:
+ * the app sends its subscription at each start, which also tells it which record is this device.
  */
 export interface PushSubscriptionInput {
   readonly endpoint: string;
@@ -360,6 +360,11 @@ export interface PushSubscriptionInput {
   readonly label: string;
   /** The endpoint the browser replaced: its record is updated instead of adding one. */
   readonly old_endpoint?: string;
+  /**
+   * Set by the sync at start: refresh a record the server still has. 404 when it knows neither
+   * endpoint, and nothing is added. Absent when the person turns notifications on.
+   */
+  readonly refresh?: true;
 }
 
 export interface PushSubscriptionRecord {

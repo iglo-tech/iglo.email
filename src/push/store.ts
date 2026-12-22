@@ -82,7 +82,7 @@ export function createPushStore(db: Database, clock: Clock) {
     list: () => all<PushSubscriptionRecord>(`SELECT ${RECORD} FROM push_subscriptions ORDER BY id`),
     target: (uuid: string) =>
       one<PushTarget>(`SELECT ${TARGET} FROM push_subscriptions WHERE uuid=?`, uuid),
-    /** An upsert by endpoint; `old_endpoint` moves that record to the new one. */
+    /** An upsert by endpoint; `old_endpoint` moves that record, `refresh` never adds one. */
     save(input: PushSubscriptionInput): PushSubscriptionRecord {
       return writeTransaction(db, () => {
         const find = (endpoint: string) =>
@@ -97,6 +97,9 @@ export function createPushStore(db: Database, clock: Clock) {
         }
         const id = existing?.id ?? replaced?.id;
         if (id === undefined) {
+          if (input.refresh) {
+            throw new HttpError(404);
+          }
           const count = must(
             one<{ n: bigint }>("SELECT count(*) n FROM push_subscriptions"),
             "subscription count",

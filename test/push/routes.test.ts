@@ -54,6 +54,53 @@ test("subscribing is an upsert by endpoint and never returns the endpoint or key
   expect(await push.devices()).toEqual([]);
 });
 
+test("a refresh updates a record the server has and never brings one back", async () => {
+  const phone = device("phone");
+  const sync = { ...phone.subscription, refresh: true };
+  expect((await save(sync)).status).toBe(404);
+  expect(await push.devices()).toEqual([]);
+  const { uuid } = record((await save(phone.subscription)).text);
+  expect(record((await save({ ...sync, label: "Renamed" })).text)).toMatchObject({
+    uuid,
+    label: "Renamed",
+  });
+  // The browser replaced the endpoint since the last start.
+  const rotated = device("rotated");
+  const moved = await save({
+    ...rotated.subscription,
+    old_endpoint: phone.endpoint,
+    refresh: true,
+  });
+  expect(record(moved.text).uuid).toBe(uuid);
+  expect(await push.devices()).toHaveLength(1);
+  // The new endpoint is known by now: the same call again changes nothing.
+  const repeated = await save({
+    ...rotated.subscription,
+    old_endpoint: phone.endpoint,
+    refresh: true,
+  });
+  expect(record(repeated.text).uuid).toBe(uuid);
+  // Both known: the old one goes.
+  await save(phone.subscription);
+  expect(await push.devices()).toHaveLength(2);
+  const merged = await save({
+    ...rotated.subscription,
+    old_endpoint: phone.endpoint,
+    refresh: true,
+  });
+  expect(record(merged.text).uuid).toBe(uuid);
+  expect((await push.devices()).map((item) => item.uuid)).toEqual([uuid]);
+  expect((await push.f.call("DELETE", `${DEVICES}/${uuid}`)).status).toBe(204);
+  for (const body of [
+    { ...rotated.subscription, refresh: true },
+    { ...device("third").subscription, old_endpoint: rotated.endpoint, refresh: true },
+  ]) {
+    expect((await save(body)).status).toBe(404);
+  }
+  expect(await push.devices()).toEqual([]);
+  expect((await save({ ...phone.subscription, refresh: "yes" })).status).toBe(400);
+});
+
 test("endpoints and keys that could not work are refused", async () => {
   const phone = device("phone");
   const { subscription } = phone;
