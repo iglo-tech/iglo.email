@@ -6,6 +6,7 @@
 import { FileIcon, FilePdfIcon, ImageIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import type { Attachment } from "@/inbox/types";
 import { fileSize } from "@/web/inbox/lib/format";
+import type { MissingFile } from "@/web/inbox/state/draft-copies";
 import type { Upload } from "@/web/inbox/state/draft";
 
 export const isPicture = (file: Attachment): boolean =>
@@ -84,11 +85,12 @@ export function AttachmentList({
   );
 }
 
-const removeButton = (name: string, onClick: () => void) => (
+const removeButton = (name: string, onClick: () => void, isDisabled = false) => (
   <button
     type="button"
     aria-label={`Remove ${name}`}
-    className="-mr-2 grid size-7 shrink-0 place-items-center rounded text-kumo-subtle hover:bg-kumo-tint hover:text-kumo-default max-md:size-10"
+    disabled={isDisabled}
+    className="disabled:opacity-50 -mr-2 grid size-7 shrink-0 place-items-center rounded text-kumo-subtle hover:bg-kumo-tint hover:text-kumo-default max-md:size-10"
     onClick={onClick}
   >
     <XIcon size={14} aria-hidden />
@@ -99,15 +101,22 @@ const removeButton = (name: string, onClick: () => void) => (
 export function DraftFiles({
   files,
   uploads,
+  missing,
+  isLocked,
   onRemove,
   onDropUpload,
+  onDropMissing,
 }: {
   readonly files: ReadonlyArray<Attachment>;
   readonly uploads: ReadonlyArray<Upload>;
+  readonly missing: ReadonlyArray<MissingFile>;
+  /** The draft is being sent or moved. An upload that holds that up can still be given up. */
+  readonly isLocked: boolean;
   readonly onRemove: (uuid: string) => void;
   readonly onDropUpload: (id: string) => void;
+  readonly onDropMissing: (id: string) => void;
 }) {
-  if (files.length + uploads.length === 0) {
+  if (files.length + uploads.length + missing.length === 0) {
     return null;
   }
   return (
@@ -117,7 +126,15 @@ export function DraftFiles({
           <FileGlyph type={file.content_type} />
           <Name>{file.filename}</Name>
           <span className="shrink-0 text-kumo-subtle">{fileSize(file.size)}</span>
-          {removeButton(file.filename, () => onRemove(file.uuid))}
+          {removeButton(file.filename, () => onRemove(file.uuid), isLocked)}
+        </li>
+      ))}
+      {missing.map((file) => (
+        <li key={file.id} className={`${box} border-kumo-danger`}>
+          <WarningCircleIcon size={16} className="shrink-0 text-kumo-danger" aria-hidden />
+          <Name>{file.name}</Name>
+          <span className="shrink-0 text-kumo-danger">Not attached</span>
+          {removeButton(file.name, () => onDropMissing(file.id), isLocked)}
         </li>
       ))}
       {uploads.map((upload) => (

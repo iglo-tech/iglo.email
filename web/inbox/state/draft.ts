@@ -597,6 +597,12 @@ export class DraftSession {
     this.#readMissing();
   }
 
+  /** The writer chose to go on without this file. */
+  dropMissing(id: string): void {
+    forgetMissing(this.ref, id);
+    this.#readMissing();
+  }
+
   /** The writer chose to go on without the files that are named on the screen. */
   goWithoutMissing(): void {
     for (const { id } of this.#state.missing) {
@@ -635,9 +641,10 @@ export class DraftSession {
     }
   }
 
-  addFiles(files: ReadonlyArray<File>): void {
+  /** False, and nothing is added, while the draft is being sent or moved. */
+  addFiles(files: ReadonlyArray<File>): boolean {
     if (this.#isBusy()) {
-      return;
+      return false;
     }
     this.#touched ||= files.length > 0;
     for (const file of files) {
@@ -660,6 +667,7 @@ export class DraftSession {
         this.#track(this.#upload(id, file));
       }
     }
+    return true;
   }
 
   #setUpload(id: string, change: Partial<Upload>): void {
@@ -882,6 +890,13 @@ export class DraftSession {
     try {
       const message = await this.#confirmed(seen, "sent", async () => {
         if (this.#isDirty && !(await this.#isSaved("sent"))) {
+          return null;
+        }
+        if (!navigator.onLine) {
+          this.#set({
+            error:
+              "Not sent: there's no connection. Your draft is saved. Press Send again when you're online.",
+          });
           return null;
         }
         shown = this.#shown();

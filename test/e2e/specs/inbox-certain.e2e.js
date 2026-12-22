@@ -752,3 +752,105 @@ test("attaching the same file again settles its failure, one at a time", async (
   await expect(page.getByText("Message sent")).toBeVisible();
   expect(await outbound(server, "Second try")).toMatchObject([{ files: ["plan.txt", "plan.txt"] }]);
 });
+
+/** What the writer can do with a file besides the paperclip. */
+const giveFile = (panel, type) =>
+  panel.evaluate((element, name) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["a plan"], "plan.txt", { type: "text/plain" }));
+    const init = { bubbles: true, cancelable: true };
+    element.dispatchEvent(
+      name === "paste"
+        ? new ClipboardEvent(name, { ...init, clipboardData: data })
+        : new DragEvent(name, { ...init, dataTransfer: data }),
+    );
+  }, type);
+
+test("a file given while a send is under way or unsure is refused with the reason", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Late file");
+  await saved(panel);
+  let isOffline = true;
+  await page.route("**/drafts/*", (route) =>
+    isOffline ? route.abort("connectionreset") : route.fallback(),
+  );
+  const sending = await hold(page, "**/send", withMethod("POST"), (route) =>
+    route.abort("connectionreset"),
+  );
+  const paperclip = panel.getByRole("button", { name: "Attach files" });
+  await expect(paperclip).toBeEnabled();
+  await send(panel);
+  await sending.isAsked;
+  await expect(paperclip).toBeDisabled();
+  await giveFile(panel, "drop");
+  await expect(page.getByText("This message is being sent, so it can't change now.")).toBeVisible();
+  sending.release();
+  await expect(state(panel)).toHaveText(UNSURE);
+  await expect(paperclip).toBeDisabled();
+  const reason = page.getByText("First we have to find out whether this message was sent.");
+  await giveFile(panel, "paste");
+  await expect(reason).toHaveCount(1);
+  // Chosen in a file window that was open before Send was pressed.
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(reason).toHaveCount(2);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toHaveCount(0);
+
+  isOffline = false;
+  await panel.getByRole("button", { name: "Check now" }).click();
+  await expect(state(panel)).toHaveText("Not sent");
+  await expect(paperclip).toBeEnabled();
+  await giveFile(panel, "drop");
+  await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+  await expect.poll(() => outbound(server, "Late file")).toMatchObject([{ files: ["plan.txt"] }]);
+});
+
+test("Send pressed without a connection says not sent, and the text can be edited", async ({
+  page,
+  context,
+  server,
+}) => {
+  const panel = await startMessage(page, "In a tunnel");
+  await saved(panel);
+  let sends = 0;
+  page.on("request", (request) => {
+    sends += request.url().endsWith("/send") ? 1 : 0;
+  });
+  await context.setOffline(true);
+  await send(panel);
+  await expect(state(panel)).toHaveText("Not sent");
+  await expect(panel.getByRole("alert")).toContainText("Not sent: there's no connection");
+  await expect(page.getByText(UNSURE)).toHaveCount(0);
+  expect(sends).toBe(0);
+  await panel.getByRole("textbox", { name: "Message" }).click();
+  await page.keyboard.type("More. ");
+  await context.setOffline(false);
+  await saved(panel);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  const [{ status, html }] = await outbound(server, "In a tunnel");
+  expect(status).toBe("sent");
+  expect(html).toContain("More.");
+});
+
+test("a missing file can be left out without sending", async ({ page, server }) => {
+  const panel = await startMessage(page, "Leave it out");
+  await saved(panel);
+  const address = page.url();
+  await page.route("**/attachments", broken);
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/plan\.txtThe/);
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(panel).toHaveCount(0);
+  await page.goto(address);
+  await expect(panel.getByRole("alert")).toContainText("plan.txt isn't attached");
+  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText("Not attached");
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toHaveCount(0);
+  expect(await outbound(server, "Leave it out")).toMatchObject([{ status: "draft" }]);
+  await page.reload();
+  await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+});

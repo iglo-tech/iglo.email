@@ -84,6 +84,13 @@ function closedText(
   };
 }
 
+const whyNotAttached = ({ send, isMoving }: DraftState) =>
+  send === "unknown"
+    ? "First we have to find out whether this message was sent."
+    : isMoving
+      ? "This draft is moving to another project. Try again in a moment."
+      : "This message is being sent, so it can't change now.";
+
 /** The original as it will be sent. It is never edited, so its tables and layout stay whole. */
 function QuotedText({
   html,
@@ -146,10 +153,13 @@ export function Composer({
     setSession(opened);
     return () => {
       const { uploads } = opened.state();
-      if (uploads.some((upload) => !upload.error)) {
-        toasts.add({ title: "Still uploading your file", description: "Keep this page open." });
-      }
+      const uploading = uploads.some((upload) => !upload.error)
+        ? toasts.add({ title: "Still uploading your file", description: "Keep this page open." })
+        : null;
       void opened.close().then((result) => {
+        if (uploading !== null) {
+          toasts.close(uploading);
+        }
         if (result === "changed") {
           toasts.add({
             title: "Draft kept",
@@ -349,6 +359,16 @@ function ComposerForm({
   const ccField = useRef<RecipientField>(null);
   const bccField = useRef<RecipientField>(null);
 
+  const attach = (files: ReadonlyArray<File>) => {
+    if (!session.addFiles(files)) {
+      toasts.add({
+        title: files.length === 1 ? "Your file wasn't attached" : "Your files weren't attached",
+        description: whyNotAttached(session.state()),
+        variant: "warning",
+      });
+    }
+  };
+
   // Another version of the draft comes with a new `epoch`, and so with a new form.
   const [{ own, quote }] = useState(() => splitQuote(fields.html));
   const [isQuoteRemoved, setQuoteRemoved] = useState(false);
@@ -362,10 +382,22 @@ function ComposerForm({
       isInline ? "min-h-40 scroll-mt-64 scroll-mb-16" : "min-h-52",
     ),
     onChange: (html) => session.change({ html: isQuoteRemoved ? html : html + quote }),
-    onFiles: (files) => session.addFiles(files),
+    onFiles: attach,
   });
   useEffect(() => {
     editor.setEditable(!isLocked, false);
+    if (!isLocked) {
+      return undefined;
+    }
+    // A locked editor takes no paste, so the page has to say what became of it.
+    const onPaste = (event: ClipboardEvent) => {
+      const files = [...(event.clipboardData?.files ?? [])];
+      if (files.length > 0) {
+        attach(files);
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
   }, [editor, isLocked]);
 
   const setQuoteKept = (isKept: boolean) => {
@@ -657,7 +689,7 @@ function ComposerForm({
         setDragged(false);
         if (event.dataTransfer.files.length > 0 && !event.defaultPrevented) {
           event.preventDefault();
-          session.addFiles([...event.dataTransfer.files]);
+          attach([...event.dataTransfer.files]);
         }
       }}
     >
@@ -691,8 +723,8 @@ function ComposerForm({
               title={UNSURE}
               description={
                 <div>
-                  The connection was lost before the server answered. We keep looking, and it can't
-                  go out twice.
+                  We didn't get a clear answer from the server. We're checking whether it was sent.
+                  It won't be sent twice.
                   <div className="mt-2">
                     <Button size="sm" className="max-md:h-11" onClick={() => session.checkNow()}>
                       Check now
@@ -821,8 +853,11 @@ function ComposerForm({
         <DraftFiles
           files={state.attachments}
           uploads={state.uploads}
+          missing={missing}
+          isLocked={isLocked}
           onRemove={(uuid) => session.removeAttachment(uuid)}
           onDropUpload={(id) => session.dropUpload(id)}
+          onDropMissing={(id) => session.dropMissing(id)}
         />
         {quote && (
           <QuotedText
@@ -847,6 +882,7 @@ function ComposerForm({
             side="top"
             label="Attach files"
             icon={PaperclipIcon}
+            disabled={isLocked}
             onClick={() => picker.current?.click()}
           />
         </FormattingToolbar>
@@ -866,7 +902,7 @@ function ComposerForm({
           hidden
           aria-label="Attach files"
           onChange={(event) => {
-            session.addFiles([...(event.target.files ?? [])]);
+            attach([...(event.target.files ?? [])]);
             event.target.value = "";
           }}
         />
@@ -874,7 +910,7 @@ function ComposerForm({
 
       {isDragged && (
         <div className="pointer-events-none absolute inset-2 z-40 grid place-items-center rounded-lg border-2 border-dashed border-kumo-brand bg-kumo-base/90 text-sm font-medium text-kumo-default">
-          Drop files to attach them
+          {isLocked ? "Files can't be attached right now" : "Drop files to attach them"}
         </div>
       )}
       <ConfirmDialog

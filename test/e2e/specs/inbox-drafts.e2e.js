@@ -590,6 +590,7 @@ test("a file still on its way when the draft is closed is finished or reported",
   await closeDraft(panel);
   failing.release();
   await expect(page.getByText("Not attached: map.txt")).toBeVisible();
+  await expect(page.getByText("Still uploading your file")).toHaveCount(0);
   expect(await outbound(server, "Closed early")).toMatchObject([{ files: ["plan.txt"] }]);
 });
 
