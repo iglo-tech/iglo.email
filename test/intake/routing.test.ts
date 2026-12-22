@@ -287,6 +287,7 @@ test("sweep recovers visible recipients in malformed fields without routing body
     ["angle", "To: Bad <a@example.org, help@example.com"],
     ["folded", "Cc: Bad <a@example.org,\r\n HELP+Tag@Example.COM"],
     ["broken", "broken header\r\nCc: alias@example.com"],
+    ["subject-space", "Subject : x\r\nCc: help@example.com"],
   ] as const) {
     f.s3.put(
       id,
@@ -297,9 +298,21 @@ test("sweep recovers visible recipients in malformed fields without routing body
   f.s3.put("outside", message("outside " + other) + "\r\nTo: " + other, 80);
   await f.restart();
   await f.wait(() => !f.s3.objects.size);
-  expect(unread("main")).toBe(4);
-  expect(unread("alpha")).toBe(3);
+  expect(unread("main")).toBe(5);
+  expect(unread("alpha")).toBe(4);
   expect(await f.list()).toEqual([]);
+});
+
+test("both addresses in an unclosed angle bracket reach their mailboxes without a for clause", async () => {
+  f.s3.put(
+    "unclosed",
+    "From: sender@example.org\r\nTo: <team@example.com, help@example.com\r\nSubject: Pair\r\n\r\nBody",
+    80,
+  );
+  await f.restart();
+  await f.wait(() => !f.s3.has("unclosed"));
+  expect(unread("main")).toBe(1);
+  expect(unread("alpha")).toBe(1);
 });
 
 test("a Received token with repeated at signs is not an envelope address", async () => {

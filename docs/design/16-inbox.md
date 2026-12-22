@@ -189,10 +189,11 @@ The summary counts pending mail as waiting after ten minutes or a failed attempt
 
 The sweep runs on startup, after inbox configuration changes and every five minutes. It follows S3 continuation tokens, skips the setup object and leaves the first 70 minutes to SNS. Only the leading SES trace supplies the envelope and verdicts. The isolated MIME parser reads all top-level To and Cc recipients within the 40 MiB source limit, independently of the display limits of 250 entries and 256 KiB of headers. It combines parsed addresses with address-like tokens from the unfolded To and Cc fields. A malformed list can hide an address from the structured parser. A local address in display text can therefore also receive a copy. A parser failure, timeout or resource limit keeps the object in S3 and shows it as waiting for retry. Unmatched envelope recipients wait for an address change, an explicit retry or discard. When a sweep finds no local recipient or envelope address, a retry checks the visible addresses again. Each fixed notice refusal reason is logged at most once an hour across the instance. Changing Inbox settings resets the limit. The instance logs name SES ids for unrouted or missing mail and five failed attempts. A daily reminder counts messages still waiting after seven days and names the first three SES ids. Completed deliveries keep their deduplication keys for 90 days.
 
-Two limits remain.
+#### Known limits and recovery backlog
 
 - Once the sweep has delivered a message, the instance ignores a late signed notice whether or not S3 deletion has finished. A Bcc mailbox named only in that notice misses its copy.
 - Unrouted mail waits for a gap when live mail is continuously due.
+- A crash between the project commit and the intake record leaves the address pending. If it moves to another project before restart, replay uses the current owner. In a SIGKILL test with a moved alias both projects got a copy. Check other ownership changes for missed or unintended copies.
 
 ## 5. Threading and Message-IDs
 
