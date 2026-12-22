@@ -1,6 +1,6 @@
 // Builds the inbox app (web/inbox, D208) into the embedded assets: hashed scripts, styles and icons,
 // and the page, manifest and service worker at fixed names. Called by scripts/assets-build.ts.
-import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, parse, resolve } from "node:path";
 import tailwind from "bun-plugin-tailwind";
 import { must } from "@/invariant";
@@ -21,6 +21,35 @@ async function bundle(entrypoint: string, options: Partial<Bun.BuildConfig>) {
     throw new AggregateError(built.logs, `Building web/inbox/${entrypoint} failed`);
   }
   return built;
+}
+
+/**
+ * Kumo's colors use light-dark(), which Safari has since 17.5. Two variables do the same: one of
+ * them is always empty and the other invalid, so its fallback counts.
+ */
+export function withoutLightDark(css: string): string {
+  const MARK = "light-dark(";
+  let result = "";
+  let rest = css;
+  while (rest.includes(MARK)) {
+    const start = rest.indexOf(MARK);
+    let position = start + MARK.length;
+    let depth = 1;
+    let comma = -1;
+    while (depth > 0 && position < rest.length) {
+      const character = rest[position];
+      depth += character === "(" ? 1 : character === ")" ? -1 : 0;
+      if (character === "," && depth === 1 && comma < 0) {
+        comma = position;
+      }
+      position++;
+    }
+    const light = rest.slice(start + MARK.length, comma);
+    const dark = rest.slice(comma + 1, position - 1);
+    result += `${rest.slice(0, start)}var(--if-light,${light}) var(--if-dark,${dark})`;
+    rest = rest.slice(position);
+  }
+  return `:root{--if-light:initial;--if-dark: }@media (prefers-color-scheme:dark){:root{--if-light: ;--if-dark:initial}}${result}${rest}`;
 }
 
 /** Copies the icons under names that change with their contents, and returns those names. */
@@ -58,6 +87,14 @@ export async function buildInbox(destination: string): Promise<Array<string>> {
         `inbox ${extension} output`,
       ).path,
     ).base;
+  const sheet = must(
+    app.outputs.find((item) => item.kind === "asset" && item.path.endsWith(".css")),
+    "inbox stylesheet",
+  );
+  const css = withoutLightDark(await sheet.text());
+  await rm(sheet.path);
+  const style = `main-${Bun.hash(css).toString(36)}.css`;
+  await writeFile(join(destination, style), css);
   const icon = await icons(destination);
   const iconUrl = (name: string) => must(icon.get(name), `inbox icon ${name}`);
 
@@ -100,7 +137,7 @@ export async function buildInbox(destination: string): Promise<Array<string>> {
   const values = new Map(
     Object.entries({
       SCRIPT: output("entry-point", ".js"),
-      STYLE: output("asset", ".css"),
+      STYLE: publicPath + style,
       ICON: iconUrl("icon-192"),
       APPLE_ICON: iconUrl("apple-touch-icon"),
     }),

@@ -17,6 +17,7 @@ import {
   TextUnderlineIcon,
 } from "@phosphor-icons/react";
 import { mergeAttributes, Node } from "@tiptap/core";
+import { Selection } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/core";
 import { Placeholder } from "@tiptap/extensions";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
@@ -100,7 +101,16 @@ export function useRichText({
     extensions: extensions(placeholder),
     content: cleanHtml(html),
     editable: isEditable,
-    autofocus: autoFocus ? "start" : false,
+    // TipTap's own way fails on phones: its first focus adds a last line while it is under way.
+    onCreate: ({ editor }) => {
+      const { tr } = editor.state;
+      editor.view.dispatch(
+        tr.setSelection(Selection.atStart(tr.doc)).setMeta("preventUpdate", true),
+      );
+      if (autoFocus) {
+        editor.view.focus();
+      }
+    },
     editorProps: {
       attributes: {
         role: "textbox",

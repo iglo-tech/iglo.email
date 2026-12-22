@@ -39,7 +39,11 @@ const sameKey = (subscription: PushSubscription, key: string) => {
   const current = subscription.options.applicationServerKey;
   return (
     !current ||
-    new Uint8Array(current).toBase64({ alphabet: "base64url", omitPadding: true }) === key
+    btoa(String.fromCharCode(...new Uint8Array(current))) ===
+      key
+        .replaceAll("-", "+")
+        .replaceAll("_", "/")
+        .padEnd(Math.ceil(key.length / 4) * 4, "=")
   );
 };
 

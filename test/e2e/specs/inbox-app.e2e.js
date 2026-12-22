@@ -233,6 +233,26 @@ test("a part that a release took away offers a reload and keeps the text", async
     .toContain("Before the release");
 });
 
+test("a part that breaks says so, and not that there is a new version", async ({ page }) => {
+  await page.route("**/Settings-*.js", async (route) => {
+    const response = await route.fetch();
+    // The part loads, and then fails to draw.
+    const body = await response.text();
+    const name = /(\w+) as Settings\b/.exec(body)?.[1];
+    expect(name).toBeTruthy();
+    await route.fulfill({
+      response,
+      body:
+        body.replace(`${name} as Settings`, "broken as Settings") +
+        "\nfunction broken() { throw new Error('broken on purpose'); }",
+    });
+  });
+  await openInbox(page, "/_/settings/mailboxes");
+  const notice = page.getByRole("alert").filter({ hasText: "Something went wrong" });
+  await expect(notice.getByRole("button", { name: "Reload" })).toBeVisible();
+  await expect(page.getByText("A new version is ready")).toHaveCount(0);
+});
+
 test("coming back after a release offers a reload and never does it by itself", async ({
   page,
 }) => {

@@ -4,7 +4,15 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useDeferredValue, useId, useImperativeHandle, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import type { Address } from "@/inbox/types";
-import { formatAddress, isAddress, parseAddresses } from "@/web/inbox/lib/addresses";
+import {
+  formatAddress,
+  isAddress,
+  parseAddresses,
+  takePasted,
+  takeTyped,
+  unique,
+} from "@/web/inbox/lib/addresses";
+import type { TakenIn } from "@/web/inbox/lib/addresses";
 import { api } from "@/web/inbox/lib/api";
 import { displayName } from "@/web/inbox/lib/format";
 import { keys } from "@/web/inbox/lib/queries";
@@ -105,14 +113,15 @@ export function RecipientInput({
   const isComplete = typed.length > 0 && typed.every((person) => isAddress(person.address));
   const index = chosen ?? (isComplete ? -1 : 0);
 
-  const add = (people: ReadonlyArray<Address>) => {
-    const fresh = people.filter((person) => !taken.has(person.address.toLowerCase()));
+  const add = (people: ReadonlyArray<Address>, rest = "") => {
+    const fresh = unique(people, taken);
     if (fresh.length > 0) {
       onChange([...value, ...fresh]);
     }
-    setText("");
+    setText(rest);
     setChosen(null);
   };
+  const takeIn = ({ people, rest }: TakenIn) => add(people, rest);
   const removeAt = (position: number) => onChange(value.filter((_, item) => item !== position));
 
   const commit = () => {
@@ -153,13 +162,6 @@ export function RecipientInput({
           commit();
         } else if (event.key === "Enter") {
           event.preventDefault();
-        }
-        break;
-      case ",":
-      case ";":
-        if (text.trim() && !text.startsWith('"')) {
-          event.preventDefault();
-          commit();
         }
         break;
       case "Backspace":
@@ -232,14 +234,18 @@ export function RecipientInput({
             onChange={(event) => {
               const next = event.target.value;
               setOpen(true);
-              setChosen(null);
-              setText(next);
+              takeIn(takeTyped(next));
             }}
             onPaste={(event) => {
-              const people = parseAddresses(event.clipboardData.getData("text"));
-              if (people.length > 1 || (people[0] && isAddress(people[0].address))) {
+              const { selectionStart, selectionEnd } = event.currentTarget;
+              const taking = takePasted(
+                text.slice(0, selectionStart ?? text.length),
+                event.clipboardData.getData("text"),
+                text.slice(selectionEnd ?? text.length),
+              );
+              if (taking) {
                 event.preventDefault();
-                add(people);
+                takeIn(taking);
               }
             }}
             onKeyDown={onKeyDown}

@@ -46,30 +46,32 @@ const SAME_AS = new Map([
   ["i", "em"],
   ["strike", "s"],
 ]);
-const PLAIN = new Set(["div", "p", "span"]);
+const BLOCKS = new Set(["body", "div", "blockquote", "ul", "ol", "table", "tbody", "tr"]);
 
-/** Every piece of text with its formatting and link. The server may change the markup around them. */
-export function wordingOf(html: string): Array<[text: string, formats: string]> {
-  const { body } = new DOMParser().parseFromString(cleanHtml(html), "text/html");
-  body.normalize();
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-  const pieces: Array<[string, string]> = [];
-  while (walker.nextNode()) {
-    const text = (walker.currentNode.nodeValue ?? "").replaceAll(/\s+/g, " ").trim();
-    const formats: Array<string> = [];
-    let element = walker.currentNode.parentElement;
-    while (element && element !== body) {
-      const name = element.localName;
-      if (!PLAIN.has(name)) {
-        formats.push((SAME_AS.get(name) ?? name) + (element.getAttribute("href") ?? ""));
-      }
-      element = element.parentElement;
+/**
+ * One way to write what some HTML shows: text, formatting, links and layout. Two versions that look
+ * the same compare as equal, though a server may write the same elements differently.
+ */
+export function canonicalHtml(html: string): string {
+  const write = (node: Node): string => {
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      const text = (node.nodeValue ?? "").replaceAll(/\s+/g, " ");
+      const isBetweenBlocks = text === " " && BLOCKS.has(node.parentElement?.localName ?? "");
+      return isBetweenBlocks ? "" : escapeHtml(text);
     }
-    if (text) {
-      pieces.push([text, formats.toSorted().join(" ")]);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- checked by its type above
+    const element = node as Element;
+    const inner = [...element.childNodes].map(write).join("");
+    if (element.localName === "span") {
+      return inner;
     }
-  }
-  return pieces;
+    const name = SAME_AS.get(element.localName) ?? element.localName;
+    const start = element.getAttribute("start") ?? "1";
+    const details = `${escapeHtml(element.getAttribute("href") ?? "")}${start === "1" ? "" : ` ${start}`}`;
+    // An empty paragraph is written with a line break in it or without.
+    return `<${name} ${details}>${name === "p" && inner === "<br ></br>" ? "" : inner}</${name}>`;
+  };
+  return write(new DOMParser().parseFromString(cleanHtml(html), "text/html").body);
 }
 
 export const signatureBlock = (signature: string): string =>

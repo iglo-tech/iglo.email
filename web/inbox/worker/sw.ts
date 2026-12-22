@@ -4,6 +4,7 @@
 // Adapted from hieunc229/mailflare public/sw.js (Copyright (C) the Mailflare authors, GNU AGPL v3).
 // Modified for iglo.email.
 import type { Envelope, PushPayload, PushSubscriptionInput, PushKey } from "@/inbox/types";
+import { appPath } from "@/web/inbox/lib/app-path";
 import { deviceLabel } from "@/web/inbox/lib/device";
 
 declare const self: ServiceWorkerGlobalScope;
@@ -12,18 +13,10 @@ declare const BADGE_URL: string;
 
 const START = "/inbox/";
 
-const offlinePage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Offline</title><style>:root{color-scheme:light dark}body{margin:0;min-height:100dvh;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;box-sizing:border-box;text-align:center;font:16px/1.5 system-ui,sans-serif;background:light-dark(#fff,#161616);color:light-dark(#171717,#f5f5f5)}h1{font-size:18px;margin:0}p{margin:0;max-width:320px;opacity:.7}a{margin-top:8px;padding:11px 20px;border-radius:8px;background:#1f5eff;color:#fff;text-decoration:none}</style></head><body><h1>You're offline</h1><p>Your mail will be here when you're connected again. Unsent drafts are safe on this device.</p><a href="">Try again</a></body></html>`;
+const offlinePage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Offline</title><style>:root{color-scheme:light dark}body{margin:0;min-height:100dvh;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;box-sizing:border-box;text-align:center;font:16px/1.5 system-ui,sans-serif;background:Canvas;color:CanvasText}h1{font-size:18px;margin:0}p{margin:0;max-width:320px;opacity:.7}a{margin-top:8px;padding:11px 20px;border-radius:8px;background:#1f5eff;color:#fff;text-decoration:none}</style></head><body><h1>You're offline</h1><p>Your mail will be here when you're connected again. Unsent drafts are safe on this device.</p><a href="">Try again</a></body></html>`;
 
-/** Only a path of the app itself: a notification never leads anywhere else. */
-function appPath(value: unknown): string {
-  if (typeof value !== "string") {
-    return START;
-  }
-  const url = URL.parse(value, self.location.origin);
-  return url?.origin === self.location.origin && url.pathname.startsWith(START)
-    ? url.pathname + url.search
-    : START;
-}
+/** A notification never leads outside the app. */
+const target = (value: unknown): string => appPath(value, self.location.origin) ?? START;
 
 function payload(data: PushMessageData | null): Partial<PushPayload> {
   try {
@@ -54,7 +47,7 @@ async function notify(event: PushEvent): Promise<void> {
     icon: ICON_URL,
     badge: BADGE_URL,
     tag: message.tag ?? "",
-    data: { url: appPath(message.url) },
+    data: { url: target(message.url) },
   });
   await setBadge(message.badge).catch(() => undefined);
   for (const client of await appWindows()) {
@@ -151,7 +144,7 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data: unknown = event.notification.data;
   event.waitUntil(
-    open(appPath(typeof data === "object" && data !== null && "url" in data ? data.url : START)),
+    open(target(typeof data === "object" && data !== null && "url" in data ? data.url : START)),
   );
 });
 self.addEventListener("pushsubscriptionchange", (event) => {

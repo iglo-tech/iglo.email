@@ -1,7 +1,7 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "lib": ["ESNext", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": [],
     "skipLibCheck": true,
     "exactOptionalPropertyTypes": false,

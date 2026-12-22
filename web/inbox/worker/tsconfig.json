@@ -2,7 +2,7 @@
   "extends": "../../../tsconfig.json",
   "compilerOptions": {
     "exactOptionalPropertyTypes": false,
-    "lib": ["ESNext", "WebWorker"],
+    "lib": ["ES2023", "WebWorker"],
     "types": []
   },
   "include": ["**/*.ts"]

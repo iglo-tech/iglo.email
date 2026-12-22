@@ -17,7 +17,12 @@ function grouped<K extends string>(
   rows: ReadonlyArray<ProjectThread>,
   keyOf: (row: ProjectThread) => K,
 ): Map<K, Array<ProjectThread>> {
-  return Map.groupBy(rows, keyOf);
+  const groups = new Map<K, Array<ProjectThread>>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  return groups;
 }
 
 async function eachBatch(

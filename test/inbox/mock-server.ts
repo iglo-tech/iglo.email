@@ -1147,10 +1147,19 @@ export function startMockServer(port = 0) {
       return { thread, message: uuid };
     },
     /** Another window saved this draft. */
-    editDraft(input: { slug: string; uuid: string; subject: string; html: string }) {
+    editDraft(input: {
+      slug: string;
+      uuid: string;
+      subject: string;
+      html: string;
+      cc?: ReadonlyArray<string>;
+      bcc?: ReadonlyArray<string>;
+    }) {
       const draft = draftOf(projectOf(input.slug), input.uuid);
       draft.subject = input.subject;
       draft.html = input.html;
+      draft.cc = input.cc?.map((address) => ({ name: "", address })) ?? draft.cc;
+      draft.bcc = input.bcc?.map((address) => ({ name: "", address })) ?? draft.bcc;
       draft.revision += SKIP;
       return wireDraft(draft);
     },

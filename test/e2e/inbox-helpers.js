@@ -77,4 +77,24 @@ export async function addRecipient(panel, field, address) {
   await input.press("Enter");
 }
 
+/** Holds matching requests until `release`. `isAsked` resolves at the first one. */
+export async function hold(
+  page,
+  pattern,
+  isHeld = () => true,
+  answer = (route) => route.continue(),
+) {
+  const asked = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  await page.route(pattern, async (route) => {
+    if (!isHeld(route.request())) {
+      return route.fallback();
+    }
+    asked.resolve();
+    await released.promise;
+    return answer(route);
+  });
+  return { isAsked: asked.promise, release: released.resolve };
+}
+
 export { expect };

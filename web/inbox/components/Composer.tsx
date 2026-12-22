@@ -245,6 +245,9 @@ function ComposerForm({
   const [isCopyShown, setCopyShown] = useState(fields.cc.length + fields.bcc.length > 0);
   const [question, setQuestion] = useState<"discard" | "subject" | null>(null);
   const [problem, setProblem] = useState("");
+  /** Goes up with every send that didn't happen, to bring its reason into view. */
+  const [blocked, setBlocked] = useState({ times: 0, isInField: false });
+  const notices = useRef<HTMLDivElement>(null);
   const [isDragged, setDragged] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const toField = useRef<RecipientField>(null);
@@ -263,6 +266,17 @@ function ComposerForm({
   useEffect(() => {
     editor.setEditable(!isSending, false);
   }, [editor, isSending]);
+
+  useEffect(() => {
+    if (blocked.times > 0) {
+      if (!blocked.isInField) {
+        notices.current?.focus({ preventScroll: true });
+      }
+      notices.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [blocked]);
+
+  const block = (isInField = false) => setBlocked(({ times }) => ({ times: times + 1, isInField }));
 
   const change = (next: Partial<DraftFields>) => {
     setProblem("");
@@ -300,6 +314,7 @@ function ComposerForm({
     setQuestion(null);
     const message = await session.send();
     if (!message) {
+      block();
       return;
     }
     rememberSender(slug, fields.from);
@@ -362,8 +377,10 @@ function ComposerForm({
 
   const trySend = () => {
     if (conflict) {
+      block();
       return;
     }
+    session.see();
     for (const field of [toField, ccField, bccField]) {
       field.current?.commit();
     }
@@ -374,13 +391,16 @@ function ComposerForm({
     if (count === 0) {
       setProblem("Add at least one recipient.");
       toField.current?.focus();
+      block(true);
     } else if (wrong?.person) {
       setProblem(`"${wrong.person.address}" isn't a full email address.`);
       wrong.field.current?.focus();
+      block(true);
     } else if (count > MAX_RECIPIENTS) {
       setProblem(
         `One message can go to ${MAX_RECIPIENTS} people at most. Send a campaign to reach more.`,
       );
+      block();
     } else if (current.subject.trim()) {
       void send();
     } else {
@@ -414,17 +434,23 @@ function ComposerForm({
   const isEmpty = session.isUntouched() && state.save === "saved";
   const status = isSending
     ? "Sending…"
-    : isEmpty
-      ? ""
-      : state.save === "offline" && !state.isKept
-        ? "Offline. Not saved"
-        : saveText[state.save];
+    : conflict || shownProblem
+      ? blocked.times > 0
+        ? "Not sent"
+        : conflict || state.save === "refused"
+          ? "Not saved"
+          : "Needs your attention"
+      : isEmpty
+        ? ""
+        : state.save === "offline" && !state.isKept
+          ? "Offline. Not saved"
+          : saveText[state.save];
   const sendButton = (className: string) => (
     <Button
       variant="primary"
       icon={PaperPlaneTiltIcon}
       loading={isSending}
-      disabled={isSending || conflict !== null}
+      disabled={isSending}
       className={className}
       onClick={trySend}
     >
@@ -483,10 +509,22 @@ function ComposerForm({
           !isInline && "overflow-y-auto overscroll-contain",
         )}
       >
-        {conflict && <ConflictBanner session={session} state={state} onMoved={place.openCompose} />}
-        {shownProblem && (
-          <div className="px-4 pt-3 md:px-6" role="alert">
-            <Banner variant="error" description={shownProblem} />
+        {(conflict || shownProblem) && (
+          <div
+            ref={notices}
+            role="group"
+            aria-label="What needs your attention"
+            tabIndex={-1}
+            className="shrink-0 outline-none"
+          >
+            {conflict && (
+              <ConflictBanner session={session} state={state} onMoved={place.openCompose} />
+            )}
+            {shownProblem && (
+              <div className="px-4 pt-3 md:px-6" role="alert">
+                <Banner variant="error" description={shownProblem} />
+              </div>
+            )}
           </div>
         )}
         {!state.isKept && (
@@ -611,8 +649,16 @@ function ComposerForm({
         onClose={() => setQuestion(null)}
         onConfirm={async () => {
           try {
-            await session.discard();
-            toasts.add({ title: "Draft deleted" });
+            const wasDraft = await session.discard();
+            toasts.add(
+              wasDraft
+                ? { title: "Draft deleted" }
+                : {
+                    title: "This was no longer a draft",
+                    description: "It was deleted before, or it was sent. Look in Sent to be sure.",
+                    variant: "warning",
+                  },
+            );
           } catch (error) {
             toasts.add({
               title: "The draft wasn't deleted",
@@ -639,15 +685,24 @@ function ComposerForm({
 }
 
 const names = (list: ReadonlyArray<string>) => list.join(", ") || "none";
-const everyone = ({ to, cc, bcc }: DraftFields) =>
-  names([...to, ...cc, ...bcc].map((person) => person.address));
+const addresses = (people: DraftFields["to"]) => names(people.map((person) => person.address));
 const fileIds = (files: ReadonlyArray<Attachment>) =>
   names(files.map((file) => file.uuid).toSorted());
+
+const recipientFields = [
+  { field: "to", label: "To" },
+  { field: "cc", label: "Cc" },
+  { field: "bcc", label: "Bcc" },
+] as const;
 
 /** What else the other version has different, beside its text. */
 const differences = ({ fields, attachments }: DraftState, theirs: Draft): Array<string> => [
   ...(fields.from === theirs.from ? [] : [`From: ${theirs.from}`]),
-  ...(everyone(fields) === everyone(theirs) ? [] : [`To: ${everyone(theirs)}`]),
+  ...recipientFields.flatMap(({ field, label }) =>
+    addresses(fields[field]) === addresses(theirs[field])
+      ? []
+      : [`${label}: ${addresses(theirs[field])}`],
+  ),
   ...(fileIds(attachments) === fileIds(theirs.attachments)
     ? []
     : [`Files: ${names(theirs.attachments.map((file) => file.filename))}`]),
@@ -663,7 +718,6 @@ function ConflictBanner({
   readonly onMoved: (draft: ItemRef) => void;
 }) {
   const { closeCompose } = usePlace();
-  const toasts = useKumoToastManager();
   const isGone = state.conflict === "gone";
   const theirs = state.conflict === "gone" ? null : state.conflict;
   return (
@@ -702,16 +756,8 @@ function ConflictBanner({
                         touched: true,
                         replyTo: state.replyTo ?? undefined,
                         forward: state.forward ?? undefined,
+                        files: session.files(),
                       });
-                      if (state.attachments.length > 0) {
-                        toasts.add({
-                          title: "Check the files",
-                          description: state.forward
-                            ? "The new draft has the files of the original message. Attach any others again."
-                            : `Attach them again: ${names(state.attachments.map((file) => file.filename))}`,
-                          variant: "warning",
-                        });
-                      }
                       void session.discard().catch(() => undefined);
                       onMoved(copy);
                     }}

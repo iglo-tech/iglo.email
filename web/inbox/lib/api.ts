@@ -99,10 +99,16 @@ const offline = () =>
   new ApiError(0, "No connection to the server. Check your internet and try again.");
 
 async function send(url: string, options: RequestInit, timeout: number): Promise<Response> {
-  const signals = [AbortSignal.timeout(timeout), ...(options.signal ? [options.signal] : [])];
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  setTimeout(stop, timeout);
+  options.signal?.addEventListener("abort", stop);
+  if (options.signal?.aborted) {
+    stop();
+  }
   let response: Response;
   try {
-    response = await fetch(url, { ...options, signal: AbortSignal.any(signals) });
+    response = await fetch(url, { ...options, signal: controller.signal });
   } catch (error) {
     if (options.signal?.aborted) {
       throw error;

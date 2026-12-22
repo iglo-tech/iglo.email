@@ -5,6 +5,8 @@ import {
   hasMoreRecipients,
   isAddress,
   parseAddresses,
+  takePasted,
+  takeTyped,
   replyRecipients,
 } from "@/web/inbox/lib/addresses";
 
@@ -50,6 +52,57 @@ test("typed and pasted recipients are split at separators outside quotes", () =>
   ]);
   const jan = person("jan@example.com", "Kowalski, Jan");
   expect(parseAddresses(formatAddress(jan))).toEqual([jan]);
+});
+
+test("a recipient is taken in at a separator, and never inside quotes", () => {
+  const jane = person("jane@example.com", "Doe, Jane");
+  const cases: Array<[string, ReturnType<typeof takeTyped>]> = [
+    ["nora@fjord.example", { people: [], rest: "nora@fjord.example" }],
+    ["nora@fjord.example,", { people: [person("nora@fjord.example")], rest: "" }],
+    ['"Doe,', { people: [], rest: '"Doe,' }],
+    ['"Doe, Jane" <jane@example.com>', { people: [], rest: '"Doe, Jane" <jane@example.com>' }],
+    ['"Doe, Jane" <jane@example.com>, ', { people: [jane], rest: "" }],
+    ['"Doe, Jane" <jane@example.com>; no', { people: [jane], rest: "no" }],
+    [", ", { people: [], rest: "" }],
+  ];
+  for (const [text, taken] of cases) {
+    expect(takeTyped(text), text).toEqual(taken);
+  }
+});
+
+test("a paste takes in or keeps what was there", () => {
+  const legal = person("legal@example.com");
+  const jane = person("jane@example.com", "Doe, Jane");
+  const cases: Array<[string, string, string, ReturnType<typeof takePasted>]> = [
+    ["", "legal@example.com", "", { people: [legal], rest: "" }],
+    [
+      '"Doe, Jane" <jane@example.com>, ',
+      "legal@example.com",
+      "",
+      { people: [jane, legal], rest: "" },
+    ],
+    [
+      "jane@example.com",
+      "legal@example.com",
+      "",
+      { people: [person("jane@example.com"), legal], rest: "" },
+    ],
+    ["nora", "legal@example.com", "", { people: [legal], rest: "nora" }],
+    ["", "legal@example.com", "nora", { people: [legal], rest: "nora" }],
+    ['"Doe, Jane" ', "<jane@example.com>", "", { people: [jane], rest: "" }],
+    ['"Doe, ', 'Jane" <jane@example.com>', "", { people: [jane], rest: "" }],
+    ['"Doe, Jane', "legal@example.com", "", null],
+    ["jane@", "example.com", "", null],
+    [
+      "",
+      '"Doe, Jane" <jane@example.com>\nlegal@example.com',
+      "",
+      { people: [jane, legal], rest: "" },
+    ],
+  ];
+  for (const [before, pasted, after, taken] of cases) {
+    expect(takePasted(before, pasted, after), `${before}|${pasted}|${after}`).toEqual(taken);
+  }
 });
 
 test("only whole addresses count as addresses", () => {

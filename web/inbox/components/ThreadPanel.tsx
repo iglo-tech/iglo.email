@@ -16,10 +16,11 @@ import {
   TrayIcon,
   WarningOctagonIcon,
 } from "@phosphor-icons/react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import type { Folder, Message, ProjectThread, Thread } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
+import { part } from "@/web/inbox/lib/part";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { ThreadMessage } from "@/web/inbox/components/ThreadMessage";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
@@ -33,9 +34,9 @@ import { useThreadActions } from "@/web/inbox/state/thread-actions";
 import { useTriage } from "@/web/inbox/state/triage";
 import { useIsPhone } from "@/web/inbox/state/viewport";
 
-export const Composer = lazy(async () => ({
-  default: (await import("@/web/inbox/components/Composer")).Composer,
-}));
+export const Composer = part(
+  async () => (await import("@/web/inbox/components/Composer")).Composer,
+);
 
 /** Collapsed messages shown at each end before the rest is folded into one line. */
 const FOLD_FROM = 5;

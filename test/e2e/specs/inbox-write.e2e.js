@@ -1,12 +1,12 @@
 // Writing mail in the inbox app: drafts, answers, send states and what happens without a connection
 // (docs/design/16-inbox.md, sections 6 and 11).
-import { setTimeout } from "node:timers/promises";
 import { hostileHtml } from "../../inbox/fixtures.ts";
 import {
   addRecipient,
   composer,
   conversation,
   expect,
+  hold,
   openInbox,
   PHONE,
   row,
@@ -72,11 +72,12 @@ test("a suggestion for earlier text is never taken", async ({ page }) => {
   const to = panel.getByRole("combobox", { name: "To" });
   await to.pressSequentially("nora");
   await expect(page.getByRole("option", { name: /nora@fjordhotel\.example/ })).toBeVisible();
-  await slowly("**/contacts?*", "GET", 800)(page);
+  const search = await hold(page, "**/contacts?*");
   await to.fill("aisha");
   await page.keyboard.press("Enter");
   await expect(to).toHaveValue("aisha");
   await expect(panel.getByRole("button", { name: /^Remove / })).toHaveCount(0);
+  search.release();
   await expect(page.getByRole("option", { name: /Aisha Bello/ })).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(panel.getByRole("button", { name: /^Remove / })).toHaveAccessibleName(
@@ -324,13 +325,9 @@ test("files are attached with their size and can be removed", async ({ page, ser
   expect((await outbound(server, "Files"))[0].files).toEqual(["plan.txt"]);
 });
 
-const slowly = (pattern, method, ms) => (page) =>
-  page.route(pattern, async (route) => {
-    if (route.request().method() === method) {
-      await setTimeout(ms);
-    }
-    await route.continue();
-  });
+const withMethod = (method) => (request) => request.method() === method;
+const broken = (route) =>
+  route.fulfill({ status: 500, json: { message: "The server had a problem", code: "" } });
 const oneFile = [{ name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("a plan") }];
 
 test("a send waits until a file is really removed", async ({ page, server }) => {
@@ -338,9 +335,13 @@ test("a send waits until a file is really removed", async ({ page, server }) => 
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await expect(panel.getByRole("progressbar")).toHaveCount(0);
   await saved(panel);
-  await slowly("**/attachments/*", "DELETE", 1200)(page);
+  const removal = await hold(page, "**/attachments/*", withMethod("DELETE"));
   await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await removal.isAsked;
   await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
+  expect(await outbound(server, "Without the plan")).toMatchObject([{ status: "draft" }]);
+  removal.release();
   await expect(page.getByText("Message sent")).toBeVisible();
   expect(await outbound(server, "Without the plan")).toMatchObject([{ status: "sent", files: [] }]);
 });
@@ -350,13 +351,14 @@ test("a file that can't be removed stops the send and is shown again", async ({ 
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await expect(panel.getByRole("progressbar")).toHaveCount(0);
   await saved(panel);
-  await page.route("**/attachments/*", async (route) => {
-    await setTimeout(600);
-    await route.fulfill({ status: 500, json: { message: "The server had a problem", code: "" } });
-  });
+  const removal = await hold(page, "**/attachments/*", withMethod("DELETE"), broken);
   await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await removal.isAsked;
   await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
+  removal.release();
   await expect(panel.getByRole("alert")).toContainText("plan.txt wasn't removed");
+  await expect(panel.getByRole("alert")).toBeInViewport({ ratio: 1 });
   await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
   expect(await outbound(server, "Stuck plan")).toMatchObject([
     { status: "draft", files: ["plan.txt"] },
@@ -366,18 +368,23 @@ test("a file that can't be removed stops the send and is shown again", async ({ 
 test("a send waits for a file on its way, and stops when it fails", async ({ page, server }) => {
   const panel = await startMessage(page, "With the plan");
   await saved(panel);
-  await page.route("**/attachments", (route) =>
-    route.fulfill({ status: 500, json: { message: "The server had a problem", code: "" } }),
-  );
+  const failing = await hold(page, "**/attachments", withMethod("POST"), broken);
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await failing.isAsked;
   await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
+  failing.release();
   await expect(panel.getByText("Not sent: a file wasn't attached")).toBeVisible();
   expect(await outbound(server, "With the plan")).toMatchObject([{ status: "draft" }]);
   await panel.getByRole("button", { name: "Remove plan.txt" }).click();
   await page.unroute("**/attachments");
-  await slowly("**/attachments", "POST", 1000)(page);
+  const upload = await hold(page, "**/attachments", withMethod("POST"));
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await upload.isAsked;
   await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
+  expect(await outbound(server, "With the plan")).toMatchObject([{ status: "draft" }]);
+  upload.release();
   await expect(page.getByText("Message sent")).toBeVisible();
   expect(await outbound(server, "With the plan")).toMatchObject([
     { status: "sent", files: ["plan.txt"] },
@@ -401,11 +408,12 @@ test("a draft survives a reload and waits in Drafts", async ({ page }) => {
 
 test("a list that was still loading shows the draft saved meanwhile", async ({ page }) => {
   const { promise: isListRead, resolve: listRead } = Promise.withResolvers();
+  const { promise: isSaved, resolve: draftSaved } = Promise.withResolvers();
   await page.route(/\/threads\?.*view=drafts/, async (route) => {
     const answer = await route.fetch();
     listRead();
     // Read before the draft was saved, and shown after.
-    await setTimeout(700);
+    await isSaved;
     await route.fulfill({ response: answer }).catch(() => undefined);
   });
   await page.route("**/drafts", async (route) => {
@@ -414,6 +422,8 @@ test("a list that was still loading shows the draft saved meanwhile", async ({ p
   });
   await startMessage(page, "Just in time");
   await page.getByRole("link", { name: "Drafts" }).click();
+  await expect(page.getByText("Draft saved")).toBeVisible();
+  draftSaved();
   await expect(row(page, "Just in time")).toBeVisible();
 });
 
@@ -427,7 +437,7 @@ test("a draft changed elsewhere asks which version to keep", async ({ page, serv
   const question = panel.getByRole("alert");
   await expect(question).toContainText("changed in another window");
   await expect(question).toContainText("Theirs");
-  await expect(panel.getByRole("button", { name: "Send" })).toBeDisabled();
+  await expect(panel.getByTestId("save-state")).toHaveText("Not saved");
   expect((await outbound(server, "Two windows"))[0].html).toBe("<p>Theirs</p>");
   await question.getByRole("button", { name: "Use the other version" }).click();
   await expect(panel.getByRole("textbox", { name: "Message" })).toHaveText("Theirs");
@@ -588,6 +598,122 @@ test("a send whose answer is lost can be asked for again and goes out once", asy
   expect(await outbound(server, "Once")).toMatchObject([{ status: "sent" }]);
 });
 
+test("a repeated first save never overwrites what another device wrote", async ({
+  page,
+  context,
+  server,
+}) => {
+  let isLost = false;
+  await context.route("**/drafts", async (route) => {
+    if (isLost) {
+      return route.continue();
+    }
+    isLost = true;
+    await route.fetch();
+    return route.abort("connectionreset");
+  });
+  const panel = await startMessage(page, "Rough note");
+  await expect(panel.getByTestId("save-state")).toHaveText("Offline. Kept on this device");
+  const address = page.url();
+  await page.close();
+  const [{ uuid }] = await outbound(server, "Rough note");
+  const html = "<p>Finished on the desktop</p>";
+  await server.mock("editDraft", { slug: "acme", uuid, subject: "Rough note", html });
+
+  // The next start saves leftovers by itself.
+  const again = await context.newPage();
+  const answer = again.waitForResponse((response) => response.request().method() === "POST");
+  await openInbox(again, "/acme/inbox");
+  await answer;
+  await again.goto(address);
+  const question = composer(again).getByRole("alert");
+  await expect(question).toContainText("changed in another window");
+  await expect(question).toContainText("Finished on the desktop");
+  expect(await outbound(server, "Rough note")).toMatchObject([{ status: "draft", html }]);
+  await composer(again).getByRole("button", { name: "Send" }).click();
+  await expect(question).toBeInViewport({ ratio: 1 });
+  expect(await outbound(server, "Rough note")).toMatchObject([{ status: "draft", html }]);
+});
+
+test("a line or an empty paragraph from another window is a question too", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Layout");
+  await saved(panel);
+  const [draft] = await outbound(server, "Layout");
+  await server.mock("editDraft", {
+    slug: "acme",
+    uuid: draft.uuid,
+    subject: "Layout",
+    html: `${draft.html}<hr><p></p>`,
+  });
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByRole("alert")).toContainText("changed in another window");
+  expect((await outbound(server, "Layout"))[0].status).toBe("draft");
+});
+
+const swap = (people) => people.map(({ name, address }) => ({ address, name }));
+
+test("a server that orders a person's fields otherwise causes no question", async ({
+  page,
+  server,
+}) => {
+  await page.route("**/drafts/*", async (route) => {
+    const response = await route.fetch();
+    const text = await response.text();
+    const body = text ? JSON.parse(text) : undefined;
+    if (body?.data?.to) {
+      Object.assign(body.data, { to: swap(body.data.to) });
+    }
+    return route.fulfill({ response, body: body ? JSON.stringify(body) : text });
+  });
+  const panel = await startMessage(page, "Other order");
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, "Other order");
+  await server.mock("raiseRevision", { slug: "acme", uuid });
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Message sent")).toBeVisible();
+});
+
+test("leaving during an upload warns first", async ({ page }) => {
+  const panel = await startMessage(page, "Big file");
+  await saved(panel);
+  const upload = await hold(page, "**/attachments", withMethod("POST"));
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await upload.isAsked;
+  const warned = page.waitForEvent("dialog");
+  await page.evaluate(() => void setTimeout(() => location.reload()));
+  const dialog = await warned;
+  expect(dialog.type()).toBe("beforeunload");
+  await dialog.dismiss();
+  upload.release();
+  await expect(panel.getByRole("progressbar")).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+  await page.reload();
+  await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+});
+
+test("deleting after a send without an answer doesn't claim the message is gone", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Too late to delete");
+  await saved(panel);
+  await page.route("**/send", async (route) => {
+    await route.fetch();
+    return route.abort("connectionreset");
+  });
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByRole("alert")).toContainText("can't go out twice");
+  await panel.getByRole("button", { name: "Delete draft" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete draft" }).click();
+  await expect(page.getByText("This was no longer a draft")).toBeVisible();
+  await expect(page.getByText("Look in Sent to be sure")).toBeVisible();
+  await expect(page.getByText("Draft deleted")).toHaveCount(0);
+  expect(await outbound(server, "Too late to delete")).toMatchObject([{ status: "sent" }]);
+});
+
 test("formatting added after a lost first save is saved too", async ({ page, server }) => {
   let isLost = false;
   await page.route("**/drafts", async (route) => {
@@ -615,12 +741,10 @@ test("a message being sent is asked for once and can't be changed", async ({ pag
   const panel = await startMessage(page, "Only once");
   await saved(panel);
   let requests = 0;
-  const { promise: isTried, resolve: letGo } = Promise.withResolvers();
-  await page.route("**/send", async (route) => {
-    requests++;
-    await isTried;
-    await route.continue();
+  page.on("request", (request) => {
+    requests += request.url().endsWith("/send") ? 1 : 0;
   });
+  const sending = await hold(page, "**/send");
   const body = panel.getByRole("textbox", { name: "Message" });
   await page.keyboard.press("Control+Enter");
   await page.keyboard.press("Control+Enter");
@@ -628,8 +752,7 @@ test("a message being sent is asked for once and can't be changed", async ({ pag
   await page.keyboard.type(" too late");
   // The panel hears the shortcut also when its editor has lost the focus.
   await panel.dispatchEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true });
-  await setTimeout(300);
-  letGo();
+  sending.release();
   await expect(page.getByText("Message sent")).toBeVisible();
   expect(requests).toBe(1);
   expect((await outbound(server, "Only once"))[0].html).not.toContain("too late");
@@ -656,13 +779,30 @@ test("another window leaves an open draft alone", async ({ page, context, server
   const second = await context.newPage();
   await openInbox(second, "/acme/inbox");
   await expect(row(second, "New website for Fjord Hotel")).toBeVisible();
-  await second.evaluate(() => window.dispatchEvent(new Event("online")));
-  // Long enough for a save, which is what must not happen.
-  await setTimeout(1000);
+  // Two more drafts on this device that no window has open, before and after the open one.
+  await second.evaluate(() => {
+    const [key] = Object.keys(localStorage).filter((name) => name.startsWith("iglo-inbox-draft/"));
+    const draft = JSON.parse(localStorage.getItem(key));
+    for (const digit of ["0", "f"]) {
+      const uuid = "00000000-0000-4000-8000-000000000000".replaceAll("0", digit);
+      const fields = { ...draft.fields, subject: "Left behind" };
+      localStorage.setItem(
+        `${key.slice(0, key.lastIndexOf("/"))}/${uuid}`,
+        JSON.stringify({ ...draft, fields }),
+      );
+    }
+    window.dispatchEvent(new Event("online"));
+  });
+  await expect.poll(async () => (await outbound(server, "Left behind")).length).toBe(2);
   expect(await outbound(server, "Still writing")).toEqual([]);
   await page.close();
-  await second.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect.poll(async () => (await outbound(server, "Still writing")).length).toBe(1);
+  // The closed window's hold ends a moment after it.
+  await expect
+    .poll(async () => {
+      await second.evaluate(() => window.dispatchEvent(new Event("online")));
+      return (await outbound(server, "Still writing")).length;
+    })
+    .toBe(1);
 });
 
 test("a deleted forward is kept as a new one with the original's files", async ({
@@ -678,13 +818,129 @@ test("a deleted forward is kept as a new one with the original's files", async (
   await server.mock("deleteDraft", { slug: "acme", uuid });
   await panel.getByRole("textbox", { name: "Subject" }).fill("Fwd: once more");
   await panel.getByRole("button", { name: "Keep as a new draft" }).click();
-  await expect(page.getByText("The new draft has the files of the original message")).toBeVisible();
   await expect(panel.getByText("signed-offer.pdf")).toBeVisible();
   await panel.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText("Message sent")).toBeVisible();
   expect(await outbound(server, "Fwd: once more")).toMatchObject([
     { status: "sent", files: ["signed-offer.pdf"] },
   ]);
+});
+
+test("a forward isn't sent with files that weren't on the screen", async ({ page, server }) => {
+  const creation = await hold(page, "**/drafts", withMethod("POST"));
+  const panel = await opens["a forward"](page);
+  await creation.isAsked;
+  await addRecipient(panel, "To", "ida@fjord.example");
+  await panel.getByRole("textbox", { name: "Subject" }).fill("Fwd: unseen");
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
+  creation.release();
+  const notice = panel.getByRole("alert");
+  await expect(notice).toContainText("files you haven't seen");
+  await expect(notice).toContainText("signed-offer.pdf");
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByRole("button", { name: "Remove signed-offer.pdf" })).toBeVisible();
+  expect(await outbound(server, "Fwd: unseen")).toMatchObject([{ status: "draft" }]);
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Fwd: unseen")).toMatchObject([
+    { status: "sent", files: ["signed-offer.pdf"] },
+  ]);
+});
+
+test("files that show up behind the subject question aren't sent either", async ({
+  page,
+  server,
+}) => {
+  const creation = await hold(page, "**/drafts", withMethod("POST"));
+  const panel = await opens["a forward"](page);
+  await creation.isAsked;
+  await addRecipient(panel, "To", "ida@fjord.example");
+  await panel.getByRole("textbox", { name: "Subject" }).fill("");
+  await panel.getByRole("button", { name: "Send" }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question).toBeVisible();
+  creation.release();
+  // The question hides the rest of the page from roles.
+  await expect(
+    page.locator('section[aria-label^="Forward"] ul', { hasText: "signed-offer.pdf" }),
+  ).toBeAttached();
+  await question.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByRole("alert")).toContainText("files you haven't seen");
+  expect(await outbound(server, "")).toMatchObject([{ status: "draft" }]);
+});
+
+test("a file removed from a deleted forward doesn't come back", async ({ page, server }) => {
+  const panel = await opens["a forward"](page);
+  await addRecipient(panel, "To", "ida@fjord.example");
+  await panel.getByRole("textbox", { name: "Subject" }).fill("Fwd: without it");
+  await panel.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(panel.getByRole("progressbar")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Remove signed-offer.pdf" }).click();
+  await saved(panel);
+  await expect
+    .poll(async () => (await outbound(server, "Fwd: without it"))[0].files)
+    .toEqual(["plan.txt"]);
+  const { uuid } = (await outbound(server, "Fwd: without it"))[0];
+  await server.mock("deleteDraft", { slug: "acme", uuid });
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByRole("alert")).toContainText("already sent or deleted");
+
+  const creation = await hold(page, "**/drafts", withMethod("POST"));
+  await panel.getByRole("button", { name: "Keep as a new draft" }).click();
+  await creation.isAsked;
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
+  creation.release();
+  await expect(panel.getByRole("alert")).toContainText("files are missing");
+  await expect(panel.getByRole("alert")).toContainText("plan.txt");
+  await expect(panel.getByText("signed-offer.pdf")).toHaveCount(0);
+  expect(await outbound(server, "Fwd: without it")).toMatchObject([{ status: "draft" }]);
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Fwd: without it")).toMatchObject([{ status: "sent", files: [] }]);
+});
+
+test("a paste keeps the recipient typed before it", async ({ page, context, server }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const panel = await startMessage(page, "Pasted");
+  const field = panel.getByRole("combobox", { name: "To", exact: true });
+  await page.evaluate(() => navigator.clipboard.writeText("legal@example.com"));
+  await field.click();
+  await page.keyboard.type('"Doe, Jane" <jane@example.com>, ');
+  await page.keyboard.press("Control+v");
+  await page.keyboard.type("tom@example.com");
+  await page.keyboard.press("Control+v");
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Message sent")).toBeVisible();
+  const [{ to }] = await outbound(server, "Pasted");
+  expect(to.map((person) => person.address)).toEqual([
+    "ida@fjord.example",
+    "jane@example.com",
+    "legal@example.com",
+    "tom@example.com",
+  ]);
+});
+
+test("the conflict question names To, Cc and Bcc apart", async ({ page, server }) => {
+  const panel = await startMessage(page, "Who gets it");
+  await panel.getByRole("button", { name: "Cc, Bcc" }).click();
+  await addRecipient(panel, "Bcc", "boss@example.com");
+  await saved(panel);
+  const [{ uuid, html }] = await outbound(server, "Who gets it");
+  await server.mock("editDraft", {
+    slug: "acme",
+    uuid,
+    subject: "Who gets it",
+    html,
+    cc: ["boss@example.com"],
+    bcc: [],
+  });
+  await panel.getByRole("button", { name: "Send" }).click();
+  const question = panel.getByRole("alert");
+  await expect(question.getByText("Cc: boss@example.com", { exact: true })).toBeVisible();
+  await expect(question.getByText("Bcc: none", { exact: true })).toBeVisible();
+  await expect(question.getByText(/^To: /)).toHaveCount(0);
 });
 
 test("a reply goes to the address the sender asked for", async ({ page }) => {
@@ -737,6 +993,46 @@ test("unknown and bounced messages offer another try, a partly refused one doesn
 test.describe("on a phone", () => {
   test.use({ contextOptions: { viewport: PHONE, hasTouch: true, isMobile: true } });
 
+  test("a send that is blocked shows why, also from the end of a long message", async ({
+    page,
+    server,
+  }) => {
+    const panel = await startMessage(page, "Long", "someone@gone.invalid");
+    for (let line = 0; line < 40; line++) {
+      await page.keyboard.press("Enter");
+    }
+    await page.keyboard.type("The end");
+    await saved(panel);
+    const send = panel.getByRole("button", { name: "Send" });
+    const notice = panel.getByRole("alert");
+    const about = panel.getByRole("group", { name: "What needs your attention" });
+    const body = panel.getByRole("textbox", { name: "Message" });
+
+    await send.tap();
+    await expect(notice).toContainText("this domain can't receive mail");
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await expect(about).toBeFocused();
+    await expect(panel.getByTestId("save-state")).toHaveText("Not sent");
+
+    const [{ uuid }] = await outbound(server, "Long");
+    await server.mock("editDraft", { slug: "acme", uuid, subject: "Long", html: "<p>Theirs</p>" });
+    const toTheEnd = async () => {
+      await body.focus();
+      await page.keyboard.press("Control+End");
+      await expect(notice).not.toBeInViewport();
+    };
+    await toTheEnd();
+    await send.tap();
+    await expect(notice).toContainText("changed in another window");
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await expect(about).toBeFocused();
+    await expect(panel.getByTestId("save-state")).toHaveText("Not sent");
+    await toTheEnd();
+    await send.tap();
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await expect(about).toBeFocused();
+  });
+
   test("the composer fills the screen and follows the keyboard", async ({ page }) => {
     await openInbox(page, "/acme/t/acme-redesign");
     await page.getByRole("button", { name: "Reply", exact: true }).tap();
@@ -752,5 +1048,27 @@ test.describe("on a phone", () => {
     await page.goBack();
     await expect(panel).toHaveCount(0);
     await expect(conversation(page)).toBeVisible();
+  });
+});
+
+test.describe("on an Android phone", () => {
+  test.use({
+    contextOptions: {
+      viewport: PHONE,
+      hasTouch: true,
+      isMobile: true,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    },
+  });
+
+  // The editor focuses in another way there, and any error on the page fails the test.
+  test("a reply opens with the caret above the signature", async ({ page }) => {
+    await openInbox(page, "/acme/t/acme-redesign");
+    await page.getByRole("button", { name: "Reply", exact: true }).tap();
+    const body = composer(page, "Reply").getByRole("textbox", { name: "Message" });
+    await expect(body).toBeFocused();
+    await page.keyboard.type("Fine by me");
+    await expect(body.locator("> p").first()).toHaveText("Fine by me");
   });
 });

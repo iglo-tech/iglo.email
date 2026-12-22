@@ -7,10 +7,12 @@
 import { Button, cn, Dialog } from "@cloudflare/kumo";
 import { PencilSimpleIcon, WifiSlashIcon, XIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useEffectEvent, useRef } from "react";
+import { Suspense, useEffect, useEffectEvent, useRef } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
+import { part } from "@/web/inbox/lib/part";
+import { appPath } from "@/web/inbox/lib/app-path";
 import { Header } from "@/web/inbox/components/Header";
 import { HelpDialog } from "@/web/inbox/components/HelpDialog";
 import { IconButton } from "@/web/inbox/components/IconButton";
@@ -28,9 +30,7 @@ import { focusRow, useShortcuts } from "@/web/inbox/state/shortcuts";
 import { useUI } from "@/web/inbox/state/ui";
 import { useIsOnline, useIsPhone, useKeyboardAwareViewport } from "@/web/inbox/state/viewport";
 
-const Settings = lazy(async () => ({
-  default: (await import("@/web/inbox/routes/Settings")).Settings,
-}));
+const Settings = part(async () => (await import("@/web/inbox/routes/Settings")).Settings);
 
 /** Loads the editor while nothing else happens, so Compose opens at once. */
 function usePreloadedComposer(): void {
@@ -52,10 +52,10 @@ function useWorker(): void {
     }
     if (data.type === "refresh") {
       void client.invalidateQueries({ queryKey: keys.summary });
-    } else if (data.type === "open" && "url" in data && typeof data.url === "string") {
-      const url = URL.parse(data.url, location.origin);
-      if (url?.origin === location.origin && url.pathname.startsWith("/inbox/")) {
-        void navigate(url.pathname.slice("/inbox".length) + url.search);
+    } else if (data.type === "open" && "url" in data) {
+      const path = appPath(data.url, location.origin);
+      if (path) {
+        void navigate(path.slice("/inbox".length));
       }
     }
   });

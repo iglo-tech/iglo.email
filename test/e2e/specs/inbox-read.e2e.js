@@ -1,6 +1,14 @@
 // Reading and tidying mail in the inbox app (docs/design/16-inbox.md, sections 9 and 11).
-import { setTimeout } from "node:timers/promises";
-import { composer, conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
+import {
+  composer,
+  conversation,
+  expect,
+  hold,
+  openInbox,
+  PHONE,
+  row,
+  test,
+} from "../inbox-helpers.js";
 
 const folderOf = async (server, thread) =>
   (await server.mock("messages", { slug: "acme" })).find((item) => item.threadUuid === thread)
@@ -135,29 +143,36 @@ test("only the message's own frame sets its height", async ({ page }) => {
   const height = async () => (await frame.boundingBox()).height;
   await expect.poll(height).toBeGreaterThan(200);
   const before = await height();
-  await page.evaluate(() => window.postMessage({ type: "iglo-inbox-height", height: 9000 }, "*"));
-  await page.waitForTimeout(300);
+  // The app's listener has run and the page was drawn again.
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        window.addEventListener("message", () =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        );
+        window.postMessage({ type: "iglo-inbox-height", height: 9000 }, "*");
+      }),
+  );
   expect(await height()).toBe(before);
 });
 
+const folder = (request) => request.method() === "PATCH" && request.postDataJSON().folder;
+
 test("an undo waits for the move it takes back", async ({ page, server }) => {
   await openInbox(page, "/acme/t/acme-newsletter");
-  await page.route("**/threads", async (route) => {
-    const request = route.request();
-    if (request.method() === "PATCH" && request.postDataJSON().folder === "archive") {
-      await setTimeout(900);
-    }
-    await route.continue();
-  });
-  const patches = [];
-  page.on("requestfinished", (request) => {
-    if (request.method() === "PATCH") {
-      patches.push(request.postDataJSON().folder);
-    }
-  });
+  const move = await hold(page, "**/threads", (request) => folder(request) === "archive");
+  const events = [];
+  const note = (what) => (request) => folder(request) && events.push(`${folder(request)} ${what}`);
+  page.on("request", note("asked"));
+  page.on("requestfinished", note("done"));
   await conversation(page).getByRole("button", { name: "Archive" }).click();
+  await move.isAsked;
   await page.getByRole("button", { name: "Undo" }).click();
-  await expect.poll(() => patches.filter(Boolean)).toEqual(["archive", "inbox"]);
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  move.release();
+  await expect
+    .poll(() => events)
+    .toEqual(["archive asked", "archive done", "inbox asked", "inbox done"]);
   expect(await folderOf(server, "acme-newsletter")).toBe("inbox");
 });
 

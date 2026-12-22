@@ -202,8 +202,8 @@ function JobCard({
   const isCounted = job.folders.length > 0 && job.folders.every((folder) => folder.total !== null);
   const total = job.folders.reduce((sum, folder) => sum + (folder.total ?? 0), 0);
   const current = job.folders.find((folder) => folder.processed < (folder.total ?? Infinity));
-  const failedIn = Object.entries(Object.groupBy(job.failures, (failure) => failure.folder)).map(
-    ([folder, failures]) => `${folder} (${failures?.length ?? 0})`,
+  const failedIn = [...new Set(job.failures.map((failure) => failure.folder))].map(
+    (folder) => `${folder} (${job.failures.filter((failure) => failure.folder === folder).length})`,
   );
   const cancel = async () => {
     try {
