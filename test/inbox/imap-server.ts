@@ -45,12 +45,25 @@ export async function imapServer(
   const sockets = new Set<TLSSocket>();
   const state = {
     specialUse: true,
+    delimiter: "/",
     gmail: false,
+    expunge: 0,
     drop: 0,
+    alwaysDrop: 0,
+    limit: 0,
+    generic: false,
+    loginLimit: false,
+    refuse: "",
+    unsolicited: false,
+    validity: 1,
+    unseen: false,
+
     omitOnce: 0,
     omitAlways: 0,
     offset: 0,
     hold: 0,
+    partial: false,
+    closed: 0,
     connections: 0,
     examined: Array<string>(),
     fetched: Array<number>(),
@@ -61,7 +74,10 @@ export async function imapServer(
       sockets.add(socket);
       socket.setNoDelay(true);
       state.connections++;
-      socket.on("close", () => sockets.delete(socket));
+      socket.on("close", () => {
+        state.closed++;
+        sockets.delete(socket);
+      });
       socket.on("error", () => {});
       socket.write("* OK ready\r\n");
       let buffer = "",
@@ -85,6 +101,10 @@ export async function imapServer(
                 "\r\n";
               break;
             case "LOGIN":
+              if (state.loginLimit) {
+                socket.write(tag + " NO too many connections\r\n");
+                continue;
+              }
               if (!line.includes("fixture-secret")) {
                 socket.write(tag + " NO " + line + "\r\n");
                 continue;
@@ -92,11 +112,18 @@ export async function imapServer(
               break;
             case "LIST":
               if (line.endsWith(' ""')) {
-                reply = '* LIST (\\Noselect) "/" ""\r\n';
+                reply = String.raw`* LIST (\Noselect) "` + state.delimiter + '" ""\r\n';
                 break;
               }
               for (const [name, b] of Object.entries(boxes)) {
-                reply += "* LIST (" + (state.specialUse ? b.flag : "") + ') "/" "' + name + '"\r\n';
+                reply +=
+                  "* LIST (" +
+                  (state.specialUse ? b.flag : "") +
+                  ') "' +
+                  state.delimiter +
+                  '" "' +
+                  name +
+                  '"\r\n';
               }
               break;
             case "LSUB":
@@ -104,7 +131,16 @@ export async function imapServer(
             case "EXAMINE": {
               folder = line.slice(line.indexOf("EXAMINE ") + 8).replaceAll('"', "");
               state.examined.push(folder);
-              reply = "* " + boxes[folder]!.count + " EXISTS\r\n* OK [UIDVALIDITY 1] valid\r\n";
+              if (state.refuse === folder) {
+                socket.write(tag + " NO denied\r\n");
+                continue;
+              }
+              reply =
+                "* " +
+                boxes[folder]!.count +
+                " EXISTS\r\n* OK [UIDVALIDITY " +
+                state.validity +
+                "] valid\r\n";
               break;
             }
             case "FETCH": {
@@ -120,13 +156,16 @@ export async function imapServer(
                 const metadata = box.metadata?.(i) ?? "";
                 if (
                   metadata &&
-                  (!line.includes("X-GM-MSGID") ||
+                  ((metadata.includes("X-GM-MSGID") && !line.includes("X-GM-MSGID")) ||
                     (metadata.includes("X-GM-LABELS") && !line.includes("X-GM-LABELS")) ||
                     (metadata.includes("FLAGS") && !line.includes("FLAGS")))
                 ) {
                   throw new Error("Missing metadata request");
                 }
                 reply += "* " + i + " FETCH (UID " + (i + state.offset) + metadata + ")\r\n";
+              }
+              if (state.unsolicited) {
+                reply += "* 600 FETCH (UID 600 FLAGS ())\r\n* 1 FETCH (FLAGS ())\r\n";
               }
               break;
             }
@@ -137,10 +176,23 @@ export async function imapServer(
               }
               const uid = Number(range);
               state.fetched.push(uid);
-              if (state.hold === uid) {
+              if (state.limit && uid >= state.limit) {
+                socket.write(tag + (state.generic ? " NO refused" : " NO [LIMIT] quota") + "\r\n");
                 continue;
               }
-              if (state.drop === uid) {
+              if (state.expunge === uid) {
+                state.expunge = 0;
+                box.count--;
+                socket.write("* " + uid + " EXPUNGE\r\n");
+                continue;
+              }
+              if (state.hold === uid) {
+                if (state.partial) {
+                  socket.write("* 1 FETCH (UID 1 BODY[]<0> {100}\r\nslow");
+                }
+                continue;
+              }
+              if (state.drop === uid || state.alwaysDrop === uid) {
                 state.drop = 0;
                 socket.destroy();
                 return;
@@ -151,7 +203,8 @@ export async function imapServer(
                 (uid - state.offset) +
                 " FETCH (UID " +
                 uid +
-                String.raw` FLAGS (\Seen \Flagged) INTERNALDATE "02-Jan-2021 12:00:00 +0000" BODY[]<0> {` +
+                (state.unseen ? " FLAGS ()" : String.raw` FLAGS (\Seen \Flagged)`) +
+                String.raw` INTERNALDATE "02-Jan-2021 12:00:00 +0000" BODY[]<0> {` +
                 body.length +
                 "}\r\n";
               socket.write(

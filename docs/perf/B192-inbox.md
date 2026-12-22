@@ -124,6 +124,14 @@ With the merged core, the harness times parser launch through child exit, the re
 
 The second run took 115.5 ms per message. The parser still runs in a fresh, memory-limited process per message. Deferring imapflow also defers its logger dependency until an import connects. The largest directly avoidable cost was an extra synchronous progress commit on every message. The second run checkpoints roughly once per second and at folder boundaries. Raw mail still commits individually. Variations in storage and child times make these observations unsuitable as a fixed speedup estimate. Loopback IMAP and all other overhead together took 1.4 ms per message. These measurements do not predict the benefit of prefetch on a high-latency network.
 
+### Content identity and UID checkpoints
+
+On the same loopback source, importing a settled UID twice fetched its source twice at `7fdcba7f` and once with the new checkpoint table. The three-message regression downloads three sources on the first run, zero on the second and three after UIDVALIDITY changes. The first run now commits the checkpoint after delivery, at most 256 records per batch.
+
+For the identity comparison I alternated the parser from `7fdcba7f` and the new parser in one Bun process, using the same 500 small messages as the harness. After one warm-up batch each, the median of five batches was 64.8 and 59.7 microseconds of process CPU per message respectively. There was no discernible increase for small messages. Large attachments cost one additional SHA-256 pass over decoded bytes in the parser child.
+
+A 500-message AOT run during sustained CPU contention took 203.859 seconds, including 134.349 seconds waiting for parser processes. Peak RSS was 54.2 MiB and the longest gap was 599 ms. The host was running twelve concurrent CPU benchmarks during this sample. Its wall time is unsuitable for a comparison with the earlier runs.
+
 ## Backup and verification (B192h)
 
 Measured 2026-12-22 on a shared Linux x64 host with Bun 1.5.0 and XFS under `$TMPDIR`. Each fixture had one project, 20,000 invented messages with distinct database identities, 40,000 UUID files and no uploads. Each message had separate copies of the same zstd-compressed MIME source and its 80 KiB random attachment. The timings cover a compiled whole-instance backup including its verification before publication. Allocated bytes come from `du -sB1`.

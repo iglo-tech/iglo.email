@@ -16,6 +16,12 @@ function record(value: unknown): value is {
   skipped?: unknown;
   skipped_folders?: unknown;
   error?: unknown;
+  folders?: unknown;
+  failures?: unknown;
+  name?: unknown;
+  reason?: unknown;
+  folder?: unknown;
+  uid?: unknown;
   data?: unknown;
   address?: unknown;
   code?: unknown;
@@ -47,6 +53,21 @@ function readJob(value: unknown) {
       (x: unknown): x is string => typeof x === "string",
     ),
     error: value.error,
+    issues: [
+      ...(Array.isArray(value.folders) ? value.folders : []).flatMap((f: unknown) =>
+        record(f) && typeof f.error === "string" && typeof f.name === "string"
+          ? [JSON.stringify(f.name) + " " + f.error]
+          : [],
+      ),
+      ...(Array.isArray(value.failures) ? value.failures : []).flatMap((f: unknown) =>
+        record(f) &&
+        typeof f.folder === "string" &&
+        typeof f.uid === "number" &&
+        typeof f.reason === "string"
+          ? [JSON.stringify(f.folder) + " UID " + f.uid + " " + f.reason]
+          : [],
+      ),
+    ],
   };
 }
 async function password() {
@@ -207,6 +228,9 @@ export async function runInbox(args: Array<string>) {
     }
     if (job.skippedFolders.length) {
       console.log("Skipped folders", JSON.stringify(job.skippedFolders));
+    }
+    for (const issue of job.issues) {
+      console.error(issue);
     }
     if (job.error) {
       console.error(job.error);

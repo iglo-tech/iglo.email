@@ -65,6 +65,7 @@ db.run(
 const result = await importImap(
   { mailbox, host: "127.0.0.1", port: server.port, username: "test", password: "fixture-secret" },
   {
+    db,
     clock,
     signal: new AbortController().signal,
     downloads: new ImportDownloads(),

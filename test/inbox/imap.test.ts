@@ -1,184 +1,15 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { readFileSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { createRealClock } from "@/clock";
 import { openDatabase } from "@/db/connection";
-import { projectDirectory } from "@/projects/layout";
 import { InboxStore } from "@/inbox/store";
-import { createDelivery } from "@/inbox/deliver";
 import type { ImportJob } from "@/inbox/types";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
-import {
-  adminCredentials,
-  prepareExecutable,
-  startInstance,
-  request,
-} from "@/test/projects/fixture";
-import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
+import { request } from "@/test/projects/fixture";
 import { readJson } from "@/test/read-body";
-import { untilState, waitWall } from "@/test/wait";
-
-const host = "127.0.0.1";
-const password = "fixture-secret";
-const base = "/api/instance/inbox/projects/main/import/";
-const mail = (id: number, headers = "") =>
-  Buffer.from(
-    "Message-ID: <" +
-      id +
-      "@example.com>\r\nFrom: a@example.com\r\nSubject: Letter " +
-      id +
-      "\r\n" +
-      headers +
-      "\r\nHello",
-  );
-
-async function fixture(withOther = false) {
-  const prepared = await prepareExecutable();
-  const { directory, executable } = prepared;
-  const admin = await adminCredentials();
-  const data = join(directory, "data");
-  const dir = projectDirectory(data, "main");
-  certificate(directory);
-  const token =
-    crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
-  const env = {
-    IGLO_EMAIL_API_USER: "importer",
-    IGLO_EMAIL_API_TOKEN: token,
-    NODE_EXTRA_CA_CERTS: join(directory, "cert.pem"),
-  };
-  const first = await startInstance(executable, data, admin, env);
-  if (withOther) {
-    const operator = (await instanceLogin(first.port, host, admin)).session!;
-    expect(
-      (
-        await instanceCall(first.port, host, operator, "POST", "/api/instance/projects", {
-          name: "Other",
-          slug: "other",
-          hostname: "other.example.com",
-        })
-      ).status,
-    ).toBe(200);
-  }
-  await first.stop();
-  let otherMailbox = "";
-  if (withOther) {
-    const other = projectDirectory(data, "other");
-    const secondary = openDatabase(other);
-    otherMailbox = new InboxStore(secondary, other, createRealClock()).saveMailbox({
-      address: "other@example.com",
-    }).uuid;
-    secondary.close();
-  }
-  const db = openDatabase(dir);
-  const store = new InboxStore(db, dir, createRealClock());
-  const mailbox = store.saveMailbox({ address: "team@example.com" }).uuid;
-  await createDelivery(store)(mail(1), { mailbox });
-  db.close();
-  let live = await startInstance(executable, data, admin, env);
-  let session = (await instanceLogin(live.port, host, admin)).session!;
-  const call = (method: string, path: string, body?: unknown) =>
-    instanceCall(live.port, host, session, method, path, body);
-  async function job(method: string, path: string, body?: unknown) {
-    const response = await call(method, base + path, body);
-    const text = await response.text();
-    expect(text).not.toContain(password);
-    expect(text).not.toContain("wrong-secret");
-    expect(response.status, text).toBe(200);
-    return (await readJson<{ data: ImportJob }>(new Response(text))).data;
-  }
-  const status = (uuid: string) => job("GET", "jobs/" + uuid);
-  async function finish(uuid: string) {
-    let current = await status(uuid);
-    await untilState(
-      async () => {
-        current = await status(uuid);
-        return current.status !== "running";
-      },
-      { label: "IMAP import", progress: () => JSON.stringify(current), stallMs: 12_000 },
-    );
-    return current;
-  }
-  async function allow() {
-    expect(
-      (await call("PUT", "/api/instance/settings/webhooks.block_private_addresses", false)).status,
-    ).toBe(200);
-  }
-  return {
-    api: (path: string, body: unknown, authorization = "Basic " + btoa("importer:" + token)) =>
-      request(live.port, host, path, {
-        method: "POST",
-        headers: { authorization, "content-type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-    otherMailbox,
-    directory,
-    dir,
-    mailbox,
-    call,
-    job,
-    finish,
-    status,
-    allow,
-    get port() {
-      return live.port;
-    },
-    async restart(clean = false) {
-      if (clean) {
-        expect((await live.stop()).code).toBe(0);
-      } else {
-        live.child.kill("SIGKILL");
-      }
-      await live.child.exited;
-      live = await startInstance(executable, data, admin, env);
-      session = (await instanceLogin(live.port, host, admin)).session!;
-    },
-    help: () => Bun.spawnSync([executable, "inbox", "import-imap", "--help"]),
-    async cli(
-      port: number,
-      target = mailbox,
-      key = "importer:" + token,
-      exit = 0,
-      include?: string,
-    ) {
-      const child = Bun.spawn(
-        [
-          executable,
-          "inbox",
-          "import-imap",
-          "--url",
-          "http://" + host + ":" + live.port,
-          "--mailbox",
-          target,
-          "--host",
-          host,
-          "--user",
-          "test",
-          "--port",
-          String(port),
-          ...(include ? ["--include", include] : []),
-        ],
-        {
-          env: { IGLO_API_TOKEN: key, IMAP_PASSWORD: password },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      const output =
-        (await new Response(child.stdout).text()) + (await new Response(child.stderr).text());
-      expect(output).not.toContain(password);
-      expect(await child.exited, output).toBe(exit);
-      return output;
-    },
-    async stop() {
-      const result = await live.stop();
-      expect(result.stderr).not.toContain(password);
-      expect(result.stderr).not.toContain("wrong-secret");
-      expect(result.code).toBe(0);
-      expect(readFileSync(join(dir, "iglo-email.db")).includes(password)).toBe(false);
-    },
-    cleanup: prepared.cleanup,
-  };
-}
+import { waitWall } from "@/test/wait";
+import { fixture, host, password, base, mail } from "@/test/inbox/imap-fixture";
 
 test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery and reconnect", async () => {
   const f = await fixture();
@@ -424,7 +255,8 @@ test("two simultaneous projects, mailbox protection, project removal and clean s
     await waitWall(() => server.state.fetched.length === 1);
     const first = await f.job("POST", "imap", input);
     await waitWall(async () => (await f.status(first.uuid)).folders[0]?.total === 1);
-    expect(server.state.fetched).toEqual([1]);
+    await waitWall(() => server.state.fetched.length === 2);
+    expect(server.state.fetched).toEqual([1, 1]);
     const db = openDatabase(f.dir);
     try {
       const store = new InboxStore(db, f.dir, createRealClock());
@@ -476,6 +308,9 @@ test("partial tagged OK batches retry gaps and retain the real missing UID", asy
       folders: [{ name: "INBOX", total: 3, processed: 3 }],
     });
     expect(server.state.fetched).toEqual([42, 44]);
+    expect(await f.cli(server.port, undefined, undefined, 1)).toContain(
+      '"INBOX" UID 43 Metadata unavailable',
+    );
   } finally {
     server.close();
     await f.stop();

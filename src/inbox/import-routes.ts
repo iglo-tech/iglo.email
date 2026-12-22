@@ -27,6 +27,8 @@ function record(value: unknown): value is {
   processed?: unknown;
   folder?: unknown;
   uid?: unknown;
+  reason?: unknown;
+  error?: unknown;
 } {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -101,13 +103,18 @@ function progress(foldersJson: string, failuresJson: string) {
       ) {
         throw new Error("Invalid folder");
       }
-      return { name: row.name, processed: row.processed, total: row.total };
+      const entry = { name: row.name, processed: row.processed, total: row.total };
+      return typeof row.error === "string" ? { ...entry, error: row.error } : entry;
     }),
-    failures: failures.map((row: unknown) => {
+    failures: failures.flatMap((row: unknown) => {
       if (!record(row) || typeof row.folder !== "string" || typeof row.uid !== "number") {
-        throw new Error("Invalid failed message");
+        return [];
       }
-      return { folder: row.folder, uid: row.uid };
+      return {
+        folder: row.folder,
+        uid: row.uid,
+        reason: typeof row.reason === "string" ? row.reason : "Message unavailable",
+      };
     }),
   };
 }
@@ -183,6 +190,7 @@ export function createInboxImport(options: {
   }
   async function run(uuid: string, input: ImapImportInput, signal: AbortSignal) {
     const error = await importImap(input, {
+      db,
       clock,
       downloads: options.downloads,
       signal,

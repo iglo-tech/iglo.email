@@ -146,18 +146,6 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
     });
     const decodedId = ids(mail.messageId)[0] ?? "";
     const id = messageId(decodedId);
-    const identity =
-      id && !headersOnly && mail.headers.length
-        ? Bun.SHA256.hash(
-            JSON.stringify([
-              decodedId.toLowerCase(),
-              mail.date ?? "",
-              mail.from,
-              mail.subject ?? "",
-            ]),
-            "hex",
-          )
-        : null;
     const html = (mail.html ?? "").slice(0, 2 * MAX_BODY);
     const body = mail.text?.slice(0, MAX_BODY);
     const text = body?.trim() ? body : textOf(html);
@@ -174,6 +162,21 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
           ? new TextEncoder().encode(a.content)
           : new Uint8Array(a.content),
     }));
+    const identity =
+      id && !headersOnly && mail.headers.length
+        ? Bun.SHA256.hash(
+            JSON.stringify([
+              decodedId.toLowerCase(),
+              mail.date ?? "",
+              mail.from,
+              mail.subject ?? "",
+              Bun.SHA256.hash(mail.text ?? "", "hex"),
+              Bun.SHA256.hash(mail.html ?? "", "hex"),
+              attachments.map((part) => Bun.SHA256.hash(part.bytes, "hex")),
+            ]),
+            "hex",
+          )
+        : null;
     return {
       identity,
       from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },

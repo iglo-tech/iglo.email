@@ -1130,3 +1130,55 @@ test("a failed stdout read holds the parser slot until the killed child exits", 
   expect(startedBeforeExit).toBe(false);
   expect(started).toBe(true);
 });
+
+const multipartReport = (
+  text: string,
+  html: string,
+  attachment: string,
+  boundary = "a",
+  encoded = false,
+) =>
+  raw(
+    "reused@example.org",
+    "Report",
+    "Content-Type: multipart/mixed; boundary=" + boundary + "\r\n",
+    ["text/plain", "text/html", "application/octet-stream"]
+      .map((type, i) => {
+        const body = [text, html, attachment][i]!;
+        return (
+          "--" +
+          boundary +
+          "\r\nContent-Type: " +
+          type +
+          "\r\n" +
+          (i === 2 ? "Content-Disposition: attachment; filename=x.bin\r\n" : "") +
+          (encoded ? "Content-Transfer-Encoding: base64\r\n" : "") +
+          "\r\n" +
+          (encoded ? Buffer.from(body).toString("base64") : body) +
+          "\r\n"
+        );
+      })
+      .join("") +
+      "--" +
+      boundary +
+      "--\r\n",
+  );
+test("decoded text, HTML and attachments distinguish reused IDs across delivery and import", async () => {
+  const first = await deliver(multipartReport("one", "html", "bytes"), { mailbox });
+  for (const message of [
+    multipartReport("two", "html", "bytes"),
+    multipartReport("one", "changed", "bytes"),
+    multipartReport("one", "html", "other"),
+  ]) {
+    expect((await deliver(message, { mailbox, imported: true })).duplicate).toBe(false);
+  }
+  expect(
+    await deliver(
+      Buffer.concat([
+        Buffer.from("Received: by example.org\r\n"),
+        multipartReport("one", "html", "bytes", "b", true),
+      ]),
+      { mailbox, imported: true },
+    ),
+  ).toMatchObject({ duplicate: true, message: first.message });
+});

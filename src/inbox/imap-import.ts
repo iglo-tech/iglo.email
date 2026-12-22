@@ -1,3 +1,5 @@
+import type { Database } from "bun:sqlite";
+import { checkpoints } from "@/inbox/imap-checkpoints";
 import { must } from "@/invariant";
 import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
@@ -15,9 +17,25 @@ export interface Progress {
   imported: number;
   duplicates: number;
   failed: number;
-  failures: Array<{ folder: string; uid: number }>;
+  failures: Array<{ folder: string; uid: number; reason: string }>;
 }
 
+const names = new Map(
+  Object.entries({
+    sent: "sent",
+    "sent messages": "sent",
+    "sent items": "sent",
+    junk: "junk",
+    spam: "junk",
+    trash: "trash",
+    "deleted messages": "trash",
+    "deleted items": "trash",
+    drafts: "drafts",
+    "all mail": "all",
+  }),
+);
+const rank = (folder: SourceFolder) =>
+  folder.inbox ? 0 : folder.sent ? 1 : folder.junk ? 5 : folder.trash ? 4 : folder.all ? 3 : 2;
 async function folders(client: ImapFlow, input: ImapImportInput, skipped: Array<string>) {
   const result = [];
   for (const item of await client.list()) {
@@ -25,20 +43,18 @@ async function folders(client: ImapFlow, input: ImapImportInput, skipped: Array<
     if (flags.includes(String.raw`\noselect`) || flags.includes(String.raw`\nonexistent`)) {
       continue;
     }
+    const fallback = names.get(item.name.trim().toLowerCase());
     const use =
       flags.find((f) => /^\\(sent|junk|drafts|trash|archive|all|allmail|spam|inbox)$/.test(f)) ??
-      item.specialUse?.toLowerCase();
-    const all =
-      use === String.raw`\all` ||
-      use === String.raw`\allmail` ||
-      (!use && item.name.toLowerCase() === "all mail");
+      (fallback ? "\\" + fallback : item.specialUse?.toLowerCase());
+    const all = use === String.raw`\all` || use === String.raw`\allmail`;
     const junk = use === String.raw`\junk` || use === String.raw`\spam`;
     const optional = junk ? "junk" : use === String.raw`\drafts` ? "drafts" : null;
     if (optional && !input.include?.includes(optional)) {
       skipped.push(item.path.replaceAll(input.password, "[hidden]"));
       continue;
     }
-    const inbox = use === String.raw`\inbox` || item.path.toLowerCase() === "inbox";
+    const inbox = use === String.raw`\inbox` || (!use && item.path.toLowerCase() === "inbox");
     result.push({
       name: item.path,
       all,
@@ -48,21 +64,15 @@ async function folders(client: ImapFlow, input: ImapImportInput, skipped: Array<
       trash: use === String.raw`\trash`,
     });
   }
-  return result.sort(
-    (a, b) =>
-      Number(a.all) - Number(b.all) ||
-      Number(b.inbox) - Number(a.inbox) ||
-      Number(b.sent) - Number(a.sent),
-  );
+  return result.sort((a, b) => rank(a) - rank(b));
 }
 
-// Keep at most one downloaded source, including while live mail has the parser.
 export class ImportDownloads {
-  private busy = false;
+  private active = 0;
   private readonly queue = new Set<() => void>();
   async run<T>(signal: AbortSignal, work: () => Promise<T>) {
     signal.throwIfAborted();
-    if (this.busy) {
+    if (this.active >= 2) {
       const ready = Promise.withResolvers<void>();
       const cancel = () => {
         if (this.queue.delete(ready.resolve)) {
@@ -76,15 +86,16 @@ export class ImportDownloads {
       } finally {
         signal.removeEventListener("abort", cancel);
       }
+    } else {
+      this.active++;
     }
-    this.busy = true;
     try {
       signal.throwIfAborted();
       return await work();
     } finally {
       const next = this.queue.values().next();
       if (next.done) {
-        this.busy = false;
+        this.active--;
       } else {
         this.queue.delete(next.value);
         next.value();
@@ -94,6 +105,8 @@ export class ImportDownloads {
 }
 
 interface Options {
+  db: Database;
+  ca?: Buffer;
   downloads: ImportDownloads;
   clock: Clock;
   signal: AbortSignal;
@@ -113,7 +126,14 @@ async function resolve(host: string, signal: AbortSignal) {
   }
 }
 
-type SourceFolder = Awaited<ReturnType<typeof folders>>[number];
+interface SourceFolder {
+  name: string;
+  inbox: boolean;
+  sent: boolean;
+  junk: boolean;
+  trash: boolean;
+  all: boolean;
+}
 
 function allMailFolder(
   input: ImapImportInput,
@@ -135,6 +155,48 @@ function allMailFolder(
   return "archive";
 }
 
+const localFailure = new Error("Local storage failure");
+function limited(error: unknown) {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const details = [
+    error.message,
+    "response" in error && error.response,
+    "responseText" in error && error.responseText,
+    "serverResponseCode" in error && error.serverResponseCode,
+    "code" in error && error.code,
+  ].join(" ");
+  return /\b(limit|overquota|unavailable|ethrottle|quota|throttl\w*)\b|too many|rate limit|try again later/i.test(
+    details,
+  );
+}
+
+async function timed<T>(client: ImapFlow, clock: Clock, work: () => Promise<T>) {
+  const deadline = new AbortController();
+  async function watch() {
+    let bytes = client.stats().received;
+    while (!deadline.signal.aborted) {
+      await clock.sleep(30_000, deadline.signal);
+      if (deadline.signal.aborted) {
+        return;
+      }
+      const current = client.stats().received;
+      if (bytes === current) {
+        client.close();
+        return;
+      }
+      bytes = current;
+    }
+  }
+  void watch().catch(() => {});
+  try {
+    return await work();
+  } finally {
+    deadline.abort();
+  }
+}
+
 async function copy(
   client: ImapFlow,
   folder: SourceFolder,
@@ -145,15 +207,10 @@ async function copy(
   options: Options,
 ) {
   if (size !== undefined && size > MAX_RAW) {
-    return "failed";
+    return "Message exceeds 40 MiB";
   }
-  const deadline = new AbortController();
-  void options.clock.sleep(30_000, deadline.signal).then(
-    () => client.close(),
-    () => {},
-  );
-  const msg = await client
-    .fetchOne(
+  const msg = await timed(client, options.clock, () =>
+    client.fetchOne(
       String(uid),
       {
         source: { maxLength: MAX_RAW + 1 },
@@ -163,50 +220,61 @@ async function copy(
         uid: true,
       },
       { uid: true },
-    )
-    .finally(() => deadline.abort());
-  if (
-    !msg ||
-    msg.uid !== uid ||
-    !msg.source?.length ||
-    msg.source.length > MAX_RAW ||
-    (size !== undefined && msg.source.length !== size)
-  ) {
+    ),
+  );
+  if (!msg || msg.uid !== uid || !msg.source?.length) {
     if (!client.usable) {
       throw new Error("Disconnected");
     }
-    return "failed";
+    return "Source unavailable";
+  }
+  if (msg.source.length > MAX_RAW) {
+    return "Message exceeds 40 MiB";
   }
   options.signal.throwIfAborted();
   const destination = folder.all ? allMailFolder(input, msg) : undefined;
   if (destination === "skipped") {
     return "skipped";
   }
-  const result = await options.deliver(msg.source, {
-    mailbox: input.mailbox,
-    imported: true,
-    direction: folder.sent ? "outbound" : "inbound",
-    folder: folder.inbox
-      ? "inbox"
-      : folder.junk || spam || destination === "spam"
-        ? "spam"
-        : folder.trash
-          ? "trash"
-          : "archive",
-    read: msg.flags?.has(String.raw`\Seen`) ?? false,
-    starred: msg.flags?.has(String.raw`\Flagged`) ?? false,
-    receivedAt:
-      msg.internalDate && typeof msg.internalDate !== "string"
-        ? msg.internalDate
-        : options.clock.now(),
-  });
+  const result = await options
+    .deliver(msg.source, {
+      mailbox: input.mailbox,
+      imported: true,
+      direction: folder.sent ? "outbound" : "inbound",
+      folder: folder.inbox
+        ? "inbox"
+        : folder.junk || spam || destination === "spam"
+          ? "spam"
+          : folder.trash
+            ? "trash"
+            : "archive",
+      read: msg.flags?.has(String.raw`\Seen`) ?? false,
+      starred: msg.flags?.has(String.raw`\Flagged`) ?? false,
+      receivedAt:
+        msg.internalDate && typeof msg.internalDate !== "string"
+          ? msg.internalDate
+          : options.clock.now(),
+    })
+    .catch(() => {
+      throw localFailure;
+    });
   return result.duplicate ? "duplicates" : "imported";
 }
 
 async function metadata(client: ImapFlow, start: number, end: number, all: boolean) {
   const fields = { uid: true, size: true, flags: all, labels: all };
   const rows = await client.fetchAll(start + ":" + end, fields);
-  const bySequence = new Map(rows.map((row) => [row.seq, row]));
+  const bySequence = new Map<number, (typeof rows)[number]>();
+  for (const row of rows) {
+    if (!row.uid || row.seq < start || row.seq > end) {
+      continue;
+    }
+    const previous = bySequence.get(row.seq);
+    if (previous && previous.uid !== row.uid) {
+      throw new Error("Conflicting UIDs");
+    }
+    bySequence.set(row.seq, { ...previous, ...row });
+  }
   const result = [];
   let previous = 0;
   for (let seq = start; seq <= end; seq++) {
@@ -267,7 +335,7 @@ async function processMessage(
 ) {
   const { uid, row, missing } = item;
   if (missing || !row) {
-    return "failed";
+    return "Metadata unavailable";
   }
   const destination = folder.all ? allMailFolder(input, row) : undefined;
   if (destination === "skipped") {
@@ -277,25 +345,59 @@ async function processMessage(
   if (entry?.known) {
     return "duplicates";
   }
-  const outcome = await options.downloads
-    .run(options.signal, () =>
-      copy(client, folder, input, uid, row.size, destination === "spam", options),
-    )
-    .catch((error: unknown) => {
-      if (!client.usable || options.signal.aborted) {
-        throw error;
-      }
-      return "failed" as const;
-    });
+  const outcome = await options.downloads.run(options.signal, () =>
+    copy(client, folder, input, uid, row.size, destination === "spam", options),
+  );
   if (!folder.all && (outcome === "imported" || outcome === "duplicates")) {
     entry?.remember();
   }
   return outcome;
 }
 
+async function newConnection(input: ImapImportInput, options: Options, retries: number) {
+  const { signal } = options;
+  const addresses = await resolve(input.host, signal);
+  signal.throwIfAborted();
+  if (
+    !addresses.length ||
+    (options.blockPrivate() && addresses.some((a) => blockedAddress(a.address)))
+  ) {
+    return null;
+  }
+  const address = must(addresses[retries % addresses.length], "IMAP address");
+  const { ImapFlow } = await import("imapflow");
+  signal.throwIfAborted();
+  return new ImapFlow({
+    host: address.address,
+    servername: isIP(input.host) ? undefined : input.host,
+    port: input.port ?? 993,
+    secure: true,
+    tls: { rejectUnauthorized: true, ca: options.ca },
+    auth: { user: input.username, pass: input.password },
+    logger: false,
+    disableAutoIdle: true,
+    disableCompression: true,
+    maxLiteralSize: MAX_RAW + 1,
+    maxResponseSize: MAX_RAW + 1024 * 1024,
+    socketTimeout: 30 * 60_000,
+  });
+}
+
 export async function importImap(input: ImapImportInput, options: Options) {
   const { signal, clock, save } = options;
   let checkpoint = 0;
+  let cursor: ReturnType<typeof checkpoints> | undefined;
+  const outstanding = new Set<number>();
+  let refusals = 0;
+  const throttle = "IMAP server is limiting requests. Run the import again later.";
+  function persist() {
+    try {
+      cursor?.flush();
+      save(state);
+    } catch {
+      throw localFailure;
+    }
+  }
   const seen = new GmailIds();
   const state: Progress = {
     folders: [],
@@ -306,109 +408,193 @@ export async function importImap(input: ImapImportInput, options: Options) {
     failed: 0,
     failures: [],
   };
-  let plan: Awaited<ReturnType<typeof folders>> | undefined;
+  let plan: Array<SourceFolder> | undefined;
   let index = 0,
     lastUid = 0,
     retries = 0,
     validity: bigint | undefined;
+  function finishUid(uid: number, outcome: string, known = false) {
+    const progress = must(state.folders[index], "progress");
+    const settled = outcome === "imported" || outcome === "duplicates";
+    if (settled || outcome === "skipped") {
+      state[outcome]++;
+    } else {
+      state.failed++;
+      if (state.failures.length < 100) {
+        state.failures.push({ folder: progress.name, uid, reason: outcome });
+      }
+    }
+    const processed = progress.processed + 1;
+    state.folders[index] = {
+      ...progress,
+      processed,
+      total: Math.max(progress.total ?? 0, processed),
+    };
+    outstanding.delete(uid);
+    lastUid = uid;
+    retries = 0;
+    const time = clock.now().getTime();
+    try {
+      if (!known) {
+        cursor?.record(uid, settled);
+      }
+      if (time >= checkpoint || processed === progress.total) {
+        persist();
+        checkpoint = time + 1000;
+      }
+    } catch {
+      throw localFailure;
+    }
+  }
+  function nextFolder(error?: string) {
+    if (error) {
+      for (const uid of outstanding) {
+        finishUid(uid, "Unable to verify source UID");
+      }
+      state.folders[index] = { ...must(state.folders[index], "folder"), error };
+    }
+    persist();
+    cursor = undefined;
+    validity = undefined;
+    lastUid = 0;
+    retries = 0;
+    index++;
+  }
   while (!signal.aborted) {
+    let active = 0,
+      readingFolder = false;
     let client: ImapFlow | undefined;
     const close = () => client?.close();
     try {
-      const addresses = await resolve(input.host, signal);
-      signal.throwIfAborted();
-      if (
-        !addresses.length ||
-        (options.blockPrivate() && addresses.some((a) => blockedAddress(a.address)))
-      ) {
+      const connection = await newConnection(input, options, retries);
+      if (!connection) {
         return "IMAP address refused";
       }
-      const address = must(addresses[retries % addresses.length], "IMAP address");
-      const { ImapFlow } = await import("imapflow");
-      signal.throwIfAborted();
-      client = new ImapFlow({
-        host: address.address,
-        servername: isIP(input.host) ? undefined : input.host,
-        port: input.port ?? 993,
-        secure: true,
-        tls: { rejectUnauthorized: true },
-        auth: { user: input.username, pass: input.password },
-        logger: false,
-        disableAutoIdle: true,
-        disableCompression: true,
-        maxLiteralSize: MAX_RAW + 1,
-        maxResponseSize: MAX_RAW + 1024 * 1024,
-        socketTimeout: 30_000,
-      });
+      client = connection;
       client.on("error", close);
       signal.addEventListener("abort", close, { once: true });
       // Sequence numbers shift after EXPUNGE. Reopen and resume by UID instead of skipping a row.
       client.on("expunge", close);
-      await client.connect();
+
+      await timed(connection, clock, () => connection.connect());
       if (!plan) {
-        plan = await folders(client, input, state.skipped_folders);
+        const skipped: Array<string> = [];
+        plan = await timed(connection, clock, () => folders(connection, input, skipped));
+        state.skipped_folders = skipped;
         state.folders = plan.map(({ name }) => ({
           name: name.replaceAll(input.password, "[hidden]"),
           total: null,
           processed: 0,
         }));
-        save(state);
+        persist();
       }
-      for (; index < plan.length; index++) {
+      readingFolder = true;
+      while (index < plan.length) {
         const folder = must(plan[index], "folder");
-        const progress = { ...must(state.folders[index], "progress") };
-        const box = await client.mailboxOpen(folder.name, { readOnly: true });
-        if (validity !== undefined && box.uidValidity !== validity) {
-          return "Mailbox changed; run it again";
+        const progress = must(state.folders[index], "progress");
+        const box = await timed(connection, clock, () =>
+          connection.mailboxOpen(folder.name, { readOnly: true }),
+        );
+        if (!box.uidValidity || (validity !== undefined && box.uidValidity !== validity)) {
+          nextFolder("Mailbox changed. Run the import again.");
+          continue;
         }
         validity = box.uidValidity;
-        progress.total = box.exists;
-        state.folders[index] = progress;
-        save(state);
+        try {
+          cursor ??= checkpoints(options.db, input, folder.name, validity);
+        } catch {
+          throw localFailure;
+        }
         const count = box.exists;
+        state.folders[index] = { ...progress, total: Math.max(count, progress.total ?? 0) };
+        persist();
         for (let seq = 1; seq <= count; seq += 256) {
-          const batch = await metadata(client, seq, Math.min(count, seq + 255), folder.all);
+          const batch = await timed(connection, clock, () =>
+            metadata(connection, seq, Math.min(count, seq + 255), folder.all),
+          );
+          for (const item of batch) {
+            if (item.uid > lastUid) {
+              outstanding.add(item.uid);
+            }
+          }
           for (const item of batch) {
             const { uid } = item;
             if (uid <= lastUid) {
               continue;
             }
             signal.throwIfAborted();
-            const outcome = await processMessage(client, folder, input, item, seen, options);
-            state[outcome]++;
-            if (outcome === "failed" && state.failures.length < 100) {
-              state.failures.push({ folder: progress.name, uid });
+            for (const known of outstanding) {
+              if (known >= uid) {
+                break;
+              }
+              finishUid(known, "Gone at source");
             }
-            progress.processed++;
-            lastUid = uid;
-            retries = 0;
-            const time = clock.now().getTime();
-            if (time >= checkpoint || progress.processed === progress.total) {
-              save(state);
-              checkpoint = time + 1000;
+            active = uid;
+            let known: boolean;
+            try {
+              known = cursor.known(uid);
+            } catch {
+              throw localFailure;
             }
+            const outcome = known
+              ? "duplicates"
+              : await processMessage(connection, folder, input, item, seen, options);
+            refusals = 0;
+            finishUid(uid, outcome, known);
+            active = 0;
           }
         }
-        if (progress.processed !== progress.total) {
-          return "Mailbox changed; run it again";
+        if (!connection.usable) {
+          throw new Error("Disconnected");
         }
-        lastUid = 0;
-        validity = undefined;
+        for (const uid of outstanding) {
+          finishUid(uid, "Gone at source");
+        }
+        const final = must(state.folders[index], "folder");
+        nextFolder(
+          final.processed === final.total ? undefined : "Mailbox changed. Run the import again.",
+        );
       }
-      return "";
+      return state.folders.some((f) => f.error) ? "Some folders could not be imported" : "";
     } catch (error) {
       if (signal.aborted) {
         break;
       }
-      if (error instanceof Error && "authenticationFailed" in error && error.authenticationFailed) {
+      if (error === localFailure) {
+        return "Local delivery or storage failed. Check storage and run the import again.";
+      }
+      const limit = limited(error);
+      if (
+        !limit &&
+        error instanceof Error &&
+        "authenticationFailed" in error &&
+        error.authenticationFailed
+      ) {
         return "IMAP authentication failed";
       }
-      if (retries >= 3) {
-        return "IMAP connection or mailbox failed";
+      const refused =
+        error instanceof Error && "responseStatus" in error && error.responseStatus === "NO";
+      if (refused && !limit && active && client?.usable && ++refusals < 4) {
+        finishUid(active, "Server refused message");
+        retries = refusals - 1;
+      } else if (retries >= 3) {
+        if (limit || refusals >= 4) {
+          return throttle;
+        }
+        if (!readingFolder) {
+          return "IMAP connection failed";
+        }
+        if (active) {
+          finishUid(active, "Source download failed");
+        } else {
+          nextFolder("Unable to read folder");
+        }
+        continue;
       }
     } finally {
       signal.removeEventListener("abort", close);
       close();
+      cursor?.flush();
     }
     await clock.sleep(1000 * 2 ** retries++, signal);
   }

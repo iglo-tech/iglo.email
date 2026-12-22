@@ -297,7 +297,11 @@ export interface ImportJob {
   readonly duplicates: number;
   readonly failed: number;
   /** The first 100 messages that failed. */
-  readonly failures: ReadonlyArray<{ readonly folder: string; readonly uid: number }>;
+  readonly failures: ReadonlyArray<{
+    readonly folder: string;
+    readonly uid: number;
+    readonly reason: string;
+  }>;
   /** Why the job `failed`, one of a fixed set of texts. */
   readonly error: string;
   readonly created_at: string;
@@ -305,6 +309,7 @@ export interface ImportJob {
 }
 
 export interface ImportFolder {
+  readonly error?: string;
   readonly name: string;
   /** Null until the folder is opened. */
   readonly total: number | null;
