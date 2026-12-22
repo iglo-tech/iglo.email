@@ -251,6 +251,25 @@ test("several conversations are moved at once", async ({ page, server }) => {
   await expect.poll(() => folderOf(server, "acme-newsletter")).toBeUndefined();
 });
 
+test("deleting what is already gone doesn't claim to have deleted it", async ({ page, server }) => {
+  await openInbox(page, "/acme/inbox");
+  await row(page, "Issue 48").hover();
+  await row(page, "Issue 48").getByRole("button", { name: "Move to trash" }).click();
+  await expect.poll(() => folderOf(server, "acme-newsletter")).toBe("trash");
+  await page.getByRole("link", { name: "Trash" }).click();
+  await row(page, "Issue 48").getByRole("checkbox").click();
+  // Deleted on another device, and the answer says that nothing changed.
+  await page.route("**/threads", async (route) => {
+    if (route.request().method() === "DELETE") {
+      await route.fetch();
+    }
+    return route.continue();
+  });
+  await page.getByRole("button", { name: "Delete forever" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete forever" }).click();
+  await expect(page.getByText("Already deleted")).toBeVisible();
+});
+
 test("the keyboard does the daily work", async ({ page, server }) => {
   await openInbox(page, "/acme/inbox");
   await expect(row(page, "New website for Fjord Hotel")).toBeVisible();

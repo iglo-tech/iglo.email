@@ -29,6 +29,7 @@ export const keys = {
   threads: (list: ListRef) => ["threads", list.scope, list],
   thread: (slug: string, uuid: string) => ["thread", slug, uuid],
   unrouted: ["unrouted"],
+  waiting: ["waiting"],
   thisDevice: ["push-this-device"],
   devices: ["push-devices"],
   imports: (slug: string) => ["imports", slug],

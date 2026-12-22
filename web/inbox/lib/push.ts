@@ -138,6 +138,29 @@ export async function disablePush(record: PushSubscriptionRecord): Promise<void>
   await (await (await manager())?.getSubscription())?.unsubscribe();
 }
 
+/**
+ * Ends notifications in this browser alone. Pushes on their way there are lost, so a signed-out
+ * device shows no mail. The next start offers to turn them on again.
+ */
+export async function dropPush(): Promise<void> {
+  const push = supportsPush() ? await manager() : undefined;
+  const subscription = await push?.getSubscription();
+  forget(KNOWN);
+  if (subscription) {
+    await subscription.unsubscribe();
+    setPushHasEnded(true);
+  }
+}
+
+/** Ends notifications on this device, on the server first. Throws when that can't be done. */
+export async function leavePush(): Promise<void> {
+  const { record } = await syncPush();
+  if (record) {
+    await disablePush(record);
+    setPushHasEnded(true);
+  }
+}
+
 /** The count on the app's icon. */
 export function showBadge(count: number): void {
   if ("setAppBadge" in navigator) {

@@ -15,13 +15,14 @@ const sections: ReadonlyArray<{ id: string; label: string; content: () => ReactN
   { id: "mailboxes", label: "Mailboxes", content: MailboxSettings },
   { id: "notifications", label: "Notifications", content: NotificationSettings },
   { id: "import", label: "Import mail", content: ImportSettings },
-  { id: "unrouted", label: "Mail without a mailbox", content: UnroutedSettings },
+  { id: "unrouted", label: "Undelivered mail", content: UnroutedSettings },
 ];
 
 export function Settings() {
   const { pathname } = useLocation();
   const setSidebar = useUI((state) => state.setSidebar);
-  const unrouted = useSummary().data?.unrouted ?? 0;
+  const { unrouted = 0, waiting = 0 } = useSummary().data ?? {};
+  const undelivered = unrouted + waiting;
   const current = sections.find(({ id }) => pathname === settingsPath(id));
   if (!current) {
     return <Navigate to={settingsPath()} replace />;
@@ -58,8 +59,8 @@ export function Settings() {
               )}
             >
               {label}
-              {id === "unrouted" && unrouted > 0 && (
-                <span className="text-xs font-semibold tabular-nums">{unrouted}</span>
+              {id === "unrouted" && undelivered > 0 && (
+                <span className="text-xs font-semibold tabular-nums">{undelivered}</span>
               )}
             </Link>
           ))}

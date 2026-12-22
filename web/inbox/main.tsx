@@ -7,6 +7,7 @@ import "@/web/inbox/app.css";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { Shell } from "@/web/inbox/components/Shell";
 import { ApiError, onSignedOut } from "@/web/inbox/lib/api";
+import { dropPush } from "@/web/inbox/lib/push";
 import { useUI } from "@/web/inbox/state/ui";
 
 const client = new QueryClient({
@@ -22,7 +23,10 @@ const client = new QueryClient({
   },
 });
 
-onSignedOut(() => useUI.getState().setSignedOut());
+onSignedOut(() => {
+  useUI.getState().setSignedOut();
+  void dropPush();
+});
 
 createRoot(must(document.querySelector("#root"), "root element")).render(
   <QueryClientProvider client={client}>

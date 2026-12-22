@@ -30,6 +30,7 @@ import type {
   ThreadsPatch,
   UnroutedMessage,
   UnroutedRetry,
+  WaitingMessage,
 } from "@/inbox/types";
 
 const TIMEOUT_MS = 30_000;
@@ -224,6 +225,9 @@ export const api = {
   discardUnrouted: (id: number) =>
     request<undefined>("DELETE", `/api/instance/inbox/unrouted/${id}`),
 
+  waiting: () => get<Array<WaitingMessage>>("/api/instance/inbox/waiting"),
+  dismissWaiting: (id: number) => request<undefined>("DELETE", `/api/instance/inbox/waiting/${id}`),
+
   mailboxes: (slug: string) => get<Array<Mailbox>>(`${project(slug)}/mailboxes`),
   createMailbox: (slug: string, input: MailboxInput) =>
     request<Mailbox>("POST", `${project(slug)}/mailboxes`, input),
@@ -260,8 +264,8 @@ export const api = {
     request<Draft>("POST", `${project(slug)}/drafts`, input),
   updateDraft: (slug: string, uuid: string, input: DraftUpdate) =>
     request<Draft>("PUT", `${project(slug)}/drafts/${uuid}`, input),
-  deleteDraft: (slug: string, uuid: string) =>
-    request<undefined>("DELETE", `${project(slug)}/drafts/${uuid}`),
+  deleteDraft: (slug: string, uuid: string, seen: DraftSend) =>
+    request<undefined>("DELETE", `${project(slug)}/drafts/${uuid}`, seen),
   upload,
   removeAttachment: (slug: string, draft: string, attachment: string) =>
     request<undefined>("DELETE", `${project(slug)}/drafts/${draft}/attachments/${attachment}`),
@@ -277,6 +281,8 @@ export const api = {
   importJobs: (slug: string) => get<Array<ImportJob>>(`${project(slug)}/import/jobs`),
   cancelImport: (slug: string, uuid: string) =>
     request<ImportJob>("DELETE", `${project(slug)}/import/jobs/${uuid}`),
+
+  signOut: () => request<boolean>("POST", "/api/instance/logout"),
 
   pushKey: () => get<PushKey>("/api/instance/push/key"),
   pushDevices: () => get<Array<PushSubscriptionRecord>>("/api/instance/push/subscriptions"),

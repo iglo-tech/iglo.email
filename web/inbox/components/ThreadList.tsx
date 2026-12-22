@@ -47,7 +47,7 @@ import {
 } from "@/web/inbox/lib/queries";
 import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
 import { useCompose } from "@/web/inbox/state/compose";
-import { localDrafts } from "@/web/inbox/state/draft";
+import { localDrafts } from "@/web/inbox/state/draft-copies";
 import { uniqueRows, useTriage } from "@/web/inbox/state/triage";
 import { useUI } from "@/web/inbox/state/ui";
 
@@ -450,7 +450,9 @@ function DeviceDrafts({ list }: { readonly list: ListRef }) {
           {draft.subject || "(no subject)"}
         </span>
         <span className="block text-kumo-subtle">
-          Only on this device so far. Open it to save it.
+          {draft.isNew
+            ? "Only on this device so far. Open it to save it."
+            : "The last changes are only on this device. Open it to save them."}
         </span>
       </span>
       <time className="shrink-0 text-xs text-kumo-subtle">{listDate(draft.changed_at)}</time>

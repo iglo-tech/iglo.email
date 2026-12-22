@@ -61,7 +61,7 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
   const [host, setHost] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [hasArchive, setArchive] = useState(true);
+  const [port, setPort] = useState("993");
   const [hasSpam, setSpam] = useState(false);
   const [hasDrafts, setDrafts] = useState(false);
   const [isBusy, setBusy] = useState(false);
@@ -75,8 +75,12 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       setProblem("Fill in the server, the user name and the password.");
       return;
     }
+    const isOther = provider === "other";
+    if (isOther && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65_535)) {
+      setProblem("The port is a number from 1 to 65535. Most servers use 993.");
+      return;
+    }
     const include: ImapImportInput["include"] = [
-      ...(provider === "gmail" && hasArchive ? (["all_mail"] as const) : []),
       ...(hasSpam ? (["junk"] as const) : []),
       ...(hasDrafts ? (["drafts"] as const) : []),
     ];
@@ -86,6 +90,7 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       await api.startImport(slug, {
         mailbox,
         host: server,
+        port: isOther ? Number(port) : undefined,
         username: username.trim(),
         password,
         include,
@@ -126,7 +131,7 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
           items={Object.fromEntries(mailboxes.map((item) => [item.value, item.mailbox.address]))}
         />
         {provider === "other" && (
-          <div className="md:col-span-2">
+          <div className="grid gap-5 md:col-span-2 md:grid-cols-[1fr_8rem]">
             <Input
               label="IMAP server"
               placeholder="imap.example.com"
@@ -135,6 +140,14 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
               className="w-full max-md:h-11"
               value={host}
               onChange={(event) => setHost(event.target.value)}
+            />
+            <Input
+              label="Port"
+              inputMode="numeric"
+              autoComplete="off"
+              className="w-full max-md:h-11"
+              value={port}
+              onChange={(event) => setPort(event.target.value.trim())}
             />
           </div>
         )}
@@ -158,13 +171,6 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       </div>
       <fieldset className="flex flex-col items-start gap-3 max-md:gap-0">
         <legend className="mb-3 max-md:mb-1 text-sm font-medium">Also import</legend>
-        {provider === "gmail" && (
-          <Checkbox
-            label={`Archived mail (Gmail's "All Mail")`}
-            checked={hasArchive}
-            onCheckedChange={(on) => setArchive(on)}
-          />
-        )}
         <Checkbox label="Spam" checked={hasSpam} onCheckedChange={(on) => setSpam(on)} />
         <Checkbox label="Drafts" checked={hasDrafts} onCheckedChange={(on) => setDrafts(on)} />
       </fieldset>
@@ -244,6 +250,17 @@ function JobCard({
           {plural(job.imported, "message")} imported
           {job.duplicates > 0 && `, ${job.duplicates.toLocaleString()} already here`}
           {job.finished_at && ` · ${messageDate(job.finished_at)}`}
+        </p>
+      )}
+      {job.skipped_folders.length > 0 && (
+        <p className="mt-1 break-words text-kumo-subtle">
+          Not imported: {job.skipped_folders.join(", ")}.
+        </p>
+      )}
+      {job.skipped > 0 && (
+        <p className="mt-1 text-kumo-subtle">
+          {plural(job.skipped, "message")} in All Mail left out: deleted mail, or spam and drafts
+          you didn't choose.
         </p>
       )}
       {job.status === "failed" && <p className="mt-1 text-kumo-danger">{job.error}</p>}

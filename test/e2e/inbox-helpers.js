@@ -97,4 +97,45 @@ export async function hold(
   return { isAsked: asked.promise, release: released.resolve };
 }
 
+export const outbound = async (server, subject) =>
+  (await server.mock("messages", { slug: "acme" })).filter((item) => item.subject === subject);
+export const saved = (panel) => expect(panel.getByTestId("save-state")).toHaveText("Draft saved");
+
+export async function startMessage(page, subject, to = "ida@fjord.example") {
+  await openInbox(page, "/acme/inbox");
+  await page.getByRole("button", { name: "Compose" }).click();
+  const panel = composer(page);
+  await addRecipient(panel, "To", to);
+  await panel.getByRole("textbox", { name: "Subject" }).fill(subject);
+  const body = panel.getByRole("textbox", { name: "Message" });
+  await body.click();
+  await page.keyboard.type("Hello Ida");
+  return panel;
+}
+
+export const opens = {
+  "a new message": async (page) => {
+    await openInbox(page, "/acme/inbox");
+    await page.getByRole("button", { name: "Compose" }).click();
+    return composer(page);
+  },
+  "a reply": async (page) => {
+    await openInbox(page, "/acme/t/acme-redesign");
+    await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
+    return composer(page, "Reply");
+  },
+  "a forward": async (page) => {
+    await openInbox(page, "/acme/t/acme-redesign");
+    await conversation(page).getByRole("button", { name: "Forward" }).click();
+    return composer(page, "Forward");
+  },
+};
+
+export const withMethod = (method) => (request) => request.method() === method;
+export const broken = (route) =>
+  route.fulfill({ status: 500, json: { message: "The server had a problem", code: "" } });
+export const oneFile = [
+  { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("a plan") },
+];
+
 export { expect };

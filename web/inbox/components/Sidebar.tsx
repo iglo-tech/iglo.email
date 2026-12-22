@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
+import { SignOut } from "@/web/inbox/components/SignOut";
 import { Button, cn } from "@cloudflare/kumo";
 import {
   ArchiveIcon,
@@ -84,6 +85,7 @@ export function Sidebar() {
   const { list, thread } = usePlace();
   const { projects } = useProjects();
   const summary = useSummary().data;
+  const undelivered = (summary?.unrouted ?? 0) + (summary?.waiting ?? 0);
   const { startNew } = useCompose();
   const setHelp = useUI((state) => state.setHelp);
   const setSidebar = useUI((state) => state.setSidebar);
@@ -169,12 +171,12 @@ export function Sidebar() {
         </ul>
       </nav>
       <div className="space-y-0.5 border-t border-kumo-line p-2">
-        {Boolean(summary?.unrouted) && (
+        {undelivered > 0 && (
           <Item
             to={settingsPath("unrouted")}
             icon={AtIcon}
-            label="Mail without a mailbox"
-            count={summary?.unrouted ?? 0}
+            label="Undelivered mail"
+            count={undelivered}
             isCurrent={pathname === settingsPath("unrouted")}
           />
         )}
@@ -196,6 +198,7 @@ export function Sidebar() {
           <span className="flex-1 text-left">Keyboard shortcuts</span>
           <kbd className="font-sans text-xs text-kumo-subtle">?</kbd>
         </button>
+        <SignOut />
       </div>
     </div>
   );

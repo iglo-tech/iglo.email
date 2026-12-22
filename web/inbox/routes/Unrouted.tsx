@@ -2,24 +2,107 @@ import { Button, useKumoToastManager } from "@cloudflare/kumo";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
-import type { UnroutedMessage } from "@/inbox/types";
+import type { UnroutedMessage, WaitingMessage } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
 import { formatAddress } from "@/web/inbox/lib/addresses";
 import { api, errorText } from "@/web/inbox/lib/api";
-import { messageDate, plural } from "@/web/inbox/lib/format";
+import { messageDate } from "@/web/inbox/lib/format";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { keys, useSummary } from "@/web/inbox/lib/queries";
+
+/** Mail that reached the server over ten minutes ago, or failed, and is in no mailbox yet. */
+function WaitingMail() {
+  const client = useQueryClient();
+  const toasts = useKumoToastManager();
+  const count = useSummary().data?.waiting ?? 0;
+  const waiting = useQuery({
+    queryKey: [...keys.waiting, count],
+    queryFn: api.waiting,
+    enabled: count > 0,
+  });
+  const [doomed, setDoomed] = useState<WaitingMessage | null>(null);
+  if (count === 0) {
+    return null;
+  }
+  const dismiss = async (message: WaitingMessage) => {
+    try {
+      await api.dismissWaiting(message.id);
+      toasts.add({ title: "Dismissed" });
+    } catch (error) {
+      toasts.add({ title: "That didn't work", description: errorText(error), variant: "error" });
+    }
+    await Promise.all([
+      client.invalidateQueries({ queryKey: keys.waiting }),
+      client.invalidateQueries({ queryKey: keys.summary }),
+    ]);
+  };
+  return (
+    <section className="mb-10" aria-labelledby="late-mail">
+      <h2 id="late-mail" className="mb-1 text-base font-semibold">
+        Late mail
+      </h2>
+      <p className="mb-4 text-sm text-kumo-subtle">
+        This mail reached the server, but couldn't be delivered yet. It's tried again by itself. The
+        ID helps you find the message in Amazon S3.
+      </p>
+      {waiting.isPending ? (
+        <Loading label="Loading" />
+      ) : waiting.isError ? (
+        <LoadError error={waiting.error} onRetry={() => void waiting.refetch()} />
+      ) : (
+        <ul className="divide-y divide-kumo-line rounded-lg border border-kumo-line">
+          {waiting.data.map((message) => (
+            <li key={message.id} className="px-4 py-3 text-sm">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="min-w-0 break-words font-medium">{message.reason}</p>
+                <time className="shrink-0 text-xs text-kumo-subtle">
+                  {messageDate(message.received_at)}
+                </time>
+              </div>
+              <div className="mt-1 flex items-center justify-between gap-3">
+                <p className="min-w-0 break-all text-xs text-kumo-subtle">ID {message.ses_id}</p>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="max-md:h-11"
+                  onClick={() => setDoomed(message)}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <ConfirmDialog
+        isOpen={doomed !== null}
+        title="Stop trying to deliver this?"
+        confirm="Dismiss"
+        isDestructive
+        onClose={() => setDoomed(null)}
+        onConfirm={async () => {
+          if (doomed) {
+            await dismiss(doomed);
+          }
+        }}
+      >
+        {doomed?.delete_from_s3
+          ? "It isn't a mail message, so it's deleted from Amazon S3 too. You can't get it back."
+          : "It won't reach a mailbox. The original stays in Amazon S3."}
+      </ConfirmDialog>
+    </section>
+  );
+}
 
 export function UnroutedSettings() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
-  const waiting = useSummary().data?.waiting ?? 0;
   const unrouted = useQuery({ queryKey: keys.unrouted, queryFn: api.unrouted });
   const [doomed, setDoomed] = useState<UnroutedMessage | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
 
-  const change = async (message: UnroutedMessage, run: () => Promise<string>) => {
+  const change = async (message: { readonly id: number }, run: () => Promise<string>) => {
     setBusy(message.id);
     try {
       toasts.add({ title: await run() });
@@ -35,16 +118,12 @@ export function UnroutedSettings() {
 
   return (
     <div>
+      <WaitingMail />
+      <h2 className="mb-1 text-base font-semibold">Mail without a mailbox</h2>
       <p className="mb-5 text-sm text-kumo-subtle">
         This mail reached the server, but no mailbox takes the address it was sent to. Add the
         address and it's delivered by itself.
       </p>
-      {waiting > 0 && (
-        <p className="mb-5 text-sm text-kumo-subtle" role="status">
-          {plural(waiting, "more message")} {waiting === 1 ? "is" : "are"} being delivered right
-          now.
-        </p>
-      )}
       {unrouted.isPending ? (
         <Loading label="Loading" />
       ) : unrouted.isError ? (

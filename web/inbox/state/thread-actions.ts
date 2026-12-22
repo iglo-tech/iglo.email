@@ -25,10 +25,11 @@ function grouped<K extends string>(
   return groups;
 }
 
+/** Answers how many conversations the server changed. */
 async function eachBatch(
   rows: ReadonlyArray<ProjectThread>,
   send: (slug: string, uuids: Array<string>) => Promise<ThreadsChanged>,
-): Promise<void> {
+): Promise<number> {
   const calls: Array<Promise<ThreadsChanged>> = [];
   for (const [slug, group] of grouped(rows, (row) => row.project)) {
     const uuids = [...new Set(group.map((row) => row.uuid))];
@@ -36,7 +37,7 @@ async function eachBatch(
       calls.push(send(slug, uuids.slice(index, index + BATCH)));
     }
   }
-  await Promise.all(calls);
+  return (await Promise.all(calls)).reduce((sum, { changed }) => sum + changed, 0);
 }
 
 const patchOf = (change: RowChange): Omit<ThreadsPatch, "uuids"> => ({
@@ -83,7 +84,7 @@ export function useThreadActions() {
   const run = async (
     rows: ReadonlyArray<ProjectThread>,
     change: RowChange | "remove",
-    send: () => Promise<void>,
+    send: () => Promise<number>,
     onShown?: (restore: () => void) => void,
   ): Promise<boolean> => {
     await Promise.all([
@@ -163,15 +164,19 @@ export function useThreadActions() {
     star: (rows: ReadonlyArray<ProjectThread>, on: boolean) => apply(rows, { is_starred: on }),
     markRead: (rows: ReadonlyArray<ProjectThread>, read: boolean) => apply(rows, { read }),
     deleteForever: async (rows: ReadonlyArray<ProjectThread>) => {
-      const done = await run(rows, "remove", () =>
-        eachBatch(rows, (slug, uuids) => api.deleteThreads(slug, uuids)),
-      );
+      let count = 0;
+      const done = await run(rows, "remove", async () => {
+        count = await eachBatch(rows, (slug, uuids) => api.deleteThreads(slug, uuids));
+        return count;
+      });
       if (done) {
         toasts.add({
           title:
-            rows.length === 1
-              ? "Conversation deleted"
-              : `${plural(rows.length, "conversation")} deleted`,
+            count === 0
+              ? "Already deleted"
+              : count === 1
+                ? "Conversation deleted"
+                : `${plural(count, "conversation")} deleted`,
         });
       }
     },

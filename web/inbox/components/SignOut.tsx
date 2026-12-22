@@ -1,0 +1,60 @@
+import { useKumoToastManager } from "@cloudflare/kumo";
+import { SignOutIcon } from "@phosphor-icons/react";
+import { useState } from "react";
+import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
+import { api, errorText, hasStatus } from "@/web/inbox/lib/api";
+import { dropPush, leavePush } from "@/web/inbox/lib/push";
+
+/** Ends this device's notifications before the session, so a signed-out phone shows no mail. */
+export function SignOut() {
+  const toasts = useKumoToastManager();
+  const [isBusy, setBusy] = useState(false);
+  const [isAsking, setAsking] = useState(false);
+
+  const signOut = async (endPush: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await endPush();
+    } catch (error) {
+      // After a 401 the app already says that the session is over.
+      setAsking(!hasStatus(error, 401));
+      setBusy(false);
+      return;
+    }
+    try {
+      await api.signOut();
+      location.assign(`/admin/instance/login?next=${encodeURIComponent("/inbox/")}`);
+    } catch (error) {
+      toasts.add({
+        title: "You're still signed in",
+        description: errorText(error),
+        variant: "error",
+      });
+    }
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        disabled={isBusy}
+        className="flex h-9 w-full items-center gap-3 rounded-md px-3 text-sm text-kumo-strong hover:bg-kumo-tint max-md:h-11"
+        onClick={() => void signOut(leavePush)}
+      >
+        <SignOutIcon size={18} aria-hidden />
+        {isBusy ? "Signing out…" : "Sign out"}
+      </button>
+      <ConfirmDialog
+        isOpen={isAsking}
+        title="Sign out anyway?"
+        confirm="Sign out anyway"
+        onClose={() => setAsking(false)}
+        onConfirm={() => signOut(dropPush)}
+      >
+        The server couldn't be told to stop notifications to this device. They're turned off in this
+        browser instead, and the device may stay in your list for a while.
+      </ConfirmDialog>
+    </>
+  );
+}

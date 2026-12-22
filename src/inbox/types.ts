@@ -242,8 +242,8 @@ export interface DraftUpdate extends DraftFields {
 }
 
 /**
- * POST /drafts/:uuid/send: exactly what the user saw. 409 and nothing sent when the draft's revision
- * or its set of attachments differs. Once the draft is no longer a draft, a repeated call answers
+ * POST /drafts/:uuid/send and DELETE /drafts/:uuid: exactly what the user saw. 409, and nothing sent
+ * or deleted, when the draft's revision or its set of attachments differs. Once the draft is no longer a draft, a repeated send answers
  * the message in its current state, whatever the body says, and never sends again.
  */
 export interface DraftSend {
@@ -266,7 +266,7 @@ export interface Draft extends DraftFields {
 
 // GET /contacts?q=&mailbox=&limit= answers Address[], most recent first
 
-// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest first),
+// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest 20 first),
 // GET /import/jobs/:uuid, DELETE /import/jobs/:uuid (cancels, answers the job)
 
 export interface ImapImportInput {
@@ -278,7 +278,7 @@ export interface ImapImportInput {
   readonly username: string;
   readonly password: string;
   /** Folders that are skipped by default. */
-  readonly include?: ReadonlyArray<"junk" | "drafts" | "all_mail">;
+  readonly include?: ReadonlyArray<"junk" | "drafts">;
 }
 
 export interface ImportJob {
@@ -288,6 +288,10 @@ export interface ImportJob {
   readonly host: string;
   readonly username: string;
   readonly folders: ReadonlyArray<ImportFolder>;
+  /** Selectable folders excluded by the import options. */
+  readonly skipped_folders: ReadonlyArray<string>;
+  /** Excluded messages in All Mail, counted in processed. */
+  readonly skipped: number;
   readonly imported: number;
   /** Already here, so left alone. */
   readonly duplicates: number;
@@ -304,7 +308,7 @@ export interface ImportFolder {
   readonly name: string;
   /** Null until the folder is opened. */
   readonly total: number | null;
-  /** Imported, duplicate and failed together. */
+  /** Imported, duplicate, skipped and failed together. */
   readonly processed: number;
 }
 
@@ -346,6 +350,16 @@ export interface UnroutedMessage {
   /** Only the recipients no mailbox takes. */
   readonly recipients: ReadonlyArray<string>;
   readonly received_at: string;
+}
+
+// GET /api/instance/inbox/waiting, DELETE …/waiting/:id (stop trying, 204).
+export interface WaitingMessage {
+  readonly id: number;
+  readonly ses_id: string;
+  readonly received_at: string;
+  readonly reason: string;
+  /** True only when dismissal explicitly discards a headerless object from S3. */
+  readonly delete_from_s3: boolean;
 }
 
 export interface UnroutedRetry {

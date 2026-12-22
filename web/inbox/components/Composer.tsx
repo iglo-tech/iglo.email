@@ -9,7 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { EditorContent } from "@tiptap/react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
-import type { Attachment, Draft, DraftFields, Message } from "@/inbox/types";
+import type { Draft, DraftFields, Message } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { DraftFiles } from "@/web/inbox/components/Attachments";
 import { IconButton } from "@/web/inbox/components/IconButton";
@@ -17,7 +17,6 @@ import { RecipientInput } from "@/web/inbox/components/RecipientInput";
 import type { RecipientField } from "@/web/inbox/components/RecipientInput";
 import { FormattingToolbar, useRichText } from "@/web/inbox/components/RichText";
 import { isAddress } from "@/web/inbox/lib/addresses";
-import { errorText } from "@/web/inbox/lib/api";
 import { textOf } from "@/web/inbox/lib/html";
 import { usePlace } from "@/web/inbox/lib/navigation";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
@@ -25,8 +24,8 @@ import { invalidateProject, useProjects } from "@/web/inbox/lib/queries";
 import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
 import { replaceSignature } from "@/web/inbox/lib/signature";
 import { rememberSender } from "@/web/inbox/state/compose";
-import { forgetSession, openDraft, startDraft } from "@/web/inbox/state/draft";
-import type { DraftSession, DraftState } from "@/web/inbox/state/draft";
+import { openDraft } from "@/web/inbox/state/draft";
+import type { Closed, DraftSession, DraftState } from "@/web/inbox/state/draft";
 
 const MAX_RECIPIENTS = 50;
 
@@ -46,6 +45,31 @@ function titleOf(state: DraftState): string {
   return state.replyTo ? "Reply" : "New message";
 }
 
+function closedText({ isSaved, lost }: Exclude<Closed, string>, isKept: boolean) {
+  if (lost.length > 0) {
+    return {
+      title: `Not attached: ${lost.join(", ")}`,
+      description: isSaved
+        ? "The rest of your draft is saved."
+        : "The rest of your draft isn't saved yet.",
+      variant: "error" as const,
+    };
+  }
+  if (isSaved) {
+    return { title: "Draft saved" };
+  }
+  return isKept
+    ? {
+        title: "Draft kept on this device",
+        description: "It will be saved when you're connected again.",
+      }
+    : {
+        title: "Draft not saved yet",
+        description:
+          "This device has no room left. Keep this window open until you're connected again.",
+      };
+}
+
 /** Opens the draft named in the URL and keeps it when the composer goes away, however that happens. */
 export function Composer({
   draft,
@@ -62,29 +86,19 @@ export function Composer({
     const opened = openDraft({ slug, uuid });
     // oxlint-disable-next-line react/set-state-in-effect -- opening takes a lock and loads, so it can't happen while rendering
     setSession(opened);
-    const keep = () => opened.keepLocally();
-    const warn = (event: BeforeUnloadEvent) => {
-      opened.keepLocally();
-      if (opened.isAtRisk()) {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener("pagehide", keep);
-    window.addEventListener("beforeunload", warn);
     return () => {
-      window.removeEventListener("pagehide", keep);
-      window.removeEventListener("beforeunload", warn);
-      forgetSession(opened);
+      const { uploads } = opened.state();
+      if (uploads.some((upload) => !upload.error)) {
+        toasts.add({ title: "Finishing the upload…", description: "Your draft is kept." });
+      }
       void opened.close().then((result) => {
-        if (result === "saved") {
-          toasts.add({ title: "Draft saved" });
-        } else if (result === "local") {
+        if (result === "changed") {
           toasts.add({
-            title: opened.state().isKept ? "Draft kept on this device" : "Draft not saved yet",
-            description: opened.state().isKept
-              ? "It will be saved when you're connected again."
-              : "This device has no room left. Keep this window open until you're connected again.",
+            title: "Draft kept",
+            description: "It was changed in another window.",
           });
+        } else if (result !== "nothing") {
+          toasts.add(closedText(result, opened.state().isKept));
         }
         void invalidateProject(client, slug);
       });
@@ -222,6 +236,9 @@ function SenderSelect({
   );
 }
 
+const nameOfProject = (projects: ReadonlyArray<ProjectMailboxes>, slug: string) =>
+  projects.find((project) => project.slug === slug)?.name ?? slug;
+
 const signatureOf = (projects: ReadonlyArray<ProjectMailboxes>, slug: string, mailbox: string) =>
   projects.find((project) => project.slug === slug)?.mailboxes.find((item) => item.uuid === mailbox)
     ?.signature_html;
@@ -241,7 +258,8 @@ function ComposerForm({
   const toasts = useKumoToastManager();
   const place = usePlace();
   const { slug } = session.ref;
-  const { fields, conflict, isSending } = state;
+  const { fields, conflict, isSending, missing } = state;
+  const isLocked = isSending || state.isMoving;
   const [isCopyShown, setCopyShown] = useState(fields.cc.length + fields.bcc.length > 0);
   const [question, setQuestion] = useState<"discard" | "subject" | null>(null);
   const [problem, setProblem] = useState("");
@@ -264,8 +282,8 @@ function ComposerForm({
     onFiles: (files) => session.addFiles(files),
   });
   useEffect(() => {
-    editor.setEditable(!isSending, false);
-  }, [editor, isSending]);
+    editor.setEditable(!isLocked, false);
+  }, [editor, isLocked]);
 
   useEffect(() => {
     if (blocked.times > 0) {
@@ -283,31 +301,41 @@ function ComposerForm({
     session.change(next);
   };
 
-  const changeSender = (nextSlug: string, mailbox: string, from: string) => {
+  const changeSender = async (nextSlug: string, mailbox: string, from: string) => {
+    const signature = signatureOf(projects, slug, fields.mailbox) ?? "";
     const next = signatureOf(projects, nextSlug, mailbox);
-    if (
-      mailbox !== fields.mailbox &&
-      next !== undefined &&
-      !replaceSignature(editor, signatureOf(projects, slug, fields.mailbox) ?? "", next)
-    ) {
+    const isNew = mailbox !== fields.mailbox && next !== undefined;
+    const isReplaced = isNew && replaceSignature(editor, signature, next);
+    if (nextSlug === slug) {
+      change({ mailbox, from });
+    } else {
+      setProblem("");
+      const moved = await session.move(nextSlug, { mailbox, from });
+      if (!moved) {
+        if (isReplaced) {
+          replaceSignature(editor, next, signature);
+        }
+        block();
+        return;
+      }
+      if (moved.isSourceKept) {
+        toasts.add({
+          title: "There are two drafts now",
+          description: `The one in ${nameOfProject(projects, slug)} was changed elsewhere or couldn't be reached, so it wasn't deleted.`,
+          variant: "warning",
+        });
+      }
+      place.openCompose(moved.draft);
+      void invalidateProject(client, slug);
+      void invalidateProject(client, nextSlug);
+    }
+    rememberSender(nextSlug, from);
+    if (isNew && !isReplaced) {
       toasts.add({
         title: "Check your signature",
         description: "You changed it, so it stayed as it was.",
       });
     }
-    rememberSender(nextSlug, from);
-    if (nextSlug === slug) {
-      change({ mailbox, from });
-      return;
-    }
-    // Each project keeps its own drafts, so this one starts again over there.
-    const moved = startDraft(
-      nextSlug,
-      { ...session.state().fields, mailbox, from },
-      { touched: !session.isUntouched() },
-    );
-    void session.discard().catch(() => undefined);
-    place.openCompose(moved);
   };
 
   const send = async () => {
@@ -376,7 +404,9 @@ function ComposerForm({
       .find(({ person }) => person);
 
   const trySend = () => {
-    if (conflict) {
+    // Not from `state`: a button may have just answered one of them.
+    const now = session.state();
+    if (now.conflict || now.missing.length > 0) {
       block();
       return;
     }
@@ -408,13 +438,32 @@ function ComposerForm({
     }
   };
 
+  const deleteDraft = async () => {
+    const result = await session.discard();
+    if (!result) {
+      block();
+      return;
+    }
+    place.closeCompose();
+    if (result === "gone") {
+      toasts.add({
+        title: "This was no longer a draft",
+        description: "It was deleted before, or it was sent. Look in Sent to be sure.",
+        variant: "warning",
+      });
+    } else if (!session.isUntouched()) {
+      toasts.add({ title: "Draft deleted" });
+    }
+    await invalidateProject(client, slug);
+  };
+
   const discard = () => {
+    session.see();
     const hasNothing =
       session.isUntouched() ||
       (!fields.subject && fields.to.length === 0 && textOf(fields.html).length === 0);
-    if (hasNothing && state.attachments.length === 0) {
-      void session.discard().catch(() => undefined);
-      place.closeCompose();
+    if (hasNothing && !conflict && state.attachments.length + state.uploads.length === 0) {
+      void deleteDraft();
     } else {
       setQuestion("discard");
     }
@@ -434,23 +483,25 @@ function ComposerForm({
   const isEmpty = session.isUntouched() && state.save === "saved";
   const status = isSending
     ? "Sending…"
-    : conflict || shownProblem
-      ? blocked.times > 0
-        ? "Not sent"
-        : conflict || state.save === "refused"
-          ? "Not saved"
-          : "Needs your attention"
-      : isEmpty
-        ? ""
-        : state.save === "offline" && !state.isKept
-          ? "Offline. Not saved"
-          : saveText[state.save];
+    : state.isMoving
+      ? "Moving…"
+      : conflict || shownProblem || missing.length > 0
+        ? blocked.times > 0
+          ? "Not sent"
+          : conflict || state.save === "refused"
+            ? "Not saved"
+            : "Needs your attention"
+        : isEmpty
+          ? ""
+          : state.save === "offline" && !state.isKept
+            ? "Offline. Not saved"
+            : saveText[state.save];
   const sendButton = (className: string) => (
     <Button
       variant="primary"
       icon={PaperPlaneTiltIcon}
       loading={isSending}
-      disabled={isSending}
+      disabled={isLocked}
       className={className}
       onClick={trySend}
     >
@@ -491,7 +542,7 @@ function ComposerForm({
           label="Close and keep the draft"
           icon={XIcon}
           className="md:order-last"
-          disabled={isSending}
+          disabled={isLocked}
           onClick={place.closeCompose}
         />
         <div className="min-w-0 flex-1 md:flex md:items-baseline md:gap-3">
@@ -509,7 +560,7 @@ function ComposerForm({
           !isInline && "overflow-y-auto overscroll-contain",
         )}
       >
-        {(conflict || shownProblem) && (
+        {(conflict || shownProblem || missing.length > 0) && (
           <div
             ref={notices}
             role="group"
@@ -519,6 +570,32 @@ function ComposerForm({
           >
             {conflict && (
               <ConflictBanner session={session} state={state} onMoved={place.openCompose} />
+            )}
+            {!conflict && missing.length > 0 && (
+              <div className="px-4 pt-3 md:px-6" role="alert">
+                <Banner
+                  variant="alert"
+                  title="Files are missing from this draft"
+                  description={
+                    <div>
+                      The deleted draft had: {missing.join(", ")}. Attach them again, or go on
+                      without them.
+                      <div className="mt-2">
+                        <Button
+                          size="sm"
+                          className="max-md:h-11"
+                          onClick={() => {
+                            session.goWithoutMissing();
+                            trySend();
+                          }}
+                        >
+                          Send without these files
+                        </Button>
+                      </div>
+                    </div>
+                  }
+                />
+              </div>
             )}
             {shownProblem && (
               <div className="px-4 pt-3 md:px-6" role="alert">
@@ -532,13 +609,13 @@ function ComposerForm({
             This device has no room left for a copy, so your draft is only kept on the server.
           </p>
         )}
-        <fieldset disabled={isSending} className="contents">
+        <fieldset disabled={isLocked} className="contents">
           <legend className="sr-only">Message details</legend>
           <SenderSelect
             session={session}
             state={state}
             projects={projects}
-            onChange={changeSender}
+            onChange={(...sender) => void changeSender(...sender)}
           />
           <RecipientInput
             ref={toField}
@@ -619,7 +696,7 @@ function ComposerForm({
           side="top"
           label="Delete draft"
           icon={TrashIcon}
-          disabled={isSending}
+          disabled={isLocked}
           className="max-md:mr-2"
           onClick={discard}
         />
@@ -647,27 +724,7 @@ function ComposerForm({
         confirm="Delete draft"
         isDestructive
         onClose={() => setQuestion(null)}
-        onConfirm={async () => {
-          try {
-            const wasDraft = await session.discard();
-            toasts.add(
-              wasDraft
-                ? { title: "Draft deleted" }
-                : {
-                    title: "This was no longer a draft",
-                    description: "It was deleted before, or it was sent. Look in Sent to be sure.",
-                    variant: "warning",
-                  },
-            );
-          } catch (error) {
-            toasts.add({
-              title: "The draft wasn't deleted",
-              description: errorText(error),
-              variant: "error",
-            });
-          }
-          place.closeCompose();
-        }}
+        onConfirm={deleteDraft}
       >
         You can't get it back.
       </ConfirmDialog>
@@ -686,8 +743,6 @@ function ComposerForm({
 
 const names = (list: ReadonlyArray<string>) => list.join(", ") || "none";
 const addresses = (people: DraftFields["to"]) => names(people.map((person) => person.address));
-const fileIds = (files: ReadonlyArray<Attachment>) =>
-  names(files.map((file) => file.uuid).toSorted());
 
 const recipientFields = [
   { field: "to", label: "To" },
@@ -696,16 +751,13 @@ const recipientFields = [
 ] as const;
 
 /** What else the other version has different, beside its text. */
-const differences = ({ fields, attachments }: DraftState, theirs: Draft): Array<string> => [
+const differences = ({ fields }: DraftState, theirs: Draft): Array<string> => [
   ...(fields.from === theirs.from ? [] : [`From: ${theirs.from}`]),
   ...recipientFields.flatMap(({ field, label }) =>
     addresses(fields[field]) === addresses(theirs[field])
       ? []
       : [`${label}: ${addresses(theirs[field])}`],
   ),
-  ...(fileIds(attachments) === fileIds(theirs.attachments)
-    ? []
-    : [`Files: ${names(theirs.attachments.map((file) => file.filename))}`]),
 ];
 
 function ConflictBanner({
@@ -732,8 +784,8 @@ function ConflictBanner({
         description={
           <div>
             {isGone
-              ? "What you wrote here is safe. Keep it as a new draft, or close it."
-              : "Choose which version to keep. The other one is lost."}
+              ? "What you wrote is still here. A new draft keeps the text, but not the files."
+              : "Choose which text to keep. The other one is lost. Files stay as they are."}
             {theirs && (
               <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
                 <strong className="block">{theirs.subject || "(no subject)"}</strong>
@@ -751,16 +803,7 @@ function ConflictBanner({
                   <Button
                     size="sm"
                     className="max-md:h-11"
-                    onClick={() => {
-                      const copy = startDraft(session.ref.slug, state.fields, {
-                        touched: true,
-                        replyTo: state.replyTo ?? undefined,
-                        forward: state.forward ?? undefined,
-                        files: session.files(),
-                      });
-                      void session.discard().catch(() => undefined);
-                      onMoved(copy);
-                    }}
+                    onClick={() => onMoved(session.keepText())}
                   >
                     Keep as a new draft
                   </Button>
@@ -769,11 +812,11 @@ function ConflictBanner({
                     variant="ghost"
                     className="max-md:h-11"
                     onClick={() => {
-                      void session.discard().catch(() => undefined);
+                      session.dropText();
                       closeCompose();
                     }}
                   >
-                    Close
+                    Delete what I wrote
                   </Button>
                 </>
               ) : (

@@ -28,6 +28,7 @@ import type {
   ThreadsPatch,
   ThreadSummary,
   UnroutedMessage,
+  WaitingMessage,
   View,
 } from "@/inbox/types";
 import { inboxFile, inboxPage } from "@/server/inbox-app";
@@ -442,6 +443,17 @@ const unreadIn = (project: StoredProject, mailbox?: string) =>
       summarize(project, thread).unread_count > 0,
   );
 
+/** What a send and a deletion have in common: only the draft the writer saw. */
+const checkSeen = (draft: StoredMessage, seen: DraftSend) => {
+  const files = new Set(draft.files.map((item) => item.uuid));
+  if (
+    seen.revision !== draft.revision ||
+    files.symmetricDifference(new Set(seen.attachments)).size > 0
+  ) {
+    throw new Refusal(409, "The draft was changed elsewhere", "conflict");
+  }
+};
+
 const wireDraft = (message: StoredMessage): Draft => ({
   uuid: message.uuid,
   thread_uuid: message.threadUuid,
@@ -536,7 +548,8 @@ const advance = (job: ImportJob): ImportJob => {
   return {
     ...job,
     folders,
-    imported: Math.max(0, processed - Math.min(processed, 12) - (processed > 600 ? 2 : 0)),
+    skipped: processed > 600 ? 3 : 0,
+    imported: Math.max(0, processed - Math.min(processed, 12) - (processed > 600 ? 5 : 0)),
     duplicates: Math.min(processed, 12),
     failed: processed > 600 ? 2 : 0,
     failures:
@@ -637,6 +650,7 @@ export function startMockServer(port = 0) {
     recipients: message.recipients,
     received_at: new Date(start - message.ago * 60_000).toISOString(),
   }));
+  let waiting: Array<WaitingMessage> = [];
   let devices: Array<PushSubscriptionRecord & { endpoint: string }> = [
     {
       uuid: crypto.randomUUID(),
@@ -785,15 +799,16 @@ export function startMockServer(port = 0) {
       }
       case "DELETE threads": {
         const { uuids } = await json<{ uuids: Array<string> }>();
-        for (const id of uuids) {
+        const known = uuids.filter((id) => project.threads.has(id));
+        for (const id of known) {
           const folder = project.threads.get(id)?.folder;
           if (folder !== "trash" && folder !== "spam") {
-            throw new Refusal(400, "Only mail in trash or spam can be deleted forever");
+            throw new Refusal(409, "Only mail in trash or spam can be deleted forever");
           }
           project.threads.delete(id);
         }
         changed(project);
-        return { changed: uuids.length };
+        return { changed: known.length };
       }
       case "GET messages": {
         const message = messageOf(project, uuid);
@@ -883,6 +898,7 @@ export function startMockServer(port = 0) {
           draft.files = draft.files.filter((item) => item.uuid !== child);
           return undefined;
         }
+        checkSeen(draft, await json<DraftSend>());
         project.messages.delete(uuid);
         for (const message of project.messages.values()) {
           if (message.resendDraft === uuid) {
@@ -917,14 +933,7 @@ export function startMockServer(port = 0) {
         }
         const message = messageOf(project, uuid);
         if (message.status === "draft") {
-          const seen = await json<DraftSend>();
-          const files = new Set(message.files.map((item) => item.uuid));
-          if (
-            seen.revision !== message.revision ||
-            files.symmetricDifference(new Set(seen.attachments)).size > 0
-          ) {
-            throw new Refusal(409, "The draft was changed elsewhere", "conflict");
-          }
+          checkSeen(message, await json<DraftSend>());
           if (message.to.length + message.cc.length + message.bcc.length === 0) {
             throw new Refusal(400, "Add at least one recipient");
           }
@@ -969,6 +978,11 @@ export function startMockServer(port = 0) {
             total: null,
             processed: 0,
           })),
+          skipped_folders: [
+            ...(input.include?.includes("junk") ? [] : ["Spam"]),
+            ...(input.include?.includes("drafts") ? [] : ["Drafts"]),
+          ],
+          skipped: 0,
           imported: 0,
           duplicates: 0,
           failed: 0,
@@ -1018,7 +1032,7 @@ export function startMockServer(port = 0) {
         )
         .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
         .slice(0, 20),
-      waiting: 0,
+      waiting: waiting.length,
       unrouted: unrouted.length,
     };
   };
@@ -1046,6 +1060,14 @@ export function startMockServer(port = 0) {
       }
       case "DELETE inbox/unrouted":
         unrouted = unrouted.filter((item) => item.id !== Number(id));
+        return undefined;
+      case "GET inbox/waiting":
+        return waiting;
+      case "DELETE inbox/waiting":
+        if (!waiting.some((item) => item.id === Number(id))) {
+          throw new Refusal(409, "The message is no longer waiting or is being processed.");
+        }
+        waiting = waiting.filter((item) => item.id !== Number(id));
         return undefined;
       case "GET push/key": {
         const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
@@ -1195,6 +1217,13 @@ export function startMockServer(port = 0) {
     signOut() {
       signedIn = false;
     },
+    /** Mail that arrived over ten minutes ago or failed, and has no copy here yet. */
+    waiting(input: ReadonlyArray<WaitingMessage>) {
+      waiting = [...input];
+    },
+    signIn() {
+      signedIn = true;
+    },
     receiving(input: { on: boolean }) {
       receiving = input.on;
     },
@@ -1244,6 +1273,10 @@ export function startMockServer(port = 0) {
     if (url.pathname.startsWith("/mock/")) {
       const control = controls[url.pathname.slice("/mock/".length)];
       return control ? answer(control(asBody<never>(await request.json()))) : answer(undefined);
+    }
+    if (url.pathname === "/api/instance/logout" && request.headers.get("x-csrf-token") === CSRF) {
+      signedIn = false;
+      return answer(true);
     }
     if (url.pathname.startsWith("/api/instance/")) {
       return api(request, url);

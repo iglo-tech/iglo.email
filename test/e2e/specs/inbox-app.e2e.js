@@ -73,7 +73,7 @@ test("an address another mailbox has is refused in words", async ({ page }) => {
 
 test("mail without a mailbox leads to adding its address", async ({ page }) => {
   await openInbox(page);
-  await page.getByRole("link", { name: /Mail without a mailbox/ }).click();
+  await page.getByRole("link", { name: /Undelivered mail/ }).click();
   const item = page.getByRole("listitem").filter({ hasText: "Oak samples" });
   await item.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText("Still no mailbox takes this address")).toBeVisible();
@@ -83,6 +83,32 @@ test("mail without a mailbox leads to adding its address", async ({ page }) => {
   await item.getByRole("button", { name: "Delete" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(item).toHaveCount(0);
+});
+
+test("late mail is listed with its reason and can be dismissed", async ({ page, server }) => {
+  const late = { received_at: new Date(0).toISOString(), delete_from_s3: false };
+  await server.mock("waiting", [
+    { ...late, id: 7, ses_id: "late-one", reason: "The project is on hold" },
+    { ...late, id: 9, ses_id: "late-two", reason: "No mail headers", delete_from_s3: true },
+  ]);
+  await openInbox(page, "/_/settings/unrouted");
+  const first = page.getByRole("listitem").filter({ hasText: "late-one" });
+  await expect(first).toContainText("The project is on hold");
+  await expect(page.getByText("being delivered right now")).toHaveCount(0);
+  await first.getByRole("button", { name: "Dismiss" }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question).toContainText("The original stays in Amazon S3");
+  await question.getByRole("button", { name: "Dismiss" }).click();
+  await expect(first).toHaveCount(0);
+
+  // Delivered meanwhile, so there is nothing to dismiss.
+  await server.mock("waiting", []);
+  const second = page.getByRole("listitem").filter({ hasText: "late-two" });
+  await second.getByRole("button", { name: "Dismiss" }).click();
+  await expect(question).toContainText("deleted from Amazon S3 too");
+  await question.getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByText("no longer waiting")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Late mail" })).toHaveCount(0);
 });
 
 test("an import shows a wrong password, then its progress, and can be cancelled", async ({
@@ -100,13 +126,34 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   expect((await request).postDataJSON()).toMatchObject({
     host: "imap.gmail.com",
     username: "robin@gmail.example",
-    include: ["all_mail"],
+    include: [],
   });
   await expect(page.getByText("Import started")).toBeVisible();
   await expect(password).toHaveValue("");
   await expect(page.getByRole("meter")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByText("Cancelled")).toBeVisible();
+  await expect(page.getByText("Not imported: Spam, Drafts.")).toBeVisible();
+
+  await page.getByRole("combobox", { name: "Import from" }).click();
+  await page.getByRole("option", { name: "Another provider" }).click();
+  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com");
+  await password.fill("abcd");
+  const port = page.getByRole("textbox", { name: "Port" });
+  await expect(port).toHaveValue("993");
+  await port.fill("99999");
+  await page.getByRole("button", { name: "Start import" }).click();
+  await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
+  await port.fill("1993");
+  await page.getByRole("checkbox", { name: "Spam" }).click();
+  const other = page.waitForRequest(/import\/imap$/);
+  await page.getByRole("button", { name: "Start import" }).click();
+  expect((await other).postDataJSON()).toMatchObject({
+    host: "mail.example.com",
+    port: 1993,
+    include: ["junk"],
+  });
+  await expect(page.getByText("messages in All Mail left out")).toBeVisible({ timeout: 10_000 });
 });
 
 test("devices can be tested and removed", async ({ page }) => {
@@ -125,10 +172,14 @@ const allowPush = (context) =>
     const KEY = "test-subscription";
     const wrap = (endpoint) => ({
       endpoint,
-      options: { applicationServerKey: null },
+      // Zeros stand for a key the server has replaced since.
+      options: {
+        applicationServerKey: localStorage.getItem("test-old-key") ? new Uint8Array(65) : null,
+      },
       toJSON: () => ({ endpoint, keys: { p256dh: "p", auth: "a" } }),
       unsubscribe: async () => {
         localStorage.removeItem(KEY);
+        localStorage.removeItem("test-old-key");
         return true;
       },
     });
@@ -203,6 +254,83 @@ test("a removed device stays off until someone turns it on there", async ({ page
   await page.getByRole("alertdialog").getByRole("button", { name: "Turn off" }).click();
   await expect(enable).toBeVisible();
   await expect.poll(() => subscription(page)).toBeNull();
+});
+
+test("after the server's key changed, notifications show as off", async ({ page, context }) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  const enable = page.getByRole("button", { name: "Turn on notifications" });
+  await enable.click();
+  const here = page.getByRole("listitem").filter({ hasText: "this device" });
+  await expect(here).toBeVisible();
+  // The server drops every device with its old key.
+  await page.evaluate(() => localStorage.setItem("test-old-key", "1"));
+  await page.route("**/push/subscriptions", (route) =>
+    route.request().postDataJSON()?.refresh
+      ? route.fulfill({ status: 404, json: { message: "Subscription not found", code: "" } })
+      : route.fallback(),
+  );
+  const refused = synced(page);
+  await page.reload();
+  expect((await refused).status()).toBe(404);
+  await expect(enable).toBeVisible();
+  await expect.poll(() => subscription(page)).toBeNull();
+  await enable.click();
+  await expect(here).toBeVisible();
+});
+
+test("signing out ends notifications here first", async ({ page, context, server }) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  const enable = page.getByRole("button", { name: "Turn on notifications" });
+  const here = page.getByRole("listitem").filter({ hasText: "this device" });
+  await enable.click();
+  await expect(here).toBeVisible();
+  const asked = [];
+  page.on("request", (request) => {
+    if (/DELETE|logout/.test(`${request.method()} ${request.url()}`)) {
+      asked.push(request.method());
+    }
+  });
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByText("Sign in")).toBeVisible();
+  expect(page.url()).toContain("/admin/instance/login?next=%2Finbox%2F");
+  expect(asked).toEqual(["DELETE", "POST"]);
+  expect(await subscription(page)).toBeNull();
+
+  // The server can't be told: that is said, and the browser stops by itself.
+  await server.mock("signIn");
+  await page.goto("/inbox/");
+  await expect(page.getByText("Notifications are off on this device")).toBeVisible();
+  await page.goto("/inbox/_/settings/notifications");
+  await enable.click();
+  await expect(here).toBeVisible();
+  await page.route("**/push/subscriptions/*", (route) => route.abort());
+  await page.getByRole("button", { name: "Sign out" }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question).toContainText("couldn't be told to stop notifications");
+  expect(await subscription(page)).not.toBeNull();
+  await question.getByRole("button", { name: "Sign out anyway" }).click();
+  await expect(page).toHaveURL(/instance\/login/);
+  expect(await subscription(page)).toBeNull();
+});
+
+test("a session that ended by itself ends notifications in this browser", async ({
+  page,
+  context,
+  server,
+}) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  await page.getByRole("button", { name: "Turn on notifications" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "this device" })).toBeVisible();
+  await server.mock("signOut");
+  await page.reload();
+  await expect(page.getByRole("alertdialog")).toContainText("You've been signed out");
+  await expect.poll(() => subscription(page)).toBeNull();
+  await server.mock("signIn");
+  await page.goto("/inbox/");
+  await expect(page.getByText("Notifications are off on this device")).toBeVisible();
 });
 
 test("a part that a release took away offers a reload and keeps the text", async ({
@@ -358,6 +486,55 @@ test.describe("the service worker", () => {
       "New website for Fjord Hotel",
     );
     expect(context.pages()).toHaveLength(1);
+  });
+
+  test("a replaced subscription only refreshes a device the server knows", async ({
+    page,
+    context,
+  }) => {
+    const worker = await ready(page, context);
+    const sent = await worker.evaluate(async () => {
+      const waits = [];
+      const calls = [];
+      const real = self.fetch;
+      self.fetch = async (url, options) => {
+        calls.push({ url, body: JSON.parse(options.body) });
+        return new Response(null, { status: 404 });
+      };
+      let isEnded = false;
+      const event = new self.ExtendableEvent("pushsubscriptionchange");
+      event.waitUntil = (promise) => waits.push(promise);
+      self.dispatchEvent(
+        Object.assign(event, {
+          oldSubscription: { endpoint: "https://push.example/old" },
+          newSubscription: {
+            toJSON: () => ({
+              endpoint: "https://push.example/new",
+              keys: { p256dh: "p", auth: "a" },
+            }),
+            unsubscribe: async () => {
+              isEnded = true;
+            },
+          },
+        }),
+      );
+      await Promise.all(waits);
+      self.fetch = real;
+      return { calls, isEnded };
+    });
+    expect(sent).toMatchObject({
+      calls: [
+        {
+          url: "/api/instance/push/subscriptions",
+          body: {
+            endpoint: "https://push.example/new",
+            old_endpoint: "https://push.example/old",
+            refresh: true,
+          },
+        },
+      ],
+      isEnded: true,
+    });
   });
 
   test("offline, the app says so instead of the browser", async ({ page, context }) => {
