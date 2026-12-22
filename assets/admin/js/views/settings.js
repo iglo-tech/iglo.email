@@ -418,10 +418,11 @@ function component() {
       if (!item.host || !item.port) {
         return false;
       }
-      if (item.auth_protocol !== 'none' && hasDummy(item.password)) {
-        return false;
+      if (item.auth_protocol === 'none') {
+        return true;
       }
-      return true;
+      // A mask stands for the saved password, which a provider template gave up.
+      return isDummy(item.password) ? !item.needsPassword : !hasDummy(item.password);
     },
 
     // The headers in the text box as a server's value. Throws on JSON that does not parse.
@@ -436,8 +437,8 @@ function component() {
       u.toast(i18n.ts('globals.messages.invalidFields', { name: i18n.t('globals.fields.customHeaders') }), 'danger');
     },
 
-    // The form's values, unsaved. The API has no stored password to fall back on here, so a masked
-    // one has to be typed again, and a masked DKIM key cannot sign: the test goes out unsigned.
+    // The form's values, unsaved. The API reads a masked password or DKIM key as the saved one, and
+    // asks for the password again when the host or the login changed (D210).
     async doSMTPTest(item, n) {
       if (!this.isTestEnabled(item)) {
         u.toast(i18n.t('settings.smtp.testEnterEmail'), 'warning');
@@ -453,7 +454,6 @@ function component() {
       if (!body) {
         return;
       }
-      delete body.dkim;
       this.errMsg = '';
       try {
         await api('settings.testSMTP', `${base}/smtp/test`, 'POST', { ...body, email: this.testEmail });

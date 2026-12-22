@@ -1637,6 +1637,8 @@ const settings: Array<Operation> = [
     id: "testSmtpSettings",
     tag: "Settings",
     summary: "Send a test mail with the posted SMTP server.",
+    description:
+      "The server is tested as posted. Send the password itself: a masked one is a 400, because the saved SMTP servers are the instance's (D210).",
     permissions: ["settings:manage"],
     body: ref("SmtpTestInput"),
     data: { type: "array", maxItems: 0 },

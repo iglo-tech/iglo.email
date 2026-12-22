@@ -232,6 +232,12 @@ export function openInstanceDatabase(dataDir: string, clock: Clock): Database {
   }
 }
 
+/** The saved SMTP servers. Validated on save (src/settings/validate.ts): an array of servers. */
+function savedServers(settings: Pick<InstanceSettingsStore, "read">): Array<SMTPServer> {
+  const servers: unknown = settings.read().smtp;
+  return Array.isArray(servers) ? servers.filter((s): s is SMTPServer => !!s) : [];
+}
+
 /**
  * Opens and migrates instance.db, registers the primary project on a fresh install, and wires every
  * registered project (none of their loops start yet: B52). The caller already holds the lock.
@@ -418,11 +424,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     ses = sesService;
     dispatcher = createDispatcher({
       clock,
-      // Validated on save (src/settings/validate.ts): an array of servers and a whole number.
-      smtp: () => {
-        const servers: unknown = instanceKeys.read().smtp;
-        return Array.isArray(servers) ? servers.filter((s): s is SMTPServer => !!s) : [];
-      },
+      smtp: () => savedServers(instanceKeys),
       rate: sesService.rate,
       held: sesService.held,
     });
@@ -781,7 +783,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     forecast: () => must(capacity, "capacity").forecast(null, null),
     smtpTest: () => {
       const project = primary?.project;
-      return project && ((body, revalidate) => project.smtpTest(body, revalidate));
+      return (
+        project &&
+        ((body, revalidate) => project.smtpTest(body, revalidate, savedServers(instanceSettings)))
+      );
     },
     deliverability: () => {
       const now = clock.now();

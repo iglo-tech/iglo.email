@@ -263,6 +263,33 @@ generated token. Like one, it is stored only as a SHA-256 digest, and the server
 The API user's name follows the admin's username rule and must differ from the admin's. A value that
 breaks a rule stops the server at startup, and the message names the variable without the value.
 
+### Secrets in the settings
+
+A read serves each stored secret as a mask: one `•` per character. This holds for both settings APIs
+and every secret in them: SMTP, bounce mailbox and messenger passwords, DKIM keys, the bounce
+providers' keys, the S3, SES, OIDC and captcha secrets, and the source password
+([D210](design/09-decisions.md#d210-a-masked-secret-sent-back-keeps-the-stored-one-2026-12-22)).
+
+- **Keep:** send the mask back, or an empty value. A read saved back unchanged changes no secret. The
+  source password is kept only for the same source URL and identity.
+- **Set:** send the new value. Any value that holds a character other than `•` is a new secret and is
+  stored as sent (the SES key and a DKIM key are also checked for their format). A secret made only of
+  `•` cannot be set.
+- **Clear:** an SMTP server or bounce mailbox with auth `none`, `"dkim": null` on an SMTP server, an
+  empty SES key ID or an empty source URL. Removing a server, mailbox or messenger removes its secret.
+  The other secrets can be replaced, not cleared.
+- **Refused (`400`):** a mask with no stored secret behind it, such as an item copied without its
+  `uuid`. Send the secret itself.
+
+The instance Settings page's SMTP test (`POST /api/instance/settings/smtp/test`) reads a masked or
+empty password the same way: it logs in with the saved server's password, found by `uuid`. It does so
+only while the host, port, username, auth protocol and TLS settings are the saved ones; otherwise it
+answers `400` and asks for the password. A project's `POST /api/settings/smtp/test` does not read the
+instance's password: it refuses a mask and tests an empty password as it is.
+
+Up to v2.5.2, a client that read the settings and saved them back stored the mask as the secret, and
+every later login with it failed. The original is gone, so enter such a secret again after the upgrade.
+
 ## Data directory
 
 ```text
@@ -958,7 +985,7 @@ is not needed with SES Easy DKIM (step 1). SES already signs every message for t
 so a key here only adds a second signature from the same domain. Do not set both. To sign here, add
 `dkim` to a server. The admin UI keeps it but does not show it, so this goes through the instance
 settings API, with the `instance` session of [Settings](#settings-instance-and-project). A masked
-password sent back unchanged is kept. The key script below is for anyone who needs it.
+password or key sent back unchanged [is kept](#secrets-in-the-settings). The key script below is for anyone who needs it.
 
 The private key passes through two files. Keep them in a private directory, created under a
 restrictive umask before either exists, and removed even if a command fails. Run this in a

@@ -3,6 +3,7 @@
 // binds them with the shapes below and calls the normalizers here on each save; the connectors
 // read them through `sourceSetup`.
 import { HttpError } from "@/server/response";
+import { isMask } from "@/settings/secret";
 import type { Settings } from "@/settings/validate";
 import { connectors, isConnectorName } from "@/sources/connectors";
 import type { ConnectorName } from "@/sources/connectors";
@@ -60,7 +61,6 @@ const fail = (message: string): never => {
 };
 const text = (value: SourceJson | undefined) => (typeof value === "string" ? value.trim() : "");
 const bytes = (value: string) => Buffer.byteLength(value, "utf-8");
-const masked = (value: string) => /^•+$/.test(value);
 const control = (character: string) => (character.codePointAt(0) ?? 0) < 0x20;
 /** One settings value, read through the JSON boundary (a settings record is `any` per key). */
 const read = (settings: Settings, key: string): SourceJson | undefined => sourceJson(settings[key]);
@@ -221,7 +221,7 @@ export function normalizeSource(next: Settings, current: Settings): void {
   }
   next["source.identity"] = identity;
   let password = textAt(next, "source.password");
-  if (!password || masked(password)) {
+  if (!password || isMask(password)) {
     password =
       sameServer(url, textAt(current, "source.url")) &&
       identity === textAt(current, "source.identity")

@@ -486,6 +486,43 @@ test("a provider template on a saved server asks for its password before a save"
   expect(stored.password).toBe("•".repeat("gmail-new-secret".length));
 });
 
+test("a saved server is tested with its masked password, and a changed host asks for it", async ({
+  page,
+}) => {
+  await onInstance(page);
+  const seeded = await settings(page);
+  // Port 1 refuses at once: the test reaches the saved server and fails there, on purpose.
+  const res = await api(page, "/api/settings/smtp", "PUT", [
+    {
+      ...seeded.smtp[0],
+      host: "127.0.0.1",
+      port: 1,
+      auth_protocol: "login",
+      username: "old-user",
+      password: "stored-smtp-secret",
+      enabled: true,
+    },
+  ]);
+  expect(res.status).toBe(200);
+  await page.reload();
+  await tab(page, "SMTP").click();
+  const server = smtpServers(page);
+  await server.locator("summary").click();
+  await server.getByRole("button", { name: "Test connection", exact: true }).click();
+  await server.getByPlaceholder("email@site.com").fill("recipient@example.test");
+  const send = async () => {
+    const answered = page.waitForResponse((r) => r.url().endsWith("/settings/smtp/test"));
+    await server.getByRole("button", { name: "Send e-mail", exact: true }).click();
+    return (await answered).status();
+  };
+  expect(await send()).toBe(500);
+  await expect(server.getByLabel(/Password/)).toHaveValue(/^•+$/);
+
+  await server.getByPlaceholder("smtp.yourmailserver.net").fill("localhost");
+  expect(await send()).toBe(400);
+  await expect(server.locator("textarea[readonly]")).toHaveValue(/Enter the password to test/);
+});
+
 test("a provider template on a saved server with auth none saves without a password", async ({
   page,
 }) => {
