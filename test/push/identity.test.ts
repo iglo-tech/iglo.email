@@ -125,24 +125,22 @@ test("a refusal brings a new token at most once an hour", async () => {
   expect(new Set(tokens(phone)).size).toBe(distinct);
 });
 
-test("a device bound to another key is set aside and the others keep their token", async () => {
+test("a device the push service says has another key is set aside and the others keep their token", async () => {
   const phone = device("phone");
   const stale = device("stale");
   await push.subscribe(phone);
   await push.subscribe(stale);
-  push.service.on("stale", answer(403));
+  // Apple's words for it.
+  push.service.on("stale", () => Response.json({ reason: "VapidPkHashMismatch" }, { status: 400 }));
   const messages = [payload(), payload(), payload()];
   push.queue(messages[0]!);
-  await push.until(() => push.service.at("phone").length === 1);
-  await push.pass(31_000);
   await push.until(async () => (await push.devices())[1]?.last_error === OTHER_KEY);
-  const tried = push.service.at("stale").length;
   push.queue(messages[1]!);
   push.queue(messages[2]!);
   await push.until(() => push.service.at("phone").length === 3);
   await push.pass(HOUR);
   await push.pass(HOUR);
-  expect(push.service.at("stale")).toHaveLength(tried);
+  expect(push.service.at("stale")).toHaveLength(1);
   expect(new Set(tokens(phone)).size).toBe(1);
   expect((await save({ ...stale.subscription, refresh: true })).status).toBe(404);
   // Set up again, it gets what waited for it.
@@ -151,6 +149,38 @@ test("a device bound to another key is set aside and the others keep their token
   await push.until(() => push.service.at("renewed").length === 3);
   const received = push.service.at("renewed").map((request) => renewed.payload(request).id);
   expect(received.toSorted()).toEqual(messages.map((message) => message.id).toSorted());
+});
+
+test("a phone refused once is tried again and recovers, across a restart too", async () => {
+  const phone = device("phone");
+  await push.subscribe(phone);
+  push.queue(payload());
+  await push.until(() => push.service.received.length === 1);
+  await push.pass();
+  push.service.on("phone", answer(403));
+  const message = payload();
+  push.queue(message);
+  await push.until(() => push.service.received.length === 2);
+  await push.pass();
+  push.service.on("phone", answer(201));
+  push = await push.restart();
+  await push.until(() => push.service.received.length === 3);
+  expect(phone.payload(push.service.received[2]!)).toEqual(message);
+  await push.pass();
+  expect((await push.devices())[0]?.last_error).toBeNull();
+  expect((await save({ ...phone.subscription, refresh: true })).status).toBe(200);
+});
+
+test("a clock stepping back a little does not bring a new token", async () => {
+  const phone = device("phone");
+  await push.subscribe(phone);
+  push.queue(payload());
+  await push.until(() => push.service.received.length === 1);
+  await push.pass();
+  push.clock.jump(-5000);
+  push.queue(payload());
+  await push.until(() => push.service.received.length === 2);
+  expect(new Set(tokens(phone)).size).toBe(1);
 });
 
 test("a device set up with a key the server no longer has is told so and not tried", async () => {
@@ -178,6 +208,15 @@ test("a device set up with a key the server no longer has is told so and not tri
   });
   expect(push.service.received).toHaveLength(0);
   expect(await publicKey()).not.toBe(before);
+  // Nor does a browser's new endpoint carry the record over to the new key on a refresh.
+  const rotated = device("rotated");
+  const sync = { ...rotated.subscription, old_endpoint: phone.endpoint, refresh: true };
+  expect((await save(sync)).status).toBe(404);
+  expect((await push.devices()).map((item) => [item.uuid, item.last_error])).toEqual([
+    [uuid, OTHER_KEY],
+  ]);
+  await push.pass(5000);
+  expect(push.service.received).toHaveLength(0);
   const renewed = device("renewed");
   expect((await save({ ...renewed.subscription, old_endpoint: phone.endpoint })).status).toBe(200);
   await push.until(() => push.service.at("renewed").length === 1);
