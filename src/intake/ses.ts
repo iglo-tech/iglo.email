@@ -176,7 +176,8 @@ export function trace(raw: Uint8Array) {
       index++;
     }
   }
-  if (/^received-spf:/i.test(lines[index] ?? "")) {
+  const receivedSpf = /^received-spf:/i.test(lines[index] ?? "");
+  if (receivedSpf) {
     index++;
   }
   const auth = lines[index] ?? "";
@@ -186,6 +187,11 @@ export function trace(raw: Uint8Array) {
       const name = check?.[1]?.toLowerCase();
       if ((name === "spf" || name === "dkim" || name === "dmarc") && check?.[2]) {
         const status = check[2].toUpperCase();
+        // A bare Authentication-Results immediately after Received could be the
+        // sender's first header when SES supplied no checks.
+        if (status === "PASS" && !receivedSpf && !(verdicts.spam && verdicts.virus)) {
+          continue;
+        }
         if (name === "dkim") {
           if (verdicts.dkim !== "PASS") {
             verdicts.dkim = status;

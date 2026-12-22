@@ -115,6 +115,11 @@ test("quoted senders, comments and ambiguous results cannot supply a passing ver
     f.s3.put(id, message(id, auth + results + "\r\n"), 80);
   }
   f.s3.put(
+    "bare",
+    message("bare", received + "Authentication-Results: amazonses.com; spf=pass\r\n"),
+    80,
+  );
+  f.s3.put(
     "outside",
     message(
       "outside",
@@ -137,6 +142,32 @@ test("quoted senders, comments and ambiguous results cannot supply a passing ver
     "Private ambiguous": "unverified",
     "Private comment": "unverified",
     "Private outside": "unchecked",
+    "Private bare": "unchecked",
   });
   main.db.close();
+});
+
+test("live mail takes the next turn ahead of a backlog of address rechecks", async () => {
+  for (const id of ["first", "second"]) {
+    f.s3.put(id);
+    expect(await f.notify(id, [unknown])).toBe(200);
+  }
+  await f.wait(async () => (await f.list()).length === 2);
+  f.s3.calls.length = 0;
+  f.s3.errors.set("GET inbound/first", "stall");
+  await f.restart(() => {
+    const main = f.project();
+    main.saveMailbox({ address: unknown });
+    main.db.close();
+  });
+  await f.wait(() => f.s3.calls.includes("GET inbound/first"));
+  f.s3.put("live");
+  expect(await f.notify("live")).toBe(200);
+  f.clock.advance(30_001);
+  await f.wait(() => !f.s3.has("second"));
+  expect(f.s3.calls.filter((c) => c.startsWith("GET"))).toEqual([
+    "GET inbound/first",
+    "GET inbound/live",
+    "GET inbound/second",
+  ]);
 });
