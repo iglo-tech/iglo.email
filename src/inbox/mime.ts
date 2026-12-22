@@ -65,6 +65,7 @@ export interface Part {
   bytes: Uint8Array;
 }
 export interface ParsedMail {
+  identity: string | null;
   from: Address;
   to: Array<Address>;
   cc: Array<Address>;
@@ -84,12 +85,25 @@ export interface ParsedMail {
 function ids(header = "") {
   const value = header.trim();
   if (/^[^\s()<>@,;:"]+@[^\s()<>@,;:"]+$/.test(value) && value.length <= 998) {
-    return [messageId(value)];
+    return [value];
+  }
+  const tokens = /\\.|[()]|<[^<>\s]{1,998}>/g;
+  const unmatched: Array<number> = [];
+  for (const match of value.matchAll(tokens)) {
+    if (match[0] === "(") {
+      unmatched.push(match.index);
+    } else if (match[0] === ")") {
+      unmatched.pop();
+    }
   }
   let depth = 0;
+  let skipped = 0;
   const values: Array<string> = [];
-  for (const [token] of value.matchAll(/\\.|[()]|<[^<>\s]{1,998}>/g)) {
-    if (token === "(") {
+  for (const match of value.matchAll(tokens)) {
+    const token = match[0];
+    if (match.index === unmatched[skipped]) {
+      skipped++;
+    } else if (token === "(") {
       depth++;
     } else if (token === ")") {
       depth = Math.max(0, depth - 1);
@@ -97,7 +111,7 @@ function ids(header = "") {
       if (values.length === 100) {
         values.splice(1, 1);
       }
-      values.push(messageId(token));
+      values.push(token.slice(1, -1));
     }
   }
   return values;
@@ -130,6 +144,20 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
       maxHeadersSize: 256 * 1024,
       maxPartCount: 512,
     });
+    const decodedId = ids(mail.messageId)[0] ?? "";
+    const id = messageId(decodedId);
+    const identity =
+      id && !headersOnly && mail.headers.length
+        ? Bun.SHA256.hash(
+            JSON.stringify([
+              decodedId.toLowerCase(),
+              mail.date ?? "",
+              mail.from,
+              mail.subject ?? "",
+            ]),
+            "hex",
+          )
+        : null;
     const html = (mail.html ?? "").slice(0, 2 * MAX_BODY);
     const body = mail.text?.slice(0, MAX_BODY);
     const text = body?.trim() ? body : textOf(html);
@@ -147,6 +175,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
           : new Uint8Array(a.content),
     }));
     return {
+      identity,
       from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },
       to: addresses(mail.to),
       cc: addresses(mail.cc),
@@ -154,20 +183,21 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
       replyTo: addresses(mail.replyTo),
       subject: plain(mail.subject ?? "").slice(0, 2000),
       date: mail.date ?? "",
-      id: ids(mail.messageId)[0] ?? "",
-      inReplyTo: ids(mail.inReplyTo)[0] ?? "",
-      references: ids(mail.references),
+      id,
+      inReplyTo: messageId(ids(mail.inReplyTo)[0]),
+      references: ids(mail.references).map(messageId),
       text,
       html,
       attachments,
       failed: !mail.headers.length,
-      truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > text.length,
+      truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > MAX_BODY,
     };
   } catch {
     if (!headersOnly) {
       return failedMail(raw);
     }
     return {
+      identity: null,
       from: { name: "", address: "" },
       to: [],
       cc: [],

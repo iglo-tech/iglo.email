@@ -7,7 +7,7 @@ import { TestClock } from "@/test/server/fixture";
 import { openDatabase } from "@/db/connection";
 import { runMigrations, productionMigrations } from "@/db/migrations";
 import { InboxStore } from "@/inbox/store";
-import { createDelivery } from "@/inbox/deliver";
+import { createDelivery, ParserSlot } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import { parseMime } from "@/inbox/mime";
 import { createInboxPurge } from "@/inbox/purge";
@@ -831,11 +831,13 @@ test("partial headers never discard a distinct over-limit report", async () => {
 });
 for (const failedFirst of [true, false]) {
   test("raw replay across a parser failure, failure first " + failedFirst, async () => {
+    const prior = await deliver(report("Earlier"), { mailbox });
     const source = report("Once");
     const rejected = { mailbox, verdicts: { spam: "FAIL" } };
     const bad = await (failedFirst ? failedParser() : deliver)(source, rejected);
     const first = await (failedFirst ? failedParser() : deliver)(source, { mailbox });
     expect(first.message).not.toBe(bad.message);
+    expect(first.message).not.toBe(prior.message);
     store = new InboxStore(db, dir, clock);
     await store.prepare();
     const retry = failedFirst ? createDelivery(store) : failedParser();
@@ -992,4 +994,139 @@ SELECT uuid,id,mailbox_id,'inbound','received',1,'ana@example.org','Ana','[]','[
   }
   expect(results).toEqual(Array.from({ length: 4101 }, (_, i) => "thread" + (4101 - i)));
   expect(page.next).toBeNull();
+});
+
+test("a spam-only replay keeps its verdict key, restoring from trash adds the contact", async () => {
+  const verdict = { verdicts: { spam: "FAIL" } };
+  const first = await receive("junk", "", verdict);
+  expect(await receive("junk", "", verdict)).toEqual({ ...first, duplicate: true });
+  store.patch({ uuids: [first.thread], folder: "trash" });
+  expect(store.contacts("ana")).toEqual([]);
+  store.patch({ uuids: [first.thread], folder: "archive" });
+  expect(store.contacts("ana")).toEqual([{ address: "ana@example.org", name: "Ana" }]);
+});
+
+test("delivery identity ignores the case of the Message-ID", async () => {
+  const first = await receive("MiXeD@Example.org");
+  expect(await receive("mixed@example.org")).toEqual({ ...first, duplicate: true });
+  expect(store.body(first.message).rfc_message_id).toBe("MiXeD@Example.org");
+});
+
+test("an image-only alternative with a blank text part has no truncation notice", async () => {
+  const input = raw(
+    "image-only",
+    "Image",
+    "Content-Type: multipart/alternative; boundary=b\r\n",
+    '--b\r\nContent-Type: text/plain\r\n\r\n   \r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<img src="cid:image">\r\n--b--',
+  );
+  const { message } = await deliver(input, { mailbox });
+  expect(store.body(message).html_body).toContain("cid:image");
+  expect(store.message(message)?.status_detail).toBe("");
+});
+
+test("unmatched opening parentheses keep real ids while nested comments hide theirs", async () => {
+  const first = await receive("Real@example.org");
+  const reply = await deliver(
+    raw(
+      "answer",
+      "Other",
+      'In-Reply-To: Your "hi :(" mail <Real@example.org>\r\nReferences: :( (see <fake@x> (or <other@x>)) <Prior@x>\r\n',
+    ),
+    { mailbox },
+  );
+  expect(reply.thread).toBe(first.thread);
+  expect(store.body(reply.message)).toMatchObject({
+    in_reply_to: "Real@example.org",
+    references_json: '["Prior@x"]',
+  });
+});
+
+test("an id matching the generated key of another reused id cannot block delivery", async () => {
+  const second = report("Second");
+  await deliver(report("First"), { mailbox });
+  await receive("report@example.org#sha256:" + Bun.SHA256.hash(second, "hex"));
+  const result = await deliver(second, { mailbox });
+  expect(result.duplicate).toBe(false);
+  expect(await failedParser()(second, { mailbox })).toMatchObject({
+    duplicate: true,
+    message: result.message,
+  });
+  expect(await new Response(store.raw(result.message)).bytes()).toEqual(new Uint8Array(second));
+});
+
+const folded = ("x".repeat(70) + "\r\n ").repeat(29) + "x".repeat(69);
+for (const [label, subjects, display] of [
+  ["tabs", ["Order 1\t23", "Order 12\t3"], "Order 123"],
+  [
+    "folded subject suffix",
+    [folded + "A", folded + "B"],
+    folded.replaceAll("\r\n", "").slice(0, 2000),
+  ],
+] as const) {
+  test("a reused id retains both reports when display cleanup hides " + label, async () => {
+    const ids = new Set<string>();
+    for (const [i, subject] of subjects.entries()) {
+      const input = raw(
+        "order@example.org",
+        subject,
+        "Date: Tue, 1 Dec 2026 10:00:00 +0000\r\n",
+        "report " + i,
+      );
+      const result = await deliver(input, { mailbox });
+      expect(result.duplicate).toBe(false);
+      expect(store.message(result.message)).toMatchObject({ subject: display, status_detail: "" });
+      expect(await new Response(store.raw(result.message)).text()).toBe(input.toString());
+      expect(await deliver(input, { mailbox })).toMatchObject({
+        duplicate: true,
+        message: result.message,
+      });
+      ids.add(result.message);
+    }
+    expect(ids.size).toBe(2);
+  });
+}
+
+test("a failed stdout read holds the parser slot until the killed child exits", async () => {
+  const slot = new ParserSlot();
+  const stopped = new InboxStore(db, dir, clock);
+  const killed = Promise.withResolvers<void>();
+  const exited = Promise.withResolvers<number>();
+  const broken = createDelivery(
+    stopped,
+    () => ({
+      pid: process.pid,
+      exitCode: null,
+      exited: exited.promise,
+      stdout: new ReadableStream<Uint8Array<ArrayBuffer>>({
+        start(controller) {
+          controller.error(new Error("stdout read failed"));
+        },
+      }),
+      kill() {
+        killed.resolve();
+      },
+    }),
+    slot,
+  );
+  const first = broken(raw("broken"), { mailbox, imported: true }).catch((error: unknown) => error);
+  const next = createDelivery(store, undefined, slot);
+  let started = false;
+  class Waiting extends Blob {
+    override arrayBuffer() {
+      started = true;
+      return super.arrayBuffer();
+    }
+  }
+  const second = next(new Waiting([raw("waiting")]), { mailbox });
+  await killed.promise;
+  stopped.stop();
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  const startedBeforeExit = started;
+  exited.resolve(137);
+  expect(await first).toMatchObject({ status: 503 });
+  expect((await second).push?.subject).toBe("Invoice");
+  expect(startedBeforeExit).toBe(false);
+  expect(started).toBe(true);
 });

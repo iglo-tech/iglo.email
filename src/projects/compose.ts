@@ -1327,6 +1327,7 @@ export async function createProject(
       },
     });
     inbox = await createProjectInbox({
+      parser: budgets.inboxParser,
       app,
       router,
       auth,

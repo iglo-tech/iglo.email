@@ -2,6 +2,7 @@ import type { StoredFile } from "@/inbox/files";
 import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
 import { MAX_RAW } from "@/inbox/mime";
+import type { ParserCommand } from "@/inbox/parser";
 import { parseInChild } from "@/inbox/parser";
 
 export interface Verdicts {
@@ -36,8 +37,38 @@ export function spam(v: Verdicts) {
     (v.dmarc === "FAIL" && ["quarantine", "reject"].includes(v.policy?.toLowerCase() ?? ""))
   );
 }
-export function createDelivery(store: InboxStore, command?: Array<string>) {
-  return async (raw: Uint8Array | Blob, meta: DeliveryMeta): Promise<Delivery> => {
+export class ParserSlot {
+  private busy = false;
+  private readonly live: Array<() => void> = [];
+  private readonly imports: Array<() => void> = [];
+
+  async run(imported: boolean, work: () => Promise<Delivery>) {
+    if (this.busy) {
+      const queue = imported ? this.imports : this.live;
+      const waiting = Promise.withResolvers<void>();
+      queue.push(waiting.resolve);
+      await waiting.promise;
+    }
+    this.busy = true;
+    try {
+      return await work();
+    } finally {
+      const next = this.live.shift() ?? this.imports.shift();
+      if (next) {
+        next();
+      } else {
+        this.busy = false;
+      }
+    }
+  }
+}
+
+export function createDelivery(
+  store: InboxStore,
+  command?: ParserCommand,
+  slot = new ParserSlot(),
+) {
+  const deliver = async (raw: Uint8Array | Blob, meta: DeliveryMeta): Promise<Delivery> => {
     store.checkActive();
     if ("arrayBuffer" in raw && raw.size > MAX_RAW) {
       throw new RangeError("Message too large");
@@ -54,13 +85,7 @@ export function createDelivery(store: InboxStore, command?: Array<string>) {
     }
     const mail = await parseInChild(bytes, store.clock, command);
     store.checkActive();
-    const identity =
-      mail.id && !mail.failed
-        ? Bun.SHA256.hash(
-            JSON.stringify([mail.id.toLowerCase(), mail.date, mail.from, mail.subject]),
-            "hex",
-          )
-        : hash;
+    const identity = mail.identity ?? hash;
     const files: Array<StoredFile> = [];
     try {
       files.push(await store.files.put(bytes, true));
@@ -77,5 +102,9 @@ export function createDelivery(store: InboxStore, command?: Array<string>) {
     } finally {
       await store.files.discard(files.map((f) => f.name));
     }
+  };
+  return async (raw: Uint8Array | Blob, meta: DeliveryMeta) => {
+    store.checkActive();
+    return slot.run(!!meta.imported, () => deliver(raw, meta));
   };
 }

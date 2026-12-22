@@ -34,21 +34,27 @@ function parsed(value: unknown): value is ParsedMail {
   );
 }
 
+type ParserChild = Pick<Bun.PipedSubprocess, "pid" | "exitCode" | "exited" | "stdout" | "kill">;
+export type ParserCommand = Array<string> | ((raw: Uint8Array) => ParserChild);
+
 export async function parseInChild(
   raw: Uint8Array,
   clock: Clock,
-  command = parserCommand(),
+  command: ParserCommand = parserCommand(),
 ): Promise<ParsedMail> {
   if (raw.length > MAX_RAW) {
     throw new RangeError("Message too large");
   }
   try {
-    const child = Bun.spawn(command, {
-      stdin: raw,
-      stdout: "pipe",
-      stderr: "ignore",
-      env: { PATH: "" },
-    });
+    const child =
+      typeof command === "function"
+        ? command(raw)
+        : Bun.spawn(command, {
+            stdin: raw,
+            stdout: "pipe",
+            stderr: "ignore",
+            env: { PATH: "" },
+          });
     const deadline = new AbortController();
     const kill = () => child.kill("SIGKILL");
     void clock.sleep(15_000, deadline.signal).then(kill, () => {});
@@ -76,6 +82,7 @@ export async function parseInChild(
       clearInterval(watchdog);
       if (child.exitCode === null) {
         kill();
+        await child.exited;
       }
     }
   } catch {

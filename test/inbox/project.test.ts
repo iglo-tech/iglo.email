@@ -175,3 +175,59 @@ test("a role named Super Admin without the reserved id gains no permissions", as
     await f.close();
   }
 });
+
+test("one parser serves all projects, waiting live mail precedes queued imports", async () => {
+  const clock = new TestClock();
+  const f = await openLifecycle(clock);
+  await createProject(f, { slug: "other", name: "Other", hostname: "other.example.com" });
+  await f.close(true);
+  const mailbox = (slug: string) => {
+    const dir = projectDirectory(f.dataDir, slug);
+    const db = openDatabase(dir);
+    try {
+      return new InboxStore(db, dir, clock).saveMailbox({ address: slug + "@example.org" }).uuid;
+    } finally {
+      db.close();
+    }
+  };
+  const mainBox = mailbox("main");
+  const otherBox = mailbox("other");
+  const live = await openLifecycle(clock, { dataDir: f.dataDir });
+  try {
+    const main = live.instance.inboxes().find((p) => p.slug === "main")!;
+    const other = live.instance.inboxes().find((p) => p.slug === "other")!;
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const order: Array<string> = [];
+    class Input extends Blob {
+      constructor(private readonly label: string) {
+        super(["Subject: " + label + "\r\n\r\nText"]);
+      }
+      override async arrayBuffer() {
+        order.push(this.label);
+        if (this.label === "first") {
+          started.resolve();
+          await gate.promise;
+        }
+        return super.arrayBuffer();
+      }
+    }
+    const first = main.deliver(new Input("first"), { mailbox: mainBox, imported: true });
+    await started.promise;
+    const pending = Promise.all([
+      first,
+      other.deliver(new Input("import"), { mailbox: otherBox, imported: true }),
+      main.deliver(new Input("live"), { mailbox: mainBox }),
+      other.deliver(new Input("next"), { mailbox: otherBox }),
+    ]);
+    const active = order.slice();
+    gate.resolve();
+    await pending;
+    expect(active).toEqual(["first"]);
+    expect(order).toEqual(["first", "live", "next", "import"]);
+    expect(main.unread(0).unread).toBe(2);
+    expect(other.unread(0).unread).toBe(2);
+  } finally {
+    await live.close();
+  }
+});
