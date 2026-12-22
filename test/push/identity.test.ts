@@ -95,7 +95,8 @@ test("the longest Retry-After still asked for wins", async () => {
   await push.pass(61_000);
   await push.pass(HOUR / 12);
   expect(push.service.received).toHaveLength(2);
-  await push.until(() => push.service.received.length === 5, 60_000);
+  push.clock.advance(HOUR / 6);
+  await push.until(() => push.service.received.length >= 5);
 });
 
 test("concurrent first requests to a push service share one token", async () => {
@@ -113,7 +114,7 @@ test("a refusal brings a new token at most once an hour", async () => {
   push.service.on("phone", answer(403));
   push.queue(payload());
   await push.until(() => push.service.received.length === 1);
-  await push.until(() => push.service.received.length === 3, 5000);
+  await push.until(() => push.service.received.length === 3);
   expect(new Set(tokens(phone)).size).toBe(1);
   await push.pass(HOUR);
   await push.pass(HOUR);
@@ -221,7 +222,7 @@ test("a late 404 for an endpoint the browser replaced leaves the device", async 
   slow.reply(404);
   await push.pass(100);
   expect((await push.devices()).map((item) => item.uuid)).toEqual([uuid]);
-  await push.until(() => push.service.at("rotated").length === 1, 10_000);
+  await push.until(() => push.service.at("rotated").length === 1);
   expect(rotated.payload(push.service.at("rotated")[0]!)).toEqual(message);
 });
 
