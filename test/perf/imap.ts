@@ -35,6 +35,22 @@ runMigrations(db, dir, clock, productionMigrations);
 const store = new InboxStore(db, dir, clock);
 await store.prepare();
 const mailbox = store.saveMailbox({ address: "team@example.com" }).uuid;
+let parser = 0,
+  delivery = 0,
+  progress = 0;
+const deliver = createDelivery(store, (raw) => {
+  const before = performance.now();
+  const child = Bun.spawn([process.execPath, parserArgument], {
+    stdin: raw,
+    stdout: "pipe",
+    stderr: "ignore",
+    env: { PATH: "" },
+  });
+  void child.exited.then(() => {
+    parser += performance.now() - before;
+  });
+  return child;
+});
 const start = performance.now();
 let then = start,
   max = 0;
@@ -53,13 +69,22 @@ const result = await importImap(
     signal: new AbortController().signal,
     downloads: new ImportDownloads(),
     blockPrivate: () => false,
-    deliver: createDelivery(store),
+    async deliver(raw, meta) {
+      const before = performance.now();
+      try {
+        return await deliver(raw, meta);
+      } finally {
+        delivery += performance.now() - before;
+      }
+    },
     save: (p) => {
+      const before = performance.now();
       db.run("UPDATE inbox_import_jobs SET folders_json=?,imported=?,updated_at=?", [
         JSON.stringify(p.folders),
         p.imported,
         clock.now().toISOString(),
       ]);
+      progress += performance.now() - before;
       if (p.imported % 500 === 0) {
         console.log(p.imported, performance.now() - start, max, process.resourceUsage().maxRSS);
       }
@@ -75,6 +100,12 @@ console.log(
   max,
   process.resourceUsage().maxRSS,
 );
+console.log({
+  parser,
+  storage: delivery - parser,
+  progress,
+  other: performance.now() - start - delivery - progress,
+});
 clearInterval(timer);
 server.close();
 db.close();

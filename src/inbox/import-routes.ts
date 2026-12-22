@@ -6,7 +6,7 @@ import type { Authentication } from "@/users/auth";
 import type { InstanceAccess } from "@/inbox/api";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
-import type { ImportDownloads } from "@/inbox/imap-import";
+import type { ImportDownloads, Progress } from "@/inbox/imap-import";
 import { importImap } from "@/inbox/imap-import";
 import { HttpError, ok } from "@/server/response";
 import { readBodyBytes } from "@/users/input";
@@ -103,22 +103,48 @@ export function createInboxImport(options: {
   const { db, clock } = app;
   const now = () => clock.now().toISOString();
   let running: { uuid: string; controller: AbortController; done: Promise<void> } | undefined;
+  let pending: { uuid: string; status: string; error: string; finished: string } | undefined;
+  let latest: Progress | undefined;
+  function finalize() {
+    if (!pending) {
+      return;
+    }
+    const { uuid, status, error, finished } = pending;
+    db.run(
+      "UPDATE inbox_import_jobs SET status=?,error=?,updated_at=?,finished_at=?,folders_json=?,imported=?,duplicates=?,failed=?,failures_json=? WHERE uuid=? AND status='running'",
+      [
+        status,
+        error,
+        finished,
+        finished,
+        JSON.stringify(latest?.folders ?? []),
+        latest?.imported ?? 0,
+        latest?.duplicates ?? 0,
+        latest?.failed ?? 0,
+        JSON.stringify(latest?.failures ?? []),
+        uuid,
+      ],
+    );
+    latest = undefined;
+    pending = undefined;
+  }
   const query = `SELECT j.uuid,b.uuid mailbox_uuid,j.status,j.host,j.username,j.folders_json,
  j.imported,j.duplicates,j.failed,j.failures_json,j.error,j.created_at,j.finished_at
  FROM inbox_import_jobs j JOIN inbox_mailboxes b ON b.id=j.mailbox_id`;
   function jobs(uuid?: string) {
+    finalize();
     return db
       .query<
         Omit<ImportJob, "folders" | "failures"> & { folders_json: string; failures_json: string },
-        [string | null, string | null]
-      >(query + " WHERE ? IS NULL OR j.uuid=? ORDER BY j.id DESC")
-      .all(uuid ?? null, uuid ?? null)
+        Array<string>
+      >(query + (uuid === undefined ? " ORDER BY j.id DESC LIMIT 20" : " WHERE j.uuid=?"))
+      .all(...(uuid === undefined ? [] : [uuid]))
       .map(({ folders_json, failures_json, ...job }): ImportJob => ({
         ...job,
         imported: Number(job.imported),
         duplicates: Number(job.duplicates),
         failed: Number(job.failed),
-        ...progress(folders_json, failures_json),
+        ...(job.status === "running" && latest ? latest : progress(folders_json, failures_json)),
       }));
   }
   function get(uuid: string) {
@@ -136,6 +162,7 @@ export function createInboxImport(options: {
       deliver,
       blockPrivate: () => settings.read()["webhooks.block_private_addresses"] !== false,
       save(p) {
+        latest = p;
         db.run(
           "UPDATE inbox_import_jobs SET folders_json=?,imported=?,duplicates=?,failed=?,failures_json=?,updated_at=? WHERE uuid=?",
           [
@@ -152,19 +179,17 @@ export function createInboxImport(options: {
     }).catch(() => "Import failed");
     const cancelled = signal.reason === "cancel";
     const interrupted = signal.aborted && !cancelled;
-    db.run(
-      "UPDATE inbox_import_jobs SET status=?,error=?,updated_at=?,finished_at=? WHERE uuid=?",
-      [
-        cancelled ? "cancelled" : interrupted || error ? "failed" : "completed",
-        cancelled ? "" : interrupted ? "interrupted; run it again" : error,
-        now(),
-        now(),
-        uuid,
-      ],
-    );
+    pending = {
+      uuid,
+      status: cancelled ? "cancelled" : interrupted || error ? "failed" : "completed",
+      error: cancelled ? "" : interrupted ? "interrupted; run it again" : error,
+      finished: now(),
+    };
+    finalize();
   }
   function start(input: ImapImportInput) {
     store.checkActive();
+    finalize();
     if (running) {
       throw new HttpError(409, "An import is running");
     }
@@ -241,6 +266,7 @@ export function createInboxImport(options: {
     async stop() {
       running?.controller.abort("stop");
       await running?.done;
+      finalize();
     },
   };
 }

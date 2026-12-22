@@ -1,14 +1,14 @@
 import { must } from "@/invariant";
 import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
-import { ImapFlow } from "imapflow";
+import type { ImapFlow } from "imapflow";
 import type { Clock } from "@/clock";
 import type { createDelivery } from "@/inbox/deliver";
 import { MAX_RAW } from "@/inbox/mime";
 import type { ImapImportInput, ImportFolder } from "@/inbox/types";
 import { blockedAddress } from "@/webhooks/address";
 
-interface Progress {
+export interface Progress {
   folders: Array<ImportFolder>;
   imported: number;
   duplicates: number;
@@ -169,8 +169,41 @@ async function copy(
   return result.duplicate ? "duplicates" : "imported";
 }
 
+async function metadata(client: ImapFlow, start: number, end: number) {
+  const fields = { uid: true, size: true };
+  const rows = await client.fetchAll(start + ":" + end, fields);
+  const bySequence = new Map(rows.map((row) => [row.seq, row]));
+  const result = [];
+  let previous = 0;
+  for (let seq = start; seq <= end; seq++) {
+    const row = bySequence.get(seq) ?? (await client.fetchOne(String(seq), fields));
+    let uid: number;
+    if (row && row.seq === seq && row.uid) {
+      uid = row.uid;
+    } else {
+      // Sequence numbers are not UIDs. Even a permanent FETCH omission needs a real UID.
+      const ids = await client.search({ seq: String(seq) }, { uid: true });
+      if (!ids || ids.length !== 1 || !ids[0]) {
+        throw new Error("Missing IMAP UID");
+      }
+      uid = ids[0];
+    }
+    if (uid <= previous || !client.usable) {
+      throw new Error("Invalid UID list");
+    }
+    previous = uid;
+    result.push({
+      uid,
+      size: row ? row.size : undefined,
+      missing: !row || row.seq !== seq || !row.uid,
+    });
+  }
+  return result;
+}
+
 export async function importImap(input: ImapImportInput, options: Options) {
   const { signal, clock, save } = options;
+  let checkpoint = 0;
   const state: Progress = { folders: [], imported: 0, duplicates: 0, failed: 0, failures: [] };
   let plan: Awaited<ReturnType<typeof folders>> | undefined;
   let index = 0,
@@ -190,6 +223,8 @@ export async function importImap(input: ImapImportInput, options: Options) {
         return "IMAP address refused";
       }
       const address = must(addresses[retries % addresses.length], "IMAP address");
+      const { ImapFlow } = await import("imapflow");
+      signal.throwIfAborted();
       client = new ImapFlow({
         host: address.address,
         servername: isIP(input.host) ? undefined : input.host,
@@ -231,27 +266,23 @@ export async function importImap(input: ImapImportInput, options: Options) {
         save(state);
         const count = box.exists;
         for (let seq = 1; seq <= count; seq += 256) {
-          const batch = await client.fetchAll(seq + ":" + Math.min(count, seq + 255), {
-            uid: true,
-            size: true,
-          });
-          if (!batch.length || !client.usable) {
-            throw new Error("Incomplete UID list");
-          }
-          for (const { uid, size } of batch.sort((a, b) => a.uid - b.uid)) {
+          const batch = await metadata(client, seq, Math.min(count, seq + 255));
+          for (const { uid, size, missing } of batch) {
             if (uid <= lastUid) {
               continue;
             }
             signal.throwIfAborted();
             const connection = client;
-            const outcome = await options.downloads
-              .run(signal, () => copy(connection, folder, input.mailbox, uid, size, options))
-              .catch((error: unknown) => {
-                if (!client?.usable || signal.aborted) {
-                  throw error;
-                }
-                return "failed" as const;
-              });
+            const outcome = missing
+              ? "failed"
+              : await options.downloads
+                  .run(signal, () => copy(connection, folder, input.mailbox, uid, size, options))
+                  .catch((error: unknown) => {
+                    if (!client?.usable || signal.aborted) {
+                      throw error;
+                    }
+                    return "failed" as const;
+                  });
             state[outcome]++;
             if (outcome === "failed" && state.failures.length < 100) {
               state.failures.push({ folder: progress.name, uid });
@@ -259,8 +290,15 @@ export async function importImap(input: ImapImportInput, options: Options) {
             progress.processed++;
             lastUid = uid;
             retries = 0;
-            save(state);
+            const time = clock.now().getTime();
+            if (time >= checkpoint || progress.processed === progress.total) {
+              save(state);
+              checkpoint = time + 1000;
+            }
           }
+        }
+        if (progress.processed !== progress.total) {
+          return "Mailbox changed; run it again";
         }
         lastUid = 0;
         validity = undefined;

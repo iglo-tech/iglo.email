@@ -1912,8 +1912,8 @@ export const operations: Array<Operation> = [
     ...imap,
     route: "GET /api/inbox/import/jobs",
     id: "inboxImportJobs",
-    summary: "List IMAP imports newest first",
-    data: array(importJob),
+    summary: "List the newest 20 IMAP imports, newest first",
+    data: { ...array(importJob), maxItems: 20 },
   },
   {
     ...imap,

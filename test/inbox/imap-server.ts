@@ -38,6 +38,9 @@ export async function imapServer(
   const state = {
     specialUse: true,
     drop: 0,
+    omitOnce: 0,
+    omitAlways: 0,
+    offset: 0,
     hold: 0,
     connections: 0,
     examined: Array<string>(),
@@ -94,11 +97,22 @@ export async function imapServer(
             case "FETCH": {
               const [start, last] = arg!.split(":").map(Number);
               for (let i = start!; i <= (last ?? start!); i++) {
-                reply += "* " + i + " FETCH (UID " + i + ")\r\n";
+                if (i === state.omitOnce) {
+                  state.omitOnce = 0;
+                  continue;
+                }
+                if (i === state.omitAlways) {
+                  continue;
+                }
+                reply += "* " + i + " FETCH (UID " + (i + state.offset) + ")\r\n";
               }
               break;
             }
             case "UID": {
+              if (arg === "SEARCH") {
+                reply = "* SEARCH " + (Number(range) + state.offset) + "\r\n";
+                break;
+              }
               const uid = Number(range);
               state.fetched.push(uid);
               if (state.hold === uid) {
@@ -112,7 +126,7 @@ export async function imapServer(
               const body = box.message(uid);
               const header =
                 "* " +
-                uid +
+                (uid - state.offset) +
                 " FETCH (UID " +
                 uid +
                 String.raw` FLAGS (\Seen \Flagged) INTERNALDATE "02-Jan-2021 12:00:00 +0000" BODY[]<0> {` +

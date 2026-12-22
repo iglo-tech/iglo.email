@@ -132,7 +132,8 @@ async function fixture(withOther = false) {
       live = await startInstance(executable, data, admin, env);
       session = (await instanceLogin(live.port, host, admin)).session!;
     },
-    async cli(port: number) {
+    help: () => Bun.spawnSync([executable, "inbox", "import-imap", "--help"]),
+    async cli(port: number, target = mailbox, key = "importer:" + token, exit = 0) {
       const child = Bun.spawn(
         [
           executable,
@@ -141,7 +142,7 @@ async function fixture(withOther = false) {
           "--url",
           "http://" + host + ":" + live.port,
           "--mailbox",
-          mailbox,
+          target,
           "--host",
           host,
           "--user",
@@ -150,7 +151,7 @@ async function fixture(withOther = false) {
           String(port),
         ],
         {
-          env: { IGLO_API_TOKEN: "importer:" + token, IMAP_PASSWORD: password },
+          env: { IGLO_API_TOKEN: key, IMAP_PASSWORD: password },
           stdout: "pipe",
           stderr: "pipe",
         },
@@ -158,7 +159,7 @@ async function fixture(withOther = false) {
       const output =
         (await new Response(child.stdout).text()) + (await new Response(child.stderr).text());
       expect(output).not.toContain(password);
-      expect(await child.exited, output).toBe(0);
+      expect(await child.exited, output).toBe(exit);
       return output;
     },
     async stop() {
@@ -346,6 +347,24 @@ test("access controls, generated MCP tools and untrusted certificate", async () 
         })
       ).status,
     ).toBe(200);
+    for (const version of ["0.2.0", "1.0.0"]) {
+      const response = await request(
+        f.port,
+        host,
+        "/admin/static/licenses/real-require@" + version + ".txt",
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("Permission is hereby granted");
+    }
+    const help = f.help();
+    expect(help.exitCode).toBe(0);
+    expect(help.stdout.toString()).toContain("IGLO_API_TOKEN");
+    expect(help.stdout.toString()).toContain("IMAP_PASSWORD");
+    expect(await f.cli(server.port, f.mailbox, "importer:wrong", 1)).toContain("IGLO_API_TOKEN");
+    expect(await f.cli(server.port, f.mailbox, "reader:" + user.data.password, 1)).toContain(
+      "inbox:manage",
+    );
+    expect(await f.cli(server.port, crypto.randomUUID(), undefined, 1)).toContain("--mailbox");
     const other = base.replace("/main/", "/other/");
     expect((await f.call("POST", other + "imap", input)).status).toBe(404);
     const tool = async (name: string, args: unknown) => {
@@ -418,6 +437,65 @@ test("two simultaneous projects, mailbox protection, project removal and clean s
     });
   } finally {
     server.close();
+    await f.stop();
+    await f.cleanup();
+  }
+}, 60_000);
+
+test("partial tagged OK batches retry gaps and retain the real missing UID", async () => {
+  const f = await fixture();
+  const server = await imapServer(f.directory, {
+    INBOX: { flag: "", count: 3, message: (i) => mail(i) },
+  });
+  try {
+    await f.allow();
+    Object.assign(server.state, { offset: 41, omitOnce: 1, omitAlways: 2 });
+    const job = await f.job("POST", "imap", {
+      host,
+      port: server.port,
+      mailbox: f.mailbox,
+      username: "test",
+      password,
+    });
+    expect(await f.finish(job.uuid)).toMatchObject({
+      status: "completed",
+      imported: 2,
+      failed: 1,
+      failures: [{ folder: "INBOX", uid: 43 }],
+      folders: [{ name: "INBOX", total: 3, processed: 3 }],
+    });
+    expect(server.state.fetched).toEqual([42, 44]);
+  } finally {
+    server.close();
+    await f.stop();
+    await f.cleanup();
+  }
+}, 60_000);
+
+test("failed terminal update recovers on next request and older jobs remain addressable", async () => {
+  const f = await fixture();
+  const db = openDatabase(f.dir);
+  const start = () =>
+    f.job("POST", "imap", { host, mailbox: f.mailbox, username: "test", password });
+  try {
+    db.run(
+      "CREATE TRIGGER reject_finish BEFORE UPDATE OF status ON inbox_import_jobs BEGIN SELECT RAISE(FAIL,'write refused'); END",
+    );
+    const first = await start();
+    await waitWall(async () => (await f.call("GET", base + "jobs/" + first.uuid)).status === 500);
+    db.run("DROP TRIGGER reject_finish");
+    expect((await f.job("DELETE", "jobs/" + first.uuid)).status).toBe("failed");
+    const ids = [];
+    for (let i = 0; i < 20; i++) {
+      const job = await start();
+      ids.unshift(job.uuid);
+      await f.finish(job.uuid);
+    }
+    const history = await readJson<{ data: Array<ImportJob> }>(await f.call("GET", base + "jobs"));
+    expect(history.data.map((job) => job.uuid)).toEqual(ids);
+    expect((await f.status(first.uuid)).status).toBe("failed");
+  } finally {
+    db.close();
     await f.stop();
     await f.cleanup();
   }

@@ -16,6 +16,7 @@ function record(value: unknown): value is {
   error?: unknown;
   data?: unknown;
   address?: unknown;
+  code?: unknown;
 } {
   return !!value && typeof value === "object";
 }
@@ -69,8 +70,12 @@ async function password() {
 
 export async function runInbox(args: Array<string>) {
   const usage = new Error(
-    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993]",
+    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993]\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
   );
+  if (args.includes("--help")) {
+    console.log(usage.message);
+    return;
+  }
   if (args.shift() !== "import-imap") {
     throw usage;
   }
@@ -115,6 +120,20 @@ export async function runInbox(args: Array<string>) {
       throw new Error("Cannot reach project");
     });
     if (!response.ok) {
+      if (response.status === 403 || response.status === 401) {
+        const error: unknown = await response.json().catch(() => null);
+        if (response.status === 401 || (record(error) && error.code === "invalid_credentials")) {
+          throw new Error("Check IGLO_API_TOKEN (name:token) and the project URL.");
+        }
+        throw new Error(
+          path === "mailboxes"
+            ? "Use a mailbox UUID or grant inbox:get for address lookup."
+            : "Grant inbox:manage to the API user.",
+        );
+      }
+      if (response.status === 404 && path === "import/imap") {
+        throw new Error("Mailbox not found. Check --mailbox and the project URL.");
+      }
       throw new Error("Inbox request failed (HTTP " + response.status + ")");
     }
     const answer: unknown = await response.json().catch(() => null);
@@ -130,7 +149,7 @@ export async function runInbox(args: Array<string>) {
       ? boxes.find((m: unknown) => record(m) && m.address === mailbox.toLowerCase())
       : null;
     if (!record(match) || typeof match.uuid !== "string") {
-      throw new Error("Mailbox not found");
+      throw new Error("Mailbox not found. Check --mailbox and the project URL.");
     }
     uuid = match.uuid;
   }

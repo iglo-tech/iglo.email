@@ -112,3 +112,14 @@ bun test/perf/imap.ts "$d" &&
   NODE_EXTRA_CA_CERTS="$d/cert.pem" "$d/bench" "$d" 20000
 rm -rf "$d"
 ```
+
+### Review follow-up, 500 messages
+
+With the merged core, the harness times parser launch through child exit, the remainder of delivery (including the file syncs, database commit and parser result handling), progress writes and the remaining time including TLS and IMAP. Timings are wall seconds on the shared host. Use the command above with 500 in place of 20000.
+
+| Run | Total | Parser child | Remaining delivery | Progress | Other | Peak harness RSS | Longest gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Per-message progress, static IMAP import | 64.242 | 38.017 | 19.623 | 5.884 | 0.718 | 53.2 MiB | 135.2 ms |
+| Timed checkpoints, lazy IMAP import | 57.740 | 30.988 | 25.189 | 0.842 | 0.722 | 53.7 MiB | 159.5 ms |
+
+The second run took 115.5 ms per message. The parser still runs in a fresh, memory-limited process per message. Deferring imapflow also defers its logger dependency until an import connects. The largest directly avoidable cost was an extra synchronous progress commit on every message. The second run checkpoints roughly once per second and at folder boundaries. Raw mail still commits individually. Variations in storage and child times make these observations unsuitable as a fixed speedup estimate. Loopback IMAP and all other overhead together took 1.4 ms per message. These measurements do not predict the benefit of prefetch on a high-latency network.

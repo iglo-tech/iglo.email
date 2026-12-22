@@ -266,7 +266,7 @@ export interface Draft extends DraftFields {
 
 // GET /contacts?q=&mailbox=&limit= answers Address[], most recent first
 
-// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest first),
+// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest 20 first),
 // GET /import/jobs/:uuid, DELETE /import/jobs/:uuid (cancels, answers the job)
 
 export interface ImapImportInput {
