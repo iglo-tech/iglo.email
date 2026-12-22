@@ -2,6 +2,7 @@ import type { StoredFile } from "@/inbox/files";
 import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
 import { MAX_RAW } from "@/inbox/mime";
+import type { ParserCommand } from "@/inbox/parser";
 import { parseInChild } from "@/inbox/parser";
 
 export interface Verdicts {
@@ -64,7 +65,7 @@ export class ParserSlot {
 
 export function createDelivery(
   store: InboxStore,
-  command?: Array<string>,
+  command?: ParserCommand,
   slot = new ParserSlot(),
 ) {
   const deliver = async (raw: Uint8Array | Blob, meta: DeliveryMeta): Promise<Delivery> => {
@@ -84,13 +85,7 @@ export function createDelivery(
     }
     const mail = await parseInChild(bytes, store.clock, command);
     store.checkActive();
-    const identity =
-      mail.id && !mail.failed
-        ? Bun.SHA256.hash(
-            JSON.stringify([mail.id.toLowerCase(), mail.date, mail.from, mail.subject]),
-            "hex",
-          )
-        : hash;
+    const identity = mail.identity ?? hash;
     const files: Array<StoredFile> = [];
     try {
       files.push(await store.files.put(bytes, true));
