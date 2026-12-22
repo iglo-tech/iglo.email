@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   cpSync,
+  copyFileSync,
+  mkdirSync,
+  renameSync,
   existsSync,
   readFileSync,
   readdirSync,
@@ -79,7 +82,10 @@ test("two mailboxes restore under hold, an incomplete restore fails verification
     two = await seed("other");
   const result = await backup();
   expect(result.exitCode, result.stderr).toBe(0);
-  expect((await verify()).exitCode).toBe(0);
+  expect(result.stdout.match(/Mail: 2 files/g)).toHaveLength(2);
+  const verified = await verify();
+  expect(verified.exitCode).toBe(0);
+  expect(verified.stdout.match(/Mail: 2 files/g)).toHaveLength(2);
   const restored = join(base, "restored");
   cpSync(out, restored, { recursive: true });
   rmSync(files(restored), { recursive: true });
@@ -140,7 +146,7 @@ test("a large inbox flushes multi-chunk files independently of the live copies",
 });
 
 test("missing, short, altered and unsafe mail fail by id", async () => {
-  await seed();
+  const { thread } = await seed();
   open(data, "other", 41);
   expect((await backup()).exitCode).toBe(0);
   const source = readdirSync(files(out)).find((n) => statSync(join(files(out), n)).size > 64)!;
@@ -160,6 +166,8 @@ test("missing, short, altered and unsafe mail fail by id", async () => {
     const result = await verify();
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("attachment 1");
+    expect(result.stderr).toContain("projects/main/inbox/" + name);
+    expect(result.stderr).toContain("/inbox/main/t/" + thread);
     expect(result.stderr).not.toMatch(/example.org|Private subject/);
   }
   symlinkSync(join(files(data), name), path);
@@ -172,7 +180,10 @@ test("missing, short, altered and unsafe mail fail by id", async () => {
   expect((await verify()).stderr).toContain("Invalid inbox path");
   rmSync(join(files(data), name));
   rmSync(out, { recursive: true });
-  expect((await backup()).stderr).toContain("Missing file for attachment 1");
+  const result = await backup();
+  expect(result.stderr).toContain("Missing file for attachment 1");
+  expect(result.stderr).toContain("projects/main/inbox/" + name);
+  expect(result.stderr).toContain("/inbox/main/t/" + thread);
   expect(existsSync(out)).toBe(false);
 });
 
@@ -191,6 +202,7 @@ test("backup checks stored source hashes even on the live files", async () => {
 test("a purge between snapshot and copy advances the snapshot to include concurrent delivery", async () => {
   const { store, mailbox, thread } = await seed();
   const stable = await createDelivery(store)(raw("stable"), { mailbox });
+  const stale = await createDelivery(store)(raw("stale"), { mailbox });
   let old = thread;
   const deliveries: Array<() => ReturnType<InboxStore["receive"]>> = [];
   for (let i = 0; i < 4; i++) {
@@ -216,7 +228,10 @@ test("a purge between snapshot and copy advances the snapshot to include concurr
       if (!deliver) {
         return;
       }
-      store.patch({ uuids: [old], folder: "trash" });
+      store.patch({
+        uuids: deliveries.length === 2 ? [old, stale.thread] : [old],
+        folder: "trash",
+      });
       clock.advance(32 * 86_400_000);
       const expired = store.db.transaction(() => store.claimExpired(clock.now(), 25))();
       for (const file of expired.flat()) {
@@ -252,17 +267,125 @@ test("a v2.5.2-shaped backup verifies and upgrades without mail files", async ()
   await server.stop();
 });
 
-test("deletion keeps the message source and attachment in the project archive", async () => {
-  await seed();
+test("unpacking a deleted project as the server user restores private, readable mail", async () => {
+  const item = await seed();
+  open(data, "other", 41);
   const names = readdirSync(files(data)).sort();
-  stores.pop()!.db.close();
+  for (const store of stores.splice(0)) {
+    store.db.close();
+  }
   const saved = await archiveDeleted(data, "main", clock);
   expect(existsSync(files(data))).toBe(false);
   const tar = join(data, saved.files!);
-  const extracted = Bun.spawnSync(["tar", "-xf", tar, "-C", base]);
-  expect(extracted.exitCode).toBe(0);
-  expect(readdirSync(join(base, "inbox")).sort()).toEqual(names);
-  expect(names.some((name) => readFileSync(join(base, "inbox", name)).toString() === "main")).toBe(
-    true,
+  const project = projectDirectory(data, "main");
+  mkdirSync(project, { mode: 0o700 });
+  copyFileSync(join(data, saved.database), join(project, "iglo-email.db"));
+  const extracted = Bun.spawnSync([
+    "tar",
+    "--same-permissions",
+    "--no-same-owner",
+    "-xf",
+    tar,
+    "-C",
+    project,
+  ]);
+  expect(extracted.exitCode, extracted.stderr.toString()).toBe(0);
+  expect(readdirSync(files(data)).sort()).toEqual(names);
+  expect(statSync(files(data)).mode & 0o777).toBe(0o700);
+  for (const name of names) {
+    const stat = statSync(join(files(data), name));
+    expect(stat.mode & 0o777).toBe(0o600);
+    expect(stat.uid).toBe(statSync(project).uid);
+  }
+  const server = await startServer(exe, data);
+  try {
+    expect((await fetch(server.health)).status).toBe(200);
+  } finally {
+    await server.stop();
+  }
+  const restored = open(data);
+  expect(await new Response(restored.raw(item.message)).bytes()).toEqual(
+    new Uint8Array(raw("main")),
   );
+  expect(await new Response(restored.attachment(item.part.uuid).stream).text()).toBe("main");
+});
+
+test("a single-project backup still identifies its conversation after a rename", async () => {
+  const { thread } = await seed("other");
+  const result = await runBackup(exe, ["--data-dir", data, "--project", "other", "--output", out]);
+  expect(result.exitCode, result.stderr).toBe(0);
+  const moved = join(base, "renamed");
+  renameSync(out, moved);
+  const dir = join(moved, "inbox"),
+    name = readdirSync(dir)[0]!;
+  rmSync(join(dir, name));
+  const checked = await verify(moved);
+  expect(checked.exitCode).toBe(1);
+  expect(checked.stderr).toContain("projects/other/inbox/" + name);
+  expect(checked.stderr).toContain("/inbox/other/t/" + thread);
+});
+
+test("the free-space check includes mail before creating the destination", async () => {
+  await seed();
+  const options = {
+    dataDir: data,
+    project: "main",
+    output: out,
+    clock,
+    supportedVersion: productionMigrations.length,
+    warn() {},
+  };
+  const baseline = createBackup(options).databases[0]!.inspection.databaseBytes;
+  rmSync(out, { recursive: true });
+  const dir = files(data);
+  const file = join(dir, readdirSync(dir)[0]!);
+  writeFileSync(file, Buffer.alloc(baseline * 4));
+  expect(() => createBackup({ ...options, available: () => baseline * 2 })).toThrow(
+    "A backup needs about",
+  );
+  expect(existsSync(out)).toBe(false);
+});
+
+test("live mail must be regular files under a real inbox directory", async () => {
+  await seed();
+  open(data, "other", 41);
+  const dir = files(data),
+    moved = join(base, "moved");
+  renameSync(dir, moved);
+  symlinkSync(moved, dir);
+  expect((await backup()).stderr).toContain("Invalid inbox directory");
+  rmSync(dir);
+  renameSync(moved, dir);
+  const path = join(dir, readdirSync(dir)[0]!);
+  renameSync(path, moved);
+  symlinkSync(moved, path);
+  expect((await backup()).stderr).toContain("Invalid file for");
+  rmSync(path);
+  mkdirSync(path);
+  expect((await backup()).stderr).toContain("Invalid file for");
+  expect(existsSync(out)).toBe(false);
+});
+
+test("a mail fsync failure stops publication with its operating system error", async () => {
+  const { thread } = await seed();
+  const preload = join(base, "mail-sync.so");
+  const build = Bun.spawnSync([
+    "cc",
+    "-shared",
+    "-fPIC",
+    join(import.meta.dir, "mail-sync.c"),
+    "-o",
+    preload,
+  ]);
+  expect(build.exitCode, build.stderr.toString()).toBe(0);
+  for (const code of ["EIO", "EACCES"]) {
+    const result = Bun.spawnSync(
+      [exe, "backup", "--data-dir", data, "--project", "main", "--output", out],
+      { env: { PATH: "", LD_PRELOAD: preload, ...(code === "EACCES" ? { DENIED: "1" } : {}) } },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(code);
+    expect(result.stderr.toString()).toContain(`/inbox/main/t/${thread}`);
+    expect(existsSync(out)).toBe(false);
+  }
 });

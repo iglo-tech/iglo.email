@@ -1181,7 +1181,7 @@ export function referencesInboxFile(db: Database, name: string) {
 export interface InboxFileRow {
   id: bigint;
   file: string;
-  size: bigint | null;
+  thread: string;
   hash: string;
   kind: "message" | "attachment";
 }
@@ -1196,8 +1196,9 @@ export function* inboxFiles(db: Database) {
     .query<
       InboxFileRow,
       []
-    >(`SELECT id, raw_file file, NULL size, 'message' kind, raw_file_sha256 hash
-    FROM inbox_messages WHERE raw_file IS NOT NULL
-    UNION ALL SELECT id,file,size,'attachment',sha256 FROM inbox_attachments`)
+    >(`SELECT m.id, m.raw_file file, t.uuid thread, 'message' kind, m.raw_file_sha256 hash
+    FROM inbox_messages m LEFT JOIN inbox_threads t ON t.id=m.thread_id WHERE m.raw_file IS NOT NULL
+    UNION ALL SELECT a.id,a.file,t.uuid,'attachment',a.sha256 FROM inbox_attachments a
+    LEFT JOIN inbox_messages m ON m.id=a.message_id LEFT JOIN inbox_threads t ON t.id=m.thread_id`)
     .iterate();
 }

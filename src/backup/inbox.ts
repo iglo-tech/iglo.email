@@ -3,7 +3,6 @@ import {
   closeSync,
   constants,
   fsync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -11,6 +10,7 @@ import {
   readSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { promisify } from "node:util";
 import { join } from "node:path";
@@ -29,51 +29,72 @@ export function* entries(directory: string) {
   }
 }
 
-function pathFor(dir: string, row: InboxFileRow) {
-  if (typeof row.id !== "bigint") {
-    throw new Error("Invalid inbox id");
+function describe(slug: string | undefined, row: InboxFileRow) {
+  if (
+    !slug ||
+    typeof row.id !== "bigint" ||
+    typeof row.thread !== "string" ||
+    !inboxFilename.test(row.thread)
+  ) {
+    throw new Error("Invalid inbox project or conversation id");
   }
+  const route = `/inbox/${slug}/t/${row.thread}`;
   if (typeof row.file !== "string" || !inboxFilename.test(row.file)) {
-    throw new Error(`Invalid inbox path for ${row.kind} ${row.id}`);
+    throw new Error(`Invalid inbox path for ${row.kind} ${row.id} in projects/${slug} (${route})`);
   }
-  return join(dir, row.file);
+  return `${row.kind} ${row.id} in projects/${slug}/inbox/${row.file} (${route})`;
 }
 
-function checkDirectory(dir: string) {
+function checkDirectory(dir: string, slug: string) {
   const stat = lstatSync(dir, { throwIfNoEntry: false });
   if (stat && !stat.isDirectory()) {
-    throw new Error("Invalid inbox directory");
+    throw new Error(`Invalid inbox directory for projects/${slug}`);
   }
 }
 
-export function inboxBytes(db: Database, data: string) {
+export function inboxBytes(db: Database, data: string, slug: string) {
   const dir = join(data, "inbox");
-  checkDirectory(dir);
+  checkDirectory(dir, slug);
   let bytes = 0;
   for (const row of inboxFiles(db)) {
-    bytes += lstatSync(pathFor(dir, row), { throwIfNoEntry: false })?.size ?? 0;
+    describe(slug, row);
+    const stat = lstatSync(join(dir, row.file), { throwIfNoEntry: false });
+    if (stat) {
+      bytes += Math.max(stat.size, stat.blocks * 512);
+    }
   }
   return bytes;
 }
 
 const flush = promisify(fsync);
-const PARALLEL = 32;
+const PARALLEL = 8;
 
 // The parent waits synchronously for this helper before it can verify or publish.
 export async function flushMail(directory: string, parent: number, expected: number) {
   let synced = 0;
+  let failed = false;
   const files = entries(directory);
   async function worker() {
     for (let item = files.next(); !item.done && process.ppid === parent; item = files.next()) {
-      const fd = openSync(
-        join(directory, item.value.name),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
+      const name = item.value.name;
       try {
-        await flush(fd);
-        synced++;
-      } finally {
-        closeSync(fd);
+        const fd = openSync(
+          join(directory, name),
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+        try {
+          await flush(fd);
+          synced++;
+        } finally {
+          closeSync(fd);
+        }
+      } catch (error) {
+        // The parent has the snapshot and can name the affected conversation.
+        if (!failed) {
+          failed = true;
+          writeSync(1, name);
+        }
+        throw error;
       }
     }
   }
@@ -106,13 +127,14 @@ export function copyInbox(
   target: string,
   source: { db: Database; data: string },
   helper: string,
+  slug: string,
 ) {
   const dir = join(target, "inbox");
   const buffer = Buffer.alloc(128 * 1024);
   let count = 0;
   let complete = true;
 
-  checkDirectory(join(source.data, "inbox"));
+  checkDirectory(join(source.data, "inbox"), slug);
   if (lstatSync(dir, { throwIfNoEntry: false })) {
     for (const entry of entries(dir)) {
       if (!referencesInboxFile(db, entry.name)) {
@@ -121,10 +143,10 @@ export function copyInbox(
     }
   }
   for (const row of inboxFiles(db)) {
-    const path = pathFor(dir, row);
-    const label = `${row.kind} ${row.id}`;
+    const label = describe(slug, row);
+    const path = join(dir, row.file);
     if (!lstatSync(path, { throwIfNoEntry: false })) {
-      const live = pathFor(join(source.data, "inbox"), row);
+      const live = join(source.data, "inbox", row.file);
       const stat = lstatSync(live, { throwIfNoEntry: false });
       if (stat && !stat.isFile()) {
         throw new Error(`Invalid file for ${label}`);
@@ -136,7 +158,10 @@ export function copyInbox(
         copyFile(live, path, buffer);
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-          throw error;
+          throw new Error(
+            `Could not copy ${label}: ${error instanceof Error ? error.message : "I/O error"}`,
+            { cause: error },
+          );
         }
         if (referencesInboxFile(source.db, row.file)) {
           throw new Error(`Missing file for ${label}`, { cause: error });
@@ -151,59 +176,69 @@ export function copyInbox(
   if (!complete || !count) {
     return complete;
   }
-  // Only a complete snapshot needs writeback and hashes. A retry reuses
-  // completed copies without repeating either operation.
-  if (count < PARALLEL) {
-    for (const entry of entries(dir)) {
-      const fd = openSync(join(dir, entry.name), constants.O_RDONLY | constants.O_NOFOLLOW);
-      try {
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+  // A retry only copies new files. Sync once the snapshot has a complete set.
+  const command = import.meta.path.startsWith("/$bunfs/")
+    ? [process.execPath]
+    : [process.execPath, join(import.meta.dir, "..", "main.ts")];
+  const result = Bun.spawnSync(
+    [...command, helper, dir, "mail", String(process.pid), String(count)],
+    {
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  if (!result.success) {
+    const detail = result.stderr.toString().trim() || result.signalCode || result.exitCode;
+    const failed = result.stdout.toString();
+    if (inboxFilename.test(failed)) {
+      for (const row of inboxFiles(db)) {
+        if (row.file === failed) {
+          throw new Error(`Could not sync ${describe(slug, row)}: ${detail}`);
+        }
       }
     }
-  } else {
-    const command = import.meta.path.startsWith("/$bunfs/")
-      ? [process.execPath]
-      : [process.execPath, join(import.meta.dir, "..", "main.ts")];
-    const result = Bun.spawnSync(
-      [...command, helper, dir, "mail", String(process.pid), String(count)],
-      {
-        stdout: "ignore",
-        stderr: "ignore",
-      },
-    );
-    if (!result.success) {
-      throw new Error("Could not sync inbox files");
-    }
+    throw new Error(`Could not sync inbox files for projects/${slug}: ${detail}`);
   }
   return true;
 }
 
-export function checkInbox(db: Database, target: string) {
+export function checkInbox(db: Database, target: string, slug: string | undefined) {
+  let count = 0;
   const dir = join(target, "inbox");
   const buffer = Buffer.alloc(128 * 1024);
   for (const row of inboxFiles(db)) {
-    const path = pathFor(dir, row);
-    const label = `${row.kind} ${row.id}`;
+    const label = describe(slug, row);
+    const path = join(dir, row.file);
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat?.isFile()) {
       throw new Error(`Missing file for ${label}`);
     }
-    if (row.kind === "attachment" && BigInt(stat.size) !== row.size) {
-      throw new Error(`Wrong size for ${label}`);
-    }
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    count++;
+    let actual: string;
     try {
-      const digest = new Bun.SHA256();
-      for (let n = readSync(fd, buffer); n; n = readSync(fd, buffer)) {
-        digest.update(buffer.subarray(0, n));
-      }
-      if (digest.digest("hex") !== row.hash) {
-        throw new Error(`Checksum mismatch for ${label}`);
-      }
-    } finally {
-      closeSync(fd);
+      actual = digestFile(path, buffer);
+    } catch (error) {
+      throw new Error(
+        `Could not read ${label}: ${error instanceof Error ? error.message : "I/O error"}`,
+        { cause: error },
+      );
     }
+    if (actual !== row.hash) {
+      throw new Error(`Checksum mismatch for ${label}`);
+    }
+  }
+  return count;
+}
+
+function digestFile(path: string, buffer: Buffer) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const digest = new Bun.SHA256();
+    for (let n = readSync(fd, buffer); n; n = readSync(fd, buffer)) {
+      digest.update(buffer.subarray(0, n));
+    }
+    return digest.digest("hex");
+  } finally {
+    closeSync(fd);
   }
 }
