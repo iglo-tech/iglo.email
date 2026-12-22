@@ -236,6 +236,7 @@ test("disk failure, orphan sweep, re-delivery, raw and purge", async () => {
   await loop.stop();
   expect(store.thread(a.thread)).toBeNull();
   expect(readdirSync(join(dir, "inbox"))).toHaveLength(0);
+  expect((await receive("disk")).duplicate).toBe(false);
 });
 
 test("UTF-8, ISO-8859-2, HTML, Polish search and operators", async () => {
@@ -801,4 +802,194 @@ test("the backup hashes cover compressed originals, uploads, forward and resend 
   for (const { file, sha256 } of manifest) {
     expect(sha256).toBe(Bun.SHA256.hash(await Bun.file(join(dir, "inbox", file)).bytes(), "hex"));
   }
+});
+
+const report = (subject: string, parts = 1) =>
+  Buffer.from(
+    "From: Ana <ana@example.org>\r\nMessage-ID: <report@example.org>\r\n" +
+      ("X-Padding: " + "x".repeat(800) + "\r\n").repeat(45) +
+      "Subject: " +
+      subject +
+      "\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+      ("--b\r\nContent-Type: text/plain\r\n\r\n" + subject + "\r\n").repeat(parts) +
+      "--b--\r\n",
+  );
+const failedParser = () => createDelivery(store, [process.execPath, "-e", "process.exit(1)"]);
+
+test("partial headers never discard a distinct over-limit report", async () => {
+  for (const subject of ["first", "second"]) {
+    const source = report(subject, 520);
+    const result = await deliver(source, { mailbox });
+    expect(result.duplicate).toBe(false);
+    expect(store.message(result.message)?.status_detail).toBe("Unable to parse message");
+    expect(await new Response(store.raw(result.message)).bytes()).toEqual(new Uint8Array(source));
+    expect(await deliver(source, { mailbox })).toMatchObject({
+      duplicate: true,
+      message: result.message,
+    });
+  }
+});
+for (const failedFirst of [true, false]) {
+  test("raw replay across a parser failure, failure first " + failedFirst, async () => {
+    const source = report("Once");
+    const rejected = { mailbox, verdicts: { spam: "FAIL" } };
+    const bad = await (failedFirst ? failedParser() : deliver)(source, rejected);
+    const first = await (failedFirst ? failedParser() : deliver)(source, { mailbox });
+    expect(first.message).not.toBe(bad.message);
+    store = new InboxStore(db, dir, clock);
+    await store.prepare();
+    const retry = failedFirst ? createDelivery(store) : failedParser();
+    expect(await retry(source, { mailbox })).toMatchObject({
+      duplicate: true,
+      message: first.message,
+    });
+    expect(await retry(source, rejected)).toMatchObject({
+      duplicate: true,
+      message: bad.message,
+      push: null,
+    });
+  });
+}
+test("a transport variant stays a replay when the parser later fails", async () => {
+  const first = await deliver(report("Variant"), { mailbox });
+  const source = Buffer.concat([Buffer.from("Received: by example.org\r\n"), report("Variant")]);
+  for (const attempt of [deliver, failedParser()]) {
+    expect(await attempt(source, { mailbox })).toMatchObject({
+      duplicate: true,
+      message: first.message,
+    });
+  }
+});
+
+const claimDraft = (d: { uuid: string; revision: number }) =>
+  store.beginSend(
+    d.uuid,
+    { revision: d.revision, attachments: [] },
+    "Local@example.com",
+    raw("Local@example.com"),
+  );
+const notice = { status: "sent", sesId: "Final", visibleId: "Final@email.amazonses.com" } as const;
+for (const status of ["unknown", "sent"] as const) {
+  for (const early of [true, false]) {
+    test(
+      "SES and SMTP merge refusals and ids, SMTP " + status + ", notice first " + early,
+      async () => {
+        const d = await draft();
+        await claimDraft(d);
+        const smtp = { status, refused: [{ address: "a@example.com", reason: "refused" }] };
+        for (const event of early ? [notice, smtp, smtp] : [smtp, notice, notice]) {
+          store.settle(d.uuid, event);
+        }
+        expect(store.message(d.uuid)).toMatchObject({ status: "sent", refused: smtp.refused });
+        expect(store.outbound("Final")?.uuid).toBe(d.uuid);
+        expect(store.body(d.uuid)).toMatchObject({
+          rfc_message_id: notice.visibleId,
+          sent_message_id: "Local@example.com",
+        });
+        store.settle(d.uuid, { status: "bounced", detail: "permanent" });
+        store.patch({ uuids: [d.thread_uuid], folder: "archive", read: true });
+        const extra = { address: "b@example.com", reason: "also refused" };
+        store.settle(d.uuid, { status, refused: [extra], visibleId: "Local@example.com" });
+        expect(store.message(d.uuid)).toMatchObject({
+          status: "bounced",
+          status_detail: "permanent",
+          refused: [...smtp.refused, extra],
+          is_read: true,
+        });
+        expect(store.thread(d.thread_uuid)?.folder).toBe("archive");
+        expect(store.body(d.uuid).rfc_message_id).toBe(notice.visibleId);
+      },
+    );
+  }
+}
+
+test("a transferred alias invalidates a claim while its raw file is staged", async () => {
+  const from = "alias@example.com";
+  const d = await store.createDraft({ ...draftFields(), from });
+  const result = claimDraft(d).catch((error: unknown) => error);
+  store.saveMailbox({ aliases: [] }, mailbox);
+  store.saveMailbox({ address: from });
+  expect(await result).toMatchObject({ status: 409 });
+  expect(store.draft(d.uuid)).toEqual(d);
+  expect(store.sendsMail()).toBe(false);
+  expect(readdirSync(join(dir, "inbox"))).toEqual([]);
+});
+
+test("recreating a draft UUID rejects old claims before and during staging", async () => {
+  const original = await draft();
+  const saved = store.updateDraft(original.uuid, { ...original, subject: "edited" });
+  const pending = claimDraft(saved).catch((error: unknown) => error);
+  await store.deleteDraft(saved.uuid);
+  const replacement = await store.createDraft({
+    ...draftFields(),
+    uuid: original.uuid,
+    subject: "replacement",
+  });
+  const next = store.updateDraft(replacement.uuid, { ...replacement, subject: "new edit" });
+  expect(await pending).toMatchObject({ status: 409 });
+  expect(replacement.revision).toBeGreaterThan(saved.revision);
+  for (const old of [original, saved, replacement]) {
+    expect(await claimDraft(old).catch((error: unknown) => error)).toMatchObject({ status: 409 });
+  }
+  expect(store.draft(next.uuid)).toEqual(next);
+  expect(await claimDraft(next)).toBe(true);
+});
+
+test("mixed-case To matches the contact and the reply subject", async () => {
+  const d = await store.createDraft({
+    ...draftFields(),
+    to: [{ address: "Ana@EXAMPLE.org", name: "Ana" }],
+  });
+  await claimDraft(d);
+  store.settle(d.uuid, notice);
+  const reply = await receive("reply", "", {}, "Re: Invoice");
+  expect(store.contacts("ana")).toEqual([{ address: "ana@example.org", name: "Ana" }]);
+  expect(reply.thread).toBe(d.thread_uuid);
+});
+
+test("a pending reply uses the late SES id and rejects a stale built source", async () => {
+  const parent = await draft();
+  await claimDraft(parent);
+  store.settle(parent.uuid, { status: "unknown" });
+  const d = await store.createDraft({ ...draftFields(), reply_to_message: parent.uuid });
+  expect(store.body(d.uuid).in_reply_to).toBe("Local@example.com");
+  store.settle(parent.uuid, notice);
+  expect(store.body(d.uuid)).toMatchObject({
+    in_reply_to: notice.visibleId,
+    references_json: JSON.stringify([notice.visibleId]),
+  });
+  expect(await claimDraft(d).catch((error: unknown) => error)).toMatchObject({ status: 409 });
+  const current = store.draft(d.uuid);
+  expect(
+    await store.beginSend(
+      d.uuid,
+      { revision: current.revision, attachments: [] },
+      "reply@example.com",
+      raw(
+        "reply@example.com",
+        "Re: Invoice",
+        "In-Reply-To: <" + store.body(d.uuid).in_reply_to + ">\r\n",
+      ),
+    ),
+  ).toBe(true);
+  expect(await new Response(store.raw(d.uuid)).text()).toContain(
+    "In-Reply-To: <" + notice.visibleId + ">",
+  );
+});
+
+test("search pages past 4096 matches with tied dates", () => {
+  db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4101)
+INSERT INTO inbox_threads(id,uuid,mailbox_id,subject,normalized_subject,folder,message_count,last_message_at,created_at,updated_at)
+SELECT i,'thread'||i,1,'Sample','sample','inbox',1,'2026-01-01T00:00:00.000Z','2026','2026' FROM n`);
+  db.run(`INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,is_read,from_address,from_name,to_json,cc_json,bcc_json,subject,snippet,text_body,html_body,dedupe_key,message_at,created_at,updated_at)
+SELECT uuid,id,mailbox_id,'inbound','received',1,'ana@example.org','Ana','[]','[]','[]',subject,'','example','','key'||id,last_message_at,created_at,updated_at FROM inbox_threads`);
+  const query = { q: "example", mailbox, limit: 100 };
+  let page = store.threads(query);
+  const results = page.threads.map((t) => t.uuid);
+  while (page.next && results.length <= 4101) {
+    page = store.threads({ ...query, before: page.next });
+    results.push(...page.threads.map((t) => t.uuid));
+  }
+  expect(results).toEqual(Array.from({ length: 4101 }, (_, i) => "thread" + (4101 - i)));
+  expect(page.next).toBeNull();
 });

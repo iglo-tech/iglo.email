@@ -44,19 +44,23 @@ export function createDelivery(store: InboxStore, command?: Array<string>) {
     }
     const bytes = "arrayBuffer" in raw ? new Uint8Array(await raw.arrayBuffer()) : raw;
     store.checkActive();
-    const mail = await parseInChild(bytes, store.clock, command);
-    store.checkActive();
+    if (bytes.length > MAX_RAW) {
+      throw new RangeError("Message too large");
+    }
     const hash = "sha256:" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-    const identity = mail.id
-      ? Bun.SHA256.hash(
-          JSON.stringify([mail.id.toLowerCase(), mail.date, mail.from, mail.subject]),
-          "hex",
-        )
-      : hash;
-    const replay = store.duplicate(meta, identity);
+    const replay = store.duplicate(meta, hash);
     if (replay) {
       return replay;
     }
+    const mail = await parseInChild(bytes, store.clock, command);
+    store.checkActive();
+    const identity =
+      mail.id && !mail.failed
+        ? Bun.SHA256.hash(
+            JSON.stringify([mail.id.toLowerCase(), mail.date, mail.from, mail.subject]),
+            "hex",
+          )
+        : hash;
     const files: Array<StoredFile> = [];
     try {
       files.push(await store.files.put(bytes, true));
