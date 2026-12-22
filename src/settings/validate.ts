@@ -1,3 +1,4 @@
+import { prefixHint, validPrefix } from "@/intake/keys";
 import { isIP } from "node:net";
 import { validateAbsoluteUrl } from "@/config/bootstrap";
 import { validateDKIM } from "@/settings/dkim";
@@ -782,27 +783,27 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   } else if (!secret || /^•+$/.test(secret)) {
     next["inbox.s3_secret_key"] = current["inbox.s3_secret_key"] ?? "";
   }
-  if (access && (!sesKeyId.test(access) || !sesSecretFormat.test(next["inbox.s3_secret_key"]))) {
-    return fail("Invalid inbox S3 credentials.");
+  if (access && !sesKeyId.test(access)) {
+    return fail(
+      "Enter an S3 access key ID starting with AKIA followed by 16 uppercase letters or digits.",
+    );
+  }
+  if (access && !sesSecretFormat.test(next["inbox.s3_secret_key"])) {
+    return fail("Enter the secret access key for this S3 key ID, without spaces.");
   }
   if (next["inbox.s3_region"] && !sesRegion.test(next["inbox.s3_region"])) {
-    return fail("Invalid inbox.s3_region.");
+    return fail("Enter an S3 bucket region such as eu-west-1.");
   }
   const bucket = next["inbox.s3_bucket"];
   if (
     bucket &&
     (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes("..") || isIP(bucket))
   ) {
-    return fail("Invalid inbox.s3_bucket.");
+    return fail("Enter a bucket name such as example-mail, without a URL or path.");
   }
   const prefix = next["inbox.s3_prefix"];
-  if (
-    prefix &&
-    (Buffer.byteLength(prefix) > 1024 ||
-      /[\p{Cc}]/u.test(prefix) ||
-      prefix.split("/").some((part: string) => part === "." || part === ".."))
-  ) {
-    return fail("Invalid inbox.s3_prefix.");
+  if (!validPrefix(prefix)) {
+    return fail(prefixHint);
   }
   for (const key of ["bounce.ses_topic_arns", "inbox.ses_topic_arns"]) {
     next[key] = next[key].map((v: string) => trimSpace(v ?? "")).filter(Boolean);

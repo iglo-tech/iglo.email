@@ -187,7 +187,6 @@ test("one restored project waits while its peer receives the same message", asyn
     releaseRestoreHold(alpha.db, hold, f.clock.now().toISOString());
     alpha.db.close();
   });
-  f.clock.advance(3 * minute);
   await f.wait(() => !f.s3.has("held-project"));
   expect(unread("alpha")).toBe(1);
   expect(unread("main")).toBe(1);

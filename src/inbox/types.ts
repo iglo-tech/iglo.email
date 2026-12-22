@@ -348,6 +348,16 @@ export interface UnroutedMessage {
   readonly received_at: string;
 }
 
+// GET /api/instance/inbox/waiting, DELETE …/waiting/:id (stop trying, 204).
+export interface WaitingMessage {
+  readonly id: number;
+  readonly ses_id: string;
+  readonly received_at: string;
+  readonly reason: string;
+  /** True only when dismissal explicitly discards a headerless object from S3. */
+  readonly delete_from_s3: boolean;
+}
+
 export interface UnroutedRetry {
   readonly delivered: boolean;
 }

@@ -9,7 +9,7 @@ import { sendingHeld } from "@/settings/hold";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
 import { intakeLoops } from "@/intake/loop";
-import { checkConnection, storage } from "@/intake/s3";
+import { checkConnection, ListingSlot, storage } from "@/intake/s3";
 import { notification } from "@/intake/ses";
 import { intakeStore } from "@/intake/store";
 
@@ -56,7 +56,8 @@ export function createIntake({
     }
     return settings.read();
   };
-  const client = () => storage(settings.read(), endpoint, app.clock, stop.signal);
+  const slot = new ListingSlot();
+  const client = () => storage(slot, settings.read(), endpoint, app.clock, stop.signal);
   const loops = intakeLoops({
     app,
     store,
@@ -71,7 +72,7 @@ export function createIntake({
     "POST",
     "/webhooks/service/ses/inbound",
     async ({ request }) => {
-      const notice = await notification(request, sns, current, () => app.clock.now());
+      const notice = await notification(request, sns, current, () => app.clock.now(), attention);
       if (notice) {
         try {
           store.insert(notice, "sns");
@@ -109,12 +110,35 @@ export function createIntake({
     loops.wake();
     return new Response(null, { status: 204 });
   });
-  router.route("POST", "/api/instance/inbox/check", async ({ request }) => {
+  const waiting = "/api/instance/inbox/waiting";
+  router.route("GET", waiting, ({ request, url }) => {
+    auth.authorize(request);
+    const before = url.searchParams.get("before");
+    return ok(store.waiting(before === null ? 0 : messageId(before)));
+  });
+  router.route("DELETE", waiting + "/:id", ({ request, params }) => {
+    auth.authorize(request);
+    current();
+    if (!store.dismiss(BigInt(messageId(params.id ?? "")))) {
+      throw new HttpError(409, "The message is no longer waiting or is being processed.");
+    }
+    loops.wake();
+    return new Response(null, { status: 204 });
+  });
+  const check = "/api/instance/inbox/check";
+  let checking: Promise<string> | undefined;
+  router.route("POST", check, async ({ request }) => {
     auth.authorize(request);
     if (held()) {
       throw new HttpError(503, "Receiving mail is on hold.");
     }
-    return ok(await checkConnection(client));
+    const config = settings.read();
+    checking ??= checkConnection(client, () =>
+      store.encrypted(String(config["inbox.s3_bucket"]), String(config["inbox.s3_prefix"])),
+    ).finally(() => {
+      checking = undefined;
+    });
+    return ok(await checking);
   });
   let started = false;
   let fail: ((error: unknown) => void) | undefined;
@@ -140,7 +164,10 @@ export function createIntake({
     }
   });
   return {
-    handle: (request: Request, peer: string) => router.handle(app, request, peer),
+    handle: (request: Request, peer: string) =>
+      enabled() || new URL(request.url).pathname === check
+        ? router.handle(app, request, peer)
+        : Promise.resolve(new Response(null, { status: 404 })),
     addressesChanged: () => loops.addressesChanged(),
     counts: store.counts,
     start(onFail: (error: unknown) => void) {

@@ -232,12 +232,22 @@ function component() {
     },
 
     inboxCheck: '',
+    inboxRevision: 0,
+    clearInboxCheck() {
+      this.inboxRevision++;
+      this.inboxCheck = '';
+    },
     async doInboxCheck() {
+      const revision = this.inboxRevision;
+      let result;
       this.inboxCheck = 'Checking the saved S3 settings…';
       try {
-        this.inboxCheck = await api('settings.checkInbox', '/instance/inbox/check', 'POST', {});
+        result = await api('settings.checkInbox', '/instance/inbox/check', 'POST', {});
       } catch (err) {
-        this.inboxCheck = err.message;
+        result = err.message;
+      }
+      if (revision === this.inboxRevision) {
+        this.inboxCheck = result;
       }
     },
 
@@ -252,6 +262,7 @@ function component() {
 
     async init() {
       try {
+        this.clearInboxCheck();
         this.form = normalize(await read(base));
         this.$nextTick(() => this.buildSearchIndex());
       } catch (e) {
@@ -640,6 +651,7 @@ function component() {
       this.smtpTestItem = null;
       u.toast(i18n.ts('globals.messages.updated', { name: i18n.t('globals.terms.settings') }), 'success');
       try {
+        this.clearInboxCheck();
         this.form = normalize(await read(base));
       } catch (e) {
         this.error = e.message;

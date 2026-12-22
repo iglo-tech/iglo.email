@@ -34,8 +34,12 @@ export function message(id: string, headers = "") {
 }
 
 async function fakeS3(clock: TestClock) {
-  const objects = new Map<string, { data: Uint8Array; time: string }>();
+  const objects = new Map<
+    string,
+    { data: Uint8Array; time: string; headers: Record<string, string> }
+  >();
   const calls: Array<string> = [];
+  const ranges: Array<string> = [];
   const errors = new Map<string, string>();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -43,6 +47,9 @@ async function fakeS3(clock: TestClock) {
     const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
     const op = list ? "list" : req.method + " " + key;
     calls.push(op);
+    if (req.headers.range) {
+      ranges.push(req.headers.range);
+    }
     const error = errors.get(op);
     if (error === "stall") {
       return;
@@ -95,8 +102,10 @@ async function fakeS3(clock: TestClock) {
       res.end("<Error><Code>NoSuchKey</Code></Error>");
       return;
     }
-    res.writeHead(200, { "content-length": object.data.length });
-    res.end(object.data);
+    const sample = req.headers.range === "bytes=0-0";
+    const bytes = sample ? object.data.subarray(0, 1) : object.data;
+    res.writeHead(sample ? 206 : 200, { "content-length": bytes.length, ...object.headers });
+    res.end(bytes);
   });
   server.listen(0, PRIMARY);
   await once(server, "listening");
@@ -108,9 +117,16 @@ async function fakeS3(clock: TestClock) {
     endpoint: "http://" + PRIMARY + ":" + addr.port,
     objects,
     calls,
+    ranges,
     errors,
-    put(id: string, body: string | Uint8Array = message(id), age = 0) {
+    put(
+      id: string,
+      body: string | Uint8Array = message(id),
+      age = 0,
+      headers: Record<string, string> = {},
+    ) {
       objects.set(prefix + id, {
+        headers,
         data: typeof body === "string" ? Buffer.from(body) : body,
         time: new Date(clock.now().getTime() - age * minute).toISOString(),
       });
@@ -179,11 +195,18 @@ export async function fixture(enabled = true) {
   const notify = (
     id: string,
     recipients = [team],
-    extra: Record<
-      string,
-      | { status: string }
-      | { type: string; bucketName: string | undefined; objectKey: string | undefined }
-    > = {},
+    extra: {
+      spamVerdict?: { status: string };
+      virusVerdict?: { status: string };
+      dmarcVerdict?: { status: string };
+      dmarcPolicy?: "quarantine" | "none" | "reject";
+      action?: {
+        type: string;
+        bucketName: string | undefined;
+        objectKey: string | undefined;
+        kmsKeyArn?: string;
+      };
+    } = {},
     topic = TOPIC,
     bad = false,
     host = PRIMARY,
@@ -193,11 +216,28 @@ export async function fixture(enabled = true) {
         TopicArn: topic,
         Message: JSON.stringify({
           notificationType: "Received",
-          mail: { messageId: id },
+          mail: {
+            timestamp: clock.now().toISOString(),
+            messageId: id,
+            source: "sender@example.net",
+            destination: recipients,
+          },
           receipt: {
+            timestamp: clock.now().toISOString(),
             recipients,
-            action: { type: "S3", bucketName: bucket, objectKey: prefix + id },
+            spamVerdict: { status: "PASS" },
+            virusVerdict: { status: "PASS" },
+            spfVerdict: { status: "PASS" },
+            dkimVerdict: { status: "PASS" },
+            dmarcVerdict: { status: "GRAY" },
             ...extra,
+            action: {
+              type: "S3",
+              topicArn: topic,
+              bucketName: bucket,
+              objectKey: prefix + id,
+              ...extra.action,
+            },
           },
         }),
       },
