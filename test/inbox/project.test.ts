@@ -79,17 +79,18 @@ test("project isolation and a cut delivery fails without recreating the deleted 
     expect(live.instance.heldElsewhere("other", "team@example.org", false)).toBe(false);
     expect(live.instance.heldElsewhere("main", "example.net", true)).toBe(true);
     expect(live.instance.heldElsewhere("main", "any@example.net", false)).toBe(false);
-    for (const path of [
-      "/api/instance/inbox/summary",
-      "/api/instance/push/key",
-      "/api/instance/inbox/projects/main/threads",
-    ]) {
+    const signedOut = '{"message":"invalid session","code":"invalid_credentials"}\n';
+    for (const [path, onInstance] of [
+      ["/api/instance/inbox/summary", signedOut],
+      ["/api/instance/push/key", signedOut],
+      ["/api/instance/inbox/projects/main/threads", ""],
+    ] as const) {
       const onHost = (host: string) =>
         live.instance.dispatch(
           new Request("http://" + host + path, { headers: { host } }),
           "127.0.0.1",
         );
-      expect(await (await onHost("127.0.0.1")).text()).toBe("");
+      expect(await (await onHost("127.0.0.1")).text()).toBe(onInstance);
       expect(await (await onHost("other.example.com")).text()).toContain("unknown endpoint");
     }
     await other.deliver(Buffer.from("Subject: test\r\n\r\nhello"), { mailbox });
