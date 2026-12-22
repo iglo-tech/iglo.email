@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
 import { projectDirectory } from "@/projects/layout";
-import { deleteProject } from "@/test/projects/lifecycle-fixture";
+import { createProject, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { answer, device, payload, pushFixture } from "@/test/push/fixture";
 import type { Device, PushFixture } from "@/test/push/fixture";
 
@@ -51,6 +51,8 @@ test("a deleted project's queued notifications are never sent", async () => {
   const phone = device("phone");
   await waiting(phone, "other");
   await remove("other");
+  // Nor does a new project that takes the slug inherit them.
+  await createProject(push.f, { slug: "other", name: "Again", hostname: "other.example.com" });
   await delivers(phone, 2);
 });
 
