@@ -188,7 +188,7 @@ export function intakeLoops(options: {
         route.served.push(address);
         return false;
       });
-      if (!store.record(row, route, push, regroup)) {
+      if (!store.record(row, route, project.slug, push, regroup)) {
         return false;
       }
     }

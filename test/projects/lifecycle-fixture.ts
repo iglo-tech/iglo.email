@@ -42,6 +42,7 @@ export async function openLifecycle(
     transports?: Pick<InstanceConfig, "snsFetch" | "inboxEndpoint">;
     dataDir?: string;
     before?: (dataDir: string) => void;
+    pushTransport?: InstanceConfig["pushTransport"];
   } = {},
 ): Promise<LifecycleFixture> {
   const admin = await adminCredentials();
@@ -54,6 +55,7 @@ export async function openLifecycle(
       rootUrl: `http://${PRIMARY}`,
       listen: { host: PRIMARY, port: 0 },
       seed: { admin: { user: admin.user, password: admin.password } },
+      ...(options.pushTransport ? { pushTransport: options.pushTransport } : {}),
     },
     clock,
   );

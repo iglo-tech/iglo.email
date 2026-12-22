@@ -20,6 +20,7 @@ import { createInstanceBudgets } from "@/projects/budgets";
 import type { InstanceBudgets } from "@/projects/budgets";
 import { createIntake } from "@/intake/instance";
 import { createPush } from "@/push/routes";
+import type { PushTransport } from "@/push/client";
 import { enqueuePush } from "@/push/store";
 import { createInboxApp } from "@/inbox/app";
 import type { RoutedInbox } from "@/inbox/project";
@@ -133,6 +134,8 @@ export interface InstanceConfig {
   /** The SNS certificate and confirmation fetches; the network unless a test gives its stand-in. */
   readonly snsFetch?: SnsFetch;
   readonly inboxEndpoint?: string;
+  /** The push messages' name lookup and request; the network unless a test gives its stand-in. */
+  readonly pushTransport?: PushTransport;
 }
 
 interface Entry {
@@ -376,7 +379,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           auth: () => instanceAuth,
           heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
           addressesChanged: () => intake?.addressesChanged(),
-          push: (payload) => writeTransaction(db, () => enqueuePush(db, payload, clock.now())),
+          push: (payload) =>
+            writeTransaction(db, () => enqueuePush(db, record.slug, payload, clock.now())),
         },
         listen: config.listen,
         admin: {
@@ -715,6 +719,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         down.delete(slug);
       }
       if (!state.unregistered) {
+        // Its queued notifications first: both can be done again if the step stops part way.
+        push?.forget(slug);
         registered.remove(slug);
         state.unregistered = true;
       }
@@ -815,6 +821,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     projectRootUrl: rootUrlOf,
     settings: instanceSettings,
     projects,
+    inbox: () =>
+      instanceSettings.read()["inbox.enabled"] === true ? must(push, "push").overview() : null,
     // The login limit's address honours security.trusted_proxies, as a project's login does.
     clientAddress: instanceClientAddress,
     ses: sesAccount,
@@ -908,7 +916,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     endpoint: config.inboxEndpoint,
     parser: must(budgets, "budgets").inboxParser,
   }));
-  const pushService = (push = createPush({ ...shared, counts: intakeService.counts }));
+  const pushService = (push = createPush({
+    ...shared,
+    counts: intakeService.counts,
+    transport: config.pushTransport,
+  }));
   const inboxApp = createInboxApp(instanceApp, instanceAuth);
   registerSesRoute(sesRouter, {
     clock,

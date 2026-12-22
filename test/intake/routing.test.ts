@@ -162,8 +162,12 @@ test("quoted senders, comments and ambiguous results cannot supply a passing ver
     ),
     80,
   );
-  f.clock.advance(6 * minute);
-  await f.wait(() => f.s3.objects.size === 0);
+  await f.restart();
+  let remaining = f.s3.objects.size;
+  while (remaining > 0) {
+    await f.wait(() => f.s3.objects.size < remaining);
+    remaining = f.s3.objects.size;
+  }
   const main = f.project();
   expect(main.threads({ view: "spam" }).threads.map((t) => t.subject)).toEqual(["Private spoof"]);
   expect(

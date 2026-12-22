@@ -222,7 +222,7 @@ export function intakeStore(
           now.toISOString(),
         );
     },
-    record(row: Row, route: Routing, push: PushPayload | null, regroup: boolean) {
+    record(row: Row, route: Routing, slug: string, push: PushPayload | null, regroup: boolean) {
       const now = clock.now();
       return writeTransaction(db, () => {
         // A signed envelope may have replaced the sweep during the project commit.
@@ -251,7 +251,7 @@ export function intakeStore(
           ],
         );
         if (push) {
-          enqueuePush(db, push, now);
+          enqueuePush(db, slug, push, now);
         }
         return current && !regroup;
       });
