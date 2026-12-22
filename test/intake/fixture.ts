@@ -41,6 +41,7 @@ async function fakeS3(clock: TestClock) {
   const calls: Array<string> = [];
   const ranges: Array<string> = [];
   const errors = new Map<string, string>();
+  let releaseListing: (() => void) | undefined;
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const list = url.searchParams.has("list-type");
@@ -52,6 +53,12 @@ async function fakeS3(clock: TestClock) {
     }
     const error = errors.get(op);
     if (error === "stall") {
+      if (list) {
+        releaseListing = () => {
+          errors.delete("list");
+          res.end("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
+        };
+      }
       return;
     }
     if (error === "truncate") {
@@ -119,6 +126,13 @@ async function fakeS3(clock: TestClock) {
     calls,
     ranges,
     errors,
+    releaseListing() {
+      if (!releaseListing) {
+        throw new Error("No listing stalled");
+      }
+      releaseListing();
+      releaseListing = undefined;
+    },
     put(
       id: string,
       body: string | Uint8Array = message(id),

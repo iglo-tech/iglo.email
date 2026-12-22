@@ -126,19 +126,27 @@ export function createIntake({
     return new Response(null, { status: 204 });
   });
   const check = "/api/instance/inbox/check";
-  let checking: Promise<string> | undefined;
+  let checking: { cancel: AbortController; result: Promise<string> } | undefined;
   router.route("POST", check, async ({ request }) => {
     auth.authorize(request);
     if (held()) {
       throw new HttpError(503, "Receiving mail is on hold.");
     }
-    const config = settings.read();
-    checking ??= checkConnection(client, () =>
-      store.encrypted(String(config["inbox.s3_bucket"]), String(config["inbox.s3_prefix"])),
-    ).finally(() => {
-      checking = undefined;
-    });
-    return ok(await checking);
+    if (!checking) {
+      const config = settings.read();
+      const cancel = new AbortController();
+      const signal = AbortSignal.any([stop.signal, cancel.signal]);
+      const result = checkConnection(
+        () => storage(slot, config, endpoint, app.clock, signal),
+        () => store.encrypted(String(config["inbox.s3_bucket"]), String(config["inbox.s3_prefix"])),
+      ).finally(() => {
+        checking = undefined;
+      });
+      checking = { cancel, result };
+    }
+    const { cancel, result } = checking;
+    const message = await result;
+    return ok(cancel.signal.aborted ? "Inbox settings changed. Check again." : message);
   });
   let started = false;
   let fail: ((error: unknown) => void) | undefined;
@@ -160,6 +168,7 @@ export function createIntake({
           key.startsWith("inbox.") && JSON.stringify(next[key]) !== JSON.stringify(previous[key]),
       )
     ) {
+      checking?.cancel.abort();
       configure();
     }
   });

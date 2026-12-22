@@ -12,6 +12,8 @@ import {
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import type { WaitingMessage } from "@/inbox/types";
+import { defaults } from "@/settings/defaults";
+import { writeStoredValue } from "@/settings/stored";
 import { readJson } from "@/test/read-body";
 
 let f: Awaited<ReturnType<typeof fixture>>;
@@ -55,10 +57,66 @@ test("one native listing stays outstanding across concurrent checks, timeout, co
   f.clock.advance(6 * minute);
   await f.call("GET", "/health");
   expect(f.s3.calls).toEqual(["list"]);
+  f.s3.put("recovered");
+  f.s3.releaseListing();
+  await f.wait(async () => (await check()).includes("successfully"));
+  expect(f.s3.calls).toEqual(["list", "list", "GET inbound/recovered"]);
+});
+
+test("changing buckets invalidates a shared check and keeps its listing slot until settlement", async () => {
+  f.s3.errors.set("list", "stall");
+  const original = check();
+  await f.wait(() => f.s3.calls.length > 0);
+  await f.set("s3_bucket", "other-mail");
+  const changed = check();
+  await f.call("GET", "/health");
+  f.clock.advance(30_001);
+  expect(await original).toContain("settings changed");
+  expect(await changed).toContain("in progress");
+  expect(f.s3.calls).toEqual(["list"]);
+  f.s3.releaseListing();
+  f.s3.errors.set("list", "NoSuchBucket");
+  await f.wait(async () => (await check()).includes("bucket name"));
+  expect(f.s3.calls).toEqual(["list", "list"]);
+});
+
+test("a reopened disabled inbox with the old empty prefix permits unrelated single and full saves without rewriting it", async () => {
+  const path = "/api/instance/settings";
+  await f.restart(() => {
+    const db = f.instanceDb();
+    for (const [key, value] of Object.entries(defaults)) {
+      if (key.startsWith("inbox.")) {
+        writeStoredValue(db, key, key === "inbox.s3_prefix" ? "" : value);
+      }
+    }
+    db.close();
+  });
+  const read = async () =>
+    (await readJson<{ data: Record<string, unknown> }>(await f.call("GET", path))).data;
+  expect((await read())["inbox.s3_prefix"]).toBe("");
+  expect((await f.call("PUT", path + "/messaging.max_send_rate", 23)).status).toBe(200);
+  const saved = await read();
+  expect(saved["messaging.max_send_rate"]).toBe(23);
+  expect(saved["inbox.s3_prefix"]).toBe("");
+  expect((await f.call("PUT", path, { ...saved, "messaging.max_send_rate": 24 })).status).toBe(200);
+  expect(await check()).toContain("inbound/");
+  const enabling = await f.call("PUT", path + "/inbox.enabled", true);
+  expect(enabling.status).toBe(400);
+  expect(await enabling.text()).toContain("inbound/");
+  expect(await read()).toMatchObject({
+    "messaging.max_send_rate": 24,
+    "inbox.s3_prefix": "",
+    "inbox.enabled": false,
+  });
+  expect(f.s3.calls).toEqual([]);
 });
 
 test("dedicated prefix is required, prevents neighbouring keys, and diagnostics distinguish invalid fields", async () => {
-  for (const prefix of ["", "mail", "/mail/", String.raw`mail\part/`, "mail/../", "./"]) {
+  const invalid = ["mail", "/mail/", String.raw`mail\part/`, "mail/../", "./"];
+  await f.set("s3_prefix", "");
+  expect(await check()).toContain("inbound/");
+  expect(f.s3.calls).toEqual([]);
+  for (const prefix of invalid) {
     const response = await f.call("PUT", "/api/instance/settings/inbox.s3_prefix", prefix);
     expect(response.status).toBe(400);
     expect(await response.text()).toContain("inbound/");
@@ -75,6 +133,11 @@ test("dedicated prefix is required, prevents neighbouring keys, and diagnostics 
   }
   await f.set("s3_prefix", "mail/");
   await f.set("enabled", true);
+  for (const prefix of ["", ...invalid]) {
+    const response = await f.call("PUT", "/api/instance/settings/inbox.s3_prefix", prefix);
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("inbound/");
+  }
   expect(
     await f.notify("one", [team], {
       action: { type: "S3", bucketName: "example-mail", objectKey: "mail-archive/one" },

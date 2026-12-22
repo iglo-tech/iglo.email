@@ -802,7 +802,7 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
     return fail("Enter a bucket name such as example-mail, without a URL or path.");
   }
   const prefix = next["inbox.s3_prefix"];
-  if (!validPrefix(prefix)) {
+  if ((next["inbox.enabled"] || prefix !== "") && !validPrefix(prefix)) {
     return fail(prefixHint);
   }
   for (const key of ["bounce.ses_topic_arns", "inbox.ses_topic_arns"]) {
