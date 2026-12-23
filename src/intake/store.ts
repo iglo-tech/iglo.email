@@ -144,14 +144,19 @@ function failedRepairReasons(repair: string) {
     : null;
 }
 
-function waitingReason(error: string) {
+const missingOriginal = "The original is missing from S3 and a mailbox copy could not be verified.";
+
+function waitingReason(error: string, repair: string) {
   switch (error) {
     case "encrypted":
       return encryptionHint;
     case "headerless":
       return noHeaders;
-    case "repair":
-      return "Mailbox repair failed. Check project holds, storage and S3 access. Retrying.";
+    case "repair": {
+      const details =
+        failedRepairReasons(repair)?.join(" ") || "Check project holds, storage and S3 access.";
+      return `Mailbox repair failed. ${details} Retrying.`;
+    }
     default:
       return error || "Waiting for delivery";
   }
@@ -497,12 +502,11 @@ export function intakeStore(
       attention(`SES ${row.ses_id} disappeared from S3 before delivery.`);
     },
     missingOriginal(row: Row) {
-      const reason = "The original is missing from S3 and a mailbox copy could not be verified.";
       db.run(
-        "UPDATE inbox_intake SET state='failed',lease_until=NULL,repair='',error=?,updated_at=? WHERE id=?",
-        [reason, at(), row.id],
+        "UPDATE inbox_intake SET state='failed',lease_until=NULL,repair='',error=? WHERE id=?",
+        [missingOriginal, row.id],
       );
-      attention(`SES ${row.ses_id} repair failed. ${reason}`);
+      attention(`SES ${row.ses_id} repair failed. ${missingOriginal}`);
     },
     finished(row: Row, days: number) {
       const current = db
@@ -560,7 +564,7 @@ export function intakeStore(
           id: Number(row.id),
           ses_id: row.ses_id,
           received_at: row.received_at,
-          reason: waitingReason(row.error),
+          reason: waitingReason(row.error, row.repair),
           delete_from_s3: row.error === "headerless",
           dismiss_label: row.error === "headerless" ? "Delete original from S3" : "Dismiss",
         }));
@@ -656,11 +660,23 @@ export function intakeStore(
         }));
     },
     queueRepair(id?: bigint) {
-      return db.run(
-        `UPDATE inbox_intake SET repair='queued',next_attempt_at=?
-        WHERE state='kept' AND lease_until IS NULL AND (? IS NULL OR id=?)`,
-        [at(), id ?? null, id ?? null],
-      ).changes;
+      const now = at();
+      const filter = id === undefined ? "" : " AND id=?";
+      const ids = id === undefined ? [] : [id];
+      // Changing state rewrites the scheduling indexes. Only missing originals need that.
+      return writeTransaction(db, () => {
+        const kept = db.run(
+          `UPDATE inbox_intake SET repair='queued',next_attempt_at=?
+           WHERE state='kept' AND lease_until IS NULL${filter}`,
+          [now, ...ids],
+        );
+        const missing = db.run(
+          `UPDATE inbox_intake SET state='kept',repair='queued',next_attempt_at=?,error='repair'
+           WHERE state='failed' AND error=? AND discarded=0 AND lease_until IS NULL${filter}`,
+          [now, missingOriginal, ...ids],
+        );
+        return kept.changes + missing.changes;
+      });
     },
     finishRepair(row: Row, result: RepairReport) {
       const changed = db.run(
@@ -738,14 +754,14 @@ export function intakeStore(
           attention(`${waiting} waited over seven days. SES IDs: ${ids.join(", ")}`);
         }
         const overdue = db
-          .query<{ ses_id: string; error: string }, [string]>(
-            "SELECT ses_id,error FROM inbox_intake WHERE state='kept' AND repair!='queued' AND error<>'' AND updated_at<=? ORDER BY updated_at,id LIMIT 1",
+          .query<{ ses_id: string; error: string; repair: string }, [string]>(
+            "SELECT ses_id,error,repair FROM inbox_intake WHERE state='kept' AND repair!='queued' AND error<>'' AND updated_at<=? ORDER BY updated_at,id LIMIT 1",
           )
           .get(new Date(Math.max(0, now - days * day)).toISOString());
         if (overdue) {
           attention(
             overdue.error === "repair"
-              ? `SES ${overdue.ses_id} ${waitingReason(overdue.error)}`
+              ? `SES ${overdue.ses_id} ${waitingReason(overdue.error, overdue.repair)}`
               : `SES ${overdue.ses_id} is overdue for removal from S3. Check delivery and s3:DeleteObject. Retrying.`,
           );
         }
