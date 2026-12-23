@@ -2,7 +2,7 @@ import type { StoredFile } from "@/inbox/files";
 import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
 import { MAX_RAW } from "@/inbox/mime";
-import type { ParserCommand } from "@/inbox/parser";
+import type { ChildCommand } from "@/inbox/child";
 import { parseInChild } from "@/inbox/parser";
 
 export interface Verdicts {
@@ -63,11 +63,7 @@ export class ParserSlot {
   }
 }
 
-export function createDelivery(
-  store: InboxStore,
-  command?: ParserCommand,
-  slot = new ParserSlot(),
-) {
+export function createDelivery(store: InboxStore, command?: ChildCommand, slot = new ParserSlot()) {
   const deliver = async (raw: Uint8Array | Blob, meta: DeliveryMeta): Promise<Delivery> => {
     store.checkActive();
     if ("arrayBuffer" in raw && raw.size > MAX_RAW) {

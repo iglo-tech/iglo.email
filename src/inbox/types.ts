@@ -136,7 +136,7 @@ export interface Message {
    * or a recipient reported it as spam.
    */
   readonly status_detail: string;
-  /** Recipients the server refused one by one, whatever became of the rest (`sent`, `unknown`). */
+  /** Recipients the server refused one by one, with its reply, whatever became of the message. */
   readonly refused: ReadonlyArray<RefusedRecipient>;
   readonly is_read: boolean;
   readonly from: Address;
@@ -163,8 +163,8 @@ export interface Message {
   /** The draft "Send again" already made from this message and that is not sent yet. */
   readonly resend_draft_uuid: string | null;
   /**
-   * The draft revision that was submitted, for every outbound message that left the draft state,
-   * whatever became of it. Null for a draft and for received mail.
+   * The revision of the draft that was submitted, whatever became of the message: whoever asks again
+   * or lost the answer can tell whether it was their version. Null for a draft and received mail.
    */
   readonly sent_revision: number | null;
 }
@@ -255,8 +255,9 @@ export interface DraftUpdate extends DraftFields {
 }
 
 /**
- * POST /drafts/:uuid/send and DELETE /drafts/:uuid: exactly what the user saw. 409, and nothing sent
- * or deleted, when the draft's revision or its set of attachments differs. Once the draft is no longer a draft, a repeated send answers
+ * POST /drafts/:uuid/send and DELETE /drafts/:uuid: exactly what the user saw. 409 and nothing sent
+ * or deleted when the draft's revision or its set of attachments differs. A draft that is gone or no
+ * longer a draft cannot be deleted (404). For sending, once the draft is no longer a draft, a repeated call answers
  * the message in its current state, whatever the body says, and never sends again.
  */
 export interface DraftSend {
