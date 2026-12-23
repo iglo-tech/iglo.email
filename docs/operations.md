@@ -1313,8 +1313,8 @@ is lost on the way:
 4. The real domain's MX record, last. Until then all its mail goes to the old host.
 
 > Paragraphs that start with **Waits for** describe parts that are not merged yet: **#326** serves the
-> app at `/inbox/`, the **repair button** and the **import fixes** are on their way, and the **app
-> wording** changes the texts of its import and late-mail pages.
+> app at `/inbox/`, **#329** changes the import, the **repair result** adds what a repair did, and the
+> **app wording** changes the texts of the app's import and late-mail pages.
 
 ### 1. Before you start
 
@@ -1639,7 +1639,7 @@ server name and app password. **Keep the old account open and paid until the las
    The app has the same import under **Settings > Import mail**. For Zoho choose **Another provider** and
    enter the server name.
 
-   > **Waits for the import fixes:** `--mailbox` with an alias. **Waits for the app wording:** the texts on the
+   > **Waits for #329:** `--mailbox` with an alias. **Waits for the app wording:** the texts on the
    > Import mail page.
 8. The last status line must say `completed` and `0 failed`. Otherwise see
    [An import that stopped](#messages-and-what-to-do). Compare the counts and open a few old messages, one with
@@ -1649,11 +1649,11 @@ server name and app password. **Keep the old account open and paid until the las
 when a message already arrived here through SES. Use the same `--host`, `--port`, `--user` and `--mailbox`
 each time. Two things to know:
 
-- Mail you deleted here for good stays deleted, even if the old server starts a folder over and the import
-  reads all of it again.
+- Mail you deleted here for good stays deleted, even if the old server starts a folder over, the message was
+  moved to another folder there, or you write the server name differently. The import then says how many "were left out
+  because you deleted them here for good".
 
-  > **Waits for the import fixes:** this point. Check also a message that was moved to another folder there,
-  > and a server name written differently: before the fixes, both bring deleted mail back.
+  > **Waits for #329:** this point.
 - If a reply that you sent from here also has a copy in the old account's Sent folder, it shows twice in the
   conversation. SES gives the sent message a new Message-ID, so the two cannot be matched. Delete one.
 
@@ -1784,16 +1784,19 @@ weeks, set `0`. That deletes all kept originals and every new one after delivery
 - **Privacy: while this is on, even a message you delete forever here stays in S3 until its days are over.**
 - The days count from delivery. The lifecycle rule counts from arrival and knows nothing about delivery, so
   keep it at 60 days: a message that waited for a while still gets its 30.
-- Before iglo.email deletes an original, it checks that the message is still stored here. If the copy is missing or
-  damaged, it restores it first. If it cannot, it keeps the original and warns you.
+- Before iglo.email deletes an original, it checks that the message is still stored here. If the message is missing or
+  damaged, it restores it first. If it cannot, it keeps the original and warns you. It does not notice an attachment
+  that is missing on its own. That needs a repair.
 
-**To repair the stored mail,** open the **Inbox** tab of the instance settings and press the repair button beside
-**Days to keep delivered mail in S3**. It reads every kept original again and replaces what is stored here. It
-works in the background, one message at a time, and new mail goes first. Folders, read and starred marks and your
+**To repair the stored mail,** open the **Inbox** tab of the instance settings and press **Repair mail from S3**, below
+**Days to keep delivered mail in S3**. It works only while receiving is on, and with the saved settings. It reads
+every kept original again and replaces what is stored here. It works in the background, one message at a time, and
+new mail goes first. Folders, read and starred marks and your
 replies stay. There is no notification, and mail you deleted for good does not come back. You can repeat it at any
-time. A failed repair is in the instance Logs.
+time. The page says how many messages it queued, and you can leave it. A failed repair is in the instance Logs.
 
-> **Waits for the repair button:** its label, and how it shows the result.
+> **Waits for the repair result:** the page will also say how many messages were repaired, are still waiting or
+> failed, and why.
 
 #### Backups and the mail you can lose
 
@@ -1818,12 +1821,13 @@ after it, but S3 still does.
 
 1. Before you release the hold, look at **Days to keep delivered mail in S3**. A restored `instance.db` brings back
    the number it had at the time of the backup. Set it to `30`, and do not lower it until you are done.
-2. Release the hold of `instance.db` and of every restored project ([Restore](#restore)). iglo.email then fetches the
-   messages it does not know from S3 by itself.
-3. **Press the repair button before the days to keep run out.** It puts back messages that the instance knows but a
-   restored project does not have.
-
-   > **Waits for the repair button:** its label.
+2. Release the hold of `instance.db` and of every restored project ([Restore](#restore)). Mail that is newer than the
+   restored `instance.db` then comes in by itself, once it is about 70 minutes old. The button in the next point does
+   not cover it.
+3. **Press Repair mail from S3 before the days to keep run out** (instance settings, **Inbox** tab). It puts back what
+   the instance knows but a restored project does not have: whole messages, and also attachments that are missing from
+   a message that is there. Nothing else brings back such an attachment. It also finds a copy for a Cc address that an
+   earlier repair added and an older `instance.db` does not know.
 4. Look at the Projects page, **Settings > Undelivered mail** and the instance Logs.
 
 What this cannot do:
@@ -1872,8 +1876,8 @@ object's name in the bucket:
 | `… waited over seven days. SES IDs: <id>, …` | Act now: the lifecycle rule deletes it at 60 days. The line names up to three |
 | `SES <id> could not be deleted from S3. Check s3:DeleteObject. Retrying.` or `SES <id> is overdue for removal from S3. …` | The mail is delivered. Compare the IAM policy with step 3 |
 | `SES <id> repair failed. …` | The rest of the line says why. Release a held project, free disk space or press Check connection, then repair again |
-| `SES <id> stays in S3. Could not restore a missing copy. …` or `SES <id> Mailbox repair failed. …` | The same, but iglo.email tries again by itself. Lower neither the days to keep nor the 60 days until it works |
-| `SES <id> repair failed. The original is missing from S3 …` | It cannot be repaired. Look for the message in a backup, then dismiss the warning |
+| `SES <id> stays in S3. Could not restore a missing copy. …`, `SES <id> stays in S3. Could not read the mailbox file. …` or `SES <id> Mailbox repair failed. …` | The same, but iglo.email tries again by itself. Lower neither the days to keep nor the 60 days until it works |
+| `SES <id> repair failed. The original is missing from S3 …` | The original is gone. Copy the project's missing mail file from a [backup](#backups), or dismiss the warning |
 | `No complete S3 inbox listing for seven days or more. …` | Act now: mail that iglo.email has not seen may be deleted by the lifecycle rule. Press Check connection |
 | `SES <id> is encrypted. …` or `SES <id> stays in S3. Leave Message encryption off …` | Turn Message encryption off in the receipt rule, then ask the sender to send it again |
 | `SES <id> stays in S3. No valid first mail header. …` | Look at the object in S3. If it is mail, upload a corrected copy under a new name with the same prefix; it is picked up after 70 minutes. Dismissing the warning deletes the original |
@@ -1900,7 +1904,7 @@ object's name in the bucket:
 | Check the project URL and make sure the inbox is turned on. | Correct `--url`, or turn on `inbox.enabled` |
 | Check IGLO_API_TOKEN (name:token) and the project URL. / Grant inbox:manage to the API user. / … grant inbox:get for address lookup. | Correct the token, or the API user's role |
 | Mailbox not found. Check --mailbox and the project URL. | Give an address of a mailbox in the project of `--url` |
-| An import is already running | One runs at a time in a project. Wait for it |
+| An import is already running. … | One runs at a time in a project. Wait for it |
 | Inbox turned off. Turn it on and run the import again. / Import status is unavailable. … | Someone turned `inbox.enabled` off. Turn it on and run the same command |
 | interrupted; run it again | The server restarted. Run the same command |
 | IMAP authentication failed | Check `--user`, the app password and that IMAP is on |
@@ -1912,7 +1916,7 @@ object's name in the bucket:
 | Message exceeds 40 MiB | It cannot be imported. Save it from the old account by hand |
 | Local delivery or storage failed. Check storage and run the import again. | Check free disk space |
 
-> **Waits for the import fixes:** the exact words of "An import is already running".
+> **Waits for #329:** the answer "An import is already running. …".
 
 **A sent message** can show one of these:
 
@@ -2137,7 +2141,8 @@ If no good copy exists, the last resort is to open the reported conversation in 
 move it to trash and delete it permanently. This loses the entire conversation and its
 attachments. Moving it to trash alone keeps the references. Retry the backup after deletion.
 
-If you restore `instance.db` from before a repair added a Cc recipient and that copy’s file is also missing, use **Repair mail from S3** in instance Settings → Inbox before the original expires, since the older database has no record of that copy.
+After you restore a backup, received mail can also come from S3: see
+[Restoring a backup](#restoring-a-backup) in the inbox guide.
 
 A bare database check covers no files. Older backups made before
 the inbox existed still work.
