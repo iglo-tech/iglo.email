@@ -5,9 +5,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
-import { previewForm, readerSession } from "@/test/campaigns/markdown-support";
-import { answerTimer, cpuMs } from "@/test/cpu-time";
+import { READ_MS, previewForm, readerSession } from "@/test/campaigns/markdown-support";
+import { cpuMs } from "@/test/cpu-time";
 import { asBody } from "@/test/read-body";
+import { must } from "@/invariant";
 
 const CAP_MESSAGE = "Markdown is larger than 128 KiB after template expansion";
 
@@ -155,7 +156,6 @@ test("five concurrent 128 KiB Liquid previews of the slowest forms leave a read 
       ["x\n", "[\n-\n"],
       ["x\n", "a\n***\n"],
     ];
-    const elapsed = answerTimer(child.pid);
     const previews = forms.map(([prefix, unit]) =>
       fetch(`${ready.origin}/api/campaigns/${ready.campaign}/preview`, {
         method: "POST",
@@ -166,7 +166,7 @@ test("five concurrent 128 KiB Liquid previews of the slowest forms leave a read 
     const read = await fetch(`${ready.origin}/api/campaigns/${ready.campaign}`, {
       headers: ready.headers,
     });
-    const readMs = elapsed();
+    const readMs = Number(must(read.headers.get(READ_MS), "time from the first preview"));
     await read.text();
     const statuses = (await Promise.all(previews)).map((r) => r.status);
     expect(statuses.every((code) => code === 200 || code === 400)).toBe(true);
