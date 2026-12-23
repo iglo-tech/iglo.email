@@ -19,6 +19,11 @@ export const UNSTORED: Record<string, string> = {
   source_stream_retries: "needs an external database",
   test_sends: "the log of test mails",
   "ses_messages.kind=test": "SES events of test mails",
+  // Not in v2.5.2. Once the previous release has the inbox, the check must configure and fill it.
+  inbox_import_jobs: "the inbox is off",
+  inbox_intake: "the inbox is off",
+  inbox_messages: "the inbox is off",
+  inbox_threads: "the inbox is off",
   ses_alerts: "needs thousands of SES events",
   analytics_summaries: "a cache of counts, off by default",
   mat_list_subscriber_stats: "unused: lists are counted when read",

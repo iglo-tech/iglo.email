@@ -1491,7 +1491,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       notEqual(former.status, 302, "the login of a disabled user");
     }
     for (const { slug, host } of projects.slice(1)) {
-      const extra = await status(server, extraHost(host), {}, "GET", "/archive");
+      const extra = await status(server, extraHost(host), {}, "GET", "/admin/login");
       equal(extra, 200, `the second hostname of ${slug}`);
     }
     await inboxIsOff(server, admin, projects);
