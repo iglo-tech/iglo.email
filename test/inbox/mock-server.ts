@@ -24,6 +24,7 @@ import type {
   MessageStatus,
   PushSubscriptionInput,
   PushSubscriptionRecord,
+  SignOutInput,
   Thread,
   ThreadsPatch,
   ThreadSummary,
@@ -1438,6 +1439,9 @@ export function startMockServer(port = 0) {
     }
     if (url.pathname === "/api/instance/logout" && request.headers.get("x-csrf-token") === CSRF) {
       signedIn = false;
+      const body = await request.text();
+      const device = body && asBody<SignOutInput>(JSON.parse(body)).push_subscription;
+      devices = devices.filter((item) => item.uuid !== device);
       return answer(true);
     }
     if (url.pathname.startsWith("/api/instance/")) {
