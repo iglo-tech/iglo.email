@@ -229,7 +229,7 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   // The folders that are left out don't count.
   await expect(page.getByText(/ of 1,910$/)).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByText("Cancelled")).toBeVisible();
+  await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
   await expect(page.getByText("You can close this page")).toHaveCount(0);
   await expect(page.getByText("Not imported: Spam (37 messages).")).toContainText(
     "Move messages you want to keep to another folder and run the import again.",
@@ -260,7 +260,7 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
     include: ["drafts"],
   });
   await expect(page.getByText("3 messages left out")).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText("Finished")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Finished", { exact: true })).toBeVisible({ timeout: 15_000 });
 
   // A port written with the server's name is the one that counts.
   await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:70000");
