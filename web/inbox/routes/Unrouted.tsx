@@ -1,6 +1,6 @@
 import { Button, useKumoToastManager } from "@cloudflare/kumo";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import type { UnroutedMessage, WaitingMessage } from "@/inbox/types";
@@ -18,7 +18,7 @@ function WaitingMail() {
   const toasts = useKumoToastManager();
   const count = useSummary().data?.waiting ?? 0;
   const waiting = useQuery({
-    queryKey: [...keys.waiting, count],
+    queryKey: keys.waiting,
     queryFn: api.waiting,
     enabled: count > 0,
   });
@@ -56,11 +56,7 @@ function WaitingMail() {
           {waiting.data.map((message) => (
             <li key={message.id} className="px-4 py-3 text-sm">
               <div className="flex items-baseline justify-between gap-3">
-                <p className="min-w-0 break-words font-medium">
-                  {message.reason === "Retrying"
-                    ? "It couldn't be delivered yet. The server keeps trying."
-                    : message.reason}
-                </p>
+                <p className="min-w-0 break-words font-medium">{waitingText(message.reason)}</p>
                 <time className="shrink-0 text-xs text-kumo-subtle">
                   {messageDate(message.received_at)}
                 </time>
@@ -100,12 +96,48 @@ function WaitingMail() {
   );
 }
 
+/**
+ * Reads both lists again with every new summary: mail moves between them on the server, and the counts
+ * can stay the same meanwhile.
+ */
+function useFreshLists(): void {
+  const client = useQueryClient();
+  const { dataUpdatedAt } = useSummary();
+  const read = useRef(dataUpdatedAt);
+  useEffect(() => {
+    if (read.current !== dataUpdatedAt) {
+      read.current = dataUpdatedAt;
+      void client.invalidateQueries({ queryKey: keys.unrouted });
+      void client.invalidateQueries({ queryKey: keys.waiting });
+    }
+  }, [client, dataUpdatedAt]);
+}
+
+/** The server's reason, with what became of the message where it doesn't say. */
+function waitingText(reason: string): string {
+  if (reason === "Retrying") {
+    // The reason hides the cause, and neither of the two likely ones ends by itself. Once it does, mail
+    // for an address that moved goes to the list below instead of a mailbox.
+    return "It couldn't be delivered yet. The server keeps trying. If this stays, check S3 access and whether the project is on hold. If it then shows up below, it needs your decision there.";
+  }
+  if (reason === "Object missing") {
+    return "It couldn't be delivered: the original is no longer in Amazon S3.";
+  }
+  if (reason.startsWith("Leave Message encryption off")) {
+    return `It couldn't be delivered: the original is encrypted. For new mail: ${reason}`;
+  }
+  return reason.includes("Repair mail from S3")
+    ? `${reason} You find that in the instance's settings, under Inbox.`
+    : reason;
+}
+
 /** The server then delivers only on a retry, and only once a mailbox takes the address. */
 const hasMoved = (message: UnroutedMessage) => message.reason?.includes(ADDRESS_MOVED) ?? false;
 
 export function UnroutedSettings() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
+  useFreshLists();
   const unrouted = useQuery({ queryKey: keys.unrouted, queryFn: api.unrouted });
   const [doomed, setDoomed] = useState<UnroutedMessage | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -212,7 +244,7 @@ export function UnroutedSettings() {
           }
         }}
       >
-        You can't get it back.
+        You can't get it back. A copy that already reached another mailbox stays there.
       </ConfirmDialog>
     </div>
   );

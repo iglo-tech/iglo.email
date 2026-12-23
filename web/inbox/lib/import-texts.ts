@@ -13,7 +13,7 @@ const jobErrors = new Map([
   ],
   [
     "IMAP login temporarily unavailable. Try again later.",
-    "The mail server doesn't accept sign-ins at the moment. Run the import again later: it goes on where it stopped.",
+    "The mail server reported a temporary problem. Run the import again later: it goes on where it stopped.",
   ],
   [
     "IMAP address refused",
@@ -24,6 +24,10 @@ const jobErrors = new Map([
   ["IMAP stopped after consecutive read failures across folders.", stuck],
   ["Remaining messages deferred after consecutive read failures.", stuck],
   ["Some folders could not be imported", `Some folders couldn't be read. ${again}`],
+  [
+    "Inbox turned off. Turn it on and run the import again.",
+    `Receiving mail was turned off, and that stopped the import. ${again}`,
+  ],
   ["Import interrupted", `The import was interrupted. ${again}`],
   ["interrupted; run it again", `The import was interrupted. ${again}`],
   ["Import failed", `Something went wrong here. ${again}`],
@@ -41,8 +45,8 @@ export function jobError(job: Pick<ImportJob, "error" | "folders">): string {
 /** Why a running job can't be followed, once asking for it has failed. */
 export const lostSight = (error: unknown): string =>
   error instanceof ApiError && error.status === 404
-    ? `We can't see this import any more. Turning off receiving stops it. Once receiving is on, ${again.toLowerCase()}`
-    : "We can't reach the server, so we don't know how far this import is.";
+    ? `We couldn't check this import. If receiving mail was turned off, that stopped it. ${again}`
+    : "We couldn't check this import. It may still be running.";
 
 /** What a screen reader hears about the import started here. */
 export function spokenState(job: ImportJob, lost: string): string {

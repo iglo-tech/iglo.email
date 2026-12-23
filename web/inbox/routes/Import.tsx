@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
-import { api, errorText } from "@/web/inbox/lib/api";
+import { api, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { messageDate, plural } from "@/web/inbox/lib/format";
 import {
   failureLines,
@@ -59,12 +59,22 @@ function PasswordHelp({ provider }: { readonly provider: Provider }) {
     : "Create an app password in your account settings and paste it here.";
 }
 
+/** A start whose answer was lost, with the imports known before it. */
+interface LostStart extends Pick<ImportJob, "mailbox_uuid" | "username"> {
+  readonly known: ReadonlySet<string>;
+}
+
 function ImportForm({
   projects,
+  hasArrived,
   onStarted,
+  onLost,
 }: {
   readonly projects: ReadonlyArray<ProjectMailboxes>;
+  /** The import of the last start is listed although its answer was lost. */
+  readonly hasArrived: boolean;
   readonly onStarted: (uuid: string) => void;
+  readonly onLost: (start: LostStart | null) => void;
 }) {
   const client = useQueryClient();
   const mailboxes = projects.flatMap((project) =>
@@ -102,6 +112,8 @@ function ImportForm({
     const include: ImapImportInput["include"] = hasDrafts ? ["drafts"] : [];
     setBusy(true);
     setProblem("");
+    onLost(null);
+    const listed = client.getQueryData<ReadonlyArray<ImportJob>>(keys.imports(slug));
     // The request has it. Whatever the answer is, it doesn't stay in the page.
     setPassword("");
     try {
@@ -114,10 +126,27 @@ function ImportForm({
         include,
       });
       onStarted(job.uuid);
-      await client.invalidateQueries({ queryKey: keys.imports(slug) });
+      // Shown even if the list doesn't load now, so nobody starts it a second time.
+      client.setQueryData<ReadonlyArray<ImportJob>>(keys.imports(slug), (jobs = []) => [
+        job,
+        ...jobs.filter(({ uuid }) => uuid !== job.uuid),
+      ]);
     } catch (error) {
-      setProblem(errorText(error));
+      if (isOffline(error) && listed) {
+        onLost({
+          mailbox_uuid: mailbox,
+          username: username.trim(),
+          known: new Set(listed.map(({ uuid }) => uuid)),
+        });
+      }
+      setProblem(
+        hasStatus(error, 409)
+          ? "An import into this project is running. Wait until it ends, or cancel it below."
+          : errorText(error),
+      );
     }
+    // Also after an error: the answer can be lost although the import has started.
+    await client.invalidateQueries({ queryKey: keys.imports(slug) });
     setBusy(false);
   };
 
@@ -190,7 +219,7 @@ function ImportForm({
         <legend className="mb-3 max-md:mb-1 text-sm font-medium">Also import</legend>
         <Checkbox label="Drafts" checked={hasDrafts} onCheckedChange={(on) => setDrafts(on)} />
       </fieldset>
-      {problem && (
+      {problem && !hasArrived && (
         <div role="alert">
           <Banner variant="error" description={problem} />
         </div>
@@ -226,19 +255,26 @@ function JobCard({
   const client = useQueryClient();
   const toasts = useKumoToastManager();
   const folders = job.folders.filter((folder) => folder.skip_reason === undefined);
-  const processed = folders.reduce((sum, folder) => sum + folder.processed, 0);
-  const isCounted = folders.length > 0 && folders.every((folder) => folder.total !== null);
-  const total = folders.reduce((sum, folder) => sum + (folder.total ?? 0), 0);
-  const current = folders.find((folder) => folder.processed < (folder.total ?? Infinity));
+  // One that failed stays incomplete while the import goes on with the next.
+  const current = folders.find(
+    (folder) => !folder.error && folder.processed < (folder.total ?? Infinity),
+  );
+  // By folder, since the server counts each one only when it gets there.
+  const total = current?.total ?? null;
+  const processed =
+    current?.processed ?? folders.reduce((sum, folder) => sum + folder.processed, 0);
   // The server lists the folders once it is signed in to the old account.
   const isSignedIn = job.folders.length > 0;
   const failures = failureLines(job);
   const card = useRef<HTMLLIElement>(null);
-  // Only until the sign-in is settled: later the reader may be anywhere on the page.
+  const shownAt = useRef<number | null>(null);
+  // Only until the sign-in is settled, and not once the reader has scrolled away from it.
   const stage = isSignedIn ? "signed in" : job.status;
   useEffect(() => {
-    if (isFollowed) {
+    const top = card.current?.getBoundingClientRect().top;
+    if (isFollowed && (shownAt.current === null || shownAt.current === top)) {
       card.current?.scrollIntoView({ block: "nearest" });
+      shownAt.current = card.current?.getBoundingClientRect().top ?? null;
     }
   }, [isFollowed, stage]);
   const unnamed = job.failed - job.failures.length;
@@ -266,12 +302,12 @@ function JobCard({
             <div className="min-w-0 flex-1">
               <Meter
                 label={!isSignedIn ? "Signing in" : (current?.name ?? "Finishing")}
-                value={isCounted ? processed : 0}
-                max={Math.max(1, total)}
+                value={total === null ? 0 : processed}
+                max={Math.max(1, total ?? 0)}
                 customValue={
-                  isCounted
-                    ? `${processed.toLocaleString()} of ${total.toLocaleString()}`
-                    : `${processed.toLocaleString()} so far`
+                  total === null
+                    ? `${processed.toLocaleString()} so far`
+                    : `${processed.toLocaleString()} of ${total.toLocaleString()}`
                 }
               />
             </div>
@@ -318,7 +354,8 @@ function JobCard({
       {job.failed > 0 && (
         <div className="mt-1 text-kumo-subtle">
           <p>
-            {plural(job.failed, "message")} couldn't be imported. They're still in your old account.
+            {plural(job.failed, "message")} couldn't be imported.{" "}
+            {job.failed === 1 ? "It's" : "They're"} still in your old account.
           </p>
           <ul className="ml-5 list-disc break-words">
             {failures.map(({ text, count }) => (
@@ -346,6 +383,7 @@ export function ImportSettings() {
     })),
   });
   const [started, setStarted] = useState("");
+  const [lostStart, setLostStart] = useState<LostStart | null>(null);
   if (isPending) {
     return <Loading label="Loading" />;
   }
@@ -364,7 +402,15 @@ export function ImportSettings() {
       })),
     )
     .toSorted((a, b) => b.job.created_at.localeCompare(a.job.created_at));
-  const followed = rows.find(({ job }) => job.uuid === started);
+  const arrived =
+    lostStart &&
+    rows.find(
+      ({ job }) =>
+        job.mailbox_uuid === lostStart.mailbox_uuid &&
+        job.username === lostStart.username &&
+        !lostStart.known.has(job.uuid),
+    );
+  const followed = arrived ?? rows.find(({ job }) => job.uuid === started);
   return (
     <div>
       <p role="status" className="sr-only">
@@ -374,7 +420,12 @@ export function ImportSettings() {
         Copy your old mail here. Nothing changes in the old account, and you can run it again later:
         only new mail is added.
       </p>
-      <ImportForm projects={projects} onStarted={setStarted} />
+      <ImportForm
+        projects={projects}
+        hasArrived={!!arrived}
+        onStarted={setStarted}
+        onLost={setLostStart}
+      />
       {rows.length > 0 && (
         <section className="mt-10">
           <h2 className="mb-2 text-base font-semibold">Imports</h2>
@@ -386,7 +437,7 @@ export function ImportSettings() {
                 job={job}
                 address={address}
                 lost={lost}
-                isFollowed={job.uuid === started}
+                isFollowed={job.uuid === followed?.job.uuid}
               />
             ))}
           </ul>

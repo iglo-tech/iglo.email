@@ -219,6 +219,8 @@ export interface Quote {
 export interface FrameMessage {
   readonly type: "iglo-inbox-height";
   readonly height: number;
+  /** Loaded, and nothing in it takes up any height. */
+  readonly blank: boolean;
 }
 
 // Drafts: POST /drafts; GET, PUT, DELETE /drafts/:uuid; PUT, DELETE /drafts/:uuid/attachments/:uuid.
