@@ -51,6 +51,9 @@ export class ApiError extends Error {
 
 export const isOffline = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 0;
+/** No answer of our own server, so the request may have been carried out. */
+export const isUnanswered = (error: unknown): boolean =>
+  error instanceof ApiError && [0, 502, 504].includes(error.status);
 export const hasStatus = (error: unknown, status: number): boolean =>
   error instanceof ApiError && error.status === status;
 

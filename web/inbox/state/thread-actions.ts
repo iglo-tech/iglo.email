@@ -3,7 +3,7 @@
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Folder, ProjectThread, ThreadsChanged, ThreadsPatch } from "@/inbox/types";
-import { api, errorText, isOffline } from "@/web/inbox/lib/api";
+import { api, ApiError, errorText, isUnanswered } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import { changeCached, invalidateProject, keys, rowKey } from "@/web/inbox/lib/queries";
 import type { RowChange } from "@/web/inbox/lib/queries";
@@ -26,11 +26,20 @@ function grouped<K extends string>(
   return groups;
 }
 
-/** Answers how many conversations the server changed. */
+/** What became of an action: whether all of it was done, and whether any of it may have been. */
+interface Outcome {
+  readonly isDone: boolean;
+  readonly mayBeDone: boolean;
+  /** How many conversations the server says it changed. */
+  readonly changed: number;
+  readonly error?: unknown;
+}
+
+/** Waits for every request: one can fail while the others are carried out. */
 async function eachBatch(
   rows: ReadonlyArray<ProjectThread>,
   send: (slug: string, uuids: Array<string>) => Promise<ThreadsChanged>,
-): Promise<number> {
+): Promise<Outcome> {
   const calls: Array<Promise<ThreadsChanged>> = [];
   for (const [slug, group] of grouped(rows, (row) => row.project)) {
     const uuids = [...new Set(group.map((row) => row.uuid))];
@@ -38,8 +47,27 @@ async function eachBatch(
       calls.push(send(slug, uuids.slice(index, index + BATCH)));
     }
   }
-  return (await Promise.all(calls)).reduce((sum, { changed }) => sum + changed, 0);
+  let changed = 0;
+  const errors: Array<unknown> = [];
+  for (const answer of await Promise.allSettled(calls)) {
+    if (answer.status === "fulfilled") {
+      changed += answer.value.changed;
+    } else {
+      errors.push(answer.reason);
+    }
+  }
+  return {
+    isDone: errors.length === 0,
+    mayBeDone: errors.length < calls.length || errors.some((error) => !isRefusal(error)),
+    changed,
+    // A missing answer leaves more open than a refusal.
+    error: errors.find(isUnanswered) ?? errors[0],
+  };
 }
+
+/** The server's own no: it changed nothing. */
+const isRefusal = (error: unknown): boolean =>
+  error instanceof ApiError && error.status >= 400 && error.status < 500;
 
 const patchOf = (change: RowChange): Omit<ThreadsPatch, "uuids"> => ({
   folder: change.folder,
@@ -81,45 +109,55 @@ export function useThreadActions() {
     ]);
   };
 
-  /** Resolves to whether the server took the change. `onShown` gets what puts the lists back. */
+  /**
+   * Shows the change, sends it and answers what became of it. `onShown` gets what puts the lists back.
+   * The server's state is read again in any case, and later with each summary that names a new
+   * version, so a request that is carried out late shows as well.
+   */
   const run = async (
     rows: ReadonlyArray<ProjectThread>,
     change: RowChange | "remove",
-    send: () => Promise<number>,
+    send: () => Promise<Outcome>,
     onShown?: (restore: () => void) => void,
-  ): Promise<boolean> => {
+    isTakenBack = () => false,
+  ): Promise<Outcome> => {
     await Promise.all([
       client.cancelQueries({ queryKey: ["threads"] }),
       client.cancelQueries({ queryKey: keys.summary }),
     ]);
     const restore = changeCached(client, rows, change);
     onShown?.(restore);
-    try {
-      await send();
-    } catch (error) {
+    const outcome = await send();
+    if (!outcome.isDone) {
       restore();
-      toasts.add({
-        title: isOffline(error) ? "You're offline" : "That didn't work",
-        description: isOffline(error) ? "Nothing was changed." : errorText(error),
-        variant: "error",
-      });
-      return false;
-    } finally {
-      void settle(rows);
+      const isUnknown = isUnanswered(outcome.error);
+      // Whoever has taken it back already gets the answer to that instead.
+      if (!isUnknown || !isTakenBack()) {
+        toasts.add({
+          title: isUnknown ? "No answer from the server" : "That didn't work",
+          description: isUnknown
+            ? "We don't know if this worked. The list is updated once the server answers."
+            : errorText(outcome.error),
+          variant: "error",
+        });
+      }
     }
-    return true;
+    void settle(rows);
+    return outcome;
   };
 
   const apply = (
     rows: ReadonlyArray<ProjectThread>,
     change: RowChange,
     onShown?: (restore: () => void) => void,
+    isTakenBack?: () => boolean,
   ) =>
     run(
       rows,
       change,
       () => eachBatch(rows, (slug, uuids) => api.patchThreads(slug, { uuids, ...patchOf(change) })),
       onShown,
+      isTakenBack,
     );
 
   const move = async (rows: ReadonlyArray<ProjectThread>, folder: Folder) => {
@@ -128,21 +166,31 @@ export function useThreadActions() {
       return;
     }
     let restore: (() => void) | undefined;
-    const pending = apply(moving, { folder }, (shown) => {
-      restore = shown;
-    });
+    let isTakenBack = false;
+    const pending = apply(
+      moving,
+      { folder },
+      (shown) => {
+        restore = shown;
+      },
+      () => isTakenBack,
+    );
     let toast = "";
     const undo = async () => {
+      isTakenBack = true;
       toasts.close(toast);
       setUndo(null);
       // The undo waits for the move, or the server could carry them out the other way round.
-      if (await pending) {
+      const { isDone, mayBeDone } = await pending;
+      if (isDone) {
         restore?.();
+      }
+      // Without a clear refusal the way back is sent too: a folder can be set twice.
+      if (mayBeDone) {
         for (const [previous, group] of grouped(moving, (row) => row.folder)) {
-          await apply(
-            group.map((row) => ({ ...row, folder })),
-            { folder: previous },
-          );
+          await apply(isDone ? group.map((row) => ({ ...row, folder })) : group, {
+            folder: previous,
+          });
         }
       }
     };
@@ -165,7 +213,7 @@ export function useThreadActions() {
       }),
     );
     setUndo(() => void undo());
-    if (!(await pending)) {
+    if (!(await pending).isDone) {
       toasts.close(toast);
       setUndo(null);
     }
@@ -176,12 +224,10 @@ export function useThreadActions() {
     star: (rows: ReadonlyArray<ProjectThread>, on: boolean) => apply(rows, { is_starred: on }),
     markRead: (rows: ReadonlyArray<ProjectThread>, read: boolean) => apply(rows, { read }),
     deleteForever: async (rows: ReadonlyArray<ProjectThread>) => {
-      let count = 0;
-      const done = await run(rows, "remove", async () => {
-        count = await eachBatch(rows, (slug, uuids) => api.deleteThreads(slug, uuids));
-        return count;
-      });
-      if (done) {
+      const { isDone, changed: count } = await run(rows, "remove", () =>
+        eachBatch(rows, (slug, uuids) => api.deleteThreads(slug, uuids)),
+      );
+      if (isDone) {
         toasts.add({
           title:
             count === 0

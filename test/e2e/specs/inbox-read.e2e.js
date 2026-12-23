@@ -176,6 +176,163 @@ test("an undo waits for the move it takes back", async ({ page, server }) => {
   expect(await folderOf(server, "acme-newsletter")).toBe("inbox");
 });
 
+const UNKNOWN = "We don't know if this worked";
+/** Loses the answers to the changes that `isLost` picks, carried out or not. */
+const loseAnswers = (page, isLost, isCarriedOut) =>
+  page.route("**/threads", async (route) => {
+    if (!isLost(route.request())) {
+      return route.fallback();
+    }
+    if (isCarriedOut) {
+      await route.fetch();
+    }
+    return route.abort("connectionreset");
+  });
+
+for (const isCarriedOut of [true, false]) {
+  const what = isCarriedOut ? "was carried out" : "never arrived";
+  test(`a move whose answer is lost shows what the server has, when it ${what}`, async ({
+    page,
+    server,
+  }) => {
+    await openInbox(page, "/acme/inbox");
+    await loseAnswers(page, (request) => folder(request) === "archive", isCarriedOut);
+    await row(page, "Issue 48").hover();
+    await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
+    await expect(page.getByText(UNKNOWN)).toBeVisible();
+    await expect(page.getByText("Nothing was changed")).toHaveCount(0);
+    await expect(row(page, "Issue 48")).toHaveCount(isCarriedOut ? 0 : 1);
+    expect(await folderOf(server, "acme-newsletter")).toBe(isCarriedOut ? "archive" : "inbox");
+  });
+
+  test(`an undo is sent although the answer to the move is lost, when it ${what}`, async ({
+    page,
+    server,
+  }) => {
+    await openInbox(page, "/acme/inbox");
+    const move = await hold(
+      page,
+      "**/threads",
+      (request) => folder(request) === "archive",
+      async (route) => {
+        if (isCarriedOut) {
+          await route.fetch();
+        }
+        return route.abort("connectionreset");
+      },
+    );
+    await row(page, "Issue 48").hover();
+    await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
+    await move.isAsked;
+    await page.getByRole("button", { name: "Undo" }).click();
+    const back = page.waitForResponse((response) => folder(response.request()) === "inbox");
+    move.release();
+    expect((await back).status()).toBe(200);
+    await expect(row(page, "Issue 48")).toBeVisible();
+    expect(await folderOf(server, "acme-newsletter")).toBe("inbox");
+    await expect(page.getByText(UNKNOWN)).toHaveCount(0);
+  });
+}
+
+test("a lost move that is carried out after its undo still shows", async ({ page, server }) => {
+  await page.clock.install();
+  await openInbox(page, "/acme/inbox");
+  let carryOut;
+  const move = await hold(
+    page,
+    "**/threads",
+    (request) => folder(request) === "archive",
+    (route) => {
+      const { method, headers, postData } = {
+        method: route.request().method(),
+        headers: route.request().headers(),
+        postData: route.request().postData(),
+      };
+      carryOut = () =>
+        page.request.fetch(route.request().url(), { method, headers, data: postData });
+      return route.abort("connectionreset");
+    },
+  );
+  await row(page, "Issue 48").hover();
+  await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
+  await move.isAsked;
+  await page.getByRole("button", { name: "Undo" }).click();
+  const back = page.waitForResponse((response) => folder(response.request()) === "inbox");
+  move.release();
+  await back;
+  await expect(row(page, "Issue 48")).toBeVisible();
+  expect((await carryOut()).status()).toBe(200);
+  expect(await folderOf(server, "acme-newsletter")).toBe("archive");
+  await page.clock.runFor(21_000);
+  await expect(row(page, "Issue 48")).toHaveCount(0);
+});
+
+test("when neither the move nor its undo gets an answer, that is said", async ({ page }) => {
+  await openInbox(page, "/acme/inbox");
+  const move = await hold(page, "**/threads", folder, (route) => route.abort("connectionreset"));
+  await row(page, "Issue 48").hover();
+  await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
+  await move.isAsked;
+  await page.getByRole("button", { name: "Undo" }).click();
+  move.release();
+  await expect(page.getByText(UNKNOWN)).toHaveCount(1);
+});
+
+test("a lost move shows as soon as the connection is back", async ({ page, server }) => {
+  await openInbox(page, "/acme/inbox");
+  await page.route("**/threads", async (route) => {
+    if (!folder(route.request())) {
+      return route.fallback();
+    }
+    await route.fetch();
+    await page.context().setOffline(true);
+    return route.abort("connectionreset");
+  });
+  await row(page, "Issue 48").hover();
+  await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
+  await expect(page.getByText(UNKNOWN)).toBeVisible();
+  await expect(row(page, "Issue 48")).toBeVisible();
+  expect(await folderOf(server, "acme-newsletter")).toBe("archive");
+  await page.context().setOffline(false);
+  await expect(row(page, "Issue 48")).toHaveCount(0);
+});
+
+test("no action claims a result when its answer is lost", async ({ page }) => {
+  await openInbox(page, "/acme/inbox");
+  await loseAnswers(page, (request) => ["PATCH", "DELETE"].includes(request.method()), true);
+  const bar = page.getByRole("toolbar", { name: "Selected conversations" });
+  const said = page.getByText(UNKNOWN);
+  const names = ["New website for Fjord Hotel", "Issue 48"];
+  const pick = async () => {
+    for (const name of names) {
+      await row(page, name).getByRole("checkbox").click();
+    }
+  };
+  const lose = async (action) => {
+    const before = await said.count();
+    await action();
+    await expect(said).toHaveCount(before + 1);
+  };
+  await lose(() =>
+    row(page, names[0])
+      .getByRole("button", { name: /^(Star|Remove star)$/ })
+      .click(),
+  );
+  await pick();
+  await lose(() => bar.getByRole("button", { name: /Mark as (un)?read/ }).click());
+  await pick();
+  await lose(() => bar.getByRole("button", { name: "Move to trash" }).click());
+  await expect(row(page, names[1])).toHaveCount(0);
+  await page.getByRole("link", { name: "Trash" }).click();
+  await row(page, names[1]).getByRole("checkbox").click();
+  await bar.getByRole("button", { name: "Delete forever" }).click();
+  await lose(() =>
+    page.getByRole("alertdialog").getByRole("button", { name: "Delete forever" }).click(),
+  );
+  await expect(row(page, names[1])).toHaveCount(0);
+  await expect(page.getByText("Conversation deleted")).toHaveCount(0);
+});
+
 test("only a uuid opens a draft from the address", async ({ page }) => {
   const asked = [];
   page.on("request", (request) => asked.push(request.url()));

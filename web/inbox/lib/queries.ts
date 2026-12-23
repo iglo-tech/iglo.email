@@ -47,6 +47,7 @@ export function useSummary() {
     ...summaryOptions,
     refetchInterval: POLL_MS,
     refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
   });
 }
 
