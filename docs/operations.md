@@ -1312,6 +1312,17 @@ is lost on the way:
 3. A trial on a subdomain (step 6), then the old mail (step 7).
 4. The real domain's MX record, last. Until then all its mail goes to the old host.
 
+Every stage has one way back. Use it as soon as something looks wrong, then find the cause:
+
+| Stage | Way back |
+|---|---|
+| Looking around (step 1) | Nothing was changed |
+| Bucket, topic, key and settings (steps 3 and 4) | Turn `inbox.enabled` off. No mail comes this way yet |
+| Receipt rule (step 5) | Set **your** rule to Disabled. Never deactivate a rule set that has other rules |
+| Trial (step 6) | Remove the trial's MX record, then disable your rule |
+| Before the switch (step 7, points 1 to 8) | Take `example.com` out of your rule's recipient conditions. Mail still goes to the old host |
+| After the switch (step 7, from point 9) | Put the old MX records back ([Roll back](#7-move-the-real-domain)). Leave your rule and the settings on |
+
 > Paragraphs that start with **Waits for #332** describe texts of the app that are not merged yet.
 
 ### 1. Before you start
@@ -1334,6 +1345,52 @@ is lost on the way:
 6. Check that `example.com` is a verified identity in the receiving region. Its subdomains, the
    trial one too, are covered by it. If you send from another region, create the identity in the
    receiving region as well and publish the three extra DKIM records; leave the first ones in place.
+
+**Then look at what is there now, and change nothing yet.** Write the answers down: later steps need them,
+and so does a way back.
+
+7. **The receipt rules.** In SES, in the receiving region, open Email receiving. On the Receipt rule sets tab,
+   note the name of the active set, if there is one. Open it and note its rules in order: the recipient
+   conditions and every action. A rule **without** conditions matches every verified domain in the account. For
+   each rule that matches `example.com` or `trial.example.com`, or has no conditions, look for:
+
+   - **Return bounce response**: the sender is told that the mail was refused, even if your rule also stored it.
+   - **Stop rule set**: rules below it do not run.
+   - **Invoke Lambda function** with the invocation type RequestResponse: the function can stop the rules below
+     it, so ask whoever wrote it.
+
+   Look at the IP address filters too: a block there refuses mail before any rule runs. If you find a
+   conflict, read step 5, point 3 now, because the answer can be another region.
+8. **The DNS records.** Save the present answers, with their TTL:
+
+   ```sh
+   dig MX example.com
+   dig TXT example.com
+   dig TXT _dmarc.example.com
+   dig TXT _mta-sts.example.com
+   curl -sS https://mta-sts.example.com/.well-known/mta-sts.txt
+   ```
+
+   Copy the old host's DKIM records from your DNS provider as well. If the `_mta-sts` record or the
+   file exists, the domain uses **MTA-STS**: it tells senders which mail servers they may use. Senders that
+   enforce it refuse a new server that is not on that list. Step 7 deals with it.
+9. **Every address at the old host, and who reads it.** In its admin console, list the mailboxes, aliases,
+   catch-all, groups, shared mailboxes, forwards and automatic replies, and the devices or programs that
+   send or read mail there. Compare each one with this table:
+
+   | At the old host | Here |
+   |---|---|
+   | A mailbox that you, the instance admin, read | A mailbox |
+   | An alias of it | One of the mailbox's **Other addresses** |
+   | A catch-all | The catch-all switch of one mailbox |
+   | A mailbox that someone else reads | **Nothing.** Only the instance admin can open the app |
+   | A group or shared mailbox for several people | **Nothing.** A mailbox here takes the mail, but the others no longer get it |
+   | A forward to another address, an automatic reply | **Nothing.** iglo.email does neither |
+   | A program that reads mail over IMAP | The [API](#api-access-to-the-inbox), if you can change the program |
+
+   For every **Nothing**, decide now what replaces it, for example an address on another domain that stays with
+   a mail host. If you find no replacement for one, leave the domain at the old host. An MX record moves the
+   whole domain, not single addresses.
 
 ### 2. Which parts are new on an instance that already sends
 
@@ -1381,8 +1438,8 @@ Work in the AWS console, in the receiving region.
    the rule also deletes a message that is still waiting. So an outage or an unknown address must be
    dealt with inside 60 days. **Check connection** cannot see this rule, so look at it once more yourself.
 3. **Let SES write to it.** On the Permissions tab, set this bucket policy. The rule set and the rule
-   do not exist yet; you create them with exactly these names in step 5. If the account already has
-   an active rule set, put its name in place of `inbound-mail`, here and in the topic policy.
+   do not exist yet; you create them with exactly these names in step 5. If you found an active rule
+   set in step 1, put its name in place of `inbound-mail`, here and in the topic policy.
 
    ```json
    {
@@ -1500,8 +1557,13 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
 
 1. **Subscribe iglo.email.** In SNS, create a subscription on the new topic: protocol **HTTPS**,
    endpoint `https://news.example.com/webhooks/service/ses/inbound`, and **Enable raw message
-   delivery off**. iglo.email confirms it by itself. If it stays "Pending confirmation", check the
-   ARN and the switch in step 4, delete the subscription and create it again.
+   delivery off**. iglo.email confirms it by itself. **Go on only when the status is "Confirmed".** If it
+   stays "Pending confirmation":
+
+   - Check the ARN and the switch in step 4, then select the subscription and choose **Request confirmation**.
+   - If the endpoint is wrong, create a second subscription with the right one.
+   - You cannot delete a pending subscription. SNS removes it by itself after 48 hours, and it gets no
+     notices until then.
 2. **Make SNS retry for about an hour.** By default SNS tries three more times, 20 seconds apart,
    then gives up. Edit the subscription, turn off the default delivery policy and set this one:
 
@@ -1522,13 +1584,19 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
    That is 100 retries, 35 seconds apart, about 58 minutes. AWS allows at most 3,600 seconds. A
    message that SNS gave up on is not lost: it is still in the bucket, and iglo.email looks there
    itself (step 10).
-3. **Find the active rule set.** In SES > Email receiving, look at the Receipt rule sets tab. **Only
-   one rule set can be active in a region, and activating another one switches the first off.**
+3. **Open the rule set.** Check that your notes from step 1 are still right. **Only one rule set can be active in
+   a region, and activating another one switches the first off.**
 
-   - If one is active, open it and add the new rule to it. Do not create or activate another. Read
-     its other rules first: a rule above yours with a "Stop rule set" action that matches the same
-     addresses keeps your rule from running, so move yours above it.
    - If none is active, create the set `inbound-mail`.
+   - If one is active, add your rule to it. Do not create or activate another. Put your rule **first**, so
+     that no rule above it can stop it.
+   - Being first is not enough if a later rule **bounces** mail for your domains: the later rule still runs.
+     Whoever owns that rule has to give it recipient conditions that name only its own addresses. Do that before
+     you create yours, and check that the other service still works.
+   - An IP address filter works before all rules. If one blocks the servers that will send you mail and another
+     service needs it, treat that as a conflict too.
+   - If a conflicting rule or filter cannot be changed, leave it alone and use another receiving region. Each
+     region has its own rule set and filters. Start again at step 1, point 5.
 4. **Create the rule** `iglo-email-inbox` in that set:
 
    - Status: **Enabled**.
@@ -1586,12 +1654,24 @@ server name and app password. **Keep the old account open and paid until the las
 
 **A few days before**
 
-1. Write down the domain's present MX, SPF and DKIM records. You need them to roll back.
+1. **If the domain uses MTA-STS** (step 1), change its policy first, because this has the longest wait. Without it,
+   go to point 2.
+
+   - In the policy file, add the line `mx: inbound-smtp.us-east-1.amazonaws.com`, keep the old host's `mx:` lines
+     and set `mode: testing`. In that mode senders deliver even if a check fails. AWS does not document its
+     receiving servers for `enforce`.
+   - Then give the `_mta-sts` TXT record a new `id`. The file comes first, or senders may save the old one again.
+   - Wait as long as the **old** file's `max_age` says, in seconds. That is often a week or more. Until then
+     a sender may still use its saved copy.
+   - If `_mta-sts` or `mta-sts` points to the old host, that host controls the policy. Ask it for this change, or
+     publish the file and the record yourself. You need your own before you close the account.
+
+   Keep both hosts in the policy until point 15, so that it also fits a roll back.
 2. Lower the TTL of the domain's MX records to 300 seconds. Then wait at least as long as the *old*
    TTL, so that no server still holds the records with the long one.
-3. Create every mailbox and alias the old host has: people, `info@`, `billing@`, `postmaster@`, the
-   address your DMARC reports go to. Look for aliases, groups, catch-all addresses and forwards in
-   the Zoho Admin Console.
+3. Go through your list of addresses from step 1. In Zoho they are in the Admin Console. Create every mailbox and
+   alias that you will read here, also `postmaster@` and the address your DMARC reports go to. For
+   everything marked **Nothing**, set up the replacement now and let the people who use it test it.
 4. Add the recipient condition `example.com` to the rule `iglo-email-inbox`. This moves nothing yet,
    but **without it SES refuses the domain's mail** once the MX points there.
 
@@ -1648,14 +1728,25 @@ each time. Two things to know:
   moved to another folder there, or you write the server name differently. The import counts it as a duplicate and
   says that it "was left out because you deleted it here for good".
 - If a reply that you sent from here also has a copy in the old account's Sent folder, it shows twice in the
-  conversation. SES gives the sent message a new Message-ID, so the two cannot be matched. Delete one.
+  conversation. SES gives the sent message a new Message-ID, so the two cannot be matched. **Leave both.**
+  The app moves and deletes only whole conversations, so deleting the copy would delete the original and every answer with it.
 
 **Switch**
+
+Go on only when all of this is true. Until here nothing has changed for the people who write to you:
+
+- The trial worked, and your rule has the recipient condition `example.com`.
+- No other receipt rule bounces or stops mail for `example.com`. Look once more.
+- Every address on your list has a mailbox or alias here, or a replacement that its users have tested.
+- If the domain uses MTA-STS, the published policy names both hosts and the old `max_age` is over.
+- The import ended `completed` with `0 failed`, and you have your old MX records at hand.
 
 9. Replace **all** the domain's MX records with the single record
    `10 inbound-smtp.us-east-1.amazonaws.com` on `example.com`. Do not keep an old one beside it:
    mail would then go to either host. Do not touch the MX of `bounce.example.com`.
-10. Check with `dig +short MX example.com`, then send a message from outside to each address.
+10. Check with `dig +short MX example.com`, then send a message from outside to each address
+    on your list. For an address that others use, ask them whether it came: seeing it in your app does
+    not prove that. If something is missing and you cannot correct it at once, roll back.
 11. From now on, write from the app. Leave SPF, DKIM and DMARC as they are for now:
 
     - **SPF.** The app's mail passes SPF through the MAIL FROM subdomain, so the domain's own SPF
@@ -1678,10 +1769,13 @@ each time. Two things to know:
     what you must keep from it, such as calendars and contacts, first. If nothing else sends with the
     domain in its envelope, SPF can end as `v=spf1 -all`; the MAIL FROM subdomain keeps its own
     record. Then remove the trial's MX record, recipient condition and mailbox.
+    With MTA-STS, also take the old host out of the policy file and then change the `id`. Go back to
+    `mode: enforce` only if your TLS reports show no failures for the new host.
 
 **Roll back.** At any time before point 15, put the old MX records back. Mail returns to the old host
 as the caches expire, within minutes at a TTL of 300. Leave the receipt rule, the topic and the
-settings on for two more weeks, because some mail still comes this way. **Mail
+settings on for two more weeks, because some mail still comes this way. An MTA-STS policy with both hosts needs no
+change. **Mail
 that arrived here is not copied back to the old host.** It stays here, so forward what you need.
 
 ### 8. Import from Gmail
@@ -1764,7 +1858,7 @@ addresses was only in Bcc, that mailbox may not get its copy.
 
 **Spam.** A message that fails SES's spam check, or fails DMARC where the sender's domain asks for
 quarantine or rejection, goes to Spam without a notification. Look there now and then: spam and trash are
-deleted after 30 days. "We couldn't verify that this came from …" means that no check confirmed the
+deleted after 30 days, except a conversation with an unfinished draft in it. "We couldn't verify that this came from …" means that no check confirmed the
 sender. Do not trust links or payment requests in it. In a message with a virus, the attachments and the
 original cannot be downloaded.
 
@@ -1777,7 +1871,7 @@ weeks, set `0`. That deletes all kept originals and every new one after delivery
 
 - **Privacy: while this is on, even a message you delete forever here stays in S3 until its days are over.**
 - The days count from delivery. The lifecycle rule counts from arrival and knows nothing about delivery, so
-  keep it at 60 days: a message that waited for a while still gets its 30.
+  keep it at 60 days: a message that waited up to 30 days still gets its 30. One that waited longer gets less.
 - Before iglo.email deletes an original, it checks that the message is still stored here. If the message is missing or
   damaged, it restores it first. If it cannot, it keeps the original and warns you. It does not notice an attachment
   that is missing on its own. That needs a repair.
@@ -1806,16 +1900,27 @@ originals are kept, received mail can be fetched again. **Mail you sent is never
 
 #### Restoring a backup
 
-After a [restore](#restore) the instance is held. Until you release it, mail waits in S3, SNS gets a `503`, and
-nothing is received, sent or notified. The days to keep and the 60 days of the lifecycle rule go on counting. If
-the review takes long, raise the lifecycle rule first.
+What stops depends on what you [restored](#restore):
+
+| You restored | What is held | What goes on |
+|---|---|---|
+| `instance.db`, alone or with projects | Receiving, sending and notifications in every project. Mail waits in S3 and SNS gets a `503` | Only the clocks: the days to keep and the 60 days of the lifecycle rule |
+| One project | That project's sending and new mail. Its mail waits in S3 and is delivered after the release | **Everything else:** the instance takes notices and looks in the bucket, and other projects receive, send and have their originals deleted |
+
+After a project restore you do not have to stop the other projects. An original that the restored project is
+missing is not deleted: iglo.email first tries to put the message back, fails while the hold is on, and keeps the
+original. The exception is a mailbox that you added after the backup: the restored project does not know it, so its
+originals are deleted when their days are over. Attachments that are missing on
+their own are not noticed, so raise the days to keep before you begin (point 1). In both cases, if the review takes long, raise the lifecycle rule first.
 
 This is another reason to keep originals for 30 days in the first weeks: a backup does not have the mail that came
 after it, but S3 still does.
 
-1. Before you release the hold, look at **Days to keep delivered mail in S3**. A restored `instance.db` brings back
-   the number it had at the time of the backup. Set it to `30`, and do not lower it until you are done.
-2. Release the hold of `instance.db` and of every restored project ([Restore](#restore)). While one is on, a repair
+1. Set **Days to keep delivered mail in S3** to `30`, and do not lower it until you are done. For one project, do it
+   **before** you stop the server for the restore. A restored `instance.db` brings back the number it had at
+   the time of the backup, so then do it after the restore and before the release.
+2. Release every hold that the restore placed: `instance.db` if you restored it, and each restored project
+   ([Restore](#restore)). While one is on, a repair
    is refused or fails, and the page says that a hold is the reason. Mail that is newer than the restored
    `instance.db` then comes in by itself, once it is about 70 minutes old. The button in the next point does
    not cover it.
@@ -1838,8 +1943,10 @@ What this cannot do:
 - If the backups are older than a message and your address was only in its Bcc, iglo.email cannot tell that the
   message was for you.
 
-**Never release the hold on a test copy.** It has the same S3 keys, so it would take and delete the real instance's
-mail.
+**A test copy must never reach the real bucket.** It has the same S3 keys, so it would take and delete the real
+instance's mail. Before its first start, block the test machine's outbound network. Then restore the **whole** backup
+with `instance.db`, which holds receiving, and never release that hold. A plain copy of the data directory has no
+hold, and neither does an `instance.db` beside a single restored project.
 
 #### Messages and what to do
 
@@ -1875,19 +1982,31 @@ object's name in the bucket:
 | `SES <id> repair failed. The original is missing from S3 …` | The original is gone. Copy the project's missing mail file from a [backup](#backups), or dismiss the warning |
 | `No complete S3 inbox listing for seven days or more. …` | Act now: mail that iglo.email has not seen may be deleted by the lifecycle rule. Press Check connection |
 | `SES <id> is encrypted. …` or `SES <id> stays in S3. Leave Message encryption off …` | Turn Message encryption off in the receipt rule, then ask the sender to send it again |
-| `SES <id> stays in S3. No valid first mail header. …` | Look at the object in S3. If it is mail, upload a corrected copy under a new name with the same prefix; it is picked up after 70 minutes. Dismissing the warning deletes the original |
+| `SES <id> stays in S3. No valid first mail header. …` | Look at the object in S3. If it is not mail, press **Delete original from S3**. If it is, follow "A message without a valid header" below this table |
 | `SES <id> disappeared from S3 before delivery.` | Someone or the lifecycle rule deleted it. It is lost: ask the sender to send it again |
 | `Could not sweep the S3 inbox. Check the connection in instance settings.` | Press Check connection |
 | `Refused SES inbound notice. …` | The rest of the line names the setting to correct: raw delivery, the topic ARN, or the bucket and prefix. Each cause is logged at most once an hour |
 | `Could not save an SES inbound notice.` | Check disk space. SNS tries again, and the message is still in S3 |
 | `A push service refused a notification for device …` | On that device, turn notifications off and on again |
 
+**A message without a valid header** can be put right by hand:
+
+1. Download the object, and correct the copy so that it starts with a header line such as `From: …`.
+2. In the S3 console, upload it under `inbound/` with a **new** name of only ASCII letters, digits, `-` and `_`, at
+   most 256 characters, for example `inbound/recovered-20261223-1`. **No file extension:** iglo.email ignores
+   `corrected.eml` without a warning. It also ignores a name that it already knows.
+3. Wait about 75 minutes and find the message in the app or under **Settings > Undelivered mail**.
+4. Only when you have opened it there, press **Delete original from S3** on the warning.
+
 **Nothing arrives.** Check in this order:
 
 1. `dig +short MX example.com` shows only the SES host of the receiving region.
 2. The rule set is active, the rule is enabled, and its recipient conditions include the domain. If not, SES
-   refuses the mail and the sender gets a bounce.
-3. If objects pile up under `inbound/`, SES works and the notice does not arrive. In SNS, check that the
+   refuses the mail and the sender gets a bounce. If the sender got one although all of this is right, look for
+   another rule that bounces, an IP address filter (step 1) or an old MTA-STS policy (step 7).
+3. Look under `inbound/` for the new message. If it is there, SES works. Objects of delivered mail are normal while you
+   keep originals: the Projects page counts them. If the new one is there but not in the app, not under
+   Undelivered mail and not in that count, its notice did not arrive. In SNS, check that the
    subscription is confirmed, raw delivery is off and the endpoint is right. A `404` in the delivery log means
    that receiving is off. A `400` is explained by a `Refused SES inbound notice.` line in the instance Logs. SNS
    does not retry either one. The sweep collects that mail once the settings are right.
@@ -1962,6 +2081,11 @@ Checked 2026-12-22 and 2026-12-23:
 - Deliver to S3 action, and message encryption: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html>
 - Bucket and topic policies: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html>
 - Receiving quotas: <https://docs.aws.amazon.com/ses/latest/dg/quotas.html>
+- Rule order, conditions and IP address filters: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-concepts.html>
+- Bounce action: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-bounce.html>
+- Lambda action: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-lambda.html>
+- Pending SNS subscriptions: <https://docs.aws.amazon.com/sns/latest/dg/sns-delete-subscription-topic.html>
+- MTA-STS policy changes: <https://datatracker.ietf.org/doc/html/rfc8461#section-8.1>
 - SNS HTTPS retries: <https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html>
 - S3 lifecycle expiry: <https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html>
 - Zoho MX records, for a rollback: <https://www.zoho.com/mail/help/adminconsole/configure-email-delivery.html>
@@ -2153,8 +2277,8 @@ and symlinks in the upload directory, which uploads never create.
 
 ### Nightly schedule
 
-If the instance receives mail, everything that arrived since the last off-site backup is lost with the
-disk: choose the interval with [that risk](#backups-and-the-mail-you-can-lose) in mind.
+If the instance receives mail, what arrived since the last off-site backup is lost with the disk, unless its
+original is still kept in S3. Sent mail always is: choose the interval with [that risk](#backups-and-the-mail-you-can-lose) in mind.
 
 The script keeps 14 full directories and 14 compressed archives. With the
 [measured mailbox](perf/B192-inbox.md#backup-and-verification-b192h), the directories alone
