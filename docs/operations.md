@@ -1976,6 +1976,7 @@ points 4 and 5. **On a computer**, open the address in a browser and do points 4
 
 You get a notification for new mail in the inbox and for a bounce of your own message, not for spam or
 imported mail. Up to 20 devices can have them on. **Sign out** in the app also stops them on that device.
+Signing out on the admin pages doesn't, so use the one in the app, or remove the device in the list.
 Remove a lost device in the same list, and change the admin password.
 
 **"Notifications are off on this device"** means that they were on here and have stopped: you withdrew the

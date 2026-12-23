@@ -1,10 +1,10 @@
 # Status
 
-Updated 2026-12-23. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-staff.md)
+Updated 2026-12-24. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-staff.md)
 
 ## Active
 
-**Now (2026-12-23): B192, the business inbox, Phase 1, is merged** ([design](design/16-inbox.md), [setup guide](operations.md#inbox-receiving-mail-and-11-email), D208, D209, D211; tasks and PRs under [Done](#done), what is left under [Inbox follow-ups](#inbox-follow-ups-b192)). Next: the release, proposed as 2.6.0, a minor version because it adds a feature and database migrations. It is off until an operator sets it up. Nothing of it has been tried against real AWS, DNS, mail hosts, push services or phones yet.
+**Now (2026-12-24): B192, the business inbox, Phase 1, is merged** ([design](design/16-inbox.md), [setup guide](operations.md#inbox-receiving-mail-and-11-email), D208, D209, D211; tasks and PRs under [Done](#done), what is left under [Inbox follow-ups](#inbox-follow-ups-b192)). Next: the release, proposed as 2.6.0, a minor version because it adds a feature and database migrations. It is off until an operator sets it up. Nothing of it has been tried against real AWS, DNS, mail hosts, push services or phones yet.
 
 All 44 plan tasks are merged. `v0.1.0` (B59 #110, tag on 1ac9f03) built, verified and pushed to GHCR by release run 42641174775 (2026-11-09); the owner published it and made the GHCR package public; the lead verified the download checksum and an anonymous pull and run of `:0.1.0` (amd64+arm64). Owner rule 2026-11-01: work continues until nothing remains that agents can do; see the [runbook](chief-of-staff.md#when-work-ends).
 State-machine audit (B17–B22) and follow-ups B23–B32 (#75–#84, D86–D88) are merged; B33–B63 (#85–#114) merged: D89 scope (MCP, SES only, audit, send-rate cap, notifications, settings cleanup, deliverability docs) and the review hardening backlog. Owner widened the queue 2026-11-07 (D89). Recovery: ~/.local/state/iglo-email-cos/lock.json.
@@ -120,11 +120,11 @@ Host disk/memory are constrained; no protected cache/worktree/export cleanup or 
 | B192c | [#321](https://github.com/iglo-tech/iglo.email/pull/321), [#324](https://github.com/iglo-tech/iglo.email/pull/324) | 8efdf57f, 6dae51e7 | Inbox API on both mounts, safe display of mail, 1:1 sending, bounces of 1:1 mail; the client chooses an attachment's id |
 | B192d | [#320](https://github.com/iglo-tech/iglo.email/pull/320), [#329](https://github.com/iglo-tech/iglo.email/pull/329) | a1b82896, 09f341a6 | One-off IMAP import through API, MCP and command line, resumable; mail deleted here for good stays deleted |
 | B192e | [#318](https://github.com/iglo-tech/iglo.email/pull/318) | 97547f5c | Web Push without a third-party relay, the inbox overview |
-| B192f | [#314](https://github.com/iglo-tech/iglo.email/pull/314), [#326](https://github.com/iglo-tech/iglo.email/pull/326), [#332](https://github.com/iglo-tech/iglo.email/pull/332), [#334](https://github.com/iglo-tech/iglo.email/pull/334) | 12cfa6f7, 034420ef, 7e00b58c, PENDING334 | The app at `/inbox/`: reading, writing, import and undelivered mail; served by the executable |
+| B192f | [#314](https://github.com/iglo-tech/iglo.email/pull/314), [#326](https://github.com/iglo-tech/iglo.email/pull/326), [#332](https://github.com/iglo-tech/iglo.email/pull/332), [#334](https://github.com/iglo-tech/iglo.email/pull/334), [#335](https://github.com/iglo-tech/iglo.email/pull/335) | 12cfa6f7, 034420ef, 7e00b58c, 3f068c69, PENDING335 | The app at `/inbox/`: reading, writing, import and undelivered mail; served by the executable. Signing out never hangs, and the server drops the device's notifications with the session |
 | B192g | [#322](https://github.com/iglo-tech/iglo.email/pull/322), [#327](https://github.com/iglo-tech/iglo.email/pull/327) | eb908527, 699348c3 | The setup guide with an approval list of every change; the end-to-end test on the compiled executable |
 | B192h | [#317](https://github.com/iglo-tech/iglo.email/pull/317) | d97e295c | Mail files in backup, verify, restore and a deleted project's archive |
 | B192i | [#323](https://github.com/iglo-tech/iglo.email/pull/323), [#330](https://github.com/iglo-tech/iglo.email/pull/330), [#331](https://github.com/iglo-tech/iglo.email/pull/331) | 6cedc78b, f33cd763, 48d9a53a | Keeping delivered originals in S3 for a time and repairing mail from them (D211) |
-| B192 tests | [#325](https://github.com/iglo-tech/iglo.email/pull/325), [#328](https://github.com/iglo-tech/iglo.email/pull/328), [#333](https://github.com/iglo-tech/iglo.email/pull/333) | 872ad2a1, 09edf254, PENDING333 | Limits that hold on a busy host; the release gate's upgrade step takes over a populated install and its backup |
+| B192 tests | [#325](https://github.com/iglo-tech/iglo.email/pull/325), [#328](https://github.com/iglo-tech/iglo.email/pull/328), [#333](https://github.com/iglo-tech/iglo.email/pull/333), [#336](https://github.com/iglo-tech/iglo.email/pull/336) | 872ad2a1, 09edf254, 089ea3d4, 35d2eef0 | Limits that hold on a busy host; the release gate's upgrade step takes over a populated install and its backup. #336 also makes the memory limit of the parser and the renderer count swap, and removes the causes of three random failures: the parser's memory watchdog, the signed-envelope races and the room for large bodies |
 | B120 | [#174](https://github.com/iglo-tech/iglo.email/pull/174) | 5597601 | Generated text/plain alternative on every HTML send without an explicit alt body (HTMLRewriter, linear: one cap of 1024 open elements, past it no text part); hidden content and preheader padding dropped; links `text <URL>`; conversion before the limiter; B37 tests made deterministic (D118; r1-r3 CHANGES, lead decision, two focused verifications; adopter PASS) |
 | B116 | [#175](https://github.com/iglo-tech/iglo.email/pull/175) | 51e5beb | Visible skip reasons: refused sequence starts named in `enrollments.skipped` (`subscriber_blocklisted`, `suppressed` for marketing), stored on the event and shown in the admin Events tab; campaign skips keep a reason (migration 25), `GET /api/campaigns/{id}/skipped` (D131; r1 APPROVE; adopter PASS 6/6; follow-ups into B127) |
 | B126 | [#176](https://github.com/iglo-tech/iglo.email/pull/176) | 148813c | Public copy and states: branded export and opt-in mail (subject, text part, no credit), wipe with in-page confirm and Keep my data, already-unsubscribed by membership (private lists), `app.site_url` with back links, error copy, name label; transactional links truthful under D126 (pending = double opt-in unconfirmed; export yes, wipe no: Cc/Bcc) (D123; r1 CHANGES, r2 APPROVE, r3 CHANGES, lead decision, focused APPROVE; adopter OK) |
@@ -350,14 +350,15 @@ New safe exotic-response differences are backlog under D57, by PR link; actual s
 
 ### Inbox follow-ups (B192)
 
-None of these is known to lose mail. They come from the acceptance comments and reviews of #314 to #334.
+None of these is known to lose mail. They come from the acceptance comments and reviews of #314 to #336.
 
-**Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check.
+**Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check. Also not tried: a project hold that comes from restoring a backup, with late mail in the app, and the hour-long retry intervals in real time.
 
-**Receiving and repair** (#316, #319, #323, #330, #331, #332)
+**Receiving and repair** (#316, #319, #323, #330, #331, #332, #334)
 - Mail whose delivery keeps failing goes to the new owner of an address that moved meanwhile, without a review. Only mail found by the sweep is held for one.
 - A failed manual retry of held mail needs another decision. Binding the approval to the mailbox would avoid that.
 - "Retrying" doesn't say whether S3 refuses access or a project is on hold, and mail for a moved address doesn't say which project or mailbox will get it. Both need an API change.
+- While the whole instance is on restore hold, late mail says "The server keeps trying", but retries resume only when receiving is active again.
 - The repair result counts unchanged mail as skipped without a reason, and doesn't say that work waits for its next attempt after a restart.
 - An older repair report can point to Logs that are empty after a restart, since they are in memory. Its time is local, the log's is UTC.
 - During a repair, an expired session, being offline, and a proxy's own 401 or 403 page need clearer messages. The last keeps the progress check running.
@@ -377,16 +378,43 @@ None of these is known to lose mail. They come from the acceptance comments and 
 - While the send of a deleted draft still runs, a new draft with the same id gets its 409. Nothing is sent, and repeating it works.
 - The API document says "gzipped" without "when smaller", and "with the instance session" also of the worker, the manifest and static files, which need none.
 
-**App** (#314, #332, #334)
+**App** (#314, #326, #332, #334)
 - If the server refuses both the first save and a removal with 403, the file stays at "Removing…". So does a file too big to attach that is removed offline after a change of project, until the connection returns.
 - Notes about files of a draft that is gone stay on the device.
+- After a too-big file's draft moves to another project, the button says "Choose again", not "Try again".
+- After an import whose answer was lost has been listed, "Start import" with the now empty password shows no error.
+- An unknown project in a conversation's address shows "There is no such project" and "This conversation is no longer here" side by side.
+- While receiving is off, reloading an `/inbox/…` page shows the raw 404 answer.
+- Undo after going to Settings leaves the focus on the page.
 - Split file handling out of `web/inbox/state/draft.ts`.
+
+**Signing out** (#334, #335)
+- Signing out on the instance's admin pages names no device, so its notifications go on (in the guide). It could remove the device too.
+- `POST /api/instance/logout` takes an explicit `"push_subscription": null` as if it were left out: 200, the session ends and the device stays. [07](design/07-api-and-ui.md) says that any type but a string is a 400. Refuse `null` or document it, with a test.
+- Cancel in "Sign out anyway?" with Settings open can make a new subscription in the browser, if it had lost its own. No removed device comes back on the server. A check that only reads would avoid it.
+- If receiving is turned off while that question is open, Settings still says after Cancel that notifications are on, until a reload with receiving on again.
+- The notice "Notifications are off on this device" comes back once after it was dismissed, when the device was removed from another one and its user signs out and in.
+- "Sign out anyway" waits up to 10 s more for each call to a browser that has just failed to answer.
+- When the server can't be reached and "Sign out anyway" fails, the browser is unsubscribed but the server keeps the device until the next sign-out or its removal.
+- Signing out after the session ended elsewhere shows "You're still signed in" beside the signed-out dialog.
 
 **Notifications** (#318)
 - Assert explicitly that a failed settings save brings back the queued notifications.
 
-**Tests** (#316, #328, #331, #332)
-- The parser's memory watchdog test failed 3 times in about 890 runs under load, and the signed-envelope race tests now and then. A release needs them explained or fixed ([runbook](chief-of-staff.md)).
+**Memory limits** (#336)
+- `src/subscribers/query-runner.ts` and `src/analytics/reader.ts` count only resident memory. On a server short of memory, a very large subscriber query or report can fill the swap and slow the server until its time limit ends it.
+- A message with 2 MB of HTML and a 10 MB inline picture took 262 MiB in the renderer when run from source, over its 256 MiB, so only its text was shown. The compiled executable took 190 MiB and showed it in full. Find out what makes the difference before changing the limit.
+- An element with a very large number of repeated attributes reaches the renderer's limit, and the message shows as text.
+
+**Tests** (#328, #331, #332, #333, #336)
+- Removing the merge of the signed envelope in `record()` (`src/intake/store.ts`) goes unnoticed by the tests.
+- `import.test.ts`: an import that hangs while the server still answers fails late, under load only at the test's 180 s and without a name, since the status polls keep the CPU time moving. The wait for the first rows needs a limit on real time below that. The SIGTERM test reports such a stall only as a wrong exit code.
+- `markdown-time.test.ts`: the read usually reaches the server after two of the five previews, so a block in a later one is not seen, although the comment says that the read waits for each.
+- `markdown-liquid.test.ts`: run alone under load without `--timeout`, its setup can exceed Bun's 5 s and fail without a test name.
+- A start of the compiled executable that gets no CPU at all for 15 s still fails (`test/contract/owned.ts`). One that keeps computing without serving takes about 81 s per test to fail.
+- Unclear failures: an endless body can show as `ECONNRESET` in `dispatcher-crash.test.ts`, `public.test.ts` doesn't name a request that fails in its body, and some lifecycle checks in `boundary.test.ts` report a plain mismatch.
+- `dispatcher-crash.test.ts`: several slow calls in a row can use up the test's 300 s before the 60 s limit of a later call names it.
+- The parser growth test catches a quadratic parser with a small margin (9.4 to 10.7x against 8x).
 - The upgrade check skips a status list that has an SQL comment inside, without a word. No released schema has one.
 - The app's mock holds a whole message for review, while the server decides per address.
 
