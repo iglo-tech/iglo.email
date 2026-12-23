@@ -924,6 +924,38 @@ for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
   });
 }
 
+for (const path of ["at the removal", "since a refresh"]) {
+  test(`signing out removes the device when receiving went off ${path}`, async ({
+    page,
+    context,
+    server,
+  }) => {
+    await allowPush(context);
+    await page.clock.install();
+    await pushIsOn(page);
+    // What every push route answers while receiving is off.
+    await page.route("**/api/instance/push/subscriptions**", (route) =>
+      route.request().method() === "GET"
+        ? route.fallback()
+        : route.fulfill({ status: 404, json: { message: "404 unknown endpoint" } }),
+    );
+    await hangs(page, "unsubscribe");
+    if (path === "since a refresh") {
+      const refused = synced(page);
+      await page.reload();
+      expect((await refused).status()).toBe(404);
+    }
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.clock.runFor(11_000);
+    await page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click();
+    await page.clock.runFor(11_000);
+    await expect(page).toHaveURL(/instance\/login/);
+    expect(await subscription(page)).not.toBeNull();
+    await server.mock("signIn");
+    expect(await devicesHere(page)).toBe(0);
+  });
+}
+
 test("signing out makes no subscription where the browser dropped it", async ({
   page,
   context,

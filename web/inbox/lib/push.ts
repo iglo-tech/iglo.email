@@ -64,11 +64,14 @@ const sameKey = (subscription: PushSubscription, key: string) => {
 /** The endpoint the server knows this device by, for when the browser replaces the subscription. */
 const KNOWN = "iglo-inbox-push";
 const ENDED = "iglo-inbox-push-ended";
-/** The uuid of this device's record. Kept until the server has removed it. */
+/**
+ * The uuid of this device's record. Kept until the server has said that it removed it: a 404 can also
+ * mean that receiving is off, and the record is still there when it is on again.
+ */
 const DEVICE = "iglo-inbox-push-device";
 
 export const pushDevice = (): string | null => recall(DEVICE);
-/** Once the server has no record of this device. */
+/** Once the server has removed the record. */
 export function forgetPushDevice(): void {
   forget(KNOWN);
   forget(DEVICE);
@@ -97,7 +100,7 @@ async function save(
   return record;
 }
 
-/** The refreshed record, or null when the server no longer has this device. */
+/** The refreshed record, or null when the server doesn't know this device now. */
 async function refreshed(
   subscription: PushSubscription,
   known: string,
@@ -109,7 +112,7 @@ async function refreshed(
       throw error;
     }
   }
-  forgetPushDevice();
+  forget(KNOWN);
   return null;
 }
 
@@ -207,14 +210,14 @@ export async function leavePush(): Promise<void> {
     try {
       await api.deletePush(device);
     } catch (error) {
-      // Removed from another device.
+      // Removed from another device, or receiving is off: signing out names the record again.
       if (!hasStatus(error, 404)) {
         throw error;
       }
     }
     setPushHasEnded(true);
   }
-  forgetPushDevice();
+  forget(KNOWN);
   if (subscription) {
     await inTime(subscription.unsubscribe());
   }

@@ -201,7 +201,7 @@ export const differences: Array<Difference> = [
   {
     area: "Inbox overview and Web Push (B192e, D208)",
     summary:
-      "New instance routes for the inbox overview and push devices, with the instance session only and only while the inbox is on; they are not in this document. The Projects page shows unread, waiting and unrouted mail.",
+      "New instance routes for the inbox overview and push devices, with the instance session only and only while the inbox is on; they are not in this document. The instance logout takes an optional `push_subscription` and removes that device with the session, also while the inbox is off. The Projects page shows unread, waiting and unrouted mail.",
     applies: [],
   },
   {

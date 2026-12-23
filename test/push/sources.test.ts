@@ -166,6 +166,21 @@ test("a device that signs out with its session gets nothing more, and the others
   expect((await push.f.call("POST", DEVICES, again)).status).toBe(404);
 });
 
+test("signing out removes the device also while the inbox is off", async () => {
+  const phone = device("phone");
+  const { uuid } = await push.subscribe(phone);
+  const { port, admin } = push.f;
+  const turn = (on: boolean) => push.f.call("PUT", "/api/instance/settings/inbox.enabled", on);
+  const session = (await instanceLogin(port, "127.0.0.1", admin)).session!;
+  expect((await turn(false)).status).toBe(200);
+  expect((await push.f.call("DELETE", `${DEVICES}/${uuid}`)).status).toBe(404);
+  const body = { push_subscription: uuid };
+  const left = await instanceCall(port, "127.0.0.1", session, "POST", "/api/instance/logout", body);
+  expect(left.status).toBe(200);
+  expect((await turn(true)).status).toBe(200);
+  expect(await push.devices()).toEqual([]);
+});
+
 test("a subscription held open across a password change is not saved", async () => {
   const { port, admin } = push.f;
   const other = (await instanceLogin(port, "127.0.0.1", admin)).session!;
