@@ -168,7 +168,7 @@ function document(message: StoredMessage, images: boolean): Response {
   const style = isText
     ? ":root{color-scheme:light dark}body{margin:0;font:15px/1.6 system-ui,sans-serif}.text{white-space:pre-wrap;overflow-wrap:anywhere}a{color:light-dark(#1d4ed8,#7ab0ff)}"
     : ":root{color-scheme:light}body{margin:0;background:#fff;color:#1a1a1a;font:15px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}img{max-width:100%}@media(prefers-color-scheme:dark){body{padding:16px}}";
-  const script = `const send=()=>parent.postMessage({type:"iglo-inbox-height",height:Math.ceil(document.documentElement.getBoundingClientRect().height)},"*");new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send()`;
+  const script = `const send=()=>parent.postMessage({type:"iglo-inbox-height",height:Math.ceil(document.documentElement.getBoundingClientRect().height),blank:false},"*");new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send()`;
   return new Response(
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style nonce="${nonce}">${style}</style></head><body>${body}<script nonce="${nonce}">${script}</script></body></html>`,
     {
@@ -412,7 +412,10 @@ function inView(project: StoredProject, thread: StoredThread, view: View | "any"
 /** What a POST to /mock/<action> does. Answers come back as JSON. */
 interface Faults {
   /** The state the next sends reach instead of `sent`, first to last. */
-  sends: Array<{ status: MessageStatus; detail: string } | { refuse: string }>;
+  sends: Array<
+    | { status: MessageStatus; detail: string; refused?: StoredMessage["refused"] }
+    | { refuse: string }
+  >;
   /** API requests whose path contains `path` answer `status` while `times` is above 0. */
   fail: { path: string; status: number; times: number; method?: string } | undefined;
   delay: number;
@@ -737,12 +740,13 @@ export function startMockServer(port = 0) {
   const withoutTaken = (message: UnroutedMessage): Array<UnroutedMessage> => {
     const mailboxes = [...projects.values()].flatMap((project) => project.mailboxes);
     const recipients = message.recipients.filter((recipient) => {
-      const address = recipient.replace(/\+[^@]*@/, "@");
+      // An address with a tag can be a mailbox of its own.
+      const names = new Set([recipient, recipient.replace(/\+[^@]*@/, "@")]);
       return !mailboxes.some(
         (mailbox) =>
-          mailbox.address === address ||
-          mailbox.aliases.some((alias: Alias) => alias.address === address) ||
-          mailbox.catch_all_domain === address.slice(address.lastIndexOf("@") + 1),
+          names.has(mailbox.address) ||
+          mailbox.aliases.some((alias: Alias) => names.has(alias.address)) ||
+          mailbox.catch_all_domain === recipient.slice(recipient.lastIndexOf("@") + 1),
       );
     });
     return recipients.length === 0 ? [] : [{ ...message, recipients }];
@@ -1042,12 +1046,16 @@ export function startMockServer(port = 0) {
           if (bad) {
             throw new Refusal(400, `${bad.address}: this domain can't receive mail`);
           }
-          const outcome = faults.sends.shift() ?? { status: "sent" as const, detail: "" };
+          const outcome: Faults["sends"][number] = faults.sends.shift() ?? {
+            status: "sent",
+            detail: "",
+          };
           if ("refuse" in outcome) {
             throw new Refusal(400, outcome.refuse);
           }
           message.status = outcome.status;
           message.detail = outcome.detail;
+          message.refused = outcome.refused ?? [];
           message.at = new Date().toISOString();
           for (const item of project.messages.values()) {
             if (item.resendDraft === uuid) {
@@ -1359,6 +1367,10 @@ export function startMockServer(port = 0) {
       unrouted = unrouted.map((item) =>
         item.subject === input.subject ? { ...item, reason: input.reason } : item,
       );
+    },
+    /** The whole list, as an automatic attempt changes it. */
+    unrouted(input: ReadonlyArray<UnroutedMessage>) {
+      unrouted = [...input];
     },
     /** Takes a message away behind the app's back, as when it is delivered meanwhile. */
     routed(input: { subject: string }) {

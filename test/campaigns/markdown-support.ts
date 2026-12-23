@@ -42,6 +42,9 @@ export async function readerSession(
   return { cookie: `session=${session.id}`, "x-csrf-token": session.csrf };
 }
 
+/** The header in which the served fixture says how long after the first preview it answered a read. */
+export const READ_MS = "x-read-ms";
+
 /** `unit` repeated to exactly `bytes` characters. */
 export const repeat = (unit: string, bytes: number) =>
   unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes);

@@ -5,7 +5,7 @@
 // - Each editor keeps its own copy on this device and clears it once the server has that text.
 import type { Attachment, Draft, DraftFields, DraftSend, Message } from "@/inbox/types";
 import { api, ApiError, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
-import { labelFiles, namedFiles, newFileId } from "@/web/inbox/lib/files";
+import { labelFiles, namedFiles, newFileId, TOO_BIG } from "@/web/inbox/lib/files";
 import type { NamedFile } from "@/web/inbox/lib/files";
 import { totalSize } from "@/web/inbox/lib/format";
 import { canonicalHtml } from "@/web/inbox/lib/html";
@@ -238,6 +238,8 @@ export class DraftSession {
    * confirmed one, and a note of it then would bring it back everywhere.
    */
   #heard = new Map<string, MissingFile>();
+  /** All that were told so far, confirmed or not. */
+  #removedElsewhere = new Set<string>();
   /** Requests for that on their way. */
   #removals = new Map<string, Promise<void>>();
   /** What the writer removed in this window. */
@@ -320,6 +322,7 @@ export class DraftSession {
   readonly #onRemovedElsewhere = (file: MissingFile): void => {
     if (!this.#isClosed) {
       this.#heard.set(file.id, file);
+      this.#removedElsewhere.add(file.id);
       this.#show();
       this.#track(this.#removeUnwanted());
     }
@@ -352,6 +355,16 @@ export class DraftSession {
       this.#showFiles(draft, mark);
       await this.#take(draft);
     } catch (error) {
+      const isWaiting = storedCopies().some(
+        ({ ref, copy }) => nameOf(ref) === nameOf(this.ref) && copy.revision === null,
+      );
+      if (hasStatus(error, 404) && isWaiting) {
+        this.#set({
+          phase: "error",
+          error: "It's open in another window and isn't saved yet. Go on writing there.",
+        });
+        return;
+      }
       this.#set(
         hasStatus(error, 404)
           ? { phase: "gone", submitted: await this.#askWhatBecameOfIt() }
@@ -929,6 +942,9 @@ export class DraftSession {
       this.#clearFileError();
       this.#retried.add(id);
       this.#start(id, file);
+      if (!this.#flights.has(id)) {
+        this.#setFileError(`${file.name} is still too big. Attachments can be 25 MB together.`);
+      }
     }
   }
 
@@ -937,7 +953,7 @@ export class DraftSession {
     const uploading = pending.filter((item) => item.status === "uploading");
     this.#picked.set(id, file);
     if (totalSize([...attachments, ...uploading]) + file.size > MAX_ATTACHMENTS) {
-      this.#keepMissing(id, file, false, "Too big: attachments can be 25 MB together");
+      this.#keepMissing(id, file, false, TOO_BIG);
       if (this.#revision === null) {
         this.#isDirty = true;
         void this.save();
@@ -1162,8 +1178,17 @@ export class DraftSession {
       ({ uuid }) => !seen.files.has(uuid) && (!seen.uploads.has(uuid) || this.#removed.has(uuid)),
     );
     const gone = [...seen.files, ...(what === "sent" ? seen.uploads : [])].flatMap(([id, name]) =>
-      here.has(id) || this.#removed.has(id) ? [] : [name],
+      here.has(id) || this.#removed.has(id) ? [] : [{ id, name }],
     );
+    const confirmed = recallRemoved(this.ref);
+    const namesOf = (isElsewhere: boolean) =>
+      gone
+        .flatMap(({ id, name }) =>
+          (this.#removedElsewhere.has(id) || confirmed.has(id)) === isElsewhere ? [name] : [],
+        )
+        .join(", ");
+    const removed = namesOf(true);
+    const lost = namesOf(false);
     if (added.length + gone.length === 0) {
       return true;
     }
@@ -1172,7 +1197,8 @@ export class DraftSession {
       [
         `Not ${what} yet: check the files.`,
         ...(unseen ? [`You haven't seen: ${unseen}.`] : []),
-        ...(gone.length > 0 ? [`No longer attached: ${gone.join(", ")}.`] : []),
+        ...(removed ? [`Removed in another window: ${removed}.`] : []),
+        ...(lost ? [`No longer attached: ${lost}.`] : []),
       ].join(" "),
     );
     return false;

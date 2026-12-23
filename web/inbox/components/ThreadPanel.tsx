@@ -220,7 +220,13 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
   );
 
   const answers = newest && (
-    <div className="flex gap-2">
+    <div
+      role="group"
+      aria-label="Answer"
+      data-answers
+      tabIndex={-1}
+      className="flex gap-2 outline-none"
+    >
       <Button
         className="max-md:h-11 max-md:flex-1 max-md:justify-center"
         icon={<ArrowBendUpLeftIcon size={16} aria-hidden />}
@@ -256,6 +262,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
         <div className="flex items-start gap-2 px-4 pt-4 pb-3 md:px-6">
           <h2
             ref={heading}
+            data-thread-title
             tabIndex={-1}
             className="min-w-0 flex-1 text-lg leading-snug font-semibold break-words text-kumo-default outline-none"
           >

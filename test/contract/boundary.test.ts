@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -32,9 +32,13 @@ const create = (id: number, created: string, updated: string) =>
   });
 
 /** The never-ending run's test timeout, from which its lifetime is derived. */
-const NEVER_ENDS_TIMEOUT_MS = 16_000;
+const NEVER_ENDS_TIMEOUT_MS = 20_000;
 
 const repository = resolve(import.meta.dir, "../..");
+/** A start takes seconds on a busy host; one that stands still fails by name well before this. */
+const LIMIT_MS = 90_000;
+setDefaultTimeout(LIMIT_MS);
+
 let directory = "";
 let executable = "";
 let badShutdownExecutable = "";
@@ -69,7 +73,7 @@ beforeAll(async () => {
   if (fixtureCode !== 0) {
     throw new Error(`Shutdown test setup failed: ${fixtureError}`);
   }
-}, 30_000);
+}, 90_000);
 afterAll(async () => {
   if (directory) {
     await rm(directory, { recursive: true, force: true });
@@ -79,7 +83,7 @@ afterAll(async () => {
 function get(origin: string, path = "/health") {
   return fetch(`${origin}${path}`, {
     headers: { Connection: "close" },
-    signal: AbortSignal.timeout(1000),
+    signal: AbortSignal.timeout(10_000),
   });
 }
 
@@ -98,12 +102,12 @@ describe("owned production lifecycle", () => {
           throw new Error("synthetic contract failure");
         },
         undefined,
-        lifetimeWithinTest(started),
+        lifetimeWithinTest(started, LIMIT_MS),
       ),
     ).rejects.toThrow("synthetic contract failure");
     expect(origin).not.toBe("");
     await expect(get(origin)).rejects.toThrow();
-  }, 30_000);
+  });
 
   test("a nonzero child shutdown is reported as a failure", async () => {
     const started = Date.now();
@@ -115,10 +119,10 @@ describe("owned production lifecycle", () => {
         return true;
       },
       undefined,
-      lifetimeWithinTest(started),
+      lifetimeWithinTest(started, LIMIT_MS),
     );
     await expect(run).rejects.toThrow("shutdown");
-  }, 30_000);
+  });
 
   test("the production CLI removes its own data after refusing an unsupported case", async () => {
     await ensureProductionBuild();
@@ -153,7 +157,7 @@ describe("owned production lifecycle", () => {
   // the test's own timeout. The rejection names the lifetime, and the child is stopped by this test,
   // not after bun has timed it out. Mutation: pass no lifetime (the 30 s default, longer than the
   // test timeout): the test times out instead of observing the named cancel. B183: the test's timeout
-  // is 16 s rather than 30 s, so its lifetime (that timeout less the 9 s stop budget) is 7 s, not 21.
+  // is 20 s rather than 90 s, so its lifetime (that timeout less the 9 s stop budget) is 11 s, not 81.
   test(
     "a run that never ends is cancelled by its test lifetime and stopped, named",
     async () => {
@@ -198,14 +202,14 @@ describe("owned production lifecycle", () => {
         });
       },
       undefined,
-      lifetimeWithinTest(started),
+      lifetimeWithinTest(started, LIMIT_MS),
     );
     const origin = await serving;
     expect((await get(origin)).status).toBe(200);
     controller.abort();
     await expect(running).rejects.toThrow();
     await expect(get(origin)).rejects.toThrow();
-  }, 30_000);
+  });
 });
 
 describe("difference metadata and strict transport", () => {

@@ -30,7 +30,7 @@ const RENDER_CHILDREN = 2;
  */
 export const RENDER_WAIT_MS = 30_000;
 const RENDER_WAITERS = 100;
-const MAX_RSS_KIB = 256 * 1024;
+const MAX_MEMORY_KIB = 256 * 1024;
 /** 2 MB of markup with every character escaped, and 14 MB of inline images. */
 const MAX_OUTPUT = 32 * 1024 * 1024;
 
@@ -152,7 +152,7 @@ export function createRenderer(options: {
       return await runChild(command, serialize(await load(), { binaryType: "nodebuffer" }), {
         clock: options.clock,
         deadlineMs: RENDER_DEADLINE_MS,
-        maxRssKiB: MAX_RSS_KIB,
+        maxMemoryKiB: MAX_MEMORY_KIB,
         maxOutput: MAX_OUTPUT,
       });
     } finally {

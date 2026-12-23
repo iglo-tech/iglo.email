@@ -499,16 +499,18 @@ test("an unused forward that may exist is compared before it is saved over", asy
   server,
 }) => {
   let isLost = false;
+  const stored = Promise.withResolvers();
   await context.route("**/drafts", async (route) => {
     if (isLost) {
       return route.continue();
     }
     isLost = true;
     await route.fetch();
+    stored.resolve();
     return route.abort("connectionreset");
   });
   await opens["a forward"](page);
-  await expect.poll(() => isLost).toBe(true);
+  await stored.promise;
   const { uuid } = await forwarded(server);
   const theirs = { subject: "Fwd: from the desktop", html: "<p>Desktop</p>" };
   await server.mock("editDraft", { slug: "acme", uuid, ...theirs, bcc: ["boss@example.com"] });

@@ -5,8 +5,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { Folder, ProjectThread, ThreadsChanged, ThreadsPatch } from "@/inbox/types";
 import { api, errorText, isOffline } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
-import { changeCached, invalidateProject, keys } from "@/web/inbox/lib/queries";
+import { changeCached, invalidateProject, keys, rowKey } from "@/web/inbox/lib/queries";
 import type { RowChange } from "@/web/inbox/lib/queries";
+import { focusShown, isFocusLost } from "@/web/inbox/state/focus";
 import { useUI } from "@/web/inbox/state/ui";
 
 const UNDO_MS = 8000;
@@ -70,7 +71,7 @@ function movedText(folder: Folder, rows: ReadonlyArray<ProjectThread>): string {
 export function useThreadActions() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
-  const setUndo = useUI((state) => state.setUndo);
+  const { setUndo, setReturning } = useUI.getState();
 
   const settle = async (rows: ReadonlyArray<ProjectThread>) => {
     const slugs = new Set(rows.map((row) => row.project));
@@ -145,11 +146,22 @@ export function useThreadActions() {
         }
       }
     };
+    // The button goes away with its notice.
+    const undoFromButton = async () => {
+      const [first] = moving;
+      setReturning(first ? rowKey(first) : null);
+      await undo();
+      setReturning(null);
+      // On a phone the open conversation covers the list, and another list may not have the row.
+      if (isFocusLost()) {
+        focusShown("[data-thread-title], [data-list-title]");
+      }
+    };
     toast = String(
       toasts.add({
         title: movedText(folder, moving),
         timeout: UNDO_MS,
-        actions: [{ children: "Undo", size: "sm", onClick: () => void undo() }],
+        actions: [{ children: "Undo", size: "sm", onClick: () => void undoFromButton() }],
       }),
     );
     setUndo(() => void undo());
