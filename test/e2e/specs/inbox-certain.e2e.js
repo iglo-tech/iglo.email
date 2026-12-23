@@ -1704,3 +1704,59 @@ test("a file removed in one tab doesn't come back from a retry in the other", as
   await expect(there.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
   await expect(there.getByRole("alert")).toHaveCount(0);
 });
+
+for (const [what, claim, isSaved] of [
+  ["a reply", "This goes on as a new message.", true],
+  ["a forward", "The message you're forwarding was deleted", false],
+]) {
+  test(`${what} to a message that was deleted meanwhile says so and keeps the text`, async ({
+    page,
+    server,
+  }) => {
+    const creation = await hold(page, "**/drafts", withMethod("POST"));
+    const asked = page.waitForRequest((request) => request.url().endsWith("/drafts"));
+    const panel = await opens[what](page);
+    await panel.getByRole("textbox", { name: "Message" }).focus();
+    await page.keyboard.type("Late words");
+    await creation.isAsked;
+    const { reply_to_message, forward_message } = (await asked).postDataJSON();
+    await server.mock("deleteMessage", { slug: "acme", uuid: reply_to_message ?? forward_message });
+    creation.release();
+    await expect(page.getByRole("alert").filter({ hasText: claim })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Message" })).toContainText("Late words");
+    const written = async () =>
+      (await server.mock("messages", { slug: "acme" })).filter((item) =>
+        item.html.includes("Late words"),
+      ).length;
+    await expect.poll(written).toBe(isSaved ? 1 : 0);
+  });
+}
+
+test("a first save repeated after the draft was sent elsewhere finds the message", async ({
+  page,
+  browser,
+  server,
+}) => {
+  await page.route(
+    "**/drafts",
+    async (route) => {
+      await route.fetch();
+      return route.abort("connectionreset");
+    },
+    { times: 1 },
+  );
+  const panel = await startMessage(page, "First save");
+  await expect(state(panel)).toHaveText("Offline. Kept on this device");
+  const [{ uuid, subject: title }] = (await server.mock("messages", { slug: "acme" })).filter(
+    (item) => item.status === "draft" && "First save".startsWith(item.subject) && item.subject,
+  );
+  await server.mock("editDraft", { slug: "acme", uuid, subject: title, html: "<p>Hello Ida</p>" });
+  const other = await elsewhere(browser, server, title);
+  await send(other.panel);
+  await expect(other.page.getByText("Message sent")).toBeVisible();
+  await other.context.close();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(panel.getByRole("alert")).toContainText(
+    "This draft was already sent from another window",
+  );
+});

@@ -214,6 +214,19 @@ for (const [what, change] of [
   });
 }
 
+test("a file removed while the message is being written refuses the send, not the draft", async () => {
+  const html = "<p>word</p>".repeat(150_000);
+  const { data } = await f.draft("main", team, { html });
+  const file = await f.upload("main", data.uuid, "a.txt", "text/plain", Buffer.from("hello"));
+  const sending = f.send("main", data.uuid);
+  await Bun.sleep(20);
+  const path = `/drafts/${data.uuid}/attachments/${file.data.uuid}`;
+  expect((await f.app("main", "DELETE", path)).status).toBe(204);
+  expect((await sending).status).toBe(409);
+  expect((await f.app("main", "GET", `/drafts/${data.uuid}`)).status).toBe(200);
+  expect(f.sink.messages).toEqual([]);
+});
+
 test("a copy of a message is refused when its stored file was replaced", async () => {
   f.endpoint.reply = () => "554 no";
   const { data } = await f.draft("main", team);

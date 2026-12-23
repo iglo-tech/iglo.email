@@ -221,8 +221,10 @@ export interface FrameMessage {
   readonly height: number;
 }
 
-// Drafts: POST /drafts; GET, PUT, DELETE /drafts/:uuid; POST /drafts/:uuid/attachments (multipart,
-// field `file`, answers an Attachment); DELETE /drafts/:uuid/attachments/:uuid;
+// Drafts: POST /drafts; GET, PUT, DELETE /drafts/:uuid; PUT, DELETE /drafts/:uuid/attachments/:uuid.
+// The app chooses an attachment's uuid. PUT (multipart, field `file`) answers the Attachment, also when
+// repeated: the first file stays. DELETE ends the uuid for this draft, even when nothing was uploaded
+// yet. PUT with a removed uuid, or one of another message, is 409.
 // POST /drafts/:uuid/send (answers the Message, in whatever state it reached)
 
 export interface DraftFields {

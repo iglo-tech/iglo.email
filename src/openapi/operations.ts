@@ -2086,15 +2086,17 @@ const inbox: Array<Operation> = [
     empty: true,
   },
   {
-    route: "POST /api/inbox/drafts/{uuid}/attachments",
-    id: "addInboxDraftAttachment",
+    route: "PUT /api/inbox/drafts/{uuid}/attachments/{attachment}",
+    id: "putInboxDraftAttachment",
     tag: "Inbox",
     summary: "Attach a file of up to 25 MB, and up to 25 MB together.",
+    description:
+      "The client chooses the attachment's id, a lowercase UUID. A repeated call with the same id returns the attachment the first one made and stores nothing, whatever file it carries. An id that was removed from this draft, or that another message uses, is 409.",
     native: true,
     permissions: ["inbox:send"],
     bodyType: "multipart/form-data",
     body: object({ file: { type: "string", contentMediaType: "application/octet-stream" } }),
-    errors: [400, 404, 413, 415, 429],
+    errors: [400, 404, 409, 413, 415, 429],
     data: ref("InboxAttachment"),
   },
   {
@@ -2102,9 +2104,11 @@ const inbox: Array<Operation> = [
     id: "deleteInboxDraftAttachment",
     tag: "Inbox",
     summary: "Remove a file from a draft.",
+    description:
+      "Ends the id for this draft: an upload with it that is still running, or arrives later, is 409. So it answers 204 also when the draft has no such attachment, or no longer.",
     native: true,
     permissions: ["inbox:send"],
-    errors: [404],
+    errors: [400, 404],
     empty: true,
   },
   {

@@ -599,7 +599,7 @@ const mailboxesOf = (project: StoredProject): Array<Mailbox> =>
 const createDraft = (project: StoredProject, input: DraftCreate): StoredMessage => {
   const known = input.uuid ? project.messages.get(input.uuid) : undefined;
   if (known) {
-    return known;
+    return draftOf(project, known.uuid);
   }
   const source = input.reply_to_message ?? input.forward_message;
   const original = source ? messageOf(project, source) : undefined;
@@ -651,8 +651,23 @@ const createDraft = (project: StoredProject, input: DraftCreate): StoredMessage 
 export function startMockServer(port = 0) {
   const start = Date.now();
   const projects = new Map(seed.map((project) => [project.slug, load(project, start)]));
-  /** A removed attachment doesn't come back with an upload that arrives late. */
+  /** `draft/attachment`: a removed file doesn't come back with an upload that arrives late. */
   const removedFiles = new Set<string>();
+  /** The draft's attachment with this id, if it has one. An id that can't be its any more is 409. */
+  const heldFile = (draft: StoredMessage, id: string): Attachment | undefined => {
+    const isUsed = [...projects.values()].some((project) =>
+      [...project.messages.values()].some(
+        (message) => message !== draft && message.files.some((item) => item.uuid === id),
+      ),
+    );
+    if (isUsed) {
+      throw new Refusal(409, "This attachment id is used by another message", "conflict");
+    }
+    if (removedFiles.has(`${draft.uuid}/${id}`)) {
+      throw new Refusal(409, "This attachment was removed", "conflict");
+    }
+    return wire(draft).attachments.find((item) => item.uuid === id);
+  };
   let unrouted: Array<UnroutedMessage> = seedUnrouted.map((message, index) => ({
     id: index + 1,
     from: message.from,
@@ -883,25 +898,27 @@ export function startMockServer(port = 0) {
       case "GET drafts":
         return wireDraft(draftOf(project, uuid));
       case "PUT drafts": {
-        const draft = draftOf(project, uuid);
         if (action === "attachments") {
           checkFileId(child);
+        }
+        const draft = draftOf(project, uuid);
+        if (action === "attachments") {
+          const held = heldFile(draft, child);
+          if (held) {
+            return held;
+          }
           const upload = (await request.formData()).get("file");
           if (!upload || typeof upload === "string") {
             throw new Refusal(400, "Choose a file");
           }
-          const known = draft.files.find((item) => item.uuid === child);
-          if (known) {
-            const { data: _, ...attachment } = known;
-            return attachment;
+          const data = new Uint8Array(await upload.arrayBuffer());
+          // The body took a while, and the draft can be gone or have the file by now.
+          if (draftOf(project, uuid) !== draft) {
+            throw missing("Draft");
           }
-          const isUsed = [...projects.values()].some((item) =>
-            [...item.messages.values()].some(({ files }) =>
-              files.some((stored) => stored.uuid === child),
-            ),
-          );
-          if (isUsed || removedFiles.has(child)) {
-            throw new Refusal(409, "This attachment id is already used", "conflict");
+          const early = heldFile(draft, child);
+          if (early) {
+            return early;
           }
           const total = draft.files.reduce((sum, item) => sum + item.size, upload.size);
           if (total > 25 * 1024 * 1024) {
@@ -913,7 +930,7 @@ export function startMockServer(port = 0) {
             content_type: upload.type || "application/octet-stream",
             size: upload.size,
           };
-          draft.files.push({ ...added, data: new Uint8Array(await upload.arrayBuffer()) });
+          draft.files.push({ ...added, data });
           return added;
         }
         const input = await json<DraftUpdate>();
@@ -942,11 +959,13 @@ export function startMockServer(port = 0) {
         return wireDraft(draft);
       }
       case "DELETE drafts": {
-        const draft = draftOf(project, uuid);
         if (action === "attachments") {
           checkFileId(child);
+        }
+        const draft = draftOf(project, uuid);
+        if (action === "attachments") {
           draft.files = draft.files.filter((item) => item.uuid !== child);
-          removedFiles.add(child);
+          removedFiles.add(`${uuid}/${child}`);
           return undefined;
         }
         checkSeen(draft, await json<DraftSend>());
@@ -1225,6 +1244,11 @@ export function startMockServer(port = 0) {
     deleteDraft(input: { slug: string; uuid: string }) {
       const project = projectOf(input.slug);
       project.messages.delete(draftOf(project, input.uuid).uuid);
+    },
+    /** Another window deleted this message for good. */
+    deleteMessage(input: { slug: string; uuid: string }) {
+      const project = projectOf(input.slug);
+      project.messages.delete(messageOf(project, input.uuid).uuid);
     },
     /** Another window attached a file. */
     attach(input: { slug: string; uuid: string; filename: string }) {

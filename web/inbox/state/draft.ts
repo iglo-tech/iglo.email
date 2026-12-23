@@ -517,7 +517,10 @@ export class DraftSession {
 
   /** Whether the save can be repeated at once. */
   async #saveFailed(error: unknown, canAdopt: boolean): Promise<boolean> {
-    if (hasStatus(error, 409) || (hasStatus(error, 404) && this.#revision !== null)) {
+    if (hasStatus(error, 404) && this.#revision === null) {
+      return this.#notCreated(error);
+    }
+    if (hasStatus(error, 409) || hasStatus(error, 404)) {
       return this.#saveAgain(canAdopt);
     }
     if (
@@ -526,13 +529,41 @@ export class DraftSession {
     ) {
       this.#retryLater(error);
     } else {
-      this.#writeCopy();
+      this.#refused(errorText(error));
+    }
+    return false;
+  }
+
+  #refused(reason: string): void {
+    this.#writeCopy();
+    this.#set({
+      save: "refused",
+      saveError: isStorageWorking()
+        ? `${sentence(reason)} What you wrote is kept on this device.`
+        : reason,
+    });
+  }
+
+  /** After a 404 to the first save: the draft was submitted, or the message it answers is gone. */
+  async #notCreated(error: unknown): Promise<boolean> {
+    const submitted = await this.#askWhatBecameOfIt();
+    const { replyTo, forward } = this.#state;
+    if (submitted === null) {
+      this.#retryLater(null);
+    } else if (submitted !== "deleted") {
+      this.#isGone(submitted);
+    } else if (replyTo) {
       this.#set({
-        save: "refused",
-        saveError: isStorageWorking()
-          ? `${sentence(errorText(error))} What you wrote is kept on this device.`
-          : errorText(error),
+        replyTo: null,
+        error: "The message you're replying to was deleted. This goes on as a new message.",
       });
+      return true;
+    } else {
+      this.#refused(
+        forward
+          ? "The message you're forwarding was deleted, so its files can't be sent. Copy your text to a new message."
+          : errorText(error),
+      );
     }
     return false;
   }
