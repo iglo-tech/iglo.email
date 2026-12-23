@@ -90,11 +90,11 @@ for (const state of ["pending", "waiting", "missing", "unrouted", "kept", "deliv
     if (state === "delivered") {
       await f.wait(async () => (await f.live.logs()).includes("s3:DeleteObject"));
     }
+    f.s3.errors.clear();
     expect(await f.notify("notice", [other], rejection)).toBe(200);
     if (state === "pending") {
       f.s3.release(get);
     }
-    f.s3.errors.clear();
     if (state === "missing") {
       await f.restart();
       f.s3.put("notice", raw, 80);
@@ -349,6 +349,17 @@ for (let seed = 1; seed <= 12; seed++) {
   );
 }
 
+const boxes = (slug: string) => "/api/instance/inbox/projects/" + slug + "/mailboxes";
+const box = async (slug: string) => {
+  const response = await f.call("GET", boxes(slug));
+  const { data } = await readJson<{ data: Array<{ uuid: string }> }>(response);
+  return boxes(slug) + "/" + data[0]!.uuid;
+};
+const save = async (method: string, path: string, body: unknown) => {
+  const response = await f.call(method, path, body);
+  expect(response.status, await response.text()).toBe(200);
+};
+
 const changes = [
   "move alias",
   "recreate mailbox",
@@ -397,32 +408,25 @@ for (const [index, change] of changes.entries()) {
           if (change === "delete project") {
             expect((await deleteProject(f.live, "alpha")).status).toBe(200);
           } else {
-            const alpha = f.project("alpha");
-            const main = f.project("main");
-            try {
-              const box = alpha.mailboxes()[0]!.uuid;
-              if (change === "move alias") {
-                alpha.saveMailbox({ aliases: [] }, box);
-                main.saveMailbox(
-                  { aliases: [{ address: alias, display_name: "Alias" }] },
-                  main.mailboxes()[0]!.uuid,
-                );
-              } else if (change === "new catch-all") {
-                main.saveMailbox({
-                  address: "receiving@example.org",
-                  catch_all_domain: "example.org",
-                });
-              } else if (change === "new address") {
-                main.saveMailbox({ address: recipient });
-              } else {
-                await alpha.deleteMailbox(box, true);
-                if (change === "recreate mailbox") {
-                  main.saveMailbox({ address: recipient });
-                }
+            if (change === "move alias") {
+              await save("PUT", await box("alpha"), { aliases: [] });
+              await save("PUT", await box("main"), {
+                aliases: [{ address: alias, display_name: "Alias" }],
+              });
+            } else if (change === "new catch-all") {
+              await save("POST", boxes("main"), {
+                address: "receiving@example.org",
+                catch_all_domain: "example.org",
+              });
+            } else if (change === "new address") {
+              await save("POST", boxes("main"), { address: recipient });
+            } else {
+              expect(
+                (await f.call("DELETE", (await box("alpha")) + "?delete_mail=true")).status,
+              ).toBe(204);
+              if (change === "recreate mailbox") {
+                await save("POST", boxes("main"), { address: recipient });
               }
-            } finally {
-              alpha.db.close();
-              main.db.close();
             }
           }
         } else if (action === "restore instance") {

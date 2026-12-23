@@ -5,6 +5,7 @@ import type { RoutedInbox } from "@/inbox/project";
 import { plain } from "@/inbox/mime";
 import type { PushPayload, PushSubscriptionInput, PushTest } from "@/inbox/types";
 import { createPushClient } from "@/push/client";
+import { inboxOn } from "@/inbox/switch";
 import type { PushTransport } from "@/push/client";
 import { importReceiverKey } from "@/push/encrypt";
 import { createPushLoop, delivered, expired, pushError } from "@/push/loop";
@@ -14,6 +15,7 @@ import { createVapid } from "@/push/vapid";
 import type { RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
 import { Router } from "@/server/router";
+import { IDLE_SECONDS } from "@/server/server";
 import { refuseWhileHeld } from "@/settings/hold";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
@@ -122,6 +124,8 @@ export function createPush(options: {
   projects: () => Array<RoutedInbox>;
   counts: () => { waiting: number; unrouted: number; kept: number };
   transport?: PushTransport | undefined;
+  /** How long a request's connection may stay silent, in seconds. */
+  idle: (request: Request, seconds: number) => void;
 }) {
   const { app, auth, settings } = options;
   const { clock, db, logger } = app;
@@ -131,8 +135,7 @@ export function createPush(options: {
   const vapid = createVapid({ store, clock, subject: subject.href.replace(/\/+$/, "") });
   const client = createPushClient({ vapid, clock, transport: options.transport });
   const announces = (project: string) =>
-    settings.read()["inbox.enabled"] === true &&
-    options.projects().some(({ slug }) => slug === project);
+    inboxOn(settings) && options.projects().some(({ slug }) => slug === project);
   const loop = createPushLoop({ db, clock, logger, store, client, announces });
 
   const overview = createOverview({
@@ -148,7 +151,7 @@ export function createPush(options: {
     const current = settings.read();
     const topics: unknown = current["inbox.ses_topic_arns"];
     return (
-      current["inbox.enabled"] === true &&
+      inboxOn(settings) &&
       Array.isArray(topics) &&
       topics.length > 0 &&
       !!current["inbox.s3_bucket"]
@@ -164,6 +167,8 @@ export function createPush(options: {
     if (!target.current) {
       return ok({ accepted: false, error: OTHER_KEY } satisfies PushTest);
     }
+    // The push service has as long to answer as a silent connection has here by default.
+    options.idle(context.request, 3 * IDLE_SECONDS);
     const id = crypto.randomUUID();
     const payload: PushPayload = {
       id,

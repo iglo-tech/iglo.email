@@ -6,6 +6,7 @@ import type { RoutedInbox } from "@/inbox/project";
 import type { Middleware } from "@/server/context";
 import { Router } from "@/server/router";
 import { HttpError, ok } from "@/server/response";
+import { inboxOn } from "@/inbox/switch";
 import { sendingHeld } from "@/settings/hold";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
@@ -32,6 +33,7 @@ export function createIntake({
   parser,
   attention,
   limit,
+  idle,
 }: {
   app: App;
   auth: InstanceAuth;
@@ -43,12 +45,14 @@ export function createIntake({
   parser: ParserSlot;
   attention: (line: string) => void;
   limit: Middleware;
+  /** How long a request's connection may stay silent, in seconds; 0 is without end. */
+  idle: (request: Request, seconds: number) => void;
 }) {
   const store = intakeStore(app, attention);
   let refused = createRefusalLog(app.clock, attention);
   const router = new Router();
   const stop = new AbortController();
-  const enabled = () => settings.read()["inbox.enabled"] === true;
+  const enabled = () => inboxOn(settings);
   const held = () => stop.signal.aborted || sendingHeld(app.db);
   const active = () => enabled() && !held();
   const current = () => {
@@ -104,6 +108,8 @@ export function createIntake({
   router.route("POST", path + "/:id", async ({ request, params }) => {
     auth.authorize(request);
     current();
+    // S3, the parser and the project each have a time limit of their own.
+    idle(request, 0);
     return ok({ delivered: await loops.retry(BigInt(messageId(params.id ?? ""))) });
   });
   router.route("DELETE", path + "/:id", ({ request, params }) => {
@@ -156,6 +162,7 @@ export function createIntake({
     if (held()) {
       throw new HttpError(503, "Receiving mail is on hold.");
     }
+    idle(request, 0);
     if (!checking) {
       const config = settings.read();
       const cancel = new AbortController();
@@ -198,10 +205,7 @@ export function createIntake({
     }
   });
   return {
-    handle: (request: Request, peer: string) =>
-      enabled() || new URL(request.url).pathname === check
-        ? router.handle(app, request, peer)
-        : Promise.resolve(new Response(null, { status: 404 })),
+    handle: (request: Request, peer: string) => router.handle(app, request, peer),
     retiring: (slug: string, digests: Array<string>) => store.retiring(slug, digests),
     retireAddresses: (slug: string) => store.retireAddresses(slug),
     addressesChanged: () => loops.addressesChanged(),

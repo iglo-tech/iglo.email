@@ -163,6 +163,15 @@ beforeAll(async () => {
     ["127.0.0.1"],
   );
   expect(trusted.status).toBe(200);
+  const inbox = await instanceCall(
+    port,
+    PRIMARY,
+    setup,
+    "PUT",
+    "/api/instance/settings/inbox.enabled",
+    true,
+  );
+  expect(inbox.status).toBe(200);
 });
 
 afterAll(async () => {

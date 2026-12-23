@@ -654,9 +654,10 @@ test("permanent deletion survives restoring an earlier instance database and a n
   await count(1);
   const main = f.project();
   const thread = main.unread(1).threads[0]!.uuid;
-  main.patch({ uuids: [thread], folder: "trash" });
-  await main.deleteThreads([thread]);
   main.db.close();
+  const threads = "/api/instance/inbox/projects/main/threads";
+  expect((await f.call("PATCH", threads, { uuids: [thread], folder: "trash" })).status).toBe(200);
+  expect((await f.call("DELETE", threads, { uuids: [thread] })).status).toBe(200);
   await f.restart(() => {
     copyFileSync(before, join(root, INSTANCE_DATABASE));
     f.clock.advance(80 * minute);
