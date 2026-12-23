@@ -801,6 +801,9 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   ) {
     return fail("Enter a bucket name such as example-mail, without a URL or path.");
   }
+  if (!between("inbox.s3_keep_days", 0, Number.MAX_SAFE_INTEGER, true)) {
+    return fail("Enter a whole number of days, zero or more, to keep delivered mail in S3.");
+  }
   const prefix = next["inbox.s3_prefix"];
   if ((next["inbox.enabled"] || prefix !== "") && !validPrefix(prefix)) {
     return fail(prefixHint);

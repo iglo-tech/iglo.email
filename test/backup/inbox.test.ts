@@ -113,6 +113,54 @@ test("two mailboxes restore under hold, an incomplete restore fails verification
   }
 });
 
+test("a backup overlapping repair follows the committed replacements for raw mail and parts", async () => {
+  const { store, mailbox, message } = await seed();
+  const bytes = raw("main");
+  const mail = await parseMime(bytes);
+  const fresh = [
+    await store.files.put(bytes, true),
+    await store.files.put(mail.attachments[0]!.bytes),
+  ];
+  let replaced = false;
+  createBackup({
+    dataDir: data,
+    project: "main",
+    output: out,
+    clock,
+    supportedVersion: productionMigrations.length,
+    warn() {},
+    beforeSeal() {
+      if (replaced) {
+        return;
+      }
+      const { obsolete } = store.repair(
+        message,
+        { mailbox },
+        mail,
+        "sha256:" + Bun.SHA256.hash(bytes, "hex"),
+        fresh,
+        bytes.length,
+      );
+      for (const file of obsolete) {
+        rmSync(join(files(data), file));
+      }
+      replaced = true;
+    },
+  });
+  expect(replaced).toBe(true);
+  expect((await verify()).exitCode).toBe(0);
+  const db = openDatabase(out);
+  try {
+    const restored = new InboxStore(db, out, clock);
+    expect(await new Response(restored.raw(message)).bytes()).toEqual(new Uint8Array(bytes));
+    expect(
+      await new Response(restored.attachment(restored.attachments(message)[0]!.uuid).stream).text(),
+    ).toBe("main");
+  } finally {
+    db.close();
+  }
+});
+
 test("a large inbox flushes multi-chunk files independently of the live copies", async () => {
   const { store, mailbox } = await seed();
   open(data, "other", 41);

@@ -210,11 +210,11 @@ test("summary ignores fresh work, alerts on age and failed attempts, and lists u
   f.s3.put("queued");
   expect(await f.notify("queued")).toBe(200);
   await f.set("enabled", false);
-  expect(counts()).toEqual({ waiting: 0, unrouted: 0 });
+  expect(counts()).toEqual({ kept: 0, waiting: 0, unrouted: 0 });
   f.clock.advance(minute);
   await f.wait(() => counts().waiting === 1);
   f.clock.advance(9 * minute);
-  expect(counts()).toEqual({ waiting: 2, unrouted: 0 });
+  expect(counts()).toEqual({ kept: 0, waiting: 2, unrouted: 0 });
   f.s3.errors.clear();
   await f.set("enabled", true);
   await f.wait(() => !f.s3.has("first") && !f.s3.has("queued"));
@@ -223,7 +223,7 @@ test("summary ignores fresh work, alerts on age and failed attempts, and lists u
   f.s3.put("unclaimed");
   expect(await f.notify("unclaimed", [unknown])).toBe(200);
   await f.wait(() => counts().unrouted === 1);
-  expect(counts()).toEqual({ waiting: 1, unrouted: 1 });
+  expect(counts()).toEqual({ kept: 0, waiting: 1, unrouted: 1 });
   const main = f.project();
   main.saveMailbox({ address: unknown });
   main.db.close();
@@ -232,7 +232,7 @@ test("summary ignores fresh work, alerts on age and failed attempts, and lists u
   db.close();
   f.clock.advance(minute);
   await f.wait(() => !f.s3.has("unclaimed"));
-  expect(counts()).toEqual({ waiting: 1, unrouted: 0 });
+  expect(counts()).toEqual({ kept: 0, waiting: 1, unrouted: 0 });
 });
 
 test("a newly matched address on hold waits and cannot be discarded as unrouted", async () => {
@@ -251,7 +251,7 @@ test("a newly matched address on hold waits and cannot be discarded as unrouted"
   f.s3.put("next");
   expect(await f.notify("next")).toBe(200);
   await f.wait(() => !f.s3.has("next"));
-  expect(counts()).toEqual({ waiting: 1, unrouted: 0 });
+  expect(counts()).toEqual({ kept: 0, waiting: 1, unrouted: 0 });
   expect(await f.list()).toEqual([]);
   expect((await f.call("DELETE", unrouted + "/" + id)).status).toBe(409);
   expect(f.s3.has("held")).toBe(true);
