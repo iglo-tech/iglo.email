@@ -32,6 +32,7 @@ setDefaultTimeout(180_000);
 const host = "127.0.0.1";
 const shopAddress = "shop@example.org";
 const teamAddress = "team@example.com";
+const archiveAddress = "archive@example.org";
 const password = "fixture-secret";
 const inbox = (slug: string, path: string) => `/api/instance/inbox/projects/${slug}${path}`;
 const token = "acceptance0acceptance0acceptance0acceptance0abcd";
@@ -50,7 +51,7 @@ async function open(cleanups: Array<Cleanup>) {
   const sink = await startSink({ clock });
   cleanups.push(sink.close);
   /** Each original S3 was told to delete, with the subjects the inbox held at that moment. */
-  const deletions: Array<{ key: string; stored: Array<string> }> = [];
+  const deletions: Array<{ key: string; stored: Array<string>; answered: boolean }> = [];
   let stored: (() => Promise<Array<string>>) | undefined;
   const { hostname, pathname } = new URL(CERT);
   const internet = await startInternet(directory, {
@@ -60,19 +61,23 @@ async function open(cleanups: Array<Cleanup>) {
         : new Response(null, { status: 404 }),
     "s3.eu-west-1.amazonaws.com": async (incoming) => {
       const url = new URL(incoming.url);
+      const deletion = {
+        key: url.pathname.split("/").at(-1) ?? "",
+        stored: incoming.method === "DELETE" ? ((await stored?.()) ?? []) : [],
+        answered: false,
+      };
       if (incoming.method === "DELETE") {
-        deletions.push({
-          key: url.pathname.split("/").at(-1) ?? "",
-          stored: (await stored?.()) ?? [],
-        });
+        deletions.push(deletion);
       }
-      return fetch(s3.endpoint + url.pathname + url.search, {
+      const answer = await fetch(s3.endpoint + url.pathname + url.search, {
         method: incoming.method,
         headers: ["authorization", "range"].flatMap((name): Array<[string, string]> => {
           const value = incoming.headers.get(name);
           return value === null ? [] : [[name, value]];
         }),
       });
+      deletion.answered = true;
+      return answer;
     },
     [PUBLIC_ADDRESS]: async (incoming) =>
       must(push.transport.fetch, "push fetch")(new URL(incoming.url), {
@@ -211,7 +216,7 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       "inbox.s3_secret_key": secret,
     }));
     // First in the list, so that an import which ignores its --mailbox ends up here.
-    await f.call("POST", inbox("main", "/mailboxes"), { address: "archive@example.org" });
+    await f.call("POST", inbox("main", "/mailboxes"), { address: archiveAddress });
     const team = await f.call<Mailbox>("POST", inbox("main", "/mailboxes"), {
       address: teamAddress,
     });
@@ -221,11 +226,32 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     });
     const threads = async (slug: string) =>
       (await f.call<ThreadPage>("GET", inbox(slug, "/threads?view=inbox"))).threads;
-    const read = (uuid: string) => f.call<Thread>("GET", inbox("shop", `/threads/${uuid}`));
+    const read = (uuid: string, slug = "shop") =>
+      f.call<Thread>("GET", inbox(slug, `/threads/${uuid}`));
     f.observeStored(async () => {
       const found = await Promise.all((await threads("shop")).map((thread) => read(thread.uuid)));
       return found.flatMap(({ messages }) => messages.map((message) => message.subject));
     });
+    /**
+     * Waits until intake is done with everything announced so far, to its last write. It takes one
+     * message at a time, oldest first, so one that is announced now appears only after that.
+     */
+    const settled = async (subject: string) => {
+      const later = mail({ id: `${subject}@example.net`, to: archiveAddress, subject });
+      expect(await f.receive(subject, archiveAddress, later)).toBe(200);
+      const found = async () =>
+        (await threads("main")).find((thread) => thread.subject === subject)?.uuid;
+      await untilState(async () => (await found()) !== undefined, {
+        label: `Intake done before "${subject}"`,
+        progress: () => f.s3.calls.join(),
+        stallMs: 30_000,
+      });
+      // A delete that S3 leaves unanswered is given up and tried again later, after other messages.
+      const earlier = f.deletions.filter(({ key }) => key !== subject);
+      expect(earlier.map(({ answered }) => answered)).toEqual(earlier.map(() => true));
+      const { messages } = await read(must(await found(), subject), "main");
+      return must(messages[0], subject).uuid;
+    };
     const phone = device("phone", PUBLIC_ADDRESS);
     await f.call("POST", "/api/instance/push/subscriptions", phone.subscription);
 
@@ -242,14 +268,7 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
         progress: () => [...f.s3.calls, f.push.received.length].join(),
         stallMs: 30_000,
       });
-    const cleared = (id: string) =>
-      untilState(() => !f.s3.has(id), {
-        label: `Original ${id} deleted from S3`,
-        progress: () => f.s3.calls.join(),
-        stallMs: 30_000,
-      });
     await pushes(1);
-    await cleared("question");
     const [thread] = await threads("shop");
     const { uuid } = must(thread, "thread");
     expect(thread).toMatchObject({ subject: "Opening hours", unread_count: 1, message_count: 1 });
@@ -327,10 +346,10 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       progress: () => f.s3.calls.join(),
       stallMs: 30_000,
     });
-    await pushes(2);
-    await cleared("thanks");
+    const before = await settled("before-repeat");
     // SNS delivers at least once. The original is there again too, so only the repeat check stops it.
     expect(await f.receive("thanks", shopAddress, reply)).toBe(200);
+    const after = await settled("after-repeat");
     expect(await threads("shop")).toHaveLength(1);
     expect((await read(uuid)).messages.map((message) => message.direction)).toEqual([
       "inbound",
@@ -339,7 +358,10 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     ]);
     const last = must((await read(uuid)).messages.at(-1), "answer");
     expect(last.subject).toBe("Thanks");
-    expect(await threads("main")).toEqual([]);
+    expect((await threads("main")).map(({ subject }) => subject).sort()).toEqual([
+      "after-repeat",
+      "before-repeat",
+    ]);
 
     /** The imported threads with the uuids of their messages, by subject. */
     const imported = async () => {
@@ -379,23 +401,26 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     expect(await threads("shop")).toHaveLength(1);
     expect((await read(uuid)).messages, "messages after the repeated notice").toHaveLength(3);
 
+    await pushes(4);
     expect(f.s3.calls).not.toContain(`GET ${prefix}forged`);
     expect(await f.stop()).toMatchObject({
       code: 0,
       stderr: "[instance] Refused SES inbound notice. Check the SNS signature and timestamp.\n",
     });
     // Kept for 0 days, the default: each original goes once, and only when its message is stored.
+    const inThread = ["Opening hours", "Re: Opening hours", "Thanks"];
     expect(f.deletions).toEqual([
-      { key: "question", stored: ["Opening hours"] },
-      { key: "thanks", stored: ["Opening hours", "Re: Opening hours", "Thanks"] },
+      { key: "question", stored: ["Opening hours"], answered: true },
+      { key: "thanks", stored: inThread, answered: true },
+      { key: "before-repeat", stored: inThread, answered: true },
+      { key: "after-repeat", stored: inThread, answered: true },
     ]);
     expect(["question", "forged"].map(f.s3.has)).toEqual([false, true]);
     // Stopped, so nothing can follow: one push for each received message and one mail in all.
     const tags = f.push.at("phone").map((sent) => phone.payload(sent).tag);
-    expect(tags, "one push for each received message").toEqual([
-      must(received, "message").uuid,
-      last.uuid,
-    ]);
+    expect(tags.sort(), "one push for each received message").toEqual(
+      [must(received, "message").uuid, last.uuid, before, after].sort(),
+    );
     expect(f.sink.messages).toHaveLength(1);
     expect(f.refused).toEqual([]);
   } finally {

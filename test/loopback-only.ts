@@ -2,12 +2,16 @@
 // nothing but loopback, so a connection that misses its stand-in fails inside this machine.
 import { readFileSync } from "node:fs";
 
-/** Whether this process has no network interface but loopback. */
-function loopbackOnly(): boolean {
-  const names = readFileSync("/proc/net/dev", "utf-8")
+/**
+ * Whether /proc/net/dev lists loopback and nothing else: two header lines, then one line for each
+ * interface, whose name can hold neither ":" nor a space, but any other character.
+ */
+export function onlyLoopback(devices: string): boolean {
+  const rows = devices
     .split("\n")
-    .flatMap((line) => /^\s*([^\s:|]+):/.exec(line)?.[1] ?? []);
-  return names.length === 1 && names[0] === "lo";
+    .slice(2)
+    .filter((line) => line.trim() !== "");
+  return rows.length === 1 && /^ *lo:/.test(rows[0] ?? "");
 }
 
 const CHILD = "IGLO_TEST_LOOPBACK_ONLY";
@@ -17,7 +21,7 @@ const CHILD = "IGLO_TEST_LOOPBACK_ONLY";
  * passed there. Throws when that is impossible, so the caller never runs with a network.
  */
 export async function inLoopbackOnly(file: string): Promise<boolean> {
-  if (loopbackOnly()) {
+  if (onlyLoopback(readFileSync("/proc/net/dev", "utf-8"))) {
     return true;
   }
   if (process.env[CHILD]) {
