@@ -24,11 +24,19 @@ import type { Credentials, Session } from "@/test/projects/fixture";
 import { must } from "@/invariant";
 import { asBody, readJson } from "@/test/read-body";
 import { instanceClient } from "@/test/settings/instance-client";
+import { stopChild } from "@/test/serve-port";
 import { startSink } from "@/test/tx/sink";
+import { untilState } from "@/test/wait";
 
 const PROJECTS = 20;
 const ROWS = 30;
 const RATE = 1;
+/**
+ * Each test starts the executable twice and logs in to every project twice: 7 s of CPU time, 11 s
+ * on an idle 12-thread host and over 30 s on a loaded one. A wait fails when nothing moves.
+ */
+const LIMIT_MS = 180_000;
+const STALL_MS = 20_000;
 /** Granted, claimed and not started at most: the horizon's slots at RATE. */
 const HORIZON_SLOTS = 2 * RATE;
 const hosts = Array.from({ length: PROJECTS }, (_, i) =>
@@ -75,7 +83,7 @@ beforeAll(async () => {
   if (stopped.code !== 0) {
     throw new Error(`the template install exited ${stopped.code}: ${stopped.stderr}`);
   }
-}, 60_000);
+}, LIMIT_MS);
 afterAll(async () => {
   await sink?.close();
   await prepared?.cleanup();
@@ -175,16 +183,6 @@ async function rows(port: number, sessions: Map<string, Session>) {
   return all;
 }
 
-async function until(condition: () => boolean | Promise<boolean>, what: string, ms: number) {
-  const end = Date.now() + ms;
-  while (!(await condition())) {
-    if (Date.now() > end) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await Bun.sleep(50);
-  }
-}
-
 async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   const dataDir = join(prepared.directory, `data-${tag}`);
   await cp(template, dataDir, { recursive: true });
@@ -192,12 +190,17 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   const before = sink.messages.length;
   await queueMarketing(first.port, await logInAll(first.port));
   // Stopped mid-wait: a few messages are out, and most of the 600 rows still wait for a slot.
-  await until(() => sink.messages.length >= before + 3, "the first sends", 10_000);
+  await untilState(() => sink.messages.length >= before + 3, {
+    label: "the first sends",
+    progress: () => String(sink.messages.length),
+    stallMs: STALL_MS,
+  });
   if (signal === "SIGKILL") {
     first.child.kill("SIGKILL");
     await first.child.exited;
   } else {
-    await first.stop();
+    // A stop cut short by SIGKILL would be the other test.
+    expect(await stopChild(first.child, "SIGTERM", STALL_MS)).toBe(0);
   }
   const receivedBefore = new Set(sink.messages.slice(before).map((m) => m.to[0]));
 
@@ -212,12 +215,15 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     const lifted = await instanceClient(`http://127.0.0.1:${second.port}`, admin);
     await lifted.put("messaging.max_send_rate", 0);
     const expected = PROJECTS * ROWS - unknown.length;
-    await until(
+    await untilState(
       async () =>
         (await rows(second.port, sessions)).filter((row) => row.status === "sent").length >=
         expected,
-      "every other row to be sent",
-      15_000,
+      {
+        label: "every other row to be sent",
+        progress: () => String(sink.messages.length),
+        stallMs: STALL_MS,
+      },
     );
     const final = await rows(second.port, sessions);
     const sent = final.filter((row) => row.status === "sent").map((row) => row.to_email);
@@ -228,36 +234,44 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   }
 }
 
-test("SIGKILL mid-wait leaves unknown at most the horizon's slots plus SMTP flight; the rest is sent once", async () => {
-  const result = await stopMidWait("SIGKILL", "kill");
-  expect(result.neverStarted.length).toBeLessThanOrEqual(HORIZON_SLOTS);
-  // The in-flight count: at most the pool's two connections of this run.
-  expect(result.unknown.length).toBeLessThanOrEqual(HORIZON_SLOTS + 2);
-  expect(result.final.length).toBe(PROJECTS * ROWS);
-  expect(result.sent.length + result.unknown.length).toBe(PROJECTS * ROWS);
-  for (const email of result.sent) {
-    expect({
-      email,
-      times: result.received.filter((to) => to === email).length,
-    }).toEqual({
-      email,
-      times: 1,
-    });
-  }
-}, 30_000);
+test(
+  "SIGKILL mid-wait leaves unknown at most the horizon's slots plus SMTP flight; the rest is sent once",
+  async () => {
+    const result = await stopMidWait("SIGKILL", "kill");
+    expect(result.neverStarted.length).toBeLessThanOrEqual(HORIZON_SLOTS);
+    // The in-flight count: at most the pool's two connections of this run.
+    expect(result.unknown.length).toBeLessThanOrEqual(HORIZON_SLOTS + 2);
+    expect(result.final.length).toBe(PROJECTS * ROWS);
+    expect(result.sent.length + result.unknown.length).toBe(PROJECTS * ROWS);
+    for (const email of result.sent) {
+      expect({
+        email,
+        times: result.received.filter((to) => to === email).length,
+      }).toEqual({
+        email,
+        times: 1,
+      });
+    }
+  },
+  LIMIT_MS,
+);
 
-test("SIGTERM mid-wait leaves no unknown row that never started; the rest is sent once", async () => {
-  const result = await stopMidWait("SIGTERM", "term");
-  expect(result.neverStarted).toEqual([]);
-  expect(result.sent.length + result.unknown.length).toBe(PROJECTS * ROWS);
-  for (const email of result.sent) {
-    expect({
-      email,
-      times: result.received.filter((to) => to === email).length,
-    }).toEqual({
-      email,
-      times: 1,
-    });
-  }
-  expect(asBody<number>(result.final.length)).toBe(PROJECTS * ROWS);
-}, 30_000);
+test(
+  "SIGTERM mid-wait leaves no unknown row that never started; the rest is sent once",
+  async () => {
+    const result = await stopMidWait("SIGTERM", "term");
+    expect(result.neverStarted).toEqual([]);
+    expect(result.sent.length + result.unknown.length).toBe(PROJECTS * ROWS);
+    for (const email of result.sent) {
+      expect({
+        email,
+        times: result.received.filter((to) => to === email).length,
+      }).toEqual({
+        email,
+        times: 1,
+      });
+    }
+    expect(asBody<number>(result.final.length)).toBe(PROJECTS * ROWS);
+  },
+  LIMIT_MS,
+);

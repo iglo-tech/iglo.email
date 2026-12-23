@@ -542,8 +542,11 @@ test("off, an external enrollment is held for days and new records reach nothing
     expect((await call("GET", `/api/subscribers/external/${bob.id}`)).body.data.lists).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: list.body.data.id })]),
     );
+    // The source's request timeout runs on this clock too: each minute gives a slow host longer.
+    let pause = 0;
     await eventually(async () => {
       clock.advance(60_000);
+      await Bun.sleep((pause += 100));
       const now = (await call("GET", `/api/enrollments/${held.id}`)).body.data;
       return now.status !== "active";
     }, "the held enrollment to go on");
