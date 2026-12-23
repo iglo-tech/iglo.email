@@ -97,11 +97,14 @@ async function json<T>(response: Response, what: string): Promise<T> {
 }
 
 /** A project call under an admin session on its host. */
-function call(port: number, host: string, session: Session, path: string, body?: unknown) {
+async function call(port: number, host: string, session: Session, path: string, body?: unknown) {
   return request(port, host, path, {
     method: body === undefined ? "GET" : "POST",
     headers: sessionHeaders(session),
+    signal: AbortSignal.timeout(STALL_MS),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }).catch((error: unknown) => {
+    throw new Error(`${path} on ${host}: no answer within ${STALL_MS} ms`, { cause: error });
   });
 }
 
