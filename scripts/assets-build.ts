@@ -2,7 +2,8 @@
 import { createHash } from "node:crypto";
 import { must } from "@/invariant";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { extname, join, relative, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { buildInbox } from "@/../scripts/inbox-build";
 
 const root = resolve(import.meta.dir, "..");
@@ -47,6 +48,7 @@ const packages = [
   "saxes",
   "liquidjs",
   "postal-mime",
+  "imapflow",
   "nodemailer",
   "qrcode",
   "@alpinejs/csp",
@@ -66,7 +68,7 @@ const packages = [
   // Its stylesheet carries Tailwind's reset.
   "tailwindcss",
   ...inboxPackages,
-];
+].map((name) => ({ name, parent: root }));
 const seen = new Set<string>();
 const licenseDir = join(admin, "licenses");
 await mkdir(licenseDir, { recursive: true });
@@ -89,17 +91,26 @@ for (const name of ["agentic-inbox-Apache-2.0.txt", "mailflare-AGPL-3.0.txt"]) {
   await cp(join(root, "assets/licenses", name), join(licenseDir, name));
 }
 for (let index = 0; index < packages.length; index++) {
-  const name = must(packages[index], "package name");
-  if (seen.has(name)) {
+  const { name, parent } = must(packages[index], "package");
+  let base = parent;
+  while (base !== root && !existsSync(join(base, "node_modules", name, "package.json"))) {
+    base = dirname(base);
+  }
+  const directory = join(base, "node_modules", name);
+  if (seen.has(directory)) {
     continue;
   }
-  seen.add(name);
-  const directory = join(root, "node_modules", name);
+  seen.add(directory);
   const info = JSON.parse(await readFile(join(directory, "package.json"), "utf-8")) as {
     version: string;
     dependencies?: Record<string, string>;
   };
-  packages.push(...Object.keys(info.dependencies ?? {}));
+  packages.push(
+    ...Object.keys(info.dependencies ?? {}).map((dependency) => ({
+      name: dependency,
+      parent: directory,
+    })),
+  );
   const files = (await readdir(directory))
     .filter((file) => /^(licen[sc]e|copying)([.-].*)?$/i.test(file))
     .sort();

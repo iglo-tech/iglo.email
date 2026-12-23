@@ -133,7 +133,8 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   const password = page.getByLabel("App password");
   await password.fill("wrong");
   await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByRole("alert")).toContainText("didn't accept this username and password");
+  await expect(page.getByText("IMAP authentication failed")).toBeVisible();
+  await expect(password).toHaveValue("");
   await password.fill("abcd efgh");
   const request = page.waitForRequest(/import\/imap$/);
   await page.getByRole("button", { name: "Start import" }).click();
@@ -142,9 +143,11 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
     username: "robin@gmail.example",
     include: [],
   });
-  await expect(page.getByText("Import started")).toBeVisible();
+  await expect(page.getByText("Import started").first()).toBeVisible();
   await expect(password).toHaveValue("");
   await expect(page.getByRole("meter")).toBeVisible();
+  // The folders that are left out don't count.
+  await expect(page.getByText(/ of 1,910$/)).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByText("Cancelled")).toBeVisible();
   await expect(page.getByText("Not imported: Spam, Drafts.")).toBeVisible();
@@ -159,15 +162,15 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   await page.getByRole("button", { name: "Start import" }).click();
   await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
   await port.fill("1993");
-  await page.getByRole("checkbox", { name: "Spam" }).click();
+  await page.getByRole("checkbox", { name: "Drafts" }).click();
   const other = page.waitForRequest(/import\/imap$/);
   await page.getByRole("button", { name: "Start import" }).click();
   expect((await other).postDataJSON()).toMatchObject({
     host: "mail.example.com",
     port: 1993,
-    include: ["junk"],
+    include: ["drafts"],
   });
-  await expect(page.getByText("messages in All Mail left out")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("3 messages left out")).toBeVisible({ timeout: 10_000 });
 });
 
 test("devices can be tested and removed", async ({ page }) => {

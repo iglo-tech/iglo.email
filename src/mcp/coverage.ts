@@ -33,6 +33,8 @@ export const HANDWRITTEN_COVERAGE = {
 
 /** Operations no tool exposes, each with its reason. Adding an endpoint means adding it here or leaving it generated. */
 export const EXCLUDED_OPERATIONS = {
+  inboxImportJobs: "The app lists jobs. Agents follow the UUID returned at start.",
+  inboxImportCancel: "Stopping a running import is an operator action.",
   // Not agent actions: anonymous, health and document endpoints, the MCP endpoint itself, provider webhooks.
   getHealthCheck: "Anonymous liveness probe for load balancers.",
   getAuthenticatedHealth: "Liveness probe, not an action.",

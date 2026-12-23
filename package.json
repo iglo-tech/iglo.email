@@ -120,6 +120,7 @@
     "release:publish": "bun scripts/release-publish.ts"
   },
   "dependencies": {
+    "imapflow": "2.15.0",
     "liquidjs": "10.30.0",
     "nodemailer": "10.2.1",
     "postal-mime": "4.2.1",

@@ -62,7 +62,6 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [port, setPort] = useState("993");
-  const [hasSpam, setSpam] = useState(false);
   const [hasDrafts, setDrafts] = useState(false);
   const [isBusy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -80,10 +79,7 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       setProblem("The port is a number from 1 to 65535. Most servers use 993.");
       return;
     }
-    const include: ImapImportInput["include"] = [
-      ...(hasSpam ? (["junk"] as const) : []),
-      ...(hasDrafts ? (["drafts"] as const) : []),
-    ];
+    const include: ImapImportInput["include"] = hasDrafts ? ["drafts"] : [];
     setBusy(true);
     setProblem("");
     try {
@@ -171,7 +167,6 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       </div>
       <fieldset className="flex flex-col items-start gap-3 max-md:gap-0">
         <legend className="mb-3 max-md:mb-1 text-sm font-medium">Also import</legend>
-        <Checkbox label="Spam" checked={hasSpam} onCheckedChange={(on) => setSpam(on)} />
         <Checkbox label="Drafts" checked={hasDrafts} onCheckedChange={(on) => setDrafts(on)} />
       </fieldset>
       {problem && (
@@ -204,10 +199,11 @@ function JobCard({
 }) {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
-  const processed = job.folders.reduce((sum, folder) => sum + folder.processed, 0);
-  const isCounted = job.folders.length > 0 && job.folders.every((folder) => folder.total !== null);
-  const total = job.folders.reduce((sum, folder) => sum + (folder.total ?? 0), 0);
-  const current = job.folders.find((folder) => folder.processed < (folder.total ?? Infinity));
+  const folders = job.folders.filter((folder) => folder.skip_reason === undefined);
+  const processed = folders.reduce((sum, folder) => sum + folder.processed, 0);
+  const isCounted = folders.length > 0 && folders.every((folder) => folder.total !== null);
+  const total = folders.reduce((sum, folder) => sum + (folder.total ?? 0), 0);
+  const current = folders.find((folder) => folder.processed < (folder.total ?? Infinity));
   const failedIn = [...new Set(job.failures.map((failure) => failure.folder))].map(
     (folder) => `${folder} (${job.failures.filter((failure) => failure.folder === folder).length})`,
   );
@@ -259,8 +255,8 @@ function JobCard({
       )}
       {job.skipped > 0 && (
         <p className="mt-1 text-kumo-subtle">
-          {plural(job.skipped, "message")} in All Mail left out: deleted mail, or spam and drafts
-          you didn't choose.
+          {plural(job.skipped, "message")} left out: spam, deleted mail, or drafts you didn't
+          choose.
         </p>
       )}
       {job.status === "failed" && <p className="mt-1 text-kumo-danger">{job.error}</p>}

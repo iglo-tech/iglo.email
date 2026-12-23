@@ -2,6 +2,7 @@ import type { App } from "@/app";
 import { normalize } from "@/inbox/mime";
 import { busy, createRenderer, MAX_WRITTEN, SMALL_TEXT } from "@/inbox/renderer";
 import type { Renderer, TextGate } from "@/inbox/renderer";
+import type { createInboxImport } from "@/inbox/import-routes";
 import { receive } from "@/inbox/body";
 import type { BodyRules, Room } from "@/inbox/body";
 import { createInboxSend } from "@/inbox/send";
@@ -308,6 +309,7 @@ function found<T>(value: T | null): T {
  * returned function answers the second.
  */
 export function createInboxApi(options: {
+  importer: ReturnType<typeof createInboxImport>;
   app: App;
   store: InboxStore;
   slug: string;
@@ -324,7 +326,7 @@ export function createInboxApi(options: {
   instance: InstanceAccess | undefined;
   settings: InstanceSettingsReader;
 }) {
-  const { app, store, auth, attachments, instance } = options;
+  const { app, store, auth, attachments, instance, importer } = options;
   const renderer = createRenderer({ clock: app.clock, slots: options.renderSlots });
   /** The inbox can be turned off while a request is under way: it starts nothing after that. */
   const stillOn = () => {
@@ -392,6 +394,20 @@ export function createInboxApi(options: {
 
   const routes: Array<[Method, string, Permission, (call: Call) => Promise<Response> | Response]> =
     [
+      [
+        "POST",
+        "/import/imap",
+        "inbox:manage",
+        async (call) => ok(importer.start(Object.fromEntries(await call.json()))),
+      ],
+      ["GET", "/import/jobs", "inbox:manage", () => ok(importer.jobs())],
+      ["GET", "/import/jobs/:uuid", "inbox:manage", (call) => ok(importer.get(param(call)))],
+      [
+        "DELETE",
+        "/import/jobs/:uuid",
+        "inbox:manage",
+        async (call) => ok(await importer.cancel(param(call))),
+      ],
       ["GET", "/mailboxes", "inbox:get", () => ok(store.mailboxes())],
       [
         "POST",

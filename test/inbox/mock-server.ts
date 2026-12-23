@@ -546,6 +546,9 @@ const advance = (job: ImportJob): ImportJob => {
   const sizes = [420, 180, 1310];
   let budget = Math.floor(elapsed / 4);
   const folders = job.folders.map((folder, index) => {
+    if (folder.skip_reason !== undefined) {
+      return { ...folder, total: 37 };
+    }
     const total = sizes[index] ?? 0;
     const processed = Math.min(total, budget);
     budget -= processed;
@@ -563,8 +566,8 @@ const advance = (job: ImportJob): ImportJob => {
     failures:
       processed > 600
         ? [
-            { folder: "Archive", uid: 211 },
-            { folder: "Archive", uid: 846 },
+            { folder: "Archive", uid: 211, reason: "Metadata unavailable" },
+            { folder: "Archive", uid: 846, reason: "Source download failed" },
           ]
         : [],
     status: done ? "completed" : "running",
@@ -1017,24 +1020,34 @@ export function startMockServer(port = 0) {
           throw new Refusal(409, "An import is already running", "conflict");
         }
         const input = await json<ImapImportInput>();
-        if (input.password === "wrong") {
-          throw new Refusal(400, "The mail server didn't accept this username and password");
+        if ((input.include ?? []).some((item) => item !== "drafts")) {
+          throw new Refusal(400, "Invalid IMAP import");
         }
+        const skipped = [
+          {
+            name: "Spam",
+            skip_reason:
+              "Move messages you want to keep to another folder and run the import again.",
+          },
+          ...(input.include?.includes("drafts")
+            ? []
+            : [
+                {
+                  name: "Drafts",
+                  skip_reason: "Include drafts to import this folder as received mail in archive.",
+                },
+              ]),
+        ];
         const job: ImportJob = {
           uuid: crypto.randomUUID(),
           mailbox_uuid: input.mailbox,
           status: "running",
           host: input.host,
           username: input.username,
-          folders: ["Inbox", "Sent", "Archive"].map((name) => ({
-            name,
-            total: null,
-            processed: 0,
-          })),
-          skipped_folders: [
-            ...(input.include?.includes("junk") ? [] : ["Spam"]),
-            ...(input.include?.includes("drafts") ? [] : ["Drafts"]),
-          ],
+          folders: [{ name: "Inbox" }, { name: "Sent" }, { name: "Archive" }, ...skipped].map(
+            (folder) => ({ ...folder, total: null, processed: 0 }),
+          ),
+          skipped_folders: skipped.map((folder) => folder.name),
           skipped: 0,
           imported: 0,
           duplicates: 0,
@@ -1044,7 +1057,17 @@ export function startMockServer(port = 0) {
           created_at: new Date().toISOString(),
           finished_at: null,
         };
-        project.jobs = [job, ...project.jobs];
+        // A wrong password ends the job, as on the server, and not this request.
+        const isRefused = input.password === "wrong";
+        const failed = {
+          ...job,
+          folders: [],
+          skipped_folders: [],
+          status: "failed" as const,
+          error: "IMAP authentication failed",
+          finished_at: job.created_at,
+        };
+        project.jobs = [isRefused ? failed : job, ...project.jobs];
         return job;
       }
       case "GET import": {
