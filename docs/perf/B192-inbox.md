@@ -248,6 +248,10 @@ Three runs per row on Bun 1.5.0. With 500 addresses, a separate single sweep at 
 
 For a leading Received field ending in `for `, repeated `@` and `>x`, the sweep header reader took 4.7, 7.7, 12.8 and 23.6 microseconds per call at 2,000, 4,000, 8,000 and 16,000 repetitions respectively. Each figure is the median of 31 batches of 100 calls after one warm-up batch.
 
+## Message ids that are never reused (B192c)
+
+`inbox_messages.id` became `AUTOINCREMENT`, so an upload or a copy can tell the draft it began on from a later one with the same UUID. Inserting 2,000 messages of about 2 KB of text into an in-memory database, with the indexes, triggers and search of migration 42, took a median of 64 µs of CPU per message before and 65 µs after (nine alternating runs each, Bun 1.5.0, shared machine under load).
+
 ## B192i retention
 
 On Bun 1.5.0 with in-memory SQLite, seed 30,000 intake rows, all done, dated 30 January 2026. Compare the store at `4be8c376` with the retention schema on the same data. Then mark every row kept. The clock reads 1 February. Figures are median microseconds per call over 11 batches after one warm-up, 1,000 calls per batch for selecting work and 50 for summary counts.

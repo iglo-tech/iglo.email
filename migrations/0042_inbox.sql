@@ -56,7 +56,7 @@ CREATE INDEX IF NOT EXISTS inbox_sent_box ON inbox_threads(mailbox_id,last_messa
 CREATE INDEX IF NOT EXISTS inbox_starred_box ON inbox_threads(mailbox_id,last_message_at DESC,id DESC) WHERE merged_into IS NULL AND is_starred=1;
 CREATE INDEX IF NOT EXISTS inbox_unread_box ON inbox_threads(mailbox_id,last_message_at DESC,id DESC) WHERE merged_into IS NULL AND unread_count>0 AND folder='inbox';
 CREATE TABLE IF NOT EXISTS inbox_messages (
- id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, thread_id INTEGER NOT NULL REFERENCES inbox_threads ON DELETE CASCADE,
+ id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT UNIQUE NOT NULL, thread_id INTEGER NOT NULL REFERENCES inbox_threads ON DELETE CASCADE,
  mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE,
  direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),
  status TEXT NOT NULL CHECK(status IN ('received','draft','sending','sent','unknown','failed','bounced')),
@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS inbox_attachments (
  size INTEGER NOT NULL, file TEXT UNIQUE NOT NULL, sha256 TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_parts ON inbox_attachments(message_id);
+CREATE TABLE IF NOT EXISTS inbox_removed_attachments (
+ message_id INTEGER NOT NULL REFERENCES inbox_messages ON DELETE CASCADE, uuid TEXT NOT NULL,
+ PRIMARY KEY(message_id,uuid)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS inbox_contacts (
  mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE, address TEXT NOT NULL, name TEXT NOT NULL,
  last_at TEXT NOT NULL, PRIMARY KEY(mailbox_id,address)

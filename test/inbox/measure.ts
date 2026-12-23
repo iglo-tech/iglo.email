@@ -114,8 +114,9 @@ try {
         const form = new FormData();
         form.append("file", new File([randomBytes(Number(mebibytes) * 2 ** 20)], "a.bin"));
         const { cookie, csrf } = server.client.credentials();
-        const added = await fetch(`${server.origin}${server.inbox}/drafts/${uuid}/attachments`, {
-          method: "POST",
+        const path = `/drafts/${uuid}/attachments/${crypto.randomUUID()}`;
+        const added = await fetch(`${server.origin}${server.inbox}${path}`, {
+          method: "PUT",
           headers: { cookie, "x-csrf-token": csrf },
           body: form,
         });

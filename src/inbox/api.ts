@@ -5,11 +5,10 @@ import type { Renderer, TextGate } from "@/inbox/renderer";
 import { receive } from "@/inbox/body";
 import type { BodyRules, Room } from "@/inbox/body";
 import { createInboxSend } from "@/inbox/send";
-import type { InboxStore } from "@/inbox/store";
+import type { DraftOrigin, InboxStore } from "@/inbox/store";
 import type {
   Address,
   Alias,
-  DraftCreate,
   DraftFields,
   DraftSend,
   Folder,
@@ -126,14 +125,14 @@ async function draftFields(fields: Fields, renderer: Renderer): Promise<DraftFie
     html: await renderer.written(text(fields, "html", MAX_HTML)),
   };
 }
-async function draftCreate(fields: Fields, renderer: Renderer): Promise<DraftCreate> {
+function draftOrigin(fields: Fields): DraftOrigin {
   const uuid = optional(fields, "uuid", () => text(fields, "uuid", 64));
   if (uuid !== undefined && !UUID.test(uuid)) {
     throw invalid("uuid");
   }
   const reply = optional(fields, "reply_to_message", () => text(fields, "reply_to_message", 64));
   const forward = optional(fields, "forward_message", () => text(fields, "forward_message", 64));
-  const draft: Writable<DraftCreate> = await draftFields(fields, renderer);
+  const draft: Writable<DraftOrigin> = {};
   if (uuid !== undefined) {
     draft.uuid = uuid;
   }
@@ -289,6 +288,13 @@ interface Call extends Pick<RequestContext, "request" | "params"> {
 }
 
 const param = (call: Call, name = "uuid") => call.params[name] ?? "";
+function attachmentId(call: Call) {
+  const id = param(call, "attachment");
+  if (!UUID.test(id)) {
+    throw invalid("attachment id");
+  }
+  return id;
+}
 function found<T>(value: T | null): T {
   if (value === null) {
     throw new HttpError(404);
@@ -510,9 +516,12 @@ export function createInboxApi(options: {
         "/drafts",
         "inbox:send",
         async (call) => {
-          const draft = await draftCreate(await call.json(), renderer);
+          const fields = await call.json();
+          const origin = draftOrigin(fields);
+          const source = store.draftSource(origin);
+          const draft = { ...(await draftFields(fields, renderer)), ...origin };
           call.recheck();
-          return ok(await store.createDraft(draft));
+          return ok(await store.createDraft(draft, source));
         },
       ],
       ["GET", "/drafts/:uuid", "inbox:get", (call) => ok(store.draft(param(call)))],
@@ -537,11 +546,14 @@ export function createInboxApi(options: {
         },
       ],
       [
-        "POST",
-        "/drafts/:uuid/attachments",
+        "PUT",
+        "/drafts/:uuid/attachments/:attachment",
         "inbox:send",
         async (call) => {
-          store.draft(param(call));
+          const place = store.uploadPlace(param(call), attachmentId(call));
+          if (place.held) {
+            return ok(place.held);
+          }
           const type = call.request.headers.get("content-type") ?? "";
           if (type.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") {
             throw new HttpError(415);
@@ -551,7 +563,7 @@ export function createInboxApi(options: {
           call.recheck();
           return ok(
             await store.addAttachment(
-              param(call),
+              place,
               file.name.slice(0, 512) || "attachment",
               file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream",
               bytes,
@@ -564,7 +576,7 @@ export function createInboxApi(options: {
         "/drafts/:uuid/attachments/:attachment",
         "inbox:send",
         async (call) => {
-          await store.deleteAttachment(param(call), param(call, "attachment"));
+          await store.deleteAttachment(param(call), attachmentId(call));
           return new Response(null, { status: 204 });
         },
       ],
