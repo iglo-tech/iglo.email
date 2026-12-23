@@ -36,6 +36,17 @@ const lineKeys = [
   'validation.dns_servers',
 ];
 
+async function repairRequest(action, method = 'GET') {
+  const response = await fetch(`${urls.api}/instance/inbox/kept/${action}`, {
+    method,
+    headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken() },
+  });
+  if (response.status === 404) return null;
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message || response.statusText);
+  return result.data;
+}
+
 function isDummy(pwd) {
   return !pwd || (pwd.match(/•/g) || []).length === pwd.length;
 }
@@ -234,15 +245,67 @@ function component() {
     inboxCheck: '',
     inboxEnabled: false,
     inboxRepair: '',
+    repairTimer: null,
+    repairRevision: 0,
+    repairPending: false,
+    stopRepairUpdates() {
+      clearTimeout(this.repairTimer);
+      this.repairRevision++;
+      this.repairPending = false;
+    },
+    destroy() {
+      this.stopRepairUpdates();
+    },
+    repairError(err = null) {
+      this.stopRepairUpdates();
+      if (!err) {
+        this.inboxEnabled = false;
+        this.inboxRepair = 'Receiving has been turned off. Reload the page to see the saved settings.';
+      } else {
+        this.inboxRepair = err.message;
+      }
+    },
+    async showRepair(revision, request = '') {
+      try {
+        const result = await repairRequest('progress');
+        if (revision !== this.repairRevision) return;
+        if (!result) return this.repairError();
+        const { repaired, waiting, skipped, failed, reasons, held } = result;
+        this.repairPending = waiting > 0;
+        const lines = [request];
+        if (repaired + waiting + skipped + failed) {
+          lines.push(`Latest repair: ${repaired} repaired, ${waiting} waiting, ${failed} failed, ${skipped} skipped.`);
+          lines.push(...reasons);
+        }
+        if (held) lines.push('Release the instance restore hold to resume receiving mail.');
+        this.inboxRepair = lines.filter(Boolean).join(' ');
+        if (waiting) {
+          this.repairTimer = setTimeout(() => this.showRepair(revision, request), 2000);
+        }
+      } catch (err) {
+        if (revision === this.repairRevision) this.repairError(err);
+      }
+    },
     async repairInbox() {
+      this.stopRepairUpdates();
+      const revision = this.repairRevision;
+      this.repairPending = true;
       this.inboxRepair = 'Requesting repair…';
       try {
-        const { queued } = await api('settings.repairInbox', '/instance/inbox/kept/reingest', 'POST', {});
-        this.inboxRepair = queued
-          ? `Queued ${queued === 1 ? '1 message' : `${queued} messages`} for repair. You can leave this page.`
-          : 'No messages are available for repair right now.';
+        const result = await repairRequest('reingest', 'POST');
+        if (revision !== this.repairRevision) return;
+        if (!result) return this.repairError();
+        const { queued, already_queued: already } = result;
+        if (!queued && !already) {
+          this.repairPending = false;
+          this.inboxRepair = 'No messages are available for repair right now.';
+          return;
+        }
+        const request = `Queued ${queued} ${queued === 1 ? 'message' : 'messages'} for repair. ${already} already waiting.`;
+        this.inboxRepair = request;
+        await this.showRepair(revision, request);
       } catch (err) {
-        this.inboxRepair = err.message;
+        if (revision === this.repairRevision) this.repairError(err);
       }
     },
     inboxRevision: 0,
@@ -277,6 +340,9 @@ function component() {
       this.clearInboxCheck();
       this.form = normalize(await read(base));
       this.inboxEnabled = this.form['inbox.enabled'] === true;
+      this.stopRepairUpdates();
+      this.inboxRepair = '';
+      if (this.inboxEnabled) this.showRepair(this.repairRevision);
     },
 
     async init() {

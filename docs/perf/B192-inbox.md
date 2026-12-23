@@ -323,6 +323,12 @@ On Bun 1.5.0 with in-memory SQLite, seed 29,970 retained rows and 30 failed rows
 
 The single request uses the primary key. The bulk request changes state only for the 30 missing originals, avoiding a rewrite of the scheduling indexes on every retained row.
 
+### Keeping a bulk repair report
+
+On Bun 1.5.0 with in-memory SQLite, queue 30,000 retained originals and compare the store at `f33cd763` with the store that records the latest request. Reset the rows before each request and alternate the order of the versions. Median thread CPU time over 11 pairs after one warm-up pair, excluding setup and mail processing, went from 105.5 ms to 142.9 ms. The latter includes replacing the previous report with one row per original.
+
+With half those requests complete and half pending, reading progress took 12.9 ms per request (median of 11 groups of ten reads). The settings page asks every two seconds while the latest request has outstanding work. The measurements exclude disk and network latency.
+
 ### Sharing the source digest across mailbox deliveries
 
 A two-mailbox delivery at `e447dd0e` hashed the original once in intake and once per mailbox. Intake now passes its digest to both. On Bun 1.5.0, time `Bun.SHA256.hash(bytes, "hex")` with and without two further `new Bun.CryptoHasher("sha256").update(bytes).digest("hex")` calls on the same buffer filled with ASCII a. Median thread CPU time from `process.threadCpuUsage` over nine paired runs after one warm-up pair, excluding parsing, I/O and database work.

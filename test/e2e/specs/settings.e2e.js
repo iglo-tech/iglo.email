@@ -563,7 +563,9 @@ test("a disabled SMTP server takes a password typed while it is off", async ({ p
   expect(stored.password).toBe("•".repeat("disabled-typed-secret".length));
 });
 
-test("repair mail from S3 reports queued work, no work and a restore hold", async ({ page }) => {
+test("repair mail from S3 reports progress, failures, no work and a restore hold", async ({
+  page,
+}) => {
   await onInstance(page);
   await tab(page, "Inbox").click();
   const button = page.getByRole("button", { name: "Repair mail from S3" });
@@ -574,31 +576,67 @@ test("repair mail from S3 reports queued work, no work and a restore hold", asyn
     json.data["inbox.enabled"] = true;
     await route.fulfill({ response, json });
   });
+  const progress = { waiting: 0, repaired: 0, failed: 0, skipped: 0, reasons: [] };
+  await page.route("**/api/instance/inbox/kept/progress", (route) =>
+    route.fulfill({ json: { data: progress } }),
+  );
   await page.reload();
   await tab(page, "Inbox").click();
   let queued = 2;
   await page.route("**/api/instance/inbox/kept/reingest", async (route) => {
     expect(route.request().method()).toBe("POST");
+    if (queued === 2) {
+      progress.waiting = 3;
+    }
+    if (queued === -2) {
+      return route.fulfill({ status: 404, json: { message: "404 unknown endpoint" } });
+    }
     await route.fulfill(
       queued < 0
-        ? { status: 503, json: { message: "Receiving mail is on hold." } }
-        : { status: 202, json: { data: { queued } } },
+        ? {
+            status: 503,
+            json: {
+              message:
+                "Receiving mail is on hold. Release the instance restore hold before trying again.",
+            },
+          }
+        : { status: 202, json: { data: { queued, already_queued: queued === 2 ? 1 : 0 } } },
     );
   });
   const result = page
     .getByTestId("settings-instance")
     .getByRole("status")
-    .filter({ hasText: /repair|on hold/ });
+    .filter({ hasText: /repair|on hold|turned off/ });
+  await button.click();
+  await expect(result).toContainText("Queued 2 messages for repair. 1 already waiting.");
+  await expect(result).toContainText("3 waiting");
+  await expect(button).toBeDisabled();
+  Object.assign(progress, {
+    waiting: 0,
+    repaired: 1,
+    skipped: 1,
+    failed: 1,
+    reasons: ["Check the S3 connection."],
+  });
+  await expect(result).toContainText(
+    "1 repaired, 0 waiting, 1 failed, 1 skipped. Check the S3 connection.",
+    { timeout: 10_000 },
+  );
+  await page.reload();
+  await tab(page, "Inbox").click();
+  await expect(result).toContainText("1 failed");
+  Object.assign(progress, { skipped: 0, failed: 0, reasons: [] });
   for (const [count, text] of [
-    [2, "Queued 2 messages for repair"],
     [1, "Queued 1 message for repair"],
     [0, "No messages are available for repair"],
-    [-1, "Receiving mail is on hold."],
+    [-1, "Release the instance restore hold"],
+    [-2, "Receiving has been turned off"],
   ]) {
     queued = count;
     await button.click();
     await expect(result).toContainText(text);
   }
+  await expect(page.getByText("404 unknown endpoint")).toHaveCount(0);
   await page.unroute("**/api/instance/settings");
 });
 

@@ -146,6 +146,12 @@ async function failNewCc() {
 
 test("expiry retries a failed new Cc without another repair or a copy record", async () => {
   await failNewCc();
+  expect(await progress()).toMatchObject({
+    failed: 1,
+    repaired: 0,
+    waiting: 0,
+    reasons: [expect.stringContaining("project restore hold")],
+  });
   const check = watchDelete("alpha");
   f.clock.advance(expiry);
   await check();
@@ -241,10 +247,15 @@ async function movedCcWithFailedCopy() {
   return unrouted + "/" + held!.id;
 }
 
-async function waiting() {
+async function waitingList() {
   const { data } = await readJson<{ data: Array<{ id: number; ses_id: string; reason: string }> }>(
     await f.call("GET", "/api/instance/inbox/waiting"),
   );
+  return data;
+}
+
+async function waiting() {
+  const data = await waitingList();
   expect(await (await f.call("GET", "/api/instance/inbox/summary")).json()).toMatchObject({
     data: { waiting: data.length, unrouted: 0 },
   });
@@ -269,6 +280,7 @@ for (const action of ["discard", "retry at zero"]) {
     const check = watchDelete("main");
     await release("main");
     await check();
+    await f.wait(async () => (await waitingList()).length === 0);
     expect(await waiting()).toEqual([]);
     expect(copyCount("alpha")).toBe(action === "discard" ? 0 : 1);
   });
@@ -327,7 +339,8 @@ test("a stalled read past the lease and a repeated notice store one copy before 
   await f.wait(() => f.s3.calls.includes(get));
   expect(await f.notify("notice")).toBe(200);
   f.clock.advance(3 * minute);
-  await f.wait(async () => (await waiting()).length === 1);
+  await f.wait(async () => (await waitingList()).length === 1);
+  expect(await waiting()).toHaveLength(1);
   expect(copyCount("main")).toBe(0);
   expect(f.s3.has("notice")).toBe(true);
   expect(f.s3.calls).not.toContain(remove);
@@ -384,14 +397,26 @@ function damageRaw(slug: string) {
   writeFileSync(path, bytes);
 }
 
-test("a failed reparse of an unrecorded Cc rebuilds its attachment before expiry", async () => {
-  const original = message(
-    "notice",
-    "Cc: " + unknown + "\r\nContent-Type: multipart/mixed; boundary=b\r\n",
-  ).replace(
-    "Body",
-    "--b\r\nContent-Type: text/plain\r\n\r\nHello\r\n--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=proof.txt\r\n\r\nproof\r\n--b--",
+const withAttachment = message(
+  "notice",
+  "Cc: " + unknown + "\r\nContent-Type: multipart/mixed; boundary=b\r\n",
+).replace(
+  "Body",
+  "--b\r\nContent-Type: text/plain\r\n\r\nHello\r\n--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=proof.txt\r\n\r\nproof\r\n--b--",
+);
+async function loseAttachment(slug: string) {
+  const dir = files(slug);
+  const attachment = readdirSync(dir).filter(
+    (name) => readFileSync(join(dir, name), "utf-8") === "proof",
   );
+  expect(attachment).toHaveLength(1);
+  const project = f.project(slug);
+  await project.files.discard(attachment);
+  project.db.close();
+}
+
+test("a failed reparse of an unrecorded Cc rebuilds its attachment before expiry", async () => {
+  const original = withAttachment;
   await start(false, original);
   expect((await f.call("POST", boxes("alpha"), { address: unknown })).status).toBe(200);
   const root = f.live.dataDir;
@@ -402,13 +427,7 @@ test("a failed reparse of an unrecorded Cc rebuilds its attachment before expiry
   expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
   await f.wait(async () => (await records())[0]?.repair?.status === "complete");
   const dir = files("alpha");
-  const attachment = readdirSync(dir).filter(
-    (name) => readFileSync(join(dir, name), "utf-8") === "proof",
-  );
-  expect(attachment).toHaveLength(1);
-  const project = f.project("alpha");
-  await project.files.discard(attachment);
-  project.db.close();
+  await loseAttachment("alpha");
   await f.restart(() => copyFileSync(snapshot, join(root, INSTANCE_DATABASE)));
   await failRepair("alpha");
   let atDelete = false;
@@ -431,13 +450,85 @@ test("a failed reparse of an unrecorded Cc rebuilds its attachment before expiry
   }
 });
 
+async function progress() {
+  const response = await f.call("GET", kept + "/progress");
+  expect(response.status).toBe(200);
+  return (await readJson<{ data: { waiting: number; reasons: Array<string> } }>(response)).data;
+}
+
+test("bulk progress distinguishes outstanding work, failure and success even after cleanup", async () => {
+  await start(true);
+  f.s3.put("blocked");
+  expect(await f.notify("blocked")).toBe(200);
+  await f.wait(async () => (await records()).length === 2);
+  const get = "GET inbound/notice";
+  f.s3.errors.set(get, "stall");
+  f.s3.errors.set("GET inbound/blocked", "AccessDenied");
+  f.s3.calls.length = 0;
+  const queue = async () =>
+    (
+      await readJson<{ data: { queued: number; already_queued: number } }>(
+        await f.call("POST", kept + "/reingest"),
+      )
+    ).data;
+  const first = await queue();
+  await f.wait(() => f.s3.calls.includes(get));
+  const second = await queue();
+  f.s3.errors.delete(get);
+  f.s3.release(get);
+  expect(first).toMatchObject({ queued: 2, already_queued: 0 });
+  expect(second).toMatchObject({ queued: 0, already_queued: 2 });
+  await f.wait(async () => (await progress()).waiting === 0);
+  expect(await progress()).toMatchObject({
+    repaired: 1,
+    failed: 1,
+    skipped: 0,
+    reasons: [expect.stringContaining("S3")],
+  });
+  f.s3.errors.clear();
+  await f.restart();
+  expect(await progress()).toMatchObject({ repaired: 1, failed: 1 });
+  expect(await queue()).toMatchObject({ queued: 2, already_queued: 0 });
+  await f.wait(async () => (await progress()).waiting === 0);
+  await f.set("s3_keep_days", 0);
+  await f.wait(async () => (await records()).length === 0);
+  expect(await progress()).toMatchObject({ repaired: 2, failed: 0, waiting: 0, reasons: [] });
+});
+
+test("a missing attachment with a missing original can be repaired after the original returns", async () => {
+  await start(true, withAttachment);
+  await loseAttachment("main");
+  f.s3.objects.delete("inbound/notice");
+  expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+  await f.wait(async () => (await records()).length === 0);
+  expect((await waiting())[0]?.reason).toContain("Repair mail from S3");
+  expect(await progress()).toMatchObject({
+    failed: 1,
+    waiting: 0,
+    reasons: [expect.stringContaining("missing from S3")],
+  });
+  f.s3.put("notice", withAttachment);
+  expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+  await f.wait(async () => (await progress()).waiting === 0);
+  expect(await progress()).toMatchObject({ repaired: 1, failed: 0 });
+  const store = f.project();
+  try {
+    const uuid = store.thread(store.unread(1).threads[0]!.uuid)!.messages[0]!.uuid;
+    expect(
+      await new Response(store.attachment(store.attachments(uuid)[0]!.uuid).stream).text(),
+    ).toBe("proof");
+  } finally {
+    store.db.close();
+  }
+});
+
 test("an unreadable mailbox file at expiry reports a read failure until verification succeeds", async () => {
   await start(true);
   const path = join(files("main"), readdirSync(files("main"))[0]!);
   chmodSync(path, 0);
   try {
     await f.set("s3_keep_days", 0);
-    await f.wait(async () => (await waiting()).length > 0);
+    await f.wait(async () => (await waitingList()).length > 0);
     expect((await waiting())[0]?.reason).toContain("mailbox file");
     expect((await records())[0]?.repair).toMatchObject({ status: "failed", failed: 1 });
     f.clock.advance(1440 * minute);
@@ -474,6 +565,8 @@ test("rechecking a missing original refuses changed bytes and respects dismissal
   await f.wait(async () => (await records())[0]?.repair?.status === "failed");
   const [issue] = await waiting();
   expect(issue?.reason).toContain("changed");
+  expect(issue?.reason).not.toContain("Retrying");
+  expect(issue?.reason).toContain("Repair mail from S3");
   expect(readdirSync(files("main"))).toEqual([]);
   expect((await f.call("DELETE", "/api/instance/inbox/waiting/" + issue!.id)).status).toBe(204);
   f.s3.put("notice", raw);
@@ -611,6 +704,7 @@ test("expiry reports a failed recovery in kept and waiting until the copy is saf
   await release("main");
   f.clock.advance(2 * minute);
   await check();
+  await f.wait(async () => (await waitingList()).length === 0);
   expect(await waiting()).toEqual([]);
 });
 

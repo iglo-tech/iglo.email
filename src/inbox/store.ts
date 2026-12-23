@@ -623,7 +623,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       ),
     );
   }
-  copyState(checks: RawChecks, mailbox: string, digest: string, expected?: string) {
+  copyState(
+    checks: RawChecks,
+    mailbox: string,
+    digest: string,
+    expected?: string,
+    checkAttachments = false,
+  ) {
     const box = this.one<{ id: bigint }>("SELECT id FROM inbox_mailboxes WHERE uuid=?", mailbox);
     if (!box) {
       return { kind: "mailbox_deleted", stored: true } as const;
@@ -633,12 +639,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     }
     const key = "sha256:" + digest;
     const row = this.one<{
+      id: bigint;
       uuid: string;
       source: string;
       raw_file: string | null;
       raw_file_sha256: string | null;
     }>(
-      `SELECT m.uuid,m.raw_file,m.raw_file_sha256,(SELECT source_key FROM inbox_replays WHERE message_id=m.id ORDER BY rowid LIMIT 1) source
+      `SELECT m.id,m.uuid,m.raw_file,m.raw_file_sha256,(SELECT source_key FROM inbox_replays WHERE message_id=m.id ORDER BY rowid LIMIT 1) source
        FROM inbox_replays r JOIN inbox_messages m ON m.id=r.message_id
        WHERE r.mailbox_id=? AND r.source_key IN (?,?) ORDER BY m.uuid=? DESC LIMIT 1`,
       box.id,
@@ -650,6 +657,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       return { kind: "missing", stored: false } as const;
     }
     const kind = row.source === key || row.source === "verdict:" + key ? "present" : "duplicate";
+    if (
+      checkAttachments &&
+      kind === "present" &&
+      this.parts(row.id).some((part) => !this.files.present(part.file))
+    ) {
+      return { kind, uuid: row.uuid, stored: false } as const;
+    }
     return {
       kind,
       uuid: row.uuid,
