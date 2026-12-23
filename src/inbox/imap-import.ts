@@ -356,8 +356,38 @@ async function listUids(client: ImapFlow, start: number, upper: number, count: n
 }
 
 async function gone(client: ImapFlow, clock: Clock, uid: number) {
-  const ids = await timed(client, clock, () => client.search({ uid: String(uid) }, { uid: true }));
-  return ids && ids.length === 0;
+  const box = client.mailbox;
+  if (!box || !client.usable) {
+    throw metadataFailure;
+  }
+  if (box.exists === 0) {
+    return true;
+  }
+  const ids = await timed(client, clock, () =>
+    client.search({ uid: String(uid) }, { uid: true, strict: true }),
+  );
+  if (ids) {
+    return ids.length === 0;
+  }
+  // SEARCH refused. UIDs increase with sequence number, so probe only the possible interval.
+  let low = 1,
+    high = Math.min(uid, box.exists);
+  while (low <= high) {
+    const seq = Math.floor((low + high) / 2);
+    const row = await timed(client, clock, () => client.fetchOne(String(seq), fields));
+    if (!row || row.seq !== seq || !row.uid || !client.usable) {
+      throw metadataFailure;
+    }
+    if (row.uid === uid) {
+      return false;
+    }
+    if (row.uid < uid) {
+      low = seq + 1;
+    } else {
+      high = seq - 1;
+    }
+  }
+  return true;
 }
 
 // A collision only evicts a cache entry. Full IDs must match to skip a source.
@@ -509,7 +539,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
     lastUid = 0,
     retries = 0,
     validity: bigint | undefined;
-  function finishUid(uid: number, outcome: string) {
+  function finishUid(uid: number, outcome: string, absentAtOpen = false) {
     const progress = must(state.folders[index], "progress");
     const vanished = outcome === "Gone at source";
     const settled = outcome === "imported" || outcome === "duplicates";
@@ -527,7 +557,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
       }
     }
     let processed = progress.processed + Number(!vanished);
-    if (vanished && prior) {
+    if (vanished && absentAtOpen) {
       const excess = excessRetries.get(index) ?? 0;
       if (excess) {
         excessRetries.set(index, excess - 1);
@@ -539,7 +569,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
     const updated = {
       ...progress,
       processed,
-      total: Math.max((progress.total ?? 0) - Number(vanished && !prior), processed),
+      total: Math.max((progress.total ?? 0) - Number(vanished && !absentAtOpen), processed),
     };
     state.folders[index] =
       outcome === "skipped" ? { ...updated, skipped: (progress.skipped ?? 0) + 1 } : updated;
@@ -753,7 +783,15 @@ export async function importImap(input: ImapImportInput, options: Options) {
               options,
               shifted,
             );
-            finishUid(active, outcome);
+            // New arrivals can hide a deletion in EXISTS. Check the last position in our snapshot.
+            const size = state.folders[index]?.total ?? 0;
+            const absentAtOpen =
+              outcome === "Gone at source" &&
+              box.exists >= size &&
+              (!size ||
+                (box.uidNext && box.uidNext <= upper + 1) ||
+                (await timed(connection, clock, () => sequenceUid(connection, size))) <= upper);
+            finishUid(active, outcome, absentAtOpen);
             active = 0;
           }
           nextFolder();
