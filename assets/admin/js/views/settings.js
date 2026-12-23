@@ -31,7 +31,7 @@ const smtpTemplates = {
 // Settings edited as one entry per line.
 const lineKeys = [
   'app.from_email', 'privacy.domain_blocklist', 'privacy.domain_allowlist',
-  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns',
+  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns',
   'sources.private_hosts', 'validation.disposable_lists', 'validation.known_providers',
   'validation.dns_servers',
 ];
@@ -231,6 +231,39 @@ function component() {
       }
     },
 
+    inboxCheck: '',
+    inboxEnabled: false,
+    inboxRepair: '',
+    async repairInbox() {
+      this.inboxRepair = 'Requesting repair…';
+      try {
+        const { queued } = await api('settings.repairInbox', '/instance/inbox/kept/reingest', 'POST', {});
+        this.inboxRepair = queued
+          ? `Queued ${queued === 1 ? '1 message' : `${queued} messages`} for repair. You can leave this page.`
+          : 'No messages are available for repair right now.';
+      } catch (err) {
+        this.inboxRepair = err.message;
+      }
+    },
+    inboxRevision: 0,
+    clearInboxCheck() {
+      this.inboxRevision++;
+      this.inboxCheck = '';
+    },
+    async doInboxCheck() {
+      const revision = this.inboxRevision;
+      let result;
+      this.inboxCheck = 'Checking the saved S3 settings…';
+      try {
+        result = await api('settings.checkInbox', '/instance/inbox/check', 'POST', {});
+      } catch (err) {
+        result = err.message;
+      }
+      if (revision === this.inboxRevision) {
+        this.inboxCheck = result;
+      }
+    },
+
     async doSESCheck() {
       this.sesCheck = null;
       try {
@@ -240,9 +273,15 @@ function component() {
       }
     },
 
+    async loadForm() {
+      this.clearInboxCheck();
+      this.form = normalize(await read(base));
+      this.inboxEnabled = this.form['inbox.enabled'] === true;
+    },
+
     async init() {
       try {
-        this.form = normalize(await read(base));
+        await this.loadForm();
         this.$nextTick(() => this.buildSearchIndex());
       } catch (e) {
         this.error = e.message;
@@ -571,6 +610,7 @@ function component() {
       secret(form, 'upload.s3.aws_secret_access_key', 's3');
       secret(form, 'bounce.sendgrid_key', 'sendgrid');
       secret(form, 'ses.api_secret_access_key', 'ses');
+      secret(form, 'inbox.s3_secret_key', 'inbox S3');
       secret(form, 'source.password', 'source');
       secret(form['bounce.azure'], 'shared_secret', 'azure shared secret');
       secret(form['security.captcha']?.hcaptcha, 'secret', 'captcha');
@@ -629,7 +669,7 @@ function component() {
       this.smtpTestItem = null;
       u.toast(i18n.ts('globals.messages.updated', { name: i18n.t('globals.terms.settings') }), 'success');
       try {
-        this.form = normalize(await read(base));
+        await this.loadForm();
       } catch (e) {
         this.error = e.message;
       }

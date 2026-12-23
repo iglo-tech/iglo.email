@@ -1,0 +1,867 @@
+import type { App } from "@/app";
+import { writeTransaction } from "@/db/transaction";
+import { untag } from "@/inbox/mime";
+import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
+import type { Delivery, ParserSlot } from "@/inbox/deliver";
+import { MailboxReadError, RawChecks } from "@/inbox/files";
+import type { RoutedInbox } from "@/inbox/project";
+import type { PushPayload } from "@/inbox/types";
+import { UnsafeObjectError } from "@/intake/adapter";
+import type { Transport } from "@/intake/adapter";
+import { objectId, sweepHeaders } from "@/intake/ses";
+import { minute, routing, storedVerdicts } from "@/intake/store";
+import type { IntakeStore, Row } from "@/intake/store";
+import { createLoop } from "@/loops/loop";
+import { HttpError } from "@/server/response";
+import type { Settings } from "@/settings/validate";
+
+function destination(projects: Array<RoutedInbox>, address: string) {
+  let fallback;
+  for (const project of projects) {
+    const match = project.mailboxFor(address);
+    if (!match) {
+      continue;
+    }
+    const target = { project, ...match };
+    if (match.address === address && !match.catchAll) {
+      return target;
+    }
+    if (!fallback || fallback.catchAll) {
+      fallback = target;
+    }
+  }
+  return fallback;
+}
+
+function* candidates(envelope: Array<string>, visible: Array<string>) {
+  yield* envelope;
+  yield* visible;
+}
+
+function lookup(all: Array<RoutedInbox>, count: number) {
+  const routes =
+    count > 1 ? all.map((project) => ({ ...project, mailboxFor: project.mailboxLookup() })) : all;
+  return (address: string) => destination(routes, address);
+}
+
+function routingKeys(address: string) {
+  const base = untag(address);
+  const domain = address.slice(address.lastIndexOf("@") + 1);
+  return (base === address ? [address, domain] : [address, base, domain]).map((key) =>
+    Bun.SHA256.hash(key, "hex"),
+  );
+}
+
+function wantedCopy(row: Row, route: ReturnType<typeof routing>) {
+  const signed = row.source === "sns" ? new Set(route.envelope) : null;
+  return (copy: (typeof route.copies)[number]) =>
+    !signed || copy.served.some((address) => signed.has(address));
+}
+
+function yieldToServer() {
+  return new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+function payload(
+  projects: Array<RoutedInbox>,
+  slug: string,
+  delivery: Delivery,
+): PushPayload | null {
+  const { message, thread, push } = delivery;
+  if (!push) {
+    return null;
+  }
+  return {
+    id: message,
+    title: push.from.name || push.from.address,
+    body: [push.subject, push.snippet].filter(Boolean).join(" — ").slice(0, 300),
+    url: `/inbox/${slug}/t/${thread}`,
+    tag: message,
+    badge: projects.reduce((n, p) => n + p.unread(0).unread, 0),
+  };
+}
+
+class Repair {
+  repaired = 0;
+  delivered = 0;
+  skipped = 0;
+  failed = 0;
+  reasons: Array<string> = [];
+  record(kind: "failed" | "skipped", reason: string) {
+    this[kind]++;
+    if (!this.reasons.includes(reason)) {
+      this.reasons.push(reason);
+    }
+  }
+}
+
+class DamagedDuplicateError extends Error {
+  constructor() {
+    super(
+      "The mailbox copy is missing or damaged and S3 holds a different original. Restore the mailbox file from a backup.",
+    );
+  }
+}
+
+async function checkedCopy(
+  checks: RawChecks,
+  project: RoutedInbox,
+  mailbox: string,
+  digest: string,
+  expected?: string,
+) {
+  let state = project.copyState(checks, mailbox, digest, expected);
+  if ("verify" in state) {
+    await state.verify();
+    state = project.copyState(checks, mailbox, digest, expected);
+  }
+  if (state.kind === "duplicate" && !state.stored) {
+    throw new DamagedDuplicateError();
+  }
+  return state;
+}
+
+export function intakeLoops(options: {
+  app: App;
+  store: IntakeStore;
+  parser: ParserSlot;
+  projects: () => Array<RoutedInbox>;
+  projectDeleted: (slug: string) => boolean;
+  active: () => boolean;
+  settings: () => Settings;
+  storage: () => Transport;
+  attention: (line: string) => void;
+}) {
+  const { app, store, projects, active, settings, storage, attention } = options;
+  const { db, clock, logger } = app;
+  let running: Promise<boolean> | undefined;
+  const keepDays = () => Number(settings()["inbox.s3_keep_days"]);
+  let nextSweep = 0;
+  let configuration = 0;
+
+  function readHeaders(raw: Uint8Array) {
+    return options.parser.run(false, async () => {
+      const { from, subject } = await parseInChild(raw.slice(0, 256 * 1024), clock);
+      return { from, subject };
+    });
+  }
+
+  function ownershipReview(since: string, discovered: string, single?: string) {
+    const digests = single ? routingKeys(single) : undefined;
+    const released = new Set(store.retiredSince(since));
+    const assigned = new Map<string, string>();
+    for (const project of projects()) {
+      for (const { digest, assigned_at, released_at } of project.routingHistory(since, digests)) {
+        if (released_at && released_at >= since) {
+          released.add(digest);
+        }
+        if (assigned_at) {
+          assigned.set(digest, assigned_at);
+        }
+      }
+    }
+    return (address: string) => {
+      let first: string | undefined;
+      for (const digest of digests ?? routingKeys(address)) {
+        if (released.has(digest)) {
+          return true;
+        }
+        const start = assigned.get(digest);
+        if (!start) {
+          continue;
+        }
+        // A continuously owned exact address masks the base and catch-all. A newly
+        // assigned address may have displaced a fallback that owned it earlier.
+        if (start < since) {
+          return first !== undefined;
+        }
+        if (start < discovered || (first && start < first)) {
+          return true;
+        }
+        first ??= start;
+      }
+      return false;
+    };
+  }
+
+  async function groupRecipients(
+    check: () => void,
+    envelope: Array<string>,
+    visible: Array<string>,
+    review: Set<string>,
+    approved: Set<string>,
+    changed: ReturnType<typeof ownershipReview> | null,
+  ) {
+    const find = lookup(projects(), envelope.length + visible.length);
+    const groups = new Map<string, { first: string; addresses: Set<string> }>();
+    // A previous owner makes a visible address local even while it has no mailbox.
+    const required = new Set(envelope);
+    let scanned = 0;
+    for (const address of candidates(envelope, visible)) {
+      if (++scanned % 1024 === 0) {
+        await yieldToServer();
+        check();
+      }
+      if (!address) {
+        continue;
+      }
+      const target = find(address);
+      if (changed?.(address)) {
+        review.add(address);
+      }
+      if (target && approved.has(address)) {
+        review.delete(address);
+      }
+      if (review.has(address)) {
+        required.add(address);
+        continue;
+      }
+      if (!target) {
+        continue;
+      }
+      required.add(address);
+      const group = groups.get(target.mailbox);
+      if (group) {
+        group.addresses.add(address);
+      } else {
+        groups.set(target.mailbox, { first: address, addresses: new Set([address]) });
+      }
+    }
+    return { groups, remaining: [...required] };
+  }
+
+  async function deliver(
+    row: Row,
+    raw: Uint8Array,
+    checks: RawChecks,
+    repair?: Repair,
+    manual = false,
+  ) {
+    const version = configuration;
+    const check = () => {
+      if (!active() || version !== configuration || !store.current(row)) {
+        throw new Error("Intake changed");
+      }
+    };
+    check();
+    const route = routing(row);
+    const digest = Bun.SHA256.hash(raw, "hex");
+    if (
+      (repair && (!route.hash || !route.copies.length)) ||
+      (route.hash && route.hash !== digest)
+    ) {
+      throw new Error("Missing delivery record or changed original");
+    }
+    const expiry = repair && row.repair !== "queued";
+    const served = new Set(route.copies.flatMap((copy) => copy.served));
+    let verdicts = storedVerdicts(row);
+    let headers;
+    let visible: Array<string> = [];
+    if (row.source === "sweep" && (!expiry || route.scanPending)) {
+      const ses = sweepHeaders(raw);
+      verdicts = ses.verdicts;
+      if (repair || !route.remaining.length) {
+        headers = await options.parser.run(false, () => parseRoutingHeaders(ses.headers, clock));
+        if (headers.failed || !headers.visibleRecipients) {
+          return null;
+        }
+        route.envelope = ses.recipients;
+        route.remaining = [...new Set([...route.remaining, ...ses.recipients])];
+        visible = headers.visibleRecipients.filter((address) => !served.has(address));
+      }
+    }
+    const required = route.remaining.filter((address) => !served.has(address));
+    const { sweptAt } = route;
+    const review = new Set(route.review);
+    const approved = new Set(manual ? route.review : []);
+    const single = required.length + visible.length === 1 ? (required[0] ?? visible[0]) : undefined;
+    const { groups, remaining } = await groupRecipients(
+      check,
+      required,
+      visible,
+      review,
+      approved,
+      sweptAt && (required.length || visible.length)
+        ? ownershipReview(row.received_at, sweptAt, single)
+        : null,
+    );
+    route.review = [...review];
+    route.remaining = remaining;
+    if (repair && (remaining.length || route.scanPending)) {
+      check();
+      route.scanPending = false;
+      store.saveRepairProgress(row, route);
+    }
+    const copies = new Map(route.copies.map((copy) => [copy.mailbox, copy]));
+    const mailboxes = new Set(groups.keys());
+    if (repair) {
+      const wanted = wantedCopy(row, route);
+      for (const copy of route.copies) {
+        if (wanted(copy)) {
+          mailboxes.add(copy.mailbox);
+        } else {
+          repair.record("skipped", "Outside the signed envelope.");
+        }
+      }
+    }
+    let failure = "";
+    for (const mailbox of mailboxes) {
+      await yieldToServer();
+      check();
+      const group = groups.get(mailbox);
+      const target = group && destination(projects(), group.first);
+      const prior = copies.get(mailbox);
+      let copy = prior;
+      const project = prior ? projects().find((p) => p.slug === prior.project) : target?.project;
+      if (!project && prior && options.projectDeleted(prior.project)) {
+        repair?.record("skipped", "Project deleted.");
+        continue;
+      }
+      if (!project || (group && target?.mailbox !== mailbox)) {
+        failure ||= "Retrying";
+        repair?.record("failed", project ? "Recipient changed." : "Project unavailable.");
+        continue;
+      }
+      store.matched(row);
+      let push = null;
+      try {
+        const state = await checkedCopy(checks, project, mailbox, digest, copy?.message);
+        check();
+        let message = "uuid" in state ? state.uuid : (copy?.message ?? "");
+        if (state.kind === "deleted" || state.kind === "mailbox_deleted") {
+          repair?.record(
+            "skipped",
+            state.kind === "deleted" ? "Permanently deleted copy." : "Mailbox deleted.",
+          );
+        } else if (repair && state.kind === "duplicate") {
+          repair.record("skipped", "Duplicate of another original.");
+        } else if (!state.stored || !copy || (repair && (!expiry || copy.repairFailed))) {
+          const existing =
+            state.kind === "present" && (repair || !state.stored) ? state.uuid : undefined;
+          const delivery = await project.deliver(raw, {
+            mailbox,
+            sourceDigest: digest,
+            swept: row.source === "sweep",
+            ...(existing
+              ? { repair: existing }
+              : { deliveredTo: target?.address ?? copy?.served[0] ?? "" }),
+            receivedAt: new Date(row.received_at),
+            verdicts,
+            beforeCommit() {
+              check();
+              if (
+                group &&
+                sweptAt &&
+                !approved.has(group.first) &&
+                ownershipReview(row.received_at, sweptAt, group.first)(group.first)
+              ) {
+                throw new Error("Address ownership changed");
+              }
+              if (group && destination(projects(), group.first)?.mailbox !== mailbox) {
+                throw new Error("Recipient changed");
+              }
+              if (project.copyState(checks, mailbox, digest, existing).kind === "deleted") {
+                throw new Error("Copy was deleted during delivery");
+              }
+            },
+          });
+          message = delivery.message;
+          if (!(await checkedCopy(checks, project, mailbox, digest, message)).stored) {
+            throw new Error("Missing mailbox source");
+          }
+          if (repair) {
+            if (existing && existing === copy?.message) {
+              repair.repaired++;
+            } else {
+              repair.delivered++;
+            }
+          } else {
+            push = payload(projects(), project.slug, delivery);
+          }
+        }
+        if (!copy) {
+          copy = { mailbox, project: project.slug, message, served: [] };
+          route.copies.push(copy);
+        } else if (message !== copy.message || copy.repairFailed) {
+          copy.message = message;
+          delete copy.repairFailed;
+          if (!group) {
+            store.saveRepairProgress(row, route);
+          }
+        }
+      } catch (error) {
+        check();
+        if (error instanceof DamagedDuplicateError || error instanceof MailboxReadError) {
+          failure = error.message + " Retrying.";
+          repair?.record("failed", error.message);
+        } else {
+          failure ||= "Retrying";
+          repair?.record(
+            "failed",
+            "Could not commit the mailbox copy. Check project holds and storage.",
+          );
+        }
+        continue;
+      }
+      if (!group) {
+        continue;
+      }
+      // An alias can move while the project parses and writes its copy.
+      const owner = lookup(projects(), group.addresses.size);
+      let regroup = false;
+      for (const address of group.addresses) {
+        if (owner(address)?.mailbox === mailbox) {
+          copy.served.push(address);
+          served.add(address);
+        } else {
+          regroup = true;
+        }
+      }
+      route.remaining = route.remaining.filter((address) => !served.has(address));
+      if (repair) {
+        check();
+        store.saveRepairProgress(row, route);
+        if (regroup) {
+          repair.record("failed", "Recipient changed.");
+        }
+        continue;
+      }
+      route.hash = digest;
+      const notification = push ? { slug: project.slug, push } : null;
+      if (!store.record(row, route, notification, regroup, keepDays() > 0, verdicts)) {
+        return false;
+      }
+    }
+    if (repair) {
+      check();
+      if (review.size || (!failure && route.remaining.length)) {
+        headers ??= await readHeaders(raw);
+        check();
+        store.hold(row, route, headers.from, headers.subject, false, repair);
+      }
+      return true;
+    }
+    if (failure) {
+      check();
+      store.retry(row, false, failure);
+      return false;
+    }
+    if (route.remaining.length || !route.copies.length) {
+      headers ??= await readHeaders(raw);
+      if (store.current(row)) {
+        const ready = route.remaining
+          .filter((a) => !review.has(a))
+          .some(lookup(projects(), route.remaining.length));
+        store.hold(row, route, headers.from, headers.subject, ready);
+      }
+      return false;
+    }
+    if (!groups.size) {
+      // The signed envelope may have left only recipients already served by a sweep.
+      route.hash = digest;
+      return store.record(row, route, null, false, keepDays() > 0, verdicts);
+    }
+    return true;
+  }
+
+  function transport(row: Row) {
+    const current = settings();
+    if (
+      !active() ||
+      row.bucket !== current["inbox.s3_bucket"] ||
+      objectId(row.object_key, String(current["inbox.s3_prefix"])) !== row.ses_id
+    ) {
+      throw new Error("Intake configuration changed");
+    }
+    return storage();
+  }
+
+  function needsRecovery(
+    row: Row,
+    checks: RawChecks,
+    {
+      pending,
+      originalMissing,
+    }: {
+      pending?: Array<() => Promise<void>>;
+      originalMissing?: boolean;
+    } = {},
+  ) {
+    if (row.discarded && row.recipients_json === "[]") {
+      return false;
+    }
+    const route = routing(row);
+    if (!route.hash || !route.copies.length) {
+      throw new Error("Incomplete delivery record");
+    }
+    if (route.remaining.length || (!originalMissing && route.scanPending)) {
+      return true;
+    }
+    const served = new Set(route.copies.flatMap((copy) => copy.served));
+    if (route.envelope.some((a) => !served.has(a))) {
+      throw new Error("Unserved envelope recipient");
+    }
+    const wanted = wantedCopy(row, route);
+    const live = projects();
+    for (const copy of route.copies) {
+      if (!wanted(copy)) {
+        continue;
+      }
+      const project = live.find((p) => p.slug === copy.project);
+      if (!project) {
+        if (options.projectDeleted(copy.project)) {
+          continue;
+        }
+        throw new Error("Project unavailable");
+      }
+      const state = project.copyState(checks, copy.mailbox, route.hash, copy.message);
+      if (!originalMissing && state.kind === "present" && copy.repairFailed) {
+        return true;
+      }
+      if (!state.stored) {
+        if (pending && "verify" in state) {
+          pending.push(state.verify);
+        } else {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async function settleMissingOriginal(row: Row, checks: RawChecks) {
+    // A requested reparse cannot run without S3. Check what is actually on disk.
+    const version = configuration;
+    let complete = false;
+    try {
+      const pending: Array<() => Promise<void>> = [];
+      if (!needsRecovery(row, checks, { pending, originalMissing: true })) {
+        for (const verify of pending) {
+          await verify();
+        }
+        complete = !needsRecovery(row, checks, { originalMissing: true });
+      }
+    } catch {
+      // An unreadable project or file needs the same operator attention as a missing copy.
+    }
+    if (!active() || configuration !== version) {
+      throw new Error("Intake changed");
+    }
+    if (store.current(row)) {
+      if (complete) {
+        store.done(row);
+      } else {
+        store.missingOriginal(row);
+      }
+    }
+  }
+
+  async function repairCopies(row: Row, checks: RawChecks) {
+    const report = new Repair();
+    const version = configuration;
+    const route = routing(row);
+    const { copies } = route;
+    if (
+      !route.remaining.length &&
+      !route.scanPending &&
+      copies.length &&
+      copies.every((copy) => options.projectDeleted(copy.project))
+    ) {
+      for (const _copy of copies) {
+        report.record("skipped", "Project deleted.");
+      }
+      return report;
+    }
+    if (row.repair === "queued") {
+      // An explicit repair also owes the parsed body and attachments, even with intact raw mail.
+      const wanted = wantedCopy(row, route);
+      for (const copy of copies) {
+        if (wanted(copy)) {
+          copy.repairFailed = true;
+        }
+      }
+      if (row.source === "sweep") {
+        route.scanPending = true;
+      }
+      store.saveRepairProgress(row, route);
+    }
+    let missing = false;
+    let reason = "Could not read the original from S3. Check the connection.";
+    try {
+      const raw = await transport(row).read(row.object_key);
+      if (!raw) {
+        missing = true;
+      } else if (active() && configuration === version && store.current(row)) {
+        reason = "The original changed or its delivery record is incomplete.";
+        if (!(await deliver(row, raw, checks, report))) {
+          report.record("failed", "Could not read the original recipients.");
+        }
+      }
+    } catch {
+      report.record("failed", reason);
+    }
+    if (!active() || configuration !== version) {
+      throw new Error("Intake changed");
+    }
+    if (missing && store.current(row)) {
+      await settleMissingOriginal(row, checks);
+      return null;
+    }
+    return report;
+  }
+
+  async function process(row: Row, manual: boolean) {
+    const version = configuration;
+    const checks = new RawChecks();
+    let delivered = row.state === "delivered" || row.state === "kept";
+    try {
+      if (row.state === "kept" && row.repair === "queued") {
+        const result = await repairCopies(row, checks);
+        if (result && store.current(row)) {
+          store.finishRepair(row, result);
+        }
+        return true;
+      }
+      if (row.state === "unrouted") {
+        const { remaining, review } = routing(row);
+        const blocked = new Set(manual ? [] : review);
+        if (remaining.filter((a) => !blocked.has(a)).some(lookup(projects(), remaining.length))) {
+          store.matched(row);
+        } else if (!manual && remaining.length) {
+          store.park(row);
+          return false;
+        }
+      }
+      if (!delivered) {
+        const raw = await transport(row).read(row.object_key);
+        if (!store.current(row)) {
+          return false;
+        }
+        if (!raw) {
+          store.missing(row);
+          return false;
+        }
+        const result = await deliver(row, raw, checks, undefined, manual);
+        if (result === null) {
+          if (store.current(row)) {
+            store.matched(row);
+            store.retry(row, version !== configuration, "Could not read all recipients. Retrying.");
+          }
+          return false;
+        }
+        delivered = result;
+        if (!delivered || row.state === "kept") {
+          return delivered;
+        }
+      }
+      let finished = store.finished(row, keepDays());
+      if (!finished) {
+        return delivered;
+      }
+      const pending: Array<() => Promise<void>> = [];
+      let recover = needsRecovery(finished, checks, { pending });
+      if (!recover && pending.length) {
+        for (const verify of pending) {
+          await verify();
+        }
+        finished = store.finished(row, keepDays());
+        if (!finished) {
+          return delivered;
+        }
+        recover = needsRecovery(finished, checks);
+      }
+      if (recover) {
+        const report = await repairCopies(finished, checks);
+        if (!report) {
+          return false;
+        }
+        finished = store.finished(row, keepDays());
+        if (!finished) {
+          return delivered;
+        }
+        if (!report.failed && needsRecovery(finished, checks)) {
+          report.record("failed", "Could not verify the stored mailbox copy.");
+        }
+        if (report.failed) {
+          if (finished.error !== "repair") {
+            attention(
+              `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
+            );
+          }
+          store.retry(finished, false, "repair", report);
+          return false;
+        }
+        store.recovered(finished, report);
+      } else if (finished.error === "repair") {
+        store.recovered(finished, new Repair());
+      }
+      try {
+        await transport(row).remove(row.object_key);
+      } catch (error) {
+        if (active() && (!["delivered", "kept"].includes(row.state) || row.error !== "Retrying")) {
+          attention(
+            `SES ${row.ses_id} could not be deleted from S3. Check s3:DeleteObject. Retrying.`,
+          );
+        }
+        throw error;
+      }
+      store.done(row);
+    } catch (error) {
+      try {
+        if (!store.leased(row)) {
+          return false;
+        }
+        if (error instanceof UnsafeObjectError) {
+          store.unsafe(row, error);
+        } else if (error instanceof MailboxReadError) {
+          const report = new Repair();
+          report.record("failed", error.message);
+          if (row.error !== "repair") {
+            attention(`SES ${row.ses_id} stays in S3. ${error.message}`);
+          }
+          store.retry(row, false, "repair", report);
+        } else {
+          store.retry(row, version !== configuration);
+        }
+      } catch {
+        attention(`SES ${row.ses_id} could not record a retry. The lease will expire.`);
+      }
+    }
+    return delivered;
+  }
+  function run(id: bigint, manual: boolean) {
+    if (running) {
+      throw new HttpError(409, "An inbound message is being processed. Try again shortly.");
+    }
+    const row = store.claim(id, manual);
+    if (!row) {
+      throw new HttpError(409, "The message is no longer waiting or is being processed.");
+    }
+    running = process(row, manual).finally(() => {
+      running = undefined;
+      delivery.wake();
+    });
+    return running;
+  }
+  const base = { db, clock, logger, batchSize: 1, leaseMs: 2 * minute };
+  const delivery = createLoop({
+    ...base,
+    intervalMs: minute,
+    claim(now) {
+      if (running || !active()) {
+        return [];
+      }
+      const row = store.due(now.toISOString(), keepDays());
+      return row ? [row.id] : [];
+    },
+    async process(id: bigint) {
+      try {
+        await run(id, false);
+      } catch {
+        attention("Could not claim inbound mail. Retrying.");
+        try {
+          store.deferClaim(id);
+        } catch {
+          await clock.sleep(1000, stop.signal).catch(() => {});
+        }
+      }
+    },
+  });
+  const stop = new AbortController();
+  const sweep = createLoop({
+    ...base,
+    intervalMs: 5 * minute,
+    claim(now) {
+      if (!active() || now.getTime() < nextSweep) {
+        return [];
+      }
+      nextSweep = now.getTime() + 5 * minute;
+      return [now.getTime()];
+    },
+    async process(now: number) {
+      try {
+        store.maintain(keepDays());
+        const current = settings();
+        const bucket = String(current["inbox.s3_bucket"]);
+        const prefix = String(current["inbox.s3_prefix"]);
+        const client = storage();
+        let token;
+        do {
+          const page = await client.list(token);
+          if (
+            !active() ||
+            settings()["inbox.s3_bucket"] !== bucket ||
+            settings()["inbox.s3_prefix"] !== prefix
+          ) {
+            return;
+          }
+          writeTransaction(db, () => {
+            for (const { key, modified } of page.objects) {
+              const id = objectId(key, prefix);
+              if (id && modified.getTime() < now - 70 * minute) {
+                store.insert(
+                  { id, key, bucket, received: modified, recipients: [], verdicts: {} },
+                  "sweep",
+                );
+              }
+            }
+          });
+          delivery.wake();
+          token = page.next;
+        } while (token && active());
+        if (!token && active() && current === settings()) {
+          store.swept();
+        }
+      } catch {
+        if (active()) {
+          attention("Could not sweep the S3 inbox. Check the connection in instance settings.");
+          try {
+            store.sweepFailed();
+          } catch {
+            attention("Could not record the S3 listing failure.");
+          }
+        }
+      }
+    },
+  });
+  return {
+    wake: () => delivery.wake(),
+    addressesChanged() {
+      store.addressesChanged();
+      delivery.wake();
+    },
+    retry: (id: bigint) => run(id, true),
+    discard(id: bigint) {
+      const discarded = store.discard(id, (addresses) =>
+        addresses.some(lookup(projects(), addresses.length)),
+      );
+      delivery.wake();
+      return discarded;
+    },
+    configure() {
+      configuration++;
+      store.configure();
+      nextSweep = 0;
+      sweep.wake();
+      delivery.wake();
+    },
+    start(fail: (error: unknown) => void) {
+      try {
+        store.configure();
+        store.recover();
+      } catch {
+        attention("Could not reschedule interrupted inbox deliveries. Their leases will expire.");
+      }
+      for (const loop of [delivery, sweep]) {
+        void loop.done.catch(fail);
+        loop.start();
+      }
+    },
+    async stop() {
+      stop.abort();
+      await Promise.all([delivery.stop(), sweep.stop(), running]);
+    },
+  };
+}

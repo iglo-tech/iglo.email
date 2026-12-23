@@ -89,6 +89,14 @@ function changed(list: number): Record<string, Record<string, unknown>> {
     },
     instance: {
       "messaging.max_send_rate": 5,
+      "inbox.enabled": true,
+      "inbox.ses_topic_arns": ["arn:aws:sns:eu-west-1:123456789012:inbox"],
+      "inbox.s3_bucket": "example-mail",
+      "inbox.s3_prefix": "incoming/",
+      "inbox.s3_keep_days": 30,
+      "inbox.s3_region": "eu-west-1",
+      "inbox.s3_access_key": "AKIASYNTHETIC0000000",
+      "inbox.s3_secret_key": "synthetic-inbox-secret",
       "ses.api_region": "eu-west-1",
       "ses.api_access_key_id": "AKIASYNTHETIC0000000",
       "ses.api_secret_access_key": "synthetic-ses-secret",
@@ -157,4 +165,28 @@ test("a full PUT without the native keys, as a listmonk client sends it, keeps e
       expect(after[BLANKED]).toBe(set[BLANKED]);
     }
   }
+});
+
+test("inbox AWS settings mask the secret on a round trip and refuse invalid changes atomically", async () => {
+  const path = "/api/instance/settings";
+  const before = await read(path);
+  expect(before["inbox.enabled"]).toBe(false);
+  await write(path, { ...before, ...changed(1).instance });
+  const saved = await read(path);
+  expect(saved["inbox.s3_secret_key"]).toMatch(/^•+$/);
+  await write(path, saved);
+  for (const [key, value] of Object.entries({
+    "inbox.s3_bucket": "bad/bucket",
+    "inbox.s3_access_key": "bad",
+    "inbox.s3_secret_key": "bad",
+    "inbox.s3_region": "wrong",
+    "inbox.ses_topic_arns": ["invalid"],
+    "inbox.s3_prefix": "../",
+    "inbox.s3_keep_days": -1,
+  })) {
+    const answer = await api(f, cookie, path, "PUT", { ...saved, [key]: value });
+    expect(answer.status, key).toBe(400);
+    expect(await answer.text()).not.toContain("synthetic-inbox-secret");
+  }
+  expect(await read(path)).toEqual(saved);
 });

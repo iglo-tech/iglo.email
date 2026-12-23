@@ -54,6 +54,10 @@ on its page. One that provokes them on purpose sets `violations: "expected"`, an
 one that needs a handler to run sets `bypassCSP`. `csp.e2e.js` walks every screen;
 `editor-containment.e2e.js` runs the corpus in `hostile-html.js` through the editor.
 
+`inbox-*.e2e.js` test the inbox app (`web/inbox/`). They import `test` from `../inbox-helpers.js`,
+which starts a mock of the inbox API (`test/inbox/mock-server.ts`) for each test, and use nothing
+from the stack. `mock("<control>", {...})` makes that server deliver mail, fail or slow down.
+
 ## Adapting an upstream spec
 
 1. Copy `tests/specs/<name>.spec.js` from the pinned upstream to

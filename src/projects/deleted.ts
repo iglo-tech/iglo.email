@@ -1,7 +1,7 @@
 // A deleted project's final snapshot (14-projects sections 1 and 10; B143a, D157). Native: listmonk
 // has no projects. The project is already stopped and its database closed: the database file is
 // copied as `backups/deleted/<slug>-<timestamp>.db` (with `-2`, `-3`… when that name is taken; never
-// replaced), every other file of the directory (its uploads) goes into `<slug>-<timestamp>.tar`
+// replaced), every other file of the directory (uploads and inbox included) goes into `<slug>-<timestamp>.tar`
 // beside it, and then the directory is removed.
 import { Database } from "bun:sqlite";
 import { constants, existsSync, opendirSync } from "node:fs";
@@ -270,7 +270,7 @@ function header(name: string, type: "0" | "5" | "x", size: number, seconds: numb
   const block = new Uint8Array(BLOCK);
   const short = encoder.encode(name).subarray(0, 100);
   block.set(short, 0);
-  octal(block, 100, 8, type === "5" ? 0o755 : 0o644);
+  octal(block, 100, 8, type === "5" ? 0o700 : 0o600);
   octal(block, 108, 8, 0);
   octal(block, 116, 8, 0);
   octal(block, 124, 12, clamped(size));

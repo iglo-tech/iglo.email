@@ -1,0 +1,145 @@
+// The inbox app (web/inbox) against the mock of its API, one server per test. The app isn't part of
+// the stack run.ts starts, so these specs need nothing from it.
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { test as base, expect } from "@playwright/test";
+
+const root = new URL("../..", import.meta.url).pathname;
+
+export const PHONE = { width: 390, height: 844 };
+
+export const test = base.extend({
+  /** Set to "expected" where a document is meant to be refused something. */
+  violations: ["none", { option: true }],
+  server: async ({ baseURL: _ }, use) => {
+    const child = spawn("bun", ["test/inbox/mock-server.ts"], {
+      cwd: root,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const origin = await new Promise((resolve, reject) => {
+      createInterface({ input: child.stdout }).once("line", resolve);
+      child.once("exit", (code) => reject(new Error(`The mock server ended with ${code}`)));
+    });
+    /** Tells the server something happened (see `controls` in test/inbox/mock-server.ts). */
+    const mock = async (control, input = {}) => {
+      const response = await fetch(`${origin}/mock/${control}`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      expect(response.status, `mock ${control}`).toBeLessThan(300);
+      return response.status === 204 ? undefined : (await response.json()).data;
+    };
+    await use({ origin, mock });
+    child.kill();
+  },
+  context: async ({ browser, server, contextOptions }, use) => {
+    const context = await browser.newContext({ ...contextOptions, baseURL: server.origin });
+    await use(context);
+    await context.close();
+  },
+  page: async ({ context, violations }, use) => {
+    const page = await context.newPage();
+    const problems = [];
+    page.on("pageerror", (error) => problems.push(String(error)));
+    page.on("console", (message) => {
+      // A message's document refusing a remote image is the point; the app refusing anything isn't.
+      if (
+        /Content Security Policy/.test(message.text()) &&
+        !/"img-src data:"/.test(message.text())
+      ) {
+        problems.push(message.text());
+      }
+    });
+    await use(page);
+    if (violations === "none") {
+      expect(problems).toEqual([]);
+    }
+  },
+});
+
+export const row = (page, subject) =>
+  page
+    .getByRole("list", { name: "Conversations" })
+    .getByRole("listitem")
+    .filter({ hasText: subject });
+export const conversation = (page) => page.getByRole("region", { name: "Conversation" });
+
+export async function openInbox(page, path = "/") {
+  await page.goto(`/inbox${path}`);
+  await expect(page.getByRole("main")).toBeVisible();
+}
+
+export const composer = (page, name = "New message") => page.getByRole("region", { name });
+
+export async function addRecipient(panel, field, address) {
+  const input = panel.getByRole("combobox", { name: field, exact: true });
+  await input.fill(address);
+  await input.press("Enter");
+}
+
+/** Holds matching requests until `release`. `isAsked` resolves at the first one. */
+export async function hold(
+  page,
+  pattern,
+  isHeld = () => true,
+  answer = (route) => route.continue(),
+) {
+  const asked = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  await page.route(pattern, async (route) => {
+    if (!isHeld(route.request())) {
+      return route.fallback();
+    }
+    asked.resolve();
+    await released.promise;
+    return answer(route);
+  });
+  return { isAsked: asked.promise, release: released.resolve };
+}
+
+export const outbound = async (server, subject) =>
+  (await server.mock("messages", { slug: "acme" })).filter((item) => item.subject === subject);
+export const quoted = (panel) => panel.getByRole("region", { name: "Quoted text" });
+export const saved = (panel) => expect(panel.getByTestId("save-state")).toHaveText("Draft saved");
+
+export async function startMessage(page, subject, to = "ida@fjord.example") {
+  await openInbox(page, "/acme/inbox");
+  await page.getByRole("button", { name: "Compose" }).click();
+  const panel = composer(page);
+  await addRecipient(panel, "To", to);
+  await panel.getByRole("textbox", { name: "Subject" }).fill(subject);
+  const body = panel.getByRole("textbox", { name: "Message" });
+  await body.click();
+  await page.keyboard.type("Hello Ida");
+  return panel;
+}
+
+export const opens = {
+  "a new message": async (page) => {
+    await openInbox(page, "/acme/inbox");
+    await page.getByRole("button", { name: "Compose" }).click();
+    return composer(page);
+  },
+  "a reply": async (page) => {
+    await openInbox(page, "/acme/t/acme-redesign");
+    await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
+    const panel = composer(page, "Reply");
+    // Before that, keys are shortcuts.
+    await expect(panel.getByRole("textbox", { name: "Message" })).toBeFocused();
+    return panel;
+  },
+  "a forward": async (page) => {
+    await openInbox(page, "/acme/t/acme-redesign");
+    await conversation(page).getByRole("button", { name: "Forward" }).click();
+    return composer(page, "Forward");
+  },
+};
+
+export const withMethod = (method) => (request) => request.method() === method;
+export const broken = (route) =>
+  route.fulfill({ status: 500, json: { message: "The server had a problem", code: "" } });
+export const oneFile = [
+  { name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("a plan") },
+];
+
+export { expect };

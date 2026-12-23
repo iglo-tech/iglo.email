@@ -325,6 +325,7 @@
     "globals.terms.hour": "Hour | Hours",
     "globals.terms.image": "Image",
     "globals.terms.import": "Import",
+    "globals.terms.inbox": "Inbox",
     "globals.terms.instructions": "Instructions",
     "globals.terms.keyboardShortcuts": "Keyboard shortcuts",
     "globals.terms.light": "Light",

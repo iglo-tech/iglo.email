@@ -1,0 +1,448 @@
+// The request and response shapes of the inbox API (docs/design/16-inbox.md, sections 7 to 9),
+// shared by the server and web/inbox. Types only, no imports.
+//
+// Answers are `{ "data": T }` (`Envelope`), errors `{ "message", "code" }` (`ApiFailure`). Times are
+// ISO 8601 in UTC. Names, subjects and filenames are plain text, already without control and
+// bidirectional override characters. Paths below are relative to the project mount
+// (`/api/inbox` or `/api/instance/inbox/projects/:slug`) unless they start with `/api`.
+
+export interface Envelope<T> {
+  readonly data: T;
+}
+
+export interface ApiFailure {
+  readonly message: string;
+  readonly code: string;
+}
+
+export interface Address {
+  /** Empty when the message gave none. */
+  readonly name: string;
+  readonly address: string;
+}
+
+// Mailboxes: GET, POST /mailboxes; PUT, DELETE /mailboxes/:uuid[?delete_mail=true]
+
+export interface Mailbox {
+  readonly uuid: string;
+  readonly address: string;
+  readonly display_name: string;
+  readonly signature_html: string;
+  readonly is_default: boolean;
+  /** The mailbox takes mail to every other address at this domain. */
+  readonly catch_all_domain: string | null;
+  readonly aliases: ReadonlyArray<Alias>;
+  /** Unread threads in the inbox. */
+  readonly unread_count: number;
+  /** All stored threads: deleting a mailbox that has any needs `delete_mail=true`, else 409. */
+  readonly thread_count: number;
+}
+
+export interface Alias {
+  readonly address: string;
+  readonly display_name: string;
+}
+
+/**
+ * The body of POST and PUT. A PUT changes only the fields it names; `aliases` replaces the list.
+ * `address` is required by POST and cannot change. On the project mount POST, and a PUT that changes
+ * `aliases` or `catch_all_domain`, are 403. An address another mailbox holds is 409.
+ */
+export interface MailboxInput {
+  readonly address?: string;
+  readonly display_name?: string;
+  readonly signature_html?: string;
+  readonly is_default?: boolean;
+  readonly catch_all_domain?: string | null;
+  readonly aliases?: ReadonlyArray<Alias>;
+}
+
+// Threads: GET /threads, GET /threads/:uuid, PATCH /threads, DELETE /threads
+
+export type Folder = "inbox" | "archive" | "spam" | "trash";
+export type View = Folder | "sent" | "drafts" | "starred";
+
+/** The query of GET /threads. Every field is optional. */
+export interface ThreadQuery {
+  /** A mailbox uuid. Without it, every mailbox of the project. */
+  readonly mailbox?: string;
+  /** Default `inbox`; with `q` and no view, every folder but spam and trash. */
+  readonly view?: View;
+  readonly q?: string;
+  /** `next` of the previous page. */
+  readonly before?: string;
+  /** 1 to 100, default 50. */
+  readonly limit?: number;
+}
+
+export interface ThreadPage {
+  /** Newest `last_message_at` first. */
+  readonly threads: ReadonlyArray<ThreadSummary>;
+  /** An opaque cursor; null on the last page. */
+  readonly next: string | null;
+}
+
+export interface ThreadSummary {
+  readonly uuid: string;
+  readonly mailbox_uuid: string;
+  readonly subject: string;
+  readonly snippet: string;
+  /** Who wrote, in order of their first message, at most 10, the mailbox itself included. */
+  readonly participants: ReadonlyArray<Address>;
+  /** Whom the newest sent message went to (`To`), at most 10; empty when none was sent. */
+  readonly recipients: ReadonlyArray<Address>;
+  readonly folder: Folder;
+  readonly unread_count: number;
+  readonly is_starred: boolean;
+  /** Drafts are not counted. */
+  readonly message_count: number;
+  readonly has_attachments: boolean;
+  readonly last_message_at: string;
+  /**
+   * The newest draft in the thread. The `drafts` view has one row per draft instead: there
+   * `draft_uuid` is that draft, and `recipients`, `subject`, `snippet`, `has_attachments` and
+   * `last_message_at` are its own.
+   */
+  readonly draft_uuid: string | null;
+  /** The state of the thread's newest sent message when it needs attention. */
+  readonly send_problem: "failed" | "unknown" | "bounced" | null;
+}
+
+export interface Thread extends ThreadSummary {
+  /** Oldest first, drafts included. */
+  readonly messages: ReadonlyArray<Message>;
+}
+
+export type MessageStatus =
+  | "received"
+  | "draft"
+  | "sending"
+  | "sent"
+  /** The server may have accepted it. Never sent again without the user asking. */
+  | "unknown"
+  | "failed"
+  | "bounced";
+
+/** A message without its body, which `GET /messages/:uuid/document` renders. */
+export interface Message {
+  readonly uuid: string;
+  readonly thread_uuid: string;
+  readonly mailbox_uuid: string;
+  readonly direction: "inbound" | "outbound";
+  readonly status: MessageStatus;
+  /**
+   * In words for the user: why a message `failed`, or one line (`\n`) for each recipient it
+   * `bounced` for. A `sent` message has lines too when a recipient's server had a temporary problem
+   * or a recipient reported it as spam.
+   */
+  readonly status_detail: string;
+  /** Recipients the server refused one by one, with its reply, whatever became of the message. */
+  readonly refused: ReadonlyArray<RefusedRecipient>;
+  readonly is_read: boolean;
+  readonly from: Address;
+  readonly to: ReadonlyArray<Address>;
+  readonly cc: ReadonlyArray<Address>;
+  readonly bcc: ReadonlyArray<Address>;
+  readonly reply_to: ReadonlyArray<Address>;
+  /** The inbox address this arrived at, without a `+tag`; empty for outbound mail. */
+  readonly delivered_to: string;
+  readonly subject: string;
+  readonly snippet: string;
+  readonly message_at: string;
+  /** Whether "Show images" would load anything. */
+  readonly has_remote_images: boolean;
+  /**
+   * `unverified`: SPF, DKIM and DMARC all failed to confirm the sender. `unchecked`: no verdicts, as
+   * for imported mail. The app warns only about `unverified`.
+   */
+  readonly sender_check: "verified" | "unverified" | "unchecked";
+  /** SES found a virus: attachments and the raw source answer 403. */
+  readonly has_virus: boolean;
+  /** Without the inline images the document embeds. */
+  readonly attachments: ReadonlyArray<Attachment>;
+  /** The draft "Send again" already made from this message and that is not sent yet. */
+  readonly resend_draft_uuid: string | null;
+  /**
+   * The revision of the draft that was submitted, whatever became of the message: whoever asks again
+   * or lost the answer can tell whether it was their version. Null for a draft and received mail.
+   */
+  readonly sent_revision: number | null;
+}
+
+export interface RefusedRecipient {
+  readonly address: string;
+  readonly reason: string;
+}
+
+export interface Attachment {
+  readonly uuid: string;
+  readonly filename: string;
+  readonly content_type: string;
+  readonly size: number;
+}
+
+/** PATCH /threads, 1 to 200 uuids. "Report spam" is `spam`, "Not spam" and restore are `inbox`. */
+export interface ThreadsPatch {
+  readonly uuids: ReadonlyArray<string>;
+  /** false marks the newest received message unread. */
+  readonly read?: boolean;
+  readonly starred?: boolean;
+  readonly folder?: Folder;
+}
+
+/** DELETE /threads, 1 to 200 uuids, each in trash or spam. */
+export interface ThreadsDelete {
+  readonly uuids: ReadonlyArray<string>;
+}
+
+/** Answer of PATCH and DELETE /threads. Unknown uuids are not an error. */
+export interface ThreadsChanged {
+  readonly changed: number;
+}
+
+// Messages: GET /messages/:uuid/{document,quote,raw}, GET /attachments/:uuid,
+// POST /messages/:uuid/resend (answers a Draft)
+
+/**
+ * GET /messages/:uuid/quote: sanitized, without remote images, wrapper or attribution line, and
+ * without `data-quote` and `data-signature`. The app puts it, unchanged, into a last
+ * `<div data-quote="">` of the draft's `html`, which the server keeps, with `colspan` and `rowspan`.
+ */
+export interface Quote {
+  readonly html: string;
+}
+
+/**
+ * What the document's script posts to its parent, at load and whenever the height changes. The app
+ * takes it only from that frame's window and bounds `height` (CSS pixels).
+ */
+export interface FrameMessage {
+  readonly type: "iglo-inbox-height";
+  readonly height: number;
+}
+
+// Drafts: POST /drafts; GET, PUT, DELETE /drafts/:uuid; PUT, DELETE /drafts/:uuid/attachments/:uuid.
+// The app chooses an attachment's uuid. PUT (multipart, field `file`) answers the Attachment, also when
+// repeated: the first file stays. DELETE ends the uuid for this draft, even when nothing was uploaded
+// yet. PUT with a removed uuid, or one of another message, is 409.
+// POST /drafts/:uuid/send (answers the Message, in whatever state it reached)
+
+export interface DraftFields {
+  /** The mailbox's uuid. */
+  readonly mailbox: string;
+  /** The mailbox's own address or one of its aliases; the server adds the display name. */
+  readonly from: string;
+  /** Unfinished addresses are kept as typed; only sending refuses them. */
+  readonly to: ReadonlyArray<Address>;
+  readonly cc: ReadonlyArray<Address>;
+  readonly bcc: ReadonlyArray<Address>;
+  readonly subject: string;
+  readonly html: string;
+}
+
+/** At most one of the two message fields. A forward copies the original's attachments. */
+export interface DraftCreate extends DraftFields {
+  /**
+   * A uuid the client picks, so a POST repeated after a lost answer returns the draft it already
+   * made, unchanged, instead of a second one. The server picks one when it is absent.
+   */
+  readonly uuid?: string;
+  readonly reply_to_message?: string;
+  readonly forward_message?: string;
+}
+
+/** PUT /drafts/:uuid. `revision` is the one last read; a stale one is 409 and changes nothing. */
+export interface DraftUpdate extends DraftFields {
+  readonly revision: number;
+}
+
+/**
+ * POST /drafts/:uuid/send and DELETE /drafts/:uuid: exactly what the user saw. 409 and nothing sent
+ * or deleted when the draft's revision or its set of attachments differs. A draft that is gone or no
+ * longer a draft cannot be deleted (404). For sending, once the draft is no longer a draft, a repeated call answers
+ * the message in its current state, whatever the body says, and never sends again.
+ */
+export interface DraftSend {
+  readonly revision: number;
+  /** The uuids of the draft's attachments, in any order. */
+  readonly attachments: ReadonlyArray<string>;
+}
+
+/** 404 once the draft is sent or deleted. */
+export interface Draft extends DraftFields {
+  readonly uuid: string;
+  readonly thread_uuid: string;
+  /** Goes up with every PUT. Attachment calls leave it alone. */
+  readonly revision: number;
+  readonly reply_to_message: string | null;
+  readonly forward_message: string | null;
+  readonly attachments: ReadonlyArray<Attachment>;
+  readonly updated_at: string;
+}
+
+// GET /contacts?q=&mailbox=&limit= answers Address[], most recent first
+
+// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest 20 first),
+// GET /import/jobs/:uuid, DELETE /import/jobs/:uuid (cancels, answers the job)
+
+export interface ImapImportInput {
+  /** The mailbox's uuid. */
+  readonly mailbox: string;
+  readonly host: string;
+  /** Default 993. Always TLS. */
+  readonly port?: number;
+  readonly username: string;
+  readonly password: string;
+  /** Folders that are skipped by default. */
+  readonly include?: ReadonlyArray<"drafts">;
+}
+
+export interface ImportJob {
+  readonly notice?: string;
+  readonly uuid: string;
+  readonly mailbox_uuid: string;
+  readonly status: "running" | "completed" | "failed" | "cancelled";
+  readonly host: string;
+  readonly username: string;
+  readonly folders: ReadonlyArray<ImportFolder>;
+  /** Selectable folders excluded by the import options. */
+  readonly skipped_folders: ReadonlyArray<string>;
+  /** Excluded messages in scanned folders, counted in processed. */
+  readonly skipped: number;
+  readonly imported: number;
+  /** Already here, so left alone. */
+  readonly duplicates: number;
+  readonly failed: number;
+  /** The first 100 messages that failed. */
+  readonly failures: ReadonlyArray<{
+    readonly folder: string;
+    readonly uid: number;
+    readonly reason: string;
+  }>;
+  /** Why the job `failed`, one of a fixed set of texts. */
+  readonly error: string;
+  readonly created_at: string;
+  readonly finished_at: string | null;
+}
+
+export interface ImportFolder {
+  readonly skipped?: number;
+  readonly skip_reason?: string;
+  readonly error?: string;
+  readonly name: string;
+  /** Null until the folder is opened. */
+  readonly total: number | null;
+  /** Imported, duplicate, skipped and failed together. */
+  readonly processed: number;
+}
+
+// Instance only: GET /api/instance/inbox/summary
+
+export interface InboxSummary {
+  /** `inbox.enabled` with a topic and a bucket: mail can arrive. */
+  readonly receiving: boolean;
+  /** Unread threads in every project's inboxes: the app badge. */
+  readonly unread: number;
+  /** Every project, also one without a mailbox. */
+  readonly projects: ReadonlyArray<ProjectSummary>;
+  /** The newest unread inbox threads across projects, at most 20. */
+  readonly threads: ReadonlyArray<ProjectThread>;
+  /** Pending for at least ten minutes, retried or failed, including missing and unsafe objects. */
+  readonly waiting: number;
+  readonly unrouted: number;
+  readonly kept: number;
+}
+
+export interface ProjectSummary {
+  readonly slug: string;
+  readonly name: string;
+  readonly unread: number;
+  /** Changes whenever a thread or message of the project does, so the app knows to refetch. */
+  readonly version: string;
+}
+
+export interface ProjectThread extends ThreadSummary {
+  readonly project: string;
+}
+
+// Instance only: GET /api/instance/inbox/unrouted (UnroutedMessage[], newest first),
+// POST …/unrouted/:id (route it again, answers UnroutedRetry), DELETE …/unrouted/:id (discard, 204)
+
+export interface UnroutedMessage {
+  readonly id: number;
+  readonly from: Address;
+  readonly subject: string;
+  readonly reason?: string;
+  /** Recipients without a mailbox or awaiting operator review. */
+  readonly recipients: ReadonlyArray<string>;
+  readonly received_at: string;
+}
+
+// GET /api/instance/inbox/waiting, DELETE …/waiting/:id (stop trying, 204).
+export interface WaitingMessage {
+  readonly id: number;
+  readonly ses_id: string;
+  readonly received_at: string;
+  readonly reason: string;
+  /** True only when dismissal explicitly discards a headerless object from S3. */
+  readonly delete_from_s3: boolean;
+  readonly dismiss_label: "Delete original from S3" | "Dismiss";
+}
+
+export interface UnroutedRetry {
+  readonly delivered: boolean;
+}
+
+// Instance only: GET /api/instance/push/key, GET and POST /api/instance/push/subscriptions,
+// DELETE …/subscriptions/:uuid (204), POST …/subscriptions/:uuid/test (answers PushTest)
+
+export interface PushKey {
+  /** The VAPID public key, base64url, as `applicationServerKey` takes it. */
+  readonly public_key: string;
+}
+
+/**
+ * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`, unless `refresh` is set:
+ * the app sends its subscription at each start, which also tells it which record is this device.
+ */
+export interface PushSubscriptionInput {
+  readonly endpoint: string;
+  readonly keys: { readonly p256dh: string; readonly auth: string };
+  /** "Safari on iPhone". */
+  readonly label: string;
+  /** The endpoint the browser replaced: its record is updated instead of adding one. */
+  readonly old_endpoint?: string;
+  /**
+   * Set by the sync at start: refresh a record the server still has. 404, with nothing added or
+   * changed, when it knows neither endpoint or a record under either was made with another server
+   * key. Absent when the person turns notifications on.
+   */
+  readonly refresh?: true;
+}
+
+export interface PushSubscriptionRecord {
+  readonly uuid: string;
+  readonly label: string;
+  readonly created_at: string;
+  readonly last_success_at: string | null;
+  readonly last_error: string | null;
+}
+
+export interface PushTest {
+  /** Whether the browser's push service accepted it. */
+  readonly accepted: boolean;
+  readonly error: string | null;
+}
+
+/** The decrypted push message the service worker receives. */
+export interface PushPayload {
+  readonly id: string;
+  readonly title: string;
+  readonly body: string;
+  /** A path on the instance host: `/inbox/<slug>/t/<thread uuid>`. */
+  readonly url: string;
+  /** The message uuid: a repeat replaces the notification. */
+  readonly tag: string;
+  /** `InboxSummary.unread` when the message was queued. */
+  readonly badge: number;
+}

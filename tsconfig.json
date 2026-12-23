@@ -12,6 +12,7 @@
       "@locale/*": ["./i18n/*"],
       "@/test/*": ["./test/*"],
       "@/migrations/*": ["./migrations/*"],
+      "@/web/*": ["./web/*"],
       "@/*": ["./src/*"],
       "@/assets/*": ["./assets/*"]
     },

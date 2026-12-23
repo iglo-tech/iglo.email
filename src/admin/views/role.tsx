@@ -42,9 +42,12 @@ function permissionGroups(): Array<{ group: string; permissions: Array<string> }
   }
   return [...groups].map(([group, permissions]) => ({ group, permissions }));
 }
-/** A new role starts with upstream's defaults. A native permission is a choice to make. */
+/**
+ * A new role starts with upstream's defaults. A native permission is a choice to make, and so is
+ * the inbox, which holds people's private correspondence (D208).
+ */
 const defaultPermissions = permissions.filter(
-  (p) => p !== "subscribers:sql_query" && !/^(lists|settings|users|roles):/.test(p),
+  (p) => p !== "subscribers:sql_query" && !/^(lists|settings|users|roles|inbox):/.test(p),
 );
 
 function Permission({ value }: { value: string }) {

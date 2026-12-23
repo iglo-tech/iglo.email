@@ -7,6 +7,7 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Clock } from "@/clock";
 import { must } from "@/invariant";
+import { writeTransaction } from "@/db/transaction";
 import { openDatabase } from "@/db/connection";
 import { instanceMigrations, runMigrations } from "@/db/migrations";
 import { createApp } from "@/app";
@@ -17,6 +18,12 @@ import { createInstanceLogBuffer, mergeLogs } from "@/maintenance/log-buffer";
 import { createAdminSync } from "@/projects/admin-sync";
 import { createInstanceBudgets } from "@/projects/budgets";
 import type { InstanceBudgets } from "@/projects/budgets";
+import { createIntake } from "@/intake/instance";
+import { createPush } from "@/push/routes";
+import type { PushTransport } from "@/push/client";
+import { enqueuePush } from "@/push/store";
+import { createInboxApp } from "@/inbox/app";
+import type { RoutedInbox } from "@/inbox/project";
 import { createProject } from "@/projects/compose";
 import { createDispatcher } from "@/messaging/dispatcher";
 import type { Dispatcher } from "@/messaging/dispatcher";
@@ -49,9 +56,10 @@ import type { PageSite } from "@/public/layout";
 import { Router } from "@/server/router";
 import { ingestionHeader } from "@/server/server";
 import type { IngestionHealth } from "@/server/server";
-import { ok } from "@/server/response";
+import { errorResponse, HttpError, ok } from "@/server/response";
+import { inboxOff, inboxOn, needsInbox } from "@/inbox/switch";
 import { defaults } from "@/settings/defaults";
-import { holdForInstance } from "@/settings/hold";
+import { holdForInstance, refuseWhileHeld } from "@/settings/hold";
 import { sessionDuration } from "@/settings/duration";
 import { createInstanceSettings, instanceLoginSettings } from "@/settings/instance";
 import type { InstanceSettingsStore } from "@/settings/instance";
@@ -126,6 +134,9 @@ export interface InstanceConfig {
   readonly sesEndpoint?: (region: string) => string;
   /** The SNS certificate and confirmation fetches; the network unless a test gives its stand-in. */
   readonly snsFetch?: SnsFetch;
+  readonly inboxEndpoint?: string;
+  /** The push messages' name lookup and request; the network unless a test gives its stand-in. */
+  readonly pushTransport?: PushTransport;
 }
 
 interface Entry {
@@ -336,6 +347,34 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     });
   let sync: ReturnType<typeof adminSync> | undefined;
 
+  let intake: ReturnType<typeof createIntake> | undefined;
+  let push: ReturnType<typeof createPush> | undefined;
+  const inboxes = (): Array<RoutedInbox> =>
+    entries.map((entry) => {
+      const { mailboxFor, mailboxLookup, unread, deliver, copyState } = entry.project.inbox;
+      return {
+        slug: entry.record.slug,
+        name: entry.record.name,
+        mailboxFor,
+        mailboxLookup,
+        copyState,
+        routingHistory: entry.project.inbox.routingHistory,
+        unread,
+        deliver: (raw, meta) =>
+          counted(entry, () => {
+            refuseWhileHeld(entry.project.db);
+            return deliver(raw, meta);
+          }),
+      };
+    });
+  const heldElsewhere = (slug: string, value: string, domain: boolean) =>
+    entries.some(
+      (e) =>
+        e.record.slug !== slug &&
+        (domain
+          ? e.project.inbox.hasDomain(value)
+          : e.project.inbox.mailboxFor(value)?.catchAll === false),
+    );
   const wire = async (record: ProjectRecord) => {
     const admin = must(sync, "admin sync");
     const project = await createProject(
@@ -345,6 +384,13 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         settings: must(settings, "instance settings").reader,
         dispatcher: must(dispatcher, "dispatcher"),
         instanceRootUrl: config.rootUrl,
+        inbox: {
+          auth: () => instanceAuth,
+          heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
+          addressesChanged: () => intake?.addressesChanged(),
+          push: (payload) =>
+            writeTransaction(db, () => enqueuePush(db, record.slug, payload, clock.now())),
+        },
         listen: config.listen,
         admin: {
           account: admin.account,
@@ -382,6 +428,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   const closeAll = async () => {
     // A create or delete in progress finishes first: it may still write the registry.
     await queue;
+    await intake?.stop();
+    await push?.stop();
     for (const entry of entries.toReversed()) {
       await entry.project.close();
     }
@@ -638,6 +686,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       if (index === -1) {
         return null;
       }
+      intake?.retiring(
+        slug,
+        must(entries[index], "project entry").project.inbox.routingHistory(""),
+      );
       const entry = must(entries.splice(index, 1)[0], "project entry");
       entry.removed = true;
       busy.add(slug);
@@ -676,6 +728,9 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         down.delete(slug);
       }
       if (!state.unregistered) {
+        // Its queued notifications first: both can be done again if the step stops part way.
+        intake?.retireAddresses(slug);
+        push?.forget(slug);
         registered.remove(slug);
         state.unregistered = true;
       }
@@ -776,6 +831,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     projectRootUrl: rootUrlOf,
     settings: instanceSettings,
     projects,
+    inbox: () => (inboxOn(instanceSettings) ? must(push, "push").overview() : null),
     // The login limit's address honours security.trusted_proxies, as a project's login does.
     clientAddress: instanceClientAddress,
     ses: sesAccount,
@@ -846,6 +902,40 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     snsOptions.fetch = config.snsFetch;
   }
   const snsClient = createSnsClient(snsOptions);
+  const shared = {
+    app: instanceApp,
+    auth: instanceAuth,
+    settings: instanceSettings.reader,
+    projects: inboxes,
+    idle: (request: Request, seconds: number) => server?.timeout(request, seconds),
+  };
+  // The bounce table's own peers: no project's slug is empty. The floor, or the largest
+  // project's setting, so one install's budget is unchanged.
+  const sesLimit = must(budgets, "budgets").limit("bounce", {
+    slug: "",
+    limit: () =>
+      Math.max(
+        must(budgets, "budgets").bounceWebhookPerMinute,
+        ...entries.map((entry) => entry.project.ses.bounceLimit()),
+      ),
+    page: sesPage,
+    clientAddress: instanceClientAddress,
+  });
+  const intakeService = (intake = createIntake({
+    ...shared,
+    projectDeleted: (slug) => !registered.list().some((record) => record.slug === slug),
+    sns: snsClient,
+    attention,
+    limit: sesLimit,
+    endpoint: config.inboxEndpoint,
+    parser: must(budgets, "budgets").inboxParser,
+  }));
+  const pushService = (push = createPush({
+    ...shared,
+    counts: intakeService.counts,
+    transport: config.pushTransport,
+  }));
+  const inboxApp = createInboxApp(instanceApp, instanceAuth);
   registerSesRoute(sesRouter, {
     clock,
     settings: () => {
@@ -861,18 +951,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       };
     },
     page: sesPage,
-    // The bounce table's own peers: no project's slug is empty. The floor, or the largest
-    // project's setting, so one install's budget is unchanged.
-    limit: must(budgets, "budgets").limit("bounce", {
-      slug: "",
-      limit: () =>
-        Math.max(
-          must(budgets, "budgets").bounceWebhookPerMinute,
-          ...entries.map((entry) => entry.project.ses.bounceLimit()),
-        ),
-      page: sesPage,
-      clientAddress: instanceClientAddress,
-    }),
+    limit: sesLimit,
     projects: sesProjects,
     servedSeveral: () => unsureOfSeveral || registered.servedSeveral(),
     logger: instanceLogger,
@@ -882,6 +961,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   return {
     /** The instance host: `--root-url`'s host. */
     host: instanceHost,
+    inboxes,
+    heldElsewhere,
     /** The projects being served, in registration order. */
     projects: (): ReadonlyArray<ProjectRecord> => entries.map((entry) => entry.record),
     /** The primary project's router, for main()'s `inspect` (the OpenAPI coverage test). */
@@ -896,9 +977,38 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const hostname = requestHostname(request.headers.get("host"));
       const claimed = hosts.get(hostname);
       const { pathname } = new URL(request.url);
+      if (needsInbox(pathname) && !inboxOn(instanceSettings)) {
+        const response = errorResponse(inboxOff(), request.method);
+        response.headers.set("X-Content-Type-Options", "nosniff");
+        return Promise.resolve(response);
+      }
       // The instance routes come first on the instance host and on a host no project claims
       // (section 2); on a project's own host these paths are that project's.
       const instanceOrigin = !claimed || hostname === instanceHost;
+      if (pathname === "/inbox" || pathname.startsWith("/inbox/")) {
+        return inboxApp(request, peerAddress, instanceOrigin ? null : claimed.record.slug);
+      }
+      if (instanceOrigin) {
+        const projectPath = /^\/api\/instance\/inbox\/projects\/([^/]+)\//.exec(pathname);
+        if (projectPath) {
+          const target = entries.find((e) => e.record.slug === projectPath[1]);
+          return target
+            ? counted(target, () => target.project.inbox.handle(request, peerAddress))
+            : Promise.resolve(new Response(null, { status: 404 }));
+        }
+        if (
+          pathname.startsWith("/api/instance/push/") ||
+          pathname === "/api/instance/inbox/summary"
+        ) {
+          return pushService.handle(request, peerAddress);
+        }
+        if (
+          pathname.startsWith("/api/instance/inbox/") ||
+          (pathname === "/webhooks/service/ses/inbound" && request.method === "POST")
+        ) {
+          return intakeService.handle(request, peerAddress);
+        }
+      }
       if (instanceOrigin && instancePath(pathname)) {
         return instanceRouter.handle(instanceApp, request, peerAddress);
       }
@@ -918,7 +1028,9 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         return Promise.resolve(emptyCustomScript(request.method));
       }
       if (entry) {
-        return serve(entry, request, peerAddress);
+        return counted(entry, () =>
+          entry.project.router.handle(entry.project.app, request, peerAddress),
+        );
       }
       // Without a primary, the instance pages still need their bundled stylesheets, favicon and
       // scripts: the login pages use the public ones, the signed-in pages the admin's (D200).
@@ -941,6 +1053,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       for (const entry of entries) {
         startProject(entry);
       }
+      intakeService.start(onFail);
+      pushService.start(onFail);
     },
     /**
      * Every project's orderly stops, the last registered first, then the dispatcher's. main() appends
@@ -951,6 +1065,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     stop(): Array<unknown> {
       stopping = true;
       const stops = [
+        intakeService.stop(),
+        pushService.stop(),
         ...entries.toReversed().flatMap((entry) => entry.project.stop()),
         sesAccount.stop(),
         must(validation, "validation").stop(),
@@ -992,10 +1108,13 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   };
 
   /** One request to a project's router, counted until its handler answers (a delete's drain). */
-  async function serve(entry: Entry, request: Request, peerAddress: string): Promise<Response> {
+  async function counted<T>(entry: Entry, work: () => Promise<T>): Promise<T> {
+    if (entry.removed) {
+      throw new HttpError(503, "Project stopped");
+    }
     entry.requests++;
     try {
-      return await entry.project.router.handle(entry.project.app, request, peerAddress);
+      return await work();
     } finally {
       entry.requests--;
       if (entry.requests === 0) {

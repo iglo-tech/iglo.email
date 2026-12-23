@@ -45,6 +45,9 @@ export function startServer(app: App, router: Router = createRouter()) {
   );
 }
 
+/** How long a connection may stay silent. A request that waits for longer asks for more itself. */
+export const IDLE_SECONDS = 10;
+
 /**
  * The routing seam (14-projects section 2): one `Bun.serve` on the instance's port, which hands
  * every request and its peer address to `dispatch`. The instance picks the project by `Host`.
@@ -56,6 +59,7 @@ export function serveRouted(
   return Bun.serve({
     hostname: listen.host,
     port: listen.port,
+    idleTimeout: IDLE_SECONDS,
     fetch: (request, server) => dispatch(request, server.requestIP(request)?.address ?? "unknown"),
   });
 }

@@ -600,6 +600,45 @@ test("a disabled SMTP server takes a password typed while it is off", async ({ p
   expect(stored.password).toBe("•".repeat("disabled-typed-secret".length));
 });
 
+test("repair mail from S3 reports queued work, no work and a restore hold", async ({ page }) => {
+  await onInstance(page);
+  await tab(page, "Inbox").click();
+  const button = page.getByRole("button", { name: "Repair mail from S3" });
+  await expect(button).toBeDisabled();
+  await page.route("**/api/instance/settings", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data["inbox.enabled"] = true;
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await tab(page, "Inbox").click();
+  let queued = 2;
+  await page.route("**/api/instance/inbox/kept/reingest", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    await route.fulfill(
+      queued < 0
+        ? { status: 503, json: { message: "Receiving mail is on hold." } }
+        : { status: 202, json: { data: { queued } } },
+    );
+  });
+  const result = page
+    .getByTestId("settings-instance")
+    .getByRole("status")
+    .filter({ hasText: /repair|on hold/ });
+  for (const [count, text] of [
+    [2, "Queued 2 messages for repair"],
+    [1, "Queued 1 message for repair"],
+    [0, "No messages are available for repair"],
+    [-1, "Receiving mail is on hold."],
+  ]) {
+    queued = count;
+    await button.click();
+    await expect(result).toContainText(text);
+  }
+  await page.unroute("**/api/instance/settings");
+});
+
 test("the settings page never sends two servers with one uuid", async ({ page }) => {
   await onInstance(page);
   // A row saved before the duplicate refusal can hold two items with one uuid. The GET below

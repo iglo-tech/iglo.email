@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { prepareNamedQueries } from "@/db/queries";
 import { writeTransaction } from "@/db/transaction";
+import { removeQueued } from "@/push/store";
 import { defaults } from "@/settings/defaults";
 import { instanceKeys, pickSide, sideKeys } from "@/settings/keys";
 import { parseStoredJson } from "@/settings/json";
@@ -101,6 +102,11 @@ export function createInstanceSettings(db: Database, clock: Clock) {
         const now = clock.now().toISOString();
         for (const key of sideKeys("instance")) {
           queries.get("update").run(JSON.stringify(candidate[key]), now, key);
+        }
+        // Unless the inbox was on and stays on, nothing queued outlives this save: turned off, it
+        // announces none of it, not even once it is on again.
+        if (current["inbox.enabled"] !== true || candidate["inbox.enabled"] !== true) {
+          removeQueued(db);
         }
         before = current;
         after = candidate;

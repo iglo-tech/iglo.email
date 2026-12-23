@@ -1,0 +1,379 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+// From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
+
+import { Button, cn, Loader } from "@cloudflare/kumo";
+import {
+  ArchiveIcon,
+  ArrowBendDoubleUpLeftIcon,
+  ArrowBendUpLeftIcon,
+  ArrowBendUpRightIcon,
+  ArrowLeftIcon,
+  EnvelopeSimpleIcon,
+  StarIcon,
+  TrashIcon,
+  TrayIcon,
+  WarningOctagonIcon,
+} from "@phosphor-icons/react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import type { Folder, Message, ProjectThread, Thread } from "@/inbox/types";
+import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
+import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
+import { part } from "@/web/inbox/lib/part";
+import { IconButton } from "@/web/inbox/components/IconButton";
+import { ThreadMessage } from "@/web/inbox/components/ThreadMessage";
+import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
+import { errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
+import { plural } from "@/web/inbox/lib/format";
+import type { ItemRef } from "@/web/inbox/lib/navigation";
+import { usePlace } from "@/web/inbox/lib/navigation";
+import { ownAddresses, useMailboxes, useThread } from "@/web/inbox/lib/queries";
+import { useCompose } from "@/web/inbox/state/compose";
+import { useThreadActions } from "@/web/inbox/state/thread-actions";
+import { useTriage } from "@/web/inbox/state/triage";
+import { useIsPhone } from "@/web/inbox/state/viewport";
+
+export const Composer = part(
+  async () => (await import("@/web/inbox/components/Composer")).Composer,
+);
+
+/** Collapsed messages shown at each end before the rest is folded into one line. */
+const FOLD_FROM = 5;
+
+const folderNames: Partial<Record<Folder, string>> = {
+  archive: "Archive",
+  spam: "Spam",
+  trash: "Trash",
+};
+
+export const newestMessage = (messages: ReadonlyArray<Message>): Message | undefined =>
+  messages.findLast((message) => message.status !== "draft");
+
+function Toolbar({ row }: { readonly row: ProjectThread }) {
+  const { closeThread } = usePlace();
+  const triage = useTriage();
+  const [isAsking, setAsking] = useState(false);
+  const { folder } = row;
+  const isOut = folder === "spam" || folder === "trash";
+  return (
+    <div className="flex items-center gap-0.5">
+      <IconButton
+        label="Back to the list"
+        icon={ArrowLeftIcon}
+        shortcut="Esc"
+        onClick={closeThread}
+      />
+      <span className="mx-1 h-5 w-px bg-kumo-line max-md:hidden" aria-hidden />
+      {folder === "inbox" ? (
+        <IconButton
+          label="Archive"
+          icon={ArchiveIcon}
+          shortcut="E"
+          onClick={() => triage.move([row], "archive")}
+        />
+      ) : (
+        <IconButton
+          label={folder === "spam" ? "Not spam" : "Move to inbox"}
+          icon={TrayIcon}
+          onClick={() => triage.move([row], "inbox")}
+        />
+      )}
+      {!isOut && (
+        <IconButton
+          label="Report spam"
+          icon={WarningOctagonIcon}
+          shortcut="!"
+          onClick={() => triage.move([row], "spam")}
+        />
+      )}
+      {isOut ? (
+        <IconButton label="Delete forever" icon={TrashIcon} onClick={() => setAsking(true)} />
+      ) : (
+        <IconButton
+          label="Move to trash"
+          icon={TrashIcon}
+          shortcut="#"
+          onClick={() => triage.move([row], "trash")}
+        />
+      )}
+      <IconButton
+        label="Mark as unread"
+        icon={EnvelopeSimpleIcon}
+        shortcut="U"
+        onClick={() => triage.markRead([row], false)}
+      />
+      <IconButton
+        label={row.is_starred ? "Remove star" : "Star"}
+        icon={StarIcon}
+        shortcut="S"
+        weight={row.is_starred ? "fill" : "regular"}
+        iconClassName={row.is_starred ? "text-kumo-warning" : ""}
+        onClick={() => triage.star([row], !row.is_starred)}
+      />
+      <ConfirmDialog
+        isOpen={isAsking}
+        title="Delete this conversation forever?"
+        confirm="Delete forever"
+        isDestructive
+        onClose={() => setAsking(false)}
+        onConfirm={() => triage.deleteForever([row])}
+      >
+        You can't get it back.
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+/** Marks an open conversation read once per new message, and only while someone can see it. */
+function useMarkRead(row: ProjectThread, newest: string | undefined): void {
+  const { markRead } = useThreadActions();
+  const done = useRef("");
+  const isUnread = row.unread_count > 0;
+  useEffect(() => {
+    const mark = () => {
+      if (isUnread && newest && done.current !== newest && document.visibilityState === "visible") {
+        done.current = newest;
+        void markRead([row], true);
+      }
+    };
+    mark();
+    document.addEventListener("visibilitychange", mark);
+    return () => document.removeEventListener("visibilitychange", mark);
+  }, [isUnread, newest]);
+}
+
+interface Run {
+  readonly messages: ReadonlyArray<Message>;
+  readonly isFolded: boolean;
+}
+
+/** Folds the middle of a long row of collapsed messages into one line. */
+export function foldRuns(
+  messages: ReadonlyArray<Message>,
+  isExpanded: (message: Message) => boolean,
+): ReadonlyArray<Run> {
+  const start = messages.findIndex((message) => isExpanded(message) || message.status === "draft");
+  const collapsed = start < 0 ? messages.length : start;
+  if (collapsed < FOLD_FROM) {
+    return [{ messages, isFolded: false }];
+  }
+  return [
+    { messages: messages.slice(0, 1), isFolded: false },
+    { messages: messages.slice(1, collapsed - 1), isFolded: true },
+    { messages: messages.slice(collapsed - 1), isFolded: false },
+  ];
+}
+
+function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: Thread }) {
+  const place = usePlace();
+  const isPhone = useIsPhone();
+  const compose = useCompose();
+  const mailboxes = useMailboxes(slug);
+  const own = ownAddresses(mailboxes.data ?? []);
+  const { messages } = thread;
+  const row: ProjectThread = { ...thread, project: slug };
+  const newest = newestMessage(messages);
+  useMarkRead(row, newest?.uuid);
+
+  // What was here when the conversation opened; a message that arrives later opens by itself.
+  const [initial] = useState(() => ({
+    known: new Set(messages.map((message) => message.uuid)),
+    open: new Set(
+      messages
+        .filter((message) => !message.is_read || message === newest)
+        .map((message) => message.uuid),
+    ),
+  }));
+  const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [isUnfolded, setUnfolded] = useState(false);
+  const isExpanded = ({ uuid }: Message) =>
+    toggled.get(uuid) ?? (initial.open.has(uuid) || !initial.known.has(uuid));
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const first = messages.findIndex((message) => initial.open.has(message.uuid));
+    if (first > 0) {
+      scroller.current
+        ?.querySelector(`[data-message="${messages[first]?.uuid}"]`)
+        ?.scrollIntoView({ block: "start" });
+    }
+    heading.current?.focus({ preventScroll: true });
+  }, []);
+
+  const inline = place.compose && place.isAnswer && !isPhone ? place.compose : null;
+
+  const show = (message: Message) => (
+    <ThreadMessage
+      key={message.uuid}
+      slug={slug}
+      message={message}
+      own={own}
+      isExpanded={isExpanded(message)}
+      isBeingWritten={place.compose?.uuid === message.uuid}
+      onToggle={() => setToggled(new Map(toggled).set(message.uuid, !isExpanded(message)))}
+      onAnswer={(mode) => compose.answer(slug, message, mode)}
+      onSendAgain={() => compose.sendAgain(slug, message)}
+      onEditDraft={() => place.openCompose({ slug, uuid: message.uuid }, true)}
+    />
+  );
+
+  const answers = newest && (
+    <div className="flex gap-2">
+      <Button
+        className="max-md:h-11 max-md:flex-1 max-md:justify-center"
+        icon={<ArrowBendUpLeftIcon size={16} aria-hidden />}
+        onClick={() => compose.answer(slug, newest, "reply")}
+      >
+        Reply
+      </Button>
+      {hasMoreRecipients(newest, own) && (
+        <Button
+          className="max-md:h-11 max-md:flex-1 max-md:justify-center"
+          icon={<ArrowBendDoubleUpLeftIcon size={16} aria-hidden />}
+          onClick={() => compose.answer(slug, newest, "reply-all")}
+        >
+          Reply all
+        </Button>
+      )}
+      <Button
+        className="max-md:h-11 max-md:flex-1 max-md:justify-center"
+        icon={<ArrowBendUpRightIcon size={16} aria-hidden />}
+        onClick={() => compose.answer(slug, newest, "forward")}
+      >
+        Forward
+      </Button>
+    </div>
+  );
+
+  return (
+    <section aria-label="Conversation" className="flex h-full min-h-0 flex-col bg-kumo-base">
+      <div className="safe-top shrink-0 border-b border-kumo-line px-1 pb-1 [--edge:0.25rem] md:flex md:h-13 md:items-center md:px-3 md:pt-0 md:pb-0">
+        <Toolbar row={row} />
+      </div>
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="flex items-start gap-2 px-4 pt-4 pb-3 md:px-6">
+          <h2
+            ref={heading}
+            tabIndex={-1}
+            className="min-w-0 flex-1 text-lg leading-snug font-semibold break-words text-kumo-default outline-none"
+          >
+            {thread.subject || "(no subject)"}
+          </h2>
+          {folderNames[thread.folder] && (
+            <span className="mt-1 shrink-0 rounded bg-kumo-fill px-2 py-0.5 text-xs text-kumo-subtle">
+              {folderNames[thread.folder]}
+            </span>
+          )}
+        </div>
+        {foldRuns(messages, isExpanded).map((run) =>
+          run.isFolded && !isUnfolded ? (
+            <button
+              key="fold"
+              type="button"
+              className="flex w-full items-center gap-3 border-t border-kumo-line px-4 py-2 text-sm text-kumo-subtle hover:bg-kumo-tint hover:text-kumo-default max-md:min-h-11 md:px-6"
+              onClick={() => setUnfolded(true)}
+            >
+              <span className="grid h-6 min-w-9 place-items-center rounded-full bg-kumo-fill px-2 text-xs font-semibold tabular-nums">
+                {run.messages.length}
+              </span>
+              Show {plural(run.messages.length, "older message")}
+            </button>
+          ) : (
+            run.messages.map(show)
+          ),
+        )}
+        <div className="px-4 pt-2 pb-8 max-md:hidden md:px-6">
+          {inline ? (
+            <ErrorBoundary key={inline.uuid}>
+              <Suspense fallback={<ComposerLoading />}>
+                <Composer draft={inline} isInline />
+              </Suspense>
+            </ErrorBoundary>
+          ) : (
+            answers
+          )}
+        </div>
+      </div>
+      <div className="safe-bottom shrink-0 border-t border-kumo-line px-3 pt-2 [--edge:0.5rem] md:hidden">
+        {answers}
+      </div>
+    </section>
+  );
+}
+
+export function ComposerLoading() {
+  return (
+    <div className="grid h-full min-h-40 place-items-center bg-kumo-base">
+      <Loader aria-label="Opening the editor" />
+    </div>
+  );
+}
+
+function ThreadSkeleton() {
+  return (
+    <div className="animate-pulse space-y-4 p-6" aria-hidden>
+      <div className="h-5 w-2/3 rounded bg-kumo-fill" />
+      <div className="flex items-center gap-3 pt-2">
+        <div className="size-9 rounded-full bg-kumo-fill" />
+        <div className="h-3 w-40 rounded bg-kumo-fill" />
+      </div>
+      {["w-full", "w-11/12", "w-4/5"].map((width) => (
+        <div key={width} className={cn("h-3 rounded bg-kumo-fill", width)} />
+      ))}
+    </div>
+  );
+}
+
+export function ThreadPanel({ thread: ref }: { readonly thread: ItemRef }) {
+  const { closeThread } = usePlace();
+  const thread = useThread(ref.slug, ref.uuid);
+  if (thread.data) {
+    return <ThreadView key={thread.data.uuid} slug={ref.slug} thread={thread.data} />;
+  }
+  const isGone = hasStatus(thread.error, 404);
+  return (
+    <section aria-label="Conversation" className="flex h-full flex-col bg-kumo-base">
+      <div className="safe-top shrink-0 border-b border-kumo-line px-1 pb-1 [--edge:0.25rem] md:flex md:h-13 md:items-center md:px-3 md:pt-0 md:pb-0">
+        <IconButton label="Back to the list" icon={ArrowLeftIcon} onClick={closeThread} />
+      </div>
+      {isOffline(thread.failureReason) ? (
+        <div
+          role="alert"
+          className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+        >
+          <p className="font-semibold text-kumo-default">
+            This conversation isn't available offline
+          </p>
+          <p className="max-w-xs text-sm text-kumo-subtle">
+            It opens here when you're connected again.
+          </p>
+          <Button className="mt-2 max-md:h-11" onClick={() => void thread.refetch()}>
+            Try again
+          </Button>
+        </div>
+      ) : thread.isError ? (
+        <div
+          role="alert"
+          className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+        >
+          <p className="font-semibold text-kumo-default">
+            {isGone ? "This conversation is no longer here" : "The conversation didn't open"}
+          </p>
+          <p className="max-w-xs text-sm text-kumo-subtle">
+            {isGone ? "It was deleted, or the link is wrong." : errorText(thread.error)}
+          </p>
+          <Button
+            className="mt-2 max-md:h-11"
+            onClick={() => (isGone ? closeThread() : void thread.refetch())}
+          >
+            {isGone ? "Back to the list" : "Try again"}
+          </Button>
+        </div>
+      ) : (
+        <ThreadSkeleton />
+      )}
+    </section>
+  );
+}

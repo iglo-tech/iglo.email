@@ -47,6 +47,9 @@ import streamRetrySource from "@/migrations/0038_source_stream_retry_source.sql"
 import customJsUnreviewed from "@/migrations/0039_custom_js_unreviewed.sql" with { type: "text" };
 import sourceConnector from "@/migrations/0040_source_connector.sql" with { type: "text" };
 import sesEvents from "@/migrations/0041_ses_events.sql" with { type: "text" };
+import inbox from "@/migrations/0042_inbox.sql" with { type: "text" };
+import imap from "@/migrations/0043_imap.sql" with { type: "text" };
+import intake from "@/migrations/instance/0007_inbox.sql" with { type: "text" };
 import instanceRegistry from "@/migrations/instance/0001_registry.sql" with { type: "text" };
 import adminAccount from "@/migrations/instance/0002_admin_account.sql" with { type: "text" };
 import instanceSettings from "@/migrations/instance/0003_settings.sql" with { type: "text" };
@@ -102,6 +105,8 @@ export const productionMigrations: ReadonlyArray<Migration> = [
   { version: 39, sql: customJsUnreviewed },
   { version: 40, sql: sourceConnector },
   { version: 41, sql: sesEvents },
+  { version: 42, sql: inbox },
+  { version: 43, sql: imap },
 ];
 
 /** The instance database's own manifest (D142, 14-projects section 1), applied by the same runner. */
@@ -112,6 +117,7 @@ export const instanceMigrations: ReadonlyArray<Migration> = [
   { version: 4, sql: severalProjects },
   { version: 5, sql: sourcesEnabled },
   { version: 6, sql: addressValidation },
+  { version: 7, sql: intake },
 ];
 
 /** Where a pre-migration snapshot goes and what its file is called. */
