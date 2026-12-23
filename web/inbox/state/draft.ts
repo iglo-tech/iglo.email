@@ -750,16 +750,9 @@ export class DraftSession {
   }
 
   /** Unless the writer removed it, here or in another window. */
-  #keepMissing(
-    id: string,
-    { name, size }: File,
-    isUnknown: boolean,
-    reason = "",
-    isNeverSent = false,
-  ): void {
+  #keepMissing(id: string, { name, size }: File, isUnknown: boolean, reason = ""): void {
     if (!this.#stored(id)?.isUnwanted && !recallRemoved(this.ref).has(id)) {
-      const isUnwanted = false;
-      rememberMissing(this.ref, { id, name, size, isUnknown, reason, isUnwanted, isNeverSent });
+      rememberMissing(this.ref, { id, name, size, isUnknown, reason, isUnwanted: false });
     }
   }
 
@@ -908,21 +901,14 @@ export class DraftSession {
   #start(id: string, file: File): void {
     const { attachments, pending } = this.#state;
     const uploading = pending.filter((item) => item.status === "uploading");
-    const stored = this.#stored(id);
     this.#picked.set(id, file);
     if (totalSize([...attachments, ...uploading]) + file.size > MAX_ATTACHMENTS) {
-      const isNeverSent = stored?.isNeverSent ?? true;
-      const reason = "Too big: attachments can be 25 MB together";
-      this.#keepMissing(id, file, false, reason, isNeverSent);
+      this.#keepMissing(id, file, false, "Too big: attachments can be 25 MB together");
       if (this.#revision === null) {
         this.#isDirty = true;
         void this.save();
       }
     } else {
-      if (stored?.isNeverSent) {
-        // Before the upload, so a removal in another window asks the server from now on.
-        this.#keepMissing(id, file, false);
-      }
       const controller = new AbortController();
       const flight = { file, controller, progress: 0, isAsked: false, isDropped: false };
       this.#flights.set(id, flight);
@@ -1019,14 +1005,14 @@ export class DraftSession {
   /**
    * Notes that the writer doesn't want a file. That holds until the server confirms it, also after a
    * reload and in other windows: the file is never shown as attached again, and no send leaves. It
-   * doesn't depend on what is known here, since another window can be uploading the file. Only one
-   * that was never uploaded needs no removal there.
+   * doesn't depend on what is known here, since another window can be uploading the file. Until
+   * the first save leaves, no other window can have this draft, so it is settled here.
    */
   #dontWant(id: string, flight?: Flight): void {
     const attached = this.#attached.find((file) => file.uuid === id);
     const stored = this.#stored(id);
     this.#removed.add(id);
-    if (stored?.isNeverSent) {
+    if (!this.#mayExist) {
       this.#forgetFile(id);
       return;
     }
@@ -1037,13 +1023,12 @@ export class DraftSession {
       isUnknown: false,
       reason: "",
       isUnwanted: true,
-      isNeverSent: false,
     });
   }
 
   /** Asks for every removal that isn't confirmed, except of uploads that are still ending here. */
   async #removeUnwanted(): Promise<void> {
-    if (!this.#mayExist || this.#state.conflict === "gone" || this.#isClosed) {
+    if (this.#state.conflict === "gone" || this.#isClosed) {
       return;
     }
     const unwanted = recallMissing(this.ref).filter(
@@ -1078,6 +1063,9 @@ export class DraftSession {
       if (hasStatus(error, 404)) {
         if (isCreated) {
           await this.#findGone();
+        } else if (this.#revision !== null) {
+          // The first save arrived meanwhile.
+          await this.#askToRemove(id);
         } else if (this.#state.save === "refused") {
           this.#forgetFile(id);
         }

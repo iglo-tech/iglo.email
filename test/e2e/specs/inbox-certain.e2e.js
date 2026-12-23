@@ -2075,14 +2075,16 @@ test("a forward's file can be removed while the text is a question", async ({
   expect(link).toContain(removed[0]);
 });
 
-for (const [what, block, allow] of [
+for (const [what, asked, block, allow] of [
   [
     "before the first save could leave",
+    0,
     (page) => page.context().setOffline(true),
     (page) => page.context().setOffline(false),
   ],
   [
     "when the first save didn't arrive",
+    1,
     (page) => page.route("**/drafts", (route) => route.abort("connectionreset")),
     (page) => page.unroute("**/drafts"),
   ],
@@ -2097,12 +2099,12 @@ for (const [what, block, allow] of [
     await picker(panel).setInputFiles(oneFile);
     await expect(files(panel)).toContainText("No connection");
     await panel.getByRole("button", { name: "Remove plan.txt" }).click();
-    await expect(files(panel)).toContainText("Removing…");
+    await expect(files(panel)).toHaveText(asked ? [/Removing…/] : []);
     await allow(page);
     await tryAgain(page);
     await saved(panel);
     await expect(files(panel)).toHaveCount(0, { timeout: 15_000 });
-    expect(new Set(removed).size).toBe(1);
+    expect(new Set(removed).size).toBe(asked);
     await send(panel);
     await expect(page.getByText("Message sent")).toBeVisible();
     expect(await outbound(server, "Never there")).toMatchObject([{ status: "sent", files: [] }]);
@@ -2216,7 +2218,7 @@ for (const [what, isOnline] of [
       ({ uuid }) => url.includes(uuid),
     );
     expect(draft).toMatchObject({ files: [] });
-    expect(removed).toEqual([]);
+    expect(new Set(removed).size).toBe(isOnline ? 1 : 0);
   });
 }
 
@@ -2231,42 +2233,82 @@ for (const [what, leave] of Object.entries({
 })) {
   test(`a new message with only a file that is too big is there after ${what}`, async ({
     page,
-    context,
   }) => {
     const panel = await opens["a new message"](page);
     await picker(panel).setInputFiles(big("film.zip", 26));
     await expect(files(panel)).toContainText("Too big");
     await leave(page, panel);
     await expect(files(panel)).toContainText("Too big");
-    const removed = removals(context);
     await panel.getByRole("button", { name: "Remove film.zip" }).click();
     await expect(files(panel)).toHaveCount(0);
     expect(await missingKeys(page)).toEqual([]);
-    expect(removed).toEqual([]);
   });
 }
 
-test("a file that fits after all can still be removed in another tab during a send", async ({
-  page,
-  server,
-}) => {
-  const panel = await startMessage(page, "Fits now");
-  await saved(panel);
-  await picker(panel).setInputFiles(big("one.zip", 15));
-  await expect(attached(panel)).toHaveCount(1);
-  await picker(panel).setInputFiles(big("two.zip", 15));
-  await expect(files(panel).filter({ hasText: "two.zip" })).toContainText("Too big");
-  const { there } = await secondTab(page);
-  await panel.getByRole("button", { name: "Remove one.zip" }).click();
-  await expect(files(panel)).toHaveCount(1);
-  const retry = await hold(page, "**/attachments/*", withMethod("PUT"));
-  await panel.getByRole("button", { name: "Try two.zip again" }).click();
-  await retry.isAsked;
-  await send(panel);
-  await expect(state(panel)).toHaveText("Sending…");
-  await there.getByRole("button", { name: "Remove two.zip" }).click();
-  await expect(files(there)).toHaveCount(0);
-  retry.release();
-  await expect(state(panel)).toHaveText("Not sent");
-  expect(await outbound(server, "Fits now")).toMatchObject([{ status: "draft", files: [] }]);
-});
+/** From now on this tab can't write to the device. */
+const fillDevice = (page) =>
+  page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+  });
+/** From now on this tab sees of the device only what it saw before and what it writes itself. */
+const leaveBehind = (page) =>
+  page.evaluate(() => {
+    const seen = new Map(Object.entries(localStorage));
+    window.addEventListener("storage", (event) => event.stopImmediatePropagation(), true);
+    Storage.prototype.getItem = (key) => seen.get(key) ?? null;
+    Storage.prototype.setItem = (key, value) => {
+      seen.set(key, value);
+      localStorage[key] = value;
+    };
+    Storage.prototype.removeItem = (key) => {
+      seen.delete(key);
+      delete localStorage[key];
+    };
+  });
+
+for (const [where, full] of Object.entries({
+  "": () => [],
+  ", with a full device here": (page) => [page],
+  ", with a full device there": (_page, tab) => [tab],
+  ", with a full device in both": (page, tab) => [page, tab],
+})) {
+  test(`a refused file removed in a tab that is behind stays out of a waiting send${where}`, async ({
+    page,
+    context,
+    server,
+  }) => {
+    const panel = await startMessage(page, "Fits now");
+    await saved(panel);
+    await picker(panel).setInputFiles(big("one.zip", 15));
+    await expect(attached(panel)).toHaveCount(1);
+    await picker(panel).setInputFiles(big("two.zip", 15));
+    const second = (list) => files(list).filter({ hasText: "two.zip" });
+    await expect(second(panel)).toContainText("Too big");
+    await panel.getByRole("button", { name: "Remove one.zip" }).click();
+    await expect(files(panel)).toHaveCount(1);
+    const { tab, there } = await secondTab(page);
+    await expect(second(there)).toContainText("Too big");
+    await leaveBehind(tab);
+    for (const each of full(page, tab)) {
+      await fillDevice(each);
+    }
+    const removed = removals(context);
+    const retry = await hold(page, "**/attachments/*", withMethod("PUT"));
+    const asked = page.waitForRequest(isUpload);
+    await panel.getByRole("button", { name: "Try two.zip again" }).click();
+    const id = new URL((await asked).url()).pathname.split("/").at(-1);
+    await retry.isAsked;
+    await send(panel);
+    await expect(state(panel)).toHaveText("Sending…");
+    const answer = tab.waitForResponse((response) => response.request().method() === "DELETE");
+    await there.getByRole("button", { name: "Remove two.zip" }).click();
+    expect((await answer).status()).toBe(204);
+    retry.release();
+    await expect(state(panel)).toHaveText("Not sent");
+    await expect(files(panel)).toHaveCount(0);
+    expect(new Set(removed)).toEqual(new Set([id]));
+    expect(await outbound(server, "Fits now")).toMatchObject([{ status: "draft", files: [] }]);
+  });
+}
