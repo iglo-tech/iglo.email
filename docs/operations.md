@@ -1387,7 +1387,8 @@ is lost on the way:
    refuses a topic that is not in its settings.
 2. The subscription, then the receipt rule (step 5). SES can store mail only once the bucket allows it.
 3. A trial on a subdomain (step 6), then the old mail (step 7).
-4. The real domain's MX record, last. Until then all its mail goes to the old host.
+4. The nightly backup with a copy off the server (step 7), before any real mail depends on this one.
+5. The real domain's MX record, last. Until then all its mail goes to the old host.
 
 Every change has one way back: see [the list to approve](#every-change-in-order). Use it as soon as something
 looks wrong, then find the cause.
@@ -1397,8 +1398,8 @@ looks wrong, then find the cause.
 Everything the setup and the move change in AWS, in DNS, at the old host and in iglo.email. Whoever owns the accounts
 can approve it line by line before anyone starts. "Only if" lines do not apply to everyone.
 
-**After line 27, the switch, leave the earlier lines alone.** Go back with that line only, and before it undo whichever
-of lines 30 and 31 you have done. Some senders still use SES then, and without the earlier lines their mail would
+**After line 28, the switch, leave the earlier lines alone.** Go back with that line only, and before it undo whichever
+of lines 31 and 32 you have done. Some senders still use SES then, and without the earlier lines their mail would
 bounce or be deleted. [Roll back](#7-move-the-real-domain) says when you may undo them too.
 
 Undo from the last line you did to the first, and only the lines you want to be rid of. **Never restore a backup to
@@ -1423,22 +1424,23 @@ undo a move:** that erases everything that happened since, in every project.
 | 15 | AWS | Only if an older rule matches your two domains, or an IP filter is in the way: its owner narrows it (step 5) | It could bounce or stop your mail | Put back the conditions and filters you wrote down |
 | 16 | AWS | Create the receipt rule `iglo-email-inbox` for `trial.example.com` in the active rule set. Only if no set is active: create `inbound-mail` and activate it (step 5) | SES accepts the trial's mail | Disable **your** rule. Never deactivate a set that has other rules |
 | 17 | DNS | Add `trial.example.com MX 10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 6) | A trial without risk to the real domain | Remove the record |
-| 18 | DNS and the policy's web server | Only with MTA-STS: take over the policy if the old host runs it, name both mail hosts in the file, set `mode: testing`, then change the `id` in the TXT record (step 7) | Senders accept the new host. Until line 30, they no longer insist on encryption | Put back the old file and records, then set another new `id` |
+| 18 | DNS and the policy's web server | Only with MTA-STS: take over the policy if the old host runs it, name both mail hosts in the file, set `mode: testing`, then change the `id` in the TXT record (step 7) | Senders accept the new host. Until line 31, they no longer insist on encryption | Put back the old file and records, then set another new `id` |
 | 19 | DNS | Only with MTA-STS, and only if the record is missing: add the TXT record `_smtp._tls.example.com` (step 7) | Other providers report failed encryption | Remove the record |
 | 20 | DNS | Lower the TTL of the present `example.com` MX records to 300 (step 7) | Going back takes minutes, not hours | Set the old TTL |
 | 21 | iglo.email | Add the real mailboxes and their other addresses (step 7) | Mail finds its mailbox | Leave them: deleting a mailbox deletes its mail for good |
 | 22 | Old host or elsewhere | For every group, forward and mailbox of other people: give its readers a new address, copy their old mail there and tell their senders (step 7) | Only you can read mail to the old address after the switch | Go on using the old address |
-| 23 | Old host or elsewhere, AWS | Only if devices or programs send through the old host: give each one an IAM user with SES SMTP credentials that may send only from its own address ([how](#sending-with-amazon-ses), point 4), or another sender | They could not send once the old account is closed | Until line 32: put back their old settings, then delete those IAM users |
+| 23 | Old host or elsewhere, AWS | Only if devices or programs send through the old host: give each one an IAM user with SES SMTP credentials that may send only from its own address ([how](#sending-with-amazon-ses), point 4), or another sender | They could not send once the old account is closed | Until line 33: put back their old settings, then delete those IAM users |
 | 24 | AWS | Add the recipient `example.com` to your receipt rule (step 7) | SES accepts the real domain's mail | Remove that recipient |
 | 25 | Old host | Turn on IMAP for each mailbox and all its folders, and create an app password. Google may first ask for 2-Step Verification. Move mail worth keeping out of spam and trash (steps 7 and 8) | The import can read all the old mail | Revoke the passwords and put back the old IMAP settings |
 | 26 | iglo.email | Create a role with only `inbox:get` and `inbox:manage`, and an API user with that role only for the import (step 7) | The import command may add mail | Disable the user |
-| 27 | DNS | **The switch:** replace all `example.com` MX records with `10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 7) | New mail comes here | Until line 32: put the old MX records back with TTL 300. See [Roll back](#7-move-the-real-domain) |
-| 28 | Old host, iglo.email | After the last import: revoke the app passwords and disable the import's API user (step 7) | Its token could read and delete mail | Create new ones |
-| 29 | DNS, AWS | Remove the trial's MX record, then the recipient `trial.example.com` (step 7) | The trial is over | Add the recipient again, then the MX record |
-| 30 | DNS and the policy's web server | Only with MTA-STS: take the old host out of the policy file, go back to `mode: enforce` if your TLS reports are clean, then change the `id` (step 7) | The policy fits the new host | Put back the file with both hosts and `mode: testing`, then change the `id` |
-| 31 | DNS | Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL (step 7) | The old host can no longer send as you | Put the old host's values back, and keep any `include:` added since |
-| 32 | Old host | Close the old account (step 7) | Ends the cost | **None.** Its mail is deleted, and you can no longer go back to it |
-| 33 | iglo.email | After a few good weeks: set the days to keep to `0` ([why](#originals-in-s3-for-the-first-weeks)) | Delivered mail no longer stays in S3 | Set `30` again. It covers new mail only |
+| 27 | Server | Only if it does not run yet: the [nightly backup](#nightly-schedule), with a copy that leaves the server and a message to a person when it fails (step 7) | Once mail comes here, a disk failure loses what no other copy has. Sent mail is never in S3 | Leave it: nothing here depends on turning it off |
+| 28 | DNS | **The switch:** replace all `example.com` MX records with `10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 7) | New mail comes here | Until line 33: put the old MX records back with TTL 300. See [Roll back](#7-move-the-real-domain) |
+| 29 | Old host, iglo.email | After the last import: revoke the app passwords and disable the import's API user (step 7) | Its token could read and delete mail | Create new ones |
+| 30 | DNS, AWS | Remove the trial's MX record, then the recipient `trial.example.com` (step 7) | The trial is over | Add the recipient again, then the MX record |
+| 31 | DNS and the policy's web server | Only with MTA-STS: take the old host out of the policy file, go back to `mode: enforce` if your TLS reports are clean, then change the `id` (step 7) | The policy fits the new host | Put back the file with both hosts and `mode: testing`, then change the `id` |
+| 32 | DNS | Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL (step 7) | The old host can no longer send as you | Put the old host's values back, and keep any `include:` added since |
+| 33 | Old host | Close the old account (step 7) | Ends the cost | **None.** Its mail is deleted, and you can no longer go back to it |
+| 34 | iglo.email | After a few good weeks: set the days to keep to `0` ([why](#originals-in-s3-for-the-first-weeks)) | Delivered mail no longer stays in S3 | Set `30` again. It covers new mail only |
 
 Not changed at any point, except as line 4 says: an identity, DKIM, MAIL FROM or DMARC record that exists already, a
 configuration set, the bounce topic and its subscription, and the credentials that send. Setting up SES for the first
@@ -1465,6 +1467,7 @@ time is not in the list: see [Sending with Amazon SES](#sending-with-amazon-ses)
    [the list](https://docs.aws.amazon.com/general/latest/gr/ses.html#ses_inbound_endpoints). Use your
    sending region if it is on the list. The bucket, the topic and the rule must all be in the
    receiving region.
+
 **Then look at what is there now, and change nothing yet.** Write the answers down: later steps need them,
 and so does a way back.
 
@@ -1838,6 +1841,8 @@ server name and app password. **Keep the old account open and paid until the las
 
 **Import the history**
 
+At Google Workspace, do what [step 8](#8-import-from-gmail) says instead of points 5 and 6, then go on with point 7.
+
 5. In Zoho Mail, open Settings > Mail Accounts, choose the address and tick **IMAP Access**. In the same
    IMAP section, tick **Include Archived emails**, and check in the folder settings that every folder
    you want is selected, since only those are offered over IMAP. The free plan has no IMAP. An
@@ -1899,6 +1904,13 @@ each time. Two things to know:
   app moves and deletes only whole conversations, so deleting the copy would delete the original and every
   answer with it.
 
+**Backups, before the switch**
+
+From the switch on, this server can hold the only copy of your mail ([why](#backups-and-the-mail-you-can-lose)). So first
+set up the [nightly schedule](#nightly-schedule), with a copy that leaves the server and a message to a person when a run
+fails. Wait for one scheduled run, then fetch its copy back from the other place, unpack it and check it with
+`iglo.email backup --verify`.
+
 **Switch day: checklist**
 
 Until point 9 nothing has changed for the people who write to you, so you can stop here without undoing anything.
@@ -1911,6 +1923,7 @@ Go on only when you can tick every line:
 - [ ] Every import was good (point 8).
 - [ ] The old MX records are written down, their TTL has been 300 for longer than the old TTL, and today's backup is
       verified.
+- [ ] The nightly backup runs by itself, and a copy fetched back from outside the server passed `backup --verify`.
 
 9. **Switch.** Replace **all** the domain's MX records with the single record
    `10 inbound-smtp.us-east-1.amazonaws.com` on `example.com`, **with TTL 300**. A new record often gets a
@@ -2254,9 +2267,19 @@ may type the port together with the server name.
 A refusal that says mail to an address bounced earlier, or that it reported spam, can be overruled with an
 "allow" rule under Subscribers > Address rules. A person who left your newsletter can still be answered.
 
-**Turning it off.** Point the MX elsewhere first and wait for the caches to expire. Then turn off
-`inbox.enabled`, and only after that disable the receipt rule. Turning off the setting alone does not stop SES:
-mail keeps collecting in the bucket until the lifecycle rule deletes it. While the setting is off, the app and the
+**Turning it off.** Keep this order:
+
+1. Point the MX elsewhere, and check that mail arrives there. Change nothing else yet: some servers keep the old MX much
+   longer than its TTL.
+2. Leave the receipt rule, the bucket, the topic and the settings on **for two more weeks**, and until nothing new has
+   come this way for a week and **Settings > Undelivered mail** is empty.
+3. Turn off `inbox.enabled`, and disable the receipt rule right after it.
+
+**If you turn the setting off sooner, you can lose mail without a warning.** What still waits, and what SES goes on
+accepting until the rule is disabled, stays in the bucket. Nobody fetches it, and the app and the Projects page no longer
+show it. The lifecycle rule deletes it 60 days after it arrived. Until then, turning the setting on again brings it in.
+
+While the setting is off, the app and the
 inbox API answer `404` (only **Check connection** in the instance settings still works), a running import stops and notifications not sent yet are dropped. Stored mail stays on the disk and in backups, and is there again
 when you turn the setting on. Originals kept in S3 stay until the lifecycle rule deletes them. To remove them
 at once, set the days to keep to `0` and wait until the Projects page no longer counts any before you turn receiving
@@ -2528,6 +2551,10 @@ data:
   gone.
 - Marketing is at-most-once only within one database history. Messages sent after the snapshot
   are not on record, so a campaign, a queued message or a sequence step would send them again.
+
+**If the instance receives mail, read [Restoring a backup](#restoring-a-backup) in the inbox guide first.** Before you stop
+the server to restore one project, set **Days to keep delivered mail in S3** to `30`. Otherwise originals that could
+bring back newer mail can be deleted.
 
 So every database in a backup carries a **hold**, written into it. A server started on it sends
 nothing until you release it, however the files were copied. There is no step to remember. The hold
