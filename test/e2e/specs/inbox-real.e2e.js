@@ -238,3 +238,77 @@ test("an edit on another device is a question, not a loss", async ({
   const [message] = await server.mock("sent");
   expect(message.data).toContain("Subject: New hours");
 });
+
+test("an import signs in, says what it left out, and a second run adds nothing", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  const port = await server.mock("imap", {
+    INBOX: { count: 3 },
+    Spam: { flag: String.raw`\Junk`, count: 2 },
+  });
+  await signIn();
+  await openInbox(page, "/_/settings/import");
+  await page.getByRole("combobox", { name: "Import from" }).click();
+  await page.getByRole("option", { name: "Another provider" }).click();
+  await page.getByRole("textbox", { name: "IMAP server" }).fill(`localhost:${port}`);
+  await page.getByRole("textbox", { name: "Email address there" }).fill("old@example.net");
+  const run = async (password) => {
+    await page.getByLabel("App password").fill(password);
+    await page.getByRole("button", { name: "Start import" }).click();
+  };
+  await run("wrong");
+  await expect(page.getByText("The mail server refused the address or the password")).toBeVisible();
+  await expect(page.getByText("You can close this page")).toHaveCount(0);
+  await run("fixture-secret");
+  await expect(page.getByText(/^3 messages imported/)).toBeVisible();
+  await expect(page.getByText("Not imported: Spam (2 messages).")).toContainText(
+    "Move messages you want to keep to another folder and run the import again.",
+  );
+  await run("fixture-secret");
+  await expect(page.getByText(/^0 messages imported, 3 already processed/)).toBeVisible();
+});
+
+test("undelivered mail says why it waits, and what is no longer there is said", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  const address = "sales@example.net";
+  await server.mock("received", {
+    id: "moved",
+    state: "unrouted",
+    remaining: [address],
+    review: [address],
+  });
+  await server.mock("received", { id: "unknown", state: "unrouted", remaining: [address] });
+  await server.mock("received", {
+    id: "lost",
+    state: "failed",
+    error: "The original is missing from S3 and a mailbox copy could not be verified.",
+  });
+  await signIn();
+  await openInbox(page, "/_/settings/unrouted");
+  const item = (text) => page.getByRole("listitem").filter({ hasText: text });
+  await expect(item("ID lost")).toContainText("The original is missing from S3");
+  await item("ID lost").getByRole("button", { name: "Dismiss" }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question).not.toContainText("original stays");
+  await question.getByRole("button", { name: "Dismiss" }).click();
+  await expect(item("ID lost")).toHaveCount(0);
+
+  const adds = { name: "Add this address" };
+  await expect(item("moved")).toContainText("Address ownership changed");
+  await expect(item("moved").getByRole("link", adds)).toHaveCount(0);
+  await expect(item("unknown").getByRole("link", adds)).toBeVisible();
+
+  await server.mock("settled", { id: "moved" });
+  await item("moved").getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("no longer waiting")).toBeVisible();
+  await expect(item("moved")).toHaveCount(0);
+  await server.mock("settled", { id: "unknown" });
+  await item("unknown").getByRole("button", { name: "Delete" }).click();
+  await question.getByRole("button", { name: "Delete" }).click();
+  await expect(item("unknown")).toHaveCount(0);
+});

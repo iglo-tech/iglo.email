@@ -14,6 +14,13 @@ import type { ImapImportInput, ImportJob } from "@/inbox/types";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
 import { api, errorText } from "@/web/inbox/lib/api";
 import { messageDate, plural } from "@/web/inbox/lib/format";
+import {
+  failureLines,
+  folderError,
+  jobError,
+  leftOut,
+  serverOf,
+} from "@/web/inbox/lib/import-texts";
 import { keys, useProjects } from "@/web/inbox/lib/queries";
 import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
 
@@ -52,7 +59,6 @@ function PasswordHelp({ provider }: { readonly provider: Provider }) {
 
 function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMailboxes> }) {
   const client = useQueryClient();
-  const toasts = useKumoToastManager();
   const mailboxes = projects.flatMap((project) =>
     project.mailboxes.map((mailbox) => ({ value: `${project.slug}/${mailbox.uuid}`, mailbox })),
   );
@@ -69,7 +75,9 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
 
   const start = async (event: FormEvent) => {
     event.preventDefault();
-    const server = providers[provider].host || host.trim();
+    const isOther = provider === "other";
+    const typed = serverOf(host, port);
+    const server = isOther ? typed.host : providers[provider].host;
     if (!server || !username.trim() || !password) {
       setProblem("Fill in the server, the user name and the password.");
       return;
@@ -78,8 +86,8 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       setProblem("The server is only a name, like imap.example.com, without https:// or a path.");
       return;
     }
-    const isOther = provider === "other";
-    if (isOther && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65_535)) {
+    const number = Number(typed.port);
+    if (isOther && !(/^\d+$/.test(typed.port) && number >= 1 && number <= 65_535)) {
       setProblem("The port is a number from 1 to 65535. Most servers use 993.");
       return;
     }
@@ -90,13 +98,12 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       await api.startImport(slug, {
         mailbox,
         host: server,
-        port: isOther ? Number(port) : undefined,
+        port: isOther ? number : undefined,
         username: username.trim(),
         password,
         include,
       });
       setPassword("");
-      toasts.add({ title: "Import started", description: "You can close this page." });
       await client.invalidateQueries({ queryKey: keys.imports(slug) });
     } catch (error) {
       setProblem(errorText(error));
@@ -186,7 +193,7 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
 }
 
 const outcomes: Record<ImportJob["status"], string> = {
-  running: "Importing…",
+  running: "Running",
   completed: "Finished",
   failed: "Stopped",
   cancelled: "Cancelled",
@@ -208,9 +215,10 @@ function JobCard({
   const isCounted = folders.length > 0 && folders.every((folder) => folder.total !== null);
   const total = folders.reduce((sum, folder) => sum + (folder.total ?? 0), 0);
   const current = folders.find((folder) => folder.processed < (folder.total ?? Infinity));
-  const failedIn = [...new Set(job.failures.map((failure) => failure.folder))].map(
-    (folder) => `${folder} (${job.failures.filter((failure) => failure.folder === folder).length})`,
-  );
+  // The server lists the folders once it is signed in to the old account.
+  const isSignedIn = job.folders.length > 0;
+  const failures = failureLines(job);
+  const unnamed = job.failed - job.failures.length;
   const cancel = async () => {
     try {
       await api.cancelImport(slug, job.uuid);
@@ -225,50 +233,80 @@ function JobCard({
         <p className="min-w-0 truncate font-medium">
           {job.username} <span className="font-normal text-kumo-subtle">into {address}</span>
         </p>
-        <span className="shrink-0 text-kumo-subtle">{outcomes[job.status]}</span>
+        <span role="status" className="shrink-0 text-kumo-subtle">
+          {outcomes[job.status]}
+        </span>
       </div>
       {job.status === "running" ? (
-        <div className="mt-2 flex items-end gap-3">
-          <div className="min-w-0 flex-1">
-            <Meter
-              label={current ? current.name : "Looking at the folders"}
-              value={isCounted ? processed : 0}
-              max={Math.max(1, total)}
-              customValue={
-                isCounted
-                  ? `${processed.toLocaleString()} of ${total.toLocaleString()}`
-                  : `${processed.toLocaleString()} so far`
-              }
-            />
+        <>
+          <div className="mt-2 flex items-end gap-3">
+            <div className="min-w-0 flex-1">
+              <Meter
+                label={!isSignedIn ? "Signing in" : (current?.name ?? "Finishing")}
+                value={isCounted ? processed : 0}
+                max={Math.max(1, total)}
+                customValue={
+                  isCounted
+                    ? `${processed.toLocaleString()} of ${total.toLocaleString()}`
+                    : `${processed.toLocaleString()} so far`
+                }
+              />
+            </div>
+            <Button size="sm" className="max-md:h-11" onClick={() => void cancel()}>
+              Cancel
+            </Button>
           </div>
-          <Button size="sm" className="max-md:h-11" onClick={() => void cancel()}>
-            Cancel
-          </Button>
-        </div>
+          {isSignedIn && <p className="mt-1 text-kumo-subtle">You can close this page.</p>}
+        </>
       ) : (
         <p className="mt-1 text-kumo-subtle">
           {plural(job.imported, "message")} imported
-          {job.duplicates > 0 && `, ${job.duplicates.toLocaleString()} already here`}
+          {job.duplicates > 0 && `, ${job.duplicates.toLocaleString()} already processed`}
           {job.finished_at && ` · ${messageDate(job.finished_at)}`}
         </p>
       )}
-      {job.skipped_folders.length > 0 && (
-        <p className="mt-1 break-words text-kumo-subtle">
-          Not imported: {job.skipped_folders.join(", ")}.
-        </p>
+      {job.notice && <p className="mt-1 break-words text-kumo-subtle">{job.notice}</p>}
+      {job.status === "failed" && <p className="mt-1 text-kumo-danger">{jobError(job)}</p>}
+      {folders.map(
+        (folder) =>
+          folder.error && (
+            <p key={folder.name} className="mt-1 break-words text-kumo-danger">
+              {folder.name}: {folderError(folder.error)}
+            </p>
+          ),
       )}
+      {leftOut(job).map((group) => (
+        <p key={group.hint} className="mt-1 break-words text-kumo-subtle">
+          Not imported:{" "}
+          {group.folders
+            .map(({ name, total: count }) =>
+              count === null ? name : `${name} (${plural(count, "message")})`,
+            )
+            .join(", ")}
+          . {group.hint}
+        </p>
+      ))}
       {job.skipped > 0 && (
         <p className="mt-1 text-kumo-subtle">
           {plural(job.skipped, "message")} left out: spam, deleted mail, or drafts you didn't
           choose.
         </p>
       )}
-      {job.status === "failed" && <p className="mt-1 text-kumo-danger">{job.error}</p>}
       {job.failed > 0 && (
-        <p className="mt-1 text-kumo-subtle">
-          {plural(job.failed, "message")} couldn't be read
-          {failedIn.length > 0 && `: ${failedIn.join(", ")}`}. They're still in your old account.
-        </p>
+        <div className="mt-1 text-kumo-subtle">
+          <p>
+            {plural(job.failed, "message")} couldn't be imported. They're still in your old account.
+          </p>
+          <ul className="ml-5 list-disc break-words">
+            {failures.map(({ text, count }) => (
+              <li key={text}>
+                {text}
+                {count > 1 && ` (${plural(count, "message")})`}
+              </li>
+            ))}
+            {failures.length > 0 && unnamed > 0 && <li>{unnamed.toLocaleString()} more</li>}
+          </ul>
+        </div>
       )}
     </li>
   );

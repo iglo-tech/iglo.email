@@ -2,6 +2,7 @@ import type { RoutedInbox } from "@/inbox/project";
 import type { Verdicts } from "@/inbox/deliver";
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
+import { ADDRESS_MOVED } from "@/inbox/types";
 import type { Address, PushPayload, UnroutedMessage, WaitingMessage } from "@/inbox/types";
 import { encryptionHint, noHeaders } from "@/intake/adapter";
 import type { Notice, UnsafeObjectError } from "@/intake/adapter";
@@ -597,9 +598,7 @@ export function intakeStore(
           };
           const reasons = [];
           if (review.length) {
-            reasons.push(
-              "Address ownership changed after this message arrived. Check the recipients before retrying.",
-            );
+            reasons.push(ADDRESS_MOVED);
           }
           const failures = failedRepairReasons(row.repair);
           if (failures) {

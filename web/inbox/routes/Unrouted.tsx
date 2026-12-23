@@ -2,6 +2,7 @@ import { Button, useKumoToastManager } from "@cloudflare/kumo";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
+import { ADDRESS_MOVED } from "@/inbox/types";
 import type { UnroutedMessage, WaitingMessage } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
@@ -11,7 +12,7 @@ import { messageDate } from "@/web/inbox/lib/format";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { keys, useSummary } from "@/web/inbox/lib/queries";
 
-/** Mail that reached the server over ten minutes ago, or failed, and is in no mailbox yet. */
+/** Mail that arrived over ten minutes ago, or failed, and isn't in every mailbox it is for. */
 function WaitingMail() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
@@ -43,8 +44,8 @@ function WaitingMail() {
         Late mail
       </h2>
       <p className="mb-4 text-sm text-kumo-subtle">
-        This mail reached the server, but couldn't be delivered yet. It's tried again by itself. The
-        ID helps you find the message in Amazon S3.
+        This mail reached the server, but isn't in every mailbox it should be in. The reason is
+        given with each message. The ID helps you find it in Amazon S3.
       </p>
       {waiting.isPending ? (
         <Loading label="Loading" />
@@ -89,7 +90,7 @@ function WaitingMail() {
       >
         {doomed?.delete_from_s3
           ? "It isn't a mail message, so it's deleted from Amazon S3 too. You can't get it back."
-          : "It won't reach a mailbox. The original stays in Amazon S3."}
+          : "We won't try to deliver it again. This deletes nothing in Amazon S3."}
       </ConfirmDialog>
     </section>
   );
@@ -121,8 +122,8 @@ export function UnroutedSettings() {
       <WaitingMail />
       <h2 className="mb-1 text-base font-semibold">Mail without a mailbox</h2>
       <p className="mb-5 text-sm text-kumo-subtle">
-        This mail reached the server, but no mailbox takes the address it was sent to. Add the
-        address and it's delivered by itself.
+        This mail reached the server, but no mailbox has it for the address below. If no mailbox
+        takes that address yet, add it and the mail is delivered by itself.
       </p>
       {unrouted.isPending ? (
         <Loading label="Loading" />
@@ -146,6 +147,7 @@ export function UnroutedSettings() {
               <p className="break-words text-kumo-subtle">
                 To <span className="text-kumo-default">{message.recipients.join(", ")}</span>
               </p>
+              {message.reason && <p className="mt-1 break-words">{message.reason}</p>}
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
@@ -155,18 +157,22 @@ export function UnroutedSettings() {
                     void change(message, async () =>
                       (await api.retryUnrouted(message.id)).delivered
                         ? "Delivered to the mailbox"
-                        : "Still no mailbox takes this address",
+                        : message.reason
+                          ? "It isn't delivered yet"
+                          : "Still no mailbox takes this address",
                     )
                   }
                 >
                   Try again
                 </Button>
-                <Link
-                  to={`${settingsPath("mailboxes")}?${new URLSearchParams({ edit: "", address: message.recipients[0] ?? "" })}`}
-                  className="inline-flex h-7 items-center rounded-md px-2 font-medium text-kumo-link no-underline hover:underline max-md:h-11"
-                >
-                  Add this address
-                </Link>
+                {!message.reason?.includes(ADDRESS_MOVED) && (
+                  <Link
+                    to={`${settingsPath("mailboxes")}?${new URLSearchParams({ edit: "", address: message.recipients[0] ?? "" })}`}
+                    className="inline-flex h-7 items-center rounded-md px-2 font-medium text-kumo-link no-underline hover:underline max-md:h-11"
+                  >
+                    Add this address
+                  </Link>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"

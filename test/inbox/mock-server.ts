@@ -538,6 +538,8 @@ const addresses = (project: StoredProject, query: string) => {
     .slice(0, 8);
 };
 
+const noLongerWaiting = "The message is no longer waiting or is being processed.";
+
 const advance = (job: ImportJob): ImportJob => {
   if (job.status !== "running") {
     return job;
@@ -1117,6 +1119,14 @@ export function startMockServer(port = 0) {
     };
   };
 
+  const waitingUnrouted = (id: string) => {
+    const message = unrouted.find((item) => item.id === Number(id));
+    if (!message) {
+      throw new Refusal(409, noLongerWaiting);
+    }
+    return message;
+  };
+
   const instanceApi = async (request: Request, path: string): Promise<unknown> => {
     const [area, resource, id = "", action = ""] = path.split("/");
     switch (`${request.method} ${area}/${resource}`) {
@@ -1125,27 +1135,31 @@ export function startMockServer(port = 0) {
       case "GET inbox/unrouted":
         return unrouted;
       case "POST inbox/unrouted": {
-        const message = unrouted.find((item) => item.id === Number(id));
+        const message = waitingUnrouted(id);
         const known = [...projects.values()].some((project) =>
           project.mailboxes.some(
             (mailbox) =>
-              message?.recipients.includes(mailbox.address) ||
-              mailbox.aliases.some((alias: Alias) => message?.recipients.includes(alias.address)),
+              message.recipients.includes(mailbox.address) ||
+              mailbox.aliases.some((alias: Alias) => message.recipients.includes(alias.address)),
           ),
         );
-        if (known) {
-          unrouted = unrouted.filter((item) => item !== message);
-        }
+        // A retry approves the recipients, so what still has no mailbox stays without a reason.
+        const { reason: _, ...approved } = message;
+        unrouted = unrouted.flatMap((item) =>
+          item === message ? (known ? [] : [approved]) : [item],
+        );
         return { delivered: known };
       }
-      case "DELETE inbox/unrouted":
-        unrouted = unrouted.filter((item) => item.id !== Number(id));
+      case "DELETE inbox/unrouted": {
+        const message = waitingUnrouted(id);
+        unrouted = unrouted.filter((item) => item !== message);
         return undefined;
+      }
       case "GET inbox/waiting":
         return waiting;
       case "DELETE inbox/waiting":
         if (!waiting.some((item) => item.id === Number(id))) {
-          throw new Refusal(409, "The message is no longer waiting or is being processed.");
+          throw new Refusal(409, noLongerWaiting);
         }
         waiting = waiting.filter((item) => item.id !== Number(id));
         return undefined;
@@ -1301,6 +1315,19 @@ export function startMockServer(port = 0) {
     },
     signOut() {
       signedIn = false;
+    },
+    /** Why a message without a mailbox waits, as after its address moved to another project. */
+    reason(input: { subject: string; reason: string }) {
+      unrouted = unrouted.map((item) =>
+        item.subject === input.subject ? { ...item, reason: input.reason } : item,
+      );
+    },
+    /** Takes a message away behind the app's back, as when it is delivered meanwhile. */
+    routed(input: { subject: string }) {
+      unrouted = unrouted.filter((item) => item.subject !== input.subject);
+    },
+    imports(input: { slug: string; jobs: ReadonlyArray<ImportJob> }) {
+      projectOf(input.slug).jobs = [...input.jobs];
     },
     /** Mail that arrived over ten minutes ago or failed, and has no copy here yet. */
     waiting(input: ReadonlyArray<WaitingMessage>) {

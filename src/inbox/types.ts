@@ -368,6 +368,13 @@ export interface ProjectThread extends ThreadSummary {
 // Instance only: GET /api/instance/inbox/unrouted (UnroutedMessage[], newest first),
 // POST …/unrouted/:id (route it again, answers UnroutedRetry), DELETE …/unrouted/:id (discard, 204)
 
+/**
+ * In `reason` when an address changed hands after the message arrived: a retry approves its
+ * recipients, and adding the address is not what it waits for.
+ */
+export const ADDRESS_MOVED =
+  "Address ownership changed after this message arrived. Check the recipients before retrying.";
+
 export interface UnroutedMessage {
   readonly id: number;
   readonly from: Address;
