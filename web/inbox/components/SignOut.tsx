@@ -4,12 +4,15 @@ import { useState } from "react";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { api, errorText, hasStatus } from "@/web/inbox/lib/api";
 import { dropPush, leavePush } from "@/web/inbox/lib/push";
+import { hasUnsavedWork } from "@/web/inbox/state/draft";
+import { useUI } from "@/web/inbox/state/ui";
 
 /** Ends this device's notifications before the session, so a signed-out phone shows no mail. */
 export function SignOut() {
   const toasts = useKumoToastManager();
   const [isBusy, setBusy] = useState(false);
   const [isAsking, setAsking] = useState(false);
+  const [isWarning, setWarning] = useState(false);
 
   const signOut = async (endPush: () => Promise<void>) => {
     setBusy(true);
@@ -23,6 +26,7 @@ export function SignOut() {
     }
     try {
       await api.signOut();
+      useUI.getState().setLeaving();
       location.assign(`/admin/instance/login?next=${encodeURIComponent("/inbox/")}`);
     } catch (error) {
       toasts.add({
@@ -40,11 +44,22 @@ export function SignOut() {
         type="button"
         disabled={isBusy}
         className="flex h-9 w-full items-center gap-3 rounded-md px-3 text-sm text-kumo-strong hover:bg-kumo-tint max-md:h-11"
-        onClick={() => void signOut(leavePush)}
+        onClick={() => (hasUnsavedWork() ? setWarning(true) : void signOut(leavePush))}
       >
         <SignOutIcon size={18} aria-hidden />
         {isBusy ? "Signing out…" : "Sign out"}
       </button>
+      <ConfirmDialog
+        isOpen={isWarning}
+        title="Sign out now?"
+        confirm="Sign out"
+        isDestructive
+        onClose={() => setWarning(false)}
+        onConfirm={() => signOut(leavePush)}
+      >
+        A file is still being attached, or some of your text isn't saved yet. If you sign out now,
+        you can lose it.
+      </ConfirmDialog>
       <ConfirmDialog
         isOpen={isAsking}
         title="Sign out anyway?"

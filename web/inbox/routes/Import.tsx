@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
-import { api, errorText } from "@/web/inbox/lib/api";
+import { api, errorText, hasStatus } from "@/web/inbox/lib/api";
 import { messageDate, plural } from "@/web/inbox/lib/format";
 import {
   failureLines,
@@ -116,7 +116,11 @@ function ImportForm({
       onStarted(job.uuid);
       await client.invalidateQueries({ queryKey: keys.imports(slug) });
     } catch (error) {
-      setProblem(errorText(error));
+      setProblem(
+        hasStatus(error, 409)
+          ? "An import into this project is running. Wait until it ends, or cancel it below."
+          : errorText(error),
+      );
     }
     setBusy(false);
   };
@@ -318,7 +322,8 @@ function JobCard({
       {job.failed > 0 && (
         <div className="mt-1 text-kumo-subtle">
           <p>
-            {plural(job.failed, "message")} couldn't be imported. They're still in your old account.
+            {plural(job.failed, "message")} couldn't be imported.{" "}
+            {job.failed === 1 ? "It's" : "They're"} still in your old account.
           </p>
           <ul className="ml-5 list-disc break-words">
             {failures.map(({ text, count }) => (

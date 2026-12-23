@@ -212,7 +212,7 @@ export function UnroutedSettings() {
           }
         }}
       >
-        You can't get it back.
+        You can't get it back. A copy that already reached another mailbox stays there.
       </ConfirmDialog>
     </div>
   );

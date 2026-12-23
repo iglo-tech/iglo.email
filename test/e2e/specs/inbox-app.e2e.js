@@ -1,6 +1,17 @@
 // The inbox app's settings, and its service worker with a push made up by the browser
 // (docs/design/16-inbox.md, sections 8 and 10).
-import { composer, conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
+import {
+  composer,
+  conversation,
+  expect,
+  hold,
+  oneFile,
+  openInbox,
+  PHONE,
+  row,
+  startMessage,
+  test,
+} from "../inbox-helpers.js";
 
 test.use({ serviceWorkers: "allow" });
 
@@ -224,7 +235,7 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   // A refused start leaves no password behind either.
   await password.fill("second");
   await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByRole("alert")).toContainText("An import is running");
+  await expect(page.getByRole("alert")).toContainText("cancel it below");
   await expect(password).toHaveValue("");
   // The folders that are left out don't count.
   await expect(page.getByText(/ of 1,910$/)).toBeVisible({ timeout: 10_000 });
@@ -311,6 +322,51 @@ test.describe("on a phone", () => {
 test.describe("without the service worker", () => {
   test.use({ serviceWorkers: "block" });
 
+  test("signing out during an upload asks first, and only once", async ({ page }) => {
+    const panel = await startMessage(page, "Plans");
+    const upload = await hold(page, "**/attachments/*", (request) => request.method() === "PUT");
+    await panel.locator('input[type="file"]').setInputFiles(oneFile);
+    await upload.isAsked;
+    const logouts = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/logout")) {
+        logouts.push(request.url());
+      }
+    });
+    const asked = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.type());
+      void dialog.accept();
+    });
+    const leave = page
+      .getByRole("complementary", { name: "Menu" })
+      .getByRole("button", { name: "Sign out" });
+    const question = page.getByRole("alertdialog");
+    await leave.click();
+    await expect(question).toContainText("A file is still being attached");
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await expect(question).toHaveCount(0);
+    expect(logouts).toEqual([]);
+    await leave.click();
+    await question.getByRole("button", { name: "Sign out" }).click();
+    await expect(page).toHaveURL(/instance\/login/);
+    expect(logouts).toHaveLength(1);
+    expect(asked).toEqual([]);
+    upload.release();
+  });
+
+  test("an inbox that was turned off is not a raw 404", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.route("**/import/imap", (route) =>
+      route.fulfill({ status: 404, json: { message: "404 unknown endpoint" } }),
+    );
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    await page.getByLabel("App password").fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("may have been turned off");
+    await expect(page.getByRole("alert")).not.toContainText("unknown endpoint");
+  });
+
   test("an import that can't be followed is not called running", async ({ page }) => {
     await openInbox(page, "/_/settings/import");
     await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
@@ -395,7 +451,7 @@ test("a finished import says what was left out, what failed and why", async ({ p
   await expect(first).toContainText("Projects: It couldn't be read.");
   await expect(first).toContainText("Clients: Incomplete listing: 5 messages.");
   await expect(first).toContainText("Not imported: Junk. Move messages you want to keep");
-  await expect(first).toContainText("104 messages couldn't be imported.");
+  await expect(first).toContainText("104 messages couldn't be imported. They're still");
   await expect(first.getByRole("listitem")).toHaveText([
     "Inbox: larger than 40 MB",
     "Inbox: the download failed (2 messages)",

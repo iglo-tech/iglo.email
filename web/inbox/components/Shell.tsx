@@ -158,7 +158,7 @@ function useLeftovers(): void {
 function useUnloadWarning(): void {
   useEffect(() => {
     const ask = (event: BeforeUnloadEvent) => {
-      if (hasUnsavedWork()) {
+      if (hasUnsavedWork() && !useUI.getState().isLeaving) {
         event.preventDefault();
       }
     };

@@ -12,6 +12,8 @@ interface UIState {
   readonly isSidebarOpen: boolean;
   readonly isHelpOpen: boolean;
   readonly isSignedOut: boolean;
+  /** Signed out here on purpose, after the writer was asked about unsaved work. */
+  readonly isLeaving: boolean;
   /** The server runs a newer release than this window. */
   readonly hasNewRelease: boolean;
   /** Notifications stopped here without being turned off here, and nobody dismissed that yet. */
@@ -23,6 +25,7 @@ interface UIState {
   setSidebar: (open: boolean) => void;
   setHelp: (open: boolean) => void;
   setSignedOut: (isSignedOut: boolean) => void;
+  setLeaving: () => void;
   setNewRelease: () => void;
   setPushEnded: (ended: boolean) => void;
   toggleSelected: (rows: ReadonlyArray<ProjectThread>, on?: boolean) => void;
@@ -34,6 +37,7 @@ export const useUI = create<UIState>((set) => ({
   isSidebarOpen: false,
   isHelpOpen: false,
   isSignedOut: false,
+  isLeaving: false,
   hasNewRelease: false,
   hasPushEnded: pushHasEnded(),
   selected: new Map(),
@@ -41,6 +45,7 @@ export const useUI = create<UIState>((set) => ({
   setSidebar: (isSidebarOpen) => set({ isSidebarOpen }),
   setHelp: (isHelpOpen) => set({ isHelpOpen }),
   setSignedOut: (isSignedOut) => set({ isSignedOut }),
+  setLeaving: () => set({ isLeaving: true }),
   setNewRelease: () => set({ hasNewRelease: true }),
   setPushEnded: (hasPushEnded) => {
     setPushHasEnded(hasPushEnded);
