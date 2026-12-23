@@ -8,12 +8,21 @@ import {
   useKumoToastManager,
 } from "@cloudflare/kumo";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
 import { api, errorText } from "@/web/inbox/lib/api";
 import { messageDate, plural } from "@/web/inbox/lib/format";
+import {
+  failureLines,
+  folderError,
+  jobError,
+  leftOut,
+  lostSight,
+  serverOf,
+  spokenState,
+} from "@/web/inbox/lib/import-texts";
 import { keys, useProjects } from "@/web/inbox/lib/queries";
 import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
 
@@ -50,9 +59,14 @@ function PasswordHelp({ provider }: { readonly provider: Provider }) {
     : "Create an app password in your account settings and paste it here.";
 }
 
-function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMailboxes> }) {
+function ImportForm({
+  projects,
+  onStarted,
+}: {
+  readonly projects: ReadonlyArray<ProjectMailboxes>;
+  readonly onStarted: (uuid: string) => void;
+}) {
   const client = useQueryClient();
-  const toasts = useKumoToastManager();
   const mailboxes = projects.flatMap((project) =>
     project.mailboxes.map((mailbox) => ({ value: `${project.slug}/${mailbox.uuid}`, mailbox })),
   );
@@ -69,7 +83,9 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
 
   const start = async (event: FormEvent) => {
     event.preventDefault();
-    const server = providers[provider].host || host.trim();
+    const isOther = provider === "other";
+    const typed = serverOf(host, port);
+    const server = isOther ? typed.host : providers[provider].host;
     if (!server || !username.trim() || !password) {
       setProblem("Fill in the server, the user name and the password.");
       return;
@@ -78,25 +94,26 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       setProblem("The server is only a name, like imap.example.com, without https:// or a path.");
       return;
     }
-    const isOther = provider === "other";
-    if (isOther && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65_535)) {
+    const number = Number(typed.port);
+    if (isOther && !(/^\d+$/.test(typed.port) && number >= 1 && number <= 65_535)) {
       setProblem("The port is a number from 1 to 65535. Most servers use 993.");
       return;
     }
     const include: ImapImportInput["include"] = hasDrafts ? ["drafts"] : [];
     setBusy(true);
     setProblem("");
+    // The request has it. Whatever the answer is, it doesn't stay in the page.
+    setPassword("");
     try {
-      await api.startImport(slug, {
+      const job = await api.startImport(slug, {
         mailbox,
         host: server,
-        port: isOther ? Number(port) : undefined,
+        port: isOther ? number : undefined,
         username: username.trim(),
         password,
         include,
       });
-      setPassword("");
-      toasts.add({ title: "Import started", description: "You can close this page." });
+      onStarted(job.uuid);
       await client.invalidateQueries({ queryKey: keys.imports(slug) });
     } catch (error) {
       setProblem(errorText(error));
@@ -186,7 +203,7 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
 }
 
 const outcomes: Record<ImportJob["status"], string> = {
-  running: "Importing…",
+  running: "Running",
   completed: "Finished",
   failed: "Stopped",
   cancelled: "Cancelled",
@@ -196,10 +213,15 @@ function JobCard({
   slug,
   job,
   address,
+  lost,
+  isFollowed,
 }: {
   readonly slug: string;
   readonly job: ImportJob;
   readonly address: string;
+  /** Why the state of a running job isn't known, if it isn't. */
+  readonly lost: string;
+  readonly isFollowed: boolean;
 }) {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
@@ -208,9 +230,18 @@ function JobCard({
   const isCounted = folders.length > 0 && folders.every((folder) => folder.total !== null);
   const total = folders.reduce((sum, folder) => sum + (folder.total ?? 0), 0);
   const current = folders.find((folder) => folder.processed < (folder.total ?? Infinity));
-  const failedIn = [...new Set(job.failures.map((failure) => failure.folder))].map(
-    (folder) => `${folder} (${job.failures.filter((failure) => failure.folder === folder).length})`,
-  );
+  // The server lists the folders once it is signed in to the old account.
+  const isSignedIn = job.folders.length > 0;
+  const failures = failureLines(job);
+  const card = useRef<HTMLLIElement>(null);
+  // Only until the sign-in is settled: later the reader may be anywhere on the page.
+  const stage = isSignedIn ? "signed in" : job.status;
+  useEffect(() => {
+    if (isFollowed) {
+      card.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [isFollowed, stage]);
+  const unnamed = job.failed - job.failures.length;
   const cancel = async () => {
     try {
       await api.cancelImport(slug, job.uuid);
@@ -220,55 +251,85 @@ function JobCard({
     await client.invalidateQueries({ queryKey: keys.imports(slug) });
   };
   return (
-    <li className="px-4 py-3 text-sm">
+    <li ref={card} className="scroll-my-4 px-4 py-3 text-sm">
       <div className="flex items-center justify-between gap-3">
         <p className="min-w-0 truncate font-medium">
           {job.username} <span className="font-normal text-kumo-subtle">into {address}</span>
         </p>
-        <span className="shrink-0 text-kumo-subtle">{outcomes[job.status]}</span>
+        <span className="shrink-0 text-kumo-subtle">{lost ? "Unknown" : outcomes[job.status]}</span>
       </div>
-      {job.status === "running" ? (
-        <div className="mt-2 flex items-end gap-3">
-          <div className="min-w-0 flex-1">
-            <Meter
-              label={current ? current.name : "Looking at the folders"}
-              value={isCounted ? processed : 0}
-              max={Math.max(1, total)}
-              customValue={
-                isCounted
-                  ? `${processed.toLocaleString()} of ${total.toLocaleString()}`
-                  : `${processed.toLocaleString()} so far`
-              }
-            />
+      {lost ? (
+        <p className="mt-1 text-kumo-danger">{lost}</p>
+      ) : job.status === "running" ? (
+        <>
+          <div className="mt-2 flex items-end gap-3">
+            <div className="min-w-0 flex-1">
+              <Meter
+                label={!isSignedIn ? "Signing in" : (current?.name ?? "Finishing")}
+                value={isCounted ? processed : 0}
+                max={Math.max(1, total)}
+                customValue={
+                  isCounted
+                    ? `${processed.toLocaleString()} of ${total.toLocaleString()}`
+                    : `${processed.toLocaleString()} so far`
+                }
+              />
+            </div>
+            <Button size="sm" className="max-md:h-11" onClick={() => void cancel()}>
+              Cancel
+            </Button>
           </div>
-          <Button size="sm" className="max-md:h-11" onClick={() => void cancel()}>
-            Cancel
-          </Button>
-        </div>
+          {isSignedIn && <p className="mt-1 text-kumo-subtle">You can close this page.</p>}
+        </>
       ) : (
         <p className="mt-1 text-kumo-subtle">
           {plural(job.imported, "message")} imported
-          {job.duplicates > 0 && `, ${job.duplicates.toLocaleString()} already here`}
+          {job.duplicates > 0 && `, ${job.duplicates.toLocaleString()} already processed`}
           {job.finished_at && ` · ${messageDate(job.finished_at)}`}
         </p>
       )}
-      {job.skipped_folders.length > 0 && (
-        <p className="mt-1 break-words text-kumo-subtle">
-          Not imported: {job.skipped_folders.join(", ")}.
-        </p>
+      {job.notice && <p className="mt-1 break-words text-kumo-subtle">{job.notice}</p>}
+      {job.status === "failed" && <p className="mt-1 text-kumo-danger">{jobError(job)}</p>}
+      {folders.map(
+        (folder) =>
+          folder.error && (
+            <p key={folder.name} className="mt-1 break-words text-kumo-danger">
+              {folder.name}: {folderError(folder.error)}
+            </p>
+          ),
       )}
+      {leftOut(job).map((group) => (
+        <p key={group.hint} className="mt-1 break-words text-kumo-subtle">
+          Not imported:{" "}
+          {group.folders
+            .map(({ name, total: count }) =>
+              count === null ? name : `${name} (${plural(count, "message")})`,
+            )
+            .join(", ")}
+          . {group.hint}
+        </p>
+      ))}
       {job.skipped > 0 && (
         <p className="mt-1 text-kumo-subtle">
           {plural(job.skipped, "message")} left out: spam, deleted mail, or drafts you didn't
           choose.
         </p>
       )}
-      {job.status === "failed" && <p className="mt-1 text-kumo-danger">{job.error}</p>}
       {job.failed > 0 && (
-        <p className="mt-1 text-kumo-subtle">
-          {plural(job.failed, "message")} couldn't be read
-          {failedIn.length > 0 && `: ${failedIn.join(", ")}`}. They're still in your old account.
-        </p>
+        <div className="mt-1 text-kumo-subtle">
+          <p>
+            {plural(job.failed, "message")} couldn't be imported. They're still in your old account.
+          </p>
+          <ul className="ml-5 list-disc break-words">
+            {failures.map(({ text, count }) => (
+              <li key={text}>
+                {text}
+                {count > 1 && ` (${plural(count, "message")})`}
+              </li>
+            ))}
+            {failures.length > 0 && unnamed > 0 && <li>{unnamed.toLocaleString()} more</li>}
+          </ul>
+        </div>
       )}
     </li>
   );
@@ -284,6 +345,7 @@ export function ImportSettings() {
         query.state.data?.some((job) => job.status === "running") ? 2000 : false,
     })),
   });
+  const [started, setStarted] = useState("");
   if (isPending) {
     return <Loading label="Loading" />;
   }
@@ -295,25 +357,37 @@ export function ImportSettings() {
       (jobs[index]?.data ?? []).map((job) => ({
         job,
         slug: project.slug,
+        lost: job.status === "running" && jobs[index]?.isError ? lostSight(jobs[index].error) : "",
         address:
           project.mailboxes.find((mailbox) => mailbox.uuid === job.mailbox_uuid)?.address ??
           "a deleted mailbox",
       })),
     )
     .toSorted((a, b) => b.job.created_at.localeCompare(a.job.created_at));
+  const followed = rows.find(({ job }) => job.uuid === started);
   return (
     <div>
+      <p role="status" className="sr-only">
+        {followed && spokenState(followed.job, followed.lost)}
+      </p>
       <p className="mb-6 text-sm text-kumo-subtle">
         Copy your old mail here. Nothing changes in the old account, and you can run it again later:
         only new mail is added.
       </p>
-      <ImportForm projects={projects} />
+      <ImportForm projects={projects} onStarted={setStarted} />
       {rows.length > 0 && (
         <section className="mt-10">
           <h2 className="mb-2 text-base font-semibold">Imports</h2>
           <ul className="divide-y divide-kumo-line rounded-lg border border-kumo-line">
-            {rows.map(({ job, slug, address }) => (
-              <JobCard key={job.uuid} slug={slug} job={job} address={address} />
+            {rows.map(({ job, slug, address, lost }) => (
+              <JobCard
+                key={job.uuid}
+                slug={slug}
+                job={job}
+                address={address}
+                lost={lost}
+                isFollowed={job.uuid === started}
+              />
             ))}
           </ul>
         </section>
