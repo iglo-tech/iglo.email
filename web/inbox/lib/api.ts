@@ -21,6 +21,7 @@ import type {
   PushSubscriptionRecord,
   PushTest,
   Quote,
+  SignOutInput,
   Attachment,
   Thread,
   ThreadPage,
@@ -133,6 +134,7 @@ type RequestBody =
   | ImapImportInput
   | MailboxInput
   | PushSubscriptionInput
+  | SignOutInput
   | ThreadsDelete
   | ThreadsPatch;
 
@@ -309,7 +311,13 @@ export const api = {
   cancelImport: (slug: string, uuid: string) =>
     request<ImportJob>("DELETE", `${project(slug)}/import/jobs/${uuid}`),
 
-  signOut: () => request<boolean>("POST", "/api/instance/logout"),
+  /** `device`: this device's push record, which the server removes together with the session. */
+  signOut: (device: string | null) =>
+    request<boolean>(
+      "POST",
+      "/api/instance/logout",
+      device ? { push_subscription: device } : undefined,
+    ),
 
   pushKey: () => get<PushKey>("/api/instance/push/key"),
   pushDevices: () => get<Array<PushSubscriptionRecord>>("/api/instance/push/subscriptions"),

@@ -777,8 +777,9 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
   router.route(
     "POST",
     "/api/instance/logout",
-    api((_context, session) => {
-      auth.endSession(session.id);
+    api(async (context, session) => {
+      const device = text(await jsonObject(context.request), "push_subscription");
+      auth.endSession(session.id, device);
       const response = ok(true);
       for (const value of auth.clearCookies()) {
         response.headers.append("Set-Cookie", value);

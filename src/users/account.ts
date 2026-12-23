@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { prepareNamedQueries } from "@/db/queries";
 import { writeTransaction } from "@/db/transaction";
-import { removeDevices } from "@/push/store";
+import { removeDevice, removeDevices } from "@/push/store";
 import sql from "@/users/account.sql" with { type: "text" };
 
 /** What a copy shares with the account: the password hash and the second factor. */
@@ -102,8 +102,12 @@ export function createAdminAccountStore(db: Database, clock: Clock) {
       }
       return get() ? { csrf: row.csrf } : null;
     },
-    deleteSession(id: string): void {
-      queries.get("delete-session").run(id);
+    /** Together with the push device that signs out, so it gets nothing after its session. */
+    endSession(id: string, device: string): void {
+      writeTransaction(db, () => {
+        queries.get("delete-session").run(id);
+        removeDevice(db, device);
+      });
     },
     close: () => queries.close(),
   };
