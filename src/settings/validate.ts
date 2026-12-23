@@ -781,7 +781,7 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   const secret = next["inbox.s3_secret_key"];
   if (!access) {
     next["inbox.s3_secret_key"] = "";
-  } else if (!secret || /^•+$/.test(secret)) {
+  } else if (!secret || isMask(secret)) {
     next["inbox.s3_secret_key"] = current["inbox.s3_secret_key"] ?? "";
   }
   if (access && !sesKeyId.test(access)) {

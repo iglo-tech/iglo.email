@@ -267,7 +267,7 @@ breaks a rule stops the server at startup, and the message names the variable wi
 
 A read serves each stored secret as a mask: one `•` per character. This holds for both settings APIs
 and every secret in them: SMTP, bounce mailbox and messenger passwords, DKIM keys, the bounce
-providers' keys, the S3, SES, OIDC and captcha secrets, and the source password
+providers' keys, the media and inbox S3, SES, OIDC and captcha secrets, and the source password
 ([D210](design/09-decisions.md#d210-a-masked-secret-sent-back-keeps-the-stored-one-2026-12-22)).
 
 - **Keep:** send the mask back, or an empty value. A read saved back unchanged changes no secret. The
@@ -275,10 +275,10 @@ providers' keys, the S3, SES, OIDC and captcha secrets, and the source password
   messenger keeps its password by `uuid`, also when its host or username changes in the same save: to
   move one to another provider, send that provider's password.
 - **Set:** send the new value. Any value that holds a character other than `•` is a new secret and is
-  stored as sent (the SES key and a DKIM key are also checked for their format). A secret made only of
-  `•` cannot be set.
+  stored as sent (the SES key, the inbox S3 key and a DKIM key are also checked for their format). A
+  secret made only of `•` cannot be set.
 - **Clear:** an SMTP server or bounce mailbox with auth `none`, `"dkim": null` on an SMTP server, an
-  empty SES key ID or an empty source URL. Removing a server, mailbox or messenger removes its secret.
+  empty SES or inbox S3 key ID or an empty source URL. Removing a server, mailbox or messenger removes its secret.
   The other secrets can be replaced, not cleared.
 - **Refused (`400`):** a mask with no stored secret behind it, such as an item copied without its
   `uuid`. Send the secret itself. A save that clears the secret ignores the mask instead.

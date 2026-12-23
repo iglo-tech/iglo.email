@@ -191,6 +191,29 @@ test("each instance secret by its own key: the mask and a blank keep it, a new v
   }
 });
 
+test("the inbox S3 secret: the mask and a blank keep it, a new one replaces it, no key ID clears it", async () => {
+  const key = "inbox.s3_secret_key";
+  const secret = "synthetic-inbox-secret";
+  const body = { ...(await read(INSTANCE)), "inbox.s3_access_key": "AKIASYNTHETIC0000000" };
+  // A mask with nothing stored behind it.
+  expect((await save(INSTANCE, { ...body, [key]: "••••" })).status).toBe(400);
+  expect(stored("instance", key)).toBe("");
+
+  await saved(INSTANCE, { ...body, [key]: secret });
+  const served = await read(INSTANCE);
+  expect(served[key]).toBe(mask(secret));
+  for (const kept of [served[key], "•", ""]) {
+    await saved(INSTANCE, { ...served, [key]: kept });
+    expect(stored("instance", key)).toBe(secret);
+    await saved(`${INSTANCE}/${key}`, kept);
+    expect(stored("instance", key)).toBe(secret);
+  }
+  await saved(INSTANCE, { ...served, [key]: "replaced-inbox-secret" });
+  expect(stored("instance", key)).toBe("replaced-inbox-secret");
+  await saved(INSTANCE, { ...(await read(INSTANCE)), "inbox.s3_access_key": "" });
+  expect(stored("instance", key)).toBe("");
+});
+
 test("a project settings read saved back unchanged keeps the captcha secret", async () => {
   const secret = "synthetic-hcaptcha-secret";
   const first = await read(PROJECT);
