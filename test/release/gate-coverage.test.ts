@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import packageJson from "@/../package.json";
 import { gateSteps, setupScripts } from "@/../scripts/release-gate";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const scripts: Record<string, string> = packageJson.scripts;
 const steps = gateSteps({
@@ -91,6 +92,12 @@ test("an exclusion names an existing script, gives a reason and is not also run"
 
 test("every script the gate runs exists in package.json", () => {
   expect([...gateRuns].filter((name) => !(name in scripts))).toEqual([]);
+});
+
+test("a test has the suite's time limit in the one-core step too, not Bun's 5 s", () => {
+  const step = steps.find(({ name }) => name === "one-core");
+  const command = step?.kind === "shell" ? step.command.split(" ") : [];
+  expect(command).toContain(`--timeout=${TEST_TIMEOUT_MS}`);
 });
 
 test("step names are unique, so --from and --only name one step", () => {
