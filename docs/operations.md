@@ -909,6 +909,29 @@ pages each step follows are listed under [References](#references); they were ch
    placeholder for a new install in `src/settings/defaults.ts`) to an address on the verified
    domain, and use that domain for
    campaign From addresses too, because SES refuses mail from any other address.
+
+   **For a printer, a website form or another program,** create separate credentials the same way, one
+   IAM user each. The SES console puts the new user in a group that may send from **every** verified
+   identity in the account. Before you enter the credentials anywhere, open that user in IAM, remove it
+   from the group (leave the group itself alone: iglo.email's user may be in it) and give the user this
+   inline policy, with your region, account ID, domain and the device's one From address:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": "ses:SendRawEmail",
+         "Resource": "arn:aws:ses:eu-west-1:123456789012:identity/example.com",
+         "Condition": { "StringEquals": { "ses:FromAddress": "scanner@example.com" } }
+       }
+     ]
+   }
+   ```
+
+   Check that the user has no other policy or group, then send a test from the device. To take the
+   access away, delete the IAM user.
 5. **Send through a configuration set (optional).** A configuration set carries the bounce,
    complaint and other event destinations for mail sent through SES. To assign one, add
    `X-SES-CONFIGURATION-SET: <name>` to the SMTP server's custom headers on the instance Settings
@@ -1030,6 +1053,7 @@ AWS documentation, checked 2026-11-08 (the last two entries checked 2026-11-13):
 - Custom MAIL FROM domain: <https://docs.aws.amazon.com/ses/latest/dg/mail-from.html>
 - SPF: <https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-spf.html>
 - DMARC: <https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dmarc.html>
+- Limiting who may send from which address: <https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html>
 - SMTP credentials: <https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html>
 - SMTP endpoints (the `email-smtp.<region>` hosts): <https://docs.aws.amazon.com/general/latest/gr/ses.html>
 - SMTP ports and TLS: <https://docs.aws.amazon.com/ses/latest/dg/smtp-connect.html>
@@ -1126,6 +1150,11 @@ and bounce provider (D89).
    ```
 
    Then set the Bounce and Complaint feedback of the new identity to the same topic, with the original headers.
+
+   **If the identity already names another app's topic, do not replace it.** Send iglo.email's mail through a
+   configuration set instead ([SES events and deliverability](#ses-events-and-deliverability), steps 2 to 5), and in
+   step 5 leave that app's topic in place. If the policy of your topic has an `AWS:SourceArn`, add the set to the list as
+   `arn:aws:ses:eu-west-1:123456789012:configuration-set/iglo-email`.
 3. **Turn it on** on the instance Settings page under Bounces (bounce processing, webhooks, the
    Amazon SES switch, and the allowed topic ARNs), or with the `instance` session of
    [Settings](#settings-instance-and-project). The bounce actions stay each project's, under its
@@ -1338,9 +1367,9 @@ looks wrong, then find the cause.
 Everything the setup and the move change in AWS, in DNS, at the old host and in iglo.email. Whoever owns the accounts
 can approve it line by line before anyone starts. "Only if" lines do not apply to everyone.
 
-**After line 27, the switch, leave the earlier lines alone.** Go back with that line only; if you have done
-lines 30 and 31 already, undo those two first. Some senders still use SES then, and without the earlier lines their mail would bounce or be
-deleted. [Roll back](#7-move-the-real-domain) says when you may undo them too.
+**After line 27, the switch, leave the earlier lines alone.** Go back with that line only, and before it undo whichever
+of lines 30 and 31 you have done. Some senders still use SES then, and without the earlier lines their mail would
+bounce or be deleted. [Roll back](#7-move-the-real-domain) says when you may undo them too.
 
 Undo from the last line you did to the first, and only the lines you want to be rid of. **Never restore a backup to
 undo a move:** that erases everything that happened since, in every project.
@@ -1350,7 +1379,7 @@ undo a move:** that erases everything that happened since, in every project.
 | 1 | Server | Upgrade to a release with the inbox. Let the SNS path in, and HTTPS and port 993 out (step 1) | The inbox needs them | Keep the new release: it works the same without the inbox. Close only the ways you opened for it |
 | 2 | AWS, DNS | Only if `example.com` is not verified in the region you send from: create the identity and add its three DKIM CNAME records (step 1) | SES accepts and signs mail from this domain | Leave it: it changes nothing for the old host. Delete it only if nothing sends or receives with this domain |
 | 3 | AWS, DNS | Only if that identity has no custom MAIL FROM domain: set `bounce.example.com` and add its MX and TXT records (step 1) | Answers pass SPF for your domain | Leave it. Or remove the setting first, then the two records |
-| 4 | AWS | Only if bounces of `example.com` do not reach your bounce topic yet: allow the identity in the topic's policy, then set it as the identity's bounce and complaint feedback (step 1) | iglo.email learns which answers bounced | Remove the feedback setting, then the identity from the policy |
+| 4 | AWS, iglo.email | Only if bounces of `example.com` do not reach your bounce topic yet: allow the identity in the topic's policy, then set it as the identity's bounce and complaint feedback. If the identity already names another app's topic, leave that and use a configuration set (step 1) | iglo.email learns which answers bounced | Turn feedback that you turned off on again. Then undo only what you added: the feedback setting or the set's header, then the entry in the policy |
 | 5 | DNS | Only if there is no DMARC record: add the TXT record `_dmarc.example.com` with `p=none` (step 1) | Shows who sends as you | Remove the record you added |
 | 6 | AWS, DNS | Only if you send from another region than the one that receives, and the identity is missing there: create it in `us-east-1` too and add its three DKIM CNAME records (step 1) | SES receives only for a verified domain | Delete the identity in `us-east-1`, never the one you send with, and its own three records |
 | 7 | AWS | Only if the account is in the SES sandbox in the region you send from: ask for production access (step 1) | Answers can go to anyone | None needed |
@@ -1369,7 +1398,7 @@ undo a move:** that erases everything that happened since, in every project.
 | 20 | DNS | Lower the TTL of the present `example.com` MX records to 300 (step 7) | Going back takes minutes, not hours | Set the old TTL |
 | 21 | iglo.email | Add the real mailboxes and their other addresses (step 7) | Mail finds its mailbox | Leave them: deleting a mailbox deletes its mail for good |
 | 22 | Old host or elsewhere | For every group, forward and mailbox of other people: give its readers a new address, copy their old mail there and tell their senders (step 7) | Only you can read mail to the old address after the switch | Go on using the old address |
-| 23 | Old host or elsewhere, AWS | Only if devices or programs send through the old host: give each one SES SMTP credentials of its own, or another sender (step 7) | They could not send once the old account is closed | Put back their old settings. Until line 32 |
+| 23 | Old host or elsewhere, AWS | Only if devices or programs send through the old host: give each one an IAM user with SES SMTP credentials that may send only from its own address ([how](#sending-with-amazon-ses), point 4), or another sender | They could not send once the old account is closed | Until line 32: put back their old settings, then delete those IAM users |
 | 24 | AWS | Add the recipient `example.com` to your receipt rule (step 7) | SES accepts the real domain's mail | Remove that recipient |
 | 25 | Old host | Turn on IMAP for each mailbox and all its folders, and create an app password. Google may first ask for 2-Step Verification. Move mail worth keeping out of spam and trash (steps 7 and 8) | The import can read all the old mail | Revoke the passwords and put back the old IMAP settings |
 | 26 | iglo.email | Create a role with only `inbox:get` and `inbox:manage`, and an API user with that role only for the import (step 7) | The import command may add mail | Disable the user |
@@ -1377,13 +1406,14 @@ undo a move:** that erases everything that happened since, in every project.
 | 28 | Old host, iglo.email | After the last import: revoke the app passwords and disable the import's API user (step 7) | Its token could read and delete mail | Create new ones |
 | 29 | DNS, AWS | Remove the trial's MX record, then the recipient `trial.example.com` (step 7) | The trial is over | Add the recipient again, then the MX record |
 | 30 | DNS and the policy's web server | Only with MTA-STS: take the old host out of the policy file, go back to `mode: enforce` if your TLS reports are clean, then change the `id` (step 7) | The policy fits the new host | Put back the file with both hosts and `mode: testing`, then change the `id` |
-| 31 | DNS | Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL (step 7) | The old host can no longer send as you | Put the recorded values back |
+| 31 | DNS | Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL (step 7) | The old host can no longer send as you | Put the old host's values back, and keep any `include:` added since |
 | 32 | Old host | Close the old account (step 7) | Ends the cost | **None.** Its mail is deleted, and you can no longer go back to it |
 | 33 | iglo.email | After a few good weeks: set the days to keep to `0` ([why](#originals-in-s3-for-the-first-weeks)) | Delivered mail no longer stays in S3 | Set `30` again. It covers new mail only |
 
-Not changed at any point: an identity, DKIM, MAIL FROM or DMARC record that exists already, the
-configuration set, the bounce topic (but for its policy in line 4) and its subscription, and the credentials that
-send. Setting up SES sending for the first time is not in the list: it has [its own section](#sending-with-amazon-ses).
+Not changed at any point, except as line 4 says: an identity, DKIM, MAIL FROM or DMARC record that exists already, a
+configuration set, the bounce topic and its subscription, and the credentials that send. Setting up SES for the first
+time is not in the list: see [Sending with Amazon SES](#sending-with-amazon-ses) and
+[Amazon SES bounces](#amazon-ses-bounces).
 
 ### 1. Before you start
 
@@ -1416,7 +1446,7 @@ and so does a way back.
    | Verified in both regions, and its custom MAIL FROM domain is successful | Nothing for the identity. Check the bounces and DMARC below |
    | Not verified in the region you send from, for example because its mail goes out through the old host | Line 2: step 1 of [Sending with Amazon SES](#sending-with-amazon-ses) |
    | No custom MAIL FROM domain there | Line 3: step 2 of the same section, with a subdomain that nothing else uses |
-   | The SMTP server in iglo.email has no `X-SES-CONFIGURATION-SET` header, or that set reports no bounces; and the Notifications tab of `example.com` names no topic for bounces and complaints | Line 4: [another domain on the same topic](#amazon-ses-bounces), point 2 |
+   | The SMTP server in iglo.email has no `X-SES-CONFIGURATION-SET` header, or that set reports no bounces; and the Notifications tab of `example.com` does not name your bounce topic for bounces and complaints | Line 4: [another domain on the same topic](#amazon-ses-bounces), point 2 |
    | `dig +short TXT _dmarc.example.com` prints nothing | Line 5: step 3 of the same section. If it prints a record, keep it and add none |
    | Not verified in the receiving region, which is another one | Line 6: create the identity there too. It has three DKIM records of its own |
 
@@ -1457,7 +1487,7 @@ and so does a way back.
    | A group or shared mailbox for several people | **Nothing.** A mailbox here takes the mail, but the others no longer get it |
    | A forward to another address | **Nothing.** iglo.email does not forward by itself |
    | An automatic reply, such as a vacation notice | Does not exist here and is lost. That need not stop the move |
-   | A device or program that sends through the old host, such as a printer or a website form | SES SMTP credentials of its own, with a sender address at `example.com`, or another sender if it cannot use TLS |
+   | A device or program that sends through the old host, such as a printer or a website form | SES SMTP credentials of its own that may send only from its address ([how](#sending-with-amazon-ses), point 4), or another sender if it cannot use TLS |
    | A program that reads mail over IMAP | The [API](#api-access-to-the-inbox), if you can change the program |
 
    An MX record moves the whole domain, not single addresses. So after the switch, mail to a **Nothing** address can
@@ -1886,9 +1916,10 @@ Go on only when you can tick every line:
     - Export what you still need from the old account, such as calendars and contacts. Then close it. That deletes
       the mail there, and there is no way back.
 
-**Roll back.** You can do this until the old account is closed. If you have begun point 15, first put back the old host's
-SPF and DKIM values and, with MTA-STS, the file with both hosts and `mode: testing`, then a new `id`. Wait until the TTL
-of these records is over.
+**Roll back.** You can do this until the old account is closed. If you have begun point 15, first undo what you did of
+it: put the old host's `include:` back into SPF, keeping any that you added for a device's new sender, put its DKIM
+records back and, with MTA-STS, the file with both hosts and `mode: testing`, then a new `id`. Wait until the TTL of
+these records is over.
 
 Then put the old MX records back, with TTL 300, and change nothing else. Mail returns to the old host within minutes,
 but some servers keep the new MX longer. So leave the receipt rule, the
