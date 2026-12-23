@@ -209,6 +209,7 @@ export class DraftSession {
   #release: Promise<(() => void) | null> | undefined;
   #loading: Promise<void>;
   #revision: number | null = null;
+  /** Whether the server can have the draft, whatever text this window goes on from. */
   #mayExist = false;
   /** Whether anything was typed, attached or removed. */
   #touched = false;
@@ -378,6 +379,7 @@ export class DraftSession {
   async #take(draft: Draft): Promise<void> {
     this.#known = new Set([await contentKey(draft)]);
     this.#revision = draft.revision;
+    this.#mayExist = true;
     this.#touched = true;
     this.#isDirty = false;
     this.#set({
@@ -445,8 +447,12 @@ export class DraftSession {
   /** Saves until the server has everything typed so far, or can't. */
   save(): Promise<void> {
     clearTimeout(this.#saveTimer);
+    const isFirst = this.#revision === null;
     this.#saving ??= this.#saveAll().finally(() => {
       this.#saving = null;
+      if (isFirst) {
+        this.#track(this.#removeUnwanted());
+      }
     });
     return this.#saving;
   }
@@ -840,9 +846,6 @@ export class DraftSession {
 
   /** Asks the server about everything that isn't certain, and again for removals it didn't confirm. */
   settleFiles(): void {
-    if (this.#revision === null || this.#state.conflict === "gone" || this.#isClosed) {
-      return;
-    }
     if (this.#state.pending.some((file) => file.status === "unknown")) {
       this.lookForFiles();
     }
@@ -950,9 +953,7 @@ export class DraftSession {
     this.#flights.delete(id);
     this.#fileChanges++;
     this.#show();
-    if (this.#stored(id)?.isUnwanted) {
-      await this.#remove(id);
-    }
+    await this.#removeUnwanted();
     if (isDraftGone) {
       await this.#findGone();
     } else if (this.#state.pending.some((file) => file.status === "unknown")) {
@@ -999,29 +1000,28 @@ export class DraftSession {
 
   /**
    * Notes that the writer doesn't want a file. That holds until the server confirms it, also after a
-   * reload and in other windows: the file is never shown as attached again, and no send leaves. The
-   * server is asked whatever is known here, since another window can be uploading the file.
+   * reload and in other windows: the file is never shown as attached again, and no send leaves. It
+   * doesn't depend on what is known here, since another window can be uploading the file.
    */
   #dontWant(id: string, flight?: Flight): void {
     const attached = this.#attached.find((file) => file.uuid === id);
     const stored = this.#stored(id);
     this.#removed.add(id);
-    if (this.#revision === null) {
-      this.#forgetFile(id);
-    } else {
-      rememberMissing(this.ref, {
-        id,
-        name: attached?.filename ?? flight?.file.name ?? stored?.name ?? "",
-        size: attached?.size ?? flight?.file.size ?? stored?.size ?? 0,
-        isUnknown: false,
-        reason: "",
-        isUnwanted: true,
-      });
-    }
+    rememberMissing(this.ref, {
+      id,
+      name: attached?.filename ?? flight?.file.name ?? stored?.name ?? "",
+      size: attached?.size ?? flight?.file.size ?? stored?.size ?? 0,
+      isUnknown: false,
+      reason: "",
+      isUnwanted: true,
+    });
   }
 
   /** Asks for every removal that isn't confirmed, except of uploads that are still ending here. */
   async #removeUnwanted(): Promise<void> {
+    if (!this.#mayExist || this.#state.conflict === "gone" || this.#isClosed) {
+      return;
+    }
     const unwanted = recallMissing(this.ref).filter(
       (file) => file.isUnwanted && !this.#flights.has(file.id),
     );
@@ -1038,14 +1038,27 @@ export class DraftSession {
   /** It can be repeated, and ends the id, so a file still on its way there doesn't turn up. */
   async #askToRemove(id: string): Promise<void> {
     const name = this.#titleOf(id);
+    const isCreated = this.#revision !== null || this.#state.conflict !== null;
     try {
-      await api.removeAttachment(this.ref.slug, this.ref.uuid, id);
-      rememberRemoved(this.ref, id);
+      if (!this.#state.isOriginalGone) {
+        await api.removeAttachment(this.ref.slug, this.ref.uuid, id);
+      }
+      // Without the note, another window saw the draft end since.
+      if (this.#stored(id)) {
+        rememberRemoved(this.ref, id);
+      }
+      this.#attached = this.#attached.filter((file) => file.uuid !== id);
       this.#forgetFile(id);
       this.#show();
     } catch (error) {
       if (hasStatus(error, 404)) {
-        await this.#findGone();
+        if (isCreated) {
+          await this.#findGone();
+        } else if (this.#state.save === "refused") {
+          this.#forgetFile(id);
+        }
+        // Otherwise the first save can still arrive, so this is asked again.
+        this.#show();
       } else if (!this.#isClosed) {
         const isRefused = error instanceof ApiError && error.status > 0 && error.status < 500;
         this.#setFileError(

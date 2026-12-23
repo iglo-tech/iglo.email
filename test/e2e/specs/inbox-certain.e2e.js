@@ -1909,3 +1909,269 @@ test("a forward of a deleted message offers nothing that can't work for its file
   await expect(files(panel).filter({ hasText: "plan.txt" })).toHaveCount(0);
   await expect(alerts).toHaveCount(1);
 });
+
+/** The files that any window asks the server to remove, by id. */
+const removals = (context) => {
+  const ids = [];
+  context.on("request", (request) => {
+    const [kind, id] = new URL(request.url()).pathname.split("/").slice(-2);
+    if (request.method() === "DELETE") {
+      ids.push(kind === "attachments" ? id : kind);
+    }
+  });
+  return ids;
+};
+
+/** The server makes the draft, and this window doesn't get to know: `answer` says how. */
+const hideCreation = (page, answer) =>
+  page.route("**/drafts", async (route) => answer(route, await route.fetch()));
+
+/** Opens the draft of `page` in a second tab, which gives it its subject. */
+async function writeThere(page, title) {
+  const tab = await page.context().newPage();
+  await tab.goto(page.url());
+  const there = composer(tab);
+  await subject(there).fill(title);
+  await saved(there);
+  return { tab, there };
+}
+
+const isOffline = (panel) => expect(state(panel)).toHaveText("Offline. Kept on this device");
+const isAsking = (panel) =>
+  expect(panel.getByRole("alert")).toContainText("changed somewhere else");
+
+/** What this window can know about a draft that a second tab has open. */
+const knowledge = {
+  "that is saved": async (page) => {
+    const panel = await startMessage(page, "First");
+    await saved(panel);
+    const other = await writeThere(page, "Which files");
+    return { panel, ...other };
+  },
+  "whose first save is on its way": async (page) => {
+    const made = Promise.withResolvers();
+    const answered = Promise.withResolvers();
+    await hideCreation(page, async (route, response) => {
+      made.resolve();
+      await answered.promise;
+      await route.fulfill({ response });
+    });
+    const panel = await startMessage(page, "First");
+    await made.promise;
+    return { panel, ...(await writeThere(page, "Which files")), settle: answered.resolve };
+  },
+  "whose first save got no answer": async (page) => {
+    await hideCreation(page, (route) => route.abort("connectionreset"));
+    const panel = await startMessage(page, "First");
+    await isOffline(panel);
+    return { panel, ...(await writeThere(page, "Which files")) };
+  },
+  "with other text, when the first save got no answer": async (page) => {
+    await hideCreation(page, (route) => route.abort("connectionreset"));
+    const panel = await startMessage(page, "First");
+    await isOffline(panel);
+    const other = await writeThere(page, "Which files");
+    await page.unroute("**/drafts");
+    await page.reload();
+    await isAsking(panel);
+    return { panel, ...other };
+  },
+  "with other text, after a save": async (page) => {
+    const panel = await startMessage(page, "First");
+    await saved(panel);
+    const other = await writeThere(page, "Which files");
+    await panel.getByRole("textbox", { name: "Message" }).click();
+    await page.keyboard.type(", mine");
+    await isAsking(panel);
+    return { panel, ...other };
+  },
+};
+for (const [what, open] of Object.entries(knowledge)) {
+  test(`removing a file here holds a send there, of a draft ${what}`, async ({
+    page,
+    context,
+    server,
+  }) => {
+    const { panel, tab, there, settle } = await open(page);
+    await firstTries["the server was too busy for"](tab, there);
+    await expect(files(panel)).toContainText("plan.txt");
+    const removed = removals(context);
+    const retry = await hold(tab, "**/attachments/*", withMethod("PUT"));
+    const asked = tab.waitForRequest((request) => request.method() === "PUT" && isUpload(request));
+    await there.getByRole("button", { name: "Try plan.txt again" }).click();
+    const id = new URL((await asked).url()).pathname.split("/").at(-1);
+    await retry.isAsked;
+    await send(there);
+    await expect(state(there)).toHaveText("Sending…");
+    await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+    await expect(files(panel)).toHaveCount(0);
+    retry.release();
+    await expect(state(there)).toHaveText("Not sent");
+    await expect(files(there)).toHaveCount(0);
+    expect(await outbound(server, "Which files")).toMatchObject([{ status: "draft", files: [] }]);
+    await send(there);
+    await expect(tab.getByText("Message sent")).toBeVisible();
+    expect(await outbound(server, "Which files")).toMatchObject([{ status: "sent", files: [] }]);
+    expect(new Set(removed)).toEqual(new Set([id]));
+    settle?.();
+  });
+
+  test(`a file removed there is gone here too, of a draft ${what}`, async ({
+    page,
+    context,
+    server,
+  }) => {
+    const { panel, tab, there, settle } = await open(page);
+    const removed = removals(context);
+    const asked = tab.waitForRequest(isUpload);
+    await picker(there).setInputFiles(oneFile);
+    const id = new URL((await asked).url()).pathname.split("/").at(-1);
+    await expect(attached(there)).toHaveCount(1);
+    await there.getByRole("button", { name: "Remove plan.txt" }).click();
+    await expect(files(there)).toHaveCount(0);
+    settle?.();
+    await expect(files(panel)).toHaveCount(0);
+    expect(new Set(removed)).toEqual(new Set([id]));
+    await page.unrouteAll();
+    await tryAgain(page);
+    await panel
+      .getByRole("button", { name: /Keep the text on this screen|^Send$/ })
+      .first()
+      .click();
+    await expect(files(panel)).toHaveCount(0);
+    expect(
+      (await server.mock("messages", { slug: "acme" })).flatMap(({ uuid, files: list }) =>
+        page.url().includes(uuid) ? list : [],
+      ),
+    ).toEqual([]);
+  });
+}
+
+test("a forward's file can be removed while the text is a question", async ({
+  page,
+  context,
+  server,
+}) => {
+  await hideCreation(page, (route) => route.abort("connectionreset"));
+  await opens["a forward"](page);
+  const find = async () =>
+    (await server.mock("messages", { slug: "acme", status: "draft" })).find((item) =>
+      item.subject.startsWith("Fwd: "),
+    );
+  await expect.poll(find).toBeDefined();
+  const { uuid } = await find();
+  const theirs = { subject: "Fwd: from the desktop", html: "<p>Desktop</p>" };
+  await server.mock("editDraft", { slug: "acme", uuid, ...theirs });
+  await page.unroute("**/drafts");
+  await page.reload();
+  const panel = composer(page, "Forward");
+  await isAsking(panel);
+  const link = await attached(panel).getByRole("link").getAttribute("href");
+  const removed = removals(context);
+  await panel.getByRole("button", { name: "Remove signed-offer.pdf" }).click();
+  await expect(files(panel)).toHaveCount(0);
+  expect(await find()).toMatchObject({ ...theirs, files: [] });
+  expect(removed).toHaveLength(1);
+  expect(link).toContain(removed[0]);
+});
+
+for (const [what, block, allow] of [
+  [
+    "before the first save could leave",
+    (page) => page.context().setOffline(true),
+    (page) => page.context().setOffline(false),
+  ],
+  [
+    "when the first save didn't arrive",
+    (page) => page.route("**/drafts", (route) => route.abort("connectionreset")),
+    (page) => page.unroute("**/drafts"),
+  ],
+]) {
+  test(`a file removed ${what} is not in the message`, async ({ page, context, server }) => {
+    const panel = await opens["a new message"](page);
+    await expect(panel.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await block(page);
+    const removed = removals(context);
+    await subject(panel).fill("Never there");
+    await addRecipient(panel, "To", "ida@fjord.example");
+    await picker(panel).setInputFiles(oneFile);
+    await expect(files(panel)).toContainText("No connection");
+    await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+    await expect(files(panel)).toContainText("Removing…");
+    await allow(page);
+    await tryAgain(page);
+    await saved(panel);
+    await expect(files(panel)).toHaveCount(0, { timeout: 15_000 });
+    expect(new Set(removed).size).toBe(1);
+    await send(panel);
+    await expect(page.getByText("Message sent")).toBeVisible();
+    expect(await outbound(server, "Never there")).toMatchObject([{ status: "sent", files: [] }]);
+  });
+}
+
+test("a missing file removed in another tab while the draft moves is asked about once more", async ({
+  page,
+  context,
+  server,
+}) => {
+  const panel = await startMessage(page, "Moving");
+  await saved(panel);
+  const asked = page.waitForRequest(isUpload);
+  await firstTries["the server was too busy for"](page, panel);
+  const id = new URL((await asked).url()).pathname.split("/").at(-1);
+  const { there } = await secondTab(page);
+  const creation = await hold(page, "**/kite/drafts", withMethod("POST"));
+  const removed = removals(context);
+  await panel.getByRole("combobox", { name: "From" }).click();
+  await page.getByRole("option", { name: /fly@kite\.example/ }).click();
+  await creation.isAsked;
+  await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeDisabled();
+  await there.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(files(there)).toHaveCount(0);
+  creation.release();
+  await expect(page).toHaveURL(/kite/);
+  await expect(files(panel)).toContainText("plan.txt");
+  await expect.poll(() => removed).toEqual([id, "drafts"]);
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(files(panel)).toHaveCount(0);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  const [sent] = (await server.mock("messages", { slug: "kite" })).filter(
+    (item) => item.subject === "Moving",
+  );
+  expect(sent).toMatchObject({ status: "sent", files: [] });
+});
+
+test("an answer to a removal that comes after the send leaves nothing on this device", async ({
+  page,
+}) => {
+  const panel = await startMessage(page, "Late answer");
+  await saved(panel);
+  await picker(panel).setInputFiles(oneFile);
+  await expect(attached(panel)).toHaveCount(1);
+  const { tab, there } = await secondTab(page);
+  await expect(attached(there)).toHaveCount(1);
+  const answered = Promise.withResolvers();
+  await page.route("**/attachments/*", async (route) => {
+    const response = await route.fetch();
+    await answered.promise;
+    await route.fulfill({ response });
+  });
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(files(there)).toContainText("Removing…");
+  await tryAgain(tab);
+  await expect(files(there)).toHaveCount(0);
+  await send(there);
+  await expect(tab.getByText("Message sent")).toBeVisible();
+  const kept = () =>
+    page.evaluate(() =>
+      Object.keys(localStorage).filter((name) => /-(removed|missing)\//.test(name)),
+    );
+  expect(await kept()).toEqual([]);
+  const response = page.waitForResponse((item) => item.request().method() === "DELETE");
+  answered.resolve();
+  await (await response).finished();
+  await expect(files(panel)).toHaveCount(0);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  expect(await kept()).toEqual([]);
+});
