@@ -227,6 +227,7 @@ test("access controls, generated MCP tools and untrusted certificate", async () 
     const help = f.help();
     expect(help.exitCode).toBe(0);
     expect(help.stdout.toString()).toContain("IGLO_API_TOKEN");
+    expect(help.stdout.toString()).toContain("inbox:get");
     expect(help.stdout.toString()).toContain("IMAP_PASSWORD");
     expect(await f.cli(server.port, f.mailbox, "importer:wrong", 1)).toContain("IGLO_API_TOKEN");
     expect(await f.cli(server.port, f.mailbox, "reader:" + user.data.password, 1)).toContain(
