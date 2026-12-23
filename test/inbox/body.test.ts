@@ -1,23 +1,64 @@
 // B192c: what a client sends is counted as it arrives, so a body without a declared length, as a
 // reverse proxy may pass it on, is taken like any other and has the same limits.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { MAX_WRITTEN, RENDER_WAIT_MS, SMALL_TEXT } from "@/inbox/renderer";
 import type { Draft, Mailbox, Message, Thread } from "@/inbox/types";
 import { mail, TEAM } from "@/test/inbox/mail";
 import { draftOf, read, seenOf, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
-import { waitWall } from "@/test/wait";
+import { asBody } from "@/test/read-body";
+import { untilState } from "@/test/wait";
 
 setDefaultTimeout(60_000);
 const MEBIBYTE = 2 ** 20;
+/** What the room for large text was asked for and has given, in bytes of bodies. */
+const room = { asked: 0, given: 0 };
+const rendering = await import("@/inbox/renderer");
+const { createTextGate } = rendering;
+const gate = spyOn(rendering, "createTextGate").mockImplementation((clock) => {
+  const real = createTextGate(clock);
+  return {
+    async enter(bytes) {
+      const entering = real.enter(bytes);
+      room.asked++;
+      const held = await entering;
+      room.given += held ? bytes : 0;
+      return (
+        held && {
+          grow(more) {
+            const grown = held.grow(more);
+            room.given += grown ? more : 0;
+            return grown;
+          },
+          release: () => held.release(),
+        }
+      );
+    },
+  };
+});
+/** Bun cuts a body that stops arriving after 10 s of real time. Here a client may stop for longer. */
+const { serve } = Bun;
+const serving = spyOn(Bun, "serve").mockImplementation(
+  asBody((options: Parameters<typeof serve>[0]) => {
+    const server = serve(options);
+    const timeout = server.timeout.bind(server);
+    server.timeout = (seen) => timeout(seen, 0);
+    return server;
+  }),
+);
 let f: Wired;
 let team: Mailbox;
 beforeAll(async () => {
   f = await wired({ alone: true });
   team = await f.mailbox("main", TEAM);
 });
-afterAll(() => f.close());
+afterAll(async () => {
+  gate.mockRestore();
+  serving.mockRestore();
+  await f.close();
+});
 
 type Way = "declared" | "undeclared";
 const WAYS: ReadonlyArray<Way> = ["declared", "undeclared"];
@@ -173,29 +214,32 @@ test("a body that never ends is stopped as soon as it passes the limit", async (
 });
 
 test("a body takes the room it has filled, and ordinary drafts never wait for any", async () => {
-  // Together they fill the room for large text; neither says how long it is.
-  const slow = [stalled(8 * MEBIBYTE), stalled(7.9 * MEBIBYTE)];
+  // Together they leave less room than any large text asks for; neither says how long it is.
+  const sizes = [MAX_WRITTEN / 2, MAX_WRITTEN / 2 - SMALL_TEXT / 2];
+  const filled = sizes.reduce((sum, size) => sum + size);
+  Object.assign(room, { asked: 0, given: 0 });
+  const slow = sizes.map(stalled);
   const saving = slow.map(({ stream }) => raw("POST", "/drafts", stream));
-  await Bun.sleep(500);
-  const large = WAYS.map((way) => send(way, "POST", "/drafts", padded(2 * MEBIBYTE)));
+  const reached = (label: string, done: () => boolean) =>
+    untilState(done, { label, progress: () => JSON.stringify(room), stallMs: 20_000 });
+  await reached("the slow bodies fill the room", () => room.given >= filled);
+
+  let done = 0;
+  const large = WAYS.map(async (way) => {
+    const { status } = await send(way, "POST", "/drafts", padded(2 * MEBIBYTE));
+    done++;
+    return status;
+  });
+  await reached("the large bodies ask for room", () => room.asked === 4);
   const small = await Promise.all(
     Array.from({ length: 40 }, (_, n) =>
       send(n % 2 ? "declared" : "undeclared", "POST", "/drafts", padded(64 * 1024)),
     ),
   );
   expect(small.map(({ status }) => status)).toEqual(small.map(() => 200));
-  let done = 0;
-  const waited = large.map(async (answer) => {
-    const { status } = await answer;
-    done++;
-    return status;
-  });
   expect(done).toBe(0);
-  await waitWall(() => {
-    f.clock.advance(1000);
-    return done === 2;
-  });
-  expect(await Promise.all(waited)).toEqual([429, 429]);
+  f.clock.advance(RENDER_WAIT_MS);
+  expect(await Promise.all(large)).toEqual([429, 429]);
 
   slow.forEach(({ finish }) => finish());
   expect((await Promise.all(saving)).map(({ status }) => status)).toEqual([200, 200]);

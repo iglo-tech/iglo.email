@@ -45,11 +45,27 @@ async function upTo(source: AsyncIterable<Uint8Array>, most: number) {
   return Buffer.concat(chunks, size);
 }
 
+/**
+ * The memory a process holds, native allocations included: resident and swapped out, since under
+ * memory pressure the kernel moves pages to swap and the resident part alone stays small. A kernel
+ * without swap support names no VmSwap. Null when the process cannot be read.
+ */
+function memoryKiB(pid: number) {
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, "utf-8");
+    const resident = /^VmRSS:\s*(\d+)/m.exec(status);
+    const swapped = /^VmSwap:\s*(\d+)/m.exec(status);
+    return resident ? Number(resident[1]) + Number(swapped?.[1] ?? 0) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What the child wrote for `input`; null when it failed, ran out of time or grew too large. */
 export async function runChild(
   command: ChildCommand,
   input: Uint8Array,
-  limits: { clock: Clock; deadlineMs: number; maxRssKiB: number; maxOutput: number },
+  limits: { clock: Clock; deadlineMs: number; maxMemoryKiB: number; maxOutput: number },
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   try {
     const child =
@@ -64,14 +80,9 @@ export async function runChild(
     const deadline = new AbortController();
     const kill = () => child.kill("SIGKILL");
     void limits.clock.sleep(limits.deadlineMs, deadline.signal).then(kill, () => {});
-    // Like the query runner, limit the child's resident memory, including native allocations.
     const watchdog = setInterval(() => {
-      try {
-        const rss = /^VmRSS:\s*(\d+)/m.exec(readFileSync(`/proc/${child.pid}/status`, "utf-8"));
-        if (!rss || Number(rss[1]) > limits.maxRssKiB) {
-          kill();
-        }
-      } catch {
+      const used = memoryKiB(child.pid);
+      if (used === null || used > limits.maxMemoryKiB) {
         kill();
       }
     }, 5);
