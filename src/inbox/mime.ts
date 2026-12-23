@@ -42,7 +42,8 @@ function addresses(list: Array<MimeAddress> = []) {
 export function snippet(text: string) {
   return plain(text.slice(0, 1024).replaceAll(/\s+/gu, " ")).slice(0, 200);
 }
-export function textOf(html: string) {
+/** The words of markup without elements that hide theirs: what `sanitizeFragment` returns. */
+export function textOfClean(html: string) {
   const entities = new Map(
     Object.entries({
       amp: "&",
@@ -53,14 +54,8 @@ export function textOf(html: string) {
       nbsp: " ",
     }),
   );
-  const visible = new HTMLRewriter()
-    .on("script,style,head", {
-      element(element) {
-        element.remove();
-      },
-    })
-    .transform(html.slice(0, 2 * MAX_BODY));
-  return visible
+  return html
+    .slice(0, 2 * MAX_BODY)
     .replaceAll(/<[^<>]*>/g, " ")
     .replaceAll(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[0-9a-f]{1,6});/gi, (_, code: string) => {
       const n = Number(code.slice(1).replace(/^x/i, "0x"));
@@ -73,6 +68,18 @@ export function textOf(html: string) {
     .trim()
     .slice(0, MAX_BODY);
 }
+export function textOf(html: string) {
+  return textOfClean(
+    new HTMLRewriter()
+      .on("script,style,head", {
+        element(element) {
+          element.remove();
+        },
+      })
+      .transform(html.slice(0, 2 * MAX_BODY)),
+  );
+}
+/** Without brackets, in its own spelling: other mail clients match ids case by case. */
 export function messageId(value = "") {
   return plain(value).replaceAll(/^<|>$/g, "").slice(0, 998);
 }

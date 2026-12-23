@@ -1328,6 +1328,9 @@ export async function createProject(
     });
     inbox = await createProjectInbox({
       parser: budgets.inboxParser,
+      renderSlots: budgets.inboxRender,
+      texts: budgets.inboxTexts,
+      idle: (request, seconds) => serverRef.server?.timeout(request, seconds),
       app,
       router,
       auth,
@@ -1335,6 +1338,7 @@ export async function createProject(
       policy: addressPolicy,
       slug: options.slug,
       settings: services.settings,
+      attachments: budgets.attachments,
       instance: services.inbox,
     });
     const projectInbox = inbox;

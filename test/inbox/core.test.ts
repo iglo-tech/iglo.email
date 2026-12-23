@@ -178,10 +178,23 @@ for (const early of [true, false]) {
     }
     expect(store.thread(d.thread_uuid)).toMatchObject({ message_count: 3, folder: "inbox" });
     store.patch({ uuids: [d.thread_uuid], folder: "trash" });
+    store.endSend(d.uuid);
     await store.deleteThreads([d.thread_uuid]);
     expect(store.sendsMail()).toBe(true);
   });
 }
+
+test("a message a crash left sending never keeps its conversation from being deleted", async () => {
+  const d = await draft();
+  expect(await claimDraft(d)).toBe(true);
+  store.patch({ uuids: [d.thread_uuid], folder: "trash" });
+  const refused = await store.deleteThreads([d.thread_uuid]).catch((error: unknown) => error);
+  expect(refused).toMatchObject({ status: 409 });
+  // Another process on the same data, before it even looks at what was left behind.
+  const next = new InboxStore(db, dir, clock);
+  expect(next.message(d.uuid)?.status).toBe("sending");
+  expect(await next.deleteThreads([d.thread_uuid])).toEqual({ changed: 1 });
+});
 
 test("draft revision, attachments, resend, sending from trash or spam", async () => {
   for (const folder of ["trash", "spam"] as const) {
@@ -202,7 +215,10 @@ test("draft revision, attachments, resend, sending from trash or spam", async ()
     const copy = await store.resend(d.uuid);
     expect(copy.attachments).toHaveLength(1);
     expect((await store.resend(d.uuid)).uuid).toBe(copy.uuid);
-    await store.deleteDraft(copy.uuid);
+    await store.deleteDraft(copy.uuid, {
+      revision: copy.revision,
+      attachments: copy.attachments.map((file) => file.uuid),
+    });
     expect((await store.resend(d.uuid)).uuid).not.toBe(copy.uuid);
   }
 });
@@ -921,7 +937,7 @@ test("recreating a draft UUID rejects old claims before and during staging", asy
   const original = await draft();
   const saved = store.updateDraft(original.uuid, { ...original, subject: "edited" });
   const pending = claimDraft(saved).catch((error: unknown) => error);
-  await store.deleteDraft(saved.uuid);
+  await store.deleteDraft(saved.uuid, { revision: saved.revision, attachments: [] });
   const replacement = await store.createDraft({
     ...draftFields(),
     uuid: original.uuid,

@@ -84,6 +84,19 @@ test("every permission the API takes has a box", async () => {
   expect(response.status).toBe(200);
 });
 
+test("the inbox has its own group, and a new role starts without it", async () => {
+  const html = await (await get(f, "/admin/users/roles/new", cookie)).text();
+  const permissions = ["inbox:get", "inbox:send", "inbox:manage"];
+  for (const value of permissions) {
+    expect(html).toContain(`type="checkbox" value="${value}"`);
+  }
+  expect(html).toContain("Inbox");
+  expect(html).not.toContain("globals.terms.inbox");
+  const defaults = /"default_permissions":\[([^\]]*)\]/.exec(html);
+  expect(defaults?.[1]).toContain("campaigns:get");
+  expect(defaults?.[1]).not.toContain("inbox:");
+});
+
 test("stored names are escaped where the server writes them", async () => {
   const hostile = '<img src=x onerror="pwned()">';
   const created = await api(f, cookie, "/api/roles/users", "POST", {

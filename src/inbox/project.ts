@@ -27,6 +27,7 @@ export async function createProjectInbox(
       sendsMail,
       outbound: (id: string) => store.outbound(id),
       settle: (uuid: string, outcome: Settlement) => store.settle(uuid, outcome),
+      unread: () => store.unread(0).unread,
       push: options.instance?.push,
     },
     mailboxLookup: () => store.mailboxLookup(),

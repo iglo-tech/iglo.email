@@ -358,6 +358,7 @@
     "globals.terms.hour": "Time | Timer",
     "globals.terms.image": "Billede",
     "globals.terms.import": "Importer",
+    "globals.terms.inbox": "Inbox",
     "globals.terms.instructions": "Instruktioner",
     "globals.terms.keyboardShortcuts": "Tastaturgenveje",
     "globals.terms.light": "Lys",

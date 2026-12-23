@@ -41,6 +41,7 @@ const weights: Record<string, number> = {
   "lists.e2e.js": 61,
   "users.e2e.js": 58,
   "import.e2e.js": 53,
+  "inbox-document.e2e.js": 40,
   "campaign-editor.e2e.js": 40,
   "campaign-safety.e2e.js": 39,
   "maintenance.e2e.js": 28,

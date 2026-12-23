@@ -7,6 +7,7 @@ import { validate } from "@/test/openapi/schema";
 import type { Document, Schema } from "@/test/openapi/schema";
 import type { Credentials } from "@/test/contract/types";
 import { assertOwnedMailpit, referenceMailpit } from "@/test/perf/runtime-compat/smtp-env";
+import { instanceClient } from "@/test/settings/instance-client";
 import { startReceiver } from "@/test/webhooks/receiver";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
@@ -726,7 +727,127 @@ export async function runOpenApiContract(target: {
         (sendStatus = (await send("GET", `/api/sends/${failedId}`)).body.data.status) === "failed",
       { label: "failed-send-wait", progress: () => sendStatus, stallMs: 10_000 },
     );
+    // B192c (D208): the inbox. Only the instance adds a mailbox. Nothing receives mail here, so the
+    // conversations are the ones it writes: one the server refuses, sent again, and one it takes.
+    // While the inbox is off its routes are not there.
+    const whileOff = await send("GET", "/api/inbox/mailboxes");
+    check(whileOff.status === 404, `inbox-off ${whileOff.status}`);
+    await configure("PUT", "/api/settings/inbox.enabled", { body: true });
+    const instance = await instanceClient(target.baseUrl, target.admin);
+    const added = await instance.call("/api/instance/inbox/projects/main/mailboxes", "POST", {
+      address: "team@inbox.example.test",
+      display_name: "Team",
+      aliases: [{ address: "sales@inbox.example.test", display_name: "Sales" }],
+    });
+    check(added.status === 200, `inbox-mailbox ${added.status}`);
+    const box = asBody<{ data: { uuid: string } }>(await added.json()).data.uuid;
+    await op("POST /api/inbox/mailboxes", {
+      body: { address: "own@inbox.example.test" },
+      expect: 403,
+    });
+    await op("GET /api/inbox/mailboxes");
+    await op("PUT /api/inbox/mailboxes/{uuid}", {
+      params: { uuid: box },
+      body: { display_name: "The team", signature_html: "<p>Team</p>", is_default: true },
+    });
+    const fields = {
+      mailbox: box,
+      from: "sales@inbox.example.test",
+      to: [{ name: "Ana", address: "ana@inbox.example.net" }],
+      cc: [],
+      bcc: [],
+      subject: "Contract",
+      html: "<p>Hello</p>",
+    };
+    const refusedDraft = (await op("POST /api/inbox/drafts", { body: fields })).body.data;
+    const note = new FormData();
+    note.append("file", new File(["note"], "note.txt", { type: "text/plain" }));
+    const file = (
+      await op("POST /api/inbox/drafts/{uuid}/attachments", {
+        params: { uuid: refusedDraft.uuid },
+        raw: note,
+      })
+    ).body.data;
+    await op("GET /api/inbox/attachments/{uuid}", { params: { uuid: file.uuid } });
+    await op("DELETE /api/inbox/drafts/{uuid}/attachments/{attachment}", {
+      params: { uuid: refusedDraft.uuid, attachment: file.uuid },
+      expect: 204,
+    });
+    const saved = (
+      await op("PUT /api/inbox/drafts/{uuid}", {
+        params: { uuid: refusedDraft.uuid },
+        body: { ...fields, revision: refusedDraft.revision },
+      })
+    ).body.data;
+    await op("PUT /api/inbox/drafts/{uuid}", {
+      params: { uuid: refusedDraft.uuid },
+      body: { ...fields, revision: refusedDraft.revision },
+      expect: 409,
+    });
+    await op("GET /api/inbox/drafts/{uuid}", { params: { uuid: refusedDraft.uuid } });
+    await op("GET /api/inbox/threads", { query: "?view=drafts&limit=1" });
+    const sendDraft = (draft: { uuid: string; revision: number }) =>
+      op("POST /api/inbox/drafts/{uuid}/send", {
+        params: { uuid: draft.uuid },
+        body: { revision: draft.revision, attachments: [] },
+      });
+    // A client that lost its draft asks what became of it with revision 0, which no draft has.
+    const ask = async (uuid: string, expect: number) =>
+      asBody<{ data?: { status: string; sent_revision: number } }>(
+        (
+          await op("POST /api/inbox/drafts/{uuid}/send", {
+            params: { uuid },
+            body: { revision: 0, attachments: [] },
+            expect,
+          })
+        ).body,
+      ).data;
+    await ask(saved.uuid, 409);
+    const unsent = await op("GET /api/inbox/drafts/{uuid}", { params: { uuid: saved.uuid } });
+    check(unsent.body.data.revision === saved.revision, "inbox-asked-not-sent");
+    check((await sendDraft(saved)).body.data.status === "failed", "inbox-refused");
+    const became = await ask(saved.uuid, 200);
+    check(
+      became?.status === "failed" && became.sent_revision === saved.revision,
+      "inbox-asked-after",
+    );
+    const again = (
+      await op("POST /api/inbox/messages/{uuid}/resend", { params: { uuid: refusedDraft.uuid } })
+    ).body.data;
     await configure("PUT", "/api/settings/smtp", smtpAt(sink.port));
+    const sent = (await sendDraft(again)).body.data;
+    check(sent.status === "sent", "inbox-sent");
+    await op("GET /api/inbox/threads/{uuid}", { params: { uuid: sent.thread_uuid } });
+    await op("GET /api/inbox/threads", { query: "?view=sent&q=subject:contract" });
+    for (const [part, query] of [
+      ["document", "?images=1"],
+      ["quote", ""],
+      ["raw", ""],
+    ] as const) {
+      await op(`GET /api/inbox/messages/{uuid}/${part}`, { params: { uuid: sent.uuid }, query });
+    }
+    await op("GET /api/inbox/contacts", { query: "?q=ana&limit=5" });
+    const unused = (await op("POST /api/inbox/drafts", { body: { ...fields, uuid: null } })).body
+      .data;
+    for (const [revision, expect] of [
+      [unused.revision + 1, 409],
+      [unused.revision, 204],
+    ] as const) {
+      await op("DELETE /api/inbox/drafts/{uuid}", {
+        params: { uuid: unused.uuid },
+        body: { revision, attachments: [] },
+        expect,
+      });
+    }
+    await op("PATCH /api/inbox/threads", {
+      body: { uuids: [sent.thread_uuid], read: true, starred: false, folder: "trash" },
+    });
+    await op("DELETE /api/inbox/threads", { body: { uuids: [sent.thread_uuid] } });
+    await op("DELETE /api/inbox/mailboxes/{uuid}", {
+      params: { uuid: box },
+      query: "?delete_mail=true",
+      expect: 204,
+    });
     await op("POST /api/sends/{id}/resend", { params: { id: failedId } });
 
     // Events.
@@ -1940,8 +2061,10 @@ export async function runOpenApiContract(target: {
     for (const { key, operation } of operations) {
       const statuses = seen.get(key);
       check(statuses, `unexercised-${key}`);
-      if (operation.responses["200"]) {
-        check(statuses!.has(200), `no-success-${key}`);
+      for (const success of ["200", "204"]) {
+        if (operation.responses[success]) {
+          check(statuses!.has(Number(success)), `no-success-${key}`);
+        }
       }
     }
   } finally {
