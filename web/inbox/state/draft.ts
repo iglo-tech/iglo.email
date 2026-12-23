@@ -233,6 +233,11 @@ export class DraftSession {
   #retried = new Set<string>();
   /** Null when this browser has no way to tell the draft's other windows. */
   #news: DraftNews | null;
+  /**
+   * Removals that other windows told. They stay out of storage: the news can arrive after the server
+   * confirmed one, and a note of it then would bring it back everywhere.
+   */
+  #heard = new Map<string, MissingFile>();
   /** Requests for that on their way. */
   #removals = new Map<string, Promise<void>>();
   /** What the writer removed in this window. */
@@ -262,7 +267,7 @@ export class DraftSession {
     this.#show();
     this.#news = openNews(
       ref,
-      () => recallMissing(ref).filter((file) => file.isUnwanted),
+      () => this.#missing().filter((file) => file.isUnwanted),
       this.#onRemovedElsewhere,
     );
     window.addEventListener("pagehide", this.#onPageHide);
@@ -313,8 +318,8 @@ export class DraftSession {
 
   /** The writer's removal counts here at once, whether or not that window could store it. */
   readonly #onRemovedElsewhere = (file: MissingFile): void => {
-    if (!this.#isClosed && !recallRemoved(this.ref).has(file.id)) {
-      rememberMissing(this.ref, file);
+    if (!this.#isClosed) {
+      this.#heard.set(file.id, file);
       this.#show();
       this.#track(this.#removeUnwanted());
     }
@@ -722,7 +727,7 @@ export class DraftSession {
     if (this.#fileErrorIds.some((id) => removed.has(id))) {
       this.#clearFileError();
     }
-    const stored = recallMissing(this.ref);
+    const stored = this.#missing();
     const unwanted = new Set(stored.flatMap((file) => (file.isUnwanted ? [file.id] : [])));
     const isAttached = (id: string) => this.#attached.some((file) => file.uuid === id);
     const missing = stored
@@ -765,8 +770,15 @@ export class DraftSession {
     }
   }
 
+  /** What this device and the draft's other windows know to be missing. */
+  #missing(): ReadonlyArray<MissingFile> {
+    const removed = recallRemoved(this.ref);
+    const heard = [...this.#heard.values()].filter(({ id }) => !removed.has(id));
+    return [...recallMissing(this.ref).filter(({ id }) => !this.#heard.has(id)), ...heard];
+  }
+
   #stored(id: string): MissingFile | undefined {
-    return recallMissing(this.ref).find((file) => file.id === id);
+    return this.#missing().find((file) => file.id === id);
   }
 
   /** Unless the writer removed it, here or in another window. */
@@ -778,6 +790,7 @@ export class DraftSession {
 
   #forgetFile(id: string): void {
     forgetMissing(this.ref, id);
+    this.#heard.delete(id);
     this.#picked.delete(id);
     this.#clearFileError();
   }
@@ -818,7 +831,7 @@ export class DraftSession {
     }
     this.#attached = attachments;
     const here = new Set(idsOf(attachments));
-    for (const file of recallMissing(this.ref)) {
+    for (const file of this.#missing()) {
       if (file.isUnwanted) {
         // Only the answer to a removal settles it: an upload can still be on its way there.
       } else if (here.has(file.id)) {
@@ -1057,7 +1070,7 @@ export class DraftSession {
     if (this.#state.conflict === "gone" || this.#isClosed) {
       return;
     }
-    const unwanted = recallMissing(this.ref).filter(
+    const unwanted = this.#missing().filter(
       (file) => file.isUnwanted && !this.#flights.has(file.id),
     );
     await Promise.all(unwanted.map((file) => this.#remove(file.id)));

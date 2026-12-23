@@ -2283,6 +2283,8 @@ const fillDevice = (page) =>
 const leaveBehind = (page) =>
   page.evaluate(() => {
     const seen = new Map(Object.entries(localStorage));
+    const keysOf = Object.keys;
+    Object.keys = (value) => (value === localStorage ? [...seen.keys()] : keysOf(value));
     window.addEventListener("storage", (event) => event.stopImmediatePropagation(), true);
     Storage.prototype.getItem = (key) => seen.get(key) ?? null;
     Storage.prototype.setItem = (key, value) => {
@@ -2391,6 +2393,38 @@ test("a tab opened later learns of a removal that a full device couldn't keep", 
   expect((await outbound(server, "Late"))[0].files).toEqual([]);
   removal.release();
   await expect(files(panel)).toHaveCount(0);
+});
+
+test("news of a removal that comes after it was confirmed doesn't bring the file back", async ({
+  page,
+  context,
+  server,
+}) => {
+  await context.addInitScript(() => {
+    window.BroadcastChannel = class extends BroadcastChannel {
+      addEventListener(type, listener) {
+        super.addEventListener(type, (event) =>
+          setTimeout(() => {
+            listener(event);
+            document.documentElement.dataset.heard = JSON.stringify(event.data);
+          }, 700),
+        );
+      }
+    };
+  });
+  const { panel, tab, there, start } = await retryAndSend(page);
+  await leaveBehind(page);
+  const { retry, id } = await start();
+  const answer = tab.waitForResponse((response) => isRemoval(response.request()));
+  await there.getByRole("button", { name: "Remove two.zip" }).click();
+  expect((await answer).status()).toBe(204);
+  await expect(page.locator("html")).toHaveAttribute("data-heard", new RegExp(id));
+  await expect(files(there)).toHaveCount(0);
+  expect(await missingKeys(tab)).toEqual([]);
+  retry.release();
+  await expect(state(panel)).toHaveText("Not sent");
+  await expect(files(panel)).toHaveCount(0);
+  expect(await outbound(server, "Fits now")).toMatchObject([{ status: "draft", files: [] }]);
 });
 
 test("without a way to hear from other tabs a waiting send asks about a retried file", async ({
