@@ -1015,6 +1015,9 @@ export class DraftSession {
     if (flight) {
       flight.isDropped = true;
     }
+    if (!this.#isBusy()) {
+      this.#set({ send: "idle" });
+    }
     this.#dontWant(id, flight);
     flight?.controller.abort();
     this.#show();

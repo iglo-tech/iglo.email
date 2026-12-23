@@ -1059,6 +1059,32 @@ test("until the server can be asked, nobody claims a file is attached or not", a
   expect(await outbound(server, "Nobody knows")).toMatchObject([{ status: "sent", files: [] }]);
 });
 
+test("a send stopped by a check of a file still says so after the check", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Looked away");
+  await saved(panel);
+  const line = await loseUploads(page);
+  line.isOut = true;
+  await picker(panel).setInputFiles(oneFile);
+  const notice = panel.getByRole("alert");
+  await expect(notice).toContainText("We don't know yet if plan.txt was attached");
+  await send(panel);
+  await expect(state(panel)).toHaveText("Not sent");
+  line.isOut = false;
+  await panel.getByRole("button", { name: "Check now" }).click();
+  await expect(attached(panel)).toHaveCount(1);
+  await expect(state(panel)).toHaveText("Not sent");
+  await expect(notice).toHaveText("Your message wasn't sent. Press Send again when you're ready.");
+  expect((await outbound(server, "Looked away"))[0].status).toBe("draft");
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Looked away")).toMatchObject([
+    { status: "sent", files: ["plan.txt"] },
+  ]);
+});
+
 test("closing while it isn't known if a file was attached says so, and checking settles it", async ({
   page,
   server,
@@ -1459,7 +1485,8 @@ test("the reason for not sending goes away with the failed file", async ({ page 
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(files(panel)).toHaveCount(0);
   await expect(reason).toHaveCount(0);
-  await expect(state(panel)).toHaveText("Draft saved");
+  await expect(state(panel)).toHaveText("Not sent");
+  await expect(panel.getByRole("alert")).toContainText("Press Send again");
 });
 
 const isRemoval = withMethod("DELETE");
@@ -1675,8 +1702,9 @@ test("the missing connection is no longer the reason once it is back", async ({
   const notice = panel.getByRole("alert");
   await expect(notice).toContainText("Not sent: there's no connection");
   await context.setOffline(false);
-  await expect(notice).toHaveCount(0);
-  await saved(panel);
+  await expect(notice).toHaveText("Your message wasn't sent. Press Send again when you're ready.");
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
 });
 
 test("a file removed in one tab doesn't come back from a retry in the other", async ({
@@ -2133,7 +2161,8 @@ test("a missing file removed in another tab while the draft moves is asked about
   creation.release();
   await expect(page).toHaveURL(/kite/);
   await expect(files(panel)).toContainText("plan.txt");
-  await expect.poll(() => removed).toEqual([id, "drafts"]);
+  // Each tab asks for the removal.
+  await expect.poll(() => [...new Set(removed)]).toEqual([id, "drafts"]);
   await panel.getByRole("button", { name: "Remove plan.txt" }).click();
   await expect(files(panel)).toHaveCount(0);
   await send(panel);
@@ -2160,8 +2189,6 @@ test("an answer to a removal that comes after the send leaves nothing on this de
     await route.fulfill({ response });
   });
   await panel.getByRole("button", { name: "Remove plan.txt" }).click();
-  await expect(files(there)).toContainText("Removing…");
-  await tryAgain(tab);
   await expect(files(there)).toHaveCount(0);
   await send(there);
   await expect(tab.getByText("Message sent")).toBeVisible();

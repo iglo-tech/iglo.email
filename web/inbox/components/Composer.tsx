@@ -683,6 +683,9 @@ function ComposerForm({
   // Files that look exactly the same leave the decision to the buttons beside them.
   const isLookalike = missing.some((file) => !labels.get(file.id)?.isUnique);
   const shownProblem = problem || state.error || (state.save === "refused" ? state.saveError : "");
+  const hasProblem = Boolean(conflict || shownProblem || missing.length > 0);
+  // What stopped a send can settle by itself; the message still waits for the writer.
+  const isStillUnsent = state.send === "notSent" && !hasProblem;
   const isEmpty = session.isUntouched() && state.save === "saved";
   const status = isSending
     ? "Sending…"
@@ -692,7 +695,7 @@ function ComposerForm({
         ? "Moving…"
         : conflict === "gone" && state.submitted && state.submitted !== "deleted"
           ? goneTexts(state.submitted).header
-          : conflict || shownProblem || missing.length > 0
+          : hasProblem || isStillUnsent
             ? state.send === "notSent"
               ? "Not sent"
               : conflict || state.save === "refused"
@@ -786,7 +789,7 @@ function ComposerForm({
             />
           </div>
         )}
-        {(conflict || shownProblem || missing.length > 0) && (
+        {(hasProblem || isStillUnsent) && (
           <div
             ref={notices}
             role="group"
@@ -841,6 +844,14 @@ function ComposerForm({
                       </div>
                     </div>
                   }
+                />
+              </div>
+            )}
+            {isStillUnsent && (
+              <div className="px-4 pt-3 md:px-6" role="alert">
+                <Banner
+                  variant="alert"
+                  description="Your message wasn't sent. Press Send again when you're ready."
                 />
               </div>
             )}
