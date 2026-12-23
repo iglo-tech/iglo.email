@@ -42,13 +42,17 @@ test("a new UIDVALIDITY keeps deleted incoming and sent copies out, including tr
           : Buffer.concat([mail(1), Buffer.from(" changed")]);
     const result = await f.cli(server.port);
     expect(result).toContain("1 imported, 3 duplicates, 0 failed");
-    expect(result).toContain("3 deleted here");
+    expect(result).toContain(
+      "3 of the duplicates were left out because you deleted them here for good.",
+    );
     const downloads = server.state.fetched.length;
     expect(await f.cli(server.port)).toContain("0 imported, 4 duplicates");
     expect(server.state.fetched).toHaveLength(downloads);
     const moved = await imapServer(f.directory, { Archive: box(1) });
     try {
-      expect(await f.cli(moved.port)).toContain("1 deleted here");
+      expect(await f.cli(moved.port)).toContain(
+        "1 duplicate was left out because you deleted it here for good.",
+      );
       const added = await f.call("POST", api + "mailboxes", { address: "second@example.com" });
       expect(added.status).toBe(200);
       expect(await f.cli(moved.port, "second@example.com")).toContain("1 imported");
@@ -114,3 +118,79 @@ test("host and port must be separate in the API and CLI", async () => {
     await f.cleanup();
   }
 }, 30_000);
+
+async function deleteSeed(f: Awaited<ReturnType<typeof fixture>>) {
+  const list = await readJson<{ data: { threads: Array<{ uuid: string }> } }>(
+    await f.call("GET", api + "threads"),
+  );
+  const uuids = [list.data.threads[0]!.uuid];
+  expect((await f.call("PATCH", api + "threads", { uuids, folder: "trash" })).status).toBe(200);
+  expect((await f.call("DELETE", api + "threads", { uuids })).status).toBe(200);
+}
+
+test("Gmail counts a permanent deletion once across Inbox and All Mail", async () => {
+  const f = await fixture();
+  const copy = { ...box(1), metadata: () => " X-GM-MSGID 17000000000000000001" };
+  const server = await imapServer(f.directory, {
+    INBOX: copy,
+    Everything: { ...copy, flag: String.raw`\All` },
+  });
+  server.state.gmail = true;
+  try {
+    await f.allow();
+    await deleteSeed(f);
+    const output = await f.cli(server.port);
+    expect(server.state.fetched).toEqual([1]);
+    expect(output).toContain("0 imported, 2 duplicates, 0 failed");
+    expect(output).toContain("1 duplicate was left out because you deleted it here for good.");
+  } finally {
+    server.close();
+    await f.stop();
+    await f.cleanup();
+  }
+}, 60_000);
+
+for (const stop of ["cancel", "crash"]) {
+  test(
+    "deleted downloads stay counted through " + stop + " and resume",
+    async () => {
+      const f = await fixture();
+      const server = await imapServer(f.directory, { INBOX: { ...box(1), count: 3 } });
+      try {
+        await f.allow();
+        await deleteSeed(f);
+        server.state.hold = 3;
+        const job = await f.job("POST", "imap", {
+          host,
+          port: server.port,
+          mailbox: f.mailbox,
+          username: "test",
+          password,
+        });
+        await waitWall(() => server.state.fetched.includes(3));
+        if (stop === "cancel") {
+          await f.job("DELETE", "jobs/" + job.uuid);
+        } else {
+          await f.restart();
+        }
+        const ended = await f.status(job.uuid);
+        expect(ended.status).toBe(stop === "cancel" ? "cancelled" : "failed");
+        expect(ended.duplicates).toBe(2);
+        expect(ended.folders[0]?.processed).toBe(2);
+        expect(ended.notice).toContain(
+          "2 of the duplicates were left out because you deleted them here for good.",
+        );
+        server.state.hold = 0;
+        const resumed = await f.cli(server.port);
+        expect(resumed).toContain("0 imported, 3 duplicates, 0 failed");
+        expect(resumed).toContain("1 duplicate was left out because you deleted it here for good.");
+        expect(server.state.fetched).toEqual([1, 2, 3, 3]);
+      } finally {
+        server.close();
+        await f.stop();
+        await f.cleanup();
+      }
+    },
+    60_000,
+  );
+}

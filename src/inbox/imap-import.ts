@@ -460,7 +460,10 @@ async function processMessage(
   const outcome = await options.downloads.run(options.signal, () =>
     copy(client, folder, input, uid, row.size, row, options, shifted),
   );
-  if (!folder.all && (outcome === "imported" || outcome === "duplicates")) {
+  if (
+    !folder.all &&
+    (outcome === "imported" || outcome === "duplicates" || outcome === "deleted")
+  ) {
     entry?.remember();
   }
   return outcome;
@@ -526,11 +529,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
   let deleted = 0;
   function persist() {
     try {
-      cursor?.flush();
-      if (deleted) {
-        const detail = `Duplicates include ${deleted} deleted here.`;
-        save({ ...state, notice: state.notice ? state.notice + " " + detail : detail });
-      } else {
+      if (!cursor?.flush()) {
         save(state);
       }
     } catch {
@@ -548,9 +547,20 @@ export async function importImap(input: ImapImportInput, options: Options) {
     failures: [],
   };
   const bounds = new Map<number, number>();
+  let arrivalNotice = "";
+  function updateNotice() {
+    const detail =
+      deleted === 1
+        ? "1 duplicate was left out because you deleted it here for good."
+        : deleted
+          ? `${deleted} of the duplicates were left out because you deleted them here for good.`
+          : "";
+    state.notice = [arrivalNotice, detail].filter(Boolean).join(" ");
+  }
   function arrivals() {
-    state.notice =
+    arrivalNotice =
       "Mail arriving after a folder opens is left for normal delivery or the next import.";
+    updateNotice();
   }
   const listed = new Map<unknown, unknown>();
   let plan: Array<SourceFolder> | undefined;
@@ -563,6 +573,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
     const outcome = result === "deleted" ? "duplicates" : result;
     if (result === "deleted") {
       deleted++;
+      updateNotice();
     }
     const vanished = outcome === "Gone at source";
     const settled = outcome === "imported" || outcome === "duplicates";
@@ -607,7 +618,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
     const time = clock.now().getTime();
     try {
       cursor?.record(uid, outcome);
-      if (time >= checkpoint || processed === progress.total) {
+      if (result === "deleted" || time >= checkpoint || processed === progress.total) {
         persist();
         checkpoint = time + 1000;
       }
@@ -745,7 +756,9 @@ export async function importImap(input: ImapImportInput, options: Options) {
         }
         validity = box.uidValidity;
         try {
-          cursor ??= checkpoints(options.db, input, folder.name, validity, box.uidNext);
+          cursor ??= checkpoints(options.db, input, folder.name, validity, box.uidNext, () =>
+            save(state),
+          );
         } catch {
           throw localFailure;
         }
