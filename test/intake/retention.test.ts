@@ -377,7 +377,7 @@ test("a second object with the same identity cannot replace the first copy or ch
   f.s3.put("first", message("first"));
   expect(await f.notify("first")).toBe(200);
   await count(1);
-  f.s3.put("different", message("first").replace("Body", "Changed"));
+  f.s3.put("different", message("first", "X-Transport: second\r\n"));
   expect(await f.notify("different", [team], { virusVerdict: { status: "FAIL" } })).toBe(200);
   await count(2);
   expect(await repair()).toMatchObject({ repaired: 1, skipped: 1, failed: 0 });
@@ -387,6 +387,27 @@ test("a second object with the same identity cannot replace the first copy or ch
     const original = store.thread(thread.uuid)!.messages[0]!;
     expect(original.has_virus).toBe(false);
     expect(await new Response(store.raw(original.uuid)).text()).toBe(message("first"));
+  } finally {
+    store.db.close();
+  }
+});
+
+test("repair keeps both bodies when a sender reuses a message id", async () => {
+  const sources = [message("first"), message("first").replace("Body", "Changed")];
+  for (const [index, raw] of sources.entries()) {
+    const id = "copy" + index;
+    f.s3.put(id, raw);
+    expect(await f.notify(id)).toBe(200);
+  }
+  await count(2);
+  expect(await repair()).toMatchObject({ repaired: 2, skipped: 0, failed: 0 });
+  const store = f.project();
+  try {
+    const messages = store.unread(10).threads.flatMap((t) => store.thread(t.uuid)!.messages);
+    const originals = await Promise.all(
+      messages.map((copy) => new Response(store.raw(copy.uuid)).text()),
+    );
+    expect(originals.sort()).toEqual(sources.sort());
   } finally {
     store.db.close();
   }

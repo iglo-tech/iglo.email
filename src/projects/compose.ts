@@ -1328,6 +1328,7 @@ export async function createProject(
     });
     inbox = await createProjectInbox({
       parser: budgets.inboxParser,
+      downloads: budgets.inboxDownloads,
       renderSlots: budgets.inboxRender,
       texts: budgets.inboxTexts,
       idle: (request, seconds) => serverRef.server?.timeout(request, seconds),

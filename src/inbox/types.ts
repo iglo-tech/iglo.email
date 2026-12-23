@@ -278,7 +278,7 @@ export interface Draft extends DraftFields {
 
 // GET /contacts?q=&mailbox=&limit= answers Address[], most recent first
 
-// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest first),
+// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest 20 first),
 // GET /import/jobs/:uuid, DELETE /import/jobs/:uuid (cancels, answers the job)
 
 export interface ImapImportInput {
@@ -290,22 +290,31 @@ export interface ImapImportInput {
   readonly username: string;
   readonly password: string;
   /** Folders that are skipped by default. */
-  readonly include?: ReadonlyArray<"junk" | "drafts" | "all_mail">;
+  readonly include?: ReadonlyArray<"drafts">;
 }
 
 export interface ImportJob {
+  readonly notice?: string;
   readonly uuid: string;
   readonly mailbox_uuid: string;
   readonly status: "running" | "completed" | "failed" | "cancelled";
   readonly host: string;
   readonly username: string;
   readonly folders: ReadonlyArray<ImportFolder>;
+  /** Selectable folders excluded by the import options. */
+  readonly skipped_folders: ReadonlyArray<string>;
+  /** Excluded messages in scanned folders, counted in processed. */
+  readonly skipped: number;
   readonly imported: number;
   /** Already here, so left alone. */
   readonly duplicates: number;
   readonly failed: number;
   /** The first 100 messages that failed. */
-  readonly failures: ReadonlyArray<{ readonly folder: string; readonly uid: number }>;
+  readonly failures: ReadonlyArray<{
+    readonly folder: string;
+    readonly uid: number;
+    readonly reason: string;
+  }>;
   /** Why the job `failed`, one of a fixed set of texts. */
   readonly error: string;
   readonly created_at: string;
@@ -313,10 +322,13 @@ export interface ImportJob {
 }
 
 export interface ImportFolder {
+  readonly skipped?: number;
+  readonly skip_reason?: string;
+  readonly error?: string;
   readonly name: string;
   /** Null until the folder is opened. */
   readonly total: number | null;
-  /** Imported, duplicate and failed together. */
+  /** Imported, duplicate, skipped and failed together. */
   readonly processed: number;
 }
 
