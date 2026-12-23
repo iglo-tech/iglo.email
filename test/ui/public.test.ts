@@ -96,7 +96,8 @@ test.each(["OPTIONS", "POST", "HEAD"])(
       new AbortController().signal,
       async (origin) => {
         for (const path of ["/public/static/style.css", "/admin/static/oat.min.css"]) {
-          const response = await fetch(origin + path, { method });
+          const headers = { "accept-encoding": "identity" };
+          const response = await fetch(origin + path, { method, headers });
           if (method === "OPTIONS") {
             expect(response.status).toBe(204);
             expect(response.headers.get("allow")).toBe("OPTIONS, GET, HEAD");
@@ -105,7 +106,7 @@ test.each(["OPTIONS", "POST", "HEAD"])(
             expect(response.status).toBe(405);
             expect(response.headers.get("allow")).toBe("OPTIONS, GET, HEAD");
           } else {
-            const get = await fetch(origin + path);
+            const get = await fetch(origin + path, { headers });
             const body = await get.arrayBuffer();
             expect(response.status).toBe(200);
             expect(response.headers.get("content-type")).toBe(get.headers.get("content-type"));

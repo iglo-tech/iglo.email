@@ -9,6 +9,7 @@ export function checkpoints(
   path: string,
   validity: bigint,
   uidNext: number | undefined,
+  saveProgress: () => void,
 ) {
   const source = sourceKey(input, path);
   const key = [input.mailbox, source, String(validity)] as const;
@@ -35,7 +36,7 @@ export function checkpoints(
   const remove = db.query("DELETE FROM inbox_imap_retry WHERE folder_id=? AND uid=?");
   function flush() {
     if (!pending.size) {
-      return;
+      return false;
     }
     writeTransaction(db, () => {
       for (const [uid, outcome] of pending) {
@@ -47,8 +48,10 @@ export function checkpoints(
       }
       high = Math.max(high, ...pending.keys());
       db.run("UPDATE inbox_imap_folders SET high_uid=? WHERE id=?", [high, folder.id]);
+      saveProgress();
     });
     pending.clear();
+    return true;
   }
   return {
     id: folder.id,

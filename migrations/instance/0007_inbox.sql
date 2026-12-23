@@ -14,6 +14,25 @@ CREATE INDEX IF NOT EXISTS inbox_repair_due ON inbox_intake(next_attempt_at,id) 
 CREATE INDEX IF NOT EXISTS inbox_expire_kept ON inbox_intake(updated_at,id) WHERE state='kept';
 CREATE INDEX IF NOT EXISTS inbox_repair_waiting ON inbox_intake(state,error) WHERE state='kept' AND error='repair';
 CREATE INDEX IF NOT EXISTS inbox_kept ON inbox_intake(id) WHERE state='kept';
+-- Keep the latest bulk result even if cleanup immediately clears the intake row.
+CREATE TABLE IF NOT EXISTS inbox_repair_report (
+ id INTEGER PRIMARY KEY REFERENCES inbox_intake(id) ON DELETE CASCADE, started_at TEXT NOT NULL,
+ outcome TEXT NOT NULL DEFAULT 'waiting', detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TRIGGER IF NOT EXISTS inbox_repair_finished AFTER UPDATE OF state,repair ON inbox_intake
+WHEN OLD.repair='queued' AND (NEW.repair!='queued' OR NEW.state IN ('failed','unrouted','done'))
+BEGIN
+ UPDATE inbox_repair_report SET
+   outcome=CASE WHEN NEW.state IN ('failed','unrouted') THEN NEW.state
+                WHEN NOT json_valid(NEW.repair) THEN 'skipped'
+                WHEN json_extract(NEW.repair,'$.failed')>0 THEN 'failed'
+                WHEN json_extract(NEW.repair,'$.repaired')+json_extract(NEW.repair,'$.delivered')>0 THEN 'repaired'
+                ELSE 'skipped' END,
+   detail=CASE WHEN NEW.state='failed' THEN NEW.error
+               WHEN json_valid(NEW.repair) THEN json_extract(NEW.repair,'$.reasons')
+               ELSE '' END
+ WHERE id=NEW.id AND outcome='waiting';
+END;
 CREATE TABLE IF NOT EXISTS inbox_retired_addresses (
  digest TEXT PRIMARY KEY, changed_at TEXT NOT NULL
 );

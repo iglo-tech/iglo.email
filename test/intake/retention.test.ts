@@ -316,6 +316,7 @@ test("restoring older instance and project snapshots recovers newer mail without
 });
 
 test("restore hold and disabled receiving prevent repair, sweeping and expiry", async () => {
+  expect((await request(f.live.port, PRIMARY, kept + "/progress")).status).toBe(401);
   f.s3.put("hold");
   expect(await f.notify("hold")).toBe(200);
   await count(1);
@@ -330,7 +331,12 @@ test("restore hold and disabled receiving prevent repair, sweeping and expiry", 
   await f.set("s3_keep_days", 0);
   f.s3.calls.length = 0;
   f.clock.advance(10 * minute);
-  expect((await f.call("POST", all)).status).toBe(503);
+  const refused = await f.call("POST", all);
+  expect(refused.status).toBe(503);
+  expect(await refused.text()).toContain("Release the instance restore hold");
+  expect(await (await f.call("GET", kept + "/progress")).json()).toMatchObject({
+    data: { held: true },
+  });
   expect(f.s3.calls).toEqual([]);
   expect(f.s3.has("hold")).toBe(true);
 });
@@ -713,6 +719,9 @@ test("permanent deletion survives restoring an earlier instance database and a n
   await count(1);
   expect(await repair()).toMatchObject({ repaired: 0, delivered: 0, skipped: 1, failed: 0 });
   expect((await list())[0]?.repair?.reasons).toContain("Permanently deleted copy.");
+  expect(await (await f.call("GET", kept + "/progress")).json()).toMatchObject({
+    data: { skipped: 1, repaired: 0, waiting: 0, failed: 0, reasons: [] },
+  });
   await f.set("s3_keep_days", 0);
   await f.wait(() => !f.s3.has("deleted"));
   expect(f.live.instance.inboxes().every((p) => !p.unread(0).unread)).toBe(true);

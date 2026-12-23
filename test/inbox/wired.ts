@@ -90,7 +90,7 @@ export interface Endpoint {
 
 /** `alone` leaves the instance with its first project, as most have it. */
 export async function wired(
-  options: { dataDir?: string; clock?: TestClock; alone?: boolean } = {},
+  options: { dataDir?: string; clock?: TestClock; alone?: boolean; forBrowser?: boolean } = {},
 ) {
   const clock = options.clock ?? new TestClock();
   const endpoint: Endpoint = {};
@@ -113,6 +113,7 @@ export async function wired(
         fetch: asBody<typeof fetch>(async () => new Response(null, { status: 503 })),
       },
       ...(options.dataDir ? { dataDir: options.dataDir } : undefined),
+      ...(options.forBrowser ? { forBrowser: true } : undefined),
     });
   } catch (error) {
     sesPort = undefined;

@@ -22,8 +22,6 @@ export interface MissingFile {
   readonly reason: string;
   /** The writer removed it, and the server hasn't confirmed that yet. */
   readonly isUnwanted: boolean;
-  /** This app refused it before any upload, so the server can't have it. */
-  readonly isNeverSent: boolean;
 }
 
 export const missingPrefix = (draft: ItemRef) => `${MISSING}${nameOf(draft)}/`;
@@ -82,7 +80,6 @@ export function handMissing(draft: ItemRef, files: ReadonlyArray<NamedFile>): bo
       isUnknown: false,
       reason: "",
       isUnwanted: false,
-      isNeverSent: false,
     }),
   );
   if (!isKept) {
