@@ -17,11 +17,12 @@ export interface InboxOverview {
   readonly threads: ReadonlyArray<ProjectThread>;
   readonly waiting: number;
   readonly unrouted: number;
+  readonly kept: number;
 }
 
 export function createOverview(options: {
   projects: () => Array<Pick<RoutedInbox, "slug" | "name" | "unread">>;
-  counts: () => { waiting: number; unrouted: number };
+  counts: () => { waiting: number; unrouted: number; kept: number };
   logger: ErrorLogger;
 }) {
   /** Projects already reported: the app polls, and one line per failure is enough. */
