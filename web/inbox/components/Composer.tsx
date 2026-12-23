@@ -66,7 +66,10 @@ function closedText(
   }
   if (lost.length > 0) {
     return {
-      title: `Not attached: ${lost.join(", ")}`,
+      title:
+        unknown.length > 0
+          ? `Not attached, or not known yet: ${[...new Set([...lost, ...unknown])].join(", ")}`
+          : `Not attached: ${lost.join(", ")}`,
       description: isSaved
         ? "The rest of your draft is saved. Open it to attach the file again."
         : "The rest of your draft isn't saved yet.",
@@ -101,12 +104,14 @@ function closedText(
   };
 }
 
-const whyNotAttached = ({ send, isMoving }: DraftState) =>
-  send === "unknown"
-    ? "First we have to find out whether this message was sent."
-    : isMoving
-      ? "This draft is moving to another project. Try again in a moment."
-      : "This message is being sent, so it can't change now.";
+const whyNotAttached = ({ send, isMoving, conflict }: DraftState) =>
+  conflict === "gone"
+    ? "This draft is no longer here. Keep your text as a new draft first."
+    : send === "unknown"
+      ? "First we have to find out whether this message was sent."
+      : isMoving
+        ? "This draft is moving to another project. Try again in a moment."
+        : "This message is being sent, so it can't change now.";
 
 /** The original as it will be sent. It is never edited, so its tables and layout stay whole. */
 function QuotedText({
@@ -661,6 +666,9 @@ function ComposerForm({
 
   const absent = missing.flatMap((file) => (file.status === "failed" ? [file.name] : []));
   const unknown = missing.flatMap((file) => (file.status === "unknown" ? [file.name] : []));
+  // Names are only for display: another file of the same name can be attached.
+  const namesElsewhere = new Set([...state.attachments.map((file) => file.filename), ...unknown]);
+  const isSecond = absent.length === 1 && absent.some((name) => namesElsewhere.has(name));
   const shownProblem = problem || state.error || (state.save === "refused" ? state.saveError : "");
   const isEmpty = session.isUntouched() && state.save === "saved";
   const status = isSending
@@ -790,7 +798,7 @@ function ComposerForm({
                   description={
                     <div>
                       {absent.length === 1 &&
-                        `${absent.join("")} isn't attached. Attach it again below, or send without it. `}
+                        `${isSecond ? "A second " : ""}${absent.join("")} isn't attached. Attach it again below, or send without it. `}
                       {absent.length > 1 &&
                         `These aren't attached: ${absent.join(", ")}. Attach them again below, or send without them. `}
                       {unknown.length > 0 &&
@@ -812,7 +820,9 @@ function ComposerForm({
                           onClick={() => trySend(session.look(true))}
                         >
                           {missing.length === 1
-                            ? "Send without this file"
+                            ? isSecond
+                              ? "Send without the second one"
+                              : "Send without this file"
                             : "Send without these files"}
                         </Button>
                       </div>
@@ -892,14 +902,16 @@ function ComposerForm({
           editor={editor}
           className="flex grow shrink-0 basis-auto flex-col [&>.ProseMirror]:grow"
         />
-        <DraftFiles
-          files={state.attachments}
-          pending={state.pending}
-          isLocked={isLocked}
-          onRemove={(id) => session.removeFile(id)}
-          onRetry={(id) => session.retryFile(id)}
-          onChoose={pick}
-        />
+        {conflict !== "gone" && (
+          <DraftFiles
+            files={state.attachments}
+            pending={state.pending}
+            isLocked={isLocked}
+            onRemove={(id) => session.removeFile(id)}
+            onRetry={(id) => session.retryFile(id)}
+            onChoose={pick}
+          />
+        )}
         {quote && (
           <QuotedText
             html={quote}
@@ -927,7 +939,7 @@ function ComposerForm({
             side="top"
             label="Attach files"
             icon={PaperclipIcon}
-            disabled={isLocked}
+            disabled={isLocked || conflict === "gone"}
             onClick={() => pick(null)}
           />
         </FormattingToolbar>

@@ -774,10 +774,10 @@ export class DraftSession {
 
   /**
    * `instead` names a missing file that the first of these takes the place of. False, and nothing is
-   * added, while the draft is being sent or moved.
+   * added, while the draft is being sent or moved, and once it is gone.
    */
   addFiles(files: ReadonlyArray<File>, instead: string | null = null): boolean {
-    if (this.#isBusy()) {
+    if (this.#isBusy() || this.#state.conflict === "gone") {
       return false;
     }
     this.#touched ||= files.length > 0;
@@ -860,7 +860,7 @@ export class DraftSession {
     this.#show();
     if (isDraftGone) {
       await this.#findGone();
-    } else if (this.#state.pending.some((file) => file.id === id && file.status === "unknown")) {
+    } else if (this.#state.pending.some((file) => file.status === "unknown")) {
       await this.#readFiles();
     }
   }

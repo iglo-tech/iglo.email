@@ -1077,6 +1077,108 @@ test("closing while it isn't known if a file was attached says so, and checking 
   expect(await outbound(server, "Closed unsure")).toMatchObject([{ files: ["plan.txt"] }]);
 });
 
+const reopenings = {
+  "and the draft is opened again": async (page, panel) => {
+    await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+    await expect(page.getByText("Not attached, or not known yet: plan.txt")).toBeVisible();
+    await page.context().setOffline(false);
+    await page.getByRole("link", { name: "Drafts" }).click();
+    await row(page, "Tried twice").getByRole("link").click();
+  },
+  "and the draft stays open": (page) => page.context().setOffline(false),
+};
+for (const [how, goOn] of Object.entries(reopenings)) {
+  test(`a file attached again offline after a lost answer is told apart ${how}`, async ({
+    page,
+    context,
+    server,
+  }) => {
+    const panel = await startMessage(page, "Tried twice");
+    await saved(panel);
+    const line = await loseUploads(page);
+    line.isOut = true;
+    await picker(panel).setInputFiles(oneFile);
+    const notice = panel.getByRole("alert");
+    await expect(notice).toContainText("We don't know yet if plan.txt was attached");
+    await context.setOffline(true);
+    line.isOut = false;
+    await picker(panel).setInputFiles(oneFile);
+    await expect(notice).toContainText("A second plan.txt isn't attached");
+    await expect(notice).toContainText("The upload got no answer: plan.txt.");
+    await goOn(page, panel);
+    await expect(files(panel).filter({ hasText: "6 B" })).toHaveCount(1);
+    await expect(files(panel)).toHaveCount(2);
+    await expect(panel.getByText("Checking…")).toHaveCount(0);
+    await expect(notice).toContainText("A second plan.txt isn't attached");
+    await send(panel);
+    await expect(state(panel)).toHaveText("Not sent");
+    await panel.getByRole("button", { name: "Send without the second one" }).click();
+    await expect(page.getByText("Message sent")).toBeVisible();
+    expect(await outbound(server, "Tried twice")).toMatchObject([
+      { status: "sent", files: ["plan.txt"] },
+    ]);
+  });
+}
+
+test("a corrected file of the same name and size is a file of its own", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Corrected");
+  await saved(panel);
+  const line = await loseUploads(page);
+  line.isOut = true;
+  await picker(panel).setInputFiles(oneFile);
+  await expect(panel.getByRole("alert")).toContainText("We don't know yet");
+  line.isOut = false;
+  await picker(panel).setInputFiles([{ ...oneFile[0], buffer: Buffer.from("b plan") }]);
+  await expect(files(panel)).toHaveText(["plan.txt6 B", "plan.txt6 B"]);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Remove plan.txt" }).first().click();
+  await expect(files(panel)).toHaveCount(1);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  const [{ uuid }] = await outbound(server, "Corrected");
+  const content = await page.evaluate(async (message) => {
+    const base = "/api/instance/inbox/projects/acme";
+    const { data } = await (await fetch(`${base}/threads?view=sent`)).json();
+    for (const { uuid: thread } of data.threads) {
+      const { messages } = (await (await fetch(`${base}/threads/${thread}`)).json()).data;
+      const found = messages.find((item) => item.uuid === message);
+      if (found) {
+        return (await fetch(`${base}/attachments/${found.attachments[0].uuid}`)).text();
+      }
+    }
+    return "";
+  }, uuid);
+  expect(content).toBe("b plan");
+});
+
+test("checking for a file ends when the draft was sent from another window", async ({
+  page,
+  browser,
+  server,
+}) => {
+  const panel = await startMessage(page, "Sent with it");
+  await saved(panel);
+  const line = await loseUploads(page);
+  line.isOut = true;
+  await picker(panel).setInputFiles(oneFile);
+  await expect(panel.getByText("Checking…")).toBeVisible();
+  const other = await elsewhere(browser, server, "Sent with it");
+  await send(other.panel);
+  await expect(other.page.getByText("Message sent")).toBeVisible();
+  await other.context.close();
+  line.isOut = false;
+  await panel.getByRole("button", { name: "Check now" }).click();
+  await expect(panel.getByRole("alert")).toContainText(
+    "This draft was already sent from another window",
+  );
+  await expect(panel.getByText("Checking…")).toHaveCount(0);
+  await expect(files(panel)).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "Attach files" })).toBeDisabled();
+});
+
 test("a file is recognised whatever its name becomes on the way", async ({ page, server }) => {
   const panel = await startMessage(page, "Odd name");
   await saved(panel);
