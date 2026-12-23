@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS inbox_addresses (
  display_name TEXT NOT NULL, is_alias INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_aliases ON inbox_addresses(mailbox_id,address);
+CREATE TABLE IF NOT EXISTS inbox_address_changes (
+ digest TEXT PRIMARY KEY, assigned_at TEXT, released_at TEXT
+);
+CREATE INDEX IF NOT EXISTS inbox_released_at ON inbox_address_changes(released_at);
 CREATE TABLE IF NOT EXISTS inbox_threads (
  id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE,
  subject TEXT NOT NULL, normalized_subject TEXT NOT NULL, snippet TEXT NOT NULL DEFAULT '',
@@ -85,6 +89,10 @@ CREATE TABLE IF NOT EXISTS inbox_replays (
  PRIMARY KEY(mailbox_id,source_key)
 );
 CREATE INDEX IF NOT EXISTS inbox_replay_message ON inbox_replays(message_id);
+CREATE TABLE IF NOT EXISTS inbox_deleted (
+ mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE,
+ digest TEXT NOT NULL, deleted_at TEXT NOT NULL, PRIMARY KEY(mailbox_id,digest)
+);
 CREATE TABLE IF NOT EXISTS inbox_attachments (
  id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, message_id INTEGER NOT NULL REFERENCES inbox_messages ON DELETE CASCADE,
  filename TEXT NOT NULL, content_type TEXT NOT NULL, content_id TEXT NOT NULL, disposition TEXT NOT NULL,

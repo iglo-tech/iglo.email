@@ -248,7 +248,7 @@ test("an encryption warning revokes an in-flight SNS claim even when the source 
   expect(unread("main")).toBe(0);
 });
 
-test("a late envelope keeps the swept recipient it does not name", async () => {
+test("a signed envelope replaces an unserved SES trace recipient", async () => {
   const trace =
     "Received: from sender.example.org by inbound-smtp.eu-west-1.amazonaws.com with SMTP id merged for new@example.org; Fri, 2 Jan 2026 01:00:00 +0000\r\n";
   f.s3.put("merged", message("merged", trace), 80);
@@ -256,18 +256,9 @@ test("a late envelope keeps the swept recipient it does not name", async () => {
   await f.wait(async () => (await f.list()).length === 1);
   expect((await f.list())[0]?.recipients).toEqual([unknown]);
   expect(await f.notify("merged", [other])).toBe(200);
-  await f.wait(
-    async () => unread("alpha") === 1 && (!f.s3.has("merged") || (await f.list()).length === 1),
-  );
-  expect(f.s3.has("merged")).toBe(true);
-  expect((await f.list())[0]?.recipients).toEqual([unknown]);
-  await f.restart(() => {
-    const main = f.project();
-    main.saveMailbox({ address: unknown });
-    main.db.close();
-  });
   await f.wait(() => !f.s3.has("merged"));
-  expect(unread("main")).toBe(2);
+  expect(await f.list()).toEqual([]);
+  expect(unread("main")).toBe(1);
   expect(unread("alpha")).toBe(1);
 });
 

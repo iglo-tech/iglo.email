@@ -123,12 +123,12 @@ test("the Projects page shows mail counts only while the inbox is on", async () 
   const off = await row();
   expect(off).not.toContain("Unread mail");
   expect(off).not.toContain('href="/inbox/');
-  expect(off).not.toContain("matched no address");
+  expect(off).not.toContain("are waiting for you to decide where they go");
   await push.f.call("PUT", "/api/instance/settings/inbox.enabled", true);
   const on = await row();
   expect(on).toContain("Unread mail");
   expect(on).toContain('href="/inbox/other/" aria-label="Unread mail in Other: 1"');
   expect(on).toContain("1 message is late and not delivered yet.");
-  expect(on).toContain("2 messages matched no address.");
+  expect(on).toContain("2 messages are waiting for you to decide where they go.");
   expect(on).toContain('href="/inbox/"');
 });
