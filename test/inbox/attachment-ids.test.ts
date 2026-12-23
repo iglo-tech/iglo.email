@@ -1,6 +1,6 @@
 // B192c: the client chooses an attachment's id, so an upload whose answer was lost can be repeated.
-import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { readdir } from "node:fs/promises";
+import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Attachment, Draft, Mailbox } from "@/inbox/types";
 import { must } from "@/invariant";
@@ -10,6 +10,7 @@ import { read, seenOf, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
+import { asBody } from "@/test/read-body";
 
 setDefaultTimeout(60_000);
 const MEBIBYTE = 2 ** 20;
@@ -199,6 +200,50 @@ test("an upload does not land on a new draft with the id of the one it began on"
   expect(await attachments()).toEqual([]);
   expect([await stored(), await staged()]).toEqual([files, 0]);
   expect((await put(id, "new")).status).toBe(200);
+});
+
+test("a forward or an answer is of the message that was there when it was asked for", async () => {
+  const files = await stored();
+  const spawn = Bun.spawn;
+  const open = join(f.dataDir, "open");
+  for (const kind of ["forward_message", "reply_to_message"] as const) {
+    const { data: source } = await f.draft("main", team);
+    // The process that cleans the next text waits for the file `open`.
+    const cleaning = Promise.withResolvers<void>();
+    const child = spyOn(Bun, "spawn").mockImplementationOnce(
+      asBody<typeof Bun.spawn>(
+        (command: Array<string>, options: Parameters<typeof Bun.spawn>[1]) => {
+          cleaning.resolve();
+          const wait = `until [ -e "$0" ]; do /bin/sleep 0.02; done; exec "$@"`;
+          return spawn(["/bin/sh", "-c", wait, open, ...command], options);
+        },
+      ),
+    );
+    const uuid = crypto.randomUUID();
+    const answer = f.draft("main", team, { uuid, [kind]: source.uuid });
+    await cleaning.promise;
+    child.mockRestore();
+    const path = `/drafts/${source.uuid}`;
+    expect((await f.app("main", "DELETE", path, seenOf(source))).status).toBe(204);
+    expect((await f.draft("main", team, { uuid: source.uuid })).status).toBe(200);
+    await put(crypto.randomUUID(), "new", "a.txt", source.uuid);
+    await writeFile(open, "");
+    expect([kind, (await answer).status]).toEqual([kind, 404]);
+    expect((await f.app("main", "GET", `/drafts/${uuid}`)).status).toBe(404);
+    await rm(open);
+  }
+  expect(await stored()).toBe(files + 2);
+});
+
+test("a repeated forward answers its draft also when the source is gone", async () => {
+  const { data: source } = await f.draft("main", team);
+  const uuid = crypto.randomUUID();
+  const forward = () => f.draft("main", team, { uuid, forward_message: source.uuid });
+  const first = await forward();
+  const path = `/drafts/${source.uuid}`;
+  expect((await f.app("main", "DELETE", path, seenOf(source))).status).toBe(204);
+  const again = await forward();
+  expect([again.status, again.data.uuid]).toEqual([200, first.data.uuid]);
 });
 
 test("a stopped or refused upload leaves nothing and its id can be used again", async () => {

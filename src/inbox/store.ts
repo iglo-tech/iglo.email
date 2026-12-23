@@ -86,6 +86,7 @@ interface FileRow {
   file: string;
   sha256: string;
 }
+export type DraftOrigin = Pick<DraftCreate, "uuid" | "reply_to_message" | "forward_message">;
 /** Where an upload goes: the draft it started on, and not a later one with the same uuid. */
 export interface UploadPlace {
   readonly draft: string;
@@ -919,7 +920,12 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
       remote(input.html),
     ];
   }
-  async createDraft(input: DraftCreate) {
+  /** The message a new draft answers or forwards. Looked up before slow work, it stays that one. */
+  draftSource({ reply_to_message, forward_message }: DraftOrigin) {
+    const uuid = reply_to_message ?? forward_message;
+    return uuid ? this.row(uuid) : null;
+  }
+  async createDraft(input: DraftCreate, source = this.draftSource(input)) {
     if (input.reply_to_message && input.forward_message) {
       throw new HttpError(400);
     }
@@ -927,8 +933,10 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     if (this.row(uuid)) {
       return this.draft(uuid);
     }
-    const source = input.reply_to_message ?? input.forward_message;
-    return this.copyDraft(input, uuid, source ? required(this.row(source)) : null, false);
+    if (!source && (input.reply_to_message || input.forward_message)) {
+      throw new HttpError(404);
+    }
+    return this.copyDraft(input, uuid, source && this.living(source), false);
   }
   /** The message as it is now; 404 when it is gone, also when a new one has its uuid. */
   private living(message: MessageRow) {
