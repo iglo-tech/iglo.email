@@ -335,6 +335,16 @@ Captured runs (investigation on #211, 2026-11-25, `oven/bun:1.4.5` arm64 on 5680
 - **`contract:settings:reference`**: fixed in B118k (#213): a write that stored an empty SMTP duration, and requests sent during upstream's reload.
 - **B101's media held-send check**: closed. The check (`carried.reachable()` while the sixth send is held) and the `reachable()` counter it read were removed in B119. Restored in a scratch copy, it passed 12 of 12 runs (6 under six busy loops).
 
+From B192c (#321, review round 2): one stalled message cancels mail that waits behind it for an SMTP connection. When a message reaches the 60 s limit, `cancelPool` (`src/messaging/email.ts`) ends every operation of that pool, also those that never started, so a stalled 1:1 send can fail campaign and transactional mail queued up to 59 s later. This is how the shared pool already worked; 1:1 mail is a new way to meet it, most likely with a low `max_conns`. Checked with one connection (`test/inbox/shared-pool.test.ts`): the 1:1 message ends `unknown`, the campaign delivery `failed` and the transactional send `failed`/`not_accepted`. None of the cancelled mail reached the server, then or in the next 24 hours, so nothing is sent twice and the reports are true, but its recipients get nothing. Possible fix: move operations that never started to a new pool.
+
+Also from its round 2, for showing mail safely: a quote or draft with more than 200,000 tags becomes its HTML source as escaped text, not its words; and the parser takes its whole 15 s on a message of unmatched end tags, while other intake waits for its one place.
+
+From its round 3, for showing mail: a `<` in a media query (`@media (width<=600px)`) is written as a CSS escape, so that query stops working; and a link to a place in the same message (`#top`) loses its address.
+
+From its round 4: on a phone, text more than about 20 quotes deep is one letter wide (it is folded at first); and after `<svg/>` a self-closed `<style/>` can put its text into a quote, or take the rest of the message with it when shown. Only a fuzz test wrote that.
+
+From its round 5: a newsletter's hidden preheader shows as text in a quote. Dropping it was tried and removed, because unclosed table parts took visible text with them; a new attempt must never lose a visible word. And on a phone, a table of `width="100%"` with side margins runs past the edge by their size.
+
 New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
 
 ## Accepted trade-offs

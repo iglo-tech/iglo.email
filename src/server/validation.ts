@@ -28,7 +28,7 @@ export function strHasLen(value: string, min: number, max: number): boolean {
   return length >= min && length <= max;
 }
 
-export async function bindJSON(request: Request): Promise<unknown> {
+export async function bindJSON(request: Pick<Request, "headers" | "text">): Promise<unknown> {
   let body: string;
   try {
     body = await request.text();

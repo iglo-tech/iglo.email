@@ -13,9 +13,11 @@
 //   project per turn, and no project holds more than its share of the horizon while others want it.
 // - Starts are served transactional, then marketing, then campaign; within a class round-robin
 //   across the projects with a granted push ready.
+import type { Readable } from "node:stream";
 import type { Clock } from "@/clock";
 import { createEmailer, rootDomain } from "@/messaging/email";
 import type {
+  Composed,
   Dispatch,
   EmailerDispatch,
   Message,
@@ -83,6 +85,16 @@ export interface Sender {
    * it is transactional and takes the next start. Throws only from the hold check otherwise.
    */
   push(message: Message, delivery?: SenderDelivery): Dispatch;
+  /**
+   * Builds a 1:1 message without sending it (D208): the caller stores the bytes, then sends them as
+   * a transactional push. `copyAllowed` stands in for the project's own copy policy, whose
+   * subscriber blocklist does not apply to such mail. `refuse` throws once the message may no longer
+   * go out; it is asked until the message has a connection. Undefined without a server to send it with.
+   */
+  compose(
+    message: Message<Readable>,
+    own: Pick<PushContext, "copyAllowed" | "refuse">,
+  ): Composed | undefined;
   /** The SMTP settings test: a transactional start, waited for at most 10 s. */
   test(server: SMTPServer, message: Message, rootUrl: string): Dispatch;
   /**
@@ -566,6 +578,7 @@ export function createDispatcher(options: DispatcherOptions) {
             stage: "unknown",
             accepted: [],
             rejected: [],
+            ...dispatch.refusals(),
           });
         };
         dispatch.result.then(resolve, reject);
@@ -616,6 +629,34 @@ export function createDispatcher(options: DispatcherOptions) {
         };
         const dispatch = emailer.push(message, push);
         return track(dispatch, slot);
+      },
+      compose(message, policy) {
+        context.refuse();
+        const own: PushContext = {
+          ...pushContext(context.rootUrl()),
+          copyAllowed: policy.copyAllowed,
+          refuse() {
+            context.refuse();
+            policy.refuse();
+          },
+        };
+        const composed = emailer.compose(message, own);
+        return (
+          composed && {
+            messageId: composed.messageId,
+            raw: () => composed.raw(),
+            signed: composed.signed,
+            send(source) {
+              own.refuse();
+              return track(
+                composed.send(source, {
+                  context: own,
+                  ...(startNow(member) ? undefined : { wait: transactionalWait(member) }),
+                }),
+              );
+            },
+          }
+        );
       },
       test(server, message, rootUrl) {
         context.refuse();

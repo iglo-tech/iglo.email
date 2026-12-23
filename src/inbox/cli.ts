@@ -192,12 +192,10 @@ export async function runInbox(args: Array<string>) {
         );
       }
       if (response.status === 404 && path === "mailboxes") {
-        throw new Error(
-          "Mailbox address lookup is unavailable. Check the project URL or use --mailbox with a mailbox UUID.",
-        );
+        throw new Error("Check the project URL and make sure the inbox is turned on.");
       }
       if (response.status === 404 && path === "import/imap") {
-        throw new Error("Mailbox not found. Check --mailbox and the project URL.");
+        throw new Error("Check --mailbox, the project URL and whether the inbox is turned on.");
       }
       throw new Error("Inbox request failed (HTTP " + response.status + ")");
     }

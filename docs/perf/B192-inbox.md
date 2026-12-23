@@ -138,6 +138,98 @@ Compared with `6036371e`, hashing the original leaves showed no measurable extra
 
 Both versions ran in one Bun process with PostalMime 4.2.1. I alternated the order of the two versions each round, discarded one warm-up round and took the median of 11 rounds. Each batch called `parseMime` on the same UTF-8 text/plain message with a Message-ID, From and Subject and a body of repeated ASCII x bytes. The 100-byte batch had 2,000 calls and the 1 MiB batch had 20. The measure is user plus system CPU from `process.cpuUsage()` divided by the batch size. It excludes child startup, storage and IMAP.
 
+# 1:1 sending and message rendering (B192c)
+
+## Existing sending
+
+B192c lets the emailer build a message before sending it and keeps the server's replies in the outcome, on the path every campaign and transactional message takes. The control is `git archive 3ecbd555` (B192a before this change), with a frozen install and the project's AOT build. The harness and its arguments are those of the end-to-end section above. Runs alternated on the same shared host, whose load average was 45 to 60 on 12 threads throughout, so the absolute rates are far below that section's. SHA-256 of the control was `c613f29d24c513762f6c61bad2a19701013235b942c26774bfd4b4ed6b888924` and of the candidate `6ec392dc990248c01338bd72dc368c0bf4cd032355cafbfd01a824bb023bd325`. The candidate predates the merge of `23b81002`, which changes inbox storage only.
+
+| Run order | Build | 300 transactional (s) | 2,500 campaign (s) |
+| ---: | --- | ---: | ---: |
+| 1 | after | 6.25 | 2.93 |
+| 2 | before | 9.53 | 6.04 |
+| 3 | before | 8.65 | 5.54 |
+| 4 | after | 6.63 | 5.36 |
+| 5 | after | 5.02 | 4.66 |
+| 6 | before | 8.08 | 5.43 |
+| 7 | before | 7.87 | 5.00 |
+| 8 | after | 6.68 | 6.53 |
+
+Over the four runs of each, 1,200 transactional messages took 34.13 s before and 24.58 s after, and 10,000 campaign messages 22.01 s before and 19.48 s after. Nothing in the change should make sending faster, so the difference is most likely the host's. The runs show no slowdown, but on a host this busy they cannot rule out a small one.
+
+After the first review the emailer also streams 1:1 messages, drops list headers from them and keeps the replies to single recipients. The same harness compared `d1b843a5` with the result, alternating before, after, after, before, before, after at a load of about 20. SHA-256 of the later executable was `ff377387922aef967e6d8062f76d607fad618b7a8f1d7fec0e4c0be3d9807cee`.
+
+| Build | 300 transactional (s) | 2,500 campaign (s) |
+| --- | ---: | ---: |
+| before | 3.44, 3.67, 4.71 | 2.56, 2.34, 3.73 |
+| after | 3.91, 3.56, 4.07 | 3.74, 1.84, 1.97 |
+
+In total 900 transactional messages took 11.82 s before and 11.54 s after, and 7,500 campaign messages 8.63 s and 7.55 s: no slowdown beyond the noise of this host.
+
+## Rendering a message
+
+Measured 2026-12-22 with `test/inbox/measure.ts` on the compiled executable, on the same shared 12-thread host. "Before" is `d1b843a5`, where the document was built in the server (SHA-256 `d3b6a1683f57496102c35afa6b0f9b6e964687dd2bf07ca8207e6d45a8d42198`). "After" builds it in a child process. Opening times are medians of 9 to 15 requests over HTTP. A second client asked for `/api/health` with 5 ms between requests, and its slowest answer bounds the longest gap in the event loop.
+
+| Ordinary HTML | Before, load about 60 | After, load about 60 | After, load about 10 |
+| --- | ---: | ---: | ---: |
+| 20 kB | 2.8, 9.8 and 2.8 ms | 156 and 198 ms | 21 ms |
+| 200 kB | 25, 41 and 160 ms | 211 and 495 ms | 42 ms |
+| 2 MB | not finished in the 12 s allowed | 1,110 ms | 181 ms |
+
+The child costs what starting the executable costs: a median of 31 ms over 15 starts at a load of about 20, with 45 MB of memory. With five times more work than threads on the host it was 150 to 200 ms. There is no quiet "before" run. Other requests gain: their slowest answer during these opens was 17 to 376 ms before, and 48 to 167 ms after at the same load (2 to 5 ms at the lower one).
+
+| Hostile message, after | Open at 1 MB | Open at 2 MB | Slowest other answer |
+| --- | ---: | ---: | ---: |
+| `https://` and many `)` | 30 ms | 35 ms | 0.4 ms |
+| Nested `url(cid:` in one style | 28 ms | 38 ms | 1.5 ms |
+| One attribute, repeated | deadline | deadline | 3.4 ms |
+| Many attributes on one tag | deadline | deadline | 5.1 ms |
+| 99,000 open and 99,000 unmatched end tags | deadline | deadline | 70 ms (load 54) |
+
+All but the last row are from the run at a load of about 10; at 54, the slowest other answer to any shape was 94 ms. Before, the first of these shapes stopped the server: it still answered nothing after five minutes, when I killed it. The deadline in these runs was 2 s. At a load of 54 the 2 MB ordinary message also missed it and showed as text, so I set it to 4 s, about twenty times what that message takes on a quieter host.
+
+## Memory of a send with 25 MiB of files
+
+`test/inbox/measure.ts <executable> send` uploads the files, starts the server again, resets the kernel's peak (`VmHWM`) and sends the message to a loopback sink.
+
+| Build | Files | Before sending | Peak | Growth |
+| --- | --- | ---: | ---: | ---: |
+| Before | 20 MiB (25 MiB got 429) | 125 MiB | 192, 193, 192 MiB | 67 MiB |
+| After | 22 and 3 MiB | 125 MiB | 139, 133, 136 MiB | 8 to 14 MiB |
+| After, DKIM signed by us | 22 and 3 MiB | 96 and 124 MiB | 119 and 137 MiB | 13 to 24 MiB |
+| After | 1 kB | 125 MiB | 126 and 127 MiB | 2 MiB |
+
+These single sends led to a reservation of once the size of the files. The files repeated random 64 KiB blocks, and the sink read as fast as it could.
+
+### Several at once, to a slow server
+
+Review round 2 found that sends that this server signs with DKIM together hold much more: Nodemailer's signer keeps the encoded message in memory until it is sent. So a send now reserves 1.2 times the size of its files, or 2.4 times when the chosen mail server has a DKIM key. `measure.ts <executable> send 25 dkim 5` gives each message its own 25 MiB of random bytes, sends all of them at the same moment and pauses the sink 5 ms after each chunk. "Before" is eeaf58c5, which reserved 25 MiB for each. Both are compiled executables of the test build, measured at a load of 30 to 50.
+
+| Build | Sends at once | Went out | Reserved | Growth, each run |
+| --- | --- | ---: | ---: | --- |
+| Before, signed | 5 | 5 | 125 MiB | 146, 168, 192 and 204 MiB |
+| After, signed | 5 | 2, and 3 got 429 | 120 MiB | 48, 49, 64, 98 and 115 MiB |
+| After, signed | 2 | 2 | 120 MiB | 40, 41 and 55 MiB |
+| After, signed | 1 | 1 | 60 MiB | 0, 1, 3, 11 and 13 MiB |
+| Before, not signed | 5 | 5 | 125 MiB | 132, 138 and 146 MiB |
+| After, not signed | 5 | 4, and 1 got 429 | 120 MiB | 83, 94 and 112 MiB |
+
+The process held 84 to 136 MiB before sending. Growth includes garbage that was not collected yet, so it varies. A refused send stays a draft, and it had waited 2 s for room. An upload reserves three times its file, so a 25 MB upload can also get 429 while a signed send of that size runs. Mail that Amazon SES signs is not affected: the server then has no key here.
+
+### Many large drafts at once
+
+Review round 3 found that drafts waiting for a renderer held their markup. `measure.ts <executable> drafts 40` saves 40 drafts of 3.9 MB at the same moment. "Before" is e8b02084, "after" lets such requests read their body only at their turn and limits those in line to 64 MiB of bodies. Both are compiled executables of the test build, measured 2026-12-23 at a load of 15 to 30.
+
+| Build | Saved | Refused with 429 | At rest | Peak, each run |
+| --- | ---: | ---: | ---: | --- |
+| Before | 40 | 0 | 127 MiB | 508 and 513 MiB |
+| At their turn, without the limit on bodies | 40 | 0 | 127 MiB | 423 and 459 MiB |
+| After | 17 | 23 | 128 MiB | 357 and 375 MiB; 425 and 428 MiB in review |
+| After, bodies counted as they arrive | 17 | 23 | 129 MiB | 349 and 364 MiB |
+| The same, without a declared length (`chunked`) | 4 and 5 | 36 and 35 | 126 MiB | 290 and 309 MiB |
+
+The bodies of refused requests still arrive and count until they are collected. Without a declared length nobody knows how much room a body will need, so many large ones at once take it from each other and more are refused; one or a few at a time are saved like any other. A draft of up to 64 KiB never waits for this and is never refused for it.
+
 ## Backup and verification (B192h)
 
 Measured 2026-12-22 on a shared Linux x64 host with Bun 1.5.0 and XFS under `$TMPDIR`. Each fixture had one project, 20,000 invented messages with distinct database identities, 40,000 UUID files and no uploads. Each message had separate copies of the same zstd-compressed MIME source and its 80 KiB random attachment. The timings cover a compiled whole-instance backup including its verification before publication. Allocated bytes come from `du -sB1`.

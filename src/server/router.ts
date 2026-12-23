@@ -54,7 +54,7 @@ function precedence(a: Route, b: Route): number {
   return 0;
 }
 
-function routingPath(path: string): string | undefined {
+export function routingPath(path: string): string | undefined {
   if (/%(?![0-9A-Fa-f]{2})/.test(path)) {
     return undefined;
   }

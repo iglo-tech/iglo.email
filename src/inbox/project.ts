@@ -9,7 +9,7 @@ import type { Settlement } from "@/inbox/store";
 import type { InstanceSettingsReader } from "@/settings/instance";
 
 export async function createProjectInbox(
-  options: Omit<Parameters<typeof createInboxApi>[0], "store"> & {
+  options: Omit<Parameters<typeof createInboxApi>[0], "store" | "importer"> & {
     settings: InstanceSettingsReader;
     parser: ParserSlot;
     downloads: ImportDownloads;
@@ -20,7 +20,6 @@ export async function createProjectInbox(
   await store.prepare();
   const purge = createInboxPurge(store, app.logger);
   const deliver = createDelivery(store, undefined, options.parser);
-  const api = createInboxApi({ ...options, store });
   const importer = createInboxImport({ ...options, store, deliver });
   const sendsMail = () => store.sendsMail();
   return {
@@ -29,6 +28,7 @@ export async function createProjectInbox(
       sendsMail,
       outbound: (id: string) => store.outbound(id),
       settle: (uuid: string, outcome: Settlement) => store.settle(uuid, outcome),
+      unread: () => store.unread(0).unread,
       push: options.instance?.push,
     },
     mailboxLookup: () => store.mailboxLookup(),
@@ -37,12 +37,7 @@ export async function createProjectInbox(
     deliver,
     unread: (limit: number) => store.unread(limit),
     sendsMail,
-    handle: (request: Request, peer: string) =>
-      new URL(request.url).pathname.startsWith(
-        "/api/instance/inbox/projects/" + options.slug + "/import/",
-      )
-        ? importer.handle(request, peer)
-        : api(request, peer),
+    handle: createInboxApi({ ...options, store, importer }),
     recover: () => store.recover(),
     start(fail: (error: unknown) => void) {
       void purge.done.catch(() => fail(new Error("Inbox purge failed")));

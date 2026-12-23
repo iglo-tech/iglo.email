@@ -78,6 +78,7 @@ export async function fixture(withOther = false) {
   let session = (await instanceLogin(live.port, host, admin)).session!;
   const call = (method: string, path: string, body?: unknown) =>
     instanceCall(live.port, host, session, method, path, body);
+  expect((await call("PUT", "/api/instance/settings/inbox.enabled", true)).status).toBe(200);
   async function job(method: string, path: string, body?: unknown) {
     const response = await call(method, base + path, body);
     const text = await response.text();

@@ -53,7 +53,7 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
     server.state.loginLimit = "";
     server.state.specialUse = false;
     server.state.drop = 2;
-    const output = await f.cli(server.port);
+    const output = await f.cli(server.port, "TEAM@example.com");
     expect(output).toContain("3 imported, 3 duplicates");
     expect(output).toContain("Skipped folders");
     expect(output).toContain("Junk");
@@ -456,6 +456,51 @@ test("Gmail imports archived-only mail last, skips flagged mail and downloads a 
     } finally {
       db.close();
     }
+  } finally {
+    server.close();
+    await f.stop();
+    await f.cleanup();
+  }
+}, 60_000);
+
+test("turning the inbox off stops a running import and hides both mounts until re-enabled", async () => {
+  const f = await fixture();
+  const server = await imapServer(f.directory, {
+    INBOX: { flag: "", count: 3, message: (i) => mail(i + 1) },
+  });
+  const start = () =>
+    f.job("POST", "imap", {
+      host,
+      port: server.port,
+      mailbox: f.mailbox,
+      username: "test",
+      password,
+    });
+  const turn = async (on: boolean) =>
+    expect((await f.call("PUT", "/api/instance/settings/inbox.enabled", on)).status).toBe(200);
+  try {
+    await f.allow();
+    server.state.hold = 2;
+    const job = await start();
+    await waitWall(() => server.state.fetched.includes(2));
+    await turn(false);
+    await waitWall(() => server.state.closed > 0);
+    expect((await f.call("GET", base + "jobs/" + job.uuid)).status).toBe(404);
+    expect((await f.api("/api/inbox/import/imap", {})).status).toBe(404);
+    expect(server.state.fetched).toEqual([1, 2]);
+    server.state.hold = 0;
+    await turn(true);
+    expect(await f.finish(job.uuid)).toMatchObject({
+      status: "failed",
+      imported: 1,
+      error: expect.stringContaining("Inbox turned off"),
+    });
+    expect(await f.finish((await start()).uuid)).toMatchObject({
+      status: "completed",
+      imported: 2,
+      duplicates: 1,
+    });
+    expect(server.state.fetched).toEqual([1, 2, 2, 3]);
   } finally {
     server.close();
     await f.stop();

@@ -4,6 +4,7 @@
 // tables are keyed by its slug, and its queries keep their own database and staging directory.
 import { ImportDownloads } from "@/inbox/imap-import";
 import { ParserSlot } from "@/inbox/deliver";
+import { createRenderSlots, createTextGate } from "@/inbox/renderer";
 import type { Clock } from "@/clock";
 import { must } from "@/invariant";
 import { createAnalyticsReader, createEgressBudget, ReaderError } from "@/analytics/reader";
@@ -197,6 +198,8 @@ export async function createInstanceBudgets(clock: Clock) {
     analyticsSlots,
     inboxParser: new ParserSlot(),
     inboxDownloads: new ImportDownloads(),
+    inboxRender: createRenderSlots(clock),
+    inboxTexts: createTextGate(clock),
     limit(kind: LimitKind, hooks: LimitHooks): Middleware {
       return table(kind)(hooks);
     },

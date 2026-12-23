@@ -1,17 +1,12 @@
 import { validImapInclude } from "@/inbox/imap-options";
 import type { App } from "@/app";
-import { Router } from "@/server/router";
 import type { InboxStore } from "@/inbox/store";
 import type { createDelivery } from "@/inbox/deliver";
-import type { Authentication } from "@/users/auth";
-import type { InstanceAccess } from "@/inbox/api";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
 import type { ImportDownloads, Progress } from "@/inbox/imap-import";
 import { importImap } from "@/inbox/imap-import";
-import { HttpError, ok } from "@/server/response";
-import { readBodyBytes } from "@/users/input";
-import type { Middleware, RequestContext } from "@/server/context";
+import { HttpError } from "@/server/response";
 
 function record(value: unknown): value is {
   host?: unknown;
@@ -53,19 +48,6 @@ function valid(value: unknown): value is ImapImportInput {
       (typeof port === "number" && Number.isInteger(port) && port > 0 && port <= 65_535)) &&
     (include === undefined || (Array.isArray(include) && include.every(validImapInclude)))
   );
-}
-function parse(bytes: Buffer) {
-  const invalid = new HttpError(400, "Invalid IMAP import");
-  let input: unknown;
-  try {
-    input = JSON.parse(bytes.toString());
-  } catch {
-    throw invalid;
-  }
-  if (!valid(input)) {
-    throw invalid;
-  }
-  return input;
 }
 function folderData(state?: Progress) {
   return JSON.stringify({
@@ -135,15 +117,11 @@ function progress(foldersJson: string, failuresJson: string) {
 export function createInboxImport(options: {
   app: App;
   store: InboxStore;
-  slug: string;
   downloads: ImportDownloads;
-  router: Router;
-  auth: Authentication;
   deliver: ReturnType<typeof createDelivery>;
-  instance: InstanceAccess | undefined;
   settings: InstanceSettingsReader;
 }) {
-  const { app, store, auth, instance, settings, deliver } = options;
+  const { app, store, settings, deliver } = options;
   const { db, clock } = app;
   const now = () => clock.now().toISOString();
   let running: { uuid: string; controller: AbortController; done: Promise<void> } | undefined;
@@ -230,12 +208,21 @@ export function createInboxImport(options: {
     pending = {
       uuid,
       status: cancelled ? "cancelled" : interrupted || error ? "failed" : "completed",
-      error: cancelled ? "" : interrupted ? "interrupted; run it again" : error,
+      error: cancelled
+        ? ""
+        : signal.reason === "disabled"
+          ? "Inbox turned off. Turn it on and run the import again."
+          : interrupted
+            ? "interrupted; run it again"
+            : error,
       finished: now(),
     };
     finalize();
   }
-  function start(input: ImapImportInput) {
+  function start(input: unknown) {
+    if (!valid(input)) {
+      throw new HttpError(400, "Invalid IMAP import");
+    }
     store.checkActive();
     finalize();
     if (running) {
@@ -250,67 +237,31 @@ export function createInboxImport(options: {
       throw new HttpError(404, "Mailbox not found");
     }
     const controller = new AbortController();
+    const unsubscribe = settings.subscribe((next) => {
+      if (next["inbox.enabled"] !== true) {
+        controller.abort("disabled");
+      }
+    });
     const done = run(uuid, input, controller.signal)
       .catch(() => app.logger.error(new Error("Cannot finish inbox import")))
       .finally(() => {
+        unsubscribe();
         running = undefined;
       });
     running = { uuid, controller, done };
     return get(uuid);
   }
-  function mount(
-    router: Router,
-    path: string,
-    guard: Middleware,
-    revalidate: (context: RequestContext) => void,
-  ) {
-    router.route(
-      "POST",
-      path + "/imap",
-      async (context) => {
-        const bytes = await readBodyBytes(context.request);
-        revalidate(context);
-        return ok(start(parse(bytes)));
-      },
-      guard,
-    );
-    router.route("GET", path + "/jobs", () => ok(jobs()), guard);
-    router.route("GET", path + "/jobs/:uuid", (c) => ok(get(c.params.uuid ?? "")), guard);
-    router.route(
-      "DELETE",
-      path + "/jobs/:uuid",
-      async (c) => {
-        const uuid = c.params.uuid ?? "";
-        if (running?.uuid === uuid) {
-          running.controller.abort("cancel");
-          await running.done;
-        }
-        return ok(get(uuid));
-      },
-      guard,
-    );
-  }
-  const mounted = new Router();
-  const authorize = (request: Request) => {
-    if (!instance) {
-      throw new HttpError(404);
-    }
-    instance.auth().authorize(request);
-  };
-  mount(options.router, "/api/inbox/import", auth.middleware("inbox:manage"), (c) =>
-    auth.revalidate(c, "inbox:manage"),
-  );
-  mount(
-    mounted,
-    "/api/instance/inbox/projects/" + options.slug + "/import",
-    (c, next) => {
-      authorize(c.request);
-      return next();
-    },
-    (c) => authorize(c.request),
-  );
   return {
-    handle: (request: Request, peer: string) => mounted.handle(app, request, peer),
+    start,
+    jobs,
+    get,
+    async cancel(uuid: string) {
+      if (running?.uuid === uuid) {
+        running.controller.abort("cancel");
+        await running.done;
+      }
+      return get(uuid);
+    },
     async stop() {
       running?.controller.abort("stop");
       await running?.done;

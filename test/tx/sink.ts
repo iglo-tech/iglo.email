@@ -13,15 +13,20 @@ export interface Captured {
  * `pauseMs` stops reading after each chunk: an SMTP server on a slow link. `discardData` keeps
  * no message text, so a memory measurement does not count the sink's own copy (B26). `hold` keeps a
  * matching message's final reply back, with its connection open, until `release()`: a send in SMTP
- * flight for as long as a test needs.
+ * flight for as long as a test needs. `reply` answers a message as a certain server would, and
+ * `reject` a recipient: true for the usual refusal, or the reply itself.
  */
 export async function startSink(
   options: {
-    reject?: ((to: string) => boolean) | undefined;
+    reject?: ((to: string) => boolean | string) | undefined;
     pauseMs?: number | undefined;
     discardData?: boolean | undefined;
     clock?: Clock | undefined;
     hold?: ((to: Array<string>) => boolean) | undefined;
+    /** The final reply to a message; null closes the connection instead, after the whole message. */
+    reply?: ((message: Captured) => string | null) | undefined;
+    /** Answers a command itself, `CONN` for the greeting; undefined leaves the usual answer. */
+    answer?: ((verb: string) => string | undefined) | undefined;
   } = {},
 ) {
   const messages: Array<Captured> = [];
@@ -34,7 +39,7 @@ export async function startSink(
     let buffer = "";
     let data: Array<string> | null = null;
     let current: Captured = { from: "", to: [], data: "" };
-    socket.write("220 sink.test ESMTP\r\n");
+    socket.write(`${options.answer?.("CONN") ?? "220 sink.test ESMTP"}\r\n`);
     socket.on("data", (chunk: string) => {
       if (options.pauseMs) {
         socket.pause();
@@ -54,7 +59,12 @@ export async function startSink(
               held.push({ message: current, socket });
             } else {
               messages.push(current);
-              socket.write("250 queued\r\n");
+              const reply = options.reply ? options.reply(current) : "250 queued";
+              if (reply === null) {
+                socket.destroy();
+              } else {
+                socket.write(`${reply}\r\n`);
+              }
             }
             current = { from: "", to: [], data: "" };
           } else if (!options.discardData) {
@@ -63,7 +73,10 @@ export async function startSink(
           continue;
         }
         const verb = line.slice(0, 4).toUpperCase();
-        if (verb === "EHLO") {
+        const answer = options.answer?.(verb);
+        if (answer) {
+          socket.write(`${answer}\r\n`);
+        } else if (verb === "EHLO") {
           socket.write("250-sink.test\r\n250 8BITMIME\r\n");
         } else if (verb === "HELO") {
           socket.write("250 sink.test\r\n");
@@ -72,8 +85,9 @@ export async function startSink(
           socket.write("250 ok\r\n");
         } else if (verb === "RCPT") {
           const to = /<([^>]*)>/.exec(line)?.[1] ?? "";
-          if (options.reject?.(to)) {
-            socket.write("550 no such user\r\n");
+          const refusal = options.reject?.(to);
+          if (refusal) {
+            socket.write(`${refusal === true ? "550 no such user" : refusal}\r\n`);
           } else {
             current.to.push(to);
             socket.write("250 ok\r\n");
