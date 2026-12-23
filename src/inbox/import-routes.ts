@@ -1,4 +1,4 @@
-import { validImapInclude } from "@/inbox/imap-options";
+import { hostHasPort, validImapInclude } from "@/inbox/imap-options";
 import type { App } from "@/app";
 import type { InboxStore } from "@/inbox/store";
 import type { createDelivery } from "@/inbox/deliver";
@@ -220,6 +220,9 @@ export function createInboxImport(options: {
     finalize();
   }
   function start(input: unknown) {
+    if (record(input) && typeof input.host === "string" && hostHasPort(input.host)) {
+      throw new HttpError(400, "Use a host name or IP address and supply the port separately.");
+    }
     if (!valid(input)) {
       throw new HttpError(400, "Invalid IMAP import");
     }

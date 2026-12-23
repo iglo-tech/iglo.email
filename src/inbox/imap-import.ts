@@ -6,6 +6,7 @@ import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
 import type { ImapFlow } from "imapflow";
 import type { Clock } from "@/clock";
+import { deletedImport } from "@/inbox/store";
 import type { createDelivery } from "@/inbox/deliver";
 import { MAX_RAW } from "@/inbox/mime";
 import type { ImapImportInput, ImportFolder } from "@/inbox/types";
@@ -295,9 +296,15 @@ async function copy(
           ? msg.internalDate
           : options.clock.now(),
     })
-    .catch(() => {
+    .catch((error: unknown) => {
+      if (error === deletedImport) {
+        return null;
+      }
       throw localFailure;
     });
+  if (!result) {
+    return "deleted";
+  }
   return result.duplicate ? "duplicates" : "imported";
 }
 
@@ -516,10 +523,16 @@ export async function importImap(input: ImapImportInput, options: Options) {
   let prior = queue.first();
   let retrying = false;
   const throttle = "IMAP login temporarily unavailable. Try again later.";
+  let deleted = 0;
   function persist() {
     try {
       cursor?.flush();
-      save(state);
+      if (deleted) {
+        const detail = `Duplicates include ${deleted} deleted here.`;
+        save({ ...state, notice: state.notice ? state.notice + " " + detail : detail });
+      } else {
+        save(state);
+      }
     } catch {
       throw localFailure;
     }
@@ -545,8 +558,12 @@ export async function importImap(input: ImapImportInput, options: Options) {
     lastUid = 0,
     retries = 0,
     validity: bigint | undefined;
-  function finishUid(uid: number, outcome: string, absentAtOpen = false) {
+  function finishUid(uid: number, result: string, absentAtOpen = false) {
     const progress = must(state.folders[index], "progress");
+    const outcome = result === "deleted" ? "duplicates" : result;
+    if (result === "deleted") {
+      deleted++;
+    }
     const vanished = outcome === "Gone at source";
     const settled = outcome === "imported" || outcome === "duplicates";
     if (settled || outcome === "skipped") {
