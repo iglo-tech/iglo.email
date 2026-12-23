@@ -1,7 +1,9 @@
 // Everything an install answers through its API, for comparing two releases on the same data: every
 // GET operation of the previous release's own OpenAPI document, for every row its collections name.
+// Each must answer 200 with every row it counts: an operation without a value for a parameter it
+// needs, an empty collection behind an {id}, and an error answer all fail.
 // The caller asks a held restore, where nothing moves, so any difference is the upgrade's doing.
-import { deepStrictEqual, equal } from "node:assert/strict";
+import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { asBody } from "@/test/read-body";
 
 type Json = null | boolean | number | string | Array<Json> | { [key: string]: Json };
@@ -19,13 +21,36 @@ const LIVE: Record<string, string> = {
 };
 /** Every use of an account moves these. */
 const TIMES = new Set(["loggedin_at"]);
-/** A report's window ends at the request. */
+/** The one report without dates to ask for: its week ends at the request. */
+const WEEK = "/api/deliverability/reputation";
 const WINDOW = new Set([...TIMES, "from", "to"]);
-const REPORTS = "/api/deliverability/";
+
+/** What the caller stored, for the parameters no collection names. */
+export interface Known {
+  /** Days around everything stored, as YYYY-MM-DD. */
+  readonly from: string;
+  readonly to: string;
+  readonly email: string;
+  readonly externalId: string;
+}
+const COUNTS = ["views", "clicks", "total_views", "total_clicks", "bounces"];
+/** Path values that a document describes only as text. */
+const TYPES: Record<string, ReadonlyArray<string>> = {
+  "/api/lists/analytics/{type}": [...COUNTS, "links", "subscriptions", "unsubscriptions"],
+  "/api/campaigns/analytics/{type}": [...COUNTS, "links"],
+  "/api/maintenance/analytics/{type}/export": ["views", "clicks"],
+};
+/** The collection whose rows a required `id` in the query names. */
+const ROWS: Record<string, string> = {
+  "/api/lists/analytics/{type}": "/api/lists",
+  "/api/campaigns/analytics/{type}": "/api/campaigns",
+  "/api/sequences/counts": "/api/sequences",
+};
 
 interface Parameter {
   name: string;
   in: string;
+  required?: boolean;
   schema?: { enum?: Array<string> };
 }
 
@@ -44,19 +69,25 @@ export function parse(text: string, left = TIMES): Json {
   }
 }
 
-/** The ids in a collection's answer, whether a page or a plain array. */
-function idsIn(answer: Json | undefined): Array<string> {
-  const body = isObject(answer) ? answer.body : undefined;
-  const data = isObject(body) ? body.data : undefined;
-  const rows = isObject(data) ? data.results : data;
-  return Array.isArray(rows)
-    ? rows.flatMap((row) =>
-        isObject(row) && (typeof row.id === "number" || typeof row.id === "string")
-          ? [String(row.id)]
-          : [],
-      )
-    : [];
+/** The rows of a collection's answer, whether a page or a plain array. */
+function rowsIn(answer: Json, path: string): Array<Json> {
+  const data = isObject(answer) ? answer.data : undefined;
+  if (!isObject(data)) {
+    return Array.isArray(data) ? data : [];
+  }
+  const rows = Array.isArray(data.results) ? data.results : [];
+  if (typeof data.total === "number" && Array.isArray(data.results)) {
+    equal(rows.length, data.total, `${path}: rows read of all there are`);
+  }
+  return rows;
 }
+
+const idsIn = (rows: Array<Json>) =>
+  rows.flatMap((row) =>
+    isObject(row) && (typeof row.id === "number" || typeof row.id === "string")
+      ? [String(row.id)]
+      : [],
+  );
 
 /** The GET paths of a release's OpenAPI document, as [path, parameters]. */
 export async function readPaths(get: Get): Promise<Array<[string, Array<Parameter>]>> {
@@ -75,36 +106,62 @@ export async function readPaths(get: Get): Promise<Array<[string, Array<Paramete
   );
 }
 
-const query = (parameters: Array<Parameter>) =>
-  parameters.some(({ name }) => name === "per_page") ? "?per_page=100" : "";
+const deep = (path: string) => Number(path.includes("{") || path in ROWS);
 
 export async function snapshot(
   get: Get,
   paths: Awaited<ReturnType<typeof readPaths>>,
+  known: Known,
 ): Promise<Snapshot> {
   const answers: Snapshot = {};
+  const ids = new Map<string, Array<string>>();
+  const values: Record<string, string> = {
+    per_page: "100",
+    from: known.from,
+    to: known.to,
+    since: `${known.from}T00:00:00Z`,
+    email: known.email,
+    external_id: known.externalId,
+  };
+  const query = (path: string, parameters: Array<Parameter>) => {
+    const search = new URLSearchParams();
+    for (const { name, in: place, required } of parameters) {
+      const value = values[name];
+      if (place !== "query") {
+        continue;
+      }
+      if (value !== undefined) {
+        search.append(name, value);
+      } else if (required) {
+        const rows = name === "id" ? ids.get(ROWS[path] ?? "") : undefined;
+        ok(rows?.length, `${path}: no value for the required ${name}`);
+        rows.forEach((id) => search.append(name, id));
+      }
+    }
+    return search.size ? `?${search}` : "";
+  };
   const read = async (path: string) => {
     const response = await get(path);
-    answers[path] = {
-      status: response.status,
-      body: parse(await response.text(), path.startsWith(REPORTS) ? WINDOW : TIMES),
-    };
+    const text = await response.text();
+    equal(response.status, 200, `${path}: ${text}`);
+    const answer = parse(text, path === WEEK ? WINDOW : TIMES);
+    answers[path] = answer;
+    return rowsIn(answer, path);
   };
-  const plain = paths.filter(([path]) => !path.includes("{"));
-  for (const [path, parameters] of plain) {
-    await read(path + query(parameters));
-  }
-  const collections = new Map(
-    plain.map(([path, parameters]) => [path, idsIn(answers[path + query(parameters)])]),
-  );
-  for (const [path, parameters] of paths) {
+  // The collections first: the other paths name their rows.
+  for (const [path, parameters] of paths.toSorted(([a], [b]) => deep(a) - deep(b))) {
     const name = /\{(\w+)\}/.exec(path)?.[1];
     if (!name) {
+      ids.set(path, idsIn(await read(path + query(path, parameters))));
       continue;
     }
-    const kinds = parameters.find((parameter) => parameter.name === name)?.schema?.enum;
-    for (const value of kinds ?? collections.get(path.slice(0, path.indexOf("/{"))) ?? []) {
-      await read(path.replace(`{${name}}`, value) + query(parameters));
+    const found =
+      parameters.find((parameter) => parameter.name === name)?.schema?.enum ??
+      TYPES[path] ??
+      (name === "external_id" ? [known.externalId] : ids.get(path.slice(0, path.indexOf("/{"))));
+    ok(found?.length, `${path}: nothing stored to read it with`);
+    for (const value of found) {
+      await read(path.replace(`{${name}}`, encodeURIComponent(value)) + query(path, parameters));
     }
   }
   return answers;
@@ -118,31 +175,22 @@ export interface Allowed {
   readonly settings: Readonly<Record<string, Json>>;
 }
 
-/** `value` without the permissions `allowed` adds to the built-in role, wherever it appears. */
-function withoutNewPermissions(value: Json, allowed: Allowed, before: Json): Json {
+/** `value` with `change` made to the built-in role's permissions, wherever the role appears. */
+function superAdmin(value: Json, change: (permissions: Array<Json>) => Array<Json>): Json {
   if (Array.isArray(value)) {
-    return value.map((item, index) =>
-      withoutNewPermissions(item, allowed, Array.isArray(before) ? (before[index] ?? null) : null),
-    );
+    return value.map((item) => superAdmin(item, change));
   }
   if (!isObject(value)) {
     return value;
   }
-  const old = isObject(before) ? before : {};
+  const builtIn = value.id === 1 && value.name === "Super Admin";
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => {
-      if (key === "permissions" && value.id === 1 && Array.isArray(item)) {
-        const had = Array.isArray(old[key]) ? old[key] : [];
-        return [
-          key,
-          item.filter(
-            (permission) =>
-              had.includes(permission) || !allowed.superAdmin.includes(String(permission)),
-          ),
-        ];
-      }
-      return [key, withoutNewPermissions(item, allowed, old[key] ?? null)];
-    }),
+    Object.entries(value).map(([key, item]) => [
+      key,
+      builtIn && key === "permissions" && Array.isArray(item)
+        ? change(item).map(String).sort()
+        : superAdmin(item, change),
+    ]),
   );
 }
 
@@ -150,8 +198,11 @@ export function sameSnapshot(before: Snapshot, after: Snapshot, allowed: Allowed
   deepStrictEqual(Object.keys(after).sort(), Object.keys(before).sort(), `${label}: what exists`);
   for (const [path, old] of Object.entries(before)) {
     deepStrictEqual(
-      withoutNewPermissions(after[path] ?? null, allowed, old),
-      old,
+      superAdmin(after[path] ?? null, (has) => has),
+      superAdmin(old, (had) => [
+        ...had,
+        ...allowed.superAdmin.filter((permission) => !had.includes(permission)),
+      ]),
       `${label}: ${path}`,
     );
   }

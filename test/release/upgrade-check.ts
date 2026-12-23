@@ -6,7 +6,10 @@
 import { deepStrictEqual, equal, match, notDeepStrictEqual, ok } from "node:assert/strict";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import PostalMime from "postal-mime";
 import { must } from "@/invariant";
+import { envelope } from "@/test/bounces/ses-fixture";
+import { startSnsTunnel } from "@/test/bounces/sns-tunnel";
 import { asBody } from "@/test/read-body";
 import { readyOnPortZero, stopChild } from "@/test/serve-port";
 import { instanceClient } from "@/test/settings/instance-client";
@@ -17,7 +20,7 @@ import {
   sameSnapshot,
   snapshot,
 } from "@/test/release/upgrade-snapshot";
-import type { Allowed, Snapshot } from "@/test/release/upgrade-snapshot";
+import type { Allowed, Known, Snapshot } from "@/test/release/upgrade-snapshot";
 import { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
 
@@ -67,6 +70,7 @@ const INSTANCE_SETTINGS = {
   "ses.cost_per_1000": 0.12,
   "ses.warning_bounce_rate": 3.5,
   "ses.events_retention_days": 60,
+  "sources.enabled": true,
   "sources.private_hosts": ["pocketbase"],
   "validation.disposable_lists": ["https://lists.example.com/disposable.txt"],
   "validation.known_providers": ["mail.example.com"],
@@ -81,7 +85,7 @@ const projectSettings = (slug: string) => ({
   "app.site_url": `https://${slug}.example.org`,
   "app.from_email": [`Letters <${sender(slug)}>`],
   "app.max_send_errors": 50,
-  "app.enable_public_archive": false,
+  "app.enable_public_archive": true,
   "app.send_optin_confirmation": false,
   "privacy.individual_tracking": true,
   // On, the default, in the other projects: a value lost or forced either way shows.
@@ -154,14 +158,21 @@ interface Filled {
   readonly key: string;
   /** What the first call with `key` answered. */
   readonly receipt: unknown;
+  readonly known: Known;
 }
 
-async function serve(executable: string, dataDir: string, admin?: Admin): Promise<Server> {
+async function serve(
+  executable: string,
+  dataDir: string,
+  admin?: Admin,
+  environment: Record<string, string> = {},
+): Promise<Server> {
   const child = Bun.spawn([executable, "serve", "--port", "0", "--root-url", "http://127.0.0.1"], {
     cwd: dataDir,
     env: {
       PATH: "",
       IGLO_EMAIL_DATA_DIR: dataDir,
+      ...environment,
       ...(admin
         ? { IGLO_EMAIL_ADMIN_USER: admin.user, IGLO_EMAIL_ADMIN_PASSWORD: admin.password }
         : {}),
@@ -262,7 +273,11 @@ const standingStill = (all: Snapshot): Snapshot =>
 /** Every answer of a project's API, and what each credential says about itself. */
 async function answers(server: Server, project: Filled, paths: Paths) {
   const { host, tokens } = project;
-  const all = await snapshot((path) => send(server, host, token(tokens.owner), "GET", path), paths);
+  const all = await snapshot(
+    (path) => send(server, host, token(tokens.owner), "GET", path),
+    paths,
+    project.known,
+  );
   const profile = async (headers: Record<string, string>) =>
     parse(JSON.stringify(await call(server, host, headers, "GET", "/api/profile")));
   all.session = await profile({ cookie: project.session });
@@ -284,18 +299,65 @@ const got = (sink: Sink, title: string, from = 0) =>
     .sort();
 const line = (slug: string, to: string, name: string) =>
   `${name} ${slug} from ${sender(slug)} to ${to}`;
-/** Every mail since `from`, one line for each copy, sorted. The body must be the subject's own. */
-const mails = (sink: Sink, from: number) =>
-  sink.messages
-    .slice(from)
-    .map(({ to, data }) => {
-      const title = subject(data);
-      const body = data.slice(data.search(/\r?\n\r?\n/));
-      const by = /^From: .*<([^>]+)>/m.exec(data)?.[1] ?? "";
-      const text = body.includes(`Text of ${title}`) ? "" : " (wrong body)";
-      return `${title} from ${by} to ${to.join()}${text}`;
-    })
-    .sort();
+/** The previous release's mail that each kind of mail must look like. */
+const MODELS: Record<string, string> = {
+  Finished: "Finished",
+  Paced: "Finished",
+  Draft: "Finished",
+  Fresh: "Finished",
+  Receipt: "Receipt",
+  First: "First",
+  Second: "First",
+};
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+
+/**
+ * A whole mail, decoded: envelope sender, headers in order, every part. Only what must differ
+ * between two mails of a kind is replaced, and by what it stands for, so another reader's link shows:
+ * the title, the reader, the date, the part boundary and the uuids. `names` holds whose uuid is whose.
+ */
+export async function whole(
+  message: Pick<Sink["messages"][number], "from" | "to" | "data">,
+  names: ReadonlyMap<string, string>,
+) {
+  const { headers, text, html, attachments } = await PostalMime.parse(message.data);
+  return JSON.stringify(
+    {
+      from: message.from,
+      headers: headers.map(({ key, value }) => [
+        key,
+        key === "date" ? "<date>" : value.replace(/boundary="[^"]+"/, "boundary"),
+      ]),
+      text,
+      html,
+      attachments: attachments.map(({ filename, mimeType }) => [filename, mimeType]),
+    },
+    null,
+    1,
+  )
+    .replaceAll(UUID, (uuid) => names.get(uuid) ?? "<uuid>")
+    .replaceAll(subject(message.data), "<title>")
+    .replaceAll(message.to.join(), "<reader>");
+}
+
+/** Every mail since `from`, one line for each copy, sorted; each must look like its model. */
+async function mails(sink: Sink, from: number, names: ReadonlyMap<string, string>) {
+  const lines: Array<string> = [];
+  for (const message of sink.messages.slice(from)) {
+    const title = subject(message.data);
+    const [kind = "", slug] = title.split(" ");
+    const model = sink.messages.find(({ data }) => subject(data) === `${MODELS[kind]} ${slug}`);
+    const text = await whole(message, names);
+    ok(text.includes("Text of <title>"), `the text of "${title}"`);
+    equal(
+      text,
+      await whole(must(model, `model of "${title}"`), names),
+      `"${title}" to ${message.to.join()}`,
+    );
+    lines.push(`${title} from ${message.from} to ${message.to.join()}`);
+  }
+  return lines.sort();
+}
 const reached = (sink: Sink, title: string, count: number, from = 0) =>
   untilState(() => got(sink, title, from).length >= count, {
     label: `"${title}" to ${count}`,
@@ -330,10 +392,10 @@ const content = (name: string, slug: string, list: number) => ({
   name,
   subject: `${name} ${slug}`,
   lists: [list],
-  content_type: "plain",
+  content_type: "html",
   type: "regular",
   messenger: "email",
-  body: `Text of ${name} ${slug}`,
+  body: `<p>Text of ${name} ${slug} <a href="{{ "https://www.example.org/${slug}" | track_link }}">more</a> {{ track_view }}</p>`,
 });
 
 async function media(server: Server, host: string, session: Record<string, string>) {
@@ -354,14 +416,70 @@ const OPTED_OUT = { unsubscribed: 3, blocklisted: 4, bounced: 5 } as const;
 const audience = (slug: string) =>
   readers(slug).filter((_, index) => !Object.values<number>(OPTED_OUT).includes(index));
 
+const day = (offset: number) =>
+  new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+const mailOf = (sink: Sink, title: string) =>
+  must(
+    sink.messages.find(({ data }) => subject(data) === title),
+    title,
+  );
+
+/** The reader of a finished campaign's mail opens it and follows its link, so analytics have rows. */
+async function reads(
+  server: Server,
+  host: string,
+  sink: Sink,
+  slug: string,
+  names: Map<string, string>,
+) {
+  const { html = "" } = await PostalMime.parse(mailOf(sink, `Finished ${slug}`).data);
+  const pixel = must(/\/campaign\/\S+\/px\.png/.exec(html)?.[0], "tracking pixel");
+  const link = must(/\/link\/([^/\s]+)\/[^"\s]+/.exec(html), "tracked link");
+  names.set(must(link[1], "link uuid"), `<link ${slug}>`);
+  equal(await status(server, host, {}, "GET", pixel), 200, "pixel");
+  equal(await status(server, host, {}, "GET", link[0]), 307, "link");
+}
+
+/** SES reports the receipt as delivered, so the deliverability log has a message. */
+async function delivered(server: Server, sink: Sink, slug: string) {
+  const { data, to, from } = mailOf(sink, `Receipt ${slug}`);
+  const { messageId } = await PostalMime.parse(data);
+  const now = new Date();
+  const event = {
+    eventType: "Delivery",
+    mail: {
+      timestamp: now.toISOString(),
+      source: from,
+      messageId: `ses-${slug}`,
+      destination: to,
+      headersTruncated: false,
+      headers: [{ name: "Message-ID", value: messageId }],
+      commonHeaders: { messageId, subject: `Receipt ${slug}`, to },
+    },
+    delivery: { timestamp: now.toISOString(), recipients: to },
+  };
+  const notice = envelope({ clock: { now: () => now } }, { Message: JSON.stringify(event) });
+  const response = await send(
+    server,
+    must(PROJECTS[0], "instance host").host,
+    { "x-amz-sns-message-type": "Notification" },
+    "POST",
+    "/webhooks/service/ses",
+    notice,
+  );
+  equal(response.status, 200, `SES event: ${await response.text()}`);
+}
+
 async function fill(
   server: Server,
   { slug, host }: (typeof PROJECTS)[number],
   admin: Admin,
+  sink: Sink,
+  names: Map<string, string>,
 ): Promise<Filled> {
   const cookie = await logIn(server, host, admin.user, admin.password);
   const session = { cookie, "x-csrf-token": /csrf=([^;]+)/.exec(cookie)?.[1] ?? "" };
-  const post = <T = { id: number }>(path: string, body: unknown) =>
+  const post = <T = { id: number; uuid: string }>(path: string, body: unknown) =>
     call<T>(server, host, session, "POST", path, body);
   const settings = await call<Record<string, unknown>>(
     server,
@@ -379,8 +497,9 @@ async function fill(
   const emails = readers(slug);
   const subscribers: Array<number> = [];
   for (const email of emails) {
-    const { id } = await post("/api/subscribers", {
+    const { id, uuid } = await post("/api/subscribers", {
       email,
+      external_id: `app-${email}`,
       name: email.split("@")[0],
       status: "enabled",
       lists: [list.id],
@@ -388,6 +507,7 @@ async function fill(
       preconfirm_subscriptions: true,
     });
     subscribers.push(id);
+    names.set(uuid, email);
   }
   const out = (index: number) => must(subscribers[index], "opted-out reader");
   await call(server, host, session, "PUT", "/api/subscribers/lists", {
@@ -410,6 +530,8 @@ async function fill(
     enabled: true,
   });
   await media(server, host, session);
+  // The instance's own list, so one rule serves every project.
+  await post("/api/address-rules", { value: "rule@example.net", action: "allow", note: "ours" });
   const role = async (name: keyof typeof GRANTS) =>
     (await post("/api/roles/users", { name, permissions: GRANTS[name] })).id;
   const ids = {
@@ -458,13 +580,15 @@ async function fill(
       })
     ).id;
   const receipt = await template(`Receipt ${slug}`);
-  const campaign = async (name: string, at?: string) =>
-    (
-      await post("/api/campaigns", {
-        ...content(name, slug, list.id),
-        ...(at ? { send_at: at } : {}),
-      })
-    ).id;
+  const campaign = async (name: string, at?: string) => {
+    const { id, uuid } = await post("/api/campaigns", {
+      ...content(name, slug, list.id),
+      archive: true,
+      ...(at ? { send_at: at } : {}),
+    });
+    names.set(uuid, `${name} ${slug}`);
+    return id;
+  };
   const change = (id: number, next: string) =>
     call(server, host, session, "PUT", `/api/campaigns/${id}/status`, { status: next });
   const finished = await campaign("Finished");
@@ -477,6 +601,10 @@ async function fill(
     template_id: receipt,
     idempotency_key: key,
   });
+  await reached(sink, `Finished ${slug}`, audience(slug).length);
+  await reached(sink, `Receipt ${slug}`, 1);
+  await reads(server, host, sink, slug, names);
+  await delivered(server, sink, slug);
   const sequence = await post("/api/sequences", {
     name: "Welcome",
     status: "active",
@@ -508,6 +636,12 @@ async function fill(
     enrolled: must(subscribers[1], "second reader"),
     key,
     receipt: answer,
+    known: {
+      from: day(-1),
+      to: day(1),
+      email: must(emails[0], "first reader"),
+      externalId: `app-${emails[0]}`,
+    },
   };
 }
 
@@ -627,9 +761,12 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
   await mkdir(dataDir, { recursive: true });
   const admin = { user: "upgrade-admin", password: crypto.randomUUID() };
   const sink = await startSink();
+  /** Serves the certificate the SES events are signed with; nothing else is reachable through it. */
+  const sns = await startSnsTunnel();
+  const names = new Map<string, string>();
   let server: Server | undefined;
   try {
-    server = await serve(previous, dataDir, admin);
+    server = await serve(previous, dataDir, admin, sns.environment);
     const old = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
     await old.useSink(sink.port, { username: "", password: "", email_headers: [] });
     await old.update((current) => ({
@@ -652,7 +789,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
         custom_css: "body { color: navy; }",
       });
       equal(css.status, 200, `appearance: ${await css.text()}`);
-      projects.push(await fill(server, place, admin));
+      projects.push(await fill(server, place, admin, sink, names));
     }
     const main = must(projects[0], "main project");
     for (const project of projects) {
@@ -673,6 +810,11 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     const before = sink.messages.length;
     const pacedBefore = got(sink, "Paced main");
     ok(pacedBefore.length < audience("main").length, "the campaign ended before the upgrade");
+    deepStrictEqual(
+      pacedBefore,
+      audience("main").filter((email) => pacedBefore.includes(email)),
+      "readers of the campaign before the upgrade",
+    );
     const rest = audience("main").filter((email) => !pacedBefore.includes(email));
     /** One mail to each of `to` in every project. */
     const each = (name: string, to = audience) =>
@@ -680,7 +822,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     const only = (reader: number) => (slug: string) => readers(slug).slice(reader, reader + 1);
     const paced = (to: Array<string>) => to.map((email) => line("main", email, "Paced"));
     deepStrictEqual(
-      mails(sink, 0),
+      await mails(sink, 0, names),
       [
         ...each("Finished"),
         ...each("Receipt", only(0)),
@@ -707,9 +849,6 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     for (const project of projects) {
       const all = await answers(server, project, paths);
       stored.set(project.slug, all);
-      // A crawl that finds little compares little.
-      const useful = Object.values(all).filter((answer) => JSON.stringify(answer).length > 100);
-      ok(useful.length > 100, `only ${useful.length} answers to compare in ${project.slug}`);
     }
     const settings = await (await instanceClient(`http://127.0.0.1:${server.port}`, admin)).read();
     for (const [key, value] of Object.entries(INSTANCE_SETTINGS)) {
@@ -756,7 +895,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     for (const project of projects) {
       const { slug, host } = project;
       const owner = token(project.tokens.owner);
-      const fresh = await call<{ id: number }>(
+      const fresh = await call<{ id: number; uuid: string }>(
         server,
         host,
         owner,
@@ -764,6 +903,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
         "/api/campaigns",
         content("Fresh", slug, project.list),
       );
+      names.set(fresh.uuid, `Fresh ${slug}`);
       for (const id of [project.draft, fresh.id]) {
         await start(server, project, id);
         await finishes(server, sink, project, id);
@@ -785,7 +925,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     await server.stop();
     server = undefined;
     deepStrictEqual(
-      mails(sink, before),
+      await mails(sink, before, names),
       [
         ...paced(rest),
         ...each("Draft"),
@@ -814,7 +954,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     await Bun.sleep(QUIET_MS);
     await server.stop();
     server = undefined;
-    deepStrictEqual(mails(sink, held), [], "mails from a held restore");
+    deepStrictEqual(await mails(sink, held, names), [], "mails from a held restore");
     const release = (...args: Array<string>) =>
       command(current, [
         "backup",
@@ -845,7 +985,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     await server.stop();
     server = undefined;
     deepStrictEqual(
-      mails(sink, held),
+      await mails(sink, held, names),
       [...paced(rest), ...each("Second", only(1))].sort(),
       "mails after the release of the hold",
     );
@@ -854,6 +994,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
   } finally {
     await server?.kill();
     await sink.close();
+    await sns.close();
   }
 }
 
