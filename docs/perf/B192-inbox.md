@@ -92,6 +92,52 @@ I built the control with `git archive 581128b75c2bb36f6ad580a398c95b3aa7e7bc34`,
 
 Pooling all three runs per binary, the 900 transactional deliveries took 8.92 s on each (101/s). The 7,500 campaign deliveries took 7.50 s before and 7.32 s after (1,000 vs 1,025/s). The shorter pilot with 500 recipients per campaign had medians of 1,547 and 1,521/s respectively over three runs. There was no aggregate slowdown in the longer comparison. Shared host variation was considerable and the medians in the longer runs favored the control. This measurement cannot rule out a small regression or predict throughput during concurrent intake.
 
+## One-off IMAP import (B192d)
+
+A compiled AOT harness imported 20,000 distinct small messages from one local TLS INBOX. Each had a Message-ID, From, Subject and a five-byte body. The harness shares the importer's process with the fake server, drives the project delivery function and writes job progress to SQLite after every message. The timers include connection, authentication, listing, fetching, parsing, durable file writes, indexing and progress commits. They exclude fixture setup and the HTTP and CLI clients.
+
+| B192a base during the run | Elapsed | Messages/s | Peak harness RSS | Longest event-loop gap |
+| --- | ---: | ---: | ---: | ---: |
+| `8c6d734c`, parser worker | 1,298.410 s | 15.4 | 61.7 MiB | 504.7 ms |
+| `3ecbd555`, parser child and stored-file hashes | 2,889.448 s | 6.9 | 54.1 MiB | 433.0 ms |
+
+The second run includes launching and waiting for 20,000 parser processes. Linux maxRSS measures the harness and fake server together and excludes child RSS. See the parser memory measurements above. A 5 ms interval samples the gap between callbacks. Both runs used one connection, full synchronous commits and a shared disk-backed host. Load varied substantially during the runs, so the difference cannot be attributed to the parser alone. The later B192a identity and parser scheduling changes and the shared download turn landed after the child measurement began. The compiled integration tests exercise those changes.
+
+To repeat with the current parser, use an empty disk-backed directory and let the first invocation generate a test certificate.
+
+```sh
+d=$(mktemp -d "$TMPDIR/imap.XXXXXX")
+bun test/perf/imap.ts "$d" &&
+  bun build --compile --aot ./test/perf/imap.ts --outfile "$d/bench" &&
+  NODE_EXTRA_CA_CERTS="$d/cert.pem" "$d/bench" "$d" 20000
+rm -rf "$d"
+```
+
+### Review follow-up, 500 messages
+
+With the merged core, the harness times parser launch through child exit, the remainder of delivery (including the file syncs, database commit and parser result handling), progress writes and the remaining time including TLS and IMAP. Timings are wall seconds on the shared host. Use the command above with 500 in place of 20000.
+
+| Run | Total | Parser child | Remaining delivery | Progress | Other | Peak harness RSS | Longest gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Per-message progress, static IMAP import | 64.242 | 38.017 | 19.623 | 5.884 | 0.718 | 53.2 MiB | 135.2 ms |
+| Timed checkpoints, lazy IMAP import | 57.740 | 30.988 | 25.189 | 0.842 | 0.722 | 53.7 MiB | 159.5 ms |
+
+The second run took 115.5 ms per message. The parser still runs in a fresh, memory-limited process per message. Deferring imapflow also defers its logger dependency until an import connects. The largest directly avoidable cost was an extra synchronous progress commit on every message. The second run checkpoints roughly once per second and at folder boundaries. Raw mail still commits individually. Variations in storage and child times make these observations unsuitable as a fixed speedup estimate. Loopback IMAP and all other overhead together took 1.4 ms per message. These measurements do not predict the benefit of prefetch on a high-latency network.
+
+### Content identity and UID checkpoints
+
+On the same loopback source, importing a settled UID twice fetched its source twice at `7fdcba7f` and once with the new checkpoint table. The three-message regression downloads three sources on the first run, zero on the second and three after UIDVALIDITY changes. The first run now commits the checkpoint after delivery, at most 256 records per batch.
+
+For the identity comparison I alternated the parser from `7fdcba7f` and the new parser in one Bun process, using the same 500 small messages as the harness. After one warm-up batch each, the median of five batches was 64.8 and 59.7 microseconds of process CPU per message respectively. There was no discernible increase for small messages. Large attachments cost one additional SHA-256 pass over decoded bytes in the parser child.
+
+A 500-message AOT run during sustained CPU contention took 203.859 seconds, including 134.349 seconds waiting for parser processes. Peak RSS was 54.2 MiB and the longest gap was 599 ms. The host was running twelve concurrent CPU benchmarks during this sample. Its wall time is unsuitable for a comparison with the earlier runs.
+
+### Identity from transfer-decoded MIME leaves
+
+Compared with `6036371e`, hashing the original leaves showed no measurable extra CPU cost for these plain-text fixtures. For a 100-byte body the median fell from 48.92 to 36.16 microseconds per message (−12.76 µs). For a 1 MiB body it fell from 3.603 to 3.496 milliseconds (−0.107 ms). Treat the small differences as observations on a shared host.
+
+Both versions ran in one Bun process with PostalMime 4.2.1. I alternated the order of the two versions each round, discarded one warm-up round and took the median of 11 rounds. Each batch called `parseMime` on the same UTF-8 text/plain message with a Message-ID, From and Subject and a body of repeated ASCII x bytes. The 100-byte batch had 2,000 calls and the 1 MiB batch had 20. The measure is user plus system CPU from `process.cpuUsage()` divided by the batch size. It excludes child startup, storage and IMAP.
+
 # 1:1 sending and message rendering (B192c)
 
 ## Existing sending

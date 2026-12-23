@@ -98,6 +98,16 @@ for (const way of WAYS) {
       ]);
       return answer.data;
     };
+    const input = JSON.stringify({
+      mailbox: crypto.randomUUID(),
+      host: "127.0.0.1",
+      username: "test",
+      password: "fixture-secret",
+    });
+    const missing = await send(way, "POST", "/import/imap", input);
+    expect(missing.status).toBe(404);
+    expect(missing.message).toBe("Mailbox not found");
+    expect((await send(way, "POST", "/import/imap", input, "text/plain")).status).toBe(415);
     const address = `${way}@example.com`;
     const box = await json<Mailbox>("POST", "/mailboxes", { address });
     const named = await json<Mailbox>("PUT", `/mailboxes/${box.uuid}`, { display_name: "Żółw" });
@@ -128,6 +138,7 @@ for (const way of WAYS) {
     for (const [status, method, path, body, type] of [
       [200, "POST", "/drafts", padded(16 * MEBIBYTE), JSON_TYPE],
       [413, "POST", "/drafts", padded(16 * MEBIBYTE + 1), JSON_TYPE],
+      [413, "POST", "/import/imap", padded(16 * MEBIBYTE + 1), JSON_TYPE],
       [413, "POST", `/drafts/${draft.uuid}/send`, padded(17 * MEBIBYTE), JSON_TYPE],
       [413, "PUT", file, upload(26 * MEBIBYTE), FORM],
       [200, "PUT", file, upload(24 * MEBIBYTE), FORM],

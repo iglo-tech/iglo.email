@@ -1284,3 +1284,179 @@ test("a failed stdout read holds the parser slot until the killed child exits", 
   expect(startedBeforeExit).toBe(false);
   expect(started).toBe(true);
 });
+
+const multipartReport = (
+  text: string,
+  html: string,
+  attachment: string,
+  boundary = "a",
+  encoded = false,
+) =>
+  raw(
+    "reused@example.org",
+    "Report",
+    "Content-Type: multipart/mixed; boundary=" + boundary + "\r\n",
+    ["text/plain", "text/html", "application/octet-stream"]
+      .map((type, i) => {
+        const body = [text, html, attachment][i]!;
+        return (
+          "--" +
+          boundary +
+          "\r\nContent-Type: " +
+          type +
+          "\r\n" +
+          (i === 2 ? "Content-Disposition: attachment; filename=x.bin\r\n" : "") +
+          (encoded ? "Content-Transfer-Encoding: base64\r\n" : "") +
+          "\r\n" +
+          (encoded ? Buffer.from(body).toString("base64") : body) +
+          "\r\n"
+        );
+      })
+      .join("") +
+      "--" +
+      boundary +
+      "--\r\n",
+  );
+test("decoded text, HTML and attachments distinguish reused IDs across delivery and import", async () => {
+  const first = await deliver(multipartReport("one", "html", "bytes"), { mailbox });
+  for (const message of [
+    multipartReport("two", "html", "bytes"),
+    multipartReport("one", "changed", "bytes"),
+    multipartReport("one", "html", "other"),
+  ]) {
+    expect((await deliver(message, { mailbox, imported: true })).duplicate).toBe(false);
+  }
+  expect(
+    await deliver(
+      Buffer.concat([
+        Buffer.from("Received: by example.org\r\n"),
+        multipartReport("one", "html", "bytes", "b", true),
+      ]),
+      { mailbox, imported: true },
+    ),
+  ).toMatchObject({ duplicate: true, message: first.message });
+});
+
+const inlineReport = (ids: Array<string>) =>
+  raw(
+    "inline@example.org",
+    "Images",
+    "Content-Type: multipart/related; boundary=b\r\n",
+    '--b\r\nContent-Type: text/html\r\n\r\n<img src="cid:left">\r\n' +
+      ids
+        .map(
+          (id, i) =>
+            "--b\r\nContent-Type: image/png\r\nContent-ID: <" +
+            id +
+            ">\r\nContent-Disposition: inline\r\n\r\nimage " +
+            i +
+            "\r\n",
+        )
+        .join("") +
+      "--b--\r\n",
+  );
+const encodedBody = (type: string, body: string, encoding = "base64") =>
+  raw(
+    type + "@example.org",
+    "Encoding",
+    "Content-Type: text/" +
+      type +
+      "; charset=utf-8\r\nContent-Transfer-Encoding: " +
+      encoding +
+      "\r\n",
+    encoding === "base64" ? Buffer.from(body).toString("base64") : body,
+  );
+const namedPart = (name: string, bytes = "QQ==") =>
+  raw(
+    "part@example.org",
+    "Files",
+    'Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="' +
+      name +
+      '"\r\n',
+    bytes,
+  );
+const flowed = (body: string, encoding = "base64") =>
+  raw(
+    "flow@example.org",
+    "Flow",
+    "Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\nContent-Transfer-Encoding: " +
+      encoding +
+      "\r\n",
+    encoding === "base64" ? Buffer.from(body).toString("base64") : body,
+  );
+const leaf = (type: string, body: string, encoding = "base64") =>
+  raw(
+    "leaf@example.org",
+    "Leaf",
+    "Content-Type: " + type + "\r\nContent-Transfer-Encoding: " + encoding + "\r\n",
+    body,
+  );
+const binary = "application/octet-stream";
+const longName = "x".repeat(512);
+const longBody = "a".repeat(1024 * 1024);
+for (const [label, left, right, duplicate] of [
+  [
+    "charset",
+    leaf("text/plain; charset=UTF-8", "w6k="),
+    leaf("text/plain; charset=iso-8859-1", "w6k="),
+    false,
+  ],
+  [
+    "format",
+    leaf("text/plain; format=flowed; delsp=yes", "QSANCkI="),
+    leaf("text/plain", "QSANCkI="),
+    false,
+  ],
+  [
+    "delsp",
+    leaf("text/plain; format=flowed; delsp=yes", "QSANCkI="),
+    leaf("text/plain; format=flowed", "QSANCkI="),
+    false,
+  ],
+  [
+    "UTF-16 characters",
+    leaf("text/plain; charset=utf-16le", "DU5MiA=="),
+    leaf("text/plain; charset=utf-16le", "Ck5MiA=="),
+    false,
+  ],
+  [
+    "undeclared charset",
+    leaf("text/plain", "6Q=="),
+    leaf("text/plain; charset=utf-8", "6Q=="),
+    false,
+  ],
+  [
+    "HTML charset sniffing",
+    leaf("text/html", "PG1ldGEgY2hhcnNldD13aW5kb3dzLTEyNTI+PHA+w6k8L3A+"),
+    leaf("text/html; charset=UTF-8", "PG1ldGEgY2hhcnNldD13aW5kb3dzLTEyNTI+PHA+w6k8L3A+"),
+    false,
+  ],
+  ["single binary", leaf(binary, "=41=42", "quoted-printable"), leaf(binary, "QUI="), true],
+  ["binary CRLF", leaf(binary, "QUINCg=="), leaf(binary, "QUI="), true],
+  ["two binary endings", leaf(binary, "QUIKCg=="), leaf(binary, "QUI="), false],
+  ["filename suffix", namedPart(longName + ".pdf"), namedPart(longName + ".doc"), false],
+  ["filename tab", namedPart("a\tb.pdf"), namedPart("ab.pdf"), false],
+  [
+    "swapped inline Content-IDs",
+    inlineReport(["left", "right"]),
+    inlineReport(["right", "left"]),
+    false,
+  ],
+  ["flowed trailing spaces", flowed("A=20", "quoted-printable"), flowed("A "), true],
+  ["flowed soft wrap", flowed("A \r\nB"), flowed("AB"), false],
+  ["line breaks", encodedBody("plain", "a\r\nb"), encodedBody("plain", "a\nb"), true],
+  ["long body", encodedBody("plain", longBody + "x"), encodedBody("plain", longBody + "y"), false],
+  ["attachment only", namedPart("a"), namedPart("a", "Qg=="), false],
+  ["empty body", encodedBody("plain", ""), encodedBody("plain", "", "quoted-printable"), true],
+] as const) {
+  test("leaf content identity across delivery and import: " + label, async () => {
+    const first = await deliver(left, { mailbox });
+    const other = await deliver(
+      Buffer.concat([Buffer.from("Received: by example.org\r\n"), right]),
+      { mailbox, imported: true },
+    );
+    expect(other.duplicate).toBe(duplicate);
+    expect(other.message === first.message).toBe(duplicate);
+    expect((await deliver(right, { mailbox })).message).toBe(other.message);
+  });
+}

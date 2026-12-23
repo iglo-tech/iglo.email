@@ -3,6 +3,7 @@
 import { Database } from "bun:sqlite";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
+import type { ImportJob } from "@/inbox/types";
 import { validate } from "@/test/openapi/schema";
 import type { Document, Schema } from "@/test/openapi/schema";
 import type { Credentials } from "@/test/contract/types";
@@ -746,6 +747,50 @@ export async function runOpenApiContract(target: {
       expect: 403,
     });
     await op("GET /api/inbox/mailboxes");
+    const privateTargets = "/api/settings/webhooks.block_private_addresses";
+    check(
+      (await configure("PUT", privateTargets, { body: true })).status === 200,
+      "imap-enable-block",
+    );
+    const imapPassword = "fixture-only-imap-password";
+    const importOp = async <T = ImportJob>(key: string, options: Options = {}) => {
+      const reply = await op(key, options);
+      check(!reply.text.includes(imapPassword), "imap-password-disclosed");
+      return asBody<T>(reply.body.data);
+    };
+    const job = await importOp("POST /api/inbox/import/imap", {
+      body: {
+        mailbox: box,
+        host: "127.0.0.1",
+        username: "fixture@example.test",
+        password: imapPassword,
+      },
+    });
+    const jobOptions = { params: { uuid: job.uuid } };
+    let imapStatus = job.status;
+    await untilState(
+      async () => {
+        const current = await importOp("GET /api/inbox/import/jobs/{uuid}", jobOptions);
+        imapStatus = current.status;
+        if (imapStatus === "running") {
+          return false;
+        }
+        check(
+          imapStatus === "failed" && current.error === "IMAP address refused",
+          "imap-private-target",
+        );
+        return true;
+      },
+      { label: "imap-refusal", progress: () => imapStatus, stallMs: 10_000 },
+    );
+    const history = await importOp<Array<ImportJob>>("GET /api/inbox/import/jobs");
+    check(history[0]?.uuid === job.uuid, "imap-job-history");
+    const stopped = await importOp("DELETE /api/inbox/import/jobs/{uuid}", jobOptions);
+    check(stopped.uuid === job.uuid && stopped.status === "failed", "imap-terminal-job");
+    check(
+      (await configure("PUT", privateTargets, { body: false })).status === 200,
+      "imap-restore-receiver",
+    );
     await op("PUT /api/inbox/mailboxes/{uuid}", {
       params: { uuid: box },
       body: { display_name: "The team", signature_html: "<p>Team</p>", is_default: true },

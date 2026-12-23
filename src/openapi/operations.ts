@@ -1,5 +1,6 @@
 // Every documented route. Upstream's docs/swagger/collections.yaml is the starting point for the
 // ported ones; `native` marks those listmonk does not have.
+import { imapIncludes } from "@/inbox/imap-options";
 import { array, free, nullable, object, page, ref } from "@/openapi/schemas";
 import type { Schema } from "@/openapi/schemas";
 
@@ -1876,6 +1877,48 @@ const deliverability: Array<Operation> = [
   },
 ];
 
+const importJob = object(
+  {
+    notice: string,
+    uuid: string,
+    mailbox_uuid: string,
+    status: { type: "string", enum: ["running", "completed", "cancelled", "failed"] },
+    host: string,
+    username: string,
+    folders: array(
+      object(
+        {
+          name: string,
+          total: nullable(integer),
+          processed: integer,
+          error: string,
+          skipped: integer,
+          skip_reason: string,
+        },
+        ["error", "skip_reason", "skipped"],
+      ),
+    ),
+    skipped_folders: array(string),
+    skipped: integer,
+    imported: integer,
+    duplicates: integer,
+    failed: integer,
+    failures: { ...array(object({ folder: string, uid: integer, reason: string })), maxItems: 100 },
+    error: string,
+    created_at: string,
+    finished_at: nullable(string),
+  },
+  ["notice"],
+);
+const imap = {
+  description:
+    "Job history stores the host, username and folder paths. It lists the first 100 failed messages with their folder, UID and reason. The password stays in memory for the job.",
+  native: true,
+  tag: "Inbox",
+  permissions: ["inbox:manage"],
+  data: importJob,
+};
+
 const inbox: Array<Operation> = [
   {
     route: "GET /api/inbox/mailboxes",
@@ -2142,6 +2185,46 @@ const inbox: Array<Operation> = [
 ];
 
 export const operations: Array<Operation> = [
+  {
+    ...imap,
+    route: "POST /api/inbox/import/imap",
+    id: "inboxImportImap",
+    summary:
+      "Start a read-only TLS IMAP import. All Mail follows ordinary folders. Trash and junk are always skipped. Drafts are opt-in.",
+    errors: [400, 404, 409, 413, 415, 429],
+    body: object(
+      {
+        mailbox: { ...string, format: "uuid" },
+        host: string,
+        port: { ...integer, minimum: 1, maximum: 65_535, default: 993 },
+        username: string,
+        password: { ...string, writeOnly: true },
+        include: array({ type: "string", enum: [...imapIncludes] }),
+      },
+      ["port", "include"],
+    ),
+  },
+  {
+    ...imap,
+    route: "GET /api/inbox/import/jobs",
+    id: "inboxImportJobs",
+    summary: "List the newest 20 IMAP imports, newest first",
+    data: { ...array(importJob), maxItems: 20 },
+  },
+  {
+    ...imap,
+    route: "GET /api/inbox/import/jobs/{uuid}",
+    id: "inboxImportStatus",
+    summary: "Check an IMAP import",
+    errors: [404],
+  },
+  {
+    ...imap,
+    route: "DELETE /api/inbox/import/jobs/{uuid}",
+    id: "inboxImportCancel",
+    summary: "Cancel an IMAP import",
+    errors: [404],
+  },
   ...health,
   ...users,
   ...lists,
