@@ -338,17 +338,18 @@ test("a file that can't be removed stops the send and is shown again", async ({ 
 test("a send waits for a file on its way, and stops when it fails", async ({ page, server }) => {
   const panel = await startMessage(page, "With the plan");
   await saved(panel);
-  const failing = await hold(page, "**/attachments", withMethod("POST"), broken);
+  const failing = await hold(page, "**/attachments/*", withMethod("PUT"), broken);
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await failing.isAsked;
   await panel.getByRole("button", { name: "Send" }).click();
   await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
   failing.release();
-  await expect(panel.getByText("Not sent. Not attached: ")).toBeVisible();
+  await expect(panel.getByRole("alert")).toContainText("plan.txt isn't attached");
+  await expect(panel.getByTestId("save-state")).toHaveText("Not sent");
   expect(await outbound(server, "With the plan")).toMatchObject([{ status: "draft" }]);
   await panel.getByRole("button", { name: "Remove plan.txt" }).click();
-  await page.unroute("**/attachments");
-  const upload = await hold(page, "**/attachments", withMethod("POST"));
+  await page.unroute("**/attachments/*");
+  const upload = await hold(page, "**/attachments/*", withMethod("PUT"));
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await upload.isAsked;
   await panel.getByRole("button", { name: "Send" }).click();

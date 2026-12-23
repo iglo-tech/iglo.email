@@ -53,8 +53,17 @@ const UNSURE = "We don't know yet if this was sent";
 
 function closedText(
   { isSaved, isNotSent, lost, unknown }: Exclude<Closed, string>,
-  { save, conflict }: DraftState,
+  { save, conflict, submitted }: DraftState,
 ) {
+  if (conflict === "gone") {
+    return {
+      title: goneTexts(submitted).title,
+      description: isStorageWorking()
+        ? "Your text is kept on this device. Open it in Drafts to decide."
+        : "Keep this window open, and open the draft again to decide about your text.",
+      variant: "warning" as const,
+    };
+  }
   if (lost.length > 0) {
     return {
       title: `Not attached: ${lost.join(", ")}`,
@@ -85,7 +94,7 @@ function closedText(
   return {
     title: `${notSent}Draft kept on this device`,
     description: conflict
-      ? "It was changed, sent or deleted elsewhere. Open it in Drafts to decide."
+      ? "It was changed elsewhere. Open it in Drafts to decide."
       : save === "refused"
         ? "The server didn't take it. Open it in Drafts to see why."
         : "It will be saved when you're connected again.",
@@ -160,8 +169,8 @@ export function Composer({
     // oxlint-disable-next-line react/set-state-in-effect -- opening takes a lock and loads, so it can't happen while rendering
     setSession(opened);
     return () => {
-      const { uploads } = opened.state();
-      const uploading = uploads.some((upload) => !upload.error)
+      const { pending } = opened.state();
+      const uploading = pending.some((file) => file.status === "uploading")
         ? toasts.add({ title: "Still uploading your file", description: "Keep this page open." })
         : null;
       void opened.close().then((result) => {
@@ -252,7 +261,8 @@ function SenderSelect({
 }) {
   const { slug } = session.ref;
   const isFixed = state.replyTo !== null || state.forward !== null;
-  const hasFiles = state.attachments.length + state.uploads.length > 0;
+  const hasFiles =
+    state.attachments.length > 0 || state.pending.some((file) => file.status === "uploading");
   const groups = projects
     .filter((project) => project.slug === slug || !(isFixed || hasFiles))
     .map((project) => ({
@@ -340,7 +350,8 @@ function ComposerForm({
   const toasts = useKumoToastManager();
   const place = usePlace();
   const { slug } = session.ref;
-  const { fields, conflict, missing } = state;
+  const { fields, conflict } = state;
+  const missing = state.pending.filter((file) => file.status !== "uploading");
   const isSending = state.send === "sending";
   const isUnsure = state.send === "unknown";
   const isLocked = isSending || isUnsure || state.isMoving;
@@ -363,12 +374,19 @@ function ComposerForm({
   }, []);
   const [isDragged, setDragged] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  /** The missing file that the picker was opened for. */
+  const isPickedFor = useRef<string | null>(null);
   const toField = useRef<RecipientField>(null);
   const ccField = useRef<RecipientField>(null);
   const bccField = useRef<RecipientField>(null);
 
-  const attach = (files: ReadonlyArray<File>) => {
-    if (!session.addFiles(files)) {
+  const pick = (missingFile: string | null) => {
+    isPickedFor.current = missingFile;
+    picker.current?.click();
+  };
+
+  const attach = (files: ReadonlyArray<File>, instead: string | null = null) => {
+    if (!session.addFiles(files, instead)) {
       toasts.add({
         title: files.length === 1 ? "Your file wasn't attached" : "Your files weren't attached",
         description: whyNotAttached(session.state()),
@@ -550,23 +568,16 @@ function ComposerForm({
       }))
       .find(({ person }) => person);
 
-  const sendWithoutMissing = async () => {
-    // Before the server is asked, so a file that turns up isn't taken for one the writer saw.
-    const seen = session.look();
-    if (await session.goWithoutMissing()) {
-      trySend(seen);
-    } else {
-      refuse();
-    }
-  };
-
   const trySend = (seen = session.look()) => {
     if (isLocked) {
       return;
     }
     // Not from `state`: a button may have just answered one of them.
     const now = session.state();
-    if (now.conflict || now.missing.length > 0) {
+    const isOpen = now.pending.some(
+      (file) => file.status !== "uploading" && !seen.without.has(file.id),
+    );
+    if (now.conflict || isOpen) {
       refuse();
       return;
     }
@@ -627,7 +638,7 @@ function ComposerForm({
     const hasNothing =
       session.isUntouched() ||
       (!fields.subject && fields.to.length === 0 && textOf(fields.html).length === 0);
-    if (hasNothing && !conflict && state.attachments.length + state.uploads.length === 0) {
+    if (hasNothing && !conflict && state.attachments.length + state.pending.length === 0) {
       void deleteDraft(seen);
     } else {
       setQuestion({ about: "discard", seen });
@@ -648,8 +659,8 @@ function ComposerForm({
     }
   };
 
-  const absent = missing.flatMap((file) => (file.isUnknown ? [] : [file.name]));
-  const unknown = missing.flatMap((file) => (file.isUnknown ? [file.name] : []));
+  const absent = missing.flatMap((file) => (file.status === "failed" ? [file.name] : []));
+  const unknown = missing.flatMap((file) => (file.status === "unknown" ? [file.name] : []));
   const shownProblem = problem || state.error || (state.save === "refused" ? state.saveError : "");
   const isEmpty = session.isUntouched() && state.save === "saved";
   const status = isSending
@@ -779,9 +790,9 @@ function ComposerForm({
                   description={
                     <div>
                       {absent.length === 1 &&
-                        `${absent.join("")} isn't attached. Attach it again, or send without it. `}
+                        `${absent.join("")} isn't attached. Attach it again below, or send without it. `}
                       {absent.length > 1 &&
-                        `These aren't attached: ${absent.join(", ")}. Attach them again, or send without them. `}
+                        `These aren't attached: ${absent.join(", ")}. Attach them again below, or send without them. `}
                       {unknown.length > 0 &&
                         `The upload got no answer${absent.length > 0 || unknown.length > 1 ? `: ${unknown.join(", ")}` : ""}. We're checking whether the server has it.`}
                       <div className="mt-2 flex flex-wrap gap-2">
@@ -797,7 +808,8 @@ function ComposerForm({
                         <Button
                           size="sm"
                           className="max-md:h-11"
-                          onClick={() => void sendWithoutMissing()}
+                          disabled={isLocked}
+                          onClick={() => trySend(session.look(true))}
                         >
                           {missing.length === 1
                             ? "Send without this file"
@@ -882,12 +894,11 @@ function ComposerForm({
         />
         <DraftFiles
           files={state.attachments}
-          uploads={state.uploads}
-          missing={missing}
+          pending={state.pending}
           isLocked={isLocked}
-          onRemove={(uuid) => session.removeAttachment(uuid)}
-          onDropUpload={(id) => session.dropUpload(id)}
-          onDropMissing={(id) => void session.dropMissing(id)}
+          onRemove={(id) => session.removeFile(id)}
+          onRetry={(id) => session.retryFile(id)}
+          onChoose={pick}
         />
         {quote && (
           <QuotedText
@@ -917,7 +928,7 @@ function ComposerForm({
             label="Attach files"
             icon={PaperclipIcon}
             disabled={isLocked}
-            onClick={() => picker.current?.click()}
+            onClick={() => pick(null)}
           />
         </FormattingToolbar>
         <span className="flex-1 max-md:hidden" />
@@ -936,7 +947,7 @@ function ComposerForm({
           hidden
           aria-label="Attach files"
           onChange={(event) => {
-            attach([...(event.target.files ?? [])]);
+            attach([...(event.target.files ?? [])], isPickedFor.current);
             event.target.value = "";
           }}
         />

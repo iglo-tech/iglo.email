@@ -4,9 +4,10 @@
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
 import { FileIcon, FilePdfIcon, ImageIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { Button } from "@cloudflare/kumo";
 import type { Attachment } from "@/inbox/types";
 import { fileSize } from "@/web/inbox/lib/format";
-import type { AbsentFile, Upload } from "@/web/inbox/state/draft";
+import type { PendingFile } from "@/web/inbox/state/draft";
 
 export const isPicture = (file: Attachment): boolean =>
   /^image\/(png|jpe?g|gif|webp|avif)$/.test(file.content_type);
@@ -96,26 +97,32 @@ const removeButton = (name: string, onClick: () => void, isDisabled = false) => 
   </button>
 );
 
-/** The files of a draft, with uploads on their way. */
+const statusText = ({ status, progress, reason }: PendingFile): string =>
+  status === "uploading"
+    ? `${Math.round(progress * 100)}%`
+    : status === "unknown"
+      ? "Checking…"
+      : reason || "Not attached";
+
+/** The files of a draft, with those that aren't attached. */
 export function DraftFiles({
   files,
-  uploads,
-  missing,
+  pending,
   isLocked,
   onRemove,
-  onDropUpload,
-  onDropMissing,
+  onRetry,
+  onChoose,
 }: {
   readonly files: ReadonlyArray<Attachment>;
-  readonly uploads: ReadonlyArray<Upload>;
-  readonly missing: ReadonlyArray<AbsentFile>;
+  readonly pending: ReadonlyArray<PendingFile>;
   /** The draft is being sent or moved. An upload that holds that up can still be given up. */
   readonly isLocked: boolean;
-  readonly onRemove: (uuid: string) => void;
-  readonly onDropUpload: (id: string) => void;
-  readonly onDropMissing: (id: string) => void;
+  readonly onRemove: (id: string) => void;
+  readonly onRetry: (id: string) => void;
+  /** The file is no longer at hand, so the writer picks it again. */
+  readonly onChoose: (id: string) => void;
 }) {
-  if (files.length + uploads.length + missing.length === 0) {
+  if (files.length + pending.length === 0) {
     return null;
   }
   return (
@@ -128,49 +135,53 @@ export function DraftFiles({
           {removeButton(file.filename, () => onRemove(file.uuid), isLocked)}
         </li>
       ))}
-      {missing.map((file) => (
-        <li key={file.id} className={`${box} ${file.isUnknown ? "" : "border-kumo-danger"}`}>
-          <WarningCircleIcon
-            size={16}
-            className={`shrink-0 ${file.isUnknown ? "text-kumo-subtle" : "text-kumo-danger"}`}
-            aria-hidden
-          />
-          <Name>{file.name}</Name>
-          <span className={`shrink-0 ${file.isUnknown ? "text-kumo-subtle" : "text-kumo-danger"}`}>
-            {file.isUnknown ? "Checking…" : "Not attached"}
-          </span>
-          {removeButton(file.name, () => onDropMissing(file.id), isLocked)}
-        </li>
-      ))}
-      {uploads.map((upload) => (
-        <li
-          key={upload.id}
-          className={`${box} relative overflow-hidden ${upload.error ? "border-kumo-danger" : ""}`}
-        >
-          {upload.error ? (
-            <WarningCircleIcon size={16} className="shrink-0 text-kumo-danger" aria-hidden />
-          ) : (
-            <FileGlyph type="" />
-          )}
-          <Name>{upload.name}</Name>
-          <span
-            role={upload.error ? "alert" : undefined}
-            className={upload.error ? "text-kumo-danger" : "shrink-0 text-kumo-subtle tabular-nums"}
+      {pending.map((file) => {
+        const isFailed = file.status === "failed";
+        const isUploading = file.status === "uploading";
+        return (
+          <li
+            key={file.id}
+            className={`${box} relative overflow-hidden ${isFailed ? "border-kumo-danger" : ""}`}
           >
-            {upload.error ?? `${Math.round(upload.progress * 100)}%`}
-          </span>
-          {removeButton(upload.name, () => onDropUpload(upload.id))}
-          {!upload.error && (
+            {isUploading ? (
+              <FileGlyph type="" />
+            ) : (
+              <WarningCircleIcon
+                size={16}
+                className={`shrink-0 ${isFailed ? "text-kumo-danger" : "text-kumo-subtle"}`}
+                aria-hidden
+              />
+            )}
+            <Name>{file.name}</Name>
             <span
-              role="progressbar"
-              aria-label={`Uploading ${upload.name}`}
-              aria-valuenow={Math.round(upload.progress * 100)}
-              className="absolute inset-x-0 bottom-0 h-0.5 origin-left bg-kumo-brand transition-transform"
-              style={{ transform: `scaleX(${upload.progress})` }}
-            />
-          )}
-        </li>
-      ))}
+              className={isFailed ? "text-kumo-danger" : "shrink-0 text-kumo-subtle tabular-nums"}
+            >
+              {statusText(file)}
+            </span>
+            {isFailed && (
+              <Button
+                size="sm"
+                className="shrink-0 max-md:h-11"
+                disabled={isLocked}
+                aria-label={file.canRetry ? `Try ${file.name} again` : `Choose ${file.name} again`}
+                onClick={() => (file.canRetry ? onRetry : onChoose)(file.id)}
+              >
+                {file.canRetry ? "Try again" : "Choose again"}
+              </Button>
+            )}
+            {removeButton(file.name, () => onRemove(file.id), isLocked && !isUploading)}
+            {isUploading && (
+              <span
+                role="progressbar"
+                aria-label={`Uploading ${file.name}`}
+                aria-valuenow={Math.round(file.progress * 100)}
+                className="absolute inset-x-0 bottom-0 h-0.5 origin-left bg-kumo-brand transition-transform"
+                style={{ transform: `scaleX(${file.progress})` }}
+              />
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

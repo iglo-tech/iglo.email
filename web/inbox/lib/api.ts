@@ -183,6 +183,9 @@ async function saveText<T>(method: "POST" | "PUT", url: string, body: RequestBod
     await new Promise((resolve) => {
       setTimeout(resolve, wait);
     });
+    if (!navigator.onLine) {
+      throw offline();
+    }
   }
   return request<T>(method, url, body);
 }
@@ -201,17 +204,18 @@ function query(values: Record<string, string | number | undefined>): string {
   return params.size > 0 ? `?${params}` : "";
 }
 
-/** Uploads with progress, which `fetch` can't report. */
+/** Uploads with progress, which `fetch` can't report. Repeated with the same `id`, it stores nothing twice. */
 function upload(
   slug: string,
   draft: string,
+  id: string,
   file: File,
   onProgress: (fraction: number) => void,
   signal: AbortSignal,
 ): Promise<Attachment> {
   return new Promise((resolve, reject) => {
     const call = new XMLHttpRequest();
-    call.open("POST", `${project(slug)}/drafts/${draft}/attachments`);
+    call.open("PUT", `${project(slug)}/drafts/${draft}/attachments/${id}`);
     call.setRequestHeader("X-CSRF-Token", csrfToken());
     call.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable) {

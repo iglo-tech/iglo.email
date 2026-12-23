@@ -283,7 +283,7 @@ test("a server that orders a person's fields otherwise causes no question", asyn
 test("leaving during an upload warns first", async ({ page }) => {
   const panel = await startMessage(page, "Big file");
   await saved(panel);
-  const upload = await hold(page, "**/attachments", withMethod("POST"));
+  const upload = await hold(page, "**/attachments/*", withMethod("PUT"));
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await upload.isAsked;
   const warned = page.waitForEvent("dialog");
@@ -477,7 +477,9 @@ test("a draft that takes over from a deleted one has no files, and says which", 
   await expect(notice).toBeInViewport({ ratio: 0.99 });
   await expect(copy.getByTestId("save-state")).toHaveText("Not sent");
   // Attaching one again leaves the question about the other.
-  await copy.locator('input[type="file"]').setInputFiles(oneFile);
+  const choosing = page.waitForEvent("filechooser");
+  await copy.getByRole("button", { name: "Choose plan.txt again" }).click();
+  await (await choosing).setFiles(oneFile);
   await expect(notice).toContainText("signed-offer.pdf isn't attached.");
   await copy.getByRole("button", { name: "Send", exact: true }).click();
   expect(await outbound(server, "Fwd: my version again")).toMatchObject([{ status: "draft" }]);
@@ -565,7 +567,7 @@ test("a file still on its way when the draft is closed is finished or reported",
 }) => {
   const panel = await startMessage(page, "Closed early");
   await saved(panel);
-  const upload = await hold(page, "**/attachments", withMethod("POST"));
+  const upload = await hold(page, "**/attachments/*", withMethod("PUT"));
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await upload.isAsked;
   await closeDraft(panel);
@@ -579,10 +581,10 @@ test("a file still on its way when the draft is closed is finished or reported",
   await expect(page.getByText("Draft saved")).toBeVisible();
   expect(await outbound(server, "Closed early")).toMatchObject([{ files: ["plan.txt"] }]);
 
-  await page.unroute("**/attachments");
+  await page.unroute("**/attachments/*");
   await page.getByRole("link", { name: "Drafts" }).click();
   await row(page, "Closed early").getByRole("link").click();
-  const failing = await hold(page, "**/attachments", withMethod("POST"), broken);
+  const failing = await hold(page, "**/attachments/*", withMethod("PUT"), broken);
   await panel
     .locator('input[type="file"]')
     .setInputFiles([{ name: "map.txt", mimeType: "text/plain", buffer: Buffer.from("a map") }]);
@@ -599,7 +601,7 @@ test("a draft opened again while it closes goes on where it was", async ({ page 
   await saved(panel);
   await page.getByRole("link", { name: "Drafts" }).click();
   await row(page, "Back again").getByRole("link").click();
-  const upload = await hold(page, "**/attachments", withMethod("POST"));
+  const upload = await hold(page, "**/attachments/*", withMethod("PUT"));
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await upload.isAsked;
   await closeDraft(panel);
@@ -693,7 +695,7 @@ test("answering a question and repeating a save never delete a file", async ({ p
   const { uuid: next } = (await outbound(server, "Late file"))[0];
   await server.mock("attach", { slug: "acme", uuid: next, filename: "later.pdf" });
   await panel.getByRole("button", { name: "Send without this file" }).click();
-  await expect(question).toContainText("You haven't seen: later.pdf");
+  await expect(question.last()).toContainText("You haven't seen: later.pdf");
   expect(await outbound(server, "Late file")).toMatchObject([
     { status: "draft", files: ["later.pdf"] },
   ]);
@@ -838,7 +840,7 @@ for (const [way, leave] of Object.entries(waysOut)) {
     const panel = await opens["a reply"](page);
     await page.keyboard.type("With a file");
     await saved(panel);
-    const upload = await hold(page, "**/attachments", withMethod("POST"));
+    const upload = await hold(page, "**/attachments/*", withMethod("PUT"));
     await panel.locator('input[type="file"]').setInputFiles(oneFile);
     await upload.isAsked;
     await panel.getByRole("textbox", { name: "Message" }).focus();
@@ -888,7 +890,7 @@ test.describe("on a phone", () => {
     };
     const panel = await startMessage(page, "Notices");
     await saved(panel);
-    const upload = await hold(page, "**/attachments", withMethod("POST"), broken);
+    const upload = await hold(page, "**/attachments/*", withMethod("PUT"), broken);
     await panel.locator('input[type="file"]').setInputFiles([
       {
         name: "a-rather-long-name-for-one-file-2026-final.txt",

@@ -9,16 +9,17 @@ const MISSING = "iglo-inbox-missing/";
 export const nameOf = (draft: ItemRef) => `${draft.slug}/${draft.uuid}`;
 export const newCopyKey = (draft: ItemRef) => `${PREFIX}${nameOf(draft)}/${crypto.randomUUID()}`;
 
-/** A file that belongs to a draft and may not be attached, until that is known or decided. */
+/** A file that belongs to a draft and isn't attached, or may not be. */
 export interface MissingFile {
+  /** The attachment's uuid, should the server have it. */
   readonly id: string;
   readonly name: string;
   readonly size: number;
-  /**
-   * Set when the upload got no answer, so the server may have the file: the attachments that are not
-   * this one. Null when it certainly wasn't attached.
-   */
-  readonly others: ReadonlyArray<string> | null;
+  /** Its upload got no answer, so it can still turn up on the server. */
+  readonly mayExist: boolean;
+  /** The server wasn't asked since. */
+  readonly isUnknown: boolean;
+  readonly reason: string;
 }
 
 export const missingPrefix = (draft: ItemRef) => `${MISSING}${nameOf(draft)}/`;
@@ -54,7 +55,14 @@ export function forgetAllMissing(draft: ItemRef): void {
 /** Hands a list to a new draft: all of it, or false and nothing. */
 export function handMissing(draft: ItemRef, names: ReadonlyArray<string>): boolean {
   const isKept = names.every((name) =>
-    rememberMissing(draft, { id: crypto.randomUUID(), name, size: 0, others: null }),
+    rememberMissing(draft, {
+      id: crypto.randomUUID(),
+      name,
+      size: 0,
+      mayExist: false,
+      isUnknown: false,
+      reason: "",
+    }),
   );
   if (!isKept) {
     forgetAllMissing(draft);

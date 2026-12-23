@@ -456,6 +456,12 @@ const checkSeen = (draft: StoredMessage, seen: DraftSend) => {
   }
 };
 
+const checkFileId = (id: string) => {
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+    throw new Refusal(400, "This isn't an attachment id");
+  }
+};
+
 const wireDraft = (message: StoredMessage): Draft => ({
   uuid: message.uuid,
   thread_uuid: message.threadUuid,
@@ -645,6 +651,8 @@ const createDraft = (project: StoredProject, input: DraftCreate): StoredMessage 
 export function startMockServer(port = 0) {
   const start = Date.now();
   const projects = new Map(seed.map((project) => [project.slug, load(project, start)]));
+  /** A removed attachment doesn't come back with an upload that arrives late. */
+  const removedFiles = new Set<string>();
   let unrouted: Array<UnroutedMessage> = seedUnrouted.map((message, index) => ({
     id: index + 1,
     from: message.from,
@@ -876,6 +884,38 @@ export function startMockServer(port = 0) {
         return wireDraft(draftOf(project, uuid));
       case "PUT drafts": {
         const draft = draftOf(project, uuid);
+        if (action === "attachments") {
+          checkFileId(child);
+          const upload = (await request.formData()).get("file");
+          if (!upload || typeof upload === "string") {
+            throw new Refusal(400, "Choose a file");
+          }
+          const known = draft.files.find((item) => item.uuid === child);
+          if (known) {
+            const { data: _, ...attachment } = known;
+            return attachment;
+          }
+          const isUsed = [...projects.values()].some((item) =>
+            [...item.messages.values()].some(({ files }) =>
+              files.some((stored) => stored.uuid === child),
+            ),
+          );
+          if (isUsed || removedFiles.has(child)) {
+            throw new Refusal(409, "This attachment id is already used", "conflict");
+          }
+          const total = draft.files.reduce((sum, item) => sum + item.size, upload.size);
+          if (total > 25 * 1024 * 1024) {
+            throw new Refusal(413, "Attachments can be 25 MB together");
+          }
+          const added = {
+            uuid: child,
+            filename: upload.name,
+            content_type: upload.type || "application/octet-stream",
+            size: upload.size,
+          };
+          draft.files.push({ ...added, data: new Uint8Array(await upload.arrayBuffer()) });
+          return added;
+        }
         const input = await json<DraftUpdate>();
         if (input.revision !== draft.revision) {
           throw new Refusal(409, "This draft was changed elsewhere", "conflict");
@@ -904,7 +944,9 @@ export function startMockServer(port = 0) {
       case "DELETE drafts": {
         const draft = draftOf(project, uuid);
         if (action === "attachments") {
+          checkFileId(child);
           draft.files = draft.files.filter((item) => item.uuid !== child);
+          removedFiles.add(child);
           return undefined;
         }
         checkSeen(draft, await json<DraftSend>());
@@ -920,25 +962,6 @@ export function startMockServer(port = 0) {
       case "POST drafts": {
         if (!uuid) {
           return wireDraft(createDraft(project, await json<DraftCreate>()));
-        }
-        if (action === "attachments") {
-          const draft = draftOf(project, uuid);
-          const upload = (await request.formData()).get("file");
-          if (!upload || typeof upload === "string") {
-            throw new Refusal(400, "Choose a file");
-          }
-          const total = draft.files.reduce((sum, item) => sum + item.size, upload.size);
-          if (total > 25 * 1024 * 1024) {
-            throw new Refusal(413, "Attachments can be 25 MB together");
-          }
-          const added = {
-            uuid: crypto.randomUUID(),
-            filename: upload.name,
-            content_type: upload.type || "application/octet-stream",
-            size: upload.size,
-          };
-          draft.files.push({ ...added, data: new Uint8Array(await upload.arrayBuffer()) });
-          return added;
         }
         const message = messageOf(project, uuid);
         if (message.status === "draft") {
