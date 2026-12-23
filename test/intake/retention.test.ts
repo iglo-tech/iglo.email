@@ -116,6 +116,33 @@ test("incomplete mail stays unrouted, explicit discard bypasses retention and ze
   await count(0);
 });
 
+test("discarding an unknown signed recipient first restores the other mailbox after rollback", async () => {
+  const root = f.live.dataDir;
+  const before = join(root, "main-before");
+  const main = f.project();
+  main.db.run("VACUUM INTO ?", [before]);
+  main.db.close();
+  f.s3.put("partial");
+  expect(await f.notify("partial", [team, unknown])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  await f.restart(() =>
+    copyFileSync(before, join(projectDirectory(root, "main"), PROJECT_DATABASE)),
+  );
+  const unread = () =>
+    f.live.instance
+      .inboxes()
+      .find((p) => p.slug === "main")!
+      .unread(0).unread;
+  expect(unread()).toBe(0);
+  let copiesAtDelete = -1;
+  f.s3.onDelete = () => {
+    copiesAtDelete = unread();
+  };
+  expect((await f.call("DELETE", unrouted + "/" + (await f.list())[0]!.id)).status).toBe(204);
+  await f.wait(() => !f.s3.has("partial"));
+  expect(copiesAtDelete).toBe(1);
+});
+
 test("instance-only repair replaces corrupt files and search data in place, keeping replies, Bcc, verdicts and permanent deletions", async () => {
   const raw = message("report", "Content-Type: multipart/mixed; boundary=b\r\n").replace(
     "Body",

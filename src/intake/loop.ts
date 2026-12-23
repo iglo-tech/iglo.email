@@ -260,7 +260,7 @@ export function intakeLoops(options: {
         }
       }
     }
-    let failed = false;
+    const failedCopies = new Set<string>();
     for (const mailbox of mailboxes) {
       await yieldToServer();
       check();
@@ -274,11 +274,8 @@ export function intakeLoops(options: {
         continue;
       }
       if (!project || (group && target?.mailbox !== mailbox)) {
-        if (repair) {
-          repair.record("failed", project ? "Recipient changed." : "Project unavailable.");
-        } else {
-          failed = true;
-        }
+        failedCopies.add(mailbox);
+        repair?.record("failed", project ? "Recipient changed." : "Project unavailable.");
         continue;
       }
       store.matched(row);
@@ -294,7 +291,7 @@ export function intakeLoops(options: {
             );
           } else if (repair && state.kind === "duplicate") {
             repair.record("skipped", "Duplicate of another original.");
-          } else if (!(expiry && state.kind === "present")) {
+          } else if (!expiry || state.kind !== "present" || copy?.repairFailed) {
             const existing = repair && state.kind === "present" ? state.uuid : undefined;
             const delivery = await project.deliver(raw, {
               mailbox,
@@ -337,22 +334,20 @@ export function intakeLoops(options: {
           if (!copy) {
             copy = { mailbox, project: project.slug, message, served: [] };
             route.copies.push(copy);
-          } else if (message !== copy.message) {
+          } else if (message !== copy.message || copy.repairFailed) {
             copy.message = message;
+            delete copy.repairFailed;
             if (!group) {
               store.repaired(row, route);
             }
           }
         } catch {
           check();
-          if (repair) {
-            repair.record(
-              "failed",
-              "Could not commit the mailbox copy. Check project holds and storage.",
-            );
-          } else {
-            failed = true;
-          }
+          failedCopies.add(mailbox);
+          repair?.record(
+            "failed",
+            "Could not commit the mailbox copy. Check project holds and storage.",
+          );
           continue;
         }
       }
@@ -388,12 +383,19 @@ export function intakeLoops(options: {
     if (repair) {
       check();
       if (review.size && headers) {
-        route.remaining = [...review];
-        store.hold(row, route, headers.from, headers.subject, false);
+        // A replay key can still exist when repairing its underlying files failed.
+        for (const mailbox of failedCopies) {
+          const copy = copies.get(mailbox);
+          if (copy) {
+            copy.repairFailed = true;
+          }
+        }
+        route.remaining = remaining.filter((address) => !served.has(address));
+        store.hold(row, route, headers.from, headers.subject, false, repair);
       }
       return true;
     }
-    if (failed) {
+    if (failedCopies.size) {
       throw new Error("Delivery incomplete");
     }
     if (route.remaining.length || !route.copies.length) {
@@ -426,7 +428,10 @@ export function intakeLoops(options: {
     return storage();
   }
 
-  function missingCopy(row: Row) {
+  function needsRecovery(row: Row) {
+    if (row.discarded && row.recipients_json === "[]") {
+      return false;
+    }
     const route = routing(row);
     if (!route.hash || !route.copies.length || route.remaining.length) {
       throw new Error("Incomplete delivery record");
@@ -448,7 +453,8 @@ export function intakeLoops(options: {
         }
         throw new Error("Project unavailable");
       }
-      if (project.copyState(copy.mailbox, route.hash, copy.message).kind === "missing") {
+      const state = project.copyState(copy.mailbox, route.hash, copy.message);
+      if (state.kind === "missing" || (state.kind === "present" && copy.repairFailed)) {
         return true;
       }
     }
@@ -532,13 +538,13 @@ export function intakeLoops(options: {
       if (!finished) {
         return delivered;
       }
-      if (!finished.discarded && missingCopy(finished)) {
+      if (needsRecovery(finished)) {
         const report = await repairCopies(finished);
         finished = store.finished(row, keepDays());
         if (!finished) {
           return delivered;
         }
-        if (report.failed || missingCopy(finished)) {
+        if (report.failed || needsRecovery(finished)) {
           if (!finished.error) {
             attention(
               `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,

@@ -113,7 +113,11 @@ function HeldMail(props: { inbox: InboxOverview }) {
         ) : null}
         {unrouted ? (
           <span data-testid="inbox-unrouted">
-            {counted(unrouted, "message needs", "messages need")} a routing decision.{" "}
+            {counted(
+              unrouted,
+              "message is waiting for you to decide where it goes.",
+              "messages are waiting for you to decide where they go.",
+            )}{" "}
           </span>
         ) : null}
         <a href="/inbox/">Open the inbox</a>

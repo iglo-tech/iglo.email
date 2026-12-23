@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { copyFileSync } from "node:fs";
+import { copyFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { INSTANCE_DATABASE } from "@/projects/layout";
+import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
+import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import {
   fixture,
   minute,
@@ -12,7 +13,7 @@ import {
   unrouted,
   shuffle,
 } from "@/test/intake/fixture";
-import { deleteProject } from "@/test/projects/lifecycle-fixture";
+import { createProject, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
 
 let f: Awaited<ReturnType<typeof fixture>>;
@@ -281,7 +282,7 @@ for (const repair of [false, true]) {
       expect(copies("main")).toBe(expected);
       expect((await f.list())[0]?.recipients).toEqual([unknown]);
       expect(await (await f.call("GET", "/admin/instance/projects")).text()).toContain(
-        "1 message needs a routing decision.",
+        "1 message is waiting for you to decide where it goes.",
       );
       await f.set("s3_keep_days", 0);
       await f.restart();
@@ -332,3 +333,81 @@ test("late signed Bcc after a sweep still checks who owned the address at receip
   await f.restart();
   expect(f.s3.calls).not.toContain(remove);
 });
+
+for (const rollback of [true, false]) {
+  test(
+    "discarding a moved Cc cannot delete the only copy after a failed repair of " +
+      (rollback ? "a rolled-back mailbox" : "a missing raw file"),
+    async () => {
+      const root = f.live.dataDir;
+      const before = join(root, "before");
+      const main = f.project();
+      if (rollback) {
+        main.db.run("VACUUM INTO ?", [before]);
+      }
+      main.db.close();
+      await createProject(f.live, { slug: "beta", name: "Beta", hostname: "beta.example.com" });
+      const raw = message("notice", "Cc: " + unknown + "\r\n");
+      f.s3.put("notice", raw, 80);
+      await f.set("enabled", true);
+      await f.wait(async () => (await keptCount()) === 1);
+      expect(copies("main")).toBe(1);
+      f.clock.advance(minute);
+      const old = await box("alpha");
+      await save("PUT", old, { aliases: [{ address: unknown, display_name: "Receiving" }] });
+      await save("PUT", old, { aliases: [] });
+      await save("POST", boxes("beta"), { address: unknown });
+      const directory = projectDirectory(root, "main");
+      if (!rollback) {
+        const store = f.project();
+        await store.files.discard(readdirSync(join(directory, "inbox")));
+        store.db.close();
+      }
+      await f.restart(() => {
+        if (rollback) {
+          copyFileSync(before, join(directory, PROJECT_DATABASE));
+        }
+        const store = f.project();
+        placeRestoreHold(store.db, f.clock.now().toISOString());
+        store.db.close();
+      });
+      expect(copies("main")).toBe(rollback ? 0 : 1);
+      expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+      await f.wait(async () => !!(await f.list())[0]?.reason);
+      const [row] = await f.list();
+      const logs = await f.live.logs();
+      await f.restart();
+      expect(await f.list()).toEqual([row!]);
+      expect((await f.call("DELETE", unrouted + "/" + row!.id)).status).toBe(204);
+      await f.wait(
+        async () => !f.s3.has("notice") || (await f.live.logs()).includes("stays in S3"),
+      );
+      expect(f.s3.has("notice")).toBe(true);
+      expect(f.s3.calls).not.toContain(remove);
+      expect(row?.recipients).toEqual([unknown]);
+      expect(row?.reason).toContain("ownership changed");
+      expect(row?.reason).toContain("repair failed");
+      expect(row?.reason).toContain("main");
+      expect(logs).toContain("SES notice repair failed");
+      expect(logs).not.toContain(unknown);
+      expect(copies("beta")).toBe(0);
+      await f.restart(() => {
+        const store = f.project();
+        releaseRestoreHold(store.db, holdRecord(store.db)!, f.clock.now().toISOString());
+        store.db.close();
+      });
+      await f.wait(() => !f.s3.has("notice"));
+      expect(copies("main")).toBe(1);
+      expect(copies("beta")).toBe(0);
+      const restored = f.project();
+      try {
+        const thread = restored.unread(1).threads[0]!;
+        const copy = restored.thread(thread.uuid)!.messages[0]!;
+        expect(await new Response(restored.raw(copy.uuid)).text()).toBe(raw);
+      } finally {
+        restored.db.close();
+      }
+    },
+    30_000,
+  );
+}
