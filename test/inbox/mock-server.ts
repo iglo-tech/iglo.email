@@ -412,7 +412,10 @@ function inView(project: StoredProject, thread: StoredThread, view: View | "any"
 /** What a POST to /mock/<action> does. Answers come back as JSON. */
 interface Faults {
   /** The state the next sends reach instead of `sent`, first to last. */
-  sends: Array<{ status: MessageStatus; detail: string } | { refuse: string }>;
+  sends: Array<
+    | { status: MessageStatus; detail: string; refused?: StoredMessage["refused"] }
+    | { refuse: string }
+  >;
   /** API requests whose path contains `path` answer `status` while `times` is above 0. */
   fail: { path: string; status: number; times: number; method?: string } | undefined;
   delay: number;
@@ -737,12 +740,13 @@ export function startMockServer(port = 0) {
   const withoutTaken = (message: UnroutedMessage): Array<UnroutedMessage> => {
     const mailboxes = [...projects.values()].flatMap((project) => project.mailboxes);
     const recipients = message.recipients.filter((recipient) => {
-      const address = recipient.replace(/\+[^@]*@/, "@");
+      // An address with a tag can be a mailbox of its own.
+      const names = new Set([recipient, recipient.replace(/\+[^@]*@/, "@")]);
       return !mailboxes.some(
         (mailbox) =>
-          mailbox.address === address ||
-          mailbox.aliases.some((alias: Alias) => alias.address === address) ||
-          mailbox.catch_all_domain === address.slice(address.lastIndexOf("@") + 1),
+          names.has(mailbox.address) ||
+          mailbox.aliases.some((alias: Alias) => names.has(alias.address)) ||
+          mailbox.catch_all_domain === recipient.slice(recipient.lastIndexOf("@") + 1),
       );
     });
     return recipients.length === 0 ? [] : [{ ...message, recipients }];
@@ -1042,12 +1046,16 @@ export function startMockServer(port = 0) {
           if (bad) {
             throw new Refusal(400, `${bad.address}: this domain can't receive mail`);
           }
-          const outcome = faults.sends.shift() ?? { status: "sent" as const, detail: "" };
+          const outcome: Faults["sends"][number] = faults.sends.shift() ?? {
+            status: "sent",
+            detail: "",
+          };
           if ("refuse" in outcome) {
             throw new Refusal(400, outcome.refuse);
           }
           message.status = outcome.status;
           message.detail = outcome.detail;
+          message.refused = outcome.refused ?? [];
           message.at = new Date().toISOString();
           for (const item of project.messages.values()) {
             if (item.resendDraft === uuid) {

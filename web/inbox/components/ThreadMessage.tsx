@@ -140,7 +140,10 @@ function SendState({
   const people = refused.map((person) => `${person.address}: ${person.reason}`);
   const explain = (...reasons: ReadonlyArray<string>) =>
     [...reasons.filter(Boolean), ...people].join("\n");
-  const lines = explain(detail);
+  // A refusal of the whole message ends with the reply that its recipient has too.
+  const isRepeated =
+    status === "failed" && refused.some(({ reason }) => reason && detail.endsWith(reason));
+  const lines = explain(isRepeated ? "" : detail);
   const texts: Partial<Record<Message["status"], [string, string]>> = {
     failed: ["This message wasn't sent", lines],
     bounced: ["This message didn't reach everyone", lines],
@@ -383,6 +386,19 @@ export function ThreadMessage({
           key={String(hasImages)}
           url={api.documentUrl(slug, message.uuid, hasImages)}
           title={`Message from ${sender}`}
+          whenBlank={
+            message.snippet &&
+            !message.has_virus && (
+              <Notice>
+                <span className="min-w-0 flex-1 self-center">
+                  This message can't be shown here. Its text is in the original.
+                </span>
+                <Button size="sm" className="max-md:h-11" onClick={() => setSourceOpen(true)}>
+                  Show original
+                </Button>
+              </Notice>
+            )
+          }
         />
       </div>
       <AttachmentList

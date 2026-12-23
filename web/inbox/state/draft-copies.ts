@@ -1,6 +1,7 @@
 // What this device keeps of drafts (docs/design/16-inbox.md, section 11): one copy per editor, so two
 // windows on one draft never write or clear each other's text.
 import type { Attachment, DraftFields } from "@/inbox/types";
+import { TOO_BIG } from "@/web/inbox/lib/files";
 import type { NamedFile } from "@/web/inbox/lib/files";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { forget, recall, remember, rememberedKeys, unkeptKeys } from "@/web/inbox/lib/storage";
@@ -71,14 +72,18 @@ export function forgetAllFiles(draft: ItemRef): void {
 }
 
 /** Hands a list to a new draft: all of it, or false and nothing. */
-export function handMissing(draft: ItemRef, files: ReadonlyArray<NamedFile>): boolean {
-  const isKept = files.every(({ id, name, size }) =>
+export function handMissing(
+  draft: ItemRef,
+  files: ReadonlyArray<NamedFile & { readonly reason?: string }>,
+): boolean {
+  const isKept = files.every(({ id, name, size, reason }) =>
     rememberMissing(draft, {
       id,
       name,
       size,
       isUnknown: false,
-      reason: "",
+      // Any other reason was about the old draft.
+      reason: reason === TOO_BIG ? reason : "",
       isUnwanted: false,
     }),
   );

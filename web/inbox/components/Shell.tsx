@@ -26,6 +26,7 @@ import { hasNewRelease } from "@/web/inbox/lib/release";
 import { useCompose } from "@/web/inbox/state/compose";
 import { hasUnsavedWork, saveLeftovers } from "@/web/inbox/state/draft";
 import { useEnableNotifications } from "@/web/inbox/state/notifications";
+import { focusShown, isFocusLost } from "@/web/inbox/state/focus";
 import { focusRow, useShortcuts } from "@/web/inbox/state/shortcuts";
 import { useIsStorageWorking } from "@/web/inbox/state/storage";
 import { useUI } from "@/web/inbox/state/ui";
@@ -302,6 +303,31 @@ function MailScreen() {
       focusRow(`${left.slug}/${left.uuid}`);
     }
   }, [thread]);
+
+  const isWriting = compose !== null;
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!isWriting) {
+      return undefined;
+    }
+    opener.current = isFocusLost() ? null : document.querySelector<HTMLElement>(":focus");
+    return () => {
+      const from = opener.current;
+      opener.current = null;
+      // After the page without the composer is there, which the effect of a new conversation follows.
+      queueMicrotask(() => {
+        if (!isFocusLost()) {
+          return;
+        }
+        if (from?.isConnected) {
+          from.focus({ preventScroll: true });
+        }
+        if (isFocusLost() && !focusShown("[data-answers]")) {
+          focusShown("[data-list-title]");
+        }
+      });
+    };
+  }, [isWriting]);
 
   let panel: ReactNode = null;
   if (thread) {

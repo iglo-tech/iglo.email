@@ -114,7 +114,11 @@ function ImportForm({
         include,
       });
       onStarted(job.uuid);
-      await client.invalidateQueries({ queryKey: keys.imports(slug) });
+      // Shown even if the list doesn't load now, so nobody starts it a second time.
+      client.setQueryData<ReadonlyArray<ImportJob>>(keys.imports(slug), (jobs = []) => [
+        job,
+        ...jobs.filter(({ uuid }) => uuid !== job.uuid),
+      ]);
     } catch (error) {
       setProblem(
         hasStatus(error, 409)
@@ -122,6 +126,8 @@ function ImportForm({
           : errorText(error),
       );
     }
+    // Also after an error: the answer can be lost although the import has started.
+    await client.invalidateQueries({ queryKey: keys.imports(slug) });
     setBusy(false);
   };
 
@@ -230,10 +236,11 @@ function JobCard({
   const client = useQueryClient();
   const toasts = useKumoToastManager();
   const folders = job.folders.filter((folder) => folder.skip_reason === undefined);
-  const processed = folders.reduce((sum, folder) => sum + folder.processed, 0);
-  const isCounted = folders.length > 0 && folders.every((folder) => folder.total !== null);
-  const total = folders.reduce((sum, folder) => sum + (folder.total ?? 0), 0);
   const current = folders.find((folder) => folder.processed < (folder.total ?? Infinity));
+  // By folder, since the server counts each one only when it gets there.
+  const total = current?.total ?? null;
+  const processed =
+    current?.processed ?? folders.reduce((sum, folder) => sum + folder.processed, 0);
   // The server lists the folders once it is signed in to the old account.
   const isSignedIn = job.folders.length > 0;
   const failures = failureLines(job);
@@ -270,12 +277,12 @@ function JobCard({
             <div className="min-w-0 flex-1">
               <Meter
                 label={!isSignedIn ? "Signing in" : (current?.name ?? "Finishing")}
-                value={isCounted ? processed : 0}
-                max={Math.max(1, total)}
+                value={total === null ? 0 : processed}
+                max={Math.max(1, total ?? 0)}
                 customValue={
-                  isCounted
-                    ? `${processed.toLocaleString()} of ${total.toLocaleString()}`
-                    : `${processed.toLocaleString()} so far`
+                  total === null
+                    ? `${processed.toLocaleString()} so far`
+                    : `${processed.toLocaleString()} of ${total.toLocaleString()}`
                 }
               />
             </div>

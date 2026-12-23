@@ -56,11 +56,7 @@ function WaitingMail() {
           {waiting.data.map((message) => (
             <li key={message.id} className="px-4 py-3 text-sm">
               <div className="flex items-baseline justify-between gap-3">
-                <p className="min-w-0 break-words font-medium">
-                  {message.reason === "Retrying"
-                    ? "It couldn't be delivered yet. The server keeps trying."
-                    : message.reason}
-                </p>
+                <p className="min-w-0 break-words font-medium">{waitingText(message.reason)}</p>
                 <time className="shrink-0 text-xs text-kumo-subtle">
                   {messageDate(message.received_at)}
                 </time>
@@ -98,6 +94,22 @@ function WaitingMail() {
       </ConfirmDialog>
     </section>
   );
+}
+
+/** The server's reason, with what became of the message where it doesn't say. */
+function waitingText(reason: string): string {
+  if (reason === "Retrying") {
+    return "It couldn't be delivered yet. The server keeps trying.";
+  }
+  if (reason === "Object missing") {
+    return "It couldn't be delivered: the original is no longer in Amazon S3.";
+  }
+  if (reason.startsWith("Leave Message encryption off")) {
+    return `It couldn't be delivered: the original is encrypted. For new mail: ${reason}`;
+  }
+  return reason.includes("Repair mail from S3")
+    ? `${reason} You find that in the instance's settings, under Inbox.`
+    : reason;
 }
 
 /** The server then delivers only on a retry, and only once a mailbox takes the address. */

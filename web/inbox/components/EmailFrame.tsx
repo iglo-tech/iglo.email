@@ -4,12 +4,15 @@
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { FrameMessage } from "@/inbox/types";
 
 const MAX_HEIGHT = 50_000;
 /** A document that never says its height still gets shown, with a scrollbar of its own. */
 const PATIENCE_MS = 8000;
 const FALLBACK_HEIGHT = 480;
+/** Only the padding of the document (src/inbox/render.ts), by day and by night. */
+const BLANK_HEIGHTS = new Set([0, 1, 2, 32]);
 
 /** The reported height in whole pixels, or null for anything but the message our script sends. */
 export function frameHeight(data: unknown): number | null {
@@ -26,7 +29,16 @@ export function frameHeight(data: unknown): number | null {
  * A message in a document of its own, without our origin: `sandbox` has no `allow-same-origin`, and
  * the server's policy lets only its height script run (docs/design/16-inbox.md, section 9).
  */
-export function EmailFrame({ url, title }: { readonly url: string; readonly title: string }) {
+export function EmailFrame({
+  url,
+  title,
+  whenBlank,
+}: {
+  readonly url: string;
+  readonly title: string;
+  /** Said of a document that takes up no room, whose content is outside it or hidden. */
+  readonly whenBlank: ReactNode;
+}) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number | null>(null);
 
@@ -74,6 +86,7 @@ export function EmailFrame({ url, title }: { readonly url: string; readonly titl
           visibility: height === null ? "hidden" : "visible",
         }}
       />
+      {height !== null && BLANK_HEIGHTS.has(height) && whenBlank}
     </div>
   );
 }

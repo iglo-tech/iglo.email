@@ -22,6 +22,8 @@ interface UIState {
   readonly selected: ReadonlyMap<string, ProjectThread>;
   /** Takes back the last move, for the `z` key. */
   readonly undo: (() => void) | null;
+  /** The row, by `rowKey`, that takes the focus once an undo has put it back. */
+  readonly returning: string | null;
   setSidebar: (open: boolean) => void;
   setHelp: (open: boolean) => void;
   setSignedOut: (isSignedOut: boolean) => void;
@@ -31,6 +33,7 @@ interface UIState {
   toggleSelected: (rows: ReadonlyArray<ProjectThread>, on?: boolean) => void;
   clearSelected: () => void;
   setUndo: (undo: (() => void) | null) => void;
+  setReturning: (key: string | null) => void;
 }
 
 export const useUI = create<UIState>((set) => ({
@@ -42,6 +45,7 @@ export const useUI = create<UIState>((set) => ({
   hasPushEnded: pushHasEnded(),
   selected: new Map(),
   undo: null,
+  returning: null,
   setSidebar: (isSidebarOpen) => set({ isSidebarOpen }),
   setHelp: (isHelpOpen) => set({ isHelpOpen }),
   setSignedOut: (isSignedOut) => set({ isSignedOut }),
@@ -66,4 +70,5 @@ export const useUI = create<UIState>((set) => ({
     }),
   clearSelected: () => set(({ selected }) => (selected.size > 0 ? { selected: new Map() } : {})),
   setUndo: (undo) => set({ undo }),
+  setReturning: (returning) => set({ returning }),
 }));

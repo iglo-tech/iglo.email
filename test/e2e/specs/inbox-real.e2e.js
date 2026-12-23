@@ -314,3 +314,37 @@ test("undelivered mail says why it waits, and what is no longer there is said", 
   await question.getByRole("button", { name: "Delete" }).click();
   await expect(item("unknown")).toHaveCount(0);
 });
+
+for (const colorScheme of ["light", "dark"]) {
+  test.describe(`in ${colorScheme} colors`, () => {
+    test.use({ contextOptions: { colorScheme } });
+
+    test("a message that shows nothing leads to its original", async ({ page, server, signIn }) => {
+      await signIn();
+      const html = (id, body) =>
+        server.mock("deliver", {
+          slug: "main",
+          raw: [
+            "From: Ana <ana@example.net>",
+            "To: team@example.com",
+            `Subject: ${id}`,
+            `Message-ID: <${id}@example.net>`,
+            "MIME-Version: 1.0",
+            "Content-Type: text/html; charset=utf-8",
+            "",
+            body,
+          ].join("\r\n"),
+        });
+      const fixed = await html("fixed", '<div style="position:fixed;top:0">Pinned words</div>');
+      const plain = await html("plain", "<p>One line</p>");
+      const hint = conversation(page).getByText("This message can't be shown here.");
+      await page.goto(`/inbox/main/t/${fixed.thread}`);
+      await expect(hint).toBeVisible();
+      await conversation(page).getByRole("button", { name: "Show original" }).click();
+      await expect(page.getByRole("dialog")).toContainText("Pinned words");
+      await page.goto(`/inbox/main/t/${plain.thread}`);
+      await expect(conversation(page).frameLocator("iframe").getByText("One line")).toBeVisible();
+      await expect(hint).toHaveCount(0);
+    });
+  });
+}

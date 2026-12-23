@@ -672,3 +672,56 @@ test("a sent message shows every problem its recipients had", async ({ page, ser
   expect(await detail.evaluate((element) => element.innerText)).toBe(lines.join("\n"));
   await expect(page.getByRole("button", { name: "Send again" })).toHaveCount(0);
 });
+
+test("closing the composer gives the keyboard back", async ({ page }) => {
+  await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await page.keyboard.press("c");
+  await expect(composer(page)).toBeVisible();
+  await expect(composer(page).getByRole("combobox", { name: "To" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(composer(page)).toHaveCount(0);
+  await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
+
+  const compose = page.getByRole("button", { name: "Compose" });
+  await compose.click();
+  await composer(page).getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(composer(page)).toHaveCount(0);
+  await expect(compose).toBeFocused();
+});
+
+test("a reply that is sent or closed leaves the keyboard at the answers", async ({ page }) => {
+  const answers = conversation(page).getByRole("group", { name: "Answer" });
+  const panel = await opens["a reply"](page);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(answers.last()).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(answers.last().getByRole("button", { name: "Reply", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("textbox", { name: "Message" })).toBeFocused();
+  await page.keyboard.type("See you there");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByText("Message sent")).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(answers.last()).toBeFocused();
+});
+
+test("a message refused for its only recipient gives the reason once", async ({ page, server }) => {
+  const reason = "550 no such user";
+  await server.mock("nextSends", [
+    {
+      status: "failed",
+      detail: `The mail server refused the message: ${reason}`,
+      refused: [{ address: "ida@fjord.example", reason }],
+    },
+  ]);
+  const panel = await startMessage(page, "Refused");
+  await panel.getByRole("button", { name: "Send" }).click();
+  const notice = conversation(page).getByText(`ida@fjord.example: ${reason}`);
+  await expect(conversation(page).getByText("This message wasn't sent")).toBeVisible();
+  await expect(notice).toHaveText(`ida@fjord.example: ${reason}`);
+  await expect(conversation(page).getByText("refused the message")).toHaveCount(0);
+});
