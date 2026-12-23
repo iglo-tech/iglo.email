@@ -86,6 +86,7 @@ export function intakeLoops(options: {
   store: IntakeStore;
   parser: ParserSlot;
   projects: () => Array<RoutedInbox>;
+  projectDeleted: (slug: string) => boolean;
   active: () => boolean;
   settings: () => Settings;
   storage: () => Transport;
@@ -105,11 +106,29 @@ export function intakeLoops(options: {
     });
   }
 
+  function changedSince(since: string) {
+    const changed = new Set(store.retiredSince(since));
+    for (const project of projects()) {
+      for (const digest of project.addressChanges(since)) {
+        changed.add(digest);
+      }
+    }
+    const touched = (key: string) => changed.has(Bun.SHA256.hash(key, "hex"));
+    return (address: string, target: NonNullable<ReturnType<typeof destination>>) =>
+      changed.size > 0 &&
+      (touched(address) ||
+        touched(target.address) ||
+        (target.catchAll && touched(address.slice(address.lastIndexOf("@") + 1))));
+  }
+
   async function groupRecipients(
     check: () => void,
     envelope: Array<string>,
     visible: Array<string>,
+    review: Set<string>,
+    since?: string,
   ) {
+    const changed = since && changedSince(since);
     const find = lookup(projects(), envelope.length + visible.length);
     const groups = new Map<string, { first: string; addresses: Set<string> }>();
     // Envelope recipients remain due even without a match. Only local visible addresses join them.
@@ -125,6 +144,12 @@ export function intakeLoops(options: {
         continue;
       }
       required.add(address);
+      if (changed && changed(address, target)) {
+        review.add(address);
+      }
+      if (review.has(address)) {
+        continue;
+      }
       const group = groups.get(target.mailbox);
       if (group) {
         group.addresses.add(address);
@@ -135,7 +160,7 @@ export function intakeLoops(options: {
     return { groups, remaining: [...required] };
   }
 
-  async function deliver(row: Row, raw: Uint8Array, repair?: Repair) {
+  async function deliver(row: Row, raw: Uint8Array, repair?: Repair, manual = false) {
     const version = configuration;
     const check = () => {
       if (!active() || version !== configuration || !store.current(row)) {
@@ -170,11 +195,16 @@ export function intakeLoops(options: {
       }
     }
     const required = repair ? route.envelope : route.remaining;
+    const since = !manual && !repair && route.checkOwnership ? row.received_at : undefined;
+    const review = new Set(manual ? [] : route.review);
     const { groups, remaining } = await groupRecipients(
       check,
       expiry ? [] : required.filter((a) => !served.has(a)),
       visible,
+      review,
+      since,
     );
+    route.review = [...review];
     route.remaining = repair ? [] : remaining;
     const copies = new Map(route.copies.map((copy) => [copy.mailbox, copy]));
     const signed = row.source === "sns" ? new Set(route.envelope) : null;
@@ -197,6 +227,10 @@ export function intakeLoops(options: {
       const prior = copies.get(mailbox);
       let copy = prior;
       const project = prior ? projects().find((p) => p.slug === prior.project) : target?.project;
+      if (!project && prior && options.projectDeleted(prior.project)) {
+        repair?.record("skipped", "Project deleted.");
+        continue;
+      }
       if (!project || (group && target?.mailbox !== mailbox)) {
         if (repair) {
           repair.record("failed", project ? "Recipient changed." : "Project unavailable.");
@@ -230,6 +264,9 @@ export function intakeLoops(options: {
               verdicts,
               beforeCommit() {
                 check();
+                if (group && target && since && changedSince(since)(group.first, target)) {
+                  throw new Error("Address ownership changed");
+                }
                 if (group && destination(projects(), group.first)?.mailbox !== mailbox) {
                   throw new Error("Recipient changed");
                 }
@@ -240,7 +277,7 @@ export function intakeLoops(options: {
             });
             message = delivery.message;
             if (repair) {
-              if (existing) {
+              if (existing && existing === copy?.message) {
                 repair.repaired++;
               } else {
                 repair.delivered++;
@@ -310,7 +347,9 @@ export function intakeLoops(options: {
     if (route.remaining.length || !route.copies.length) {
       headers ??= await readHeaders(raw);
       if (store.current(row)) {
-        const ready = route.remaining.some(lookup(projects(), route.remaining.length));
+        const ready = route.remaining
+          .filter((a) => !review.has(a))
+          .some(lookup(projects(), route.remaining.length));
         store.hold(row, route, headers.from, headers.subject, ready);
       }
       return false;
@@ -351,10 +390,13 @@ export function intakeLoops(options: {
         continue;
       }
       const project = live.find((p) => p.slug === copy.project);
-      if (
-        !project ||
-        project.copyState(copy.mailbox, route.hash, copy.message).kind === "missing"
-      ) {
+      if (!project) {
+        if (options.projectDeleted(copy.project)) {
+          continue;
+        }
+        throw new Error("Project unavailable");
+      }
+      if (project.copyState(copy.mailbox, route.hash, copy.message).kind === "missing") {
         return true;
       }
     }
@@ -364,6 +406,13 @@ export function intakeLoops(options: {
   async function repairCopies(row: Row) {
     const report = new Repair();
     const version = configuration;
+    const { copies } = routing(row);
+    if (copies.length && copies.every((copy) => options.projectDeleted(copy.project))) {
+      for (const _copy of copies) {
+        report.record("skipped", "Project deleted.");
+      }
+      return report;
+    }
     let reason = "Could not read the original from S3. Check the connection.";
     try {
       const raw = await transport(row).read(row.object_key);
@@ -393,8 +442,9 @@ export function intakeLoops(options: {
         return true;
       }
       if (row.state === "unrouted") {
-        const { remaining } = routing(row);
-        if (remaining.some(lookup(projects(), remaining.length))) {
+        const { remaining, review } = routing(row);
+        const blocked = new Set(manual ? [] : review);
+        if (remaining.filter((a) => !blocked.has(a)).some(lookup(projects(), remaining.length))) {
           store.matched(row);
         } else if (!manual && remaining.length) {
           store.park(row);
@@ -410,7 +460,7 @@ export function intakeLoops(options: {
           store.missing(row);
           return false;
         }
-        const result = await deliver(row, raw);
+        const result = await deliver(row, raw, undefined, manual);
         if (result === null) {
           if (store.current(row)) {
             store.matched(row);

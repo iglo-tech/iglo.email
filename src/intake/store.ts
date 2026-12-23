@@ -28,6 +28,8 @@ export interface Row {
   subject: string;
 }
 interface Routing {
+  checkOwnership: boolean;
+  review: Array<string>;
   remaining: Array<string>;
   envelope: Array<string>;
   copies: Array<{
@@ -72,6 +74,8 @@ export function routing(row: Row): Routing {
     throw new Error("Invalid intake recipients");
   }
   return {
+    checkOwnership: "checkOwnership" in value && value.checkOwnership === true,
+    review: "review" in value && strings(value.review) ? value.review : [],
     copies: value.copies,
     envelope: value.envelope,
     hash: "hash" in value && typeof value.hash === "string" ? value.hash : undefined,
@@ -82,6 +86,8 @@ function signedEnvelope(route: Routing, addresses: Array<string>) {
   const served = new Set(route.copies.flatMap((copy) => copy.served));
   route.remaining = addresses.filter((address) => !served.has(address));
   route.envelope = addresses;
+  const wanted = new Set(route.remaining);
+  route.review = route.review.filter((a) => wanted.has(a));
 }
 export function storedVerdicts(row: Row) {
   const value: unknown = JSON.parse(row.verdicts_json);
@@ -112,6 +118,8 @@ export function intakeStore(
 ) {
   const at = () => clock.now().toISOString();
   let nextReminder = 0;
+  // A draining project has already left routing but can still be registered.
+  const retiring = new Map<string, Array<string>>();
   const cutoff = () => new Date(clock.now().getTime() - 10 * minute).toISOString();
   const waiting =
     "(state='failed' OR (state='pending' AND (received_at<=? OR error<>'' OR attempts>1)))";
@@ -142,6 +150,40 @@ export function intakeStore(
   }
   return {
     counts,
+    retiring(slug: string, digests: Array<string>) {
+      retiring.set(slug, digests);
+    },
+    retireAddresses(slug: string) {
+      const digests = retiring.get(slug);
+      if (!digests?.length) {
+        retiring.delete(slug);
+        return;
+      }
+      const now = at();
+      writeTransaction(db, () => {
+        for (const digest of digests) {
+          db.run("INSERT OR REPLACE INTO inbox_retired_addresses(digest,changed_at) VALUES(?,?)", [
+            digest,
+            now,
+          ]);
+        }
+      });
+      retiring.delete(slug);
+    },
+    retiredSince(since: string) {
+      const digests = db
+        .query<{ digest: string }, [string]>(
+          "SELECT digest FROM inbox_retired_addresses WHERE changed_at>=?",
+        )
+        .all(since)
+        .map((row) => row.digest);
+      for (const pending of retiring.values()) {
+        for (const digest of pending) {
+          digests.push(digest);
+        }
+      }
+      return digests;
+    },
     encrypted(bucket: string, prefix: string) {
       return !!db
         .query(
@@ -162,6 +204,7 @@ export function intakeStore(
           notice.bucket,
           notice.key,
           JSON.stringify({
+            checkOwnership: source === "sweep",
             remaining: notice.recipients,
             envelope: notice.recipients,
             copies: [],
@@ -336,6 +379,7 @@ export function intakeStore(
       return result && result.current;
     },
     hold(row: Row, route: Routing, from: Address, subject: string, ready: boolean) {
+      route.checkOwnership = false;
       db.run(
         `UPDATE inbox_intake SET state=?,recipients_json=?,from_address=?,from_name=?,subject=?,attempts=0,
         lease_until=NULL,error='',next_attempt_at=?,updated_at=? WHERE id=?`,
@@ -457,13 +501,23 @@ export function intakeStore(
         (?=0 OR (received_at,id)<(SELECT received_at,id FROM inbox_intake WHERE id=?))
         ORDER BY received_at DESC,id DESC LIMIT 100`)
         .all(before, before)
-        .map((row) => ({
-          id: Number(row.id),
-          from: { name: row.from_name, address: row.from_address },
-          subject: row.subject,
-          recipients: routing(row).remaining,
-          received_at: row.received_at,
-        }));
+        .map((row) => {
+          const { remaining, review } = routing(row);
+          const item = {
+            id: Number(row.id),
+            from: { name: row.from_name, address: row.from_address },
+            subject: row.subject,
+            recipients: remaining,
+            received_at: row.received_at,
+          };
+          return review.length
+            ? {
+                ...item,
+                reason:
+                  "Address ownership changed after this message arrived. Check the recipients before retrying.",
+              }
+            : item;
+        });
     },
     discard(id: bigint, matches: (addresses: Array<string>) => boolean) {
       const now = at();
@@ -475,7 +529,9 @@ export function intakeStore(
       if (!row) {
         return false;
       }
-      if (matches(routing(row).remaining)) {
+      const route = routing(row);
+      const review = new Set(route.review);
+      if (matches(route.remaining.filter((a) => !review.has(a)))) {
         this.matched(row);
         return false;
       }
@@ -516,7 +572,7 @@ export function intakeStore(
     finishRepair(row: Row, result: { failed: number; reasons: Array<string> }) {
       const status = result.failed ? "failed" : "complete";
       const changed = db.run(
-        `UPDATE inbox_intake SET repair=?,lease_until=NULL,attempts=0
+        `UPDATE inbox_intake SET repair=?,lease_until=NULL,attempts=0,error=''
         WHERE id=? AND source=? AND state='kept' AND repair='queued'`,
         [JSON.stringify({ status, ...result }), row.id, row.source],
       ).changes;
@@ -579,7 +635,7 @@ export function intakeStore(
         }
         const overdue = db
           .query<{ ses_id: string }, [string]>(
-            "SELECT ses_id FROM inbox_intake WHERE state='kept' AND error<>'' AND updated_at<=? ORDER BY updated_at,id LIMIT 1",
+            "SELECT ses_id FROM inbox_intake WHERE state='kept' AND repair!='queued' AND error<>'' AND updated_at<=? ORDER BY updated_at,id LIMIT 1",
           )
           .get(new Date(Math.max(0, now - days * day)).toISOString());
         if (overdue) {

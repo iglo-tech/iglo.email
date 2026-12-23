@@ -26,6 +26,7 @@ export function createIntake({
   auth,
   settings,
   projects,
+  projectDeleted,
   sns,
   endpoint,
   parser,
@@ -36,6 +37,7 @@ export function createIntake({
   auth: InstanceAuth;
   settings: InstanceSettingsReader;
   projects: () => Array<RoutedInbox>;
+  projectDeleted: (slug: string) => boolean;
   sns: SnsClient;
   endpoint: string | undefined;
   parser: ParserSlot;
@@ -64,6 +66,7 @@ export function createIntake({
     app,
     store,
     projects,
+    projectDeleted,
     settings: () => settings.read(),
     storage: client,
     parser,
@@ -199,6 +202,8 @@ export function createIntake({
       enabled() || new URL(request.url).pathname === check
         ? router.handle(app, request, peer)
         : Promise.resolve(new Response(null, { status: 404 })),
+    retiring: (slug: string, digests: Array<string>) => store.retiring(slug, digests),
+    retireAddresses: (slug: string) => store.retireAddresses(slug),
     addressesChanged: () => loops.addressesChanged(),
     counts: store.counts,
     start(onFail: (error: unknown) => void) {

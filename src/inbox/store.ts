@@ -279,6 +279,36 @@ export class InboxStore {
       this.mailbox(row),
     );
   }
+  addressChanges(since: string) {
+    return this.all<{ digest: string }>(
+      "SELECT digest FROM inbox_address_changes WHERE changed_at>=?",
+      since,
+    ).map((row) => row.digest);
+  }
+  private recordOwnership(old: Box | null, addresses: Array<string>, domain: string | null) {
+    const before = new Set(
+      old
+        ? this.all<{ address: string }>(
+            "SELECT address FROM inbox_addresses WHERE mailbox_id=?",
+            old.id,
+          ).map((row) => row.address)
+        : [],
+    );
+    if (old?.catch_all_domain) {
+      before.add(old.catch_all_domain);
+    }
+    const after = new Set(addresses);
+    if (domain) {
+      after.add(domain);
+    }
+    const now = this.now();
+    for (const key of before.symmetricDifference(after)) {
+      this.db.run("INSERT OR REPLACE INTO inbox_address_changes(digest,changed_at) VALUES(?,?)", [
+        Bun.SHA256.hash(key, "hex"),
+        now,
+      ]);
+    }
+  }
   saveMailbox(input: MailboxInput, uuid?: string) {
     return writeTransaction(this.db, () => {
       const old = uuid ? this.box(uuid) : null;
@@ -342,6 +372,11 @@ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uuid) DO UPDATE SET display_name=excluded.di
         ),
         "inbox row",
       );
+      this.recordOwnership(
+        old,
+        entries.map((a) => a.address),
+        domain,
+      );
       this.db.run("DELETE FROM inbox_addresses WHERE mailbox_id=?", [box.id]);
       for (const a of entries) {
         this.db.run(
@@ -365,6 +400,7 @@ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uuid) DO UPDATE SET display_name=excluded.di
         throw new HttpError(409, "Mailbox in use");
       }
       const names = this.filenames("mailbox_id", box.id);
+      this.recordOwnership(box, [], null);
       this.db.run("DELETE FROM inbox_mailboxes WHERE id=?", [box.id]);
       return names;
     });

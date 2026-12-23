@@ -31,6 +31,7 @@ export async function createProjectInbox(
     },
     copyState: (mailbox: string, digest: string, expected?: string) =>
       store.copyState(mailbox, digest, expected),
+    addressChanges: (since: string) => store.addressChanges(since),
     mailboxLookup: () => store.mailboxLookup(),
     mailboxFor: (address: string) => store.mailboxFor(address),
     hasDomain: (domain: string) => store.hasDomain(domain),
@@ -57,7 +58,7 @@ export async function createProjectInbox(
 export type ProjectInbox = Awaited<ReturnType<typeof createProjectInbox>>;
 export type RoutedInbox = Pick<
   ProjectInbox,
-  "mailboxFor" | "mailboxLookup" | "deliver" | "unread" | "copyState"
+  "mailboxFor" | "mailboxLookup" | "deliver" | "unread" | "copyState" | "addressChanges"
 > & {
   slug: string;
   name: string;

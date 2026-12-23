@@ -13,6 +13,10 @@ CREATE INDEX IF NOT EXISTS inbox_done ON inbox_intake(updated_at) WHERE state='d
 CREATE INDEX IF NOT EXISTS inbox_repair_due ON inbox_intake(next_attempt_at,id) WHERE state='kept' AND repair='queued';
 CREATE INDEX IF NOT EXISTS inbox_expire_kept ON inbox_intake(updated_at,id) WHERE state='kept';
 CREATE INDEX IF NOT EXISTS inbox_kept ON inbox_intake(id) WHERE state='kept';
+CREATE TABLE IF NOT EXISTS inbox_retired_addresses (
+ digest TEXT PRIMARY KEY, changed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_retired_at ON inbox_retired_addresses(changed_at);
 CREATE TABLE IF NOT EXISTS inbox_sweep_failure (
  id INTEGER PRIMARY KEY CHECK(id=1), since TEXT NOT NULL, remind_at TEXT NOT NULL
 );

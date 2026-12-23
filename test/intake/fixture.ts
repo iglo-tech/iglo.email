@@ -167,22 +167,25 @@ async function fakeS3(clock: TestClock) {
 }
 
 export async function fixture(enabled = true) {
+  const provisioned = new TestClock();
   const clock = new TestClock();
+  clock.advance(3 * 1440 * minute);
   const s3 = await fakeS3(clock);
   const sns = network();
   const transports = { inboxEndpoint: s3.endpoint, snsFetch: sns.fetch };
   let live = await openLifecycle(clock, { transports });
   const dataDir = live.dataDir;
   await createProject(live, { slug: "alpha", name: "Alpha", hostname: "alpha.example.com" });
-  const project = (slug = "main") => {
+  const project = (slug = "main", at = clock) => {
     const dir = projectDirectory(dataDir, slug);
     const db = openDatabase(dir);
-    return new InboxStore(db, dir, clock);
+    return new InboxStore(db, dir, at);
   };
-  const main = project();
+  // The receiving addresses predate the aged objects used to exercise sweeps.
+  const main = project("main", provisioned);
   main.saveMailbox({ address: team, catch_all_domain: "example.com" });
   main.db.close();
-  const alpha = project("alpha");
+  const alpha = project("alpha", provisioned);
   alpha.saveMailbox({
     address: other,
     aliases: [{ address: "alias@example.com", display_name: "Alias" }],

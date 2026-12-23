@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS inbox_addresses (
  display_name TEXT NOT NULL, is_alias INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_aliases ON inbox_addresses(mailbox_id,address);
+CREATE TABLE IF NOT EXISTS inbox_address_changes (
+ digest TEXT PRIMARY KEY, changed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_changed_at ON inbox_address_changes(changed_at);
 CREATE TABLE IF NOT EXISTS inbox_threads (
  id INTEGER PRIMARY KEY, uuid TEXT UNIQUE NOT NULL, mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE,
  subject TEXT NOT NULL, normalized_subject TEXT NOT NULL, snippet TEXT NOT NULL DEFAULT '',

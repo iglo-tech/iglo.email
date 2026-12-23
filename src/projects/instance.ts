@@ -351,6 +351,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         mailboxFor,
         mailboxLookup,
         copyState,
+        addressChanges: entry.project.inbox.addressChanges,
         unread,
         deliver: (raw, meta) =>
           counted(entry, () => {
@@ -682,6 +683,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       if (index === -1) {
         return null;
       }
+      intake?.retiring(
+        slug,
+        must(entries[index], "project entry").project.inbox.addressChanges(""),
+      );
       const entry = must(entries.splice(index, 1)[0], "project entry");
       entry.removed = true;
       busy.add(slug);
@@ -721,6 +726,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       }
       if (!state.unregistered) {
         // Its queued notifications first: both can be done again if the step stops part way.
+        intake?.retireAddresses(slug);
         push?.forget(slug);
         registered.remove(slug);
         state.unregistered = true;
@@ -911,6 +917,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   });
   const intakeService = (intake = createIntake({
     ...shared,
+    projectDeleted: (slug) => !registered.list().some((record) => record.slug === slug),
     sns: snsClient,
     attention,
     limit: sesLimit,

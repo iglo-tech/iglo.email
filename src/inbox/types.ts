@@ -344,7 +344,8 @@ export interface UnroutedMessage {
   readonly id: number;
   readonly from: Address;
   readonly subject: string;
-  /** Only the recipients no mailbox takes. */
+  readonly reason?: string;
+  /** Recipients without a mailbox or awaiting operator review. */
   readonly recipients: ReadonlyArray<string>;
   readonly received_at: string;
 }

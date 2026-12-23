@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { projectDirectory, INSTANCE_DATABASE, PROJECT_DATABASE } from "@/projects/layout";
 import { placeRestoreHold } from "@/settings/hold";
 import { fixture, minute, message, other, team, unknown, unrouted } from "@/test/intake/fixture";
-import { PRIMARY } from "@/test/projects/lifecycle-fixture";
+import { PRIMARY, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { request } from "@/test/projects/fixture";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import { readJson } from "@/test/read-body";
@@ -411,6 +411,9 @@ test("repair survives a restart and gives newly arrived mail priority", async ()
     async () => (await list()).filter((row) => row.repair?.status === "complete").length === 2,
   );
   expect(f.s3.has("busy")).toBe(true);
+  f.s3.errors.set("DELETE inbound/busy", "AccessDenied");
+  await f.set("s3_keep_days", 0);
+  await f.wait(async () => (await f.live.logs()).includes("SES busy could not be deleted"));
 });
 
 for (const during of ["before repair", "during fetch", "during file writes"]) {
@@ -753,4 +756,25 @@ test("denied removal of an expired original gets daily attention without countin
       ).json(),
     ).toMatchObject({ data: { kept: 1, waiting: 0 } });
   }
+});
+
+test("deleted projects need no recovery read and do not hold other projects' originals", async () => {
+  for (const id of ["gone", "shared"]) {
+    f.s3.put(id);
+    expect(await f.notify(id, id === "gone" ? [other] : [other, team])).toBe(200);
+  }
+  await count(2);
+  expect((await deleteProject(f.live, "alpha")).status).toBe(200);
+  await f.restart();
+  f.s3.calls.length = 0;
+  expect(await repair()).toMatchObject({ skipped: 2, failed: 0, repaired: 1, delivered: 0 });
+  expect((await list()).every((row) => row.repair?.reasons.includes("Project deleted."))).toBe(
+    true,
+  );
+  expect(f.s3.calls.filter((c) => c.startsWith("GET "))).toEqual(["GET inbound/shared"]);
+  f.s3.calls.length = 0;
+  f.clock.advance(31 * day);
+  await f.wait(() => !f.s3.has("gone") && !f.s3.has("shared"));
+  expect(f.s3.calls.filter((c) => c.startsWith("GET "))).toEqual([]);
+  expect(f.live.instance.inboxes()[0]?.unread(0).unread).toBe(1);
 });

@@ -195,7 +195,7 @@ The sweep runs on startup, after inbox configuration changes and every five minu
 - A signed notice can arrive too late to stop an S3 delete already in flight. If a retained object disappears during that race, the newly pending recipient generates a missing-object warning. Once deletion is complete, a late notice cannot recover a missed Bcc copy.
 - When the notice never arrives and the SES trace names only one recipient, stray quotes in To or Cc can hide another recipient or make a display name look like an address.
 - Unrouted mail waits for a gap when live mail is continuously due.
-- A crash between the project commit and the intake record leaves the address pending. If it moves to another project before restart, replay uses the current owner. In a SIGKILL test with a moved alias both projects got a copy. Check other ownership changes for missed or unintended copies.
+- A crash between the project commit and the intake record leaves the address pending. For a live signed notice, replay uses the current owner if the address moves before restart. In a SIGKILL test with a moved alias both projects got a copy. Check other ownership changes for missed or unintended copies.
 - If every address in a mailbox group moves or is removed after such a crash and before replay, the old owner's copy stays stored and unread but its notification is never sent.
 
 ### As built (B192i, D211)
@@ -204,15 +204,25 @@ For the first few weeks set **Days to keep delivered mail in S3** to 30. Then se
 
 The final project delivery and its push record leave the intake row in `kept` with its envelope, served addresses, copy UUIDs, verdicts and source digest. The instance summary and Projects page count these originals separately. The sweep skips known keys. A signed receipt arriving after a sweep can still add a missed Bcc recipient before deletion is claimed. Even when it adds nobody, the signed envelope and verdicts replace the sweep evidence without extending retention. Restoring an instance database from before receipt loses the signed envelope. The sweep processes originals without rows again. In each mailbox it accepts either replay key for the same raw SHA-256, including a signed rejection whose policy the sweep cannot see. A separate signed delivery still follows section 3.
 
+When a sweep discovers an object without an intake row, it compares S3’s modification time with the last ownership changes for each matched address, alias, tagged base or catch-all domain. Projects record a digest and timestamp when a route is added or removed. These records survive mailbox deletion. Before a project leaves routing, the instance retains its address digests with the retirement time. Editing a display name leaves ownership unchanged.
+
+An address that changed hands at or after the object's timestamp stays in `unrouted` with a reason, even across restarts. Other recipients can receive their copies. The operator checks the address and retries to deliver to its current owner, or discards the original. Ordinary unrouted mail still resumes when its missing address is added.
+
 Even if a signed receipt leaves no addresses to deliver, intake commits the finished row before cleanup. In both `delivered` and `kept`, `updated_at` is the time of the final delivery commit. Immediately before deletion, intake checks the committed state, the current keep period and the wanted copies. This includes retries at zero days and after a project restore. A shorter period releases older originals, including all of them at 0. Repair and failed deletes leave this time unchanged. The usual deletion backoff applies. Successful cleanup clears recipients, copy identifiers, digest and verdicts. Explicit discard bypasses retention.
 
 An instance operator can queue repair of one or all retained originals through the [instance API](07-api-and-ui.md). The request returns immediately. The intake row holds the request and its eventual result. The normal loop processes one object at a time, gives new deliveries priority and resumes interrupted work on restart. The kept list reports the result per SES id, including reasons for failures and skips. The instance log also names failed repairs.
 
 Repair checks the source digest and finds the copy in the original mailbox even if a signed verdict has since changed. A second object with the same message identity and different bytes is skipped. A parser failure still permits raw file recovery and preserves previously readable bodies and attachments. The project commits replacement source, bodies, headers, search text and attachments together after new files are durable, then removes obsolete files. A concurrent backup can retry its snapshot. The thread, replies, folder, read and star state survive. Delivery and repair share recipient grouping and recheck the envelope immediately before each project commit. A repair interrupted by a signed receipt restarts that object against the signed envelope. Only a sweep without a signed receipt can supply a previously missed local To or Cc copy. Already served addresses never follow a moved alias. Re-ingest sends no push and skips permanently deleted copies. A failed operation can be repeated.
 
-Both repair and expiry check each original mailbox. A deleted mailbox or a remembered deletion needs no replacement. A missing copy without a deletion record, for example after restoring just one project, is delivered again without a push. Expiry reads S3 only when recovery is needed. A failed recovery keeps the original and retries with backoff. If both databases were rolled back beyond a deletion, neither can remember it.
+Both repair and expiry check each original mailbox. A deleted mailbox, a project removed from the registry or a remembered deletion needs no replacement. A temporarily unavailable project still blocks deletion. A missing copy without a deletion record, for example after restoring just one project, is delivered again without a push. Expiry reads S3 only when recovery is needed. A failed recovery keeps the original and retries with backoff.
 
 A daily warning after seven days includes pending, unrouted, failed and overdue immediate deletes. Kept mail is excluded. Failed cleanup of expired originals has its own daily reminder. If a listing fails, the instance records the start of the outage across restarts. After seven days without a complete listing it warns daily that unseen originals may expire. A successful listing clears that warning. The instance cannot name keys it has never seen or detect mail delivered to another prefix that it can successfully list as empty.
+
+#### Backup restore limits
+
+- A project snapshot from before a mailbox existed looks like a deleted mailbox. Recreating its address creates a new mailbox and does not restore the old copy.
+- A project snapshot from before a permanent deletion loses that deletion record. Mail deleted after the backup can return from S3.
+- When all databases predate a message, the sweep cannot recover a recipient named only in the signed envelope.
 
 ## 5. Threading and Message-IDs
 

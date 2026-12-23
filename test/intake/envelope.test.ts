@@ -3,7 +3,17 @@ import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
-import { fixture, message, minute, other, prefix, team, unknown } from "@/test/intake/fixture";
+import {
+  fixture,
+  message,
+  minute,
+  other,
+  prefix,
+  team,
+  unknown,
+  unrouted,
+} from "@/test/intake/fixture";
+import { deleteProject } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
 
 let f: Awaited<ReturnType<typeof fixture>>;
@@ -338,3 +348,133 @@ for (let seed = 1; seed <= 12; seed++) {
     30_000,
   );
 }
+
+const changes = [
+  "move alias",
+  "recreate mailbox",
+  "fall through",
+  "delete project",
+  "new catch-all",
+  "new address",
+];
+for (const [index, change] of changes.entries()) {
+  const seed = index + 13;
+  const order = shuffle(
+    ["restore instance", "change", "restart", "expiry", "sweep"],
+    Math.imul(seed, 2_654_435_761),
+  );
+  // Restoring a registry that still points to a deleted project's directory cannot boot.
+  if (change === "delete project" && order.indexOf("change") < order.indexOf("restore instance")) {
+    order.reverse();
+  }
+  test(
+    "intake safety seed " + seed + " — " + change + " — " + order.join(", "),
+    async () => {
+      const alias = "alias@example.com";
+      const recipient =
+        change === "move alias"
+          ? "alias+tag@example.com"
+          : change.startsWith("new")
+            ? unknown
+            : other;
+      const raw = message("notice").replace(team, recipient);
+      const root = f.live.dataDir;
+      const before = join(root, "instance-before");
+      await f.set("enabled", true);
+      const db = f.instanceDb();
+      db.run("VACUUM INTO ?", [before]);
+      db.close();
+      if (!change.startsWith("new")) {
+        f.s3.put("notice", raw);
+        expect(await f.notify("notice", [recipient])).toBe(200);
+        await f.wait(async () => (await keptCount()) === 1);
+        expect(copies("alpha")).toHaveLength(1);
+      }
+      f.s3.errors.set(remove, "AccessDenied");
+      f.clock.advance(minute);
+      for (const action of order) {
+        if (action === "change") {
+          if (change === "delete project") {
+            expect((await deleteProject(f.live, "alpha")).status).toBe(200);
+          } else {
+            const alpha = f.project("alpha");
+            const main = f.project("main");
+            try {
+              const box = alpha.mailboxes()[0]!.uuid;
+              if (change === "move alias") {
+                alpha.saveMailbox({ aliases: [] }, box);
+                main.saveMailbox(
+                  { aliases: [{ address: alias, display_name: "Alias" }] },
+                  main.mailboxes()[0]!.uuid,
+                );
+              } else if (change === "new catch-all") {
+                main.saveMailbox({
+                  address: "receiving@example.org",
+                  catch_all_domain: "example.org",
+                });
+              } else if (change === "new address") {
+                main.saveMailbox({ address: recipient });
+              } else {
+                await alpha.deleteMailbox(box, true);
+                if (change === "recreate mailbox") {
+                  main.saveMailbox({ address: recipient });
+                }
+              }
+            } finally {
+              alpha.db.close();
+              main.db.close();
+            }
+          }
+        } else if (action === "restore instance") {
+          await f.restart(() => copyFileSync(before, join(root, INSTANCE_DATABASE)));
+        } else if (action === "restart") {
+          await f.restart();
+        } else if (action === "expiry") {
+          await f.set("s3_keep_days", 0);
+        } else {
+          f.clock.advance(6 * minute);
+        }
+        expect(copies("main")).toHaveLength(0);
+      }
+      if (change.startsWith("new")) {
+        f.s3.put("notice", raw, 80);
+      }
+      f.s3.errors.clear();
+      f.s3.calls.length = 0;
+      f.clock.advance(80 * minute);
+      await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("notice"));
+      const [row] = await f.list();
+      expect(row).toMatchObject({
+        recipients: [recipient],
+        reason: expect.stringContaining("ownership changed"),
+      });
+      await f.restart();
+      await f.set("s3_keep_days", 0);
+      f.clock.advance(80 * minute);
+      expect(await f.list()).toEqual([row!]);
+      expect(copies("main")).toHaveLength(0);
+      expect(f.s3.calls).not.toContain(remove);
+      const discard = seed % 2 === 0;
+      const response = await f.call(discard ? "DELETE" : "POST", unrouted + "/" + row!.id);
+      expect(response.status).toBe(discard ? 204 : 200);
+      await f.wait(() => !f.s3.has("notice"));
+      expect(copies("main")).toHaveLength(discard ? 0 : 1);
+    },
+    30_000,
+  );
+}
+
+test("a display name edit keeps ownership, adding a missing address to an existing unrouted row still delivers", async () => {
+  const main = f.project();
+  main.saveMailbox({ display_name: "Team" }, main.mailboxes()[0]!.uuid);
+  f.s3.put("notice", message("notice"), 80);
+  f.s3.put("unknown", message("unknown").replace(team, unknown), 80);
+  await f.set("enabled", true);
+  await f.wait(async () => (await keptCount()) === 1 && (await f.list()).length === 1);
+  expect(copies("main")).toHaveLength(1);
+  main.saveMailbox({ address: unknown });
+  main.db.close();
+  await f.restart();
+  await f.wait(async () => (await keptCount()) === 2);
+  expect(copies("main")).toHaveLength(2);
+});
