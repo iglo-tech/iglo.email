@@ -83,6 +83,7 @@ test("a full address is taken as typed, whatever is suggested", async ({ page })
   const panel = composer(page);
   const to = panel.getByRole("combobox", { name: "To" });
   const chip = panel.getByRole("button", { name: /^Remove / });
+  const suggested = page.getByRole("option", { name: /nora@fjordhotel\.example/ });
   const takes = [
     () => page.keyboard.press("Enter"),
     () => page.keyboard.press("Tab"),
@@ -92,14 +93,17 @@ test("a full address is taken as typed, whatever is suggested", async ({ page })
   for (const take of takes) {
     // Also the start of a known address, which is therefore suggested.
     await to.pressSequentially("nora@fjordhotel.ex");
-    await expect(page.getByRole("option", { name: /nora@fjordhotel\.example/ })).toBeVisible();
+    await expect(suggested).toBeVisible();
+    await expect(to).toHaveAttribute("aria-expanded", "true");
     await take();
     await expect(chip).toHaveAccessibleName("Remove nora@fjordhotel.ex");
     await chip.click();
   }
   // Going to the suggestion with the arrows is choosing it.
   await to.pressSequentially("nora@fjordhotel.ex");
-  await expect(page.getByRole("option", { name: /nora@fjordhotel\.example/ })).toBeVisible();
+  await expect(suggested).toBeVisible();
+  // Those for the text before the last letter show too, but can't be chosen.
+  await expect(to).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(chip).toHaveAccessibleName("Remove Nora Lindqvist");
