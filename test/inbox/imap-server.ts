@@ -3,7 +3,8 @@ import type { TLSSocket } from "node:tls";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 
-export function certificate(dir: string) {
+/** `names` are the certificate's further subject names, such as `DNS:mail.example.com`. */
+export function certificate(dir: string, names: ReadonlyArray<string> = []) {
   const key = join(dir, "key.pem"),
     cert = join(dir, "cert.pem");
   const result = Bun.spawnSync([
@@ -18,7 +19,7 @@ export function certificate(dir: string) {
     "-subj",
     "/CN=localhost",
     "-addext",
-    "subjectAltName=DNS:localhost,IP:127.0.0.1",
+    "subjectAltName=" + ["DNS:localhost", "IP:127.0.0.1", ...names].join(","),
     "-keyout",
     key,
     "-out",
