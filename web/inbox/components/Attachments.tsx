@@ -6,8 +6,7 @@
 import { FileIcon, FilePdfIcon, ImageIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import type { Attachment } from "@/inbox/types";
 import { fileSize } from "@/web/inbox/lib/format";
-import type { MissingFile } from "@/web/inbox/state/draft-copies";
-import type { Upload } from "@/web/inbox/state/draft";
+import type { AbsentFile, Upload } from "@/web/inbox/state/draft";
 
 export const isPicture = (file: Attachment): boolean =>
   /^image\/(png|jpe?g|gif|webp|avif)$/.test(file.content_type);
@@ -109,7 +108,7 @@ export function DraftFiles({
 }: {
   readonly files: ReadonlyArray<Attachment>;
   readonly uploads: ReadonlyArray<Upload>;
-  readonly missing: ReadonlyArray<MissingFile>;
+  readonly missing: ReadonlyArray<AbsentFile>;
   /** The draft is being sent or moved. An upload that holds that up can still be given up. */
   readonly isLocked: boolean;
   readonly onRemove: (uuid: string) => void;
@@ -130,10 +129,16 @@ export function DraftFiles({
         </li>
       ))}
       {missing.map((file) => (
-        <li key={file.id} className={`${box} border-kumo-danger`}>
-          <WarningCircleIcon size={16} className="shrink-0 text-kumo-danger" aria-hidden />
+        <li key={file.id} className={`${box} ${file.isUnknown ? "" : "border-kumo-danger"}`}>
+          <WarningCircleIcon
+            size={16}
+            className={`shrink-0 ${file.isUnknown ? "text-kumo-subtle" : "text-kumo-danger"}`}
+            aria-hidden
+          />
           <Name>{file.name}</Name>
-          <span className="shrink-0 text-kumo-danger">Not attached</span>
+          <span className={`shrink-0 ${file.isUnknown ? "text-kumo-subtle" : "text-kumo-danger"}`}>
+            {file.isUnknown ? "Checking…" : "Not attached"}
+          </span>
           {removeButton(file.name, () => onDropMissing(file.id), isLocked)}
         </li>
       ))}

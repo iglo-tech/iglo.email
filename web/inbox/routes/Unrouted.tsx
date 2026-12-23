@@ -68,7 +68,7 @@ function WaitingMail() {
                   className="max-md:h-11"
                   onClick={() => setDoomed(message)}
                 >
-                  Dismiss
+                  {message.dismiss_label}
                 </Button>
               </div>
             </li>

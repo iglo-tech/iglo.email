@@ -25,6 +25,7 @@ import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
 import { replaceSignature } from "@/web/inbox/lib/signature";
 import { isStorageWorking } from "@/web/inbox/lib/storage";
 import { rememberSender } from "@/web/inbox/state/compose";
+import { messageDate } from "@/web/inbox/lib/format";
 import { goneTexts, outcomeOf } from "@/web/inbox/state/outcome";
 import { openDraft } from "@/web/inbox/state/draft";
 import { useIsStorageWorking } from "@/web/inbox/state/storage";
@@ -51,7 +52,7 @@ function titleOf(state: DraftState): string {
 const UNSURE = "We don't know yet if this was sent";
 
 function closedText(
-  { isSaved, isNotSent, lost }: Exclude<Closed, string>,
+  { isSaved, isNotSent, lost, unknown }: Exclude<Closed, string>,
   { save, conflict }: DraftState,
 ) {
   if (lost.length > 0) {
@@ -61,6 +62,13 @@ function closedText(
         ? "The rest of your draft is saved. Open it to attach the file again."
         : "The rest of your draft isn't saved yet.",
       variant: "error" as const,
+    };
+  }
+  if (unknown.length > 0) {
+    return {
+      title: `We don't know yet if this was attached: ${unknown.join(", ")}`,
+      description: "Open the draft when you're connected to see.",
+      variant: "warning" as const,
     };
   }
   if (isSaved) {
@@ -542,7 +550,17 @@ function ComposerForm({
       }))
       .find(({ person }) => person);
 
-  const trySend = () => {
+  const sendWithoutMissing = async () => {
+    // Before the server is asked, so a file that turns up isn't taken for one the writer saw.
+    const seen = session.look();
+    if (await session.goWithoutMissing()) {
+      trySend(seen);
+    } else {
+      refuse();
+    }
+  };
+
+  const trySend = (seen = session.look()) => {
     if (isLocked) {
       return;
     }
@@ -552,7 +570,6 @@ function ComposerForm({
       refuse();
       return;
     }
-    const seen = session.look();
     for (const field of [toField, ccField, bccField]) {
       field.current?.commit();
     }
@@ -631,6 +648,8 @@ function ComposerForm({
     }
   };
 
+  const absent = missing.flatMap((file) => (file.isUnknown ? [] : [file.name]));
+  const unknown = missing.flatMap((file) => (file.isUnknown ? [file.name] : []));
   const shownProblem = problem || state.error || (state.save === "refused" ? state.saveError : "");
   const isEmpty = session.isUntouched() && state.save === "saved";
   const status = isSending
@@ -659,7 +678,7 @@ function ComposerForm({
       loading={isSending}
       disabled={isLocked}
       className={className}
-      onClick={trySend}
+      onClick={() => trySend()}
     >
       {isSending ? "Sending…" : "Send"}
     </Button>
@@ -751,23 +770,34 @@ function ComposerForm({
                 <Banner
                   variant="alert"
                   title={
-                    missing.length === 1
-                      ? "A file is missing from this draft"
-                      : "Files are missing from this draft"
+                    absent.length === 0
+                      ? `We don't know yet if ${unknown.length === 1 ? unknown.join("") : "these files"} ${unknown.length === 1 ? "was" : "were"} attached`
+                      : absent.length === 1
+                        ? "A file is missing from this draft"
+                        : "Files are missing from this draft"
                   }
                   description={
                     <div>
-                      {missing.length === 1
-                        ? `${missing.map((file) => file.name).join("")} isn't attached. Attach it again, or send without it.`
-                        : `These aren't attached: ${missing.map((file) => file.name).join(", ")}. Attach them again, or send without them.`}
-                      <div className="mt-2">
+                      {absent.length === 1 &&
+                        `${absent.join("")} isn't attached. Attach it again, or send without it. `}
+                      {absent.length > 1 &&
+                        `These aren't attached: ${absent.join(", ")}. Attach them again, or send without them. `}
+                      {unknown.length > 0 &&
+                        `The upload got no answer${absent.length > 0 || unknown.length > 1 ? `: ${unknown.join(", ")}` : ""}. We're checking whether the server has it.`}
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {unknown.length > 0 && (
+                          <Button
+                            size="sm"
+                            className="max-md:h-11"
+                            onClick={() => session.lookForFiles()}
+                          >
+                            Check now
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           className="max-md:h-11"
-                          onClick={() => {
-                            session.goWithoutMissing();
-                            trySend();
-                          }}
+                          onClick={() => void sendWithoutMissing()}
                         >
                           {missing.length === 1
                             ? "Send without this file"
@@ -857,7 +887,7 @@ function ComposerForm({
           isLocked={isLocked}
           onRemove={(uuid) => session.removeAttachment(uuid)}
           onDropUpload={(id) => session.dropUpload(id)}
-          onDropMissing={(id) => session.dropMissing(id)}
+          onDropMissing={(id) => void session.dropMissing(id)}
         />
         {quote && (
           <QuotedText
@@ -877,7 +907,11 @@ function ComposerForm({
         )}
       >
         {sendButton("max-md:hidden")}
-        <FormattingToolbar editor={editor} className="min-w-0 flex-1 md:flex-initial">
+        <FormattingToolbar
+          editor={editor}
+          isDisabled={isLocked}
+          className="min-w-0 flex-1 md:flex-initial"
+        >
           <IconButton
             side="top"
             label="Attach files"
@@ -990,7 +1024,7 @@ function ConflictBanner({
   readonly state: DraftState;
   readonly onMoved: (draft: ItemRef) => void;
 }) {
-  const { closeCompose } = usePlace();
+  const { closeCompose, openThread } = usePlace();
   const isStoring = useIsStorageWorking();
   const [isAsking, setAsking] = useState(false);
   const message = state.submitted === "deleted" ? null : state.submitted;
@@ -1008,6 +1042,9 @@ function ConflictBanner({
             {isGone && message && (
               <blockquote className="my-2 border-l-2 border-kumo-line pl-3">
                 <strong className="block">{message.subject || "(no subject)"}</strong>
+                <time className="block" dateTime={message.message_at}>
+                  {messageDate(message.message_at)}
+                </time>
                 {recipientFields.map(({ field, label }) =>
                   field === "to" || message[field].length > 0 ? (
                     <span key={field} className="block">
@@ -1018,9 +1055,15 @@ function ConflictBanner({
               </blockquote>
             )}
             {isGone
-              ? lostFiles.length > 0
-                ? `What you wrote is still here. These files are lost: ${lostFiles.join(", ")}.`
-                : `What you wrote is still here${message ? " and wasn't sent" : ""}. A new draft keeps the text, but not the files.`
+              ? [
+                  "Your text is still here.",
+                  goneTexts(state.submitted).advice,
+                  lostFiles.length > 0
+                    ? `These files are lost: ${lostFiles.join(", ")}.`
+                    : "A new draft keeps the text, but not the files.",
+                ]
+                  .filter(Boolean)
+                  .join(" ")
               : "Below is the other version. Which do you want? The one you don't choose is lost. Attached files stay."}
             {theirs && (
               <blockquote
@@ -1042,6 +1085,17 @@ function ConflictBanner({
             <div className="mt-2 flex flex-wrap gap-2">
               {isGone ? (
                 <>
+                  {message && (
+                    <Button
+                      size="sm"
+                      className="max-md:h-11"
+                      onClick={() =>
+                        openThread({ slug: session.ref.slug, uuid: message.thread_uuid })
+                      }
+                    >
+                      Open that message
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     className="max-md:h-11"

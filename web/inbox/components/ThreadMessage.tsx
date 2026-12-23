@@ -143,7 +143,7 @@ function SendState({
   const lines = explain(detail);
   const texts: Partial<Record<Message["status"], [string, string]>> = {
     failed: ["This message wasn't sent", lines],
-    bounced: ["This message didn't arrive", lines],
+    bounced: ["This message didn't reach everyone", lines],
     unknown: [
       "We don't know if this message was sent",
       explain(

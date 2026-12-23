@@ -186,10 +186,12 @@ function LinkField({ editor, onDone }: { readonly editor: Editor; readonly onDon
 
 export function FormattingToolbar({
   editor,
+  isDisabled = false,
   children,
   className,
 }: {
   readonly editor: Editor;
+  readonly isDisabled?: boolean;
   readonly children?: ReactNode;
   readonly className?: string;
 }) {
@@ -209,7 +211,7 @@ export function FormattingToolbar({
       canRedo: current.can().redo(),
     }),
   });
-  if (isLinking) {
+  if (isLinking && !isDisabled) {
     return (
       <div className={cn("flex items-center px-2", className)}>
         <LinkField editor={editor} onDone={() => setLinking(false)} />
@@ -272,6 +274,7 @@ export function FormattingToolbar({
           icon={tool.icon}
           isActive={tool.on}
           aria-pressed={tool.on}
+          disabled={isDisabled}
           // Keeps the keyboard open and the selection where it is.
           onMouseDown={(event) => event.preventDefault()}
           onClick={tool.run}
@@ -281,14 +284,14 @@ export function FormattingToolbar({
         side="top"
         label="Undo"
         icon={ArrowCounterClockwiseIcon}
-        disabled={!active.canUndo}
+        disabled={isDisabled || !active.canUndo}
         onClick={() => chain().undo().run()}
       />
       <IconButton
         side="top"
         label="Redo"
         icon={ArrowClockwiseIcon}
-        disabled={!active.canRedo}
+        disabled={isDisabled || !active.canRedo}
         onClick={() => chain().redo().run()}
       />
     </div>

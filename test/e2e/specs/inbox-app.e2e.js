@@ -113,9 +113,12 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await expect(first).toHaveCount(0);
 
   // Delivered meanwhile, so there is nothing to dismiss.
-  await server.mock("waiting", []);
+  await page.route("**/waiting/9", async (route) => {
+    await server.mock("waiting", []);
+    return route.fallback();
+  });
   const second = page.getByRole("listitem").filter({ hasText: "late-two" });
-  await second.getByRole("button", { name: "Dismiss" }).click();
+  await second.getByRole("button", { name: "Delete original from S3" }).click();
   await expect(question).toContainText("deleted from Amazon S3 too");
   await question.getByRole("button", { name: "Delete original from S3" }).click();
   await expect(page.getByText("no longer waiting")).toBeVisible();

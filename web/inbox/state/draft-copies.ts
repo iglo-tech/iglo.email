@@ -9,20 +9,28 @@ const MISSING = "iglo-inbox-missing/";
 export const nameOf = (draft: ItemRef) => `${draft.slug}/${draft.uuid}`;
 export const newCopyKey = (draft: ItemRef) => `${PREFIX}${nameOf(draft)}/${crypto.randomUUID()}`;
 
-/** A file that belongs to a draft and isn't attached, until the writer decides about it. */
+/** A file that belongs to a draft and may not be attached, until that is known or decided. */
 export interface MissingFile {
   readonly id: string;
   readonly name: string;
+  readonly size: number;
+  /**
+   * Set when the upload got no answer, so the server may have the file: the attachments that are not
+   * this one. Null when it certainly wasn't attached.
+   */
+  readonly others: ReadonlyArray<string> | null;
 }
 
-const missingPrefix = (draft: ItemRef) => `${MISSING}${nameOf(draft)}/`;
+export const missingPrefix = (draft: ItemRef) => `${MISSING}${nameOf(draft)}/`;
 
 /** What every window on this device found missing, as it is now. */
 export const recallMissing = (draft: ItemRef): ReadonlyArray<MissingFile> =>
   rememberedKeys(missingPrefix(draft))
     .flatMap((key) => {
-      const name = recall(key);
-      return name === null ? [] : [{ id: key.slice(missingPrefix(draft).length), name }];
+      const value = recall(key);
+      // oxlint-disable-next-line typescript/no-unsafe-assignment -- only this module writes the key
+      const file: MissingFile | null = value === null ? null : JSON.parse(value);
+      return file ? [file] : [];
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -30,8 +38,8 @@ export const recallMissing = (draft: ItemRef): ReadonlyArray<MissingFile> =>
  * Each file has its own key, so a window adds or clears one without knowing about the others. False
  * when it would be lost with the window.
  */
-export const rememberMissing = (draft: ItemRef, { id, name }: MissingFile): boolean =>
-  remember(missingPrefix(draft) + id, name);
+export const rememberMissing = (draft: ItemRef, file: MissingFile): boolean =>
+  remember(missingPrefix(draft) + file.id, JSON.stringify(file));
 
 export const forgetMissing = (draft: ItemRef, id: string): void =>
   forget(missingPrefix(draft) + id);
@@ -45,7 +53,9 @@ export function forgetAllMissing(draft: ItemRef): void {
 
 /** Hands a list to a new draft: all of it, or false and nothing. */
 export function handMissing(draft: ItemRef, names: ReadonlyArray<string>): boolean {
-  const isKept = names.every((name) => rememberMissing(draft, { id: crypto.randomUUID(), name }));
+  const isKept = names.every((name) =>
+    rememberMissing(draft, { id: crypto.randomUUID(), name, size: 0, others: null }),
+  );
   if (!isKept) {
     forgetAllMissing(draft);
   }
