@@ -113,6 +113,7 @@ export function DraftFiles({
   files,
   pending,
   isLocked,
+  canAttach,
   urlOf,
   onRemove,
   onRetry,
@@ -122,6 +123,8 @@ export function DraftFiles({
   readonly pending: ReadonlyArray<PendingFile>;
   /** The draft is being sent or moved. An upload that holds that up can still be given up. */
   readonly isLocked: boolean;
+  /** Not when the draft can't be saved any more. */
+  readonly canAttach: boolean;
   readonly urlOf: (file: Attachment) => string;
   readonly onRemove: (id: string) => void;
   readonly onRetry: (id: string) => void;
@@ -176,7 +179,7 @@ export function DraftFiles({
                 {`${detail} · ${statusText(file)}`}
               </span>
             </span>
-            {isFailed && (
+            {isFailed && canAttach && (
               <Button
                 size="sm"
                 className="shrink-0 max-md:h-11"

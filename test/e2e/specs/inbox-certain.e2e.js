@@ -1760,3 +1760,152 @@ test("a first save repeated after the draft was sent elsewhere finds the message
     "This draft was already sent from another window",
   );
 });
+
+/** The draft that is open in `page`, in a second tab as well. */
+async function secondTab(page) {
+  const tab = await page.context().newPage();
+  await tab.goto(page.url());
+  const there = composer(tab);
+  await expect(there.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  return { tab, there };
+}
+
+const firstTries = {
+  "was picked offline": async (page, panel) => {
+    await page.context().setOffline(true);
+    await picker(panel).setInputFiles(oneFile);
+    await expect(files(panel)).toContainText("No connection");
+    await page.context().setOffline(false);
+  },
+  "the server was too busy for": async (page, panel) => {
+    await page.route(
+      "**/attachments/*",
+      (route) => route.fulfill({ status: 429, json: { message: "Busy", code: "" } }),
+      { times: 1 },
+    );
+    await picker(panel).setInputFiles(oneFile);
+    await expect(files(panel)).toContainText("Busy");
+  },
+};
+for (const [what, fail] of Object.entries(firstTries)) {
+  test(`a waiting send leaves out a file removed in another tab that ${what}`, async ({
+    page,
+    server,
+  }) => {
+    const panel = await startMessage(page, "Removed there");
+    await saved(panel);
+    await fail(page, panel);
+    const { there } = await secondTab(page);
+    const retry = await hold(page, "**/attachments/*", withMethod("PUT"));
+    await panel.getByRole("button", { name: "Try plan.txt again" }).click();
+    await retry.isAsked;
+    await send(panel);
+    await expect(state(panel)).toHaveText("Sending…");
+    await there.getByRole("button", { name: "Remove plan.txt" }).click();
+    await expect(files(there)).toHaveCount(0);
+    retry.release();
+    await expect(state(panel)).toHaveText("Not sent");
+    await expect(panel.getByText("plan.txt was removed in another window")).toBeVisible();
+    await expect(files(panel)).toHaveCount(0);
+    expect(await outbound(server, "Removed there")).toMatchObject([{ status: "draft", files: [] }]);
+    await send(panel);
+    await expect(page.getByText("Message sent")).toBeVisible();
+    expect(await outbound(server, "Removed there")).toMatchObject([{ status: "sent", files: [] }]);
+  });
+}
+
+test("a file removed in one tab doesn't come back in another that can't read the draft", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Old list");
+  await saved(panel);
+  await picker(panel).setInputFiles(oneFile);
+  await expect(files(panel)).toHaveText(["plan.txt6 B"]);
+  const { tab, there } = await secondTab(page);
+  await expect(files(there)).toHaveText(["plan.txt6 B"]);
+  const removal = await hold(page, "**/attachments/*", withMethod("DELETE"));
+  const own = await hold(tab, "**/attachments/*", withMethod("DELETE"), (route) => route.abort());
+  let reads = 0;
+  await tab.route("**/drafts/*", (route) => {
+    reads += 1;
+    return route.abort("connectionreset");
+  });
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await removal.isAsked;
+  await expect(files(there)).toHaveText(["plan.txt6 B · Removing…"]);
+  const before = reads;
+  removal.release();
+  await expect(files(panel)).toHaveCount(0);
+  await expect.poll(() => reads).toBeGreaterThan(before);
+  await expect(files(there)).toHaveCount(0);
+  own.release();
+  expect(await outbound(server, "Old list")).toMatchObject([{ files: [] }]);
+});
+
+const losesRemoval = (route) =>
+  route.request().method() === "DELETE" ? route.abort("connectionreset") : route.fallback();
+const tryAgain = (page) => page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+test("a removal settled in one tab clears the doubt about it in the other", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Settled there");
+  await saved(panel);
+  await picker(panel).setInputFiles(oneFile);
+  await expect(files(panel)).toHaveText(["plan.txt6 B"]);
+  const { tab, there } = await secondTab(page);
+  for (const each of [page, tab]) {
+    await each.route("**/attachments/*", losesRemoval);
+  }
+  const doubt = /We don't know yet if plan\.txt was removed/;
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(panel.getByText(doubt)).toBeVisible();
+  await tryAgain(tab);
+  await expect(there.getByText(doubt)).toBeVisible();
+  // This try of the other tab fails only after the first tab got its answer.
+  const late = await hold(tab, "**/attachments/*", withMethod("DELETE"), (route) =>
+    route.abort("connectionreset"),
+  );
+  await tryAgain(tab);
+  await late.isAsked;
+  await page.unroute("**/attachments/*", losesRemoval);
+  await tryAgain(page);
+  await expect(files(panel)).toHaveCount(0);
+  await expect(files(there)).toHaveCount(0);
+  await expect(there.getByRole("alert")).toHaveCount(0);
+  const failure = tab.waitForEvent("requestfailed");
+  late.release();
+  await failure;
+  await expect(state(there)).toHaveText("Draft saved");
+  await expect(there.getByRole("alert")).toHaveCount(0);
+  await send(there);
+  await expect(tab.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Settled there")).toMatchObject([{ status: "sent", files: [] }]);
+});
+
+test("a forward of a deleted message offers nothing that can't work for its files", async ({
+  page,
+  server,
+}) => {
+  const creation = await hold(page, "**/drafts", withMethod("POST"));
+  const asked = page.waitForRequest((request) => request.url().endsWith("/drafts"));
+  const panel = await opens["a forward"](page);
+  await picker(panel).setInputFiles(oneFile);
+  await creation.isAsked;
+  const { forward_message: uuid } = (await asked).postDataJSON();
+  await server.mock("deleteMessage", { slug: "acme", uuid });
+  creation.release();
+  const alerts = panel.getByRole("alert");
+  await expect(
+    alerts.filter({ hasText: "The message you're forwarding was deleted" }),
+  ).toBeVisible();
+  await expect(files(panel).filter({ hasText: "plan.txt" })).toHaveCount(1);
+  await expect(panel.getByRole("progressbar")).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: /plan\.txt again|Send without/ })).toHaveCount(0);
+  await expect(alerts).toHaveCount(1);
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(files(panel).filter({ hasText: "plan.txt" })).toHaveCount(0);
+  await expect(alerts).toHaveCount(1);
+});

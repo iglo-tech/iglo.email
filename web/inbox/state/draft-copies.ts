@@ -7,6 +7,7 @@ import { forget, recall, remember, rememberedKeys, unkeptKeys } from "@/web/inbo
 
 const PREFIX = "iglo-inbox-draft/";
 const MISSING = "iglo-inbox-missing/";
+const REMOVED = "iglo-inbox-removed/";
 export const nameOf = (draft: ItemRef) => `${draft.slug}/${draft.uuid}`;
 export const newCopyKey = (draft: ItemRef) => `${PREFIX}${nameOf(draft)}/${crypto.randomUUID()}`;
 
@@ -16,8 +17,6 @@ export interface MissingFile {
   readonly id: string;
   readonly name: string;
   readonly size: number;
-  /** Its upload got no answer, so it can still turn up on the server. */
-  readonly mayExist: boolean;
   /** The server wasn't asked since. */
   readonly isUnknown: boolean;
   readonly reason: string;
@@ -48,9 +47,25 @@ export const rememberMissing = (draft: ItemRef, file: MissingFile): boolean =>
 export const forgetMissing = (draft: ItemRef, id: string): void =>
   forget(missingPrefix(draft) + id);
 
+const removedPrefix = (draft: ItemRef) => `${REMOVED}${nameOf(draft)}/`;
+
+/**
+ * The server confirmed that this file is removed, which ends its id for good. So every window leaves
+ * it out of any list of files, however old the list is.
+ */
+export function rememberRemoved(draft: ItemRef, id: string): void {
+  remember(removedPrefix(draft) + id, "1");
+  forgetMissing(draft, id);
+}
+
+export const recallRemoved = (draft: ItemRef): ReadonlySet<string> =>
+  new Set(
+    rememberedKeys(removedPrefix(draft)).map((key) => key.slice(removedPrefix(draft).length)),
+  );
+
 /** For a draft that is no more, or that never came to be. */
-export function forgetAllMissing(draft: ItemRef): void {
-  for (const key of rememberedKeys(missingPrefix(draft))) {
+export function forgetAllFiles(draft: ItemRef): void {
+  for (const key of [missingPrefix(draft), removedPrefix(draft)].flatMap(rememberedKeys)) {
     forget(key);
   }
 }
@@ -62,14 +77,13 @@ export function handMissing(draft: ItemRef, files: ReadonlyArray<NamedFile>): bo
       id,
       name,
       size,
-      mayExist: false,
       isUnknown: false,
       reason: "",
       isUnwanted: false,
     }),
   );
   if (!isKept) {
-    forgetAllMissing(draft);
+    forgetAllFiles(draft);
   }
   return isKept;
 }

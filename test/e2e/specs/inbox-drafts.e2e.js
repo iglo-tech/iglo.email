@@ -476,6 +476,7 @@ test("a draft that takes over from a deleted one has no files, and says which", 
   await copy.getByRole("button", { name: "Send", exact: true }).click();
   await expect(notice).toBeInViewport({ ratio: 0.99 });
   await expect(copy.getByTestId("save-state")).toHaveText("Not sent");
+  expect(deleted).toEqual([]);
   // Attaching one again leaves the question about the other.
   const choosing = page.waitForEvent("filechooser");
   await copy.getByRole("button", { name: "Choose plan.txt again" }).click();
@@ -488,7 +489,8 @@ test("a draft that takes over from a deleted one has no files, and says which", 
   expect(await outbound(server, "Fwd: my version again")).toMatchObject([
     { status: "sent", files: ["plan.txt"] },
   ]);
-  expect(deleted).toEqual([]);
+  // Only the two answers: another file instead, and none.
+  expect(deleted).toEqual(["attachments", "attachments"]);
 });
 
 test("an unused forward that may exist is compared before it is saved over", async ({
@@ -664,7 +666,10 @@ test("moving to another project keeps a draft that was changed elsewhere", async
   expect(await outbound(server, "Back to Acme")).toHaveLength(1);
 });
 
-test("answering a question and repeating a save never delete a file", async ({ page, server }) => {
+test("answering a question and repeating a save never delete an attached file", async ({
+  page,
+  server,
+}) => {
   const deleted = deletions(page);
   const panel = await startMessage(page, "Late file");
   await saved(panel);
@@ -694,12 +699,14 @@ test("answering a question and repeating a save never delete a file", async ({ p
   await expect.poll(async () => (await outbound(server, "Late file")).length).toBe(1);
   const { uuid: next } = (await outbound(server, "Late file"))[0];
   await server.mock("attach", { slug: "acme", uuid: next, filename: "later.pdf" });
+  expect(deleted).toEqual([]);
   await panel.getByRole("button", { name: "Send without this file" }).click();
   await expect(question.last()).toContainText("You haven't seen: later.pdf");
   expect(await outbound(server, "Late file")).toMatchObject([
     { status: "draft", files: ["later.pdf"] },
   ]);
-  expect(deleted).toEqual([]);
+  // Only the file it was asked for, never the one the server has.
+  expect(deleted).toEqual(["attachments"]);
 });
 
 test("two windows on one draft keep their own copies", async ({ page, context, server }) => {

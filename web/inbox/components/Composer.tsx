@@ -797,7 +797,7 @@ function ComposerForm({
             {conflict && (
               <ConflictBanner session={session} state={state} onMoved={place.openCompose} />
             )}
-            {!conflict && missing.length > 0 && (
+            {!conflict && !state.isOriginalGone && missing.length > 0 && (
               <div className="px-4 pt-3 md:px-6" role="alert">
                 <Banner
                   variant="alert"
@@ -920,6 +920,7 @@ function ComposerForm({
             files={state.attachments}
             pending={state.pending}
             isLocked={isLocked}
+            canAttach={!state.isOriginalGone}
             urlOf={(file) => api.attachmentUrl(slug, file.uuid)}
             onRemove={(id) => session.removeFile(id)}
             onRetry={(id) => session.retryFile(id)}
