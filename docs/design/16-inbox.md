@@ -156,7 +156,7 @@ S3 is the durable queue and SNS only the bell. A **sweep** lists the bucket pref
 
 | Failure | What happens |
 |---|---|
-| Server down for less than SNS's retry window | SNS retries. Its HTTPS default is 3 retries about 20 s apart; the setup guide raises it to the maximum window, 1 hour. |
+| Server down for less than SNS's retry window | SNS retries. Its HTTPS default is 3 retries about 20 s apart; the setup guide raises it to about an hour, within the AWS limit of 3,600 s. |
 | Server down longer, topic misconfigured, SNS gives up | The object stays in S3. The sweep takes objects older than 70 minutes, so it never races a retrying SNS. |
 | Swept message | The envelope is gone with the notice, so recipients come from SES's own `Received: … for address` line and from `To` and `Cc`; verdicts from `X-SES-Spam-Verdict`, `X-SES-Virus-Verdict` and `Authentication-Results`, read only in the block SES itself put on top, so a sender cannot forge them. A missing verdict is shown as unchecked, never as a pass. If none of our addresses is named, the row is `unrouted`; other people's addresses in `To` are ignored. An address in SES's own `for` that matches nothing stays `unrouted`, as in a notice. |
 | S3 fetch, delivery or a project fails | Retried with backoff from 1 minute to 1 hour, without end while the object exists; an attention line after the 5th attempt. The overview shows how many messages wait. |
