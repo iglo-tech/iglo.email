@@ -206,7 +206,7 @@ The final project delivery and its push record leave the intake row in `kept` wi
 
 For objects first discovered by the sweep, intake keeps the discovery time even after a signed receipt arrives. Every routing attempt checks ownership history, including retries and repair. Each project records the address digest, current assignment time and last release time. Reassignment preserves the release time. These records survive mailbox deletion. On project removal the instance keeps the digests. Editing a display name leaves ownership unchanged.
 
-An address with a previous owner since S3 arrival stays in `unrouted` with its address and a reason, even while no mailbox takes it. This includes visible recipients, tagged bases and applicable catch-alls. Intake also holds an address first assigned between S3 arrival and discovery. Other recipients can receive their copies. An operator can retry for the current owner or discard. Retrying while the address is still unowned leaves the warning in place. A genuinely new address added to receive waiting mail with no prior owner still works automatically.
+An address with a previous owner since S3 arrival stays in `unrouted` with its address and a reason, even while no mailbox takes it. This includes visible recipients, tagged bases and applicable catch-alls. Intake also holds an address first assigned between S3 arrival and discovery. Other recipients can receive their copies. An operator can retry for the current owner or discard. Retrying while the address is still unowned leaves the warning in place. If a manual retry fails to read the original or commit the copy, the next automatic attempt can return it to the list for another decision. A genuinely new address added to receive waiting mail with no prior owner still works automatically.
 
 Even if a signed receipt leaves no addresses to deliver, intake commits the finished row before cleanup. In both `delivered` and `kept`, `updated_at` is the time of the final delivery commit. Immediately before deletion, intake checks the committed state, the current keep period and the wanted copies. This includes retries at zero days and after a project restore. A shorter period releases older originals, including all of them at 0. Repair and failed deletes leave this time unchanged. The usual deletion backoff applies. Successful cleanup clears recipients, copy identifiers, digest and verdicts. Explicit discard bypasses retention.
 
@@ -218,8 +218,10 @@ Both repair and expiry check each original mailbox. A deleted mailbox, a project
 
 A daily warning after seven days includes pending, unrouted, failed and overdue immediate deletes. Kept mail is excluded. Failed cleanup of expired originals has its own daily reminder. If a listing fails, the instance records the start of the outage across restarts. After seven days without a complete listing it warns daily that unseen originals may expire. A successful listing clears that warning. The instance cannot name keys it has never seen or detect mail delivered to another prefix that it can successfully list as empty.
 
-#### Backup restore limits
+#### Routing and backup restore limits
 
+- If a delayed signed notice is the first record of an object, the current owner receives the mail, even when the address changed after receipt.
+- A signed delivery still pending in a restored `instance.db` follows the current owner for each outstanding address. If an address moved after the backup, another project can receive a copy.
 - A project snapshot from before a mailbox existed looks like a deleted mailbox. Recreating its address creates a new mailbox and does not restore the old copy.
 - A project snapshot from before a permanent deletion loses that deletion record. Mail deleted after the backup can return from S3.
 - When all databases predate a message, the sweep cannot recover a recipient named only in the signed envelope.

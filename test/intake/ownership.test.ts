@@ -276,9 +276,13 @@ for (const repair of [false, true]) {
       if (repair) {
         expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
       }
-      await f.wait(async () => !!(await f.list())[0]?.reason);
+      const expected = repair ? 1 : 0;
+      await f.wait(async () => !!(await f.list())[0]?.reason || copies("main") > expected);
+      expect(copies("main")).toBe(expected);
       expect((await f.list())[0]?.recipients).toEqual([unknown]);
-      expect(copies("main")).toBe(repair ? 1 : 0);
+      expect(await (await f.call("GET", "/admin/instance/projects")).text()).toContain(
+        "1 message needs a routing decision.",
+      );
       await f.set("s3_keep_days", 0);
       await f.restart();
       expect((await f.list())[0]?.reason).toContain("ownership changed");
