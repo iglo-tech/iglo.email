@@ -222,6 +222,7 @@ export function intakeLoops(options: {
             const existing = repair && state.kind === "present" ? state.uuid : undefined;
             const delivery = await project.deliver(raw, {
               mailbox,
+              swept: row.source === "sweep",
               ...(existing
                 ? { repair: existing }
                 : { deliveredTo: target?.address ?? copy?.served[0] ?? "" }),
@@ -293,12 +294,9 @@ export function intakeLoops(options: {
         continue;
       }
       route.remaining = route.remaining.filter((address) => !served.has(address));
-      const keep = keepDays() > 0 || !!route.hash;
-      if (keep) {
-        // A signed envelope may make this the final copy inside record().
-        route.hash ??= digest;
-      }
-      if (!store.record(row, route, project.slug, push, regroup, keep, verdicts)) {
+      route.hash = digest;
+      const notification = push ? { slug: project.slug, push } : null;
+      if (!store.record(row, route, notification, regroup, keepDays() > 0, verdicts)) {
         return false;
       }
     }
@@ -317,6 +315,11 @@ export function intakeLoops(options: {
       }
       return false;
     }
+    if (!groups.size) {
+      // The signed envelope may have left only recipients already served by a sweep.
+      route.hash = digest;
+      return store.record(row, route, null, false, keepDays() > 0, verdicts);
+    }
     return true;
   }
 
@@ -334,8 +337,12 @@ export function intakeLoops(options: {
 
   function missingCopy(row: Row) {
     const route = routing(row);
-    if (!route.hash || !route.copies.length) {
+    if (!route.hash || !route.copies.length || route.remaining.length) {
       throw new Error("Incomplete delivery record");
+    }
+    const served = new Set(route.copies.flatMap((copy) => copy.served));
+    if (route.envelope.some((a) => !served.has(a))) {
+      throw new Error("Unserved envelope recipient");
     }
     const envelope = row.source === "sns" ? new Set(route.envelope) : null;
     const live = projects();
@@ -381,23 +388,9 @@ export function intakeLoops(options: {
     const version = configuration;
     let delivered = row.state === "delivered" || row.state === "kept";
     try {
-      if (row.state === "kept") {
-        if (row.repair === "queued") {
-          store.finishRepair(row, await repairCopies(row));
-          return true;
-        }
-        if (missingCopy(row)) {
-          const report = await repairCopies(row);
-          if (report.failed || missingCopy(row)) {
-            if (!row.error) {
-              attention(
-                `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
-              );
-            }
-            store.retry(row);
-            return false;
-          }
-        }
+      if (row.state === "kept" && row.repair === "queued") {
+        store.finishRepair(row, await repairCopies(row));
+        return true;
       }
       if (row.state === "unrouted") {
         const { remaining } = routing(row);
@@ -428,6 +421,26 @@ export function intakeLoops(options: {
         delivered = result;
         if (!delivered || row.state === "kept") {
           return delivered;
+        }
+      }
+      let finished = store.finished(row, keepDays());
+      if (!finished) {
+        return delivered;
+      }
+      if (!finished.discarded && missingCopy(finished)) {
+        const report = await repairCopies(finished);
+        finished = store.finished(row, keepDays());
+        if (!finished) {
+          return delivered;
+        }
+        if (report.failed || missingCopy(finished)) {
+          if (!finished.error) {
+            attention(
+              `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
+            );
+          }
+          store.retry(finished);
+          return false;
         }
       }
       try {

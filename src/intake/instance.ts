@@ -1,4 +1,5 @@
 import type { App } from "@/app";
+import { writeTransaction } from "@/db/transaction";
 import type { SnsClient } from "@/bounces/ses";
 import type { ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
@@ -76,7 +77,7 @@ export function createIntake({
       const notice = await notification(request, sns, current, () => app.clock.now(), refused);
       if (notice) {
         try {
-          store.insert(notice, "sns");
+          writeTransaction(app.db, () => store.insert(notice, "sns"));
         } catch {
           attention("Could not save an SES inbound notice.");
           throw new HttpError(500);

@@ -40,6 +40,7 @@ async function fakeS3(clock: TestClock) {
   >();
   const calls: Array<string> = [];
   const ranges: Array<string> = [];
+  let onDelete: (() => void) | undefined;
   const errors = new Map<string, string>();
   const stalled = new Map<string, () => void>();
   const server = createServer((req, res) => {
@@ -48,6 +49,9 @@ async function fakeS3(clock: TestClock) {
     const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
     const op = list ? "list" : req.method + " " + key;
     calls.push(op);
+    if (req.method === "DELETE") {
+      onDelete?.();
+    }
     if (req.headers.range) {
       ranges.push(req.headers.range);
     }
@@ -129,6 +133,9 @@ async function fakeS3(clock: TestClock) {
     objects,
     calls,
     ranges,
+    set onDelete(observe: () => void) {
+      onDelete = observe;
+    },
     errors,
     release(op: string) {
       const respond = stalled.get(op);

@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS inbox_intake (
  from_address TEXT NOT NULL DEFAULT '', from_name TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '',
  source TEXT NOT NULL CHECK(source IN ('sns','sweep')),
  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','unrouted','delivered','kept','done','failed')),
- repair TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL, lease_until TEXT, error TEXT NOT NULL DEFAULT '',
+ discarded INTEGER NOT NULL DEFAULT 0, repair TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL, lease_until TEXT, error TEXT NOT NULL DEFAULT '',
  received_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(bucket,object_key)
 );
 CREATE INDEX IF NOT EXISTS inbox_due ON inbox_intake(state,next_attempt_at,id);

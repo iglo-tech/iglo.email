@@ -571,7 +571,12 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         key,
       );
     const row = (spam(meta.verdicts ?? {}) && find("verdict:" + hash)) || find(hash);
-    return row ? this.delivery(row, meta, true) : null;
+    if (row) {
+      return this.delivery(row, meta, true);
+    }
+    // A sweep lacks the signed policy that may have rejected these exact bytes.
+    const rejected = meta.swept && find("verdict:" + hash);
+    return rejected ? { ...this.delivery(rejected, meta, true), push: null } : null;
   }
   private remember(row: MessageRow, key: string) {
     this.db.run("INSERT INTO inbox_replays(mailbox_id,source_key,message_id) VALUES(?,?,?)", [

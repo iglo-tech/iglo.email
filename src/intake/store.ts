@@ -16,6 +16,8 @@ export interface Row {
   recipients_json: string;
   verdicts_json: string;
   state: "pending" | "unrouted" | "delivered" | "kept" | "failed";
+  discarded: bigint;
+  updated_at: string;
   error: string;
   repair: string;
   source: "sweep" | "sns";
@@ -78,10 +80,7 @@ export function routing(row: Row): Routing {
 }
 function signedEnvelope(route: Routing, addresses: Array<string>) {
   const served = new Set(route.copies.flatMap((copy) => copy.served));
-  // SES's own trace remains binding. A pending To/Cc guess does not.
-  route.remaining = [...new Set([...route.envelope, ...addresses])].filter(
-    (address) => !served.has(address),
-  );
+  route.remaining = addresses.filter((address) => !served.has(address));
   route.envelope = addresses;
 }
 export function storedVerdicts(row: Row) {
@@ -137,7 +136,7 @@ export function intakeStore(
       attention(`SES ${row.ses_id} still needs processing after five attempts. Retrying.`);
     }
     db.run(
-      "UPDATE inbox_intake SET error=?,lease_until=NULL,next_attempt_at=?,updated_at=CASE WHEN state='kept' THEN updated_at ELSE ? END WHERE id=?",
+      "UPDATE inbox_intake SET error=?,lease_until=NULL,next_attempt_at=?,updated_at=CASE WHEN state IN ('kept','delivered') THEN updated_at ELSE ? END WHERE id=?",
       [reason, immediate ? at() : due.toISOString(), at(), row.id],
     );
   }
@@ -180,39 +179,39 @@ export function intakeStore(
       if (source !== "sns") {
         return;
       }
-      if (notice.encrypted) {
-        const updated = db.run(
-          `UPDATE inbox_intake SET state='failed',error=?,lease_until=NULL,updated_at=?
-          WHERE ses_id=? AND bucket=? AND object_key=? AND state NOT IN ('done','kept') AND error!=?`,
-          ["encrypted", now, notice.id, notice.bucket, notice.key, "encrypted"],
-        );
-        if (result.changes || updated.changes) {
-          attention(`SES ${notice.id} is encrypted. ${encryptionHint}`);
-        }
-      } else if (!result.changes) {
+      if (!result.changes) {
         const swept = db
-          .query<
-            Row,
-            [string, string, string]
-          >(`SELECT * FROM inbox_intake WHERE ses_id=? AND bucket=? AND object_key=?
-          AND source='sweep' AND state IN ('unrouted','pending','kept')`)
+          .query<Row, [string, string, string]>(
+            `SELECT * FROM inbox_intake WHERE ses_id=? AND bucket=? AND object_key=?
+             AND source='sweep' AND state!='done' AND discarded=0`,
+          )
           .get(notice.id, notice.bucket, notice.key);
         if (swept) {
           const route = routing(swept);
           signedEnvelope(route, notice.recipients);
-          if (swept.state === "kept" && !route.remaining.length) {
-            db.run(
-              `UPDATE inbox_intake SET source='sns',recipients_json=?,verdicts_json=?,
-              lease_until=CASE WHEN repair='queued' THEN NULL ELSE lease_until END WHERE id=?`,
-              [JSON.stringify(route), JSON.stringify(notice.verdicts), swept.id],
-            );
-            return;
-          }
+          const finished = swept.state === "kept" || swept.state === "delivered";
+          const resume = swept.state !== "failed" && (!finished || route.remaining.length > 0);
           db.run(
-            `UPDATE inbox_intake SET source='sns',state='pending',recipients_json=?,verdicts_json=?,
-            next_attempt_at=?,updated_at=?,lease_until=NULL WHERE id=?`,
-            [JSON.stringify(route), JSON.stringify(notice.verdicts), now, now, swept.id],
+            `UPDATE inbox_intake SET source='sns',recipients_json=?,verdicts_json=?,
+             state=?,next_attempt_at=?,lease_until=NULL WHERE id=?`,
+            [
+              JSON.stringify(route),
+              JSON.stringify(notice.verdicts),
+              resume ? "pending" : swept.state,
+              now,
+              swept.id,
+            ],
           );
+        }
+      }
+      if (notice.encrypted) {
+        const updated = db.run(
+          `UPDATE inbox_intake SET state='failed',error=?,lease_until=NULL,updated_at=?
+          WHERE ses_id=? AND bucket=? AND object_key=? AND state!='done' AND discarded=0 AND error!=?`,
+          ["encrypted", now, notice.id, notice.bucket, notice.key, "encrypted"],
+        );
+        if (result.changes || updated.changes) {
+          attention(`SES ${notice.id} is encrypted. ${encryptionHint}`);
         }
       }
     },
@@ -287,8 +286,7 @@ export function intakeStore(
     record(
       row: Row,
       route: Routing,
-      slug: string,
-      push: PushPayload | null,
+      notification: { slug: string; push: PushPayload } | null,
       regroup: boolean,
       keep: boolean,
       verdicts: Verdicts,
@@ -310,7 +308,7 @@ export function intakeStore(
           const signed = routing(merged);
           signedEnvelope(route, signed.envelope);
         }
-        const kept = keep && !route.remaining.length;
+        const kept = (keep || row.repair === "queued") && !route.remaining.length;
         db.run(
           `UPDATE inbox_intake SET recipients_json=?,state=?,updated_at=?,error='',
             verdicts_json=CASE WHEN ? THEN ? ELSE verdicts_json END,
@@ -320,15 +318,15 @@ export function intakeStore(
             JSON.stringify(route),
             route.remaining.length ? "pending" : kept ? "kept" : "delivered",
             now.toISOString(),
-            kept && current,
+            current,
             JSON.stringify(verdicts),
             kept,
             regroup || kept,
             row.id,
           ],
         );
-        if (push) {
-          enqueuePush(db, slug, push, now);
+        if (notification) {
+          enqueuePush(db, notification.slug, notification.push, now);
         }
         return { kept, current: current && !regroup };
       });
@@ -375,6 +373,26 @@ export function intakeStore(
         [at(), row.id],
       );
       attention(`SES ${row.ses_id} disappeared from S3 before delivery.`);
+    },
+    finished(row: Row, days: number) {
+      const current = db
+        .query<Row, [bigint, string]>(
+          `SELECT * FROM inbox_intake WHERE id=? AND source=? AND lease_until IS NOT NULL
+         AND state IN ('delivered','kept') AND repair!='queued'`,
+        )
+        .get(row.id, row.source);
+      if (!current || current.discarded) {
+        return current;
+      }
+      const expires = Date.parse(current.updated_at) + days * day;
+      if (!Number.isFinite(expires)) {
+        throw new Error("Invalid retention time");
+      }
+      if (expires > clock.now().getTime()) {
+        db.run("UPDATE inbox_intake SET state='kept',lease_until=NULL WHERE id=?", [row.id]);
+        return null;
+      }
+      return current;
     },
     done(row: Row) {
       db.run(
@@ -427,7 +445,7 @@ export function intakeStore(
       // unreadable data or an object that reappears after a missing-key response.
       return db.run(
         `UPDATE inbox_intake SET state=CASE WHEN error=? THEN 'delivered' ELSE 'done' END,
-        error=CASE WHEN error=? THEN '' ELSE 'Dismissed' END,attempts=0,next_attempt_at=?,updated_at=?,
+        discarded=1,error=CASE WHEN error=? THEN '' ELSE 'Dismissed' END,attempts=0,next_attempt_at=?,updated_at=?,
         recipients_json='[]',verdicts_json='{}',from_name='',from_address='',subject=''
         WHERE id=? AND lease_until IS NULL AND ${waiting}`,
         ["headerless", "headerless", at(), at(), id, cutoff()],
@@ -462,7 +480,7 @@ export function intakeStore(
         return false;
       }
       return db.run(
-        `UPDATE inbox_intake SET state='delivered',repair='',attempts=0,lease_until=NULL,next_attempt_at=?,updated_at=?
+        `UPDATE inbox_intake SET state='delivered',discarded=1,repair='',attempts=0,lease_until=NULL,next_attempt_at=?,updated_at=?
         WHERE state='unrouted' AND id=? AND (lease_until IS NULL OR lease_until<=?)`,
         [now, now, id, now],
       ).changes;
@@ -509,7 +527,7 @@ export function intakeStore(
     repaired(row: Row, route: Routing) {
       if (
         !db.run(
-          "UPDATE inbox_intake SET recipients_json=? WHERE id=? AND state='kept' AND source=?",
+          "UPDATE inbox_intake SET recipients_json=? WHERE id=? AND state IN ('delivered','kept') AND source=?",
           [JSON.stringify(route), row.id, row.source],
         ).changes
       ) {

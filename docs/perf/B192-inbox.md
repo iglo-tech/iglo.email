@@ -162,8 +162,8 @@ On Bun 1.5.0 with in-memory SQLite, seed 30,000 intake rows, all done, dated 30 
 
 | Rows | Select next due row | Read counts |
 | --- | ---: | ---: |
-| Done, before | 1.83 | 2.09 |
-| Done, after, default 0 | 4.17 | 4.01 |
-| Kept, 30 days | 4.43 | 1,185.87 |
+| Done, before | 1.46 | 2.52 |
+| Done, after, default 0 | 3.54 | 4.14 |
+| Kept, 30 days | 4.42 | 1,176.52 |
 
-Changing 30 to 0 selected the first expired original in 3.56 microseconds. The expiry query uses the partial index on ingest time. The separate count scans retained entries and grows with their number. These timings exclude S3, parsing and file writes.
+Changing 30 to 0 selected the first expired original in 3.96 microseconds. The expiry query uses the partial index on ingest time. The separate count scans retained entries and grows with their number. These timings exclude S3, parsing and file writes.

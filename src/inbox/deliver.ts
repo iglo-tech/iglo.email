@@ -15,6 +15,7 @@ export interface Verdicts {
 }
 export interface DeliveryMeta {
   mailbox: string;
+  swept?: boolean;
   repair?: string;
   beforeCommit?: () => void;
   deliveredTo?: string;
