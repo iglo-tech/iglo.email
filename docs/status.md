@@ -371,10 +371,6 @@ Cleared: `repair-recovery.test.ts`, "expiry reports a failed recovery…" (#315,
 
 None of these is known to lose mail. They come from the acceptance comments and reviews of #314 to #336.
 
-**First: check ownership for mail that a signed notice recorded first.** Today it goes to whoever has the address at delivery, without a review, and only mail that the sweep recorded first is held. Accepted as a known limit for 2.6.0 ([16](design/16-inbox.md#routing-and-backup-restore-limits), [how to move an address](operations.md#moving-an-address-or-a-domain-to-another-project)). `insert()` in `src/intake/store.ts` sets `sweptAt` to `null` for a notice, and `deliver()` in `src/intake/loop.ts` skips the check without it. Two ways to reproduce it, both seen on 2026-12-24 with the fixture of `test/intake/ownership.test.ts`:
-- *Unrouted mail:* `alpha` has the address as an alias. Put the object in S3, remove the alias, then send the signed notice: the message is unrouted, without a reason. Add the address to `main`: `main` gets the mail. With the sweep first, also when the notice follows it, the message is held.
-- *A failed read:* `alpha` has the alias and `GET` of the object answers `AccessDenied`. Put the object and send the notice. Move the address to `main`, then let S3 answer: `main` gets the mail. With the sweep first it is held.
-
 **Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check. Also not tried: a project hold that comes from restoring a backup, with late mail in the app, and the hour-long retry intervals in real time.
 
 **Receiving and repair** (#316, #319, #323, #330, #331, #332, #334)

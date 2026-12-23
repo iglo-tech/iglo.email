@@ -1155,20 +1155,11 @@ and bounce provider (D89).
      ```
 
      Then set the Bounce and Complaint feedback of the identity to your topic, with the original headers.
-   - **It names another app's topic.** Leave that and send iglo.email's mail through a configuration set. If your SMTP
-     server names a set already, keep it and use its name below. **The set then applies to all mail of every project
-     through SES, not only to the new domain.** So keep this order:
-
-     1. List every identity that iglo.email sends from, through any of its SES SMTP servers: the domains, and also single verified
-        addresses, which have settings of their own. Write down where each one's Bounce and Complaint feedback goes now.
-        You need the list in point 4 and for the way back.
-     2. If the policy of your topic has an `AWS:SourceArn`, add the set to the list, as
-        `arn:aws:ses:eu-west-1:123456789012:configuration-set/iglo-email`.
-     3. Follow [SES events and deliverability](#ses-events-and-deliverability), steps 2 and 3, and skip what the set has
-        already. Go on only when the check in step 3 has passed.
-     4. Choose a time when no campaign is running and do steps 4 and 5 there, one right after the other. In step 5 turn
-        off only feedback that goes to **your** topic. An identity that already sends its feedback there, such as the
-        one of your newsletter, would now report every bounce twice. Leave every other app's topic in place.
+   - **It names another app's topic.** Leave it as it is: **this guide has no way to have both.** Mail from this domain
+     goes out as usual, but iglo.email does not learn about its bounces and complaints. The app then never says that an
+     answer bounced, and the address is not held back next time. Only the other app gets those reports. Do not add a
+     configuration set to the SMTP server for this: it would apply to the mail of other domains and projects too, and
+     could count their bounces twice.
 3. **Turn it on** on the instance Settings page under Bounces (bounce processing, webhooks, the
    Amazon SES switch, and the allowed topic ARNs), or with the `instance` session of
    [Settings](#settings-instance-and-project). The bounce actions stay each project's, under its
@@ -1250,7 +1241,9 @@ statistics through the API and MCP (`/api/deliverability/*`, the `bounces:get` p
 Bounces and complaints are still recorded and acted on as in [Amazon SES bounces](#amazon-ses-bounces).
 
 **What to set up in AWS** (one time, in the identity's region; this changes the AWS account, so the
-owner does it):
+owner does it). **These steps are for an instance whose sending domains all report to iglo.email's own topic, or to
+none.** The set applies to all mail through the SMTP server, so step 5 is for each of those domains. A campaign with its own
+`X-SES-CONFIGURATION-SET` header uses that set instead: remove the header there first, or its bounces no longer arrive.
 
 1. **The topic and the endpoint** of [Amazon SES bounces](#amazon-ses-bounces), steps 1, 3 and 4.
    The same topic and subscription carry every event type; do not create a second one.
@@ -1270,29 +1263,13 @@ owner does it):
        "SnsDestination":{"TopicArn":"arn:aws:sns:eu-west-1:123456789012:ses-bounces"}}'
    ```
 
-   **Check it before any mail depends on it.** Send one message through the set, from an address you may send from:
-
-   ```sh
-   aws sesv2 send-email --configuration-set-name iglo-email \
-     --from-email-address newsletter@news.example.com \
-     --destination ToAddresses=success@simulator.amazonses.com \
-     --content 'Simple={Subject={Data=Test},Body={Text={Data=Test}}}'
-   ```
-
-   Within a few minutes the topic's Monitoring tab in SNS must show new delivered notifications and no failed ones. If
-   not, compare the destination's topic and the topic's access policy with step 1.
-4. **Send through it**: add `X-SES-CONFIGURATION-SET: iglo-email` to the custom headers of every SMTP server in
-   iglo.email that sends through SES ([Sending with Amazon SES](#sending-with-amazon-ses), step 5). It applies to all
-   mail of every project through that server, whatever the From domain. Mail sent without the
+4. **Send through it**: add `X-SES-CONFIGURATION-SET: iglo-email` to the SMTP server's custom
+   headers ([Sending with Amazon SES](#sending-with-amazon-ses), step 5). Mail sent without the
    header produces only the identity's bounce and complaint notifications.
-5. **Turn off the identities' own feedback to this topic** (Identities > the domain or address > Notifications)
-   once the event destination carries bounces and complaints. Do it for every identity that iglo.email sends from
-   and whose Bounce or Complaint feedback goes to the topic of step 1, and write down which ones. Otherwise SES sends
-   each bounce and complaint twice, as two SNS messages, and Bounces records it twice, which reaches a subscriber's
+5. **Turn off the identity's own feedback notifications** (Identities > your domain > Notifications)
+   once the event destination carries bounces and complaints. Otherwise SES sends each bounce and
+   complaint twice, as two SNS messages, and Bounces records it twice, which reaches a subscriber's
    bounce threshold sooner. The deliverability statistics count a message's bounce once either way.
-   **Leave feedback that goes to another topic alone:** another app needs it. If another program sends from the same
-   identity without the set and something else reads its bounces from this topic, give that feedback a topic of its own
-   instead of turning it off.
 6. **Check it**: send to `success@simulator.amazonses.com` and `bounce@simulator.amazonses.com`,
    then `GET /api/deliverability/messages`: each message shows `sent`, then `delivered` or
    `bounced`, and `GET /api/deliverability/ingestion` shows the time of the last event.
@@ -1402,7 +1379,8 @@ can approve it line by line before anyone starts. "Only if" lines do not apply t
 of lines 31 and 32 you have done. Some senders still use SES then, and without the earlier lines their mail would
 bounce or be deleted. [Roll back](#7-move-the-real-domain) says when you may undo them too.
 
-Undo from the last line you did to the first, and only the lines you want to be rid of. **Never restore a backup to
+Undo from the last line you did to the first, and only the lines you want to be rid of. The one exception: line 14 goes
+after line 13. **Never restore a backup to
 undo a move:** that erases everything that happened since, in every project.
 
 | # | Where | Change | Purpose | Way back |
@@ -1410,7 +1388,7 @@ undo a move:** that erases everything that happened since, in every project.
 | 1 | Server | Upgrade to a release with the inbox. Let the SNS path in, and HTTPS and port 993 out (step 1) | The inbox needs them | Keep the new release: it works the same without the inbox. Close only the ways you opened for it |
 | 2 | AWS, DNS | Only if `example.com` is not verified in the region you send from: create the identity and add its three DKIM CNAME records (step 1) | SES accepts and signs mail from this domain | Leave it: it changes nothing for the old host. Delete it only if nothing sends or receives with this domain |
 | 3 | AWS, DNS | Only if that identity has no custom MAIL FROM domain: set `bounce.example.com` and add its MX and TXT records (step 1) | Answers pass SPF for your domain | Leave it. Or remove the setting first, then the two records |
-| 4 | AWS, iglo.email | Only if bounces of `example.com` do not reach your bounce topic yet: allow the identity in the topic's policy, then set it as the identity's bounce and complaint feedback. If the identity already names another app's topic, leave that and use a configuration set, the present one if there is one. **The set applies to all mail through that SMTP server.** So list its identities first, check the new event destination, add the header, then turn off the feedback of every listed identity that goes to your own topic (step 1) | iglo.email learns which answers bounced, and counts no bounce twice | Turn the feedback on again for every identity where you turned it off, with your topic and the original headers. Then undo only what you added: the feedback setting, or the header, then the event destination and the set, then the entry in the policy |
+| 4 | AWS | Only if bounces of `example.com` do not reach your bounce topic yet, and the identity names no other app's topic: allow the identity in the topic's policy, then set the topic as the identity's bounce and complaint feedback. If it names another app's topic, change nothing ([what that means](#amazon-ses-bounces), point 2) | iglo.email learns which answers bounced | Remove the feedback setting you added, then the entry in the policy |
 | 5 | DNS | Only if there is no DMARC record: add the TXT record `_dmarc.example.com` with `p=none` (step 1) | Shows who sends as you | Remove the record you added |
 | 6 | AWS, DNS | Only if you send from another region than the one that receives, and the identity is missing there: create it in `us-east-1` too and add its three DKIM CNAME records (step 1) | SES receives only for a verified domain | Delete the identity in `us-east-1`, never the one you send with, and its own three records |
 | 7 | AWS | Only if the account is in the SES sandbox in the region you send from: ask for production access (step 1) | Answers can go to anyone | None needed |
@@ -1419,8 +1397,8 @@ undo a move:** that erases everything that happened since, in every project.
 | 10 | AWS | Bucket policy: only your receipt rule may write, only under `inbound/` (step 3) | SES can store mail | Remove the policy |
 | 11 | AWS | Create the SNS topic `iglo-email-inbox`; its policy lets only your receipt rule publish (step 3) | Tells iglo.email about new mail | Delete the topic |
 | 12 | AWS | Create the IAM user `iglo-email-inbox` with one access key. It may list the bucket, and read and delete under `inbound/` (step 3) | iglo.email fetches mail and cleans up | Deactivate the key, then delete the user |
-| 13 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | Once your receipt rule has been off for 75 minutes and **Settings > Undelivered mail** is empty: turn `inbox.enabled` off. That also closes the app; its mail stays stored |
-| 14 | AWS | HTTPS subscription of the topic to `https://news.example.com/webhooks/service/ses/inbound`, with its own retry policy (step 5) | Delivers the notices, and retries for about an hour | Delete the subscription |
+| 13 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | Disable your receipt rule (line 16), then wait as [Turning it off](#messages-and-what-to-do) says, points 4 and 5. Then turn `inbox.enabled` off. That also closes the app; its mail stays stored |
+| 14 | AWS | HTTPS subscription of the topic to `https://news.example.com/webhooks/service/ses/inbound`, with its own retry policy (step 5) | Delivers the notices, and retries for about an hour | Only after line 13 is undone: delete the subscription |
 | 15 | AWS | Only if an older rule matches your two domains, or an IP filter is in the way: its owner narrows it (step 5) | It could bounce or stop your mail | Put back the conditions and filters you wrote down |
 | 16 | AWS | Create the receipt rule `iglo-email-inbox` for `trial.example.com` in the active rule set. Only if no set is active: create `inbound-mail` and activate it (step 5) | SES accepts the trial's mail | Disable **your** rule. Never deactivate a set that has other rules |
 | 17 | DNS | Add `trial.example.com MX 10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 6) | A trial without risk to the real domain | Remove the record |
@@ -1480,7 +1458,7 @@ and so does a way back.
    | Verified in both regions, and its custom MAIL FROM domain is successful | Nothing for the identity. Check the bounces and DMARC below |
    | Not verified in the region you send from, for example because its mail goes out through the old host | Line 2: step 1 of [Sending with Amazon SES](#sending-with-amazon-ses) |
    | No custom MAIL FROM domain there | Line 3: step 2 of the same section, with a subdomain that nothing else uses |
-   | The SMTP server in iglo.email has no `X-SES-CONFIGURATION-SET` header, or that set reports no bounces; and the Notifications tab of `example.com` does not name your bounce topic for bounces and complaints | Line 4: [another domain on the same topic](#amazon-ses-bounces), point 2 |
+   | The SMTP server in iglo.email has no `X-SES-CONFIGURATION-SET` header, or that set reports no bounces; and the Notifications tab of `example.com` names no topic for bounces and complaints | Line 4: [another domain on the same topic](#amazon-ses-bounces), point 2. If it names another app's topic, read there what that means |
    | `dig +short TXT _dmarc.example.com` prints nothing | Line 5: step 3 of the same section. If it prints a record, keep it and add none |
    | Not verified in the receiving region, which is another one | Line 6: create the identity there too. It has three DKIM records of its own |
 
@@ -1687,8 +1665,10 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
      one, mail to an address you did not add waits until you decide about it.
    - `hello+shop@…` reaches `hello@…` by itself.
    - One address belongs to one project only. A mailbox's address cannot be changed later: add a new
-     mailbox instead. Before you give an address to another project, read
-     [how to move it](#moving-an-address-or-a-domain-to-another-project).
+     mailbox instead.
+   - **Deleting a mailbox deletes all its conversations for good**, also those of its other addresses.
+   - When an address goes to another mailbox or project, mail that still waits for it is not handed over by itself: it
+     waits for [your decision](#10-every-day). An address that nobody had before gets its waiting mail by itself.
 
 ### 5. AWS: subscription and receipt rule
 
@@ -2042,10 +2022,8 @@ warnings appear only when something needs you. You act on both in the app, under
 
   If the page offers **Try again** but not **Add this address**, the address changed hands after the message arrived,
   for example from one project to another. The page gives this reason too. The same happens when a notice was lost and you added the mailbox after the
-  message arrived. Such a message waits for you, also when a mailbox takes the address. **iglo.email checks this only for
-  a message that it found in the bucket before any notice about it came.** Any other message goes to the project that
-  has the address now, without asking: see
-  [how to move an address](#moving-an-address-or-a-domain-to-another-project). Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
+  message arrived. iglo.email does not guess who may read it, so such a message always waits for you, also when a
+  mailbox takes the address. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
   the address, or add it there. Then press **Try again**.
 
   **Delete** removes a message for good, from S3 too. What you leave there is deleted by the 60-day lifecycle rule.
@@ -2062,32 +2040,6 @@ quarantine or rejection, goes to Spam without a notification. Look there now and
 deleted after 30 days, except a conversation with an unfinished draft in it. "We couldn't verify that this came from …" means that no check confirmed the
 sender. Do not trust links or payment requests in it. In a message with a virus, the attachments and the
 original cannot be downloaded.
-
-#### Moving an address or a domain to another project
-
-**Mail that arrived for the old project can end up in the new one.** It goes to whoever has the address at the moment of
-delivery. This matters for mail that still waits, and for mail whose notice comes late. So leave a gap:
-
-1. Open **Settings > Undelivered mail**. **Go on only when nothing at all is listed under Late mail.** That list does not
-   say whom a message is for, and even the original in S3 does not always name everyone. Correct the cause and wait: the
-   message is then delivered, or it appears under **Mail without a mailbox** with its address. **Dismiss** also takes it
-   off the list, but iglo.email then never delivers it. Its original stays in S3 until the lifecycle rule deletes it.
-   Under **Mail without a mailbox**, deliver what is for this address to the old project, or delete it. For a domain, do
-   this for all its addresses.
-2. Take the address away from the old project. For a domain, take away every address and turn off its catch-all. Make sure
-   that no other mailbox takes the mail now, for example through a catch-all. An address under **Other addresses** can
-   simply be removed. **A mailbox's own address goes only when you delete the mailbox, and that deletes all its
-   conversations for good**, also those of its other addresses. If you need them, do not move this address.
-3. Wait at least 75 minutes, with the server running and receiving on. By then late notices have come, and iglo.email has
-   looked in the bucket itself. New mail is not lost: it waits under **Mail without a mailbox**.
-4. Look there again. Late mail must be empty, as in point 1. For each message to the address that arrived before point 2,
-   choose **Delete**, or give it to the old project: add the address under **Other addresses** of a mailbox **that
-   stays** there, never as a mailbox of its own, which you would have to delete with the message in it. Press **Try
-   again** if the message still waits. Newer mail that waits for the address goes to the old project too. Then remove the
-   address again and repeat point 3. Go on only when no old message is left.
-5. Add the address to the new project. What still waits for it is delivered there.
-
-Do not move an address while a restored database is on hold.
 
 #### Originals in S3 for the first weeks
 
@@ -2163,9 +2115,8 @@ What this cannot do:
 - **Mail you deleted for good after the backup can come back,** because the backup does not know that you deleted it.
 - A mailbox you added after the backup is gone. If you restored only the project and add the mailbox again, it is a
   new one: mail that was already delivered to the first one is not put into it.
-- If an address moved to another project after the backup, mail that was still waiting can go to the project that has
-  the address now. Check both projects. This can also happen without a restore, when you
-  [move an address](#moving-an-address-or-a-domain-to-another-project) while a message still waits or its notice is late.
+- If an address moved to another project after the backup, check both projects, and
+  **Settings > Undelivered mail** for mail that waits for your decision.
 - If the backups are older than a message and your address was only in its Bcc, iglo.email cannot tell that the
   message was for you.
 
@@ -2279,12 +2230,14 @@ A refusal that says mail to an address bounced earlier, or that it reported spam
    longer than its TTL.
 2. Leave the receipt rule, the bucket, the topic and the settings on **for two more weeks**, and until nothing new has
    come this way for a week and **Settings > Undelivered mail** is empty.
-3. Disable the receipt rule. SES then refuses mail that still comes, so its sender finds out.
-4. Wait at least 75 minutes with the setting still on. By then late notices have come and iglo.email has looked in the
-   bucket itself. Check that **Settings > Undelivered mail** is empty, also of late messages.
-5. If originals are kept in S3 and you want them gone now, set the days to keep to `0` and wait until the Projects page no
+3. Disable the receipt rule, and note the time. SES then refuses mail that still comes, so its sender finds out.
+4. In the instance settings, **Inbox** tab, press **Check connection** from time to time. Go on only when the time up to
+   which all mail in S3 has been found is **later than the time you noted**, and no message is outstanding.
+5. Check that **Settings > Undelivered mail** is empty.
+6. If originals are kept in S3 and you want them gone now, set the days to keep to `0` and wait until the Projects page no
    longer counts any. Otherwise the lifecycle rule deletes them.
-6. Only then turn off `inbox.enabled`.
+7. Turn off `inbox.enabled`.
+8. Only now delete the topic's subscription, if you want to.
 
 **If you turn the setting off sooner, you can lose mail without a warning.** What still waits, and what SES goes on
 accepting until the rule is disabled, stays in the bucket. Nobody fetches it, and the app and the Projects page no longer
