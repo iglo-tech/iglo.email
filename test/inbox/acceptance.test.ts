@@ -210,6 +210,8 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       "inbox.s3_access_key": "AKIASYNTHETIC0000000",
       "inbox.s3_secret_key": secret,
     }));
+    // First in the list, so that an import which ignores its --mailbox ends up here.
+    await f.call("POST", inbox("main", "/mailboxes"), { address: "archive@example.org" });
     const team = await f.call<Mailbox>("POST", inbox("main", "/mailboxes"), {
       address: teamAddress,
     });
@@ -320,10 +322,15 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       headers: [`In-Reply-To: ${parsed.messageId}`],
     });
     expect(await f.receive("thanks", shopAddress, reply)).toBe(200);
-    // SNS delivers at least once.
-    expect(await f.receive("thanks", shopAddress, reply)).toBe(200);
+    await untilState(async () => (await read(uuid)).messages.length >= 3, {
+      label: "The answer in its thread",
+      progress: () => f.s3.calls.join(),
+      stallMs: 30_000,
+    });
     await pushes(2);
     await cleared("thanks");
+    // SNS delivers at least once. The original is there again too, so only the repeat check stops it.
+    expect(await f.receive("thanks", shopAddress, reply)).toBe(200);
     expect(await threads("shop")).toHaveLength(1);
     expect((await read(uuid)).messages.map((message) => message.direction)).toEqual([
       "inbound",
@@ -338,9 +345,10 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     const imported = async () => {
       const { threads: found } = await f.call<ThreadPage>("GET", inbox("main", "/threads?q=Old"));
       const all = await Promise.all(
-        found.map(async ({ uuid: id, subject }) => ({
+        found.map(async ({ uuid: id, subject, mailbox_uuid }) => ({
           uuid: id,
           subject,
+          mailbox: mailbox_uuid,
           messages: (await f.call<Thread>("GET", inbox("main", `/threads/${id}`))).messages.map(
             (message) => message.uuid,
           ),
@@ -362,12 +370,14 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       const first = await imported();
       expect(first.map(({ subject }) => subject)).toEqual(["Old 1", "Old 2", "Old 3"]);
       expect(first.map(({ messages }) => messages.length)).toEqual([1, 1, 1]);
+      expect(first.map(({ mailbox }) => mailbox)).toEqual([team.uuid, team.uuid, team.uuid]);
       expect(await f.importMail(imap.port, team.uuid)).toContain("0 imported, 3 duplicates");
       expect(await imported()).toEqual(first);
     } finally {
       imap.close();
     }
     expect(await threads("shop")).toHaveLength(1);
+    expect((await read(uuid)).messages, "messages after the repeated notice").toHaveLength(3);
 
     expect(f.s3.calls).not.toContain(`GET ${prefix}forged`);
     expect(await f.stop()).toMatchObject({
@@ -379,9 +389,10 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       { key: "question", stored: ["Opening hours"] },
       { key: "thanks", stored: ["Opening hours", "Re: Opening hours", "Thanks"] },
     ]);
-    expect(["question", "thanks", "forged"].map(f.s3.has)).toEqual([false, false, true]);
+    expect(["question", "forged"].map(f.s3.has)).toEqual([false, true]);
     // Stopped, so nothing can follow: one push for each received message and one mail in all.
-    expect(f.push.at("phone").map((sent) => phone.payload(sent).tag)).toEqual([
+    const tags = f.push.at("phone").map((sent) => phone.payload(sent).tag);
+    expect(tags, "one push for each received message").toEqual([
       must(received, "message").uuid,
       last.uuid,
     ]);
