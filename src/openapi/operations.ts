@@ -1907,7 +1907,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:manage"],
     body: ref("InboxMailboxInput"),
-    errors: [400, 404, 409, 413, 422, 429],
+    errors: [400, 404, 409, 413, 415, 422, 429],
     data: ref("InboxMailbox"),
   },
   {
@@ -1955,7 +1955,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxThreadsPatch"),
-    errors: [400, 413],
+    errors: [400, 413, 415, 429],
     data: object({ changed: integer }),
   },
   {
@@ -1966,7 +1966,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:manage"],
     body: object({ uuids: inboxUuids }),
-    errors: [400, 409, 413],
+    errors: [400, 409, 413, 415, 429],
     data: object({ changed: integer }),
   },
   {
@@ -2048,7 +2048,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxDraftInput"),
-    errors: [400, 404, 409, 413, 422, 429],
+    errors: [400, 404, 409, 413, 415, 422, 429],
     data: ref("InboxDraft"),
   },
   {
@@ -2069,7 +2069,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxDraftUpdate"),
-    errors: [400, 404, 409, 413, 422, 429],
+    errors: [400, 404, 409, 413, 415, 422, 429],
     data: ref("InboxDraft"),
   },
   {
@@ -2082,7 +2082,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxDraftSend"),
-    errors: [400, 404, 409, 413],
+    errors: [400, 404, 409, 413, 415, 429],
     empty: true,
   },
   {
@@ -2117,7 +2117,7 @@ const inbox: Array<Operation> = [
     native: true,
     permissions: ["inbox:send"],
     body: ref("InboxDraftSend"),
-    errors: [400, 404, 409, 413, 429, 503],
+    errors: [400, 404, 409, 413, 415, 429, 503],
     data: ref("InboxMessage"),
   },
   {

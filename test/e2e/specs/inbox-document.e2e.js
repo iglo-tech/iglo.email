@@ -327,7 +327,7 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
     test("a table as wide as the page stays so on a phone", async () => {
       const cell = '<tr><td style="padding:0">Short</td></tr></table>';
       const [uuid] = await store({
-        html: `<table width="100%" bgcolor="#eeeeee">${cell}<table style="width:100%">${cell}<table width="600">${cell}`,
+        html: `<table width="100%" bgcolor="#eeeeee">${cell}<table style="border:0; width: 100%">${cell}<table width="600">${cell}`,
       });
       const { context, page } = await app(frame(uuid), { viewport: { width: 375, height: 700 } });
       await settled(page);

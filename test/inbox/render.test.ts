@@ -141,39 +141,18 @@ test("a tag of the message's own cannot pass inside an end tag's attribute", asy
   }
 });
 
-test("what a newsletter hides stays out of a quote, and what follows stays in", () => {
-  const seen = "<p>Hello</p>";
-  for (const style of [
-    "display:none",
-    "display: none !important; mso-hide:all",
-    "font-size:0;max-height:0px;overflow:hidden",
-    "height:0;overflow:hidden",
-    "opacity:0",
-    "opacity:0.0;color:transparent",
-    "visibility:hidden",
-  ]) {
-    for (const hidden of [
-      `<div style="${style}">In <b>short</b><div>more</div></div>`,
-      `<span style="${style}">In short</span>`,
-      `<table style="${style}"><tr><td>In short</td></tr></table>`,
-    ]) {
-      expect(sanitizeFragment(hidden + seen, false)).toBe(seen);
-      expect(sanitizeFragment(hidden + seen)).toContain("short");
+test("a quote keeps every word, also around what a message hides and never ends", () => {
+  for (const [open, rest] of [
+    ["<table><tr HIDE><td>Pre", "<tr><td>One</table><p>Two</p>"],
+    ["<table><tr><td HIDE>Pre", "<td>One</table><p>Two</p>"],
+    ["<table><thead HIDE><tr><td>Pre", "<tbody><tr><td>One</table><p>Two</p>"],
+    ["<p HIDE>Pre", "<p>One</p><p>Two</p>"],
+    ["<div HIDE>Pre</div>", "<p>One</p><p>Two</p>"],
+  ] as const) {
+    for (const style of ["display:none", "max-height:0;overflow:hidden", "opacity:0"]) {
+      const quote = sanitizeFragment(open.replace("HIDE", `style="${style}"`) + rest, false);
+      expect(quote.replaceAll(/<[^>]*>/g, "")).toBe("PreOneTwo");
     }
-    // A paragraph may never end; the next one is not hidden with it.
-    for (const end of ["</p>", ""]) {
-      const html = `<p style="${style}">In <b>short</b>${end}${seen}`;
-      expect(sanitizeFragment(html, false)).toBe(`<p>${end}${seen}`);
-    }
-  }
-  for (const style of [
-    "display:none;display:block",
-    "font-size:0",
-    "opacity:0.9",
-    "max-height:0",
-    "height:0.5em;overflow:hidden",
-  ]) {
-    expect(sanitizeFragment(`<div style="${style}">x</div>`, false)).toBe("<div>x</div>");
   }
 });
 

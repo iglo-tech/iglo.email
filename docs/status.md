@@ -343,6 +343,8 @@ From its round 3, for showing mail: a `<` in a media query (`@media (width<=600p
 
 From its round 4: on a phone, text more than about 20 quotes deep is one letter wide (it is folded at first); and after `<svg/>` a self-closed `<style/>` can put its text into a quote, or take the rest of the message with it when shown. Only a fuzz test wrote that.
 
+From its round 5: a newsletter's hidden preheader shows as text in a quote. Dropping it was tried and removed, because unclosed table parts took visible text with them; a new attempt must never lose a visible word. And on a phone, a table of `width="100%"` with side margins runs past the edge by their size.
+
 New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
 
 ## Accepted trade-offs
