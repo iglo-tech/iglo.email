@@ -483,14 +483,6 @@ const MODELS: Record<string, string> = {
 };
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 
-/** A header without the values that each mail has its own of. */
-function varying(key: string, value: string, names: ReadonlyMap<string, string>) {
-  if (key === "message-id") {
-    return value.replaceAll(UUID, (uuid) => names.get(uuid) ?? "<own uuid>");
-  }
-  return value.replace(/boundary="[^"]+"/, "boundary");
-}
-
 /** What a uuid in a mail stands for. Never the bare address or title: those may stand there too. */
 export const uuidOf = (what: string) => `uuid of ${what}`;
 
@@ -498,19 +490,21 @@ export const uuidOf = (what: string) => `uuid of ${what}`;
  * A whole mail, decoded: envelope sender, headers in order, every part. Only what must differ
  * between two mails of a kind is replaced: the title, the reader's address, the date, the part
  * boundary, and each uuid by what it names, so another reader's link shows, and so does an address
- * where a uuid belongs. `names` holds that for the uuids; an unknown one may only be a Message-ID.
+ * where a uuid belongs. `names` holds that for the uuids; the only other one is the mail's own, which
+ * is in its Message-ID.
  */
 export async function whole(
   message: Pick<Sink["messages"][number], "from" | "to" | "data">,
   names: ReadonlyMap<string, string>,
 ) {
-  const { headers, text, html, attachments } = await parseMail(message.data);
+  const { headers, text, html, attachments, messageId = "" } = await parseMail(message.data);
+  const own = new Set(messageId.match(UUID)?.filter((uuid) => !names.has(uuid)));
   return JSON.stringify(
     {
       from: message.from,
       headers: headers.map(({ key, value }) => [
         key,
-        key === "date" ? "<date>" : varying(key, value, names),
+        key === "date" ? "<date>" : value.replace(/boundary="[^"]+"/, "boundary"),
       ]),
       text,
       html,
@@ -523,7 +517,7 @@ export async function whole(
     null,
     1,
   )
-    .replaceAll(UUID, (uuid) => names.get(uuid) ?? uuid)
+    .replaceAll(UUID, (uuid) => names.get(uuid) ?? (own.has(uuid) ? "<own uuid>" : uuid))
     .replaceAll(subject(message.data), "<title>")
     .replaceAll(message.to.join(), "<reader>");
 }
@@ -662,6 +656,19 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
     return response;
   };
   const read = <T>(path: string) => call<T>(server, host, owner, "GET", path);
+  const subscriber = async (email: string) => {
+    const { results } = await read<{
+      results: Array<{
+        id: number;
+        email: string;
+        lists: Array<{ id: number; subscription_status: string }>;
+      }>;
+    }>(`/api/subscribers?${new URLSearchParams({ search: email })}`);
+    return must(
+      results.find((row) => row.email === email),
+      email,
+    );
+  };
   /** The views and clicks recorded for a mail: by its kind, by its reader, and on its SES message. */
   const recorded = async (title: string, email: string) => {
     const [kind] = title.split(" ");
@@ -674,47 +681,29 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
               `/api/sends/analytics?${range}&group_by=${kind === "Offer" ? "step" : "template"}`,
             )
           ).find((row) => row.sequence_name === kind || row.template_name === title);
-    const { results: found } = await read<{ results: Array<{ id: number; email: string }> }>(
-      `/api/subscribers?${new URLSearchParams({ search: email })}`,
-    );
-    const id = must(found.find((row) => row.email === email)?.id, email);
+    const { id } = await subscriber(email);
     const activity = await read<{
       campaign_views: Array<{ view_count: number }>;
       link_clicks: Array<{ click_count: number }>;
     }>(`/api/subscribers/${id}/activity`);
     const { results: messages } = await read<{
-      results: Array<{ id: number; recipient: string; subject: string }>;
+      results: Array<{ recipient: string; subject: string; opens: number; clicks: number }>;
     }>(`/api/deliverability/messages?${range}&per_page=100`);
     const message = must(
       messages.find((row) => row.recipient === email && row.subject === title),
       `SES message of "${title}" to ${email}`,
-    );
-    const { opens, clicks } = await read<{ opens: number; clicks: number }>(
-      `/api/deliverability/messages/${message.id}`,
     );
     return [
       must(totals, `the counts of "${title}"`).views,
       must(totals, `the counts of "${title}"`).clicks,
       activity.campaign_views.reduce((sum, row) => sum + row.view_count, 0),
       activity.link_clicks.reduce((sum, row) => sum + row.click_count, 0),
-      opens,
-      clicks,
+      message.opens,
+      message.clicks,
     ];
   };
-  const membership = async (email: string, list: number) => {
-    const query = new URLSearchParams({ search: email });
-    const { results } = await call<{
-      results: Array<{
-        email: string;
-        lists: Array<{ id: number; subscription_status: string }>;
-      }>;
-    }>(server, host, owner, "GET", `/api/subscribers?${query}`);
-    const found = must(
-      results.find((row) => row.email === email),
-      email,
-    );
-    return found.lists.find(({ id }) => id === list)?.subscription_status;
-  };
+  const membership = async (email: string, list: number) =>
+    (await subscriber(email)).lists.find(({ id }) => id === list)?.subscription_status;
   const tracked = async (title: string, email: string) => {
     const mail = mailOf(sink, title, email);
     const before = await recorded(title, email);
@@ -748,8 +737,7 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
   ok((await (await open(`/archive/${campaign}`)).text()).includes(text), "an archived campaign");
   await leaves(mail, reader, project.list);
 
-  const receipt = await tracked(`Receipt ${slug}`, must(readers(slug)[0], "first reader"));
-  await open(await linkIn(receipt, /\/unsubscribe\//));
+  await tracked(`Receipt ${slug}`, must(readers(slug)[0], "first reader"));
 
   const offer = await tracked(`Offer ${slug}`, person(slug, "staffer"));
   await leaves(offer, person(slug, "staffer"), project.staff);
@@ -1101,7 +1089,7 @@ async function fill(
         body: `<p>Text of ${name}${body}</p>`,
       })
     ).id;
-  const links = ` <a href="{{ "https://www.example.org/${slug}" | track_link }}">more</a> <a href="{{ unsubscribe_url }}">leave</a> {{ track_view }}`;
+  const links = ` <a href="{{ "https://www.example.org/${slug}" | track_link }}">more</a> {{ track_view }}`;
   const receipt = await template(`Receipt ${slug}`, links);
   const campaign = async (name: string, rest: Record<string, unknown> = {}) => {
     const { id, uuid } = await post("/api/campaigns", {
@@ -1134,7 +1122,10 @@ async function fill(
         wait: "PT0S",
         kind: "marketing",
         cap_policy: "skip",
-        template_id: await template(`Offer ${slug}`, links),
+        template_id: await template(
+          `Offer ${slug}`,
+          ` <a href="{{ unsubscribe_url }}">leave</a>${links}`,
+        ),
       },
     ],
   });
