@@ -147,16 +147,31 @@ function failedRepairReasons(repair: string) {
 
 const missingOriginal = "The original is missing from S3 and a mailbox copy could not be verified.";
 
-function waitingReason(error: string, repair: string) {
+function waitingReason(error: string, repair: string, row?: Pick<Row, "discarded" | "state">) {
   switch (error) {
+    case missingOriginal:
+      if (row?.discarded) {
+        return missingOriginal + " Restore the mailbox file from a backup.";
+      }
+      return (
+        missingOriginal +
+        " Restore the original under the same key, then choose Repair mail from S3."
+      );
     case "encrypted":
       return encryptionHint;
     case "headerless":
       return noHeaders;
     case "repair": {
+      if (repair === "queued") {
+        return "Mailbox repair is queued.";
+      }
       const details =
         failedRepairReasons(repair)?.join(" ") || "Check project holds, storage and S3 access.";
-      return `Mailbox repair failed. ${details} Retrying.`;
+      const action =
+        row?.discarded || row?.state === "delivered"
+          ? "Recovery will retry automatically."
+          : "After fixing the problem, choose Repair mail from S3.";
+      return `Mailbox repair failed. ${details} ${action}`;
     }
     default:
       return error || "Waiting for delivery";
@@ -507,7 +522,7 @@ export function intakeStore(
         "UPDATE inbox_intake SET state='failed',lease_until=NULL,repair='',error=? WHERE id=?",
         [missingOriginal, row.id],
       );
-      attention(`SES ${row.ses_id} repair failed. ${missingOriginal}`);
+      attention(`SES ${row.ses_id} repair failed. ${waitingReason(missingOriginal, "", row)}`);
     },
     finished(row: Row, days: number) {
       const current = db
@@ -565,7 +580,7 @@ export function intakeStore(
           id: Number(row.id),
           ses_id: row.ses_id,
           received_at: row.received_at,
-          reason: waitingReason(row.error, row.repair),
+          reason: waitingReason(row.error, row.repair, row),
           delete_from_s3: row.error === "headerless",
           dismiss_label: row.error === "headerless" ? "Delete original from S3" : "Dismiss",
         }));
@@ -666,7 +681,7 @@ export function intakeStore(
       return writeTransaction(db, () => {
         const kept = db.run(
           `UPDATE inbox_intake SET repair='queued',next_attempt_at=?
-           WHERE state='kept' AND lease_until IS NULL${filter}`,
+           WHERE state='kept' AND repair!='queued' AND lease_until IS NULL${filter}`,
           [now, ...ids],
         );
         const missing = db.run(
@@ -674,8 +689,64 @@ export function intakeStore(
            WHERE state='failed' AND error=? AND discarded=0 AND lease_until IS NULL${filter}`,
           [now, missingOriginal, ...ids],
         );
-        return kept.changes + missing.changes;
+        const queued = kept.changes + missing.changes;
+        if (id !== undefined) {
+          const waiting =
+            !queued &&
+            db
+              .query(
+                "SELECT 1 FROM inbox_intake WHERE id=? AND state='kept' AND repair='queued' AND lease_until IS NULL",
+              )
+              .get(id);
+          return { queued, already_queued: waiting ? 1 : 0 };
+        }
+        // The inbox_repair_finished trigger records each first terminal outcome from the repair JSON.
+        db.run("DELETE FROM inbox_repair_report");
+        const total = db.run(
+          "INSERT INTO inbox_repair_report(id,started_at) SELECT id,? FROM inbox_intake WHERE state IN ('kept','pending') AND repair='queued'",
+          [now],
+        ).changes;
+        return { queued, already_queued: total - queued };
       });
+    },
+    repairProgress() {
+      const progress = { waiting: 0, repaired: 0, skipped: 0, failed: 0 };
+      let startedAt: string | null = null;
+      const reasons = new Set<string>();
+      const rows = db
+        .query<
+          {
+            outcome: keyof typeof progress | "unrouted";
+            detail: string;
+            started_at: string;
+            n: bigint;
+          },
+          []
+        >(
+          "SELECT outcome,detail,min(started_at) started_at,count(*) n FROM inbox_repair_report GROUP BY outcome,detail",
+        )
+        .iterate();
+      for (const { outcome, detail, n, started_at } of rows) {
+        startedAt = started_at;
+        const unrouted = outcome === "unrouted";
+        progress[unrouted ? "failed" : outcome] += Number(n);
+        if (unrouted) {
+          reasons.add("Review the recipients under Undelivered mail.");
+        }
+        if ((unrouted || outcome === "failed") && detail) {
+          if (detail.startsWith("[")) {
+            const messages: unknown = JSON.parse(detail);
+            if (strings(messages)) {
+              for (const reason of messages) {
+                reasons.add(reason);
+              }
+            }
+          } else {
+            reasons.add(waitingReason(detail, ""));
+          }
+        }
+      }
+      return { ...progress, started_at: startedAt, reasons: [...reasons] };
     },
     finishRepair(row: Row, result: RepairReport) {
       const changed = db.run(

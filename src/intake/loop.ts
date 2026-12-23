@@ -400,7 +400,7 @@ export function intakeLoops(options: {
           failure ||= "Retrying";
           repair?.record(
             "failed",
-            "Could not commit the mailbox copy. Check project holds and storage.",
+            "Could not commit the mailbox copy. Check storage and release any project restore hold.",
           );
         }
         continue;
@@ -516,7 +516,13 @@ export function intakeLoops(options: {
         }
         throw new Error("Project unavailable");
       }
-      const state = project.copyState(checks, copy.mailbox, route.hash, copy.message);
+      const state = project.copyState(
+        checks,
+        copy.mailbox,
+        route.hash,
+        copy.message,
+        originalMissing,
+      );
       if (!originalMissing && state.kind === "present" && copy.repairFailed) {
         return true;
       }
@@ -594,7 +600,8 @@ export function intakeLoops(options: {
       if (!raw) {
         missing = true;
       } else if (active() && configuration === version && store.current(row)) {
-        reason = "The original changed or its delivery record is incomplete.";
+        reason =
+          "The original changed or its delivery record is incomplete. Check the S3 key and restore the original bytes.";
         if (!(await deliver(row, raw, checks, report))) {
           report.record("failed", "Could not read the original recipients.");
         }
