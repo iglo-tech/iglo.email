@@ -548,10 +548,9 @@ export function createInboxApi(options: {
         "/drafts/:uuid/attachments/:attachment",
         "inbox:send",
         async (call) => {
-          const id = attachmentId(call);
-          const earlier = store.uploaded(param(call), id);
-          if (earlier) {
-            return ok(earlier);
+          const place = store.uploadPlace(param(call), attachmentId(call));
+          if (place.held) {
+            return ok(place.held);
           }
           const type = call.request.headers.get("content-type") ?? "";
           if (type.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") {
@@ -562,8 +561,7 @@ export function createInboxApi(options: {
           call.recheck();
           return ok(
             await store.addAttachment(
-              param(call),
-              id,
+              place,
               file.name.slice(0, 512) || "attachment",
               file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream",
               bytes,

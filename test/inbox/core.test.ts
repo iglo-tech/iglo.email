@@ -35,6 +35,7 @@ const draftFields = () => ({
   html: "<p>Text</p>",
 });
 const draft = () => store.createDraft(draftFields());
+const failed = (work: Promise<unknown>) => work.catch((error: unknown) => error);
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "inbox-"));
   db = openDatabase(dir);
@@ -203,8 +204,7 @@ test("draft revision, attachments, resend, sending from trash or spam", async ()
     expect(next.revision).toBe(d.revision + 1);
     expect(() => store.updateDraft(d.uuid, d)).toThrow();
     const part = await store.addAttachment(
-      d.uuid,
-      crypto.randomUUID(),
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
       "a.txt",
       "text/plain",
       Buffer.from("data"),
@@ -473,8 +473,7 @@ test("the startup sweep preserves referenced files while dropping orphans", asyn
   const a = await receive("keep");
   const d = await draft();
   const part = await store.addAttachment(
-    d.uuid,
-    crypto.randomUUID(),
+    store.uploadPlace(d.uuid, crypto.randomUUID()),
     "keep.txt",
     "text/plain",
     Buffer.from("keep"),
@@ -557,7 +556,7 @@ test("a second merge keeps old notification links pointed at the survivor", asyn
 test("an attachment id settled while its file is being written keeps that outcome", async () => {
   const d = await draft();
   const add = (id: string, name: string) =>
-    store.addAttachment(d.uuid, id, name, "text/plain", Buffer.from(name));
+    store.addAttachment(store.uploadPlace(d.uuid, id), name, "text/plain", Buffer.from(name));
   const [twice, removed] = [crypto.randomUUID(), crypto.randomUUID()];
   const [first, second] = await Promise.all([add(twice, "a.txt"), add(twice, "b.txt")]);
   expect(second).toEqual(first);
@@ -566,6 +565,34 @@ test("an attachment id settled while its file is being written keeps that outcom
   expect(await late).toMatchObject({ status: 409 });
   expect(store.draft(d.uuid).attachments).toEqual([first]);
   expect(readdirSync(join(dir, "inbox"))).toHaveLength(1);
+});
+
+test("work that began on a draft never lands on a later one with the same id", async () => {
+  const d = await draft();
+  const put = (name: string) =>
+    store.addAttachment(
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
+      name,
+      "text/plain",
+      Buffer.from(name),
+    );
+  await put("a.txt");
+  const late = failed(put("late.txt"));
+  const copy = failed(store.createDraft({ ...draftFields(), forward_message: d.uuid }));
+  const seen = store.draft(d.uuid);
+  const gone = store.deleteDraft(d.uuid, {
+    revision: seen.revision,
+    attachments: seen.attachments.map((file) => file.uuid),
+  });
+  const again = await store.createDraft({ ...draftFields(), uuid: d.uuid });
+  await gone;
+  expect(again.uuid).toBe(d.uuid);
+  expect(await late).toMatchObject({ status: 404 });
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(store.draft(d.uuid).attachments).toEqual([]);
+  expect(store.threads({ view: "drafts" }).threads).toHaveLength(1);
+  expect(() => store.updateDraft(d.uuid, seen)).toThrow("Draft changed");
+  expect(readdirSync(join(dir, "inbox"))).toEqual([]);
 });
 
 test("a claim rejects stale text and changed attachments even with the same count", async () => {
@@ -577,7 +604,12 @@ test("a claim rejects stale text and changed attachments even with the same coun
     status: 409,
   });
   const file = () =>
-    store.addAttachment(d.uuid, crypto.randomUUID(), "a.txt", "text/plain", Buffer.from("content"));
+    store.addAttachment(
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
+      "a.txt",
+      "text/plain",
+      Buffer.from("content"),
+    );
   const a = await file();
   expect(await claim(next.revision, []).catch((error: unknown) => error)).toMatchObject({
     status: 409,
@@ -826,8 +858,7 @@ test("the backup hashes cover compressed originals, uploads, forward and resend 
   const inbound = await deliver(input, { mailbox });
   const d = await store.createDraft({ ...draftFields(), forward_message: inbound.message });
   const part = await store.addAttachment(
-    d.uuid,
-    crypto.randomUUID(),
+    store.uploadPlace(d.uuid, crypto.randomUUID()),
     "more.txt",
     "text/plain",
     Buffer.from("more"),

@@ -186,6 +186,21 @@ test("a removed file does not come back, whenever its upload arrives", async () 
   expect(await stored()).toBe(files);
 });
 
+test("an upload does not land on a new draft with the id of the one it began on", async () => {
+  const files = await stored();
+  const id = crypto.randomUUID();
+  const upload = slow(id);
+  await upload.started;
+  expect((await f.app("main", "DELETE", `/drafts/${draft.uuid}`, seenOf(draft))).status).toBe(204);
+  const again = await f.draft("main", team, { uuid: draft.uuid });
+  expect([again.status, again.data.uuid]).toEqual([200, draft.uuid]);
+  upload.finish();
+  expect((await upload.answer).status).toBe(404);
+  expect(await attachments()).toEqual([]);
+  expect([await stored(), await staged()]).toEqual([files, 0]);
+  expect((await put(id, "new")).status).toBe(200);
+});
+
 test("a stopped or refused upload leaves nothing and its id can be used again", async () => {
   const id = crypto.randomUUID();
   const files = await stored();

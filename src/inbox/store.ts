@@ -86,6 +86,14 @@ interface FileRow {
   file: string;
   sha256: string;
 }
+/** Where an upload goes: the draft it started on, and not a later one with the same uuid. */
+export interface UploadPlace {
+  readonly draft: string;
+  readonly row: bigint;
+  readonly id: string;
+  /** The attachment that already has this id. */
+  readonly held: Attachment | null;
+}
 export interface Settlement {
   status: "sent" | "unknown" | "failed" | "bounced";
   detail?: string;
@@ -951,7 +959,10 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           return this.draft(uuid);
         }
         if (source) {
-          const current = required(this.row(source.uuid));
+          const current = this.row(source.uuid);
+          if (current?.id !== source.id) {
+            throw new HttpError(404);
+          }
           if (resend && current.resend_draft_id) {
             return this.existingResend(current.resend_draft_id);
           }
@@ -1104,28 +1115,29 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
     });
     await this.files.discard(files);
   }
-  /** The draft's attachment `part`; null while that id is still free for an upload. */
-  uploaded(uuid: string, part: string) {
-    const { id } = this.draftRow(uuid);
-    const held = this.one<FileRow>("SELECT * FROM inbox_attachments WHERE uuid=?", part);
-    if (held && held.message_id !== id) {
+  /** The place for an upload with the attachment id `id`. */
+  uploadPlace(draft: string, id: string): UploadPlace {
+    const { id: row } = this.draftRow(draft);
+    const held = this.one<FileRow>("SELECT * FROM inbox_attachments WHERE uuid=?", id);
+    if (held && held.message_id !== row) {
       throw new HttpError(409, "This attachment id is used by another message");
     }
     if (
-      this.one("SELECT 1 FROM inbox_removed_attachments WHERE message_id=? AND uuid=?", id, part)
+      this.one("SELECT 1 FROM inbox_removed_attachments WHERE message_id=? AND uuid=?", row, id)
     ) {
       throw new HttpError(409, "This attachment was removed");
     }
-    return held && attachment(held);
+    return { draft, row, id, held: held && attachment(held) };
   }
-  async addAttachment(
-    uuid: string,
-    part: string,
-    filename: string,
-    type: string,
-    bytes: Uint8Array,
-  ) {
-    const earlier = this.uploaded(uuid, part);
+  private held(place: UploadPlace) {
+    const now = this.uploadPlace(place.draft, place.id);
+    if (now.row !== place.row) {
+      throw new HttpError(404);
+    }
+    return now.held;
+  }
+  async addAttachment(place: UploadPlace, filename: string, type: string, bytes: Uint8Array) {
+    const earlier = this.held(place);
     if (earlier) {
       return earlier;
     }
@@ -1137,12 +1149,11 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
     try {
       this.checkActive();
       const saved = writeTransaction(this.db, () => {
-        const held = this.uploaded(uuid, part);
+        const held = this.held(place);
         if (held) {
           return { file: held, stored: false };
         }
-        const row = this.draftRow(uuid);
-        const parts = this.parts(row.id);
+        const parts = this.parts(place.row);
         if (
           parts.length >= 512 ||
           parts.reduce((sum, a) => sum + Number(a.size), bytes.length) > 25 * 1024 * 1024
@@ -1150,11 +1161,11 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
           throw new HttpError(413);
         }
         const added = this.addFile(
-          row.id,
+          place.row,
           { filename, content_type: type, disposition: "attachment", content_id: "" },
           bytes.length,
           file,
-          part,
+          place.id,
         );
         return { file: added, stored: true };
       });
