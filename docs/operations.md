@@ -1157,9 +1157,9 @@ and bounce provider (D89).
      Then set the Bounce and Complaint feedback of the identity to your topic, with the original headers.
    - **It names another app's topic.** Leave that and send iglo.email's mail through a configuration set. If your SMTP
      server names a set already, keep it and use its name below. **The set then applies to all mail of every project
-     through that server, not only to the new domain.** So keep this order:
+     through SES, not only to the new domain.** So keep this order:
 
-     1. List every identity that iglo.email sends from through that server: the domains, and also single verified
+     1. List every identity that iglo.email sends from, through any of its SES SMTP servers: the domains, and also single verified
         addresses, which have settings of their own. Write down where each one's Bounce and Complaint feedback goes now.
         You need the list in point 4 and for the way back.
      2. If the policy of your topic has an `AWS:SourceArn`, add the set to the list, as
@@ -2068,17 +2068,23 @@ original cannot be downloaded.
 **Mail that arrived for the old project can end up in the new one.** It goes to whoever has the address at the moment of
 delivery. This matters for mail that still waits, and for mail whose notice comes late. So leave a gap:
 
-1. Under **Settings > Undelivered mail**, settle everything that waits for the address: deliver it to the old project or
-   delete it. For a domain, do this for all its addresses.
+1. Open **Settings > Undelivered mail**. **Go on only when nothing at all is listed under Late mail.** That list does not
+   say whom a message is for, and even the original in S3 does not always name everyone. Correct the cause and wait: the
+   message is then delivered, or it appears under **Mail without a mailbox** with its address. **Dismiss** also takes it
+   off the list, but iglo.email then never delivers it. Its original stays in S3 until the lifecycle rule deletes it.
+   Under **Mail without a mailbox**, deliver what is for this address to the old project, or delete it. For a domain, do
+   this for all its addresses.
 2. Take the address away from the old project. For a domain, take away every address and turn off its catch-all. Make sure
    that no other mailbox takes the mail now, for example through a catch-all. An address under **Other addresses** can
-   simply be removed. A mailbox's own address goes only when you delete the mailbox, **and that deletes its mail for
-   good**.
+   simply be removed. **A mailbox's own address goes only when you delete the mailbox, and that deletes all its
+   conversations for good**, also those of its other addresses. If you need them, do not move this address.
 3. Wait at least 75 minutes, with the server running and receiving on. By then late notices have come, and iglo.email has
-   looked in the bucket itself. New mail is not lost: it waits under Undelivered mail.
-4. Look there again, also at the messages that are late. For each one to the address that arrived before point 2, decide:
-   **Delete** it, or give it to the old project. For that, add the address there again, press **Try again** if the message
-   still waits, and start over at point 2. Go on only when no old message is left.
+   looked in the bucket itself. New mail is not lost: it waits under **Mail without a mailbox**.
+4. Look there again. Late mail must be empty, as in point 1. For each message to the address that arrived before point 2,
+   choose **Delete**, or give it to the old project: add the address under **Other addresses** of a mailbox **that
+   stays** there, never as a mailbox of its own, which you would have to delete with the message in it. Press **Try
+   again** if the message still waits. Newer mail that waits for the address goes to the old project too. Then remove the
+   address again and repeat point 3. Go on only when no old message is left.
 5. Add the address to the new project. What still waits for it is delivered there.
 
 Do not move an address while a restored database is on hold.
@@ -2276,7 +2282,9 @@ A refusal that says mail to an address bounced earlier, or that it reported spam
 3. Disable the receipt rule. SES then refuses mail that still comes, so its sender finds out.
 4. Wait at least 75 minutes with the setting still on. By then late notices have come and iglo.email has looked in the
    bucket itself. Check that **Settings > Undelivered mail** is empty, also of late messages.
-5. Only then turn off `inbox.enabled`.
+5. If originals are kept in S3 and you want them gone now, set the days to keep to `0` and wait until the Projects page no
+   longer counts any. Otherwise the lifecycle rule deletes them.
+6. Only then turn off `inbox.enabled`.
 
 **If you turn the setting off sooner, you can lose mail without a warning.** What still waits, and what SES goes on
 accepting until the rule is disabled, stays in the bucket. Nobody fetches it, and the app and the Projects page no longer
@@ -2284,9 +2292,7 @@ show it. The lifecycle rule deletes it 60 days after it arrived. Until then, tur
 
 While the setting is off, the app and the
 inbox API answer `404` (only **Check connection** in the instance settings still works), a running import stops and notifications not sent yet are dropped. Stored mail stays on the disk and in backups, and is there again
-when you turn the setting on. Originals kept in S3 stay until the lifecycle rule deletes them. To remove them
-at once, set the days to keep to `0` and wait until the Projects page no longer counts any before you turn receiving
-off. Do not change the bucket or the prefix while messages wait or are kept: they are fetched and deleted only with
+when you turn the setting on. Do not change the bucket or the prefix while messages wait or are kept: they are fetched and deleted only with
 the settings they arrived under.
 
 ### API access to the inbox
