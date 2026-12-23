@@ -1312,8 +1312,9 @@ is lost on the way:
 3. A trial on a subdomain (step 6), then the old mail (step 7).
 4. The real domain's MX record, last. Until then all its mail goes to the old host.
 
-> Paragraphs that start with **Waits for** describe parts that are not in a release yet. **#314** is
-> the app at `/inbox/`, **#323** is keeping delivered mail in S3 for a time.
+> Paragraphs that start with **Waits for** describe parts that are not merged yet: **#326** serves the
+> app at `/inbox/`, the **repair button** and the **import fixes** are on their way, and the **app
+> wording** changes the texts of its import and late-mail pages.
 
 ### 1. Before you start
 
@@ -1380,7 +1381,7 @@ Work in the AWS console, in the receiving region.
    "Expire current versions of objects" and enter **60 days**. This is only a safety net:
    iglo.email deletes the messages itself. The days count from the moment SES stored the message, and
    the rule also deletes a message that is still waiting. So an outage or an unknown address must be
-   dealt with inside 60 days.
+   dealt with inside 60 days. **Check connection** cannot see this rule, so look at it once more yourself.
 3. **Let SES write to it.** On the Permissions tab, set this bucket policy. The rule set and the rule
    do not exist yet; you create them with exactly these names in step 5. If the account already has
    an active rule set, put its name in place of `inbound-mail`, here and in the topic policy.
@@ -1474,32 +1475,30 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
    | SNS topic ARNs | `inbox.ses_topic_arns` | `arn:aws:sns:us-east-1:111122223333:iglo-email-inbox` |
    | Bucket name | `inbox.s3_bucket` | `example-inbound-mail` |
    | Object key prefix | `inbox.s3_prefix` | `inbound/`, which is already filled in. It must end in `/` and not start with one |
+   | Days to keep delivered mail in S3 | `inbox.s3_keep_days` | `30` for the first weeks, `0` later ([why](#originals-in-s3-for-the-first-weeks)) |
    | Bucket region | `inbox.s3_region` | `us-east-1` |
    | Access key ID | `inbox.s3_access_key` | The new user's key ID, starting with `AKIA` |
    | Secret access key | `inbox.s3_secret_key` | Its secret, shown masked afterwards |
 
    The prefix must be the same, letter for letter, as in the policies above and the rule below. Do
-   not keep anything else under it: iglo.email treats what it finds there as mail and deletes it
-   after delivery.
+   not keep anything else under it: iglo.email treats what it finds there as mail and deletes it in
+   the end.
 2. **Save**, then press **Check connection**. It tests the saved values. No mail is waiting
    yet, so the right answer now is "S3 listed the prefix but found no mail to test read access. If it
    looks empty, check the prefix (for example inbound/)." The other answers are under [Messages and what to do](#messages-and-what-to-do).
-
-   > **Waits for #323:** set **Days to keep delivered mail in S3** (`inbox.s3_keep_days`) to `30`. See
-   [Originals in S3](#originals-in-s3-for-the-first-weeks).
 3. Open the app at `https://news.example.com/inbox/` and sign in with the instance admin account.
-   Under **Settings > Mailboxes**, choose **Add mailbox** in the project the address belongs to, and
-   add `hello@trial.example.com`.
+   Under **Settings > Mailboxes**, choose **Add mailbox** beside the project the address belongs to.
+   Enter `hello@trial.example.com` under **Address** and press **Add mailbox**.
 
    - **Your name** is the sender name people see.
    - **Other addresses** are aliases: mail to them arrives in this mailbox, and you can send from them.
-   - **Also take mail to every other address** makes the mailbox the catch-all for its domain. Without
+   - **Also take mail to every other address at …** makes the mailbox the catch-all for its domain. Without
      one, mail to an address you did not add waits until you decide about it.
    - `hello+shop@…` reaches `hello@…` by itself.
    - One address belongs to one project only. A mailbox's address cannot be changed later: add a new
      mailbox instead.
 
-   > **Waits for #314:** the app, and with it the only screen that adds a mailbox.
+   > **Waits for #326:** the app, and with it the only screen that adds a mailbox.
 
 ### 5. AWS: subscription and receipt rule
 
@@ -1554,7 +1553,7 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
 5. If you created the set, choose **Set as active**.
 6. Press **Check connection** again. SES writes a small test object, `AMAZON_SES_SETUP_NOTIFICATION`,
    when a rule is saved. The check skips it, so the answer is the same as in step 4. The check cannot
-   test the topic or the permission to delete, and tests reading only while a message waits. The trial
+   test the topic or the permission to delete, and tests reading only while a message is in the bucket. The trial
    tests all three.
 
 ### 6. Trial on a subdomain
@@ -1569,17 +1568,18 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
 2. From an account somewhere else, send a message to `hello@trial.example.com`. It should appear in the
    app within a minute. Check that:
 
-   - the message's object is gone from `inbound/` in the bucket. The object
-     `AMAZON_SES_SETUP_NOTIFICATION` stays, and iglo.email ignores it. (**Waits for #323:** with
-     days to keep set, the object stays, and the Projects page counts it as kept in S3);
+   - the instance Projects page says "1 delivered original kept in S3.", and the message's object is
+     still under `inbound/` in the bucket. With 0 days to keep, both would be gone. The object
+     `AMAZON_SES_SETUP_NOTIFICATION` always stays, and iglo.email ignores it;
    - a message with an attachment of a few MB arrives, and the attachment opens;
    - your answer arrives, not in spam, and the answer to that one joins the same conversation;
-   - a message to `nobody@trial.example.com` shows up under **Settings > Undelivered
-     mail**. Delete it there;
+   - a message to `nobody@trial.example.com` shows up under **Settings > Undelivered mail**. Press
+     **Delete** there. Its object must disappear from the bucket within a minute, whatever the days to
+     keep. That proves the permission to delete;
    - a message you send to `bounce@simulator.amazonses.com` is soon marked "This message didn't
      reach everyone". That proves the bounce topic works for the inbox too.
 
-   > **Waits for #314:** all of these checks are made in the app.
+   > **Waits for #326:** the checks made in the app.
 3. Set up your phone (step 9) and check that a new message gives a notification.
 4. Take a backup and verify it.
 
@@ -1624,7 +1624,7 @@ server name and app password. **Keep the old account open and paid until the las
    ```
 
    - `--url` is the root URL of the project that has the mailbox. `--mailbox` is the mailbox **here** that
-     gets the mail: its main address, not an alias. `--user` is the full address at the old host.
+     gets the mail: its main address or one of its other addresses. `--user` is the full address at the old host.
    - The command asks for the app password. It is kept in memory for the job and never stored.
    - The import runs in the server. Ctrl+C stops only the display. One import runs per project at a time.
    - It only reads. Nothing changes in the old account.
@@ -1636,7 +1636,11 @@ server name and app password. **Keep the old account open and paid until the las
      drafts you can send.
    - Messages over 40 MiB cannot be imported.
 
-   > **Waits for #314:** the same import is in the app under **Settings > Import mail**.
+   The app has the same import under **Settings > Import mail**. For Zoho choose **Another provider** and
+   enter the server name.
+
+   > **Waits for the import fixes:** `--mailbox` with an alias. **Waits for the app wording:** the texts on the
+   > Import mail page.
 8. The last status line must say `completed` and `0 failed`. Otherwise see
    [An import that stopped](#messages-and-what-to-do). Compare the counts and open a few old messages, one with
    an attachment.
@@ -1645,9 +1649,11 @@ server name and app password. **Keep the old account open and paid until the las
 when a message already arrived here through SES. Use the same `--host`, `--port`, `--user` and `--mailbox`
 each time. Two things to know:
 
-- Mail you deleted here for good stays deleted. It comes back only if the import sees it as new: the old
-  server renumbered the folder (it changed the folder's `UIDVALIDITY`), the message was moved to another folder
-  there, or you wrote the server or user name differently.
+- Mail you deleted here for good stays deleted, even if the old server starts a folder over and the import
+  reads all of it again.
+
+  > **Waits for the import fixes:** this point. Check also a message that was moved to another folder there,
+  > and a server name written differently: before the fixes, both bring deleted mail back.
 - If a reply that you sent from here also has a copy in the old account's Sent folder, it shows twice in the
   conversation. SES gives the sent message a new Message-ID, so the two cannot be matched. Delete one.
 
@@ -1706,27 +1712,28 @@ itself is at Google Workspace, follow all of step 7: the switch and the last imp
 
 ### 9. The app on your devices
 
-> **Waits for #314:** all of this step.
+> **Waits for #326:** all of this step.
 
-The app is one web app for all projects, always on the instance host. There is nothing to get from a store.
+The app is one web app for all projects, always on the instance host. A project's own host sends you there.
+There is nothing to get from a store.
 
 **iPhone and iPad** (iOS or iPadOS 16.4 or newer):
 
 1. In **Safari**, open `https://news.example.com/inbox/` and sign in.
 2. Tap Share, then **Add to Home Screen**. Keep "Open as Web App" on if it is shown, and tap Add.
    ([Apple's steps](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/ios))
-3. Open the app **from the Home Screen** and sign in again if it asks. Notifications work only there, not in
-   a Safari tab.
+3. Open the app **from the Home Screen** and sign in again if it asks. Notifications work only there. In a
+   Safari tab the Notifications page shows these steps instead of the button.
 4. In the app, open **Settings > Notifications**, tap **Turn on notifications** and allow them.
-5. Tap **Send a test** beside this device.
+5. Tap **Send a test** beside "this device" in the list below. The notification comes in a moment.
 
 **Android** (Chrome): open the same address, tap More, then the install entry
 ([Google's steps](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid)), then do
 points 4 and 5. **On a computer**, open the address in a browser and do points 4 and 5. Installing is optional.
 
 You get a notification for new mail in the inbox and for a bounce of your own message, not for spam or
-imported mail. Up to 20 devices can have them on. Remove a lost device in the same list, and change the
-admin password.
+imported mail. Up to 20 devices can have them on. **Sign out** in the app also stops them on that device.
+Remove a lost device in the same list, and change the admin password.
 
 **"Notifications are off on this device"** means that they were on here and have stopped: you withdrew the
 permission in the phone's settings, someone removed this device from the list, or the browser or its push
@@ -1738,7 +1745,8 @@ Notifications page says so: allow it in the settings of the phone or browser fir
 **Look at the instance Projects page** (`/admin/instance/projects`). Each project shows its unread count, and two
 warnings appear only when something needs you. You act on both in the app, under **Settings > Undelivered mail**:
 
-> **Waits for #314:** the Undelivered mail page.
+> **Waits for #326:** the Undelivered mail page. **Waits for the app wording:** what it says about late mail
+> that is not tried again, and about an address that changed projects.
 
 - **"… late and not delivered yet"**: messages that were not delivered within 10 minutes or failed once.
   iglo.email keeps trying, after 1 minute at first and later every hour. Read the instance Logs and fix the
@@ -1746,11 +1754,14 @@ warnings appear only when something needs you. You act on both in the app, under
   those are not tried again. They keep the warning on until you dismiss
   them. **Dismiss** leaves the original in S3. For something that is not mail the button says **Delete original from
   S3**, and does that.
-- **"… matched no address"**: no mailbox takes the address. **Add this address** delivers it, and anything else waiting for that address, by itself. **Try
-  again** looks once more. **Delete** removes it for good, from S3 too. What you leave there is deleted by
-  the 60-day lifecycle rule.
+- **"… waiting for you to decide where it goes"**: usually no mailbox takes the address. **Add this address**
+  delivers the message, and anything else waiting for that address, by itself. If the address does have a
+  mailbox, it changed hands after the message arrived, for example from one project to another. iglo.email does
+  not guess who may read it. Look at the recipients, then press **Try again** to deliver it to the mailbox that
+  has the address now. **Delete** removes a message for good, from S3 too. What you leave there is deleted by the
+  60-day lifecycle rule.
 
-  > **Waits for #323:** this warning reads "… waiting for you to decide where it goes".
+A third line, "… delivered originals kept in S3.", is only a count. It needs nothing from you.
 
 **When a notice is lost.** At start, after a change of the inbox settings and every 5 minutes, iglo.email looks
 in the bucket for messages older than 70 minutes that it does not know. So after a long outage mail comes
@@ -1765,48 +1776,71 @@ original cannot be downloaded.
 
 #### Originals in S3 for the first weeks
 
-> **Waits for #323:** all of this part. Check the names, the answer and the call against the merged code.
->
-> By default iglo.email deletes a message from S3 as soon as it is stored here. For the first few weeks set
-> **Days to keep delivered mail in S3** (`inbox.s3_keep_days`) to `30`, so that a message that was stored wrongly
-> can be repaired from its original. Then set it to `0`, which deletes all kept originals. Keep the lifecycle rule
-> at 60 days: it counts from arrival and must be longer than the days to keep.
->
-> **Privacy: while this is on, a message you delete forever here stays in S3 until its days are over.**
->
-> To repair all kept messages, sign in to the instance admin, open the browser's developer console on that page
-> and run:
->
-> ```js
-> const csrf = document.cookie.match(/instance_csrf=([^;]+)/)[1];
-> const answer = await fetch("/api/instance/inbox/kept/reingest", {
->   method: "POST",
->   headers: { "X-CSRF-Token": csrf },
-> });
-> console.log(await answer.json());
-> ```
->
-> The answer says how many are `queued`. The result of each one is in `GET /api/instance/inbox/kept`, under
-> `repair`. One message: `POST /api/instance/inbox/kept/<id>/reingest`. A repair keeps folders, marks and
-> replies, sends no notification and does not bring back mail you deleted for good.
+With **Days to keep delivered mail in S3** at `0`, iglo.email deletes a message from S3 as soon as it is stored
+here. **Set `30` for the first few weeks.** If a message was stored wrongly, or you have to go back to a
+[backup](#restoring-a-backup), it can then be put right from its original. When everything has run well for a few
+weeks, set `0`. That deletes all kept originals and every new one after delivery.
+
+- **Privacy: while this is on, even a message you delete forever here stays in S3 until its days are over.**
+- The days count from delivery. The lifecycle rule counts from arrival and knows nothing about delivery, so
+  keep it at 60 days: a message that waited for a while still gets its 30.
+- Before iglo.email deletes an original, it checks that the message is still stored here. If the copy is missing or
+  damaged, it restores it first. If it cannot, it keeps the original and warns you.
+
+**To repair the stored mail,** open the **Inbox** tab of the instance settings and press the repair button beside
+**Days to keep delivered mail in S3**. It reads every kept original again and replaces what is stored here. It
+works in the background, one message at a time, and new mail goes first. Folders, read and starred marks and your
+replies stay. There is no notification, and mail you deleted for good does not come back. You can repeat it at any
+time. A failed repair is in the instance Logs.
+
+> **Waits for the repair button:** its label, and how it shows the result.
 
 #### Backups and the mail you can lose
 
-**Once a message is stored in iglo.email, its S3 copy is deleted. From then until your next off-site
-backup, the server's disk holds the only copy.** If you lose the disk in that time, you lose that mail,
-and neither AWS nor SNS can send it again. With one backup a night, that can be a whole day of mail,
-sent and received.
+**With 0 days to keep, the S3 copy is deleted once a message is stored in iglo.email. From then until your
+next off-site backup, the server's disk holds the only copy.** If you lose the disk in that time, you lose that
+mail, and neither AWS nor SNS can send it again. With one backup a night, that can be a whole day of mail. While
+originals are kept, received mail can be fetched again. **Mail you sent is never in S3.** Only a backup has it.
 
 - Back up more often if a day is too much. Each run is a full copy, so check its
   [size and schedule](#nightly-schedule) first.
 - Copy every backup off the server. One on the same disk does not help.
 - Watch the age of the newest off-site backup, and test a restore.
 
-> **Waits for #323:** kept originals shorten this risk while they last, except for mail you sent.
+#### Restoring a backup
 
 After a [restore](#restore) the instance is held. Until you release it, mail waits in S3, SNS gets a `503`, and
-nothing is received, sent or notified. Release it well inside the 60 days of the lifecycle rule. If the review
-takes longer, raise that number first.
+nothing is received, sent or notified. The days to keep and the 60 days of the lifecycle rule go on counting. If
+the review takes long, raise the lifecycle rule first.
+
+This is another reason to keep originals for 30 days in the first weeks: a backup does not have the mail that came
+after it, but S3 still does.
+
+1. Before you release the hold, look at **Days to keep delivered mail in S3**. A restored `instance.db` brings back
+   the number it had at the time of the backup. Set it to `30`, and do not lower it until you are done.
+2. Release the hold of `instance.db` and of every restored project ([Restore](#restore)). iglo.email then fetches the
+   messages it does not know from S3 by itself.
+3. **Press the repair button before the days to keep run out.** It puts back messages that the instance knows but a
+   restored project does not have.
+
+   > **Waits for the repair button:** its label.
+4. Look at the Projects page, **Settings > Undelivered mail** and the instance Logs.
+
+What this cannot do:
+
+- It brings back received mail only. Mail you sent, drafts, and folders and marks changed after the backup are gone.
+  Imported mail was never in S3: run the import again.
+- **Mail you deleted for good after the backup can come back,** because the backup does not know that you deleted it.
+- A mailbox you added after the backup is gone. If you restored only the project and add the mailbox again, it is a
+  new one: mail that was already delivered to the first one is not put into it.
+- If an address moved to another project after the backup, mail that was still waiting can go to the project that has
+  the address now. Check both projects. This can also happen without a restore, when you move an address while a
+  notice is late.
+- If the backups are older than a message and your address was only in its Bcc, iglo.email cannot tell that the
+  message was for you.
+
+**Never release the hold on a test copy.** It has the same S3 keys, so it would take and delete the real instance's
+mail.
 
 #### Messages and what to do
 
@@ -1815,7 +1849,7 @@ takes longer, raise that number first.
 | Answer | What to do |
 |---|---|
 | S3 listed the bucket and read an object successfully. | Nothing |
-| S3 listed the prefix but found no mail to test read access. If it looks empty, check the prefix (for example inbound/). | Normal whenever nothing waits. If you expected mail, compare the prefix with the rule's |
+| S3 listed the prefix but found no mail to test read access. If it looks empty, check the prefix (for example inbound/). | Normal while no message waits or is kept. If you expected mail, compare the prefix with the rule's |
 | Leave Message encryption off in the SES receipt rule. Use the S3 bucket’s server-side encryption. | An encrypted message arrived. Turn Message encryption off in the rule. The answer stays while that message is on the waiting list |
 | The listed object disappeared. Check the connection again. / An S3 listing is still in progress. Try again shortly. / Inbox settings changed. Check again. | Press it again |
 | Use a dedicated S3 prefix ending in /, such as inbound/. … | Correct the prefix |
@@ -1836,7 +1870,11 @@ object's name in the bucket:
 | `SES <id> still needs processing after five attempts. Retrying.` | Press Check connection. Then check free disk space, and whether the project is held after a restore |
 | `SES <id> was interrupted. Retrying after backoff.` | The server stopped while it handled the message. Nothing, unless it repeats |
 | `… waited over seven days. SES IDs: <id>, …` | Act now: the lifecycle rule deletes it at 60 days. The line names up to three |
-| `SES <id> could not be deleted from S3. Check s3:DeleteObject. Retrying.` | The mail is delivered. Compare the IAM policy with step 3 |
+| `SES <id> could not be deleted from S3. Check s3:DeleteObject. Retrying.` or `SES <id> is overdue for removal from S3. …` | The mail is delivered. Compare the IAM policy with step 3 |
+| `SES <id> repair failed. …` | The rest of the line says why. Release a held project, free disk space or press Check connection, then repair again |
+| `SES <id> stays in S3. Could not restore a missing copy. …` or `SES <id> Mailbox repair failed. …` | The same, but iglo.email tries again by itself. Lower neither the days to keep nor the 60 days until it works |
+| `SES <id> repair failed. The original is missing from S3 …` | It cannot be repaired. Look for the message in a backup, then dismiss the warning |
+| `No complete S3 inbox listing for seven days or more. …` | Act now: mail that iglo.email has not seen may be deleted by the lifecycle rule. Press Check connection |
 | `SES <id> is encrypted. …` or `SES <id> stays in S3. Leave Message encryption off …` | Turn Message encryption off in the receipt rule, then ask the sender to send it again |
 | `SES <id> stays in S3. No valid first mail header. …` | Look at the object in S3. If it is mail, upload a corrected copy under a new name with the same prefix; it is picked up after 70 minutes. Dismissing the warning deletes the original |
 | `SES <id> disappeared from S3 before delivery.` | Someone or the lifecycle rule deleted it. It is lost: ask the sender to send it again |
@@ -1861,8 +1899,8 @@ object's name in the bucket:
 |---|---|
 | Check the project URL and make sure the inbox is turned on. | Correct `--url`, or turn on `inbox.enabled` |
 | Check IGLO_API_TOKEN (name:token) and the project URL. / Grant inbox:manage to the API user. / … grant inbox:get for address lookup. | Correct the token, or the API user's role |
-| Mailbox not found. Check --mailbox and the project URL. | Give the mailbox's main address, in the project of `--url` |
-| Inbox request failed (HTTP 409) | Another import runs in this project. Wait for it |
+| Mailbox not found. Check --mailbox and the project URL. | Give an address of a mailbox in the project of `--url` |
+| An import is already running | One runs at a time in a project. Wait for it |
 | Inbox turned off. Turn it on and run the import again. / Import status is unavailable. … | Someone turned `inbox.enabled` off. Turn it on and run the same command |
 | interrupted; run it again | The server restarted. Run the same command |
 | IMAP authentication failed | Check `--user`, the app password and that IMAP is on |
@@ -1874,15 +1912,16 @@ object's name in the bucket:
 | Message exceeds 40 MiB | It cannot be imported. Save it from the old account by hand |
 | Local delivery or storage failed. Check storage and run the import again. | Check free disk space |
 
+> **Waits for the import fixes:** the exact words of "An import is already running".
+
 **A sent message** can show one of these:
 
 | In the conversation | What to do |
 |---|---|
 | This message wasn't sent | Nobody got it. Fix the reason shown, then Send again |
-| We don't know if this message was sent | Ask the recipient before you send again: they may have it. iglo.email never repeats it by itself |
+| We don't know if this message was sent | Ask the recipient before you press Send again anyway: they may have it. iglo.email never repeats it by itself |
 | This message didn't reach everyone | It bounced for the people listed. Correct the address |
-
-> **Waits for #314:** check these texts.
+| One person didn't get this message | The mail server refused that address. The others got it |
 
 A refusal that says mail to an address bounced earlier, or that it reported spam, can be overruled with an
 "allow" rule under Subscribers > Address rules. A person who left your newsletter can still be answered.
@@ -1891,9 +1930,10 @@ A refusal that says mail to an address bounced earlier, or that it reported spam
 `inbox.enabled`, and only after that disable the receipt rule. Turning off the setting alone does not stop SES:
 mail keeps collecting in the bucket until the lifecycle rule deletes it. While the setting is off, the app and the
 inbox API answer `404` and a running import stops. Stored mail stays on the disk and in backups, and is there again
-when you turn the setting on. Do not
-change the bucket or the prefix while messages wait: they are fetched only with the settings they arrived
-under.
+when you turn the setting on. Originals kept in S3 stay until the lifecycle rule deletes them. To remove them
+at once, set the days to keep to `0` and wait until the Projects page no longer counts any before you turn receiving
+off. Do not change the bucket or the prefix while messages wait or are kept: they are fetched and deleted only with
+the settings they arrived under.
 
 ### API access to the inbox
 
