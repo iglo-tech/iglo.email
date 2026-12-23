@@ -16,6 +16,27 @@ export function childCpuMs(pid: number): number {
   return ((user ?? Number.NaN) + (system ?? Number.NaN)) * 10;
 }
 
+/** `pid` and every process below it. */
+export function processTree(pid: number): Array<number> {
+  const path = `/proc/${pid}/task/${pid}/children`;
+  const children = existsSync(path) ? readFileSync(path, "utf-8").split(" ").filter(Boolean) : [];
+  return [pid, ...children.flatMap((child) => processTree(Number(child)))];
+}
+
+/** The CPU time of a process and everything it has started, in ms, those that have ended included. */
+export function treeCpuMs(pid: number): number {
+  return processTree(pid).reduce((sum, member) => {
+    const path = `/proc/${member}/stat`;
+    const stat = existsSync(path) ? readFileSync(path, "utf-8") : "";
+    // After the name: utime, stime and the same of the children it has waited for, in 10 ms ticks.
+    const ticks = stat
+      .slice(stat.lastIndexOf(")") + 2)
+      .split(" ")
+      .slice(11, 15);
+    return sum + ticks.reduce((total, tick) => total + Number(tick) * 10, 0);
+  }, 0);
+}
+
 /**
  * How long this process's main thread has been ready to run while the host gave it no CPU, in ms. A
  * kernel without scheduler statistics has no such file, or one that says 0: then nothing is left out
