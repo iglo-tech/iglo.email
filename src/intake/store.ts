@@ -579,6 +579,7 @@ export function intakeStore(
         .map((row) => ({
           id: Number(row.id),
           ses_id: row.ses_id,
+          recipients: row.recipients_json === "[]" ? [] : routing(row).remaining,
           received_at: row.received_at,
           reason: waitingReason(row.error, row.repair, row),
           delete_from_s3: row.error === "headerless",

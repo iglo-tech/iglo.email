@@ -61,6 +61,11 @@ function WaitingMail() {
                   {messageDate(message.received_at)}
                 </time>
               </div>
+              {message.recipients?.length > 0 && (
+                <p className="break-all text-kumo-subtle">
+                  Still waiting for delivery to {message.recipients.join(", ")}
+                </p>
+              )}
               <div className="mt-1 flex items-center justify-between gap-3">
                 <p className="min-w-0 break-all text-xs text-kumo-subtle">ID {message.ses_id}</p>
                 <Button

@@ -172,7 +172,13 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
     dismiss_label: "Dismiss",
   };
   await server.mock("waiting", [
-    { ...late, id: 7, ses_id: "late-one", reason: "The project is on hold" },
+    {
+      ...late,
+      id: 7,
+      ses_id: "late-one",
+      reason: "The project is on hold",
+      recipients: ["office@example.org"],
+    },
     { ...late, id: 8, ses_id: "late-three", reason: "Retrying" },
     {
       ...late,
@@ -186,6 +192,7 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await openInbox(page, "/_/settings/unrouted");
   const first = page.getByRole("listitem").filter({ hasText: "late-one" });
   await expect(first).toContainText("The project is on hold");
+  await expect(first).toContainText("Still waiting for delivery to office@example.org");
   await expect(page.getByText("tried again by itself")).toHaveCount(0);
   await first.getByRole("button", { name: "Dismiss" }).click();
   const question = page.getByRole("alertdialog");

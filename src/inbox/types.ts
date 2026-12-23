@@ -391,6 +391,7 @@ export interface UnroutedMessage {
 export interface WaitingMessage {
   readonly id: number;
   readonly ses_id: string;
+  readonly recipients: ReadonlyArray<string>;
   readonly received_at: string;
   readonly reason: string;
   /** True only when dismissal explicitly discards a headerless object from S3. */
