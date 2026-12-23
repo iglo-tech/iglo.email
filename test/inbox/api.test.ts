@@ -123,7 +123,7 @@ test("every route asks for its own permission on the project's mount", async () 
   );
   const extra: Array<[string, string, string, unknown?]> = [
     ["inbox:send", "POST", `/messages/${t.message}/resend`],
-    ["inbox:send", "POST", `/drafts/${t.draft.uuid}/attachments`],
+    ["inbox:send", "PUT", `/drafts/${t.draft.uuid}/attachments/${crypto.randomUUID()}`],
     ["inbox:send", "DELETE", `/drafts/${crypto.randomUUID()}`, { revision: 1, attachments: [] }],
     ["inbox:manage", "POST", "/mailboxes", { address: "x@example.org" }],
   ];

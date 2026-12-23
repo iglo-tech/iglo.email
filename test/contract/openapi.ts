@@ -763,15 +763,27 @@ export async function runOpenApiContract(target: {
     const note = new FormData();
     note.append("file", new File(["note"], "note.txt", { type: "text/plain" }));
     const file = (
-      await op("POST /api/inbox/drafts/{uuid}/attachments", {
-        params: { uuid: refusedDraft.uuid },
+      await op("PUT /api/inbox/drafts/{uuid}/attachments/{attachment}", {
+        params: { uuid: refusedDraft.uuid, attachment: crypto.randomUUID() },
         raw: note,
       })
     ).body.data;
+    const repeated = await op("PUT /api/inbox/drafts/{uuid}/attachments/{attachment}", {
+      params: { uuid: refusedDraft.uuid, attachment: file.uuid },
+      raw: note,
+    });
+    if (repeated.body.data.uuid !== file.uuid) {
+      throw new Error("A repeated upload answered another attachment");
+    }
     await op("GET /api/inbox/attachments/{uuid}", { params: { uuid: file.uuid } });
     await op("DELETE /api/inbox/drafts/{uuid}/attachments/{attachment}", {
       params: { uuid: refusedDraft.uuid, attachment: file.uuid },
       expect: 204,
+    });
+    await op("PUT /api/inbox/drafts/{uuid}/attachments/{attachment}", {
+      params: { uuid: refusedDraft.uuid, attachment: file.uuid },
+      raw: note,
+      expect: 409,
     });
     const saved = (
       await op("PUT /api/inbox/drafts/{uuid}", {

@@ -293,3 +293,7 @@ A local two-project instance received a message with `team@example.com` in the S
 Three runs per row on Bun 1.5.0. With 500 addresses, a separate single sweep at `d79b692e` took 4,520 ms and the longest gap was 4,369 ms. Grouping by mailbox brought that sample to 152 ms with an 18 ms gap. Load varied on the shared machine. An earlier run during development saw a 141.5 ms gap at 5,000 addresses. The regression tests count the durable writes per mailbox, independently of timing.
 
 For a leading Received field ending in `for `, repeated `@` and `>x`, the sweep header reader took 4.7, 7.7, 12.8 and 23.6 microseconds per call at 2,000, 4,000, 8,000 and 16,000 repetitions respectively. Each figure is the median of 31 batches of 100 calls after one warm-up batch.
+
+## Message ids that are never reused (B192c)
+
+`inbox_messages.id` became `AUTOINCREMENT`, so an upload or a copy can tell the draft it began on from a later one with the same UUID. Inserting 2,000 messages of about 2 KB of text into an in-memory database, with the indexes, triggers and search of migration 42, took a median of 64 µs of CPU per message before and 65 µs after (nine alternating runs each, Bun 1.5.0, shared machine under load).

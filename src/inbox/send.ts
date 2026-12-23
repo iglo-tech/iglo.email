@@ -103,6 +103,10 @@ const listed = (address: Address) => ({
   address: address.address.trim(),
 });
 
+const seenOf = ({ revision, attachments }: Draft): DraftSend => ({
+  revision,
+  attachments: attachments.map(({ uuid }) => uuid),
+});
 export function createInboxSend(options: {
   app: App;
   store: InboxStore;
@@ -128,6 +132,7 @@ export function createInboxSend(options: {
           '<blockquote type="cite" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">',
         )}</div>`;
     const text = await renderer.plain(markup);
+    store.draft(draft.uuid, seenOf(draft));
     const html = markup();
     const body = store.body(draft.uuid);
     const ids = references(body.references_json).filter((id) => id && id.length <= MAX_REFERENCE);

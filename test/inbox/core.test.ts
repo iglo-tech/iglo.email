@@ -11,6 +11,9 @@ import { createDelivery, ParserSlot } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import { parseMime } from "@/inbox/mime";
 import { createInboxPurge } from "@/inbox/purge";
+import type { Draft } from "@/inbox/types";
+import { HttpError } from "@/server/response";
+import { seenOf } from "@/test/inbox/wired";
 
 let store: InboxStore,
   deliver: ReturnType<typeof createDelivery>,
@@ -35,6 +38,9 @@ const draftFields = () => ({
   html: "<p>Text</p>",
 });
 const draft = () => store.createDraft(draftFields());
+const attach = (uuid: string, id: string = crypto.randomUUID()) =>
+  store.addAttachment(store.uploadPlace(uuid, id), "a.txt", "text/plain", Buffer.from("a"));
+const failed = (work: Promise<unknown>) => work.catch((error: unknown) => error);
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "inbox-"));
   db = openDatabase(dir);
@@ -202,7 +208,12 @@ test("draft revision, attachments, resend, sending from trash or spam", async ()
     const next = store.updateDraft(d.uuid, { ...d, subject: "Saved" });
     expect(next.revision).toBe(d.revision + 1);
     expect(() => store.updateDraft(d.uuid, d)).toThrow();
-    const part = await store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("data"));
+    const part = await store.addAttachment(
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
+      "a.txt",
+      "text/plain",
+      Buffer.from("data"),
+    );
     store.patch({ uuids: [d.thread_uuid], folder });
     await store.beginSend(
       d.uuid,
@@ -466,7 +477,12 @@ test("recovery releases the mailbox of an interrupted import", async () => {
 test("the startup sweep preserves referenced files while dropping orphans", async () => {
   const a = await receive("keep");
   const d = await draft();
-  const part = await store.addAttachment(d.uuid, "keep.txt", "text/plain", Buffer.from("keep"));
+  const part = await store.addAttachment(
+    store.uploadPlace(d.uuid, crypto.randomUUID()),
+    "keep.txt",
+    "text/plain",
+    Buffer.from("keep"),
+  );
   await store.files.put(raw("orphan"), true);
   await store.prepare();
   expect(readdirSync(join(dir, "inbox"))).toHaveLength(2);
@@ -542,6 +558,117 @@ test("a second merge keeps old notification links pointed at the survivor", asyn
   }
 });
 
+test("an attachment id settled while its file is being written keeps that outcome", async () => {
+  const d = await draft();
+  const add = (id: string, name: string) =>
+    store.addAttachment(store.uploadPlace(d.uuid, id), name, "text/plain", Buffer.from(name));
+  const [twice, removed] = [crypto.randomUUID(), crypto.randomUUID()];
+  const [first, second] = await Promise.all([add(twice, "a.txt"), add(twice, "b.txt")]);
+  expect(second).toEqual(first);
+  const late = add(removed, "c.txt").catch((error: unknown) => error);
+  await store.deleteAttachment(d.uuid, removed);
+  expect(await late).toMatchObject({ status: 409 });
+  expect(store.draft(d.uuid).attachments).toEqual([first]);
+  expect(readdirSync(join(dir, "inbox"))).toHaveLength(1);
+});
+
+test("work that began on a draft never lands on a later one with the same id", async () => {
+  const d = await draft();
+  const put = (name: string) =>
+    store.addAttachment(
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
+      name,
+      "text/plain",
+      Buffer.from(name),
+    );
+  await put("a.txt");
+  const late = failed(put("late.txt"));
+  const copy = failed(store.createDraft({ ...draftFields(), forward_message: d.uuid }));
+  const seen = store.draft(d.uuid);
+  const gone = store.deleteDraft(d.uuid, {
+    revision: seen.revision,
+    attachments: seen.attachments.map((file) => file.uuid),
+  });
+  const again = await store.createDraft({ ...draftFields(), uuid: d.uuid });
+  await gone;
+  expect(again.uuid).toBe(d.uuid);
+  expect(await late).toMatchObject({ status: 404 });
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(store.draft(d.uuid).attachments).toEqual([]);
+  expect(store.threads({ view: "drafts" }).threads).toHaveLength(1);
+  expect(() => store.updateDraft(d.uuid, seen)).toThrow("Draft changed");
+  expect(readdirSync(join(dir, "inbox"))).toEqual([]);
+});
+
+test("an upload whose draft is gone is 404, whatever became of its attachment id since", async () => {
+  const other = await draft();
+  for (const change of [
+    (uuid: string, id: string) => store.deleteAttachment(uuid, id),
+    (_: string, id: string) => attach(other.uuid, id),
+    (uuid: string, id: string) => attach(uuid, id),
+  ]) {
+    const d = await draft();
+    const id = crypto.randomUUID();
+    const place = store.uploadPlace(d.uuid, id);
+    const late = () => failed(store.addAttachment(place, "a.txt", "text/plain", Buffer.from("a")));
+    const writing = late();
+    const gone = store.deleteDraft(d.uuid, { revision: d.revision, attachments: [] });
+    await store.createDraft({ ...draftFields(), uuid: d.uuid });
+    await change(d.uuid, id);
+    expect(await writing).toMatchObject({ status: 404 });
+    expect(await late()).toMatchObject({ status: 404 });
+    await gone;
+  }
+});
+
+test("a copy whose source is deleted while its files are copied is 404", async () => {
+  const d = await draft();
+  for (let n = 0; n < 4; n++) {
+    await attach(d.uuid);
+  }
+  const seen = store.draft(d.uuid);
+  const copy = failed(store.createDraft({ ...draftFields(), forward_message: d.uuid }));
+  await store.deleteDraft(d.uuid, seenOf(seen));
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(readdirSync(join(dir, "inbox"))).toEqual([]);
+});
+
+test("a send whose files go away says what became of its draft", async () => {
+  const claim = async (change: (d: Draft) => Promise<unknown>) => {
+    const empty = await draft();
+    await attach(empty.uuid);
+    const d = store.draft(empty.uuid);
+    const source = async function* () {
+      yield Buffer.from("x");
+      await change(d);
+      throw new HttpError(400, "missing");
+    };
+    return failed(store.beginSend(d.uuid, seenOf(d), d.uuid, source()));
+  };
+  const remove = (d: Draft) => store.deleteAttachment(d.uuid, d.attachments[0]!.uuid);
+  expect(await claim((d) => store.deleteDraft(d.uuid, seenOf(d)))).toMatchObject({ status: 404 });
+  expect(await claim(remove)).toMatchObject({ status: 409 });
+  expect(await claim(async () => {})).toMatchObject({ status: 400 });
+  expect(store.sendsMail()).toBe(false);
+});
+
+test("Send again never links a later draft with the id of the message it copies", async () => {
+  const d = await draft();
+  const place = store.uploadPlace(d.uuid, crypto.randomUUID());
+  const part = await store.addAttachment(place, "a.txt", "text/plain", Buffer.from("a"));
+  const seen = { revision: d.revision, attachments: [part.uuid] };
+  await store.beginSend(d.uuid, seen, d.uuid, raw(d.uuid));
+  store.settle(d.uuid, { status: "failed" });
+  store.endSend(d.uuid);
+  store.patch({ uuids: [d.thread_uuid], folder: "trash" });
+  const copy = failed(store.resend(d.uuid));
+  const gone = store.deleteThreads([d.thread_uuid]);
+  await store.createDraft({ ...draftFields(), uuid: d.uuid });
+  expect(await gone).toEqual({ changed: 1 });
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(store.threads({ view: "drafts" }).threads).toHaveLength(1);
+});
+
 test("a claim rejects stale text and changed attachments even with the same count", async () => {
   const d = await draft();
   const next = store.updateDraft(d.uuid, { ...d, subject: "edited" });
@@ -550,7 +677,13 @@ test("a claim rejects stale text and changed attachments even with the same coun
   expect(await claim(d.revision, []).catch((error: unknown) => error)).toMatchObject({
     status: 409,
   });
-  const file = () => store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("content"));
+  const file = () =>
+    store.addAttachment(
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
+      "a.txt",
+      "text/plain",
+      Buffer.from("content"),
+    );
   const a = await file();
   expect(await claim(next.revision, []).catch((error: unknown) => error)).toMatchObject({
     status: 409,
@@ -798,7 +931,12 @@ test("the backup hashes cover compressed originals, uploads, forward and resend 
   );
   const inbound = await deliver(input, { mailbox });
   const d = await store.createDraft({ ...draftFields(), forward_message: inbound.message });
-  const part = await store.addAttachment(d.uuid, "more.txt", "text/plain", Buffer.from("more"));
+  const part = await store.addAttachment(
+    store.uploadPlace(d.uuid, crypto.randomUUID()),
+    "more.txt",
+    "text/plain",
+    Buffer.from("more"),
+  );
   await store.beginSend(
     d.uuid,
     { revision: d.revision, attachments: [d.attachments[0]!.uuid, part.uuid] },

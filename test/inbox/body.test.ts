@@ -58,6 +58,7 @@ const upload = (size: number) => {
     '--b\r\nContent-Disposition: form-data; name="file"; filename="a.bin"\r\nContent-Type: application/zip\r\n\r\n';
   return Buffer.concat([Buffer.from(head), Buffer.alloc(size, "x"), Buffer.from("\r\n--b--\r\n")]);
 };
+const newFile = (draft: string) => `/drafts/${draft}/attachments/${crypto.randomUUID()}`;
 const FORM = "multipart/form-data; boundary=b";
 /** A draft's JSON, padded to `size` bytes. */
 const padded = (size: number) => JSON.stringify(draftOf(team)).padEnd(size);
@@ -121,7 +122,7 @@ for (const way of WAYS) {
     const { uuid, revision } = draft;
     const saved = await json<Draft>("PUT", `/drafts/${uuid}`, { ...draftOf(team), revision });
     const file = upload(3 * MEBIBYTE);
-    const added = await send<object>(way, "POST", `/drafts/${uuid}/attachments`, file, FORM);
+    const added = await send<object>(way, "PUT", newFile(uuid), file, FORM);
     expect(added.data).toMatchObject({ filename: "a.bin", size: 3 * MEBIBYTE });
     const full = await f.app<Draft>("main", "GET", `/drafts/${uuid}`);
     expect(full.data.revision).toBe(saved.revision);
@@ -133,16 +134,16 @@ for (const way of WAYS) {
 
   test(`a body of ${way} length is taken up to its limit and refused past it`, async () => {
     const { data: draft } = await f.draft("main", team);
-    const files = `/drafts/${draft.uuid}/attachments`;
-    for (const [status, path, body, type] of [
-      [200, "/drafts", padded(16 * MEBIBYTE), JSON_TYPE],
-      [413, "/drafts", padded(16 * MEBIBYTE + 1), JSON_TYPE],
-      [413, "/import/imap", padded(16 * MEBIBYTE + 1), JSON_TYPE],
-      [413, `/drafts/${draft.uuid}/send`, padded(17 * MEBIBYTE), JSON_TYPE],
-      [413, files, upload(26 * MEBIBYTE), FORM],
-      [200, files, upload(24 * MEBIBYTE), FORM],
+    const file = newFile(draft.uuid);
+    for (const [status, method, path, body, type] of [
+      [200, "POST", "/drafts", padded(16 * MEBIBYTE), JSON_TYPE],
+      [413, "POST", "/drafts", padded(16 * MEBIBYTE + 1), JSON_TYPE],
+      [413, "POST", "/import/imap", padded(16 * MEBIBYTE + 1), JSON_TYPE],
+      [413, "POST", `/drafts/${draft.uuid}/send`, padded(17 * MEBIBYTE), JSON_TYPE],
+      [413, "PUT", file, upload(26 * MEBIBYTE), FORM],
+      [200, "PUT", file, upload(24 * MEBIBYTE), FORM],
     ] as const) {
-      expect([path, (await send(way, "POST", path, body, type)).status]).toEqual([path, status]);
+      expect([path, (await send(way, method, path, body, type)).status]).toEqual([path, status]);
     }
   });
 }
@@ -161,12 +162,12 @@ test("the undeclared bodies here have no length", async () => {
 
 test("a body that never ends is stopped as soon as it passes the limit", async () => {
   const { data: draft } = await f.draft("main", team);
-  for (const [path, type] of [
-    ["/drafts", JSON_TYPE],
-    [`/drafts/${draft.uuid}/attachments`, FORM],
+  for (const [method, path, type] of [
+    ["POST", "/drafts", JSON_TYPE],
+    ["PUT", newFile(draft.uuid), FORM],
   ] as const) {
     const { state, stream } = endless();
-    expect((await raw("POST", path, stream, type)).status).toBe(413);
+    expect((await raw(method, path, stream, type)).status).toBe(413);
     expect(state.sent).toBeLessThan(100 * MEBIBYTE);
   }
 });
@@ -207,9 +208,7 @@ test("a body takes the room it has filled, and ordinary drafts never wait for an
 test("many ordinary files of undeclared length fit at once", async () => {
   const drafts = await Promise.all(Array.from({ length: 12 }, () => f.draft("main", team)));
   const answers = await Promise.all(
-    drafts.map(({ data }) =>
-      send("undeclared", "POST", `/drafts/${data.uuid}/attachments`, upload(200_000), FORM),
-    ),
+    drafts.map(({ data }) => send("undeclared", "PUT", newFile(data.uuid), upload(200_000), FORM)),
   );
   expect(answers.map(({ status }) => status)).toEqual(answers.map(() => 200));
   const thread = await f.app<Thread>("main", "GET", `/threads/${drafts[0]?.data.thread_uuid}`);
