@@ -3,7 +3,24 @@
 // executable takes the directory over, and also the backup the previous release wrote of it. What
 // both answer through the API is compared in full (upgrade-snapshot.ts), and so is every mail.
 // Everything goes through the executables' own HTTP API, command line and SMTP.
+//
+// What it covers, by the tables that hold it. "Compared" is the held copy's API answers, old
+// release against new.
+// - Compared: address_rules, bounces, campaigns, campaign_deliveries, campaign_lists,
+//   campaign_views, enrollments, events, link_clicks, lists, media, projects, roles, sends,
+//   sequences, sequence_steps, ses_events, ses_messages, settings, subscriber_lists, subscribers,
+//   templates, users, webhooks, webhook_deliveries, and the dashboard's and lists' counts.
+// - Compared and used: campaign_media and the files (the bytes over HTTP, and in the campaign
+//   mails), links (in the mails), sessions and API tokens, hostnames, admin_account, webhook secrets
+//   (a signed delivery), suppressions and suppression_keys (someone who wiped themselves is created
+//   again and joins no list), the idempotency keys of sends, campaigns due after the takeover.
+// - Not covered: secrets the API only masks (SMTP, S3 and bounce passwords, two-factor secrets),
+//   source_stream_* (needs an external database), disposable_* (downloaded lists), test_sends,
+//   ses_alerts, bounce_receipts (repeated SES notices), admin_sessions, hostnames a project had
+//   before, S3 uploads, public forms, rendered admin pages, a crash during the takeover. The inbox
+//   and push tables did not exist in v2.5.2: only that they stay off is checked.
 import { deepStrictEqual, equal, match, notDeepStrictEqual, ok } from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import PostalMime from "postal-mime";
@@ -36,6 +53,8 @@ const RATE = 2;
 const SECOND_STEP_SECONDS = 25;
 /** Longer than the campaign runner's scan and every sending loop's poll. */
 const QUIET_MS = 6500;
+/** Long enough to stop the old release first; the takeover itself outlasts it. */
+const DUE_MS = 15_000;
 const HOLD = "x-iglo-email-hold";
 const GRANTS = {
   reader: ["lists:get_all", "subscribers:get", "subscribers:get_all"],
@@ -70,6 +89,8 @@ const INSTANCE_SETTINGS = {
   "ses.cost_per_1000": 0.12,
   "ses.warning_bounce_rate": 3.5,
   "ses.events_retention_days": 60,
+  // The webhook receiver is on loopback.
+  "webhooks.block_private_addresses": false,
   "sources.enabled": true,
   "sources.private_hosts": ["pocketbase"],
   "validation.disposable_lists": ["https://lists.example.com/disposable.txt"],
@@ -90,7 +111,7 @@ const projectSettings = (slug: string) => ({
   "privacy.individual_tracking": true,
   // On, the default, in the other projects: a value lost or forced either way shows.
   "privacy.unsubscribe_header": slug !== "blog",
-  "privacy.allow_wipe": false,
+  "privacy.allow_wipe": true,
   "privacy.record_optin_ip": true,
   "privacy.exportable": ["profile"],
   "privacy.domain_blocklist": ["blocked.example"],
@@ -158,6 +179,9 @@ interface Filled {
   readonly key: string;
   /** What the first call with `key` answered. */
   readonly receipt: unknown;
+  readonly media: number;
+  /** Signs what the webhook receiver gets. */
+  readonly secret: string;
   readonly known: Known;
 }
 
@@ -270,7 +294,10 @@ const MAIL_COUNTS = new Set(["sent_24h", "running_campaigns", "queued_marketing"
 const standingStill = (all: Snapshot): Snapshot =>
   Object.fromEntries(Object.entries(all).filter(([path]) => !MOVES.test(path)));
 
-/** Every answer of a project's API, and what each credential says about itself. */
+const sha256 = (bytes: string | ArrayBuffer | Uint8Array<ArrayBuffer>) =>
+  new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+
+/** Every answer of a project's API, its files, and what each credential says about itself. */
 async function answers(server: Server, project: Filled, paths: Paths) {
   const { host, tokens } = project;
   const all = await snapshot(
@@ -280,6 +307,21 @@ async function answers(server: Server, project: Filled, paths: Paths) {
   );
   const profile = async (headers: Record<string, string>) =>
     parse(JSON.stringify(await call(server, host, headers, "GET", "/api/profile")));
+  const files = await call<{ results: Array<{ url: string; thumb_url: string | null }> }>(
+    server,
+    host,
+    token(tokens.owner),
+    "GET",
+    "/api/media",
+  );
+  for (const { url, thumb_url: thumbnail } of files.results) {
+    for (const file of [url, ...(thumbnail ? [thumbnail] : [])]) {
+      const { pathname } = new URL(file, "http://127.0.0.1");
+      const response = await send(server, host, {}, "GET", pathname);
+      equal(response.status, 200, `${project.slug}: the file ${pathname}`);
+      all[`file ${pathname}`] = sha256(await response.arrayBuffer());
+    }
+  }
   all.session = await profile({ cookie: project.session });
   for (const user of USERS) {
     all[user] = await profile(token(tokens[user]));
@@ -305,6 +347,7 @@ const MODELS: Record<string, string> = {
   Paced: "Finished",
   Draft: "Finished",
   Fresh: "Finished",
+  Due: "Finished",
   Scheduled: "Finished",
   Receipt: "Receipt",
   First: "First",
@@ -331,7 +374,11 @@ export async function whole(
       ]),
       text,
       html,
-      attachments: attachments.map(({ filename, mimeType }) => [filename, mimeType]),
+      attachments: attachments.map(({ filename, mimeType, content: bytes }) => [
+        filename,
+        mimeType,
+        sha256(typeof bytes === "string" ? bytes : new Uint8Array(bytes)),
+      ]),
     },
     null,
     1,
@@ -389,13 +436,14 @@ const readers = (slug: string) =>
     (_, index) => `${slug}-${String(index).padStart(2, "0")}@example.net`,
   );
 
-const content = (name: string, slug: string, list: number) => ({
+const content = (name: string, slug: string, list: number, file: number) => ({
   name,
   subject: `${name} ${slug}`,
   lists: [list],
   content_type: "html",
   type: "regular",
   messenger: "email",
+  media: [file],
   body: `<p>Text of ${name} ${slug} <a href="{{ "https://www.example.org/${slug}" | track_link }}">more</a> {{ track_view }}</p>`,
 });
 
@@ -409,13 +457,18 @@ async function media(server: Server, host: string, session: Record<string, strin
     headers: { ...session, host },
     body: form,
   });
-  equal(response.status, 200, `media on ${host}: ${await response.text()}`);
+  const text = await response.text();
+  equal(response.status, 200, `media on ${host}: ${text}`);
+  return asBody<{ data: { id: number } }>(JSON.parse(text)).data.id;
 }
 
 /** Who opted out, was blocked, or bounced before the upgrade: no campaign may reach them again. */
 const OPTED_OUT = { unsubscribed: 3, blocklisted: 4, bounced: 5 } as const;
 const audience = (slug: string) =>
   readers(slug).filter((_, index) => !Object.values<number>(OPTED_OUT).includes(index));
+
+/** Gets the first campaign, then deletes themselves, which must keep them off every list. */
+const gone = (slug: string) => `${slug}-gone@example.net`;
 
 const day = (offset: number) =>
   new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
@@ -439,6 +492,85 @@ async function reads(
   names.set(must(link[1], "link uuid"), `<link ${slug}>`);
   equal(await status(server, host, {}, "GET", pixel), 200, "pixel");
   equal(await status(server, host, {}, "GET", link[0]), 307, "link");
+}
+
+/** The reader `gone` follows their own link to delete everything about them. */
+async function wipes(server: Server, host: string, sink: Sink, slug: string) {
+  const own = sink.messages.find(
+    ({ data, to }) => subject(data) === `Finished ${slug}` && to.includes(gone(slug)),
+  );
+  const { html = "" } = await PostalMime.parse(must(own, "their mail").data);
+  const [, campaign, reader] = must(
+    /\/subscription\/([^/"]+)\/([^/"?]+)/.exec(html),
+    "unsubscribe link",
+  );
+  const path = `/subscription/${campaign}/wipe/${reader}?confirm=true`;
+  equal(await status(server, host, {}, "POST", path), 200, "wipe");
+}
+
+interface Hook {
+  readonly slug: string;
+  readonly signature: string;
+  readonly body: string;
+}
+/** Receives the webhooks of every project, by its slug in the path. */
+function hookReceiver() {
+  const got: Array<Hook> = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      got.push({
+        slug: new URL(request.url).pathname.slice(1),
+        signature: request.headers.get("x-iglo-email-signature") ?? "",
+        body: await request.text(),
+      });
+      return new Response("ok");
+    },
+  });
+  return { got, url: `http://127.0.0.1:${server.port}`, close: () => server.stop(true) };
+}
+type Hooks = ReturnType<typeof hookReceiver>;
+/** The next webhook names `gone`, by the external id, as deleted, signed with the secret from before the upgrade. */
+async function deletionReported(
+  hooks: Hooks,
+  from: number,
+  slug: string,
+  secret: string,
+): Promise<void> {
+  const mine = () => hooks.got.slice(from).filter((hook) => hook.slug === slug);
+  await untilState(() => mine().length > 0, {
+    label: `Webhook of ${slug}`,
+    progress: () => String(hooks.got.length),
+    stallMs: 60_000,
+  });
+  const [hook] = mine();
+  const { signature, body } = must(hook, "webhook");
+  const time = /^t=(\d+),/.exec(signature)?.[1];
+  const expected = createHmac("sha256", secret).update(`${time}.${body}`).digest("hex");
+  equal(signature, `t=${time},v1=${expected}`, `the webhook signature of ${slug}`);
+  match(body, /subscriber\.deleted/);
+  ok(body.includes(gone(slug)), `the webhook of ${slug} names the reader`);
+}
+
+/** Whoever wiped themselves joins no list when an app adds them again. Then they are deleted. */
+async function staysGone(server: Server, project: Filled, hooks: Hooks) {
+  const { host, slug, list } = project;
+  const owner = token(project.tokens.owner);
+  const { id } = await call<{ id: number }>(server, host, owner, "POST", "/api/subscribers", {
+    email: gone(slug),
+    external_id: `app-${gone(slug)}`,
+    name: "Back",
+    status: "enabled",
+    lists: [list],
+    preconfirm_subscriptions: true,
+  });
+  const path = `/api/subscribers/${id}`;
+  const back = await call<{ lists: Array<unknown> }>(server, host, owner, "GET", path);
+  deepStrictEqual(back.lists, [], `lists of a reader of ${slug} who had wiped themselves`);
+  const from = hooks.got.length;
+  await call(server, host, owner, "DELETE", path);
+  await deletionReported(hooks, from, slug, project.secret);
 }
 
 /** SES reports the receipt as delivered, so the deliverability log has a message. */
@@ -477,6 +609,7 @@ async function fill(
   admin: Admin,
   sink: Sink,
   names: Map<string, string>,
+  hooks: Hooks,
 ): Promise<Filled> {
   const cookie = await logIn(server, host, admin.user, admin.password);
   const session = { cookie, "x-csrf-token": /csrf=([^;]+)/.exec(cookie)?.[1] ?? "" };
@@ -497,7 +630,7 @@ async function fill(
   const other = await post("/api/lists", { name: "Staff", type: "private", optin: "single" });
   const emails = readers(slug);
   const subscribers: Array<number> = [];
-  for (const email of emails) {
+  for (const email of [...emails, gone(slug)]) {
     const { id, uuid } = await post("/api/subscribers", {
       email,
       external_id: `app-${email}`,
@@ -530,7 +663,17 @@ async function fill(
     events: ["reputation.warning"],
     enabled: true,
   });
-  await media(server, host, session);
+  const { secret } = await post<{ secret: string }>("/api/webhooks", {
+    url: `${hooks.url}/${slug}`,
+    events: ["subscriber.deleted"],
+    enabled: true,
+  });
+  const file = await media(server, host, session);
+  await post("/api/subscriber-events", {
+    name: "visited",
+    subscriber: { email: emails[0] },
+    data: { page: "pricing" },
+  });
   // The instance's own list, so one rule serves every project.
   await post("/api/address-rules", { value: "rule@example.net", action: "allow", note: "ours" });
   const role = async (name: keyof typeof GRANTS) =>
@@ -583,7 +726,7 @@ async function fill(
   const receipt = await template(`Receipt ${slug}`);
   const campaign = async (name: string, at?: string) => {
     const { id, uuid } = await post("/api/campaigns", {
-      ...content(name, slug, list.id),
+      ...content(name, slug, list.id, file),
       archive: true,
       ...(at ? { send_at: at } : {}),
     });
@@ -602,10 +745,13 @@ async function fill(
     template_id: receipt,
     idempotency_key: key,
   });
-  await reached(sink, `Finished ${slug}`, audience(slug).length);
+  await reached(sink, `Finished ${slug}`, audience(slug).length + 1);
   await reached(sink, `Receipt ${slug}`, 1);
   await reads(server, host, sink, slug, names);
   await delivered(server, sink, slug);
+  const from = hooks.got.length;
+  await wipes(server, host, sink, slug);
+  await deletionReported(hooks, from, slug, secret);
   const sequence = await post("/api/sequences", {
     name: "Welcome",
     status: "active",
@@ -627,7 +773,7 @@ async function fill(
     session: await logIn(server, host, "reader", admin.password),
     list: list.id,
     staff: other.id,
-    scoped: (await post("/api/campaigns", content("Staff", slug, other.id))).id,
+    scoped: (await post("/api/campaigns", content("Staff", slug, other.id, file))).id,
     template: receipt,
     draft: await campaign("Draft"),
     finished,
@@ -637,6 +783,8 @@ async function fill(
     enrolled: must(subscribers[1], "second reader"),
     key,
     receipt: answer,
+    media: file,
+    secret,
     known: {
       from: day(-1),
       to: day(1),
@@ -650,6 +798,26 @@ const start = (server: Server, project: Filled, id: number) =>
   call(server, project.host, token(project.tokens.owner), "PUT", `/api/campaigns/${id}/status`, {
     status: "running",
   });
+/** Scheduled now, due once the next release has taken over. */
+async function schedule(server: Server, project: Filled, names: Map<string, string>) {
+  const { host, slug, list, media: file } = project;
+  const owner = token(project.tokens.owner);
+  const { id, uuid } = await call<{ id: number; uuid: string }>(
+    server,
+    host,
+    owner,
+    "POST",
+    "/api/campaigns",
+    {
+      ...content("Due", slug, list, file),
+      archive: true,
+      send_at: new Date(Date.now() + DUE_MS).toISOString(),
+    },
+  );
+  names.set(uuid, `Due ${slug}`);
+  await call(server, host, owner, "PUT", `/api/campaigns/${id}/status`, { status: "scheduled" });
+  return id;
+}
 const enroll = (server: Server, project: Filled) =>
   call(server, project.host, token(project.tokens.owner), "POST", "/api/enrollments", {
     sequence_id: project.sequence,
@@ -765,6 +933,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
   /** Serves the certificate the SES events are signed with; nothing else is reachable through it. */
   const sns = await startSnsTunnel();
   const names = new Map<string, string>();
+  const hooks = hookReceiver();
   let server: Server | undefined;
   try {
     server = await serve(previous, dataDir, admin, sns.environment);
@@ -790,7 +959,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
         custom_css: "body { color: navy; }",
       });
       equal(css.status, 200, `appearance: ${await css.text()}`);
-      projects.push(await fill(server, place, admin, sink, names));
+      projects.push(await fill(server, place, admin, sink, names, hooks));
     }
     const main = must(projects[0], "main project");
     for (const project of projects) {
@@ -805,6 +974,10 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     }
     for (const { slug } of projects) {
       await reached(sink, `First ${slug}`, 1);
+    }
+    const due = new Map<Filled, number>();
+    for (const project of projects) {
+      due.set(project, await schedule(server, project, names));
     }
     await server.stop();
     server = undefined;
@@ -826,6 +999,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       await mails(sink, 0, names),
       [
         ...each("Finished"),
+        ...each("Finished", (slug) => [gone(slug)]),
         ...each("Receipt", only(0)),
         ...each("First", only(1)),
         ...paced(pacedBefore),
@@ -894,6 +1068,8 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     await instance.put("messaging.max_send_rate", 0);
     await finishes(server, sink, main, main.paced);
     for (const project of projects) {
+      await staysGone(server, project, hooks);
+      await finishes(server, sink, project, must(due.get(project), "due campaign"));
       const { slug, host } = project;
       const owner = token(project.tokens.owner);
       const fresh = await call<{ id: number; uuid: string }>(
@@ -902,7 +1078,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
         owner,
         "POST",
         "/api/campaigns",
-        content("Fresh", slug, project.list),
+        content("Fresh", slug, project.list, project.media),
       );
       names.set(fresh.uuid, `Fresh ${slug}`);
       for (const id of [project.draft, fresh.id]) {
@@ -929,6 +1105,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       await mails(sink, before, names),
       [
         ...paced(rest),
+        ...each("Due"),
         ...each("Draft"),
         ...each("Fresh"),
         ...each("Receipt", only(2)),
@@ -950,12 +1127,14 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       await permissions(server, project);
       equal(await status(server, ...receipt(project, "held")), 503, "a send while held");
     }
+    // Before the comparison, which would only name an extra send.
+    await Bun.sleep(QUIET_MS);
+    deepStrictEqual(await mails(sink, held, names), [], "a held restore sent mail");
     await kept(server);
     await inboxIsOff(server, admin, projects);
-    await Bun.sleep(QUIET_MS);
     await server.stop();
     server = undefined;
-    deepStrictEqual(await mails(sink, held, names), [], "mails from a held restore");
+    deepStrictEqual(await mails(sink, held, names), [], "a held restore sent mail");
     const release = (...args: Array<string>) =>
       command(current, [
         "backup",
@@ -975,6 +1154,8 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     ).put("messaging.max_send_rate", 0);
     await finishes(server, sink, main, main.paced);
     for (const project of projects) {
+      await staysGone(server, project, hooks);
+      await finishes(server, sink, project, must(due.get(project), "due campaign"));
       await reached(sink, `Second ${project.slug}`, 1, held);
       deepStrictEqual(
         await call(server, ...receipt(project, project.key)),
@@ -987,15 +1168,16 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     server = undefined;
     deepStrictEqual(
       await mails(sink, held, names),
-      [...paced(rest), ...each("Second", only(1))].sort(),
+      [...paced(rest), ...each("Due"), ...each("Second", only(1))].sort(),
       "mails after the release of the hold",
     );
-    log(`backup: held until released, then ${rest.length} mails left of the campaign`);
+    log(`backup: held until released, then ${sink.messages.length - held} mails left`);
     await rm(directory, { recursive: true, force: true });
   } finally {
     await server?.kill();
     await sink.close();
     await sns.close();
+    await hooks.close();
   }
 }
 
