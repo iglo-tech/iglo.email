@@ -2,6 +2,8 @@
 // (docs/design/16-inbox.md, sections 8 and 10).
 import { composer, conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
 
+test.use({ serviceWorkers: "allow" });
+
 const ready = async (page, context) => {
   const found = context.serviceWorkers()[0] ?? context.waitForEvent("serviceworker");
   await openInbox(page);

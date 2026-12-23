@@ -218,6 +218,7 @@ test("an edit on another device is a question, not a loss", async ({
   await saved(panel);
   const context = await browser.newContext({
     baseURL: server.origin,
+    serviceWorkers: "block",
     storageState: { cookies: await page.context().cookies(), origins: [] },
   });
   const phone = await context.newPage();

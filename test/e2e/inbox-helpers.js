@@ -39,8 +39,17 @@ export const test = base.extend({
     child.kill();
     await once(child, "exit");
   },
-  context: async ({ browser, server, contextOptions }, use) => {
-    const context = await browser.newContext({ ...contextOptions, baseURL: server.origin });
+  /**
+   * Playwright neither reports nor holds the requests of a page that a worker controls, and ours
+   * takes over at some moment of the first visit.
+   */
+  serviceWorkers: ["block", { option: true }],
+  context: async ({ browser, server, contextOptions, serviceWorkers }, use) => {
+    const context = await browser.newContext({
+      ...contextOptions,
+      serviceWorkers,
+      baseURL: server.origin,
+    });
     await use(context);
     await context.close();
   },

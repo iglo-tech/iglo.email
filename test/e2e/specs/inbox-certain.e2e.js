@@ -74,7 +74,7 @@ async function reloadAsks(page) {
 /** The same draft in another browser. */
 async function elsewhere(browser, server, title) {
   const [{ uuid }] = await outbound(server, title);
-  const context = await browser.newContext({ baseURL: server.origin });
+  const context = await browser.newContext({ baseURL: server.origin, serviceWorkers: "block" });
   const page = await context.newPage();
   await openInbox(page, "/acme/drafts");
   await row(page, title).getByRole("link").click();
