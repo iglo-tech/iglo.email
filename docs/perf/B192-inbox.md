@@ -325,9 +325,9 @@ The single request uses the primary key. The bulk request changes state only for
 
 ### Keeping a bulk repair report
 
-On Bun 1.5.0 with in-memory SQLite, queue 30,000 retained originals and compare the store at `f33cd763` with the store that records the latest request. Reset the rows before each request and alternate the order of the versions. Median thread CPU time over 11 pairs after one warm-up pair, excluding setup and mail processing, went from 105.5 ms to 142.9 ms. The latter includes replacing the previous report with one row per original.
+On Bun 1.5.0 with in-memory SQLite, queue 30,000 retained originals and compare the store at `f33cd763` with the store that records the latest request and its start time. Reset the rows before each request and alternate the order of the versions. Median thread CPU time over 11 pairs after one warm-up pair, excluding setup and mail processing, went from 105.2 ms to 146.6 ms. The latter includes replacing the previous report with one row per original.
 
-With half those requests complete and half pending, reading progress took 12.9 ms per request (median of 11 groups of ten reads). The settings page asks every two seconds while the latest request has outstanding work. The measurements exclude disk and network latency.
+With half those requests complete and half pending, reading progress took 15.0 ms per request (median of 11 groups of ten reads). The settings page asks every two seconds while the latest request has outstanding work. The measurements exclude disk and network latency.
 
 ### Sharing the source digest across mailbox deliveries
 

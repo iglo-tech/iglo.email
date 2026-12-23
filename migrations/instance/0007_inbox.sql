@@ -16,7 +16,7 @@ CREATE INDEX IF NOT EXISTS inbox_repair_waiting ON inbox_intake(state,error) WHE
 CREATE INDEX IF NOT EXISTS inbox_kept ON inbox_intake(id) WHERE state='kept';
 -- Keep the latest bulk result even if cleanup immediately clears the intake row.
 CREATE TABLE IF NOT EXISTS inbox_repair_report (
- id INTEGER PRIMARY KEY REFERENCES inbox_intake(id) ON DELETE CASCADE,
+ id INTEGER PRIMARY KEY REFERENCES inbox_intake(id) ON DELETE CASCADE, started_at TEXT NOT NULL,
  outcome TEXT NOT NULL DEFAULT 'waiting', detail TEXT NOT NULL DEFAULT ''
 );
 CREATE TRIGGER IF NOT EXISTS inbox_repair_finished AFTER UPDATE OF state,repair ON inbox_intake

@@ -43,7 +43,9 @@ async function repairRequest(action, method = 'GET') {
   });
   if (response.status === 404) return null;
   const result = await response.json();
-  if (!response.ok) throw new Error(result.message || response.statusText);
+  if (!response.ok) {
+    throw Object.assign(new Error(result.message || response.statusText), { status: response.status });
+  }
   return result.data;
 }
 
@@ -265,17 +267,20 @@ function component() {
         this.inboxRepair = err.message;
       }
     },
-    async showRepair(revision, request = '') {
+    async showRepair(revision, request = '', previous = this.inboxRepair) {
       try {
         const result = await repairRequest('progress');
         if (revision !== this.repairRevision) return;
         if (!result) return this.repairError();
-        const { repaired, waiting, skipped, failed, reasons, held } = result;
+        const { repaired, waiting, skipped, failed, reasons, held, started_at: started } = result;
         this.repairPending = waiting > 0;
         const lines = [request];
         if (repaired + waiting + skipped + failed) {
-          lines.push(`Latest repair: ${repaired} repaired, ${waiting} waiting, ${failed} failed, ${skipped} skipped.`);
+          lines.push(waiting ? 'Repair in progress.' : 'Repair finished.');
+          lines.push(`Started ${new Date(started).toLocaleString()}.`);
+          lines.push(`${repaired} repaired, ${waiting} waiting, ${failed} failed, ${skipped} skipped.`);
           lines.push(...reasons);
+          if (failed) lines.push('Find the affected SES message IDs in Logs.');
         }
         if (held) lines.push('Release the instance restore hold to resume receiving mail.');
         this.inboxRepair = lines.filter(Boolean).join(' ');
@@ -283,7 +288,10 @@ function component() {
           this.repairTimer = setTimeout(() => this.showRepair(revision, request), 2000);
         }
       } catch (err) {
-        if (revision === this.repairRevision) this.repairError(err);
+        if (revision !== this.repairRevision) return;
+        if (err.status === 401 || err.status === 403) return this.repairError(err);
+        this.inboxRepair = `${previous} Could not check repair progress. Trying again…`.trim();
+        this.repairTimer = setTimeout(() => this.showRepair(revision, request, previous), 2000);
       }
     },
     async repairInbox() {

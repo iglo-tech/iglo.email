@@ -576,9 +576,19 @@ test("repair mail from S3 reports progress, failures, no work and a restore hold
     json.data["inbox.enabled"] = true;
     await route.fulfill({ response, json });
   });
-  const progress = { waiting: 0, repaired: 0, failed: 0, skipped: 0, reasons: [] };
+  const started = "2026-02-01T11:23:00.000Z";
+  const localStart = await page.evaluate((date) => new Date(date).toLocaleString(), started);
+  const progress = {
+    started_at: started,
+    waiting: 0,
+    repaired: 0,
+    failed: 0,
+    skipped: 0,
+    reasons: [],
+  };
+  let offline = false;
   await page.route("**/api/instance/inbox/kept/progress", (route) =>
-    route.fulfill({ json: { data: progress } }),
+    offline ? route.abort("connectionreset") : route.fulfill({ json: { data: progress } }),
   );
   await page.reload();
   await tab(page, "Inbox").click();
@@ -611,20 +621,29 @@ test("repair mail from S3 reports progress, failures, no work and a restore hold
   await expect(result).toContainText("Queued 2 messages for repair. 1 already waiting.");
   await expect(result).toContainText("3 waiting");
   await expect(button).toBeDisabled();
+  offline = true;
+  await expect(result).toContainText("Trying again", { timeout: 10_000 });
+  await expect(result).toContainText("3 waiting");
+  await expect(button).toBeDisabled();
   Object.assign(progress, {
     waiting: 0,
     repaired: 1,
     skipped: 1,
     failed: 1,
-    reasons: ["Check the S3 connection."],
+    reasons: ["Restore the original under the same key."],
   });
+  offline = false;
   await expect(result).toContainText(
-    "1 repaired, 0 waiting, 1 failed, 1 skipped. Check the S3 connection.",
+    "1 repaired, 0 waiting, 1 failed, 1 skipped. Restore the original under the same key.",
     { timeout: 10_000 },
   );
+  await expect(result).toContainText("Repair finished");
+  await expect(result).toContainText("Logs");
+  await expect(result).not.toContainText("Trying again");
   await page.reload();
   await tab(page, "Inbox").click();
   await expect(result).toContainText("1 failed");
+  await expect(result).toContainText(localStart);
   Object.assign(progress, { skipped: 0, failed: 0, reasons: [] });
   for (const [count, text] of [
     [1, "Queued 1 message for repair"],

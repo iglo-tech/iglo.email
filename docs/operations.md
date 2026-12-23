@@ -1443,7 +1443,7 @@ If no good copy exists, the last resort is to open the reported conversation in 
 move it to trash and delete it permanently. This loses the entire conversation and its
 attachments. Moving it to trash alone keeps the references. Retry the backup after deletion.
 
-After a restore, the inbox automatically picks up mail newer than the backup once each original still in S3 is about 70 minutes old.
+Once receiving resumes after a restore, the inbox automatically picks up mail newer than the backup when each surviving S3 original is about 70 minutes old. If every restored database predates a message, the sweep cannot recover a Bcc recipient named only in the signed envelope.
 
 If you restore `instance.db` from before a repair added a Cc recipient and that copy’s file is also missing, use **Repair mail from S3** in instance Settings → Inbox before the original expires, since the older database has no record of that copy.
 

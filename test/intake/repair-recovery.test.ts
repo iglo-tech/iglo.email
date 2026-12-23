@@ -273,9 +273,12 @@ for (const action of ["discard", "retry at zero"]) {
       expect((await f.call("POST", path)).status).toBe(200);
     }
     await f.wait(async () => (await f.live.logs()).includes("stays in S3"));
-    expect(await waiting()).toMatchObject([
+    const issues = await waiting();
+    expect(issues).toMatchObject([
       { ses_id: "notice", reason: expect.stringContaining("repair failed") },
     ]);
+    expect(issues[0]?.reason).toContain("retry automatically");
+    expect(issues[0]?.reason).not.toContain("Repair mail from S3");
     expect(f.s3.calls).not.toContain(remove);
     const check = watchDelete("main");
     await release("main");
@@ -458,6 +461,7 @@ async function progress() {
 
 test("bulk progress distinguishes outstanding work, failure and success even after cleanup", async () => {
   await start(true);
+  expect(await progress()).toMatchObject({ started_at: null });
   f.s3.put("blocked");
   expect(await f.notify("blocked")).toBe(200);
   await f.wait(async () => (await records()).length === 2);
@@ -473,6 +477,7 @@ test("bulk progress distinguishes outstanding work, failure and success even aft
     ).data;
   const first = await queue();
   await f.wait(() => f.s3.calls.includes(get));
+  const started = f.clock.now().toISOString();
   const second = await queue();
   f.s3.errors.delete(get);
   f.s3.release(get);
@@ -486,13 +491,21 @@ test("bulk progress distinguishes outstanding work, failure and success even aft
     reasons: [expect.stringContaining("S3")],
   });
   f.s3.errors.clear();
+  f.clock.advance(minute);
   await f.restart();
-  expect(await progress()).toMatchObject({ repaired: 1, failed: 1 });
+  expect(await progress()).toMatchObject({ started_at: started, repaired: 1, failed: 1 });
+  const next = f.clock.now().toISOString();
   expect(await queue()).toMatchObject({ queued: 2, already_queued: 0 });
   await f.wait(async () => (await progress()).waiting === 0);
   await f.set("s3_keep_days", 0);
   await f.wait(async () => (await records()).length === 0);
-  expect(await progress()).toMatchObject({ repaired: 2, failed: 0, waiting: 0, reasons: [] });
+  expect(await progress()).toMatchObject({
+    started_at: next,
+    repaired: 2,
+    failed: 0,
+    waiting: 0,
+    reasons: [],
+  });
 });
 
 test("a missing attachment with a missing original can be repaired after the original returns", async () => {
