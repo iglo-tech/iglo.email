@@ -5,6 +5,8 @@
 // - Each editor keeps its own copy on this device and clears it once the server has that text.
 import type { Attachment, Draft, DraftFields, DraftSend, Message } from "@/inbox/types";
 import { api, ApiError, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
+import { labelFiles, namedFiles, newFileId } from "@/web/inbox/lib/files";
+import type { NamedFile } from "@/web/inbox/lib/files";
 import { totalSize } from "@/web/inbox/lib/format";
 import { canonicalHtml } from "@/web/inbox/lib/html";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
@@ -24,7 +26,7 @@ import {
   rememberMissing,
   storedCopies,
 } from "@/web/inbox/state/draft-copies";
-import type { LocalCopy } from "@/web/inbox/state/draft-copies";
+import type { LocalCopy, MissingFile } from "@/web/inbox/state/draft-copies";
 import type { Submitted } from "@/web/inbox/state/outcome";
 
 const LOCAL_MS = 250;
@@ -38,8 +40,11 @@ export interface PendingFile {
   readonly id: string;
   readonly name: string;
   readonly size: number;
-  /** `unknown`: the upload got no answer, and the server couldn't be asked yet. */
-  readonly status: "uploading" | "failed" | "unknown";
+  /**
+   * `unknown`: the upload got no answer, and the server couldn't be asked yet. `removing`: the writer
+   * removed it, attached or not, and the server hasn't confirmed that.
+   */
+  readonly status: "uploading" | "failed" | "unknown" | "removing";
   /** 0 to 1. */
   readonly progress: number;
   readonly reason: string;
@@ -167,6 +172,8 @@ export type Closed =
       readonly lost: ReadonlyArray<string>;
       /** Files that may or may not be attached. */
       readonly unknown: ReadonlyArray<string>;
+      /** Files that may or may not be removed. */
+      readonly removing: ReadonlyArray<string>;
     };
 
 /** What was on the screen at a click on Send or Delete: files by id, with their names. */
@@ -214,7 +221,8 @@ export class DraftSession {
   #flights = new Map<string, Flight>();
   /** Files that can be uploaded again. */
   #picked = new Map<string, File>();
-  #removing = new Set<string>();
+  /** Requests for that on their way. */
+  #removals = new Map<string, Promise<void>>();
   /** What the writer removed in this window. */
   #removed = new Set<string>();
   /** Uploads and removals on their way. */
@@ -222,6 +230,8 @@ export class DraftSession {
   /** Goes up when one of them ends, so a list of files read before that isn't shown. */
   #fileChanges = 0;
   #checkTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The error that the connection settles. */
+  #offlineError = "";
   /** The error that a change of the files settles. */
   #fileError = "";
   /** From a send request until an answer that rules out that it was sent. */
@@ -244,7 +254,7 @@ export class DraftSession {
       this.#restore(start);
       this.#writeCopy();
     }
-    this.#loading = start ? this.save() : this.#load();
+    this.#loading = (start ? this.save() : this.#load()).then(() => this.settleFiles());
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -283,12 +293,11 @@ export class DraftSession {
   };
 
   readonly #onOnline = (): void => {
+    this.#clearOfflineError();
     if (this.#isDirty && (this.#state.save === "offline" || this.#state.save === "retrying")) {
       void this.save();
     }
-    if (this.#state.pending.some((file) => file.status === "unknown")) {
-      this.lookForFiles();
-    }
+    this.settleFiles();
   };
 
   /** A file on its way exists only in this window. */
@@ -320,7 +329,7 @@ export class DraftSession {
 
   retryLoad(): void {
     this.#set({ phase: "loading", error: "" });
-    this.#loading = this.#load();
+    this.#loading = this.#load().then(() => this.settleFiles());
   }
 
   /** Goes on with the newest copy a closed editor left. Older ones wait for the next time. */
@@ -460,6 +469,7 @@ export class DraftSession {
       this.#set({ save: this.#isDirty ? "unsaved" : "saved" });
       if (!this.#isDirty) {
         this.#forgetCopy();
+        this.#clearOfflineError();
       }
       return isSaved ? "saved" : "stopped";
     } catch (error) {
@@ -595,10 +605,18 @@ export class DraftSession {
     }
   }
 
-  /** The files that would be gone if this draft went on as a new one, by name. */
-  lostFiles(): ReadonlyArray<string> {
+  /** The files that would be gone if this draft went on as a new one. */
+  lostFiles(): ReadonlyArray<NamedFile> {
     const { attachments, pending } = this.#state;
-    return [...pending.map((file) => file.name), ...attachments.map((file) => file.filename)];
+    return namedFiles({
+      attachments,
+      pending: pending.filter((file) => file.status !== "removing"),
+    });
+  }
+
+  /** A file's name, with what tells it from another one of that name. */
+  #titleOf(id: string): string {
+    return labelFiles(namedFiles(this.#state)).get(id)?.title ?? "";
   }
 
   /**
@@ -634,21 +652,26 @@ export class DraftSession {
     if (this.#isClosed) {
       return;
     }
-    const isShown = ({ id }: { readonly id: string }) =>
-      !this.#removing.has(id) && !this.#attached.some((file) => file.uuid === id);
-    const missing = recallMissing(this.ref)
-      .filter((file) => isShown(file) && !this.#flights.has(file.id))
-      .map(({ id, name, size, isUnknown, reason }) => ({
+    const stored = recallMissing(this.ref);
+    const unwanted = new Set(stored.flatMap((file) => (file.isUnwanted ? [file.id] : [])));
+    const isAttached = (id: string) => this.#attached.some((file) => file.uuid === id);
+    const missing = stored
+      .filter(({ id }) => unwanted.has(id) || (!isAttached(id) && !this.#flights.has(id)))
+      .map(({ id, name, size, isUnknown, isUnwanted, reason }) => ({
         id,
         name,
         size,
-        status: isUnknown ? ("unknown" as const) : ("failed" as const),
+        status: isUnwanted
+          ? ("removing" as const)
+          : isUnknown
+            ? ("unknown" as const)
+            : ("failed" as const),
         progress: 0,
         reason,
         canRetry: this.#picked.has(id),
       }));
     const uploading = [...this.#flights].flatMap(([id, { file, progress, isDropped }]) =>
-      isDropped || !isShown({ id })
+      isDropped || unwanted.has(id) || isAttached(id)
         ? []
         : [
             {
@@ -663,23 +686,34 @@ export class DraftSession {
           ],
     );
     this.#set({
-      attachments: this.#attached.filter((file) => !this.#removing.has(file.uuid)),
+      attachments: this.#attached.filter((file) => !unwanted.has(file.uuid)),
       pending: [...missing, ...uploading],
     });
     clearTimeout(this.#checkTimer);
-    if (missing.some((file) => file.status === "unknown")) {
-      this.#checkTimer = setTimeout(() => this.lookForFiles(), RETRY_MS);
+    if (missing.some((file) => file.status !== "failed")) {
+      this.#checkTimer = setTimeout(() => this.settleFiles(), RETRY_MS);
     }
+  }
+
+  #stored(id: string): MissingFile | undefined {
+    return recallMissing(this.ref).find((file) => file.id === id);
   }
 
   /** An earlier try of the same file may still turn up, whatever became of this one. */
   #keepMissing(id: string, { name, size }: File, isUnknown: boolean, reason = ""): void {
-    const mayExist = isUnknown || this.#mayTurnUp(id);
-    rememberMissing(this.ref, { id, name, size, mayExist, isUnknown, reason });
-  }
-
-  #mayTurnUp(id: string): boolean {
-    return recallMissing(this.ref).some((file) => file.id === id && file.mayExist);
+    const stored = this.#stored(id);
+    if (!stored?.isUnwanted) {
+      const mayExist = isUnknown || stored?.mayExist === true;
+      rememberMissing(this.ref, {
+        id,
+        name,
+        size,
+        mayExist,
+        isUnknown,
+        reason,
+        isUnwanted: false,
+      });
+    }
   }
 
   #forgetFile(id: string): void {
@@ -691,6 +725,17 @@ export class DraftSession {
   #setFileError(error: string): void {
     this.#fileError = error;
     this.#set({ error });
+  }
+
+  #setOfflineError(error: string): void {
+    this.#offlineError = error;
+    this.#set({ error });
+  }
+
+  #clearOfflineError(): void {
+    if (this.#state.error && this.#state.error === this.#offlineError) {
+      this.#set({ error: "" });
+    }
   }
 
   #clearFileError(): void {
@@ -713,7 +758,9 @@ export class DraftSession {
     this.#attached = attachments;
     const here = new Set(idsOf(attachments));
     for (const file of recallMissing(this.ref)) {
-      if (here.has(file.id) && !this.#removing.has(file.id)) {
+      if (file.isUnwanted) {
+        // Only the answer to a removal settles it: an upload can still be on its way there.
+      } else if (here.has(file.id)) {
         this.#forgetFile(file.id);
       } else if (unknown.has(file.id)) {
         rememberMissing(this.ref, { ...file, isUnknown: false });
@@ -756,6 +803,17 @@ export class DraftSession {
     }
   }
 
+  /** Asks the server about everything that isn't certain, and again for removals it didn't confirm. */
+  settleFiles(): void {
+    if (this.#revision === null || this.#state.conflict === "gone" || this.#isClosed) {
+      return;
+    }
+    if (this.#state.pending.some((file) => file.status === "unknown")) {
+      this.lookForFiles();
+    }
+    this.#track(this.#removeUnwanted());
+  }
+
   /** Follows work on a file until it is over, so nothing is sent before that. */
   #track(work: Promise<unknown>): void {
     const followed = work
@@ -766,7 +824,7 @@ export class DraftSession {
     this.#fileWork.add(followed);
   }
 
-  async #settleFiles(): Promise<void> {
+  async #filesAreDone(): Promise<void> {
     while (this.#fileWork.size > 0) {
       await Promise.all(this.#fileWork);
     }
@@ -785,7 +843,7 @@ export class DraftSession {
       this.removeFile(instead);
     }
     for (const file of files) {
-      this.#start(crypto.randomUUID(), file);
+      this.#start(newFileId(), file);
     }
     return true;
   }
@@ -844,7 +902,9 @@ export class DraftSession {
           flight.controller.signal,
         );
         this.#attached = [...this.#attached.filter((file) => file.uuid !== id), attachment];
-        this.#forgetFile(id);
+        if (!this.#stored(id)?.isUnwanted) {
+          this.#forgetFile(id);
+        }
       }
     } catch (error) {
       if (!this.#isClosed && (!flight.isDropped || flight.isAsked)) {
@@ -854,10 +914,10 @@ export class DraftSession {
     }
     this.#flights.delete(id);
     this.#fileChanges++;
-    if (flight.isDropped) {
-      await this.#giveUp(id, flight.file.name, flight.isAsked);
-    }
     this.#show();
+    if (this.#stored(id)?.isUnwanted) {
+      await this.#remove(id);
+    }
     if (isDraftGone) {
       await this.#findGone();
     } else if (this.#state.pending.some((file) => file.status === "unknown")) {
@@ -867,11 +927,15 @@ export class DraftSession {
 
   /** Without an answer the server may have the file, so nothing is said about it before asking. */
   #uploadFailed(id: string, { file, isAsked, controller }: Flight, error: unknown): void {
-    const isRefused = error instanceof ApiError && error.status > 0 && error.status < 500;
     if (hasStatus(error, 409)) {
-      // Removed in another window, which ends its id: chosen again, it gets a new one.
-      this.#picked.delete(id);
+      // The writer removed it in another window, which ends its id.
+      if (!this.#stored(id)?.isUnwanted) {
+        this.#forgetFile(id);
+        this.#setFileError(`${file.name} was removed in another window.`);
+      }
+      return;
     }
+    const isRefused = error instanceof ApiError && error.status > 0 && error.status < 500;
     const reason = controller.signal.aborted
       ? "Not attached"
       : isOffline(error)
@@ -886,51 +950,77 @@ export class DraftSession {
     if (!flight && this.#isBusy()) {
       return;
     }
-    this.#removed.add(id);
+    this.#touched ||= !flight && this.#attached.some((file) => file.uuid === id);
     if (flight) {
       flight.isDropped = true;
-      flight.controller.abort();
-      this.#show();
-      return;
     }
-    const attached = this.#attached.find((file) => file.uuid === id);
-    const missing = recallMissing(this.ref).find((file) => file.id === id);
-    this.#touched ||= attached !== undefined;
-    this.#track(this.#giveUp(id, attached?.filename ?? missing?.name ?? ""));
+    this.#dontWant(id, flight);
+    flight?.controller.abort();
+    this.#show();
+    if (!flight) {
+      this.#track(this.#removeUnwanted());
+    }
   }
 
-  /** Removing ends the id on the server, so a file that is still on its way there doesn't turn up. */
-  async #giveUp(id: string, name: string, isAsked = false): Promise<void> {
-    const isThere = this.#attached.some((file) => file.uuid === id);
-    if (isAsked || isThere || this.#mayTurnUp(id)) {
-      await this.#remove(id, name);
+  /**
+   * Notes that the writer doesn't want a file. That holds until the server confirms it, also after a
+   * reload and in other windows: the file is never shown as attached again, and no send leaves.
+   */
+  #dontWant(id: string, flight?: Flight): void {
+    const attached = this.#attached.find((file) => file.uuid === id);
+    const stored = this.#stored(id);
+    this.#removed.add(id);
+    if (attached || flight?.isAsked || stored?.mayExist) {
+      rememberMissing(this.ref, {
+        id,
+        name: attached?.filename ?? flight?.file.name ?? stored?.name ?? "",
+        size: attached?.size ?? flight?.file.size ?? stored?.size ?? 0,
+        mayExist: true,
+        isUnknown: false,
+        reason: "",
+        isUnwanted: true,
+      });
     } else {
       this.#forgetFile(id);
-      this.#show();
     }
   }
 
-  async #remove(id: string, name: string): Promise<void> {
-    this.#removing.add(id);
-    this.#clearFileError();
-    this.#show();
-    let isDraftGone = false;
+  /** Asks for every removal that isn't confirmed, except of uploads that are still ending here. */
+  async #removeUnwanted(): Promise<void> {
+    const unwanted = recallMissing(this.ref).filter(
+      (file) => file.isUnwanted && !this.#flights.has(file.id),
+    );
+    await Promise.all(unwanted.map((file) => this.#remove(file.id)));
+  }
+
+  #remove(id: string): Promise<void> {
+    const removal =
+      this.#removals.get(id) ?? this.#askToRemove(id).finally(() => this.#removals.delete(id));
+    this.#removals.set(id, removal);
+    return removal;
+  }
+
+  /** It can be repeated, and ends the id, so a file still on its way there doesn't turn up. */
+  async #askToRemove(id: string): Promise<void> {
+    const name = this.#titleOf(id);
     try {
       await api.removeAttachment(this.ref.slug, this.ref.uuid, id);
       this.#attached = this.#attached.filter((file) => file.uuid !== id);
+      this.#fileChanges++;
       this.#forgetFile(id);
+      this.#show();
     } catch (error) {
-      isDraftGone = hasStatus(error, 404);
-      this.#removed.delete(id);
-      if (!isDraftGone) {
-        this.#setFileError(`${name} wasn't removed. ${errorText(error)}`);
+      if (hasStatus(error, 404)) {
+        await this.#findGone();
+      } else if (!this.#isClosed) {
+        const isRefused = error instanceof ApiError && error.status > 0 && error.status < 500;
+        this.#setFileError(
+          isRefused
+            ? `${name} isn't removed yet. ${errorText(error)}`
+            : `We don't know yet if ${name} was removed. We'll keep trying.`,
+        );
+        this.#show();
       }
-    }
-    this.#removing.delete(id);
-    this.#fileChanges++;
-    this.#show();
-    if (isDraftGone) {
-      await this.#findGone();
     }
   }
 
@@ -953,7 +1043,7 @@ export class DraftSession {
   look(isWithoutMissing = false): Seen {
     const { attachments, pending, conflict } = this.#state;
     const uploads = pending.filter((file) => file.status === "uploading");
-    const missing = pending.filter((file) => file.status !== "uploading");
+    const missing = pending.filter(({ status }) => status === "failed" || status === "unknown");
     return {
       files: new Map(attachments.map((file) => [file.uuid, file.filename])),
       uploads: new Map(uploads.map((file) => [file.id, file.name])),
@@ -978,7 +1068,7 @@ export class DraftSession {
     if (added.length + gone.length === 0) {
       return true;
     }
-    const unseen = added.map((file) => file.filename).join(", ");
+    const unseen = added.map((file) => this.#titleOf(file.uuid)).join(", ");
     this.#setFileError(
       [
         `Not ${what} yet: check the files.`,
@@ -989,11 +1079,12 @@ export class DraftSession {
     return false;
   }
 
-  /** The version on the screen, for the server to compare with its own. */
+  /** The version this window knows, for the server to compare with its own. */
   #shown(): DraftSend {
-    const { conflict, attachments } = this.#state;
+    const { conflict } = this.#state;
     const revision = conflict && conflict !== "gone" ? conflict.revision : this.#revision;
-    return { revision: revision ?? 0, attachments: idsOf(attachments) };
+    // A file being removed too. No send leaves with one, and deleting the draft deletes it.
+    return { revision: revision ?? 0, attachments: idsOf(this.#attached) };
   }
 
   /**
@@ -1019,13 +1110,12 @@ export class DraftSession {
     if (!this.#isDirty && !this.#state.conflict) {
       return true;
     }
-    this.#set({
-      error: this.#state.conflict
-        ? ""
-        : this.#state.save === "refused"
-          ? this.#state.saveError
-          : this.#notReached(what),
-    });
+    const { conflict, save, saveError } = this.#state;
+    if (conflict || save === "refused") {
+      this.#set({ error: conflict ? "" : saveError });
+    } else {
+      this.#setOfflineError(this.#notReached(what));
+    }
     return false;
   }
 
@@ -1062,14 +1152,19 @@ export class DraftSession {
   #approved(seen: Seen): DraftSend | null {
     this.#show();
     const { error, conflict, pending } = this.#state;
+    const removing = pending.flatMap((file) =>
+      file.status === "removing" ? [this.#titleOf(file.id)] : [],
+    );
+    if (!error && !conflict && removing.length > 0) {
+      this.#setFileError(`Not sent: still being removed: ${removing.join(", ")}.`);
+    }
     if (error || conflict || pending.length > 0 || !this.#areFilesSeen(seen, "sent")) {
       return null;
     }
     if (!navigator.onLine) {
-      this.#set({
-        error:
-          "Not sent: there's no connection. Your draft is saved. Press Send again when you're online.",
-      });
+      this.#setOfflineError(
+        "Not sent: there's no connection. Your draft is saved. Press Send again when you're online.",
+      );
       return null;
     }
     return this.#shown();
@@ -1079,13 +1174,13 @@ export class DraftSession {
     if (!(await this.#isSaved("sent"))) {
       return null;
     }
-    await this.#settleFiles();
-    for (const [id, name] of seen.without) {
-      if (!this.#state.error && !this.#state.conflict) {
-        this.#removed.add(id);
-        await this.#giveUp(id, name);
+    await this.#filesAreDone();
+    if (!this.#state.error && !this.#state.conflict) {
+      for (const id of seen.without.keys()) {
+        this.#dontWant(id);
       }
     }
+    await this.#removeUnwanted();
     let shown = this.#shown();
     try {
       const message = await this.#confirmed(async () => {
@@ -1264,7 +1359,7 @@ export class DraftSession {
     clearTimeout(this.#saveTimer);
     this.#set({ error: "", send: "idle" });
     await this.#saving;
-    await this.#settleFiles();
+    await this.#filesAreDone();
     const isExpected = this.#revision !== null;
     let result: "deleted" | "gone" | "absent" | null = null;
     try {
@@ -1301,7 +1396,7 @@ export class DraftSession {
     }
     const draft = newDraft(slug);
     this.#show();
-    const missing = this.#state.pending.map((file) => file.name);
+    const missing = this.#state.pending.filter((file) => file.status !== "removing");
     if (!handMissing(draft, missing)) {
       this.#set({ error: "Not moved: decide about the missing files first." });
       return null;
@@ -1393,7 +1488,7 @@ export class DraftSession {
       return "unsure";
     }
     await this.save();
-    await this.#settleFiles();
+    await this.#filesAreDone();
     await this.save();
     if (!this.#isLeaving || this.#isClosed) {
       return "nothing";
@@ -1408,8 +1503,16 @@ export class DraftSession {
     const isNotSent = this.#state.send === "notSent";
     this.#stop();
     const namesOf = (status: PendingFile["status"]) =>
-      this.#state.pending.flatMap((file) => (file.status === status ? [file.name] : []));
-    return { isSaved, isNotSent, lost: namesOf("failed"), unknown: namesOf("unknown") };
+      this.#state.pending.flatMap((file) =>
+        file.status === status ? [this.#titleOf(file.id)] : [],
+      );
+    return {
+      isSaved,
+      isNotSent,
+      lost: namesOf("failed"),
+      unknown: namesOf("unknown"),
+      removing: namesOf("removing"),
+    };
   }
 
   /** Deletes a draft this window made and nobody used. The server refuses when it isn't that. */

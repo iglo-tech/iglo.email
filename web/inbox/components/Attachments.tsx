@@ -6,6 +6,7 @@
 import { FileIcon, FilePdfIcon, ImageIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { Button } from "@cloudflare/kumo";
 import type { Attachment } from "@/inbox/types";
+import { labelFiles, namedFiles } from "@/web/inbox/lib/files";
 import { fileSize } from "@/web/inbox/lib/format";
 import type { PendingFile } from "@/web/inbox/state/draft";
 
@@ -97,18 +98,22 @@ const removeButton = (name: string, onClick: () => void, isDisabled = false) => 
   </button>
 );
 
-const statusText = ({ status, progress, reason }: PendingFile): string =>
-  status === "uploading"
-    ? `${Math.round(progress * 100)}%`
-    : status === "unknown"
-      ? "Checking…"
-      : reason || "Not attached";
+function statusText({ status, progress, reason }: PendingFile): string {
+  const texts = {
+    uploading: `${Math.round(progress * 100)}%`,
+    unknown: "Checking…",
+    removing: "Removing…",
+    failed: reason || "Not attached",
+  };
+  return texts[status];
+}
 
 /** The files of a draft, with those that aren't attached. */
 export function DraftFiles({
   files,
   pending,
   isLocked,
+  urlOf,
   onRemove,
   onRetry,
   onChoose,
@@ -117,6 +122,7 @@ export function DraftFiles({
   readonly pending: ReadonlyArray<PendingFile>;
   /** The draft is being sent or moved. An upload that holds that up can still be given up. */
   readonly isLocked: boolean;
+  readonly urlOf: (file: Attachment) => string;
   readonly onRemove: (id: string) => void;
   readonly onRetry: (id: string) => void;
   /** The file is no longer at hand, so the writer picks it again. */
@@ -125,19 +131,31 @@ export function DraftFiles({
   if (files.length + pending.length === 0) {
     return null;
   }
+  const labels = labelFiles(namedFiles({ attachments: files, pending }));
   return (
     <ul className="flex flex-wrap gap-2 px-4 pb-3 md:px-6" aria-label="Attachments">
       {files.map((file) => (
         <li key={file.uuid} className={box}>
           <FileGlyph type={file.content_type} />
-          <Name>{file.filename}</Name>
-          <span className="shrink-0 text-kumo-subtle">{fileSize(file.size)}</span>
-          {removeButton(file.filename, () => onRemove(file.uuid), isLocked)}
+          <a
+            className="flex min-w-0 items-center text-inherit no-underline hover:underline max-md:min-h-11"
+            href={urlOf(file)}
+            download={file.filename}
+          >
+            <Name>{file.filename}</Name>
+          </a>
+          <span className="shrink-0 text-kumo-subtle">{labels.get(file.uuid)?.detail}</span>
+          {removeButton(
+            labels.get(file.uuid)?.title ?? file.filename,
+            () => onRemove(file.uuid),
+            isLocked,
+          )}
         </li>
       ))}
       {pending.map((file) => {
         const isFailed = file.status === "failed";
         const isUploading = file.status === "uploading";
+        const { detail, title } = labels.get(file.id) ?? { detail: "", title: file.name };
         return (
           <li
             key={file.id}
@@ -152,28 +170,29 @@ export function DraftFiles({
                 aria-hidden
               />
             )}
-            <Name>{file.name}</Name>
-            <span
-              className={isFailed ? "text-kumo-danger" : "shrink-0 text-kumo-subtle tabular-nums"}
-            >
-              {statusText(file)}
+            <span className="flex min-w-0 flex-col">
+              <Name>{file.name}</Name>
+              <span className={isFailed ? "text-kumo-danger" : "text-kumo-subtle tabular-nums"}>
+                {`${detail} · ${statusText(file)}`}
+              </span>
             </span>
             {isFailed && (
               <Button
                 size="sm"
                 className="shrink-0 max-md:h-11"
                 disabled={isLocked}
-                aria-label={file.canRetry ? `Try ${file.name} again` : `Choose ${file.name} again`}
+                aria-label={file.canRetry ? `Try ${title} again` : `Choose ${title} again`}
                 onClick={() => (file.canRetry ? onRetry : onChoose)(file.id)}
               >
                 {file.canRetry ? "Try again" : "Choose again"}
               </Button>
             )}
-            {removeButton(file.name, () => onRemove(file.id), isLocked && !isUploading)}
+            {file.status !== "removing" &&
+              removeButton(title, () => onRemove(file.id), isLocked && !isUploading)}
             {isUploading && (
               <span
                 role="progressbar"
-                aria-label={`Uploading ${file.name}`}
+                aria-label={`Uploading ${title}`}
                 aria-valuenow={Math.round(file.progress * 100)}
                 className="absolute inset-x-0 bottom-0 h-0.5 origin-left bg-kumo-brand transition-transform"
                 style={{ transform: `scaleX(${file.progress})` }}

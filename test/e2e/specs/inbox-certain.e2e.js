@@ -29,6 +29,7 @@ const subject = (panel) => panel.getByRole("textbox", { name: "Subject" });
 
 const picker = (panel) => panel.locator('input[type="file"]');
 const files = (panel) => panel.getByRole("list", { name: "Attachments" }).getByRole("listitem");
+const attached = (panel) => files(panel).filter({ has: panel.page().getByRole("link") });
 
 /** The server takes the first send, and its answer never arrives. */
 async function loseAnswer(page) {
@@ -708,7 +709,7 @@ test("a window that knows nothing of a failed upload doesn't clear it", async ({
   await expect(there.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
   await page.route("**/attachments/*", broken);
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
-  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/plan\.txtThe/);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/6 B · The server/);
   await panel.getByRole("button", { name: "Close and keep the draft" }).click();
   await expect(panel).toHaveCount(0);
 
@@ -736,7 +737,7 @@ test("reloading a window opened before a failed upload keeps the question", asyn
   await expect(there.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
   await page.route("**/attachments/*", broken);
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
-  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/plan\.txtThe/);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/6 B · The server/);
   await panel.getByRole("button", { name: "Close and keep the draft" }).click();
   await expect(panel).toHaveCount(0);
   await tab.reload();
@@ -747,7 +748,7 @@ test("two failed files of one name are tried again one at a time", async ({ page
   const panel = await startMessage(page, "Second try");
   await saved(panel);
   await page.route("**/attachments/*", broken);
-  const again = panel.getByRole("button", { name: "Try plan.txt again" });
+  const again = panel.getByRole("button", { name: /^Try plan\.txt/ });
   await picker(panel).setInputFiles(oneFile);
   await picker(panel).setInputFiles(oneFile);
   await expect(again).toHaveCount(2);
@@ -755,7 +756,7 @@ test("two failed files of one name are tried again one at a time", async ({ page
   await again.first().click();
   await expect(files(panel)).toHaveCount(2);
   await expect(again).toHaveCount(1);
-  await expect(panel.getByRole("alert")).toContainText("plan.txt isn't attached");
+  await expect(panel.getByRole("alert")).toContainText(/plan\.txt \(6 B.*\) isn't attached/);
   await again.click();
   await expect(panel.getByRole("alert")).toHaveCount(0);
   await send(panel);
@@ -782,7 +783,7 @@ test("a send names the file that failed, though another of its name got there", 
   await expect(files(panel).filter({ hasText: "No connection" })).toHaveCount(1);
   await uploads[1].continue();
   await expect(state(panel)).toHaveText("Not sent");
-  await expect(panel.getByRole("alert")).toContainText("plan.txt isn't attached");
+  await expect(panel.getByRole("alert")).toContainText("plan.txt (6 B) isn't attached");
   expect(await outbound(server, "Same names")).toMatchObject([
     { status: "draft", files: ["plan.txt"] },
   ]);
@@ -877,7 +878,7 @@ test("a missing file can be left out without sending", async ({ page, server }) 
   const address = page.url();
   await page.route("**/attachments/*", broken);
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
-  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/plan\.txtThe/);
+  await expect(panel.getByRole("list", { name: "Attachments" })).toContainText(/6 B · The server/);
   await panel.getByRole("button", { name: "Close and keep the draft" }).click();
   await expect(panel).toHaveCount(0);
   await page.goto(address);
@@ -941,7 +942,7 @@ test("a file that failed in another tab before a repeated send stops it", async 
   await tab.route("**/attachments/*", broken);
   const { sends, release } = await sendUntilRepeat(page, server, panel, uuid);
   await there.locator('input[type="file"]').setInputFiles(oneFile);
-  await expect(there.getByRole("list", { name: "Attachments" })).toContainText(/plan\.txtThe/);
+  await expect(there.getByRole("list", { name: "Attachments" })).toContainText(/6 B · The server/);
   release();
   await expect(panel.getByRole("alert")).toContainText("plan.txt isn't attached");
   await expect(state(panel)).toHaveText("Not sent");
@@ -1049,10 +1050,11 @@ test("until the server can be asked, nobody claims a file is attached or not", a
   await expect(notice).toContainText("We don't know yet if plan.txt was attached");
   await expect(panel.getByText(/isn't attached|not attached/i)).toHaveCount(0);
   await panel.getByRole("button", { name: "Send without this file" }).click();
-  await expect(panel.getByText("plan.txt wasn't removed")).toBeVisible();
+  await expect(panel.getByText("We don't know yet if plan.txt was removed")).toBeVisible();
   await expect(state(panel)).toHaveText("Not sent");
+  await expect(files(panel)).toHaveText(["plan.txt6 B · Removing…"]);
   line.isOut = false;
-  await panel.getByRole("button", { name: "Send without this file" }).click();
+  await send(panel);
   await expect(page.getByText("Message sent")).toBeVisible();
   expect(await outbound(server, "Nobody knows")).toMatchObject([{ status: "sent", files: [] }]);
 });
@@ -1103,16 +1105,21 @@ for (const [how, goOn] of Object.entries(reopenings)) {
     await context.setOffline(true);
     line.isOut = false;
     await picker(panel).setInputFiles(oneFile);
-    await expect(notice).toContainText("A second plan.txt isn't attached");
-    await expect(notice).toContainText("The upload got no answer: plan.txt.");
+    await expect(notice).toContainText(/plan\.txt \(6 B.*\) isn't attached/);
+    await expect(notice).toContainText("The upload got no answer: plan.txt (6 B");
     await goOn(page, panel);
-    await expect(files(panel).filter({ hasText: "6 B" })).toHaveCount(1);
+    await expect(attached(panel)).toHaveCount(1);
     await expect(files(panel)).toHaveCount(2);
     await expect(panel.getByText("Checking…")).toHaveCount(0);
-    await expect(notice).toContainText("A second plan.txt isn't attached");
+    await expect(notice).toContainText(/plan\.txt \(6 B.*\) isn't attached/);
     await send(panel);
     await expect(state(panel)).toHaveText("Not sent");
-    await panel.getByRole("button", { name: "Send without the second one" }).click();
+    await files(panel)
+      .filter({ hasText: "No connection" })
+      .getByRole("button", { name: /^Remove plan/ })
+      .click();
+    await expect(notice).toHaveCount(0);
+    await send(panel);
     await expect(page.getByText("Message sent")).toBeVisible();
     expect(await outbound(server, "Tried twice")).toMatchObject([
       { status: "sent", files: ["plan.txt"] },
@@ -1132,7 +1139,7 @@ test("a corrected file of the same name and size is a file of its own", async ({
   await expect(panel.getByRole("alert")).toContainText("We don't know yet");
   line.isOut = false;
   await picker(panel).setInputFiles([{ ...oneFile[0], buffer: Buffer.from("b plan") }]);
-  await expect(files(panel)).toHaveText(["plan.txt6 B", "plan.txt6 B"]);
+  await expect(attached(panel)).toHaveCount(2);
   await expect(panel.getByRole("alert")).toHaveCount(0);
   await panel.getByRole("button", { name: "Remove plan.txt" }).first().click();
   await expect(files(panel)).toHaveCount(1);
@@ -1341,7 +1348,11 @@ for (const [what, discover] of Object.entries(discoveries)) {
     await page.getByRole("button", { name: /^Gone meanwhile/ }).click();
     await notice.getByRole("button", { name: "Keep as a new draft" }).click();
     await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
-    await expect(notice).toContainText("map.txt");
+    if (what === "a file is removed") {
+      await expect(notice).toHaveCount(0);
+    } else {
+      await expect(notice).toContainText("map.txt");
+    }
     await expect.poll(async () => (await outbound(server, "Gone meanwhile")).length).toBe(1);
   });
 }
@@ -1442,11 +1453,254 @@ test("the reason for not sending goes away with the failed file", async ({ page 
   line.isOut = true;
   await picker(panel).setInputFiles(oneFile);
   await panel.getByRole("button", { name: "Send without this file" }).click();
-  const reason = panel.getByText("plan.txt wasn't removed");
+  const reason = panel.getByText("We don't know yet if plan.txt was removed");
   await expect(reason).toBeVisible();
   line.isOut = false;
-  await panel.getByRole("button", { name: "Check now" }).click();
-  await expect(files(panel)).toHaveText(["plan.txt6 B"]);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(files(panel)).toHaveCount(0);
   await expect(reason).toHaveCount(0);
   await expect(state(panel)).toHaveText("Draft saved");
+});
+
+const isRemoval = withMethod("DELETE");
+/** What becomes of a removal that the app gets no good answer to. `isDone`: the server did it. */
+const failures = {
+  "whose answer is lost": {
+    isDone: true,
+    answer: async (route) => {
+      await route.fetch();
+      return route.abort("connectionreset");
+    },
+  },
+  "that never arrives": { answer: (route) => route.abort("connectionreset") },
+  "that the server fails": { answer: broken },
+};
+/** Fails every removal until `isOut` is false. */
+async function failRemovals(page, answer) {
+  const line = { isOut: true };
+  await page.route("**/attachments/*", (route) =>
+    line.isOut && isRemoval(route.request()) ? answer(route) : route.fallback(),
+  );
+  return line;
+}
+
+for (const [what, { isDone, answer }] of Object.entries(failures)) {
+  test(`a removal ${what} is never called undone, and holds the send`, async ({ page, server }) => {
+    const panel = await startMessage(page, "Take it out");
+    await saved(panel);
+    await picker(panel).setInputFiles(oneFile);
+    await expect(files(panel)).toHaveText(["plan.txt6 B"]);
+    const line = await failRemovals(page, answer);
+    await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+    await expect(panel.getByRole("alert")).toContainText(
+      "We don't know yet if plan.txt was removed",
+    );
+    await expect(files(panel)).toHaveText(["plan.txt6 B · Removing…"]);
+    expect(await outbound(server, "Take it out")).toMatchObject([
+      { files: isDone ? [] : ["plan.txt"] },
+    ]);
+    // Neither a save, a send nor a reload brings the file back.
+    await subject(panel).fill("Take it out now");
+    await saved(panel);
+    await expect(files(panel)).toHaveText(["plan.txt6 B · Removing…"]);
+    await send(panel);
+    await expect(state(panel)).toHaveText("Not sent");
+    await expect(panel.getByRole("alert")).toContainText(
+      "We don't know yet if plan.txt was removed",
+    );
+    await page.reload();
+    await expect(files(panel)).toHaveText(["plan.txt6 B · Removing…"]);
+    line.isOut = false;
+    await send(panel);
+    await expect(page.getByText("Message sent")).toBeVisible();
+    expect(await outbound(server, "Take it out now")).toMatchObject([
+      { status: "sent", files: [] },
+    ]);
+  });
+
+  test(`an upload given up during a send isn't sent, with a removal ${what}`, async ({
+    page,
+    server,
+  }) => {
+    const panel = await startMessage(page, "Wrong file");
+    await saved(panel);
+    const line = await failRemovals(page, answer);
+    const stored = Promise.withResolvers();
+    // The server has the file, and its answer is still on the way.
+    await page.route("**/attachments/*", async (route) => {
+      if (isRemoval(route.request())) {
+        return route.fallback();
+      }
+      await route.fetch();
+      return stored.resolve();
+    });
+    await picker(panel).setInputFiles(oneFile);
+    await stored.promise;
+    await send(panel);
+    await expect(state(panel)).toHaveText("Sending…");
+    await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+    await expect(state(panel)).toHaveText("Not sent");
+    await expect(files(panel)).toHaveText(["plan.txt6 B · Removing…"]);
+    expect(await outbound(server, "Wrong file")).toMatchObject([{ status: "draft" }]);
+    line.isOut = false;
+    await send(panel);
+    await expect(page.getByText("Message sent")).toBeVisible();
+    expect(await outbound(server, "Wrong file")).toMatchObject([{ status: "sent", files: [] }]);
+  });
+}
+
+test("a removal that got no answer is asked for again when the connection returns", async ({
+  page,
+  context,
+  server,
+}) => {
+  const panel = await startMessage(page, "Out in a tunnel");
+  await saved(panel);
+  await picker(panel).setInputFiles(oneFile);
+  await expect(files(panel)).toHaveText(["plan.txt6 B"]);
+  await context.setOffline(true);
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(panel.getByRole("alert")).toContainText("We don't know yet if plan.txt was removed");
+  await context.setOffline(false);
+  await expect(files(panel)).toHaveCount(0);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  expect(await outbound(server, "Out in a tunnel")).toMatchObject([{ files: [] }]);
+});
+
+test("closing before a removal is certain says so", async ({ page, server }) => {
+  const panel = await startMessage(page, "Closed removing");
+  await saved(panel);
+  await picker(panel).setInputFiles(oneFile);
+  await expect(files(panel)).toHaveText(["plan.txt6 B"]);
+  const line = await failRemovals(page, broken);
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(panel.getByRole("alert")).toContainText("We don't know yet");
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(page.getByText("We don't know yet if this was removed: plan.txt")).toBeVisible();
+  line.isOut = false;
+  await page.getByRole("link", { name: "Drafts" }).click();
+  await row(page, "Closed removing").getByRole("link").click();
+  await expect.poll(() => outbound(server, "Closed removing")).toMatchObject([{ files: [] }]);
+  await expect(files(panel)).toHaveCount(0);
+});
+
+test("a draft can be deleted while a removal isn't certain", async ({ page, server }) => {
+  const panel = await startMessage(page, "All of it");
+  await saved(panel);
+  await picker(panel).setInputFiles(oneFile);
+  await expect(files(panel)).toHaveText(["plan.txt6 B"]);
+  await failRemovals(page, broken);
+  await panel.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(panel.getByRole("alert")).toContainText("We don't know yet");
+  await panel.getByRole("button", { name: "Delete draft" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete draft" }).click();
+  await expect(page.getByText("Draft deleted")).toBeVisible();
+  expect(await outbound(server, "All of it")).toEqual([]);
+});
+
+const file = (text) => ({ name: "total.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
+/** What the list says of each file besides its state. */
+const shown = (list) => list.map((text) => text.replace(/ · .*/, "")).sort();
+
+/** Attaches a file that fails, and then a corrected one of the same name that gets there. */
+async function correct(page, title, old) {
+  const panel = await startMessage(page, title);
+  await saved(panel);
+  await page.route("**/attachments/*", (route) => route.abort("connectionreset"), { times: 1 });
+  await picker(panel).setInputFiles([file(old)]);
+  await expect(panel.getByRole("alert")).toContainText("total.csv isn't attached");
+  if (old.length === 6) {
+    // The time shown has seconds.
+    await page.waitForTimeout(1100);
+  }
+  await picker(panel).setInputFiles([file("900,00")]);
+  await expect(attached(panel)).toHaveCount(1);
+  return panel;
+}
+
+for (const [what, old, missing] of [
+  ["size", "old 100,00", /total\.csv \(10 B\) isn't attached/],
+  ["time", "100,00", /total\.csv \(6 B, added \d+:\d\d:\d\d.*\) isn't attached/],
+]) {
+  test(`two files of one name are told apart by ${what}, also after a reload`, async ({
+    page,
+    server,
+  }) => {
+    const panel = await correct(page, "Two versions", old);
+    const notice = panel.getByRole("alert");
+    await expect(panel.getByText("second")).toHaveCount(0);
+    await expect(notice).toContainText(missing);
+    const names = await files(panel).allTextContents();
+    expect(new Set(shown(names)).size).toBe(2);
+    await page.reload();
+    await expect(notice).toContainText(missing);
+    expect(shown(await files(panel).allTextContents())).toEqual(shown(names));
+    const download = page.waitForEvent("download");
+    await attached(panel).getByRole("link").click();
+    const content = await (await download).createReadStream();
+    expect(Buffer.concat(await content.toArray()).toString()).toBe("900,00");
+    const [{ uuid }] = await attached(panel)
+      .getByRole("link")
+      .evaluateAll((links) => links.map((link) => ({ uuid: link.href.split("/").at(-1) })));
+    const sending = page.waitForRequest("**/send");
+    await panel.getByRole("button", { name: "Send without this file" }).click();
+    expect((await sending).postDataJSON().attachments).toEqual([uuid]);
+    await expect(page.getByText("Message sent")).toBeVisible();
+    expect(await outbound(server, "Two versions")).toMatchObject([
+      { status: "sent", files: ["total.csv"] },
+    ]);
+  });
+}
+
+test("each button acts on the file beside it", async ({ page, server }) => {
+  const panel = await correct(page, "Beside it", "old 100,00");
+  await panel.getByRole("button", { name: "Remove total.csv (6 B)" }).click();
+  await expect(files(panel)).toHaveText([/^total\.csv10 B · No connection/]);
+  await panel.getByRole("button", { name: "Try total.csv again" }).click();
+  await expect(files(panel)).toHaveText(["total.csv10 B"]);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Beside it")).toMatchObject([{ files: ["total.csv"] }]);
+});
+
+test("the missing connection is no longer the reason once it is back", async ({
+  page,
+  context,
+}) => {
+  const panel = await startMessage(page, "Back again");
+  await saved(panel);
+  await context.setOffline(true);
+  await subject(panel).fill("Back again soon");
+  await send(panel);
+  const notice = panel.getByRole("alert");
+  await expect(notice).toContainText("Not sent: there's no connection");
+  await context.setOffline(false);
+  await expect(notice).toHaveCount(0);
+  await saved(panel);
+});
+
+test("a file removed in one tab doesn't come back from a retry in the other", async ({
+  page,
+  context,
+}) => {
+  const panel = await startMessage(page, "Decided there");
+  await saved(panel);
+  await page.route("**/attachments/*", (route) => route.abort("connectionreset"), { times: 1 });
+  await picker(panel).setInputFiles(oneFile);
+  await expect(panel.getByRole("alert")).toContainText("plan.txt isn't attached");
+  const tab = await context.newPage();
+  await tab.goto(page.url());
+  const there = composer(tab);
+  await expect(there.getByRole("alert")).toContainText("plan.txt isn't attached");
+  const retry = await hold(page, "**/attachments/*", withMethod("PUT"));
+  await panel.getByRole("button", { name: "Try plan.txt again" }).click();
+  await retry.isAsked;
+  await there.getByRole("button", { name: "Remove plan.txt" }).click();
+  await expect(files(there)).toHaveCount(0);
+  retry.release();
+  await expect(panel.getByText("plan.txt was removed in another window")).toBeVisible();
+  await expect(files(panel)).toHaveCount(0);
+  await tab.reload();
+  await expect(there.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await expect(there.getByRole("alert")).toHaveCount(0);
 });

@@ -316,7 +316,10 @@ test("a send waits until a file is really removed", async ({ page, server }) => 
   expect(await outbound(server, "Without the plan")).toMatchObject([{ status: "sent", files: [] }]);
 });
 
-test("a file that can't be removed stops the send and is shown again", async ({ page, server }) => {
+test("a file that can't be removed stops the send and isn't shown as attached", async ({
+  page,
+  server,
+}) => {
   const panel = await startMessage(page, "Stuck plan");
   await panel.locator('input[type="file"]').setInputFiles(oneFile);
   await expect(panel.getByRole("progressbar")).toHaveCount(0);
@@ -327,9 +330,9 @@ test("a file that can't be removed stops the send and is shown again", async ({ 
   await panel.getByRole("button", { name: "Send" }).click();
   await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
   removal.release();
-  await expect(panel.getByRole("alert")).toContainText("plan.txt wasn't removed");
+  await expect(panel.getByRole("alert")).toContainText("We don't know yet if plan.txt was removed");
   await expect(panel.getByRole("alert")).toBeInViewport({ ratio: 1 });
-  await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+  await expect(panel.getByText("Removing…")).toBeVisible();
   expect(await outbound(server, "Stuck plan")).toMatchObject([
     { status: "draft", files: ["plan.txt"] },
   ]);

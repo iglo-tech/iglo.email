@@ -1,6 +1,7 @@
 // What this device keeps of drafts (docs/design/16-inbox.md, section 11): one copy per editor, so two
 // windows on one draft never write or clear each other's text.
 import type { Attachment, DraftFields } from "@/inbox/types";
+import type { NamedFile } from "@/web/inbox/lib/files";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { forget, recall, remember, rememberedKeys, unkeptKeys } from "@/web/inbox/lib/storage";
 
@@ -9,7 +10,7 @@ const MISSING = "iglo-inbox-missing/";
 export const nameOf = (draft: ItemRef) => `${draft.slug}/${draft.uuid}`;
 export const newCopyKey = (draft: ItemRef) => `${PREFIX}${nameOf(draft)}/${crypto.randomUUID()}`;
 
-/** A file that belongs to a draft and isn't attached, or may not be. */
+/** A file that belongs to a draft and isn't attached, may not be, or shouldn't be. */
 export interface MissingFile {
   /** The attachment's uuid, should the server have it. */
   readonly id: string;
@@ -20,6 +21,8 @@ export interface MissingFile {
   /** The server wasn't asked since. */
   readonly isUnknown: boolean;
   readonly reason: string;
+  /** The writer removed it, and the server hasn't confirmed that yet. */
+  readonly isUnwanted: boolean;
 }
 
 export const missingPrefix = (draft: ItemRef) => `${MISSING}${nameOf(draft)}/`;
@@ -53,15 +56,16 @@ export function forgetAllMissing(draft: ItemRef): void {
 }
 
 /** Hands a list to a new draft: all of it, or false and nothing. */
-export function handMissing(draft: ItemRef, names: ReadonlyArray<string>): boolean {
-  const isKept = names.every((name) =>
+export function handMissing(draft: ItemRef, files: ReadonlyArray<NamedFile>): boolean {
+  const isKept = files.every(({ id, name, size }) =>
     rememberMissing(draft, {
-      id: crypto.randomUUID(),
+      id,
       name,
-      size: 0,
+      size,
       mayExist: false,
       isUnknown: false,
       reason: "",
+      isUnwanted: false,
     }),
   );
   if (!isKept) {

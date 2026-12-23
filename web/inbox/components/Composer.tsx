@@ -16,7 +16,9 @@ import { IconButton } from "@/web/inbox/components/IconButton";
 import { RecipientInput } from "@/web/inbox/components/RecipientInput";
 import type { RecipientField } from "@/web/inbox/components/RecipientInput";
 import { emailHtml, FormattingToolbar, useRichText } from "@/web/inbox/components/RichText";
+import { labelFiles, namedFiles } from "@/web/inbox/lib/files";
 import { isAddress } from "@/web/inbox/lib/addresses";
+import { api } from "@/web/inbox/lib/api";
 import { canonicalHtml, splitQuote, textOf } from "@/web/inbox/lib/html";
 import { usePlace } from "@/web/inbox/lib/navigation";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
@@ -52,7 +54,7 @@ function titleOf(state: DraftState): string {
 const UNSURE = "We don't know yet if this was sent";
 
 function closedText(
-  { isSaved, isNotSent, lost, unknown }: Exclude<Closed, string>,
+  { isSaved, isNotSent, lost, unknown, removing }: Exclude<Closed, string>,
   { save, conflict, submitted }: DraftState,
 ) {
   if (conflict === "gone") {
@@ -79,6 +81,13 @@ function closedText(
   if (unknown.length > 0) {
     return {
       title: `We don't know yet if this was attached: ${unknown.join(", ")}`,
+      description: "Open the draft when you're connected to see.",
+      variant: "warning" as const,
+    };
+  }
+  if (removing.length > 0) {
+    return {
+      title: `We don't know yet if this was removed: ${removing.join(", ")}`,
       description: "Open the draft when you're connected to see.",
       variant: "warning" as const,
     };
@@ -356,7 +365,7 @@ function ComposerForm({
   const place = usePlace();
   const { slug } = session.ref;
   const { fields, conflict } = state;
-  const missing = state.pending.filter((file) => file.status !== "uploading");
+  const missing = state.pending.filter(({ status }) => status === "failed" || status === "unknown");
   const isSending = state.send === "sending";
   const isUnsure = state.send === "unknown";
   const isLocked = isSending || isUnsure || state.isMoving;
@@ -580,7 +589,7 @@ function ComposerForm({
     // Not from `state`: a button may have just answered one of them.
     const now = session.state();
     const isOpen = now.pending.some(
-      (file) => file.status !== "uploading" && !seen.without.has(file.id),
+      ({ id, status }) => (status === "failed" || status === "unknown") && !seen.without.has(id),
     );
     if (now.conflict || isOpen) {
       refuse();
@@ -664,11 +673,15 @@ function ComposerForm({
     }
   };
 
-  const absent = missing.flatMap((file) => (file.status === "failed" ? [file.name] : []));
-  const unknown = missing.flatMap((file) => (file.status === "unknown" ? [file.name] : []));
-  // Names are only for display: another file of the same name can be attached.
-  const namesElsewhere = new Set([...state.attachments.map((file) => file.filename), ...unknown]);
-  const isSecond = absent.length === 1 && absent.some((name) => namesElsewhere.has(name));
+  const labels = labelFiles(namedFiles(state));
+  const titlesOf = (status: "failed" | "unknown") =>
+    missing.flatMap((file) =>
+      file.status === status ? [labels.get(file.id)?.title ?? file.name] : [],
+    );
+  const absent = titlesOf("failed");
+  const unknown = titlesOf("unknown");
+  // Files that look exactly the same leave the decision to the buttons beside them.
+  const isLookalike = missing.some((file) => !labels.get(file.id)?.isUnique);
   const shownProblem = problem || state.error || (state.save === "refused" ? state.saveError : "");
   const isEmpty = session.isUntouched() && state.save === "saved";
   const status = isSending
@@ -798,9 +811,9 @@ function ComposerForm({
                   description={
                     <div>
                       {absent.length === 1 &&
-                        `${isSecond ? "A second " : ""}${absent.join("")} isn't attached. Attach it again below, or send without it. `}
+                        `${absent.join("")} isn't attached. Attach it again below, or ${isLookalike ? "remove it there" : "send without it"}. `}
                       {absent.length > 1 &&
-                        `These aren't attached: ${absent.join(", ")}. Attach them again below, or send without them. `}
+                        `These aren't attached: ${absent.join(", ")}. Attach them again below, or ${isLookalike ? "remove them there" : "send without them"}. `}
                       {unknown.length > 0 &&
                         `The upload got no answer${absent.length > 0 || unknown.length > 1 ? `: ${unknown.join(", ")}` : ""}. We're checking whether the server has it.`}
                       <div className="mt-2 flex flex-wrap gap-2">
@@ -808,23 +821,23 @@ function ComposerForm({
                           <Button
                             size="sm"
                             className="max-md:h-11"
-                            onClick={() => session.lookForFiles()}
+                            onClick={() => session.settleFiles()}
                           >
                             Check now
                           </Button>
                         )}
-                        <Button
-                          size="sm"
-                          className="max-md:h-11"
-                          disabled={isLocked}
-                          onClick={() => trySend(session.look(true))}
-                        >
-                          {missing.length === 1
-                            ? isSecond
-                              ? "Send without the second one"
-                              : "Send without this file"
-                            : "Send without these files"}
-                        </Button>
+                        {!isLookalike && (
+                          <Button
+                            size="sm"
+                            className="max-md:h-11"
+                            disabled={isLocked}
+                            onClick={() => trySend(session.look(true))}
+                          >
+                            {missing.length === 1
+                              ? "Send without this file"
+                              : "Send without these files"}
+                          </Button>
+                        )}
                       </div>
                     </div>
                   }
@@ -907,6 +920,7 @@ function ComposerForm({
             files={state.attachments}
             pending={state.pending}
             isLocked={isLocked}
+            urlOf={(file) => api.attachmentUrl(slug, file.uuid)}
             onRemove={(id) => session.removeFile(id)}
             onRetry={(id) => session.retryFile(id)}
             onChoose={pick}
@@ -1054,7 +1068,8 @@ function ConflictBanner({
   const isGone = state.conflict === "gone";
   const theirs = state.conflict === "gone" ? null : state.conflict;
   // A new draft remembers which files to ask about. When this device can't, that is decided here.
-  const lostFiles = isStoring ? [] : session.lostFiles();
+  const lost = isStoring ? [] : session.lostFiles();
+  const lostFiles = [...labelFiles(lost).values()].map((label) => label.title);
   return (
     <div className="px-4 pt-3 md:px-6" role="alert">
       <Banner
