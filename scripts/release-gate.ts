@@ -28,7 +28,6 @@ import {
 import { chmod, mkdir, readFile, readlink, rm, stat } from "node:fs/promises";
 import { cpus, homedir, hostname, loadavg, release } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
-import { checkUpgrade } from "@/test/release/upgrade-check";
 import type { GateRecord } from "@/../scripts/release-record";
 import {
   git,
@@ -430,7 +429,11 @@ async function upgrade({ gate, previous, log, sh }: StepContext): Promise<void> 
     true,
   );
   const current = join(gate, "exp-c", "dist", "release", "iglo.email-linux-x64");
-  await checkUpgrade({ previous: old, current, directory: join(gate, "tmp", "upgrade"), log });
+  // In the export, which has the packages the check needs; this checkout may have none.
+  await sh(
+    `bun test/release/upgrade-check.ts ${old} ${current} ${join(gate, "tmp", "upgrade")}`,
+    join(gate, "exp-c"),
+  );
 }
 
 /** The port in a `listening on port N` line (D144) on `stream`, within `ms`. */

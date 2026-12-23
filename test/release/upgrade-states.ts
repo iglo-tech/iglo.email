@@ -24,7 +24,7 @@ export const UNSTORED: Record<string, string> = {
   inbox_intake: "the inbox is off",
   inbox_messages: "the inbox is off",
   inbox_threads: "the inbox is off",
-  ses_alerts: "needs thousands of SES events",
+  ses_alerts: "needs a window of over 100 sent mails with SES events",
   analytics_summaries: "a cache of counts, off by default",
   mat_list_subscriber_stats: "unused: lists are counted when read",
   "admin_account.twofa_type=totp": "a project's user has it",
@@ -214,9 +214,11 @@ export function missingStates(dataDir: string): Array<string> {
       )
       .all();
     for (const { name, sql } of tables) {
+      let read = 0;
       for (const [, column = "", values = ""] of sql.matchAll(
         /\bCHECK\s*\(\s*(?:\w+ IS NULL OR )?(\w+) IN \(([^)]*)\)/g,
       )) {
+        read++;
         for (const value of values.split(",")) {
           allowed.add(`${name}.${column}=${value.trim().replaceAll("'", "")}`);
         }
@@ -224,6 +226,7 @@ export function missingStates(dataDir: string): Array<string> {
           stored.add(`${name}.${column}=${String(row[0])}`);
         }
       }
+      equal(read, sql.match(/\bIN\s*\(/gi)?.length ?? 0, `${name}: a list of values not read`);
     }
   }
   return [...allowed.difference(stored)].sort();

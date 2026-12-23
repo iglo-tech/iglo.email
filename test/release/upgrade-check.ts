@@ -18,7 +18,8 @@
 //   suppressions and suppression_keys (someone who wiped themselves is created again and joins no
 //   list), the idempotency keys of sends, a queued send, campaigns due after the takeover, paused
 //   and cancelled ones (no mail), and every link of the mails the previous release delivered:
-//   view pixel, tracked link, view in browser, archive, unsubscribe, opt-in confirmation.
+//   view pixel and tracked link (counted, for a campaign, a sequence and a transactional mail),
+//   view in browser, archive, unsubscribe, opt-in confirmation.
 // - Not covered: secrets the API only masks (SMTP, S3 and bounce passwords), source_stream_*
 //   (needs an external database), disposable_* (downloaded lists), test_sends, ses_alerts,
 //   bounce_receipts (repeated SES notices), admin_sessions, the instance admin's second factor,
@@ -36,6 +37,7 @@ import {
 import { createHmac } from "node:crypto";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import PostalMime from "postal-mime";
 import { must } from "@/invariant";
 import { envelope } from "@/test/bounces/ses-fixture";
 import { startSnsTunnel } from "@/test/bounces/sns-tunnel";
@@ -180,8 +182,8 @@ interface Admin {
 }
 interface Server {
   readonly port: number;
-  /** Stops it in order; it must exit 0 and, unless `refusals`, have written nothing to stderr. */
-  stop(refusals?: boolean): Promise<void>;
+  /** Stops it in order; it must exit 0 and have written just these lines to stderr. */
+  stop(expected?: ReadonlyArray<string>): Promise<void>;
   kill(): Promise<void>;
 }
 /** What the previous release stored in one project, and what its API said about it. */
@@ -214,6 +216,10 @@ interface Filled {
   readonly factor: string;
   /** The double opt-in list. */
   readonly club: number;
+  /** The people whose mail servers fail, and the webhook that was switched off. */
+  readonly refused: number;
+  readonly lost: number;
+  readonly down: number;
   readonly known: Known;
 }
 
@@ -240,12 +246,12 @@ async function serve(
   const { port } = await readyOnPortZero(child);
   return {
     port,
-    async stop(refusals = false) {
+    async stop(expected = []) {
       const code = await stopChild(child, "SIGTERM", 20_000);
       const stderr = await new Response(child.stderr).text();
       deepStrictEqual(
-        { code, stderr: refusals ? "" : stderr },
-        { code: 0, stderr: "" },
+        { code, stderr: stderr.split("\n").filter(Boolean).sort() },
+        { code: 0, stderr: [...expected].sort() },
         `${executable}: stop`,
       );
     },
@@ -380,11 +386,10 @@ const moves = (path: string) => MOVES.some((operation) => operation.test(path));
 const MAIL_COUNTS = new Set(["sent_24h", "running_campaigns", "queued_marketing"]);
 const rows = (answer: Snapshot[string]) =>
   asBody<{ data: { total: number; results: Array<Record<string, unknown>> } }>(answer).data;
-/** Two answers that change in one row only. */
+/** This and the switched-off webhook's deliveries change in one row only. */
 const ARCHIVE = /^\/api\/public\/archive\?/;
-const DELIVERIES = /^\/api\/webhooks\/\d+\/deliveries\?/;
 /** What such an install must answer as before: all but MOVES, and those two without that row. */
-function standingStill(all: Snapshot, slug: string): Snapshot {
+function standingStill(all: Snapshot, { slug, down }: Filled): Snapshot {
   return Object.fromEntries(
     Object.entries(all)
       .filter(([path]) => !moves(path))
@@ -396,7 +401,7 @@ function standingStill(all: Snapshot, slug: string): Snapshot {
           const due = Math.min(1, data.results.length - results.length);
           return [path, parse(JSON.stringify({ ...data, results, total: total - due }))];
         }
-        if (DELIVERIES.test(path)) {
+        if (path.startsWith(`/api/webhooks/${down}/deliveries?`)) {
           // The delivery that waits for the switched-off webhook is put off by an hour each time.
           const { results, ...data } = rows(answer);
           const left = results.map((row) =>
@@ -448,11 +453,7 @@ async function answers(server: Server, project: Filled, paths: Paths) {
 
 type Paths = Awaited<ReturnType<typeof readPaths>>;
 type Sink = Awaited<ReturnType<typeof startSink>>;
-/** Loaded with the first mail: the gate imports this module where no package is installed. */
-async function parseMail(data: string) {
-  const { default: PostalMime } = await import("postal-mime");
-  return PostalMime.parse(data);
-}
+const parseMail = (data: string) => PostalMime.parse(data);
 const subject = (text: string) => /^Subject: (.*)$/m.exec(text)?.[1]?.trim() ?? "";
 /** Everyone who got a mail with this subject, once for each copy, sorted. */
 const got = (sink: Sink, title: string, from = 0) =>
@@ -644,6 +645,10 @@ async function linkIn(message: Sink["messages"][number], pattern: RegExp) {
   return pathname + search;
 }
 
+interface Totals {
+  readonly views: number;
+  readonly clicks: number;
+}
 /**
  * The links of mails the previous release delivered, opened as their readers do: each must work and
  * have its effect. The opt-in is confirmed, and `LEAVES` leaves the list.
@@ -656,15 +661,45 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
     equal(response.status, expected, `${slug}: the old link ${link}`);
     return response;
   };
-  const counted = async () => {
-    const { views, clicks } = await call<{ views: number; clicks: number }>(
-      server,
-      host,
-      owner,
-      "GET",
-      `/api/campaigns/${project.finished}`,
+  const read = <T>(path: string) => call<T>(server, host, owner, "GET", path);
+  /** The views and clicks recorded for a mail: by its kind, by its reader, and on its SES message. */
+  const recorded = async (title: string, email: string) => {
+    const [kind] = title.split(" ");
+    const range = `from=${project.known.from}&to=${project.known.to}`;
+    const totals =
+      kind === "Finished"
+        ? await read<Totals>(`/api/campaigns/${project.finished}`)
+        : (
+            await read<Array<Totals & { sequence_name?: string; template_name?: string }>>(
+              `/api/sends/analytics?${range}&group_by=${kind === "Offer" ? "step" : "template"}`,
+            )
+          ).find((row) => row.sequence_name === kind || row.template_name === title);
+    const { results: found } = await read<{ results: Array<{ id: number; email: string }> }>(
+      `/api/subscribers?${new URLSearchParams({ search: email })}`,
     );
-    return { views, clicks };
+    const id = must(found.find((row) => row.email === email)?.id, email);
+    const activity = await read<{
+      campaign_views: Array<{ view_count: number }>;
+      link_clicks: Array<{ click_count: number }>;
+    }>(`/api/subscribers/${id}/activity`);
+    const { results: messages } = await read<{
+      results: Array<{ id: number; recipient: string; subject: string }>;
+    }>(`/api/deliverability/messages?${range}&per_page=100`);
+    const message = must(
+      messages.find((row) => row.recipient === email && row.subject === title),
+      `SES message of "${title}" to ${email}`,
+    );
+    const { opens, clicks } = await read<{ opens: number; clicks: number }>(
+      `/api/deliverability/messages/${message.id}`,
+    );
+    return [
+      must(totals, `the counts of "${title}"`).views,
+      must(totals, `the counts of "${title}"`).clicks,
+      activity.campaign_views.reduce((sum, row) => sum + row.view_count, 0),
+      activity.link_clicks.reduce((sum, row) => sum + row.click_count, 0),
+      opens,
+      clicks,
+    ];
   };
   const membership = async (email: string, list: number) => {
     const query = new URLSearchParams({ search: email });
@@ -680,11 +715,19 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
     );
     return found.lists.find(({ id }) => id === list)?.subscription_status;
   };
-  const tracked = async (mail: Sink["messages"][number], prefix: string) => {
+  const tracked = async (title: string, email: string) => {
+    const mail = mailOf(sink, title, email);
+    const before = await recorded(title, email);
     const pixel = await open(await linkIn(mail, /\/px\.png$/));
     equal(pixel.headers.get("content-type"), "image/png", `${slug}: the old view pixel`);
-    const target = await open(await linkIn(mail, new RegExp(prefix)), 307);
+    const target = await open(await linkIn(mail, /^(?:\/m\/[^/]+)?\/link\//), 307);
     equal(target.headers.get("location"), `https://www.example.org/${slug}`, "the old link");
+    deepStrictEqual(
+      await recorded(title, email),
+      before.map((count) => count + 1),
+      `what the old pixel and link of "${title}" recorded: views and clicks in all, of the reader, of the SES message`,
+    );
+    return mail;
   };
   const leaves = async (mail: Sink["messages"][number], email: string, list: number) => {
     const link = await linkIn(mail, /^\/subscription\/|\/unsubscribe\//);
@@ -695,14 +738,7 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
   };
 
   const reader = must(readers(slug)[LEAVES], "leaving reader");
-  const mail = mailOf(sink, `Finished ${slug}`, reader);
-  const before = await counted();
-  await tracked(mail, "^/link/");
-  deepStrictEqual(
-    await counted(),
-    { views: before.views + 1, clicks: before.clicks + 1 },
-    `${slug}: what the old pixel and link counted`,
-  );
+  const mail = await tracked(`Finished ${slug}`, reader);
   const text = `Text of Finished ${slug}`;
   const view = await linkIn(mail, /^\/campaign\/[^/]+\/[^/]+$/);
   ok((await (await open(view)).text()).includes(text), "the old mail in the browser");
@@ -712,8 +748,10 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
   ok((await (await open(`/archive/${campaign}`)).text()).includes(text), "an archived campaign");
   await leaves(mail, reader, project.list);
 
-  const offer = mailOf(sink, `Offer ${slug}`);
-  await tracked(offer, "^/m/[^/]+/link/");
+  const receipt = await tracked(`Receipt ${slug}`, must(readers(slug)[0], "first reader"));
+  await open(await linkIn(receipt, /\/unsubscribe\//));
+
+  const offer = await tracked(`Offer ${slug}`, person(slug, "staffer"));
   await leaves(offer, person(slug, "staffer"), project.staff);
 
   const joins = person(slug, "joins");
@@ -795,7 +833,8 @@ async function deletionReported(
   const mine = () => hooks.got.slice(from).filter((hook) => hook.slug === slug);
   await untilState(() => mine().length > 0, {
     label: `Webhook of ${slug}`,
-    progress: () => String(hooks.got.length),
+    // Constant, so that other webhooks do not extend the wait.
+    progress: () => "",
     stallMs: 60_000,
   });
   const [hook] = mine();
@@ -836,6 +875,8 @@ const sesReports = (slug: string): Array<[string, string, string, object]> => {
   return [
     ["Delivery", `Receipt ${slug}`, reader(0), { delivery: { recipients: [reader(0)] } }],
     ["Delivery", `Offer ${slug}`, person(slug, "staffer"), { delivery: {} }],
+    // The mails `opensOldMail` opens.
+    ["Delivery", finished, reader(LEAVES), { delivery: {} }],
     ["Send", finished, reader(10), { send: {} }],
     [
       "DeliveryDelay",
@@ -1060,7 +1101,8 @@ async function fill(
         body: `<p>Text of ${name}${body}</p>`,
       })
     ).id;
-  const receipt = await template(`Receipt ${slug}`);
+  const links = ` <a href="{{ "https://www.example.org/${slug}" | track_link }}">more</a> <a href="{{ unsubscribe_url }}">leave</a> {{ track_view }}`;
+  const receipt = await template(`Receipt ${slug}`, links);
   const campaign = async (name: string, rest: Record<string, unknown> = {}) => {
     const { id, uuid } = await post("/api/campaigns", {
       ...content(name, slug, list.id, file),
@@ -1092,10 +1134,7 @@ async function fill(
         wait: "PT0S",
         kind: "marketing",
         cap_policy: "skip",
-        template_id: await template(
-          `Offer ${slug}`,
-          ` <a href="{{ "https://www.example.org/${slug}" | track_link }}">more</a> <a href="{{ unsubscribe_url }}">leave</a> {{ track_view }}`,
-        ),
+        template_id: await template(`Offer ${slug}`, links),
       },
     ],
   });
@@ -1169,6 +1208,9 @@ async function fill(
     secret,
     factor,
     club: club.id,
+    refused: must(added.get("refused"), "refused").id,
+    lost: must(added.get("lost"), "lost").id,
+    down: down.id,
     known: {
       from: day(-1),
       to: day(1),
@@ -1387,7 +1429,13 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       due.set(project, await schedule(server, project, names));
       await call(server, ...receipt(project, "queued", person(project.slug, "later")));
     }
-    await server.stop(true);
+    // Two mail servers of the Others campaign fail on purpose.
+    await server.stop(
+      projects.flatMap(({ slug, refused, lost }) => [
+        `[${slug}] error sending message in campaign Others: subscriber ${refused}: proven-not-accepted at recipients`,
+        `[${slug}] error sending message in campaign Others: subscriber ${lost}: ambiguous at unknown`,
+      ]),
+    );
     server = undefined;
     upgraded = true;
     const before = sink.messages.length;
@@ -1462,8 +1510,8 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
         const before = must(stored.get(project.slug), "snapshot");
         const after = await answers(now, project, paths);
         sameSnapshot(
-          moving ? standingStill(before, project.slug) : before,
-          moving ? standingStill(after, project.slug) : after,
+          moving ? standingStill(before, project) : before,
+          moving ? standingStill(after, project) : after,
           ALLOWED,
           project.slug,
         );
