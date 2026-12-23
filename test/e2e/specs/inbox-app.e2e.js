@@ -208,6 +208,36 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await expect(page.getByRole("heading", { name: "Late mail" })).toHaveCount(0);
 });
 
+test("late mail says what became of it and where to act", async ({ page, server }) => {
+  const missing =
+    "The original is missing from S3 and a mailbox copy could not be verified. Restore the original under the same key, then choose Repair mail from S3.";
+  const encrypted =
+    "Leave Message encryption off in the SES receipt rule. Use the S3 bucket’s server-side encryption.";
+  await server.mock(
+    "waiting",
+    [
+      ["gone", "Object missing"],
+      ["encrypted", encrypted],
+      ["repair", missing],
+    ].map(([ses_id, reason], index) => ({
+      id: index + 1,
+      ses_id,
+      reason,
+      received_at: new Date().toISOString(),
+      dismiss_label: "Dismiss",
+      delete_from_s3: false,
+    })),
+  );
+  await openInbox(page, "/_/settings/unrouted");
+  const late = (id) => page.getByRole("listitem").filter({ hasText: `ID ${id}` });
+  await expect(late("gone")).toContainText("the original is no longer in Amazon S3");
+  await expect(late("gone")).not.toContainText("Object missing");
+  await expect(late("encrypted")).toContainText("the original is encrypted");
+  await expect(late("encrypted")).toContainText(encrypted);
+  await expect(late("repair")).toContainText(missing);
+  await expect(late("repair")).toContainText("in the instance's settings, under Inbox");
+});
+
 test("an import shows a wrong password, then its progress, and can be cancelled", async ({
   page,
 }) => {
