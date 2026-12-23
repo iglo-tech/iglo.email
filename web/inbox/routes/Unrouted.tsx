@@ -116,8 +116,9 @@ function useFreshLists(): void {
 /** The server's reason, with what became of the message where it doesn't say. */
 function waitingText(reason: string): string {
   if (reason === "Retrying") {
-    // Mail for an address that moved goes back to the list below, for a decision.
-    return "It couldn't be delivered yet. The server tries again, and lists it below if it needs you.";
+    // The reason hides the cause, and neither of the two likely ones ends by itself. Once it does, mail
+    // for an address that moved goes to the list below instead of a mailbox.
+    return "It couldn't be delivered yet. The server keeps trying. If this stays, check S3 access and whether the project is on hold. If it then shows up below, it needs your decision there.";
   }
   if (reason === "Object missing") {
     return "It couldn't be delivered: the original is no longer in Amazon S3.";

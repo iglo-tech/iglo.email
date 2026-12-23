@@ -347,6 +347,7 @@ for (const colorScheme of ["light", "dark"]) {
       const hint = conversation(page).getByText("This message can't be shown here.");
       await page.goto(`/inbox/main/t/${fixed.thread}`);
       await expect(hint).toBeVisible();
+      await expect(conversation(page).locator("iframe")).toBeHidden();
       await conversation(page).getByRole("button", { name: "Show original" }).click();
       await expect(page.getByRole("dialog")).toContainText("Pinned words");
       // As high as an empty document in one of the two color schemes.

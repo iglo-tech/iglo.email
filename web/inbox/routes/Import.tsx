@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
-import { api, errorText, hasStatus } from "@/web/inbox/lib/api";
+import { api, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { messageDate, plural } from "@/web/inbox/lib/format";
 import {
   failureLines,
@@ -59,12 +59,22 @@ function PasswordHelp({ provider }: { readonly provider: Provider }) {
     : "Create an app password in your account settings and paste it here.";
 }
 
+/** A start whose answer was lost, with the imports known before it. */
+interface LostStart extends Pick<ImportJob, "mailbox_uuid" | "username"> {
+  readonly known: ReadonlySet<string>;
+}
+
 function ImportForm({
   projects,
+  hasArrived,
   onStarted,
+  onLost,
 }: {
   readonly projects: ReadonlyArray<ProjectMailboxes>;
+  /** The import of the last start is listed although its answer was lost. */
+  readonly hasArrived: boolean;
   readonly onStarted: (uuid: string) => void;
+  readonly onLost: (start: LostStart | null) => void;
 }) {
   const client = useQueryClient();
   const mailboxes = projects.flatMap((project) =>
@@ -102,6 +112,8 @@ function ImportForm({
     const include: ImapImportInput["include"] = hasDrafts ? ["drafts"] : [];
     setBusy(true);
     setProblem("");
+    onLost(null);
+    const listed = client.getQueryData<ReadonlyArray<ImportJob>>(keys.imports(slug));
     // The request has it. Whatever the answer is, it doesn't stay in the page.
     setPassword("");
     try {
@@ -120,6 +132,13 @@ function ImportForm({
         ...jobs.filter(({ uuid }) => uuid !== job.uuid),
       ]);
     } catch (error) {
+      if (isOffline(error) && listed) {
+        onLost({
+          mailbox_uuid: mailbox,
+          username: username.trim(),
+          known: new Set(listed.map(({ uuid }) => uuid)),
+        });
+      }
       setProblem(
         hasStatus(error, 409)
           ? "An import into this project is running. Wait until it ends, or cancel it below."
@@ -200,7 +219,7 @@ function ImportForm({
         <legend className="mb-3 max-md:mb-1 text-sm font-medium">Also import</legend>
         <Checkbox label="Drafts" checked={hasDrafts} onCheckedChange={(on) => setDrafts(on)} />
       </fieldset>
-      {problem && (
+      {problem && !hasArrived && (
         <div role="alert">
           <Banner variant="error" description={problem} />
         </div>
@@ -364,6 +383,7 @@ export function ImportSettings() {
     })),
   });
   const [started, setStarted] = useState("");
+  const [lostStart, setLostStart] = useState<LostStart | null>(null);
   if (isPending) {
     return <Loading label="Loading" />;
   }
@@ -382,7 +402,15 @@ export function ImportSettings() {
       })),
     )
     .toSorted((a, b) => b.job.created_at.localeCompare(a.job.created_at));
-  const followed = rows.find(({ job }) => job.uuid === started);
+  const arrived =
+    lostStart &&
+    rows.find(
+      ({ job }) =>
+        job.mailbox_uuid === lostStart.mailbox_uuid &&
+        job.username === lostStart.username &&
+        !lostStart.known.has(job.uuid),
+    );
+  const followed = arrived ?? rows.find(({ job }) => job.uuid === started);
   return (
     <div>
       <p role="status" className="sr-only">
@@ -392,7 +420,12 @@ export function ImportSettings() {
         Copy your old mail here. Nothing changes in the old account, and you can run it again later:
         only new mail is added.
       </p>
-      <ImportForm projects={projects} onStarted={setStarted} />
+      <ImportForm
+        projects={projects}
+        hasArrived={!!arrived}
+        onStarted={setStarted}
+        onLost={setLostStart}
+      />
       {rows.length > 0 && (
         <section className="mt-10">
           <h2 className="mb-2 text-base font-semibold">Imports</h2>
@@ -404,7 +437,7 @@ export function ImportSettings() {
                 job={job}
                 address={address}
                 lost={lost}
-                isFollowed={job.uuid === started}
+                isFollowed={job.uuid === followed?.job.uuid}
               />
             ))}
           </ul>

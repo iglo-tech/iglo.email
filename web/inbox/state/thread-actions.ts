@@ -7,7 +7,7 @@ import { api, errorText, isOffline } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import { changeCached, invalidateProject, keys, rowKey } from "@/web/inbox/lib/queries";
 import type { RowChange } from "@/web/inbox/lib/queries";
-import { focusShown } from "@/web/inbox/state/focus";
+import { focusShown, isFocusLost } from "@/web/inbox/state/focus";
 import { useUI } from "@/web/inbox/state/ui";
 
 const UNDO_MS = 8000;
@@ -149,11 +149,13 @@ export function useThreadActions() {
     // The button goes away with its notice.
     const undoFromButton = async () => {
       const [first] = moving;
-      if (first && !focusShown("[data-thread-title]")) {
-        setReturning(rowKey(first));
-      }
+      setReturning(first ? rowKey(first) : null);
       await undo();
       setReturning(null);
+      // On a phone the open conversation covers the list, and another list may not have the row.
+      if (isFocusLost()) {
+        focusShown("[data-thread-title], [data-list-title]");
+      }
     };
     toast = String(
       toasts.add({

@@ -507,7 +507,8 @@ test("an undo gives the keyboard the conversation it brings back", async ({ page
   await expect(title).not.toHaveText(/Issue 48/);
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
-  await expect(title).toBeFocused();
+  await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
+  await expect(title).not.toHaveText(/Issue 48/);
 });
 
 test("an address with an unknown project says so and leads back", async ({ page }) => {

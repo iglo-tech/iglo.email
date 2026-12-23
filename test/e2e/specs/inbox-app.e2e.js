@@ -194,7 +194,7 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await expect(first).toHaveCount(0);
 
   await expect(page.getByRole("listitem").filter({ hasText: "late-three" })).toContainText(
-    "The server tries again, and lists it below if it needs you.",
+    "It couldn't be delivered yet. The server keeps trying. If this stays, check S3 access and whether the project is on hold. If it then shows up below, it needs your decision there.",
   );
 
   // Delivered meanwhile, so there is nothing to dismiss.
@@ -226,7 +226,7 @@ test("late mail that needs a decision shows up on the open page", async ({ page,
   await server.mock("unrouted", []);
   await server.mock("waiting", [lateMail(1, "Retrying")]);
   await openInbox(page, "/_/settings/unrouted");
-  await expect(page.getByText("The server tries again, and lists it below")).toBeVisible();
+  await expect(page.getByText("If it then shows up below, it needs your decision")).toBeVisible();
   await expect(page.getByText("Nothing here.")).toBeVisible();
 
   await server.mock("waiting", []);
@@ -419,6 +419,8 @@ test.describe("on a phone", () => {
 
 const folderState = (name, total, processed, error) => ({ name, total, processed, error });
 
+const isStart = (route) => route.request().method() === "POST";
+
 test.describe("without the service worker", () => {
   test.use({ serviceWorkers: "block" });
 
@@ -436,6 +438,43 @@ test.describe("without the service worker", () => {
     await page.unroute(jobs);
     await expect(card).toContainText("Finished", { timeout: 20_000 });
     await expect(card).toHaveCount(1);
+  });
+
+  test("an import that started although the answer was lost isn't called failed", async ({
+    page,
+  }) => {
+    await openInbox(page, "/_/settings/import");
+    await expect(page.getByRole("button", { name: "Start import" })).toBeVisible();
+    const problem = page.getByText("No connection to the server.");
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
+    const start = async () => {
+      await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+      await page.getByLabel("App password").fill("abcd");
+      await page.getByRole("button", { name: "Start import" }).click();
+    };
+    await page.route("**/import/*", (route) =>
+      isStart(route) ? route.abort("connectionreset") : route.fallback(),
+    );
+    await start();
+    await expect(problem).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await page.unroute("**/import/*");
+
+    await page.route("**/import/*", async (route) => {
+      if (!isStart(route)) {
+        return route.fallback();
+      }
+      await route.fetch();
+      return route.abort("connectionreset");
+    });
+    await start();
+    await expect(card).toContainText("Running");
+    await expect(problem).toHaveCount(0);
+    await expect(
+      page.getByRole("status").filter({ hasText: /Signing in there|Importing/ }),
+    ).toHaveCount(1);
+    await expect(card).toContainText("Finished", { timeout: 20_000 });
+    await expect(problem).toHaveCount(0);
   });
 
   test("signing out during an upload asks first, and only once", async ({ page }) => {

@@ -67,6 +67,7 @@ export function EmailFrame({
     return () => clearTimeout(timer);
   }, [height]);
 
+  const notice = isBlank && whenBlank;
   return (
     <div className="relative">
       {height === null && (
@@ -86,10 +87,11 @@ export function EmailFrame({
         style={{
           height: height ?? 96,
           colorScheme: "light dark",
-          visibility: height === null ? "hidden" : "visible",
+          // Fixed content can still show in the strip that a dark page's padding leaves.
+          visibility: height === null || notice ? "hidden" : "visible",
         }}
       />
-      {isBlank && whenBlank}
+      {notice}
     </div>
   );
 }
