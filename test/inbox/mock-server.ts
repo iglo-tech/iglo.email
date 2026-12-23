@@ -1020,7 +1020,10 @@ export function startMockServer(port = 0) {
           throw new Refusal(409, "An import is already running", "conflict");
         }
         const input = await json<ImapImportInput>();
-        if ((input.include ?? []).some((item) => item !== "drafts")) {
+        if (
+          !/^[a-zA-Z0-9.:-]+$/.test(input.host) ||
+          (input.include ?? []).some((item) => item !== "drafts")
+        ) {
           throw new Refusal(400, "Invalid IMAP import");
         }
         const skipped = [

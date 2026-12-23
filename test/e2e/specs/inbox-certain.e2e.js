@@ -2175,3 +2175,98 @@ test("an answer to a removal that comes after the send leaves nothing on this de
   await expect(panel.getByRole("alert")).toHaveCount(0);
   expect(await kept()).toEqual([]);
 });
+
+const MEGABYTE = 1024 * 1024;
+const big = (name, size) => ({
+  name,
+  mimeType: "application/zip",
+  buffer: Buffer.alloc(size * MEGABYTE),
+});
+const missingKeys = (page) =>
+  page.evaluate(() =>
+    Object.keys(localStorage).filter((name) => name.startsWith("iglo-inbox-missing/")),
+  );
+
+for (const [what, isOnline] of [
+  ["", true],
+  [" while offline", false],
+]) {
+  test(`a file that is too big for a new message goes at once${what}`, async ({
+    page,
+    context,
+    server,
+  }) => {
+    const panel = await opens["a new message"](page);
+    await expect(panel.getByRole("textbox", { name: "Message" })).toBeVisible();
+    await context.setOffline(!isOnline);
+    const removed = removals(context);
+    await picker(panel).setInputFiles(big("film.zip", 26));
+    await expect(files(panel)).toContainText("Too big");
+    await panel.getByRole("button", { name: "Remove film.zip" }).click();
+    await expect(files(panel)).toHaveCount(0, { timeout: 1000 });
+    expect(await missingKeys(page)).toEqual([]);
+    await context.setOffline(false);
+    await tryAgain(page);
+    await saved(panel);
+    const url = page.url();
+    await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+    await expect(page.getByText("Draft saved")).toBeVisible();
+    await expect(page.getByText("We don't know yet")).toHaveCount(0);
+    const [draft] = (await server.mock("messages", { slug: "acme", status: "draft" })).filter(
+      ({ uuid }) => url.includes(uuid),
+    );
+    expect(draft).toMatchObject({ files: [] });
+    expect(removed).toEqual([]);
+  });
+}
+
+for (const [what, leave] of Object.entries({
+  "a reload": (page) => page.reload(),
+  "closing it": async (page, panel) => {
+    const url = page.url();
+    await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+    await expect(page.getByText("Not attached: film.zip")).toBeVisible();
+    await page.goto(url);
+  },
+})) {
+  test(`a new message with only a file that is too big is there after ${what}`, async ({
+    page,
+    context,
+  }) => {
+    const panel = await opens["a new message"](page);
+    await picker(panel).setInputFiles(big("film.zip", 26));
+    await expect(files(panel)).toContainText("Too big");
+    await leave(page, panel);
+    await expect(files(panel)).toContainText("Too big");
+    const removed = removals(context);
+    await panel.getByRole("button", { name: "Remove film.zip" }).click();
+    await expect(files(panel)).toHaveCount(0);
+    expect(await missingKeys(page)).toEqual([]);
+    expect(removed).toEqual([]);
+  });
+}
+
+test("a file that fits after all can still be removed in another tab during a send", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "Fits now");
+  await saved(panel);
+  await picker(panel).setInputFiles(big("one.zip", 15));
+  await expect(attached(panel)).toHaveCount(1);
+  await picker(panel).setInputFiles(big("two.zip", 15));
+  await expect(files(panel).filter({ hasText: "two.zip" })).toContainText("Too big");
+  const { there } = await secondTab(page);
+  await panel.getByRole("button", { name: "Remove one.zip" }).click();
+  await expect(files(panel)).toHaveCount(1);
+  const retry = await hold(page, "**/attachments/*", withMethod("PUT"));
+  await panel.getByRole("button", { name: "Try two.zip again" }).click();
+  await retry.isAsked;
+  await send(panel);
+  await expect(state(panel)).toHaveText("Sending…");
+  await there.getByRole("button", { name: "Remove two.zip" }).click();
+  await expect(files(there)).toHaveCount(0);
+  retry.release();
+  await expect(state(panel)).toHaveText("Not sent");
+  expect(await outbound(server, "Fits now")).toMatchObject([{ status: "draft", files: [] }]);
+});

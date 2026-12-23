@@ -154,8 +154,11 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
 
   await page.getByRole("combobox", { name: "Import from" }).click();
   await page.getByRole("option", { name: "Another provider" }).click();
-  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com");
+  await page.getByRole("textbox", { name: "IMAP server" }).fill("https://mail.example.com");
   await password.fill("abcd");
+  await page.getByRole("button", { name: "Start import" }).click();
+  await expect(page.getByRole("alert")).toContainText("without https:// or a path");
+  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com");
   const port = page.getByRole("textbox", { name: "Port" });
   await expect(port).toHaveValue("993");
   await port.fill("99999");

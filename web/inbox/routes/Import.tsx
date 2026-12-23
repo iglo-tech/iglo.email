@@ -74,6 +74,10 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
       setProblem("Fill in the server, the user name and the password.");
       return;
     }
+    if (!/^[a-zA-Z0-9.:-]+$/.test(server)) {
+      setProblem("The server is only a name, like imap.example.com, without https:// or a path.");
+      return;
+    }
     const isOther = provider === "other";
     if (isOther && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65_535)) {
       setProblem("The port is a number from 1 to 65535. Most servers use 993.");
