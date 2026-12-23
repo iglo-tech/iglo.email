@@ -215,8 +215,9 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
       }
       return { id, csrf: found.csrf };
     },
-    endSession(id: string): void {
-      account.deleteSession(id);
+    /** `device`: the uuid of the push device that signs out, removed with the session. */
+    endSession(id: string, device: string): void {
+      account.endSession(id, device);
     },
     username: (): string | null => account.get()?.username ?? null,
     twofa: (): "none" | "totp" => account.get()?.twofaType ?? "none",

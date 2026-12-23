@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
 import { projectDirectory } from "@/projects/layout";
-import { instanceLogin } from "@/test/projects/admin-fixture";
+import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
+import type { InstanceSession } from "@/test/projects/admin-fixture";
 import { request } from "@/test/projects/fixture";
 import { createProject, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { answer, device, payload, pushFixture } from "@/test/push/fixture";
@@ -127,6 +128,42 @@ test("a notification claimed while the password changes is not sent to the phone
   await push.pass(100);
   await push.pass();
   expect(push.service.received).toHaveLength(0);
+});
+
+test("a device that signs out with its session gets nothing more, and the others do", async () => {
+  const phone = device("phone");
+  const tablet = device("tablet");
+  await push.subscribe(tablet);
+  await waiting(phone, "main");
+  const own = (await push.devices()).find(({ label }) => label === phone.subscription.label);
+  const { port, admin } = push.f;
+  const signIn = async () => (await instanceLogin(port, "127.0.0.1", admin)).session!;
+  const signOut = (session: InstanceSession, body?: unknown) =>
+    instanceCall(port, "127.0.0.1", session, "POST", "/api/instance/logout", body);
+
+  const refused = await signIn();
+  expect((await signOut(refused, { push_subscription: 1 })).status).toBe(400);
+  expect((await signOut({ ...refused, csrf: "x" }, { push_subscription: own!.uuid })).status).toBe(
+    403,
+  );
+  // The admin pages name no device.
+  expect((await signOut(refused)).status).toBe(200);
+  expect((await signOut(refused, { push_subscription: own!.uuid })).status).toBe(401);
+  expect(await push.devices()).toHaveLength(2);
+
+  const resolve = push.service.holdLookups();
+  push.queue(payload());
+  await push.until(() => push.service.lookups.waiting > 0, 1);
+  const before = push.service.at("phone").length;
+  expect((await signOut(await signIn(), { push_subscription: own!.uuid })).status).toBe(200);
+  resolve();
+  await push.pass(31_000);
+  await push.until(() => push.service.at("tablet").length === 2);
+  await push.pass();
+  expect(push.service.at("phone")).toHaveLength(before);
+  expect(await push.devices()).toHaveLength(1);
+  const again = { ...phone.subscription, refresh: true };
+  expect((await push.f.call("POST", DEVICES, again)).status).toBe(404);
 });
 
 test("a subscription held open across a password change is not saved", async () => {

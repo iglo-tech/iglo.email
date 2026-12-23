@@ -3,7 +3,7 @@ import { SignOutIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { api, errorText, hasStatus } from "@/web/inbox/lib/api";
-import { dropPush, leavePush } from "@/web/inbox/lib/push";
+import { dropPush, forgetPushDevice, leavePush, pushDevice } from "@/web/inbox/lib/push";
 import { hasUnsavedWork } from "@/web/inbox/state/draft";
 import { isFocusLost } from "@/web/inbox/state/focus";
 import { useUI } from "@/web/inbox/state/ui";
@@ -15,13 +15,16 @@ export function SignOut() {
   const isBusy = state !== "no";
   const button = useRef<HTMLButtonElement>(null);
   const wasBusy = useRef(false);
+  const wasAsking = useRef(false);
+  const [isAsking, setAsking] = useState(false);
   useEffect(() => {
-    if (wasBusy.current && !isBusy && isFocusLost()) {
+    // The question still has the focus while it closes, and nothing to give it back to.
+    if (wasBusy.current && !isBusy && (wasAsking.current || isFocusLost())) {
       button.current?.focus();
     }
     wasBusy.current = isBusy;
-  }, [isBusy]);
-  const [isAsking, setAsking] = useState(false);
+    wasAsking.current = isAsking;
+  }, [isBusy, isAsking]);
   const [isWarning, setWarning] = useState(false);
 
   const signOut = async (endPush: () => Promise<void>) => {
@@ -38,7 +41,8 @@ export function SignOut() {
       return;
     }
     try {
-      await api.signOut();
+      await api.signOut(pushDevice());
+      forgetPushDevice();
       setSignOut("done");
       location.assign(`/admin/instance/login?next=${encodeURIComponent("/inbox/")}`);
     } catch (error) {
@@ -89,8 +93,8 @@ export function SignOut() {
         }}
         onConfirm={() => signOut(dropPush)}
       >
-        We couldn't reach the server to turn off notifications for this device. If you sign out
-        anyway, this browser stops showing them, but the device may stay in your list for a while.
+        We couldn't turn off notifications on this device. If you sign out anyway, the server stops
+        sending them here.
       </ConfirmDialog>
     </>
   );

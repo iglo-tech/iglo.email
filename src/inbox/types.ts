@@ -429,6 +429,12 @@ export interface PushSubscriptionInput {
   readonly refresh?: true;
 }
 
+/** POST /api/instance/logout. */
+export interface SignOutInput {
+  /** The uuid of the push record of the device that signs out. */
+  readonly push_subscription: string;
+}
+
 export interface PushSubscriptionRecord {
   readonly uuid: string;
   readonly label: string;
