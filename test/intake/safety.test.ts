@@ -48,7 +48,7 @@ test("disabled intake exposes only the preflight check, and one GET reads one by
 test("one native listing stays outstanding across concurrent checks, timeout, configuration change and sweep", async () => {
   f.s3.errors.set("list", "stall");
   const pending = Promise.all([check(), check(), check()]);
-  await f.wait(() => f.s3.calls.length > 0);
+  await f.wait(() => f.s3.calls.includes("list"));
   await f.call("GET", "/health");
   f.clock.advance(30_001);
   const responses = await pending;
@@ -66,8 +66,10 @@ test("one native listing stays outstanding across concurrent checks, timeout, co
 
 test("changing buckets invalidates a shared check and keeps its listing slot until settlement", async () => {
   f.s3.errors.set("list", "stall");
+  expect((await fetch(f.s3.endpoint + "/health")).status).toBe(403);
   const original = check();
-  await f.wait(() => f.s3.calls.length > 0);
+  await f.wait(() => f.s3.calls.includes("list"));
+  expect((await fetch(f.s3.endpoint + "/")).status).toBe(403);
   await f.set("s3_bucket", "other-mail");
   const changed = check();
   await f.call("GET", "/health");

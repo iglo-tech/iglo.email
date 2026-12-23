@@ -350,6 +350,7 @@ export interface InboxSummary {
   /** Pending for at least ten minutes, retried or failed, including missing and unsafe objects. */
   readonly waiting: number;
   readonly unrouted: number;
+  readonly kept: number;
 }
 
 export interface ProjectSummary {
@@ -371,7 +372,8 @@ export interface UnroutedMessage {
   readonly id: number;
   readonly from: Address;
   readonly subject: string;
-  /** Only the recipients no mailbox takes. */
+  readonly reason?: string;
+  /** Recipients without a mailbox or awaiting operator review. */
   readonly recipients: ReadonlyArray<string>;
   readonly received_at: string;
 }

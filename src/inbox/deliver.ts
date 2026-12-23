@@ -15,6 +15,10 @@ export interface Verdicts {
 }
 export interface DeliveryMeta {
   mailbox: string;
+  sourceDigest?: string;
+  swept?: boolean;
+  repair?: string;
+  beforeCommit?: () => void;
   deliveredTo?: string;
   verdicts?: Verdicts;
   imported?: boolean;
@@ -74,9 +78,10 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
     if (bytes.length > MAX_RAW) {
       throw new RangeError("Message too large");
     }
-    const hash = "sha256:" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-    const replay = store.duplicate(meta, hash);
+    const hash = "sha256:" + (meta.sourceDigest ?? Bun.SHA256.hash(bytes, "hex"));
+    const replay = !meta.repair && store.duplicate(meta, hash);
     if (replay) {
+      meta.beforeCommit?.();
       return replay;
     }
     const mail = await parseInChild(bytes, store.clock, command);
@@ -90,6 +95,20 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
         files.push(await store.files.put(part.bytes));
       }
       store.checkActive();
+      meta.beforeCommit?.();
+      if (meta.repair) {
+        const { delivery, obsolete } = store.repair(
+          meta.repair,
+          meta,
+          mail,
+          hash,
+          files,
+          bytes.length,
+        );
+        files.length = 0;
+        await store.files.discard(obsolete);
+        return delivery;
+      }
       const result = store.receive(mail, meta, identity, hash, files, bytes.length);
       if (!result.duplicate) {
         files.length = 0;

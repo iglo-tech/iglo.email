@@ -45,6 +45,7 @@ export const settingSides: Readonly<Record<SettingKey, SettingsSide>> = {
   "inbox.ses_topic_arns": "instance",
   "inbox.s3_bucket": "instance",
   "inbox.s3_prefix": "instance",
+  "inbox.s3_keep_days": "instance",
   "inbox.s3_region": "instance",
   "inbox.s3_access_key": "instance",
   "inbox.s3_secret_key": "instance",

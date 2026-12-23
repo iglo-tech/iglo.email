@@ -64,6 +64,7 @@ const nativeKeys: Record<SettingsSide, ReadonlyArray<string>> = {
     "inbox.ses_topic_arns",
     "inbox.s3_bucket",
     "inbox.s3_prefix",
+    "inbox.s3_keep_days",
     "inbox.s3_region",
     "inbox.s3_access_key",
     "inbox.s3_secret_key",

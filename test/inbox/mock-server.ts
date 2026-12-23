@@ -1113,6 +1113,7 @@ export function startMockServer(port = 0) {
         .slice(0, 20),
       waiting: waiting.length,
       unrouted: unrouted.length,
+      kept: 0,
     };
   };
 
