@@ -305,6 +305,7 @@ const MODELS: Record<string, string> = {
   Paced: "Finished",
   Draft: "Finished",
   Fresh: "Finished",
+  Scheduled: "Finished",
   Receipt: "Receipt",
   First: "First",
   Second: "First",
