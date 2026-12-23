@@ -236,7 +236,10 @@ function JobCard({
   const client = useQueryClient();
   const toasts = useKumoToastManager();
   const folders = job.folders.filter((folder) => folder.skip_reason === undefined);
-  const current = folders.find((folder) => folder.processed < (folder.total ?? Infinity));
+  // One that failed stays incomplete while the import goes on with the next.
+  const current = folders.find(
+    (folder) => !folder.error && folder.processed < (folder.total ?? Infinity),
+  );
   // By folder, since the server counts each one only when it gets there.
   const total = current?.total ?? null;
   const processed =

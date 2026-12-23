@@ -1,6 +1,7 @@
 // The inbox app's settings, and its service worker with a push made up by the browser
 // (docs/design/16-inbox.md, sections 8 and 10).
 import {
+  broken,
   composer,
   conversation,
   expect,
@@ -9,6 +10,7 @@ import {
   openInbox,
   PHONE,
   row,
+  saved,
   startMessage,
   test,
 } from "../inbox-helpers.js";
@@ -208,6 +210,50 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await expect(page.getByRole("heading", { name: "Late mail" })).toHaveCount(0);
 });
 
+const lateMail = (id, reason) => ({
+  id,
+  ses_id: `late-${id}`,
+  reason,
+  received_at: new Date().toISOString(),
+  dismiss_label: "Dismiss",
+  delete_from_s3: false,
+});
+
+test("late mail that needs a decision shows up on the open page", async ({ page, server }) => {
+  const look = () => page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await server.mock("unrouted", []);
+  await server.mock("waiting", [lateMail(1, "Retrying")]);
+  await openInbox(page, "/_/settings/unrouted");
+  await expect(page.getByText("The server tries again, and lists it below")).toBeVisible();
+  await expect(page.getByText("Nothing here.")).toBeVisible();
+
+  await server.mock("waiting", []);
+  await server.mock("unrouted", [
+    {
+      id: 1,
+      from: { name: "", address: "ida@fjord.example" },
+      subject: "Moved while you looked",
+      recipients: ["sales@acme.example"],
+      received_at: new Date().toISOString(),
+      reason:
+        "Address ownership changed after this message arrived. Check the recipients before retrying.",
+    },
+  ]);
+  await look();
+  const moved = page.getByRole("listitem").filter({ hasText: "Moved while you looked" });
+  await expect(moved.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Late mail" })).toHaveCount(0);
+
+  // The number can stay the same when the mail doesn't.
+  await server.mock("waiting", [lateMail(2, "Object missing")]);
+  await look();
+  await expect(page.getByText("ID late-2")).toBeVisible();
+  await server.mock("waiting", [lateMail(3, "Object missing")]);
+  await look();
+  await expect(page.getByText("ID late-3")).toBeVisible();
+  await expect(page.getByText("ID late-2")).toHaveCount(0);
+});
+
 test("late mail says what became of it and where to act", async ({ page, server }) => {
   const missing =
     "The original is missing from S3 and a mailbox copy could not be verified. Restore the original under the same key, then choose Repair mail from S3.";
@@ -369,6 +415,8 @@ test.describe("on a phone", () => {
   });
 });
 
+const folderState = (name, total, processed, error) => ({ name, total, processed, error });
+
 test.describe("without the service worker", () => {
   test.use({ serviceWorkers: "block" });
 
@@ -419,6 +467,92 @@ test.describe("without the service worker", () => {
     expect(logouts).toHaveLength(1);
     expect(asked).toEqual([]);
     upload.release();
+  });
+
+  test("nothing can be written while signing out, and all of it again if that fails", async ({
+    page,
+  }) => {
+    const panel = await startMessage(page, "Plans");
+    await saved(panel);
+    const subject = panel.getByRole("textbox", { name: "Subject" });
+    const leave = page
+      .getByRole("complementary", { name: "Menu" })
+      .getByRole("button", { name: /^Sign/ });
+    let logout = await hold(page, "**/logout", undefined, broken);
+    await subject.focus();
+    await leave.click();
+    await logout.isAsked;
+    const app = page.locator(".app-viewport");
+    await expect(app).toHaveAttribute("inert", "");
+    // Neither a click, nor a key, nor the focus gets into the message.
+    await subject.click({ force: true });
+    await subject.evaluate((input) => input.focus());
+    await page.keyboard.type("c lost words");
+    await expect(subject).toHaveValue("Plans");
+    logout.release();
+    await expect(page.getByText("You're still signed in")).toBeVisible();
+    await expect(app).not.toHaveAttribute("inert");
+    await expect(leave).toBeFocused();
+    await subject.fill("Plans again");
+    await saved(panel);
+
+    // With a question first, it can't be called off once it is on its way.
+    await page.unroute("**/logout");
+    logout = await hold(page, "**/logout", undefined, broken);
+    const upload = await hold(page, "**/attachments/*", (request) => request.method() === "PUT");
+    await panel.locator('input[type="file"]').setInputFiles(oneFile);
+    await upload.isAsked;
+    await leave.click();
+    const question = page.getByRole("alertdialog");
+    await question.getByRole("button", { name: "Sign out" }).click();
+    await logout.isAsked;
+    await expect(question.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(question).toBeVisible();
+    logout.release();
+    await expect(question).toHaveCount(0);
+    await expect(app).not.toHaveAttribute("inert");
+    await subject.fill("Plans once more");
+    await expect(subject).toHaveValue("Plans once more");
+    upload.release();
+    await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+  });
+
+  test("an import goes on past a folder that failed", async ({ page }) => {
+    await page.route("**/acme/import/jobs", (route) =>
+      route.fulfill({
+        json: {
+          data: [
+            {
+              uuid: crypto.randomUUID(),
+              mailbox_uuid: "gone",
+              status: "running",
+              host: "imap.example.com",
+              username: "robin@old.example",
+              folders: [
+                folderState("Shared", null, 0, "Unable to read folder"),
+                folderState("Archive", 1000, 123),
+                folderState("Later", null, 0),
+              ],
+              skipped_folders: [],
+              skipped: 0,
+              imported: 123,
+              duplicates: 0,
+              failed: 0,
+              failures: [],
+              error: "",
+              created_at: new Date().toISOString(),
+              finished_at: null,
+            },
+          ],
+        },
+      }),
+    );
+    await openInbox(page, "/_/settings/import");
+    const card = page.getByRole("listitem").filter({ hasText: "robin@old.example" });
+    await expect(card.getByRole("meter", { name: "Archive" })).toBeVisible();
+    await expect(card).toContainText("123 of 1,000");
+    await expect(card).toContainText("Shared: It couldn't be read.");
   });
 
   test("an inbox that was turned off is not a raw 404", async ({ page }) => {

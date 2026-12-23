@@ -159,12 +159,22 @@ function useLeftovers(): void {
 function useUnloadWarning(): void {
   useEffect(() => {
     const ask = (event: BeforeUnloadEvent) => {
-      if (hasUnsavedWork() && !useUI.getState().isLeaving) {
+      if (hasUnsavedWork() && useUI.getState().signOut !== "done") {
         event.preventDefault();
       }
     };
+    // The browser can bring this page back as it was left.
+    const comeBack = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        useUI.getState().setSignOut("no");
+      }
+    };
     window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
+    window.addEventListener("pageshow", comeBack);
+    return () => {
+      window.removeEventListener("beforeunload", ask);
+      window.removeEventListener("pageshow", comeBack);
+    };
   }, []);
 }
 
@@ -393,6 +403,7 @@ export function Shell() {
   useLeftovers();
   useUnloadWarning();
   const isSettings = pathname.startsWith("/_/");
+  const isSigningOut = useUI((state) => state.signOut !== "no");
 
   const unread = summary.data?.unread;
   useEffect(() => {
@@ -414,7 +425,13 @@ export function Shell() {
   }, [client]);
 
   return (
-    <div className="app-viewport flex flex-col bg-kumo-base text-kumo-default">
+    <div
+      inert={isSigningOut}
+      className={cn(
+        "app-viewport flex flex-col bg-kumo-base text-kumo-default",
+        isSigningOut && "opacity-60",
+      )}
+    >
       <ReleaseBanner />
       <Banners />
       <StorageNotice />

@@ -1,6 +1,6 @@
 import { Button, useKumoToastManager } from "@cloudflare/kumo";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import type { UnroutedMessage, WaitingMessage } from "@/inbox/types";
@@ -18,7 +18,7 @@ function WaitingMail() {
   const toasts = useKumoToastManager();
   const count = useSummary().data?.waiting ?? 0;
   const waiting = useQuery({
-    queryKey: [...keys.waiting, count],
+    queryKey: keys.waiting,
     queryFn: api.waiting,
     enabled: count > 0,
   });
@@ -96,6 +96,23 @@ function WaitingMail() {
   );
 }
 
+/**
+ * Reads both lists again with every new summary: mail moves between them on the server, and the counts
+ * can stay the same meanwhile.
+ */
+function useFreshLists(): void {
+  const client = useQueryClient();
+  const { dataUpdatedAt } = useSummary();
+  const read = useRef(dataUpdatedAt);
+  useEffect(() => {
+    if (read.current !== dataUpdatedAt) {
+      read.current = dataUpdatedAt;
+      void client.invalidateQueries({ queryKey: keys.unrouted });
+      void client.invalidateQueries({ queryKey: keys.waiting });
+    }
+  }, [client, dataUpdatedAt]);
+}
+
 /** The server's reason, with what became of the message where it doesn't say. */
 function waitingText(reason: string): string {
   if (reason === "Retrying") {
@@ -119,6 +136,7 @@ const hasMoved = (message: UnroutedMessage) => message.reason?.includes(ADDRESS_
 export function UnroutedSettings() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
+  useFreshLists();
   const unrouted = useQuery({ queryKey: keys.unrouted, queryFn: api.unrouted });
   const [doomed, setDoomed] = useState<UnroutedMessage | null>(null);
   const [busy, setBusy] = useState<number | null>(null);

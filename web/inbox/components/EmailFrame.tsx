@@ -11,8 +11,6 @@ const MAX_HEIGHT = 50_000;
 /** A document that never says its height still gets shown, with a scrollbar of its own. */
 const PATIENCE_MS = 8000;
 const FALLBACK_HEIGHT = 480;
-/** Only the padding of the document (src/inbox/render.ts), by day and by night. */
-const BLANK_HEIGHTS = new Set([0, 1, 2, 32]);
 
 /** The reported height in whole pixels, or null for anything but the message our script sends. */
 export function frameHeight(data: unknown): number | null {
@@ -25,6 +23,9 @@ export function frameHeight(data: unknown): number | null {
     : null;
 }
 
+const isBlankFrame = (data: unknown): boolean =>
+  typeof data === "object" && data !== null && "blank" in data && data.blank === true;
+
 /**
  * A message in a document of its own, without our origin: `sandbox` has no `allow-same-origin`, and
  * the server's policy lets only its height script run (docs/design/16-inbox.md, section 9).
@@ -36,11 +37,12 @@ export function EmailFrame({
 }: {
   readonly url: string;
   readonly title: string;
-  /** Said of a document that takes up no room, whose content is outside it or hidden. */
+  /** Said once the document has loaded and shows nothing. */
   readonly whenBlank: ReactNode;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number | null>(null);
+  const [isBlank, setBlank] = useState(false);
 
   useEffect(() => {
     const listen = (event: MessageEvent) => {
@@ -50,6 +52,7 @@ export function EmailFrame({
           : null;
       if (next !== null) {
         setHeight(next);
+        setBlank(isBlankFrame(event.data));
       }
     };
     window.addEventListener("message", listen);
@@ -86,7 +89,7 @@ export function EmailFrame({
           visibility: height === null ? "hidden" : "visible",
         }}
       />
-      {height !== null && BLANK_HEIGHTS.has(height) && whenBlank}
+      {isBlank && whenBlank}
     </div>
   );
 }

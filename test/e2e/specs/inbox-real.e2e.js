@@ -336,15 +336,30 @@ for (const colorScheme of ["light", "dark"]) {
           ].join("\r\n"),
         });
       const fixed = await html("fixed", '<div style="position:fixed;top:0">Pinned words</div>');
-      const plain = await html("plain", "<p>One line</p>");
+      const plain = await html(
+        "plain",
+        '<body style="margin:0"><div style="line-height:30px">One line</div></body>',
+      );
+      const bare = await html(
+        "bare",
+        '<body style="margin:0;padding:0"><div style="line-height:32px">One line</div></body>',
+      );
       const hint = conversation(page).getByText("This message can't be shown here.");
       await page.goto(`/inbox/main/t/${fixed.thread}`);
       await expect(hint).toBeVisible();
       await conversation(page).getByRole("button", { name: "Show original" }).click();
       await expect(page.getByRole("dialog")).toContainText("Pinned words");
-      await page.goto(`/inbox/main/t/${plain.thread}`);
-      await expect(conversation(page).frameLocator("iframe").getByText("One line")).toBeVisible();
-      await expect(hint).toHaveCount(0);
+      // As high as an empty document in one of the two color schemes.
+      for (const { thread } of [plain, bare]) {
+        await page.goto(`/inbox/main/t/${thread}`);
+        const frame = conversation(page).frameLocator("iframe");
+        await expect(frame.getByText("One line")).toBeVisible();
+        await expect
+          .poll(() => frame.locator("html").evaluate(() => document.readyState))
+          .toBe("complete");
+        await expect(conversation(page).locator("iframe")).toBeVisible();
+        await expect(hint).toHaveCount(0);
+      }
     });
   });
 }

@@ -1,32 +1,45 @@
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { SignOutIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { api, errorText, hasStatus } from "@/web/inbox/lib/api";
 import { dropPush, leavePush } from "@/web/inbox/lib/push";
 import { hasUnsavedWork } from "@/web/inbox/state/draft";
+import { isFocusLost } from "@/web/inbox/state/focus";
 import { useUI } from "@/web/inbox/state/ui";
 
 /** Ends this device's notifications before the session, so a signed-out phone shows no mail. */
 export function SignOut() {
   const toasts = useKumoToastManager();
-  const [isBusy, setBusy] = useState(false);
+  const { signOut: state, setSignOut } = useUI();
+  const isBusy = state !== "no";
+  const button = useRef<HTMLButtonElement>(null);
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    if (wasBusy.current && !isBusy && isFocusLost()) {
+      button.current?.focus();
+    }
+    wasBusy.current = isBusy;
+  }, [isBusy]);
   const [isAsking, setAsking] = useState(false);
   const [isWarning, setWarning] = useState(false);
 
   const signOut = async (endPush: () => Promise<void>) => {
-    setBusy(true);
+    setSignOut("pending");
     try {
       await endPush();
     } catch (error) {
       // After a 401 the app already says that the session is over.
-      setAsking(!hasStatus(error, 401));
-      setBusy(false);
+      if (hasStatus(error, 401)) {
+        setSignOut("no");
+      } else {
+        setAsking(true);
+      }
       return;
     }
     try {
       await api.signOut();
-      useUI.getState().setLeaving();
+      setSignOut("done");
       location.assign(`/admin/instance/login?next=${encodeURIComponent("/inbox/")}`);
     } catch (error) {
       toasts.add({
@@ -34,13 +47,14 @@ export function SignOut() {
         description: errorText(error),
         variant: "error",
       });
+      setSignOut("no");
     }
-    setBusy(false);
   };
 
   return (
     <>
       <button
+        ref={button}
         type="button"
         disabled={isBusy}
         className="flex h-9 w-full items-center gap-3 rounded-md px-3 text-sm text-kumo-strong hover:bg-kumo-tint max-md:h-11"
@@ -54,6 +68,7 @@ export function SignOut() {
         title="Sign out now?"
         confirm="Sign out"
         isDestructive
+        isFinal
         onClose={() => setWarning(false)}
         onConfirm={() => signOut(leavePush)}
       >
@@ -64,7 +79,14 @@ export function SignOut() {
         isOpen={isAsking}
         title="Sign out anyway?"
         confirm="Sign out anyway"
-        onClose={() => setAsking(false)}
+        isFinal
+        onClose={() => {
+          setAsking(false);
+          // Not after the session ended: the page is on its way out then.
+          if (useUI.getState().signOut === "pending") {
+            setSignOut("no");
+          }
+        }}
         onConfirm={() => signOut(dropPush)}
       >
         We couldn't reach the server to turn off notifications for this device. If you sign out

@@ -168,7 +168,7 @@ function document(message: StoredMessage, images: boolean): Response {
   const style = isText
     ? ":root{color-scheme:light dark}body{margin:0;font:15px/1.6 system-ui,sans-serif}.text{white-space:pre-wrap;overflow-wrap:anywhere}a{color:light-dark(#1d4ed8,#7ab0ff)}"
     : ":root{color-scheme:light}body{margin:0;background:#fff;color:#1a1a1a;font:15px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}img{max-width:100%}@media(prefers-color-scheme:dark){body{padding:16px}}";
-  const script = `const send=()=>parent.postMessage({type:"iglo-inbox-height",height:Math.ceil(document.documentElement.getBoundingClientRect().height)},"*");new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send()`;
+  const script = `const send=()=>parent.postMessage({type:"iglo-inbox-height",height:Math.ceil(document.documentElement.getBoundingClientRect().height),blank:false},"*");new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send()`;
   return new Response(
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style nonce="${nonce}">${style}</style></head><body>${body}<script nonce="${nonce}">${script}</script></body></html>`,
     {
@@ -1367,6 +1367,10 @@ export function startMockServer(port = 0) {
       unrouted = unrouted.map((item) =>
         item.subject === input.subject ? { ...item, reason: input.reason } : item,
       );
+    },
+    /** The whole list, as an automatic attempt changes it. */
+    unrouted(input: ReadonlyArray<UnroutedMessage>) {
+      unrouted = [...input];
     },
     /** Takes a message away behind the app's back, as when it is delivered meanwhile. */
     routed(input: { subject: string }) {

@@ -388,6 +388,7 @@ export function ThreadMessage({
           title={`Message from ${sender}`}
           whenBlank={
             message.snippet &&
+            !(message.has_remote_images && !hasImages) &&
             !message.has_virus && (
               <Notice>
                 <span className="min-w-0 flex-1 self-center">
