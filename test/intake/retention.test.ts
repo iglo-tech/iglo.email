@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { copyFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { projectDirectory, INSTANCE_DATABASE, PROJECT_DATABASE } from "@/projects/layout";
@@ -11,9 +11,6 @@ import { readJson } from "@/test/read-body";
 import { device } from "@/test/push/fixture";
 import { createPushStore } from "@/push/store";
 import { writeTransaction } from "@/db/transaction";
-
-// A test waits several times, and each wait may take its whole limit on a busy host.
-setDefaultTimeout(90_000);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const kept = "/api/instance/inbox/kept";
@@ -69,7 +66,7 @@ async function repair(path = all) {
   return { ...(await results(queued, path)), note };
 }
 beforeEach(async () => {
-  f = await fixture(true, 25_000);
+  f = await fixture();
   await f.set("s3_keep_days", 30);
 });
 afterEach(() => f.close());
