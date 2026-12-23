@@ -160,6 +160,7 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   };
   await server.mock("waiting", [
     { ...late, id: 7, ses_id: "late-one", reason: "The project is on hold" },
+    { ...late, id: 8, ses_id: "late-three", reason: "Retrying" },
     {
       ...late,
       id: 9,
@@ -178,6 +179,10 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await expect(question).toContainText("This deletes nothing in Amazon S3");
   await question.getByRole("button", { name: "Dismiss" }).click();
   await expect(first).toHaveCount(0);
+
+  await expect(page.getByRole("listitem").filter({ hasText: "late-three" })).toContainText(
+    "The server keeps trying.",
+  );
 
   // Delivered meanwhile, so there is nothing to dismiss.
   await page.route("**/waiting/9", async (route) => {
@@ -200,7 +205,9 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   const password = page.getByLabel("App password");
   await password.fill("wrong");
   await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByText("The mail server refused the sign-in")).toBeVisible();
+  await expect(
+    page.getByRole("listitem").getByText("The mail server refused the sign-in"),
+  ).toBeVisible();
   await expect(page.getByText("You can close this page")).toHaveCount(0);
   await expect(password).toHaveValue("");
   await password.fill("abcd efgh");
@@ -211,7 +218,7 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
     username: "robin@gmail.example",
     include: [],
   });
-  await expect(page.getByText("You can close this page")).toBeVisible();
+  await expect(page.getByRole("listitem").getByText("You can close this page")).toBeVisible();
   await expect(password).toHaveValue("");
   await expect(page.getByRole("meter")).toBeVisible();
   // A refused start leaves no password behind either.
@@ -264,6 +271,63 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   const withPort = page.waitForRequest(/import\/imap$/);
   await page.getByRole("button", { name: "Start import" }).click();
   expect((await withPort).postDataJSON()).toMatchObject({ host: "mail.example.com", port: 143 });
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: PHONE });
+
+  test("the result of starting an import comes into view and is announced", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    const run = async (password) => {
+      await page.getByLabel("App password").fill(password);
+      await page.getByRole("button", { name: "Start import" }).click();
+    };
+    const announced = page.getByRole("status");
+    await run("wrong");
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" }).first();
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(announced.filter({ hasText: "Signing in there." })).toHaveCount(1);
+    await expect(card).toContainText("The mail server refused the sign-in");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(
+      announced.filter({ hasText: "Import stopped. The mail server refused the sign-in" }),
+    ).toHaveCount(1);
+
+    await run("abcd");
+    await expect(card).toContainText("You can close this page.");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(announced.filter({ hasText: "Importing. You can close" })).toHaveCount(1);
+
+    // Someone reading elsewhere stays there when it ends.
+    await page.getByRole("textbox", { name: "Email address there" }).scrollIntoViewIfNeeded();
+    await expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1, {
+      timeout: 15_000,
+    });
+    await expect(page.getByRole("textbox", { name: "Email address there" })).toBeInViewport();
+  });
+});
+
+test.describe("without the service worker", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("an import that can't be followed is not called running", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    await page.getByLabel("App password").fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByText("You can close this page.").last()).toBeVisible();
+    const jobs = "**/import/jobs";
+    await page.route(jobs, (route) => route.fulfill({ status: 404, json: { message: "off" } }));
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
+    await expect(card).toContainText("We can't see this import any more.");
+    await expect(card).not.toContainText("Running");
+    await expect(card).not.toContainText("You can close this page.");
+    await expect(card.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+    // Once the server answers again, the card says how it really is.
+    await page.unroute(jobs);
+    await expect(card).toContainText("Finished", { timeout: 15_000 });
+  });
 });
 
 test("a finished import says what was left out, what failed and why", async ({ page, server }) => {

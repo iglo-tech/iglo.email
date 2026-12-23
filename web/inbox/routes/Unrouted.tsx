@@ -56,7 +56,11 @@ function WaitingMail() {
           {waiting.data.map((message) => (
             <li key={message.id} className="px-4 py-3 text-sm">
               <div className="flex items-baseline justify-between gap-3">
-                <p className="min-w-0 break-words font-medium">{message.reason}</p>
+                <p className="min-w-0 break-words font-medium">
+                  {message.reason === "Retrying"
+                    ? "It couldn't be delivered yet. The server keeps trying."
+                    : message.reason}
+                </p>
                 <time className="shrink-0 text-xs text-kumo-subtle">
                   {messageDate(message.received_at)}
                 </time>
@@ -154,7 +158,7 @@ export function UnroutedSettings() {
               {hasMoved(message) && (
                 <p className="mt-1 text-kumo-subtle">
                   It waits until you choose "Try again". Before that, make sure that the right
-                  mailbox takes the address.
+                  mailbox takes the address, or add the address if none does.
                 </p>
               )}
               <div className="mt-3 flex flex-wrap items-center gap-2">

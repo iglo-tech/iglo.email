@@ -1,4 +1,6 @@
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
+import { ApiError } from "@/web/inbox/lib/api";
+import { plural } from "@/web/inbox/lib/format";
 
 const again = "Run the import again: it goes on where it stopped.";
 const stuck = `Several messages in a row couldn't be read. ${again}`;
@@ -34,6 +36,29 @@ export function jobError(job: Pick<ImportJob, "error" | "folders">): string {
       : "We couldn't connect to the mail server. Check its name and port, or try again later.";
   }
   return jobErrors.get(job.error) ?? job.error;
+}
+
+/** Why a running job can't be followed, once asking for it has failed. */
+export const lostSight = (error: unknown): string =>
+  error instanceof ApiError && error.status === 404
+    ? `We can't see this import any more. Turning off receiving stops it. Once receiving is on, ${again.toLowerCase()}`
+    : "We can't reach the server, so we don't know how far this import is.";
+
+/** What a screen reader hears about the import started here. */
+export function spokenState(job: ImportJob, lost: string): string {
+  switch (job.status) {
+    case "running":
+      return (
+        lost ||
+        (job.folders.length > 0 ? "Importing. You can close this page." : "Signing in there.")
+      );
+    case "failed":
+      return `Import stopped. ${jobError(job)}`;
+    case "completed":
+      return `Import finished. ${plural(job.imported, "message")} imported.`;
+    case "cancelled":
+      return "Import cancelled.";
+  }
 }
 
 const folderErrors = new Map([
