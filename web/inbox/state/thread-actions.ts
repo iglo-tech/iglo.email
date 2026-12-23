@@ -176,10 +176,16 @@ export function useThreadActions() {
       () => isTakenBack,
     );
     let toast = "";
+    // By then the key may belong to a later move.
+    const withdraw = () => {
+      toasts.close(toast);
+      if (useUI.getState().undo === undoByKey) {
+        setUndo(null);
+      }
+    };
     const undo = async () => {
       isTakenBack = true;
-      toasts.close(toast);
-      setUndo(null);
+      withdraw();
       // The undo waits for the move, or the server could carry them out the other way round.
       const { isDone, mayBeDone } = await pending;
       if (isDone) {
@@ -194,6 +200,7 @@ export function useThreadActions() {
         }
       }
     };
+    const undoByKey = () => void undo();
     // The button goes away with its notice.
     const undoFromButton = async () => {
       const [first] = moving;
@@ -212,10 +219,9 @@ export function useThreadActions() {
         actions: [{ children: "Undo", size: "sm", onClick: () => void undoFromButton() }],
       }),
     );
-    setUndo(() => void undo());
+    setUndo(undoByKey);
     if (!(await pending).isDone) {
-      toasts.close(toast);
-      setUndo(null);
+      withdraw();
     }
   };
 

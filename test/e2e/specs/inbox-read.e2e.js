@@ -297,6 +297,28 @@ test("a lost move shows as soon as the connection is back", async ({ page, serve
   await expect(row(page, "Issue 48")).toHaveCount(0);
 });
 
+test("a move that fails late leaves the undo of the next one", async ({ page, server }) => {
+  await openInbox(page, "/acme/inbox");
+  const first = await hold(
+    page,
+    "**/threads",
+    (request) => request.postDataJSON()?.uuids?.includes("acme-newsletter"),
+    (route) => route.fulfill({ status: 500, json: { message: "Internal error" } }),
+  );
+  await row(page, "Issue 48").hover();
+  await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
+  await first.isAsked;
+  await row(page, "New website for Fjord Hotel").hover();
+  const moved = page.waitForResponse((response) => folder(response.request()) === "archive");
+  await row(page, "New website for Fjord Hotel").getByRole("button", { name: "Archive" }).click();
+  await moved;
+  first.release();
+  await expect(page.getByText("That didn't work")).toBeVisible();
+  await page.keyboard.press("z");
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  expect(await folderOf(server, "acme-redesign")).toBe("inbox");
+});
+
 test("no action claims a result when its answer is lost", async ({ page }) => {
   await openInbox(page, "/acme/inbox");
   await loseAnswers(page, (request) => ["PATCH", "DELETE"].includes(request.method()), true);
