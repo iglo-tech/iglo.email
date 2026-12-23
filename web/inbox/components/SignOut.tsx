@@ -1,15 +1,18 @@
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { SignOutIcon } from "@phosphor-icons/react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { api, errorText, hasStatus } from "@/web/inbox/lib/api";
 import { dropPush, forgetPushDevice, leavePush, pushDevice } from "@/web/inbox/lib/push";
+import { keys } from "@/web/inbox/lib/queries";
 import { hasUnsavedWork } from "@/web/inbox/state/draft";
 import { isFocusLost } from "@/web/inbox/state/focus";
 import { useUI } from "@/web/inbox/state/ui";
 
 /** Ends this device's notifications before the session, so a signed-out phone shows no mail. */
 export function SignOut() {
+  const client = useQueryClient();
   const toasts = useKumoToastManager();
   const { signOut: state, setSignOut } = useUI();
   const isBusy = state !== "no";
@@ -27,6 +30,12 @@ export function SignOut() {
   }, [isBusy, isAsking]);
   const [isWarning, setWarning] = useState(false);
 
+  const staySignedIn = () => {
+    setSignOut("no");
+    // Notifications may have ended here already.
+    void client.invalidateQueries({ queryKey: keys.thisDevice });
+    void client.invalidateQueries({ queryKey: keys.devices });
+  };
   const signOut = async (endPush: () => Promise<void>) => {
     setSignOut("pending");
     try {
@@ -51,7 +60,7 @@ export function SignOut() {
         description: errorText(error),
         variant: "error",
       });
-      setSignOut("no");
+      staySignedIn();
     }
   };
 
@@ -88,13 +97,12 @@ export function SignOut() {
           setAsking(false);
           // Not after the session ended: the page is on its way out then.
           if (useUI.getState().signOut === "pending") {
-            setSignOut("no");
+            staySignedIn();
           }
         }}
         onConfirm={() => signOut(dropPush)}
       >
-        We couldn't turn off notifications on this device. If you sign out anyway, the server stops
-        sending them here.
+        We couldn't confirm that notifications are off on this device.
       </ConfirmDialog>
     </>
   );

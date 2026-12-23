@@ -873,7 +873,9 @@ test("signing out ends notifications here first", async ({ page, context, server
   await page.route("**/push/subscriptions/*", (route) => route.abort());
   await page.getByRole("button", { name: "Sign out" }).click();
   const question = page.getByRole("alertdialog");
-  await expect(question).toContainText("couldn't turn off notifications on this device");
+  await expect(question).toContainText(
+    "couldn't confirm that notifications are off on this device",
+  );
   expect(await subscription(page)).not.toBeNull();
   await question.getByRole("button", { name: "Sign out anyway" }).click();
   await expect(page).toHaveURL(/instance\/login/);
@@ -901,11 +903,21 @@ for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
     await leave.click();
     await expect(leave).toHaveText("Signing out…");
     await page.clock.runFor(11_000);
-    await expect(question).toContainText("couldn't turn off notifications on this device");
+    await expect(question).toContainText(
+      "couldn't confirm that notifications are off on this device",
+    );
     await question.getByRole("button", { name: "Cancel" }).click();
     await expect(question).toHaveCount(0);
     await expect(leave).toBeFocused();
     await expect(leave).toHaveText("Sign out");
+    // The server has removed the device only when the browser answered up to its last step.
+    const isOff = call === "unsubscribe";
+    const enable = page.getByRole("button", { name: "Turn on notifications" });
+    await expect(enable).toHaveCount(isOff ? 1 : 0);
+    await expect(page.getByRole("listitem").filter({ hasText: "this device" })).toHaveCount(
+      isOff ? 0 : 1,
+    );
+    expect(await devicesHere(page)).toBe(isOff ? 0 : 1);
 
     await leave.click();
     await page.clock.runFor(11_000);
@@ -923,6 +935,21 @@ for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
     expect(await devicesHere(page)).toBe(0);
   });
 }
+
+test("Settings shows notifications as off after a sign-out that ended only them", async ({
+  page,
+  context,
+}) => {
+  await allowPush(context);
+  await pushIsOn(page);
+  await page.route("**/push/subscriptions/*", (route) => route.abort());
+  await page.route("**/api/instance/logout", (route) => route.abort());
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click();
+  await expect(page.getByText("You're still signed in")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn on notifications" })).toBeVisible();
+  expect(await subscription(page)).toBeNull();
+});
 
 for (const path of ["at the removal", "since a refresh"]) {
   test(`signing out removes the device when receiving went off ${path}`, async ({
