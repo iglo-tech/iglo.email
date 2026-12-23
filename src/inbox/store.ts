@@ -7,7 +7,7 @@ import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import { InboxFiles } from "@/inbox/files";
-import { plain, normalize, messageId, snippet, textOf, MAX_RAW } from "@/inbox/mime";
+import { plain, normalize, messageId, snippet, textOfClean, MAX_RAW } from "@/inbox/mime";
 import type { ParsedMail, Part } from "@/inbox/mime";
 import { Threading, MONTH, discarded, normalizedSubject } from "@/inbox/threading";
 import { contacts, listThreads, pageSize } from "@/inbox/search";
@@ -76,6 +76,7 @@ interface MessageRow {
   resend_draft_id: bigint | null;
 }
 interface FileRow {
+  message_id: bigint;
   uuid: string;
   filename: string;
   content_type: string;
@@ -83,10 +84,22 @@ interface FileRow {
   disposition: string;
   size: bigint;
   file: string;
+  sha256: string;
+}
+export type DraftOrigin = Pick<DraftCreate, "uuid" | "reply_to_message" | "forward_message">;
+/** Where an upload goes: the draft it started on, and not a later one with the same uuid. */
+export interface UploadPlace {
+  readonly draft: string;
+  readonly row: bigint;
+  readonly id: string;
+  /** The attachment that already has this id. */
+  readonly held: Attachment | null;
 }
 export interface Settlement {
   status: "sent" | "unknown" | "failed" | "bounced";
   detail?: string;
+  /** What a later notice says about one recipient each. They add up, and a repeated one does not. */
+  notes?: ReadonlyArray<string>;
   refused?: ReadonlyArray<RefusedRecipient>;
   sesId?: string;
   visibleId?: string;
@@ -104,8 +117,36 @@ function batch(ids: ReadonlyArray<string>) {
   return new Set(ids);
 }
 function untag(address: string) {
-  return normalize(address).replace(/\+[^@]*@/, "@");
+  const value = normalize(address);
+  if (value.includes('"')) {
+    return value;
+  }
+  const plus = value.indexOf("+");
+  const at = value.indexOf("@", plus + 1);
+  return plus >= 0 && at >= 0 ? value.slice(0, plus) + value.slice(at) : value;
 }
+function resolveMailbox(
+  value: string,
+  exact: (address: string) => string | undefined,
+  catchAll: (domain: string) => string | undefined,
+) {
+  const address = asciiAddress(normalize(value));
+  const base = untag(address);
+  const direct = !address.includes('"') && exact(address);
+  if (direct) {
+    return { mailbox: direct, address, catchAll: false };
+  }
+  const tagged = base !== address && exact(base);
+  if (tagged) {
+    return { mailbox: tagged, address: base, catchAll: false };
+  }
+  // A quoted local part can itself contain an @.
+  const at = address.lastIndexOf("@");
+  const domain = at < 0 ? "" : address.slice(at + 1);
+  const mailbox = domain && catchAll(domain);
+  return mailbox ? { mailbox, address: base, catchAll: true } : null;
+}
+
 function attachment(row: FileRow): Attachment {
   return {
     uuid: row.uuid,
@@ -135,6 +176,11 @@ export class InboxStore {
   readonly files: InboxFiles;
   private readonly threading: Threading;
   private stopped = false;
+  /**
+   * Messages this process is handing to the mail server, whose record must stay. A `sending` row
+   * is no proof of that: a crash or a failed write leaves one behind, and it can be deleted.
+   */
+  private readonly sending = new Set<string>();
   constructor(
     readonly db: Database,
     dir: string,
@@ -191,24 +237,37 @@ export class InboxStore {
     );
   }
   mailboxFor(value: string) {
-    const address = asciiAddress(normalize(value));
-    for (const candidate of new Set([address, untag(address)])) {
-      const exact = this.one<{ mailbox: string; address: string }>(
-        "SELECT b.uuid mailbox,a.address FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id WHERE a.address=?",
-        candidate,
-      );
-      if (exact) {
-        return { ...exact, catchAll: false };
+    return resolveMailbox(
+      value,
+      (address) =>
+        this.one<{ mailbox: string }>(
+          "SELECT b.uuid mailbox FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id WHERE a.address=?",
+          address,
+        )?.mailbox,
+      (domain) =>
+        this.one<{ mailbox: string }>(
+          "SELECT uuid mailbox FROM inbox_mailboxes WHERE catch_all_domain=?",
+          domain,
+        )?.mailbox,
+    );
+  }
+  mailboxLookup() {
+    const addresses = new Map<string, string>();
+    const domains = new Map<string, string>();
+    for (const row of this.all<{ address: string; mailbox: string; domain: string | null }>(
+      "SELECT a.address,b.uuid mailbox,b.catch_all_domain domain FROM inbox_addresses a JOIN inbox_mailboxes b ON b.id=a.mailbox_id",
+    )) {
+      addresses.set(row.address, row.mailbox);
+      if (row.domain) {
+        domains.set(row.domain, row.mailbox);
       }
     }
-    const domain = address.split("@")[1];
-    const fallback =
-      domain &&
-      this.one<{ mailbox: string }>(
-        "SELECT uuid mailbox FROM inbox_mailboxes WHERE catch_all_domain=?",
-        domain,
+    return (value: string) =>
+      resolveMailbox(
+        value,
+        (address) => addresses.get(address),
+        (domain) => domains.get(domain),
       );
-    return fallback ? { ...fallback, address: untag(address), catchAll: true } : null;
   }
   private mailbox(row: Box): Mailbox {
     const count = must(
@@ -323,6 +382,12 @@ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uuid) DO UPDATE SET display_name=excluded.di
       ) {
         throw new HttpError(409, "Mailbox in use");
       }
+      if (this.busy("mailbox_id", box.id)) {
+        throw new HttpError(
+          409,
+          "A message from this mailbox is still being sent. Try again in a minute.",
+        );
+      }
       const names = this.filenames("mailbox_id", box.id);
       this.db.run("DELETE FROM inbox_mailboxes WHERE id=?", [box.id]);
       return names;
@@ -413,6 +478,9 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
             row.resend_draft_id,
           )?.uuid ?? null)
         : null,
+      // Only a draft's revision changes, so from the claim on this is the one that was submitted.
+      sent_revision:
+        row.direction === "outbound" && row.status !== "draft" ? Number(row.revision) : null,
     };
   }
   message(uuid: string) {
@@ -463,7 +531,7 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
     }
     return this.files.read(required(row.raw_file), true);
   }
-  attachment(uuid: string) {
+  private file(uuid: string) {
     const row = required(
       this.one<FileRow & { auth_json: string }>(
         "SELECT a.*,m.auth_json FROM inbox_attachments a JOIN inbox_messages m ON m.id=a.message_id WHERE a.uuid=?",
@@ -473,15 +541,44 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
     if (verdicts(row.auth_json).virus === "FAIL") {
       throw new HttpError(403);
     }
+    return row;
+  }
+  attachment(uuid: string) {
+    const row = this.file(uuid);
     return { ...attachment(row), stream: this.files.read(row.file) };
   }
-  private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: StoredFile) {
+  /** An attachment's bytes, which end in an error unless they are the ones that were stored. */
+  intact(uuid: string) {
+    return this.checked(this.file(uuid));
+  }
+  private async *checked(row: FileRow) {
+    const damaged = () =>
+      new HttpError(400, `The stored file "${row.filename}" is missing or damaged.`);
+    if (!(await this.files.exists(row.file))) {
+      throw damaged();
+    }
+    const digest = new Bun.SHA256();
+    for await (const chunk of this.files.read(row.file)) {
+      digest.update(chunk);
+      yield chunk;
+    }
+    if (digest.digest("hex") !== row.sha256) {
+      throw damaged();
+    }
+  }
+  private addFile(
+    id: bigint,
+    part: Omit<Part, "bytes">,
+    size: number,
+    file: StoredFile,
+    uuid: string = crypto.randomUUID(),
+  ) {
     return attachment(
       must(
         this.one<FileRow>(
           `INSERT INTO inbox_attachments(uuid,message_id,filename,content_type,content_id,disposition,size,file,sha256)
 VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
-          crypto.randomUUID(),
+          uuid,
           id,
           plain(part.filename),
           plain(part.content_type),
@@ -720,6 +817,12 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         if (!discarded(t.folder)) {
           throw new HttpError(409, "Move to trash first");
         }
+        if (this.busy("thread_id", t.id)) {
+          throw new HttpError(
+            409,
+            "A message in this conversation is still being sent. Try again in a minute.",
+          );
+        }
         for (const file of this.drop(t.id)) {
           files.push(file);
         }
@@ -735,7 +838,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
       "SELECT id FROM inbox_threads t WHERE merged_into IS NULL AND trashed_at<=? AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE thread_id=t.id AND status='draft') ORDER BY trashed_at LIMIT ?",
       new Date(now.getTime() - MONTH).toISOString(),
       limit,
-    ).map((t) => this.drop(t.id));
+    )
+      .filter((t) => !this.busy("thread_id", t.id))
+      .map((t) => this.drop(t.id));
   }
   private draftRow(uuid: string) {
     const row = required(this.row(uuid));
@@ -744,8 +849,23 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     }
     return row;
   }
-  draft(uuid: string): Draft {
+  /** Refuses to act on a draft that is not the one the user saw: its text and its set of files. */
+  private checkSeen(row: MessageRow, { revision, attachments }: DraftSend) {
+    const files = new Set(attachments);
+    const parts = this.parts(row.id);
+    if (
+      Number(row.revision) !== revision ||
+      parts.length !== files.size ||
+      !parts.every((part) => files.has(part.uuid))
+    ) {
+      throw new HttpError(409, "The draft changed. Look at it again first.");
+    }
+  }
+  draft(uuid: string, seen?: DraftSend): Draft {
     const row = this.draftRow(uuid);
+    if (seen) {
+      this.checkSeen(row, seen);
+    }
     const message = this.describe(row);
     const source = row.source_message_id
       ? (this.one<MessageRow>("SELECT uuid FROM inbox_messages WHERE id=?", row.source_message_id)
@@ -786,7 +906,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     if (!who) {
       throw new HttpError(400, "Unknown sending identity");
     }
-    const text = textOf(input.html);
+    const text = textOfClean(input.html);
     return [
       sender,
       who.display_name,
@@ -800,7 +920,12 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
       remote(input.html),
     ];
   }
-  async createDraft(input: DraftCreate) {
+  /** The message a new draft answers or forwards. Looked up before slow work, it stays that one. */
+  draftSource({ reply_to_message, forward_message }: DraftOrigin) {
+    const uuid = reply_to_message ?? forward_message;
+    return uuid ? this.row(uuid) : null;
+  }
+  async createDraft(input: DraftCreate, source = this.draftSource(input)) {
     if (input.reply_to_message && input.forward_message) {
       throw new HttpError(400);
     }
@@ -808,8 +933,18 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     if (this.row(uuid)) {
       return this.draft(uuid);
     }
-    const source = input.reply_to_message ?? input.forward_message;
-    return this.copyDraft(input, uuid, source ? required(this.row(source)) : null, false);
+    if (!source && (input.reply_to_message || input.forward_message)) {
+      throw new HttpError(404);
+    }
+    return this.copyDraft(input, uuid, source && this.living(source), false);
+  }
+  /** The message as it is now; 404 when it is gone, also when a new one has its uuid. */
+  private living(message: MessageRow) {
+    const current = this.row(message.uuid);
+    if (current?.id !== message.id) {
+      throw new HttpError(404);
+    }
+    return current;
   }
   private async copyDraft(
     input: DraftCreate,
@@ -831,7 +966,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     try {
       for (const part of parts) {
         this.checkActive();
-        files.push(await this.files.put(await new Response(this.files.read(part.file)).bytes()));
+        const copied = this.files.put(this.checked(part)).catch((error: unknown) => {
+          this.checkActive();
+          if (source) {
+            this.living(source);
+          }
+          throw error;
+        });
+        files.push(await copied);
       }
       this.checkActive();
       let created = false;
@@ -840,7 +982,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           return this.draft(uuid);
         }
         if (source) {
-          const current = required(this.row(source.uuid));
+          const current = this.living(source);
           if (resend && current.resend_draft_id) {
             return this.existingResend(current.resend_draft_id);
           }
@@ -982,9 +1124,10 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       return this.draft(uuid);
     });
   }
-  async deleteDraft(uuid: string) {
+  async deleteDraft(uuid: string, seen: DraftSend) {
     const files = writeTransaction(this.db, () => {
       const row = this.draftRow(uuid);
+      this.checkSeen(row, seen);
       const files = this.filenames("id", row.id);
       this.db.run("DELETE FROM inbox_messages WHERE id=?", [row.id]);
       this.threading.refresh(row.thread_id, this.now());
@@ -992,59 +1135,114 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
     });
     await this.files.discard(files);
   }
-  async addAttachment(uuid: string, filename: string, type: string, bytes: Uint8Array) {
-    this.draftRow(uuid);
+  /** The place for an upload with the attachment id `id`, on the draft row it `began` on. */
+  uploadPlace(draft: string, id: string, began?: bigint): UploadPlace {
+    const { id: row } = this.draftRow(draft);
+    if (began !== undefined && began !== row) {
+      throw new HttpError(404);
+    }
+    const held = this.one<FileRow>("SELECT * FROM inbox_attachments WHERE uuid=?", id);
+    if (held && held.message_id !== row) {
+      throw new HttpError(409, "This attachment id is used by another message");
+    }
+    if (
+      this.one("SELECT 1 FROM inbox_removed_attachments WHERE message_id=? AND uuid=?", row, id)
+    ) {
+      throw new HttpError(409, "This attachment was removed");
+    }
+    return { draft, row, id, held: held && attachment(held) };
+  }
+  private held({ draft, id, row }: UploadPlace) {
+    return this.uploadPlace(draft, id, row).held;
+  }
+  async addAttachment(place: UploadPlace, filename: string, type: string, bytes: Uint8Array) {
+    const earlier = this.held(place);
+    if (earlier) {
+      return earlier;
+    }
     if (bytes.length > 25 * 1024 * 1024) {
       throw new HttpError(413);
     }
     const file = await this.files.put(bytes);
+    let stored = false;
     try {
       this.checkActive();
-      return writeTransaction(this.db, () => {
-        const row = this.draftRow(uuid);
-        const parts = this.parts(row.id);
+      const saved = writeTransaction(this.db, () => {
+        const held = this.held(place);
+        if (held) {
+          return { file: held, stored: false };
+        }
+        const parts = this.parts(place.row);
         if (
           parts.length >= 512 ||
           parts.reduce((sum, a) => sum + Number(a.size), bytes.length) > 25 * 1024 * 1024
         ) {
           throw new HttpError(413);
         }
-        return this.addFile(
-          row.id,
+        const added = this.addFile(
+          place.row,
           { filename, content_type: type, disposition: "attachment", content_id: "" },
           bytes.length,
           file,
+          place.id,
         );
+        return { file: added, stored: true };
       });
-    } catch (error) {
-      await this.files.remove(file.name);
-      throw error;
+      stored = saved.stored;
+      return saved.file;
+    } finally {
+      if (!stored) {
+        await this.files.remove(file.name);
+      }
     }
   }
+  /** Also ends an id the draft does not have: its upload may still be on the way. */
   async deleteAttachment(uuid: string, part: string) {
-    const row = this.draftRow(uuid);
-    const deleted = required(
-      this.one<FileRow>(
+    const deleted = writeTransaction(this.db, () => {
+      const { id } = this.draftRow(uuid);
+      this.db.run("INSERT OR IGNORE INTO inbox_removed_attachments(message_id,uuid) VALUES(?,?)", [
+        id,
+        part,
+      ]);
+      return this.one<FileRow>(
         "DELETE FROM inbox_attachments WHERE uuid=? AND message_id=? RETURNING file",
         part,
-        row.id,
-      ),
-    );
-    await this.files.remove(deleted.file);
+        id,
+      );
+    });
+    if (deleted) {
+      await this.files.remove(deleted.file);
+    }
   }
   async beginSend(
     uuid: string,
-    { revision, attachments }: DraftSend,
+    seen: DraftSend,
     localId: string,
-    raw: Uint8Array,
+    raw: Uint8Array | AsyncIterable<Uint8Array>,
+    /** The display name the message carries: the mailbox's may have changed since the draft. */
+    name?: string,
   ) {
     if (required(this.row(uuid)).status !== "draft") {
       return false;
     }
-    if (raw.length > MAX_RAW) {
-      throw new HttpError(413);
+    let size = 0;
+    async function* counted() {
+      for await (const chunk of "byteLength" in raw ? [raw] : raw) {
+        size += chunk.length;
+        if (size > MAX_RAW) {
+          throw new HttpError(413, "The message is over 40 MB with its attachments encoded.");
+        }
+        yield chunk;
+      }
     }
-    const file = await this.files.put(raw, true);
+    const file = await this.files.put(counted(), true).catch((error: unknown) => {
+      this.checkActive();
+      const row = required(this.row(uuid));
+      if (row.status === "draft") {
+        this.checkSeen(row, seen);
+      }
+      throw error;
+    });
     let claimed = false;
     try {
       this.checkActive();
@@ -1053,10 +1251,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         if (row.status !== "draft") {
           return false;
         }
-        if (Number(row.revision) !== revision) {
-          throw new HttpError(409, "Draft changed");
-        }
-        const parts = this.parts(row.id);
+        this.checkSeen(row, seen);
         if (
           !this.one(
             "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
@@ -1066,17 +1261,23 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         ) {
           throw new HttpError(409, "Unknown sending identity");
         }
-        const ids = new Set(attachments);
-        if (parts.length !== attachments.length || parts.some((part) => !ids.has(part.uuid))) {
-          throw new HttpError(409, "Draft attachments changed. Reload the draft before sending.");
-        }
         const now = this.now();
         refuseWhileHeld(this.db);
         this.db.run("UPDATE inbox_state SET sends_mail=1 WHERE sends_mail=0");
         this.db.run(
-          "UPDATE inbox_messages SET status='sending',rfc_message_id=?,raw_file=?,raw_file_sha256=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
-          [messageId(localId), file.name, file.sha256, raw.length, now, now, row.id],
+          "UPDATE inbox_messages SET status='sending',from_name=?,rfc_message_id=?,raw_file=?,raw_file_sha256=?,raw_size=?,message_at=?,updated_at=? WHERE id=?",
+          [
+            name ?? row.from_name,
+            messageId(localId),
+            file.name,
+            file.sha256,
+            size,
+            now,
+            now,
+            row.id,
+          ],
         );
+
         let t = this.threading.get(row.thread_id);
         if (discarded(t.folder)) {
           t = this.threading.move(t, "archive", now);
@@ -1090,12 +1291,25 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         ]);
         return true;
       });
+      if (claimed) {
+        this.sending.add(uuid);
+      }
       return claimed;
     } finally {
       if (!claimed) {
         await this.files.remove(file.name);
       }
     }
+  }
+  /** The mail server is done with a message `beginSend` claimed, whatever came of it. */
+  endSend(uuid: string) {
+    this.sending.delete(uuid);
+  }
+  /** Whether a message of this mailbox or thread is on its way to the mail server. */
+  private busy(key: "mailbox_id" | "thread_id", id: bigint) {
+    return [...this.sending].some(
+      (uuid) => !!this.one(`SELECT 1 FROM inbox_messages WHERE uuid=? AND ${key}=?`, uuid, id),
+    );
   }
   outbound(id: string) {
     const key = messageId(id);
@@ -1121,8 +1335,12 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       const advance = order.indexOf(outcome.status) > order.indexOf(row.status);
       const status = advance ? outcome.status : row.status;
       const bounce = advance && status === "bounced";
-      const detail =
-        advance || (status === outcome.status && !row.status_detail)
+      const noted = ["sent", "bounced"].includes(row.status) ? row.status_detail : "";
+      const detail = outcome.notes
+        ? [...new Set([...noted.split("\n"), ...outcome.notes.map(plain)])]
+            .filter(Boolean)
+            .join("\n")
+        : advance || (status === outcome.status && !row.status_detail)
           ? plain(outcome.detail ?? "")
           : row.status_detail;
       const recipients = refused(row.refused_json);

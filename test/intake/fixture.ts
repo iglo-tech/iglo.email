@@ -41,6 +41,7 @@ async function fakeS3(clock: TestClock) {
   const calls: Array<string> = [];
   const ranges: Array<string> = [];
   const errors = new Map<string, string>();
+  const stalled = new Map<string, () => void>();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     const list = url.searchParams.has("list-type");
@@ -50,62 +51,72 @@ async function fakeS3(clock: TestClock) {
     if (req.headers.range) {
       ranges.push(req.headers.range);
     }
-    const error = errors.get(op);
-    if (error === "stall") {
+    if (errors.get(op) === "stall") {
+      stalled.set(op, respond);
+      res.once("close", () => {
+        if (stalled.get(op) === respond) {
+          stalled.delete(op);
+        }
+      });
       return;
     }
-    if (error === "truncate") {
-      res.writeHead(200, { "content-length": 9000, connection: "close" });
-      res.end("incomplete");
-      return;
+    respond();
+
+    function respond() {
+      const error = errors.get(op);
+      if (error === "truncate") {
+        res.writeHead(200, { "content-length": 9000, connection: "close" });
+        res.end("incomplete");
+        return;
+      }
+      if (error) {
+        res.writeHead(403);
+        res.end("<Error><Code>" + error + "</Code><Message>" + secret + "</Message></Error>");
+        return;
+      }
+      if (list) {
+        const after = url.searchParams.get("continuation-token") ?? "";
+        const keys = [...objects.keys()]
+          .filter((k) => k > after && k.startsWith(url.searchParams.get("prefix") ?? ""))
+          .sort();
+        const page = keys.slice(0, 2);
+        const more = keys.length > 2;
+        res.end(
+          "<ListBucketResult><IsTruncated>" +
+            more +
+            "</IsTruncated>" +
+            (more ? "<NextContinuationToken>" + page[1] + "</NextContinuationToken>" : "") +
+            page
+              .map(
+                (k) =>
+                  "<Contents><Key>" +
+                  k +
+                  "</Key><LastModified>" +
+                  objects.get(k)?.time +
+                  "</LastModified></Contents>",
+              )
+              .join("") +
+            "</ListBucketResult>",
+        );
+        return;
+      }
+      const object = objects.get(key);
+      if (req.method === "DELETE") {
+        objects.delete(key);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (!object) {
+        res.writeHead(404);
+        res.end("<Error><Code>NoSuchKey</Code></Error>");
+        return;
+      }
+      const sample = req.headers.range === "bytes=0-0";
+      const bytes = sample ? object.data.subarray(0, 1) : object.data;
+      res.writeHead(sample ? 206 : 200, { "content-length": bytes.length, ...object.headers });
+      res.end(bytes);
     }
-    if (error) {
-      res.writeHead(403);
-      res.end("<Error><Code>" + error + "</Code><Message>" + secret + "</Message></Error>");
-      return;
-    }
-    if (list) {
-      const after = url.searchParams.get("continuation-token") ?? "";
-      const keys = [...objects.keys()]
-        .filter((k) => k > after && k.startsWith(url.searchParams.get("prefix") ?? ""))
-        .sort();
-      const page = keys.slice(0, 2);
-      const more = keys.length > 2;
-      res.end(
-        "<ListBucketResult><IsTruncated>" +
-          more +
-          "</IsTruncated>" +
-          (more ? "<NextContinuationToken>" + page[1] + "</NextContinuationToken>" : "") +
-          page
-            .map(
-              (k) =>
-                "<Contents><Key>" +
-                k +
-                "</Key><LastModified>" +
-                objects.get(k)?.time +
-                "</LastModified></Contents>",
-            )
-            .join("") +
-          "</ListBucketResult>",
-      );
-      return;
-    }
-    const object = objects.get(key);
-    if (req.method === "DELETE") {
-      objects.delete(key);
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-    if (!object) {
-      res.writeHead(404);
-      res.end("<Error><Code>NoSuchKey</Code></Error>");
-      return;
-    }
-    const sample = req.headers.range === "bytes=0-0";
-    const bytes = sample ? object.data.subarray(0, 1) : object.data;
-    res.writeHead(sample ? 206 : 200, { "content-length": bytes.length, ...object.headers });
-    res.end(bytes);
   });
   server.listen(0, PRIMARY);
   await once(server, "listening");
@@ -119,6 +130,15 @@ async function fakeS3(clock: TestClock) {
     calls,
     ranges,
     errors,
+    release(op: string) {
+      const respond = stalled.get(op);
+      if (!respond) {
+        throw new Error("No stalled S3 request for " + op);
+      }
+      errors.delete(op);
+      stalled.delete(op);
+      respond();
+    },
     put(
       id: string,
       body: string | Uint8Array = message(id),
@@ -248,7 +268,8 @@ export async function fixture(enabled = true) {
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
   const wait = (done: () => boolean | Promise<boolean>) =>
     waitWall(done, {
-      step: 5,
+      // Release the loops’ zero-delay yields without timing out child processes during real I/O.
+      step: 0,
       advance: (ms) => clock.advance(ms),
       wallMs: 10_000,
       describe: () => s3.calls.join(", "),

@@ -11,6 +11,9 @@ import { createDelivery, ParserSlot } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import { parseMime } from "@/inbox/mime";
 import { createInboxPurge } from "@/inbox/purge";
+import type { Draft } from "@/inbox/types";
+import { HttpError } from "@/server/response";
+import { seenOf } from "@/test/inbox/wired";
 
 let store: InboxStore,
   deliver: ReturnType<typeof createDelivery>,
@@ -35,6 +38,9 @@ const draftFields = () => ({
   html: "<p>Text</p>",
 });
 const draft = () => store.createDraft(draftFields());
+const attach = (uuid: string, id: string = crypto.randomUUID()) =>
+  store.addAttachment(store.uploadPlace(uuid, id), "a.txt", "text/plain", Buffer.from("a"));
+const failed = (work: Promise<unknown>) => work.catch((error: unknown) => error);
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "inbox-"));
   db = openDatabase(dir);
@@ -178,10 +184,23 @@ for (const early of [true, false]) {
     }
     expect(store.thread(d.thread_uuid)).toMatchObject({ message_count: 3, folder: "inbox" });
     store.patch({ uuids: [d.thread_uuid], folder: "trash" });
+    store.endSend(d.uuid);
     await store.deleteThreads([d.thread_uuid]);
     expect(store.sendsMail()).toBe(true);
   });
 }
+
+test("a message a crash left sending never keeps its conversation from being deleted", async () => {
+  const d = await draft();
+  expect(await claimDraft(d)).toBe(true);
+  store.patch({ uuids: [d.thread_uuid], folder: "trash" });
+  const refused = await store.deleteThreads([d.thread_uuid]).catch((error: unknown) => error);
+  expect(refused).toMatchObject({ status: 409 });
+  // Another process on the same data, before it even looks at what was left behind.
+  const next = new InboxStore(db, dir, clock);
+  expect(next.message(d.uuid)?.status).toBe("sending");
+  expect(await next.deleteThreads([d.thread_uuid])).toEqual({ changed: 1 });
+});
 
 test("draft revision, attachments, resend, sending from trash or spam", async () => {
   for (const folder of ["trash", "spam"] as const) {
@@ -189,7 +208,12 @@ test("draft revision, attachments, resend, sending from trash or spam", async ()
     const next = store.updateDraft(d.uuid, { ...d, subject: "Saved" });
     expect(next.revision).toBe(d.revision + 1);
     expect(() => store.updateDraft(d.uuid, d)).toThrow();
-    const part = await store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("data"));
+    const part = await store.addAttachment(
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
+      "a.txt",
+      "text/plain",
+      Buffer.from("data"),
+    );
     store.patch({ uuids: [d.thread_uuid], folder });
     await store.beginSend(
       d.uuid,
@@ -202,7 +226,10 @@ test("draft revision, attachments, resend, sending from trash or spam", async ()
     const copy = await store.resend(d.uuid);
     expect(copy.attachments).toHaveLength(1);
     expect((await store.resend(d.uuid)).uuid).toBe(copy.uuid);
-    await store.deleteDraft(copy.uuid);
+    await store.deleteDraft(copy.uuid, {
+      revision: copy.revision,
+      attachments: copy.attachments.map((file) => file.uuid),
+    });
     expect((await store.resend(d.uuid)).uuid).not.toBe(copy.uuid);
   }
 });
@@ -450,7 +477,12 @@ test("recovery releases the mailbox of an interrupted import", async () => {
 test("the startup sweep preserves referenced files while dropping orphans", async () => {
   const a = await receive("keep");
   const d = await draft();
-  const part = await store.addAttachment(d.uuid, "keep.txt", "text/plain", Buffer.from("keep"));
+  const part = await store.addAttachment(
+    store.uploadPlace(d.uuid, crypto.randomUUID()),
+    "keep.txt",
+    "text/plain",
+    Buffer.from("keep"),
+  );
   await store.files.put(raw("orphan"), true);
   await store.prepare();
   expect(readdirSync(join(dir, "inbox"))).toHaveLength(2);
@@ -526,6 +558,117 @@ test("a second merge keeps old notification links pointed at the survivor", asyn
   }
 });
 
+test("an attachment id settled while its file is being written keeps that outcome", async () => {
+  const d = await draft();
+  const add = (id: string, name: string) =>
+    store.addAttachment(store.uploadPlace(d.uuid, id), name, "text/plain", Buffer.from(name));
+  const [twice, removed] = [crypto.randomUUID(), crypto.randomUUID()];
+  const [first, second] = await Promise.all([add(twice, "a.txt"), add(twice, "b.txt")]);
+  expect(second).toEqual(first);
+  const late = add(removed, "c.txt").catch((error: unknown) => error);
+  await store.deleteAttachment(d.uuid, removed);
+  expect(await late).toMatchObject({ status: 409 });
+  expect(store.draft(d.uuid).attachments).toEqual([first]);
+  expect(readdirSync(join(dir, "inbox"))).toHaveLength(1);
+});
+
+test("work that began on a draft never lands on a later one with the same id", async () => {
+  const d = await draft();
+  const put = (name: string) =>
+    store.addAttachment(
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
+      name,
+      "text/plain",
+      Buffer.from(name),
+    );
+  await put("a.txt");
+  const late = failed(put("late.txt"));
+  const copy = failed(store.createDraft({ ...draftFields(), forward_message: d.uuid }));
+  const seen = store.draft(d.uuid);
+  const gone = store.deleteDraft(d.uuid, {
+    revision: seen.revision,
+    attachments: seen.attachments.map((file) => file.uuid),
+  });
+  const again = await store.createDraft({ ...draftFields(), uuid: d.uuid });
+  await gone;
+  expect(again.uuid).toBe(d.uuid);
+  expect(await late).toMatchObject({ status: 404 });
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(store.draft(d.uuid).attachments).toEqual([]);
+  expect(store.threads({ view: "drafts" }).threads).toHaveLength(1);
+  expect(() => store.updateDraft(d.uuid, seen)).toThrow("Draft changed");
+  expect(readdirSync(join(dir, "inbox"))).toEqual([]);
+});
+
+test("an upload whose draft is gone is 404, whatever became of its attachment id since", async () => {
+  const other = await draft();
+  for (const change of [
+    (uuid: string, id: string) => store.deleteAttachment(uuid, id),
+    (_: string, id: string) => attach(other.uuid, id),
+    (uuid: string, id: string) => attach(uuid, id),
+  ]) {
+    const d = await draft();
+    const id = crypto.randomUUID();
+    const place = store.uploadPlace(d.uuid, id);
+    const late = () => failed(store.addAttachment(place, "a.txt", "text/plain", Buffer.from("a")));
+    const writing = late();
+    const gone = store.deleteDraft(d.uuid, { revision: d.revision, attachments: [] });
+    await store.createDraft({ ...draftFields(), uuid: d.uuid });
+    await change(d.uuid, id);
+    expect(await writing).toMatchObject({ status: 404 });
+    expect(await late()).toMatchObject({ status: 404 });
+    await gone;
+  }
+});
+
+test("a copy whose source is deleted while its files are copied is 404", async () => {
+  const d = await draft();
+  for (let n = 0; n < 4; n++) {
+    await attach(d.uuid);
+  }
+  const seen = store.draft(d.uuid);
+  const copy = failed(store.createDraft({ ...draftFields(), forward_message: d.uuid }));
+  await store.deleteDraft(d.uuid, seenOf(seen));
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(readdirSync(join(dir, "inbox"))).toEqual([]);
+});
+
+test("a send whose files go away says what became of its draft", async () => {
+  const claim = async (change: (d: Draft) => Promise<unknown>) => {
+    const empty = await draft();
+    await attach(empty.uuid);
+    const d = store.draft(empty.uuid);
+    const source = async function* () {
+      yield Buffer.from("x");
+      await change(d);
+      throw new HttpError(400, "missing");
+    };
+    return failed(store.beginSend(d.uuid, seenOf(d), d.uuid, source()));
+  };
+  const remove = (d: Draft) => store.deleteAttachment(d.uuid, d.attachments[0]!.uuid);
+  expect(await claim((d) => store.deleteDraft(d.uuid, seenOf(d)))).toMatchObject({ status: 404 });
+  expect(await claim(remove)).toMatchObject({ status: 409 });
+  expect(await claim(async () => {})).toMatchObject({ status: 400 });
+  expect(store.sendsMail()).toBe(false);
+});
+
+test("Send again never links a later draft with the id of the message it copies", async () => {
+  const d = await draft();
+  const place = store.uploadPlace(d.uuid, crypto.randomUUID());
+  const part = await store.addAttachment(place, "a.txt", "text/plain", Buffer.from("a"));
+  const seen = { revision: d.revision, attachments: [part.uuid] };
+  await store.beginSend(d.uuid, seen, d.uuid, raw(d.uuid));
+  store.settle(d.uuid, { status: "failed" });
+  store.endSend(d.uuid);
+  store.patch({ uuids: [d.thread_uuid], folder: "trash" });
+  const copy = failed(store.resend(d.uuid));
+  const gone = store.deleteThreads([d.thread_uuid]);
+  await store.createDraft({ ...draftFields(), uuid: d.uuid });
+  expect(await gone).toEqual({ changed: 1 });
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(store.threads({ view: "drafts" }).threads).toHaveLength(1);
+});
+
 test("a claim rejects stale text and changed attachments even with the same count", async () => {
   const d = await draft();
   const next = store.updateDraft(d.uuid, { ...d, subject: "edited" });
@@ -534,7 +677,13 @@ test("a claim rejects stale text and changed attachments even with the same coun
   expect(await claim(d.revision, []).catch((error: unknown) => error)).toMatchObject({
     status: 409,
   });
-  const file = () => store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("content"));
+  const file = () =>
+    store.addAttachment(
+      store.uploadPlace(d.uuid, crypto.randomUUID()),
+      "a.txt",
+      "text/plain",
+      Buffer.from("content"),
+    );
   const a = await file();
   expect(await claim(next.revision, []).catch((error: unknown) => error)).toMatchObject({
     status: 409,
@@ -782,7 +931,12 @@ test("the backup hashes cover compressed originals, uploads, forward and resend 
   );
   const inbound = await deliver(input, { mailbox });
   const d = await store.createDraft({ ...draftFields(), forward_message: inbound.message });
-  const part = await store.addAttachment(d.uuid, "more.txt", "text/plain", Buffer.from("more"));
+  const part = await store.addAttachment(
+    store.uploadPlace(d.uuid, crypto.randomUUID()),
+    "more.txt",
+    "text/plain",
+    Buffer.from("more"),
+  );
   await store.beginSend(
     d.uuid,
     { revision: d.revision, attachments: [d.attachments[0]!.uuid, part.uuid] },
@@ -921,7 +1075,7 @@ test("recreating a draft UUID rejects old claims before and during staging", asy
   const original = await draft();
   const saved = store.updateDraft(original.uuid, { ...original, subject: "edited" });
   const pending = claimDraft(saved).catch((error: unknown) => error);
-  await store.deleteDraft(saved.uuid);
+  await store.deleteDraft(saved.uuid, { revision: saved.revision, attachments: [] });
   const replacement = await store.createDraft({
     ...draftFields(),
     uuid: original.uuid,
@@ -1130,3 +1284,179 @@ test("a failed stdout read holds the parser slot until the killed child exits", 
   expect(startedBeforeExit).toBe(false);
   expect(started).toBe(true);
 });
+
+const multipartReport = (
+  text: string,
+  html: string,
+  attachment: string,
+  boundary = "a",
+  encoded = false,
+) =>
+  raw(
+    "reused@example.org",
+    "Report",
+    "Content-Type: multipart/mixed; boundary=" + boundary + "\r\n",
+    ["text/plain", "text/html", "application/octet-stream"]
+      .map((type, i) => {
+        const body = [text, html, attachment][i]!;
+        return (
+          "--" +
+          boundary +
+          "\r\nContent-Type: " +
+          type +
+          "\r\n" +
+          (i === 2 ? "Content-Disposition: attachment; filename=x.bin\r\n" : "") +
+          (encoded ? "Content-Transfer-Encoding: base64\r\n" : "") +
+          "\r\n" +
+          (encoded ? Buffer.from(body).toString("base64") : body) +
+          "\r\n"
+        );
+      })
+      .join("") +
+      "--" +
+      boundary +
+      "--\r\n",
+  );
+test("decoded text, HTML and attachments distinguish reused IDs across delivery and import", async () => {
+  const first = await deliver(multipartReport("one", "html", "bytes"), { mailbox });
+  for (const message of [
+    multipartReport("two", "html", "bytes"),
+    multipartReport("one", "changed", "bytes"),
+    multipartReport("one", "html", "other"),
+  ]) {
+    expect((await deliver(message, { mailbox, imported: true })).duplicate).toBe(false);
+  }
+  expect(
+    await deliver(
+      Buffer.concat([
+        Buffer.from("Received: by example.org\r\n"),
+        multipartReport("one", "html", "bytes", "b", true),
+      ]),
+      { mailbox, imported: true },
+    ),
+  ).toMatchObject({ duplicate: true, message: first.message });
+});
+
+const inlineReport = (ids: Array<string>) =>
+  raw(
+    "inline@example.org",
+    "Images",
+    "Content-Type: multipart/related; boundary=b\r\n",
+    '--b\r\nContent-Type: text/html\r\n\r\n<img src="cid:left">\r\n' +
+      ids
+        .map(
+          (id, i) =>
+            "--b\r\nContent-Type: image/png\r\nContent-ID: <" +
+            id +
+            ">\r\nContent-Disposition: inline\r\n\r\nimage " +
+            i +
+            "\r\n",
+        )
+        .join("") +
+      "--b--\r\n",
+  );
+const encodedBody = (type: string, body: string, encoding = "base64") =>
+  raw(
+    type + "@example.org",
+    "Encoding",
+    "Content-Type: text/" +
+      type +
+      "; charset=utf-8\r\nContent-Transfer-Encoding: " +
+      encoding +
+      "\r\n",
+    encoding === "base64" ? Buffer.from(body).toString("base64") : body,
+  );
+const namedPart = (name: string, bytes = "QQ==") =>
+  raw(
+    "part@example.org",
+    "Files",
+    'Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="' +
+      name +
+      '"\r\n',
+    bytes,
+  );
+const flowed = (body: string, encoding = "base64") =>
+  raw(
+    "flow@example.org",
+    "Flow",
+    "Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\nContent-Transfer-Encoding: " +
+      encoding +
+      "\r\n",
+    encoding === "base64" ? Buffer.from(body).toString("base64") : body,
+  );
+const leaf = (type: string, body: string, encoding = "base64") =>
+  raw(
+    "leaf@example.org",
+    "Leaf",
+    "Content-Type: " + type + "\r\nContent-Transfer-Encoding: " + encoding + "\r\n",
+    body,
+  );
+const binary = "application/octet-stream";
+const longName = "x".repeat(512);
+const longBody = "a".repeat(1024 * 1024);
+for (const [label, left, right, duplicate] of [
+  [
+    "charset",
+    leaf("text/plain; charset=UTF-8", "w6k="),
+    leaf("text/plain; charset=iso-8859-1", "w6k="),
+    false,
+  ],
+  [
+    "format",
+    leaf("text/plain; format=flowed; delsp=yes", "QSANCkI="),
+    leaf("text/plain", "QSANCkI="),
+    false,
+  ],
+  [
+    "delsp",
+    leaf("text/plain; format=flowed; delsp=yes", "QSANCkI="),
+    leaf("text/plain; format=flowed", "QSANCkI="),
+    false,
+  ],
+  [
+    "UTF-16 characters",
+    leaf("text/plain; charset=utf-16le", "DU5MiA=="),
+    leaf("text/plain; charset=utf-16le", "Ck5MiA=="),
+    false,
+  ],
+  [
+    "undeclared charset",
+    leaf("text/plain", "6Q=="),
+    leaf("text/plain; charset=utf-8", "6Q=="),
+    false,
+  ],
+  [
+    "HTML charset sniffing",
+    leaf("text/html", "PG1ldGEgY2hhcnNldD13aW5kb3dzLTEyNTI+PHA+w6k8L3A+"),
+    leaf("text/html; charset=UTF-8", "PG1ldGEgY2hhcnNldD13aW5kb3dzLTEyNTI+PHA+w6k8L3A+"),
+    false,
+  ],
+  ["single binary", leaf(binary, "=41=42", "quoted-printable"), leaf(binary, "QUI="), true],
+  ["binary CRLF", leaf(binary, "QUINCg=="), leaf(binary, "QUI="), true],
+  ["two binary endings", leaf(binary, "QUIKCg=="), leaf(binary, "QUI="), false],
+  ["filename suffix", namedPart(longName + ".pdf"), namedPart(longName + ".doc"), false],
+  ["filename tab", namedPart("a\tb.pdf"), namedPart("ab.pdf"), false],
+  [
+    "swapped inline Content-IDs",
+    inlineReport(["left", "right"]),
+    inlineReport(["right", "left"]),
+    false,
+  ],
+  ["flowed trailing spaces", flowed("A=20", "quoted-printable"), flowed("A "), true],
+  ["flowed soft wrap", flowed("A \r\nB"), flowed("AB"), false],
+  ["line breaks", encodedBody("plain", "a\r\nb"), encodedBody("plain", "a\nb"), true],
+  ["long body", encodedBody("plain", longBody + "x"), encodedBody("plain", longBody + "y"), false],
+  ["attachment only", namedPart("a"), namedPart("a", "Qg=="), false],
+  ["empty body", encodedBody("plain", ""), encodedBody("plain", "", "quoted-printable"), true],
+] as const) {
+  test("leaf content identity across delivery and import: " + label, async () => {
+    const first = await deliver(left, { mailbox });
+    const other = await deliver(
+      Buffer.concat([Buffer.from("Received: by example.org\r\n"), right]),
+      { mailbox, imported: true },
+    );
+    expect(other.duplicate).toBe(duplicate);
+    expect(other.message === first.message).toBe(duplicate);
+    expect((await deliver(right, { mailbox })).message).toBe(other.message);
+  });
+}

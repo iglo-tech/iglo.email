@@ -130,9 +130,13 @@ export interface Message {
   readonly mailbox_uuid: string;
   readonly direction: "inbound" | "outbound";
   readonly status: MessageStatus;
-  /** Why a message `failed` or `bounced`, in words for the user. */
+  /**
+   * In words for the user: why a message `failed`, or one line (`\n`) for each recipient it
+   * `bounced` for. A `sent` message has lines too when a recipient's server had a temporary problem
+   * or a recipient reported it as spam.
+   */
   readonly status_detail: string;
-  /** Recipients the server refused while it accepted others (status `sent`). */
+  /** Recipients the server refused one by one, with its reply, whatever became of the message. */
   readonly refused: ReadonlyArray<RefusedRecipient>;
   readonly is_read: boolean;
   readonly from: Address;
@@ -158,6 +162,11 @@ export interface Message {
   readonly attachments: ReadonlyArray<Attachment>;
   /** The draft "Send again" already made from this message and that is not sent yet. */
   readonly resend_draft_uuid: string | null;
+  /**
+   * The revision of the draft that was submitted, whatever became of the message: whoever asks again
+   * or lost the answer can tell whether it was their version. Null for a draft and received mail.
+   */
+  readonly sent_revision: number | null;
 }
 
 export interface RefusedRecipient {
@@ -208,8 +217,10 @@ export interface FrameMessage {
   readonly height: number;
 }
 
-// Drafts: POST /drafts; GET, PUT, DELETE /drafts/:uuid; POST /drafts/:uuid/attachments (multipart,
-// field `file`, answers an Attachment); DELETE /drafts/:uuid/attachments/:uuid;
+// Drafts: POST /drafts; GET, PUT, DELETE /drafts/:uuid; PUT, DELETE /drafts/:uuid/attachments/:uuid.
+// The app chooses an attachment's uuid. PUT (multipart, field `file`) answers the Attachment, also when
+// repeated: the first file stays. DELETE ends the uuid for this draft, even when nothing was uploaded
+// yet. PUT with a removed uuid, or one of another message, is 409.
 // POST /drafts/:uuid/send (answers the Message, in whatever state it reached)
 
 export interface DraftFields {
@@ -242,8 +253,9 @@ export interface DraftUpdate extends DraftFields {
 }
 
 /**
- * POST /drafts/:uuid/send: exactly what the user saw. 409 and nothing sent when the draft's revision
- * or its set of attachments differs. Once the draft is no longer a draft, a repeated call answers
+ * POST /drafts/:uuid/send and DELETE /drafts/:uuid: exactly what the user saw. 409 and nothing sent
+ * or deleted when the draft's revision or its set of attachments differs. A draft that is gone or no
+ * longer a draft cannot be deleted (404). For sending, once the draft is no longer a draft, a repeated call answers
  * the message in its current state, whatever the body says, and never sends again.
  */
 export interface DraftSend {
@@ -266,7 +278,7 @@ export interface Draft extends DraftFields {
 
 // GET /contacts?q=&mailbox=&limit= answers Address[], most recent first
 
-// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest first),
+// Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest 20 first),
 // GET /import/jobs/:uuid, DELETE /import/jobs/:uuid (cancels, answers the job)
 
 export interface ImapImportInput {
@@ -278,22 +290,31 @@ export interface ImapImportInput {
   readonly username: string;
   readonly password: string;
   /** Folders that are skipped by default. */
-  readonly include?: ReadonlyArray<"junk" | "drafts" | "all_mail">;
+  readonly include?: ReadonlyArray<"drafts">;
 }
 
 export interface ImportJob {
+  readonly notice?: string;
   readonly uuid: string;
   readonly mailbox_uuid: string;
   readonly status: "running" | "completed" | "failed" | "cancelled";
   readonly host: string;
   readonly username: string;
   readonly folders: ReadonlyArray<ImportFolder>;
+  /** Selectable folders excluded by the import options. */
+  readonly skipped_folders: ReadonlyArray<string>;
+  /** Excluded messages in scanned folders, counted in processed. */
+  readonly skipped: number;
   readonly imported: number;
   /** Already here, so left alone. */
   readonly duplicates: number;
   readonly failed: number;
   /** The first 100 messages that failed. */
-  readonly failures: ReadonlyArray<{ readonly folder: string; readonly uid: number }>;
+  readonly failures: ReadonlyArray<{
+    readonly folder: string;
+    readonly uid: number;
+    readonly reason: string;
+  }>;
   /** Why the job `failed`, one of a fixed set of texts. */
   readonly error: string;
   readonly created_at: string;
@@ -301,10 +322,13 @@ export interface ImportJob {
 }
 
 export interface ImportFolder {
+  readonly skipped?: number;
+  readonly skip_reason?: string;
+  readonly error?: string;
   readonly name: string;
   /** Null until the folder is opened. */
   readonly total: number | null;
-  /** Imported, duplicate and failed together. */
+  /** Imported, duplicate, skipped and failed together. */
   readonly processed: number;
 }
 
@@ -319,7 +343,7 @@ export interface InboxSummary {
   readonly projects: ReadonlyArray<ProjectSummary>;
   /** The newest unread inbox threads across projects, at most 20. */
   readonly threads: ReadonlyArray<ProjectThread>;
-  /** Received messages not yet delivered: `pending` rows. */
+  /** Pending for at least ten minutes, retried or failed, including missing and unsafe objects. */
   readonly waiting: number;
   readonly unrouted: number;
 }
@@ -356,6 +380,7 @@ export interface WaitingMessage {
   readonly reason: string;
   /** True only when dismissal explicitly discards a headerless object from S3. */
   readonly delete_from_s3: boolean;
+  readonly dismiss_label: "Delete original from S3" | "Dismiss";
 }
 
 export interface UnroutedRetry {
@@ -371,8 +396,8 @@ export interface PushKey {
 }
 
 /**
- * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`: the app sends its
- * subscription at each start, which also tells it which record is this device.
+ * POST answers the PushSubscriptionRecord. It is an upsert by `endpoint`, unless `refresh` is set:
+ * the app sends its subscription at each start, which also tells it which record is this device.
  */
 export interface PushSubscriptionInput {
   readonly endpoint: string;
@@ -381,6 +406,12 @@ export interface PushSubscriptionInput {
   readonly label: string;
   /** The endpoint the browser replaced: its record is updated instead of adding one. */
   readonly old_endpoint?: string;
+  /**
+   * Set by the sync at start: refresh a record the server still has. 404, with nothing added or
+   * changed, when it knows neither endpoint or a record under either was made with another server
+   * key. Absent when the person turns notifications on.
+   */
+  readonly refresh?: true;
 }
 
 export interface PushSubscriptionRecord {

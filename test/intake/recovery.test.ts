@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { writeTransaction } from "@/db/transaction";
+import { createPushStore } from "@/push/store";
+import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
+import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { fixture, team, other, unknown, minute, message } from "@/test/intake/fixture";
+import { device } from "@/test/push/fixture";
 
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
@@ -45,6 +50,33 @@ test("an insert failure returns 500, fetch failures leave S3 intact, a missing k
       .find((p) => p.slug === "main")
       ?.unread(0).unread,
   ).toBe(2);
+});
+
+test("intake queues each notification for the project that received the copy", async () => {
+  const phone = device("phone");
+  const subscribed = await f.call("POST", "/api/instance/push/subscriptions", phone.subscription);
+  expect(subscribed.status).toBe(200);
+  f.s3.put("projects");
+  expect(await f.notify("projects", [team, other])).toBe(200);
+  await f.wait(() => !f.s3.has("projects"));
+
+  // Claim the notifications before advancing the clock to the push sender's next poll.
+  const db = f.instanceDb();
+  try {
+    const store = createPushStore(db, f.clock);
+    const now = f.clock.now();
+    const claims = writeTransaction(db, () =>
+      store.claim(now, new Date(now.getTime() + minute), () => 2),
+    );
+    expect(claims.map((row) => row.project).sort()).toEqual(["alpha", "main"]);
+    for (const project of f.live.instance.inboxes()) {
+      const thread = project.unread(1).threads[0]!;
+      const claim = claims.find((row) => row.project === project.slug);
+      expect(claim?.payload).toContain(`/inbox/${project.slug}/t/${thread.uuid}`);
+    }
+  } finally {
+    db.close();
+  }
 });
 
 test("project rollback and a crash at push enqueue replay safely across both commits, delete retries do not refetch", async () => {
@@ -295,4 +327,32 @@ test("the sweep recovers a missing key that reappears, and configuration changes
   f.clock.advance(4 * minute);
   await f.wait(() => !f.s3.has("lost"));
   expect(f.s3.calls.filter((c) => c === "GET inbound/lost")).toHaveLength(2);
+});
+
+test("old waiting mail gets one daily reminder with the total and a few SES IDs", async () => {
+  for (let i = 1; i <= 6; i++) {
+    const id = "older-" + i;
+    f.s3.put(id);
+    expect(await f.notify(id, [unknown])).toBe(200);
+  }
+  await f.wait(async () => (await f.list()).length === 6);
+  const login = async () => (await instanceLogin(f.live.port, PRIMARY, f.live.admin)).session!;
+  f.clock.advance(8 * 1440 * minute);
+  let operator = await login();
+  const logs = async () =>
+    (await instanceCall(f.live.port, PRIMARY, operator, "GET", "/admin/instance/logs")).text();
+  const reminders = async () => (await logs()).split("seven days").length - 1;
+  await f.wait(async () => (await reminders()) > 0);
+  expect(await reminders()).toBe(1);
+  expect(await logs()).toContain(
+    "6 messages have waited over seven days. SES IDs: older-1, older-2, older-3",
+  );
+  const calls = f.s3.calls.length;
+  f.clock.advance(60 * minute);
+  await f.wait(() => f.s3.calls.length > calls);
+  expect(await reminders()).toBe(1);
+  f.clock.advance(1440 * minute);
+  operator = await login();
+  await f.wait(async () => (await reminders()) > 1);
+  expect(await reminders()).toBe(2);
 });

@@ -4,6 +4,7 @@
 import type { ProjectActivity } from "@/analytics/activity";
 import type { LabelledLine } from "@/maintenance/log-buffer";
 import type { DeletedProject } from "@/projects/deleted";
+import type { InboxOverview } from "@/push/summary";
 import type { NewProject, ProjectChange, ProjectRecord } from "@/projects/registry";
 import type { CustomCode, CustomCodeChange } from "@/settings/routes";
 
@@ -93,6 +94,34 @@ function Field(props: {
   );
 }
 
+const counted = (count: number, one: string, many: string) =>
+  `${count} ${count === 1 ? one : many}`;
+
+/** Mail the intake holds: nothing shows it unless the owner looks. */
+function HeldMail(props: { inbox: InboxOverview }) {
+  const { waiting, unrouted } = props.inbox;
+  if (!waiting && !unrouted) {
+    return null;
+  }
+  return (
+    <div role="alert" data-variant="warning" class="mb-4" data-testid="inbox-held">
+      <p>
+        {waiting ? (
+          <span data-testid="inbox-waiting">
+            {counted(waiting, "message is", "messages are")} late and not delivered yet.{" "}
+          </span>
+        ) : null}
+        {unrouted ? (
+          <span data-testid="inbox-unrouted">
+            {counted(unrouted, "message", "messages")} matched no address.{" "}
+          </span>
+        ) : null}
+        <a href="/inbox/">Open the inbox</a>
+      </p>
+    </div>
+  );
+}
+
 const EXTRA_HINT = "One hostname per line: lowercase, no port. They serve the project's old links.";
 
 /** The Projects page's body: the list, the create form and the edit and delete dialogs. */
@@ -100,7 +129,9 @@ export function ProjectsBody(props: {
   projects: ReadonlyArray<ProjectSummary>;
   leftovers: ReadonlyArray<string>;
   instanceHost: string;
+  inbox: InboxOverview | null;
 }) {
+  const unread = new Map(props.inbox?.projects.map((project) => [project.slug, project.unread]));
   const hasPrimary = props.projects.some((project) => project.primary);
   return (
     <section class="instance-projects" x-data="instanceProjects">
@@ -116,96 +147,116 @@ export function ProjectsBody(props: {
           away or restore its project.
         </div>
       ) : null}
+      {props.inbox ? <HeldMail inbox={props.inbox} /> : null}
       <div class="card page-content">
         {props.projects.length ? (
-          <table data-testid="projects-table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Hostnames</th>
-                <th class="align-right">Queued marketing</th>
-                <th class="align-right">Running campaigns</th>
-                <th class="align-right">Sent (24 h)</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {props.projects.map((project) => (
-                <tr data-testid="project-row" data-slug={project.slug}>
-                  <td>
-                    {project.deleteError === null ? (
-                      <a
-                        href={`/admin/instance/open/${encodeURIComponent(project.slug)}?next=%2Fadmin`}
-                        data-testid="project-open"
-                      >
-                        {project.name}
-                      </a>
-                    ) : (
-                      project.name
-                    )}{" "}
-                    {project.primary ? (
-                      <span class="badge" data-testid="project-primary">
-                        Primary
-                      </span>
-                    ) : null}
-                    <br />
-                    <small class="text-light">{project.slug}</small>
-                    {project.deleteError === null ? null : (
-                      <p role="alert" data-variant="danger" data-testid="project-delete-failed">
-                        Not served: its delete stopped at {project.deleteError}. Delete it again to
-                        finish.
-                      </p>
-                    )}
-                  </td>
-                  <td>
-                    <code>{project.hostname}</code>
-                    {project.extra.map((host) => (
-                      <>
+          <div class="table">
+            <table data-testid="projects-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Hostnames</th>
+                  <th class="align-right">Queued marketing</th>
+                  <th class="align-right">Running campaigns</th>
+                  <th class="align-right">Sent (24 h)</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {props.projects.map((project) => (
+                  <tr data-testid="project-row" data-slug={project.slug}>
+                    <td>
+                      <div class="project-name">
+                        {project.deleteError === null ? (
+                          <a
+                            href={`/admin/instance/open/${encodeURIComponent(project.slug)}?next=%2Fadmin`}
+                            data-testid="project-open"
+                          >
+                            {project.name}
+                          </a>
+                        ) : (
+                          project.name
+                        )}{" "}
+                        {project.primary ? (
+                          <span class="badge" data-testid="project-primary">
+                            Primary
+                          </span>
+                        ) : null}
                         <br />
-                        <small>
-                          <code>{host}</code>
-                        </small>
-                      </>
-                    ))}
-                  </td>
-                  <td class="align-right" data-testid="project-queued">
-                    {project.activity ? String(project.activity.queuedMarketing) : "–"}
-                  </td>
-                  <td class="align-right" data-testid="project-running">
-                    {project.activity ? String(project.activity.runningCampaigns) : "–"}
-                  </td>
-                  <td class="align-right" data-testid="project-sent">
-                    {project.activity ? String(project.activity.sent) : "–"}
-                  </td>
-                  <td class="align-right">
-                    <div class="hstack gap-1 justify-end">
-                      {project.deleteError === null ? (
+                        <small class="text-light">{project.slug}</small>
+                        {props.inbox ? (
+                          <small data-testid="project-unread">
+                            {" · "}
+                            {typeof unread.get(project.slug) === "number" ? (
+                              <a
+                                href={`/inbox/${encodeURIComponent(project.slug)}/`}
+                                aria-label={`Unread mail in ${project.name}: ${unread.get(project.slug)}`}
+                              >
+                                {String(unread.get(project.slug))} unread
+                              </a>
+                            ) : (
+                              "unread –"
+                            )}
+                          </small>
+                        ) : null}
+                        {project.deleteError === null ? null : (
+                          <p role="alert" data-variant="danger" data-testid="project-delete-failed">
+                            Not served: its delete stopped at {project.deleteError}. Delete it again
+                            to finish.
+                          </p>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <code>{project.hostname}</code>
+                      {project.extra.map((host) => (
+                        <>
+                          <br />
+                          <small>
+                            <code>{host}</code>
+                          </small>
+                        </>
+                      ))}
+                    </td>
+                    <td class="align-right" data-testid="project-queued">
+                      {project.activity ? String(project.activity.queuedMarketing) : "–"}
+                    </td>
+                    <td class="align-right" data-testid="project-running">
+                      {project.activity ? String(project.activity.runningCampaigns) : "–"}
+                    </td>
+                    <td class="align-right" data-testid="project-sent">
+                      {project.activity ? String(project.activity.sent) : "–"}
+                    </td>
+                    <td class="align-right">
+                      <div class="hstack gap-1 justify-end">
+                        {project.deleteError === null ? (
+                          <button
+                            type="button"
+                            class="small outline"
+                            data-testid="project-edit"
+                            data-slug={project.slug}
+                            x-on:click="openEdit"
+                          >
+                            Edit
+                          </button>
+                        ) : null}
                         <button
                           type="button"
-                          class="small outline"
-                          data-testid="project-edit"
+                          class="small"
+                          data-variant="danger"
+                          data-testid="project-delete"
                           data-slug={project.slug}
-                          x-on:click="openEdit"
+                          x-on:click="openDelete"
                         >
-                          Edit
+                          Delete
                         </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        class="small"
-                        data-variant="danger"
-                        data-testid="project-delete"
-                        data-slug={project.slug}
-                        x-on:click="openDelete"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <p class="text-light" data-testid="projects-empty">
             There is no project. Create one; with the hostname {props.instanceHost} it can be the

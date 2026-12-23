@@ -33,6 +33,8 @@ export const HANDWRITTEN_COVERAGE = {
 
 /** Operations no tool exposes, each with its reason. Adding an endpoint means adding it here or leaving it generated. */
 export const EXCLUDED_OPERATIONS = {
+  inboxImportJobs: "The app lists jobs. Agents follow the UUID returned at start.",
+  inboxImportCancel: "Stopping a running import is an operator action.",
   // Not agent actions: anonymous, health and document endpoints, the MCP endpoint itself, provider webhooks.
   getHealthCheck: "Anonymous liveness probe for load balancers.",
   getAuthenticatedHealth: "Liveness probe, not an action.",
@@ -78,6 +80,40 @@ export const EXCLUDED_OPERATIONS = {
   deleteUnconfirmedSubscriptions:
     "Maintenance: irreversible bulk delete of unconfirmed subscriptions.",
   deleteAnalytics: "Maintenance: irreversible delete of analytics history.",
+
+  // The inbox (D208) gets agent tools of its own in Phase 2, with an approval step before sending.
+  getInboxMailboxes: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  createInboxMailbox:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  updateInboxMailbox:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  deleteInboxMailbox:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxThreads: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  updateInboxThreads:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  deleteInboxThreads:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxThread: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  getInboxMessageDocument: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  getInboxMessageQuote: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  getInboxMessageRaw: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  resendInboxMessage:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxAttachment: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  createInboxDraft:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxDraft: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  updateInboxDraft:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  deleteInboxDraft:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  putInboxDraftAttachment:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  deleteInboxDraftAttachment:
+    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  sendInboxDraft: "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+  getInboxContacts: "Private correspondence; Phase 2 adds inbox tools made for agents.",
 
   // Whole-settings replace: each key changes through updateSettingByKey, one at a time.
   updateSettings: "Replaces every setting at once; settings change one key at a time.",

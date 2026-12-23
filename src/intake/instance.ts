@@ -5,12 +5,13 @@ import type { RoutedInbox } from "@/inbox/project";
 import type { Middleware } from "@/server/context";
 import { Router } from "@/server/router";
 import { HttpError, ok } from "@/server/response";
+import { inboxOn } from "@/inbox/switch";
 import { sendingHeld } from "@/settings/hold";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
 import { intakeLoops } from "@/intake/loop";
 import { checkConnection, ListingSlot, storage } from "@/intake/s3";
-import { notification } from "@/intake/ses";
+import { createRefusalLog, notification } from "@/intake/ses";
 import { intakeStore } from "@/intake/store";
 
 const messageId = (value: string) => {
@@ -30,6 +31,7 @@ export function createIntake({
   parser,
   attention,
   limit,
+  idle,
 }: {
   app: App;
   auth: InstanceAuth;
@@ -40,11 +42,14 @@ export function createIntake({
   parser: ParserSlot;
   attention: (line: string) => void;
   limit: Middleware;
+  /** How long a request's connection may stay silent, in seconds; 0 is without end. */
+  idle: (request: Request, seconds: number) => void;
 }) {
   const store = intakeStore(app, attention);
+  let refused = createRefusalLog(app.clock, attention);
   const router = new Router();
   const stop = new AbortController();
-  const enabled = () => settings.read()["inbox.enabled"] === true;
+  const enabled = () => inboxOn(settings);
   const held = () => stop.signal.aborted || sendingHeld(app.db);
   const active = () => enabled() && !held();
   const current = () => {
@@ -72,7 +77,7 @@ export function createIntake({
     "POST",
     "/webhooks/service/ses/inbound",
     async ({ request }) => {
-      const notice = await notification(request, sns, current, () => app.clock.now(), attention);
+      const notice = await notification(request, sns, current, () => app.clock.now(), refused);
       if (notice) {
         try {
           store.insert(notice, "sns");
@@ -99,15 +104,16 @@ export function createIntake({
   router.route("POST", path + "/:id", async ({ request, params }) => {
     auth.authorize(request);
     current();
+    // S3, the parser and the project each have a time limit of their own.
+    idle(request, 0);
     return ok({ delivered: await loops.retry(BigInt(messageId(params.id ?? ""))) });
   });
   router.route("DELETE", path + "/:id", ({ request, params }) => {
     auth.authorize(request);
     current();
-    if (!store.discard(BigInt(messageId(params.id ?? "")))) {
+    if (!loops.discard(BigInt(messageId(params.id ?? "")))) {
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
     }
-    loops.wake();
     return new Response(null, { status: 204 });
   });
   const waiting = "/api/instance/inbox/waiting";
@@ -126,19 +132,28 @@ export function createIntake({
     return new Response(null, { status: 204 });
   });
   const check = "/api/instance/inbox/check";
-  let checking: Promise<string> | undefined;
+  let checking: { cancel: AbortController; result: Promise<string> } | undefined;
   router.route("POST", check, async ({ request }) => {
     auth.authorize(request);
     if (held()) {
       throw new HttpError(503, "Receiving mail is on hold.");
     }
-    const config = settings.read();
-    checking ??= checkConnection(client, () =>
-      store.encrypted(String(config["inbox.s3_bucket"]), String(config["inbox.s3_prefix"])),
-    ).finally(() => {
-      checking = undefined;
-    });
-    return ok(await checking);
+    idle(request, 0);
+    if (!checking) {
+      const config = settings.read();
+      const cancel = new AbortController();
+      const signal = AbortSignal.any([stop.signal, cancel.signal]);
+      const result = checkConnection(
+        () => storage(slot, config, endpoint, app.clock, signal),
+        () => store.encrypted(String(config["inbox.s3_bucket"]), String(config["inbox.s3_prefix"])),
+      ).finally(() => {
+        checking = undefined;
+      });
+      checking = { cancel, result };
+    }
+    const { cancel, result } = checking;
+    const message = await result;
+    return ok(cancel.signal.aborted ? "Inbox settings changed. Check again." : message);
   });
   let started = false;
   let fail: ((error: unknown) => void) | undefined;
@@ -160,14 +175,13 @@ export function createIntake({
           key.startsWith("inbox.") && JSON.stringify(next[key]) !== JSON.stringify(previous[key]),
       )
     ) {
+      refused = createRefusalLog(app.clock, attention);
+      checking?.cancel.abort();
       configure();
     }
   });
   return {
-    handle: (request: Request, peer: string) =>
-      enabled() || new URL(request.url).pathname === check
-        ? router.handle(app, request, peer)
-        : Promise.resolve(new Response(null, { status: 404 })),
+    handle: (request: Request, peer: string) => router.handle(app, request, peer),
     addressesChanged: () => loops.addressesChanged(),
     counts: store.counts,
     start(onFail: (error: unknown) => void) {

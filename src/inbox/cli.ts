@@ -1,3 +1,299 @@
-export async function runInbox(_args: Array<string>) {
-  throw new Error("Inbox import is not available yet");
+import { validImapInclude, imapIncludes } from "@/inbox/imap-options";
+import { parseArgs } from "node:util";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
+import { createRealClock } from "@/clock";
+
+function interrupted() {
+  console.error("Stopped watching. Any accepted import keeps running on the server.");
+  process.exit(130);
+}
+function record(value: unknown): value is {
+  uuid?: unknown;
+  status?: unknown;
+  imported?: unknown;
+  duplicates?: unknown;
+  failed?: unknown;
+  notice?: unknown;
+  skipped?: unknown;
+  skipped_folders?: unknown;
+  error?: unknown;
+  skip_reason?: unknown;
+  total?: unknown;
+  folders?: unknown;
+  failures?: unknown;
+  name?: unknown;
+  reason?: unknown;
+  folder?: unknown;
+  uid?: unknown;
+  data?: unknown;
+  address?: unknown;
+  code?: unknown;
+} {
+  return !!value && typeof value === "object";
+}
+function readJob(value: unknown) {
+  if (
+    !record(value) ||
+    typeof value.uuid !== "string" ||
+    typeof value.status !== "string" ||
+    typeof value.imported !== "number" ||
+    typeof value.duplicates !== "number" ||
+    typeof value.failed !== "number" ||
+    typeof value.skipped !== "number" ||
+    !Array.isArray(value.skipped_folders) ||
+    typeof value.error !== "string"
+  ) {
+    throw new Error("Invalid import response");
+  }
+  return {
+    notice: typeof value.notice === "string" ? value.notice : "",
+    uuid: value.uuid,
+    status: value.status,
+    imported: value.imported,
+    duplicates: value.duplicates,
+    failed: value.failed,
+    skipped: value.skipped,
+    skippedFolders: value.skipped_folders.filter(
+      (x: unknown): x is string => typeof x === "string",
+    ),
+    error: value.error,
+    issues: [
+      ...(Array.isArray(value.folders) ? value.folders : []).flatMap((f: unknown) => {
+        if (!record(f) || typeof f.name !== "string") {
+          return [];
+        }
+        const name = JSON.stringify(f.name),
+          issues = [];
+        if (typeof f.skip_reason === "string") {
+          const count = typeof f.total === "number" ? f.total : "unknown";
+          issues.push(name + " (" + count + " messages) " + f.skip_reason);
+        }
+        if (typeof f.skipped === "number") {
+          issues.push(name + " (" + f.skipped + " skipped)");
+        }
+        if (typeof f.error === "string") {
+          issues.push(name + " " + f.error);
+        }
+        return issues;
+      }),
+      ...(Array.isArray(value.failures) ? value.failures : []).flatMap((f: unknown) =>
+        record(f) &&
+        typeof f.folder === "string" &&
+        typeof f.uid === "number" &&
+        typeof f.reason === "string"
+          ? [JSON.stringify(f.folder) + " UID " + f.uid + " " + f.reason]
+          : [],
+      ),
+    ],
+  };
+}
+async function password() {
+  if (process.env.IMAP_PASSWORD) {
+    return process.env.IMAP_PASSWORD;
+  }
+  if (!process.stdin.isTTY) {
+    throw new Error("Set IMAP_PASSWORD or use a terminal");
+  }
+  const prompt = createInterface({
+    input: process.stdin,
+    terminal: true,
+    output: new Writable({
+      write(_chunk, _encoding, done) {
+        done();
+      },
+    }),
+  });
+  process.stderr.write("IMAP password: ");
+  const abort = new AbortController();
+  prompt.once("SIGINT", () => abort.abort());
+  try {
+    return await prompt.question("", { signal: abort.signal });
+  } finally {
+    prompt.close();
+    process.stderr.write("\n");
+  }
+}
+
+export async function runInbox(args: Array<string>) {
+  const usage = new Error(
+    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993] [--include " +
+      imapIncludes.join(",") +
+      "]\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
+  );
+  if (args.includes("--help")) {
+    console.log(usage.message);
+    return;
+  }
+  if (args.shift() !== "import-imap") {
+    throw usage;
+  }
+  const string = { type: "string" } as const;
+  let values;
+  try {
+    values = parseArgs({
+      args,
+      options: {
+        url: string,
+        mailbox: string,
+        host: string,
+        user: string,
+        port: string,
+        include: string,
+      },
+    }).values;
+  } catch {
+    throw usage;
+  }
+  const { url, mailbox, host, user, port } = values;
+  if (!url || !mailbox || !host || !user || !URL.canParse(url)) {
+    throw usage;
+  }
+  const include = values.include?.split(",").map((s) => s.trim());
+  if (include && !include.every(validImapInclude)) {
+    throw usage;
+  }
+  const root = new URL(url);
+  if (
+    root.username ||
+    root.password ||
+    (root.protocol !== "https:" &&
+      !(root.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(root.hostname)))
+  ) {
+    throw new Error("Use an HTTPS project URL or local loopback");
+  }
+  const token = process.env.IGLO_API_TOKEN;
+  if (!token || !/^.+:.+$/.test(token)) {
+    throw new Error("Set IGLO_API_TOKEN to name:token");
+  }
+  const headers = {
+    authorization: "Basic " + Buffer.from(token).toString("base64"),
+    "content-type": "application/json",
+  };
+  async function call(path: string, body?: unknown) {
+    const init: RequestInit = { headers, redirect: "error" };
+    if (body) {
+      init.method = "POST";
+      init.body = JSON.stringify(body);
+    }
+    const response = await fetch(new URL("/api/inbox/" + path, root), init).catch(() => {
+      throw new Error("Cannot reach project");
+    });
+    if (!response.ok) {
+      if (response.status === 403 || response.status === 401) {
+        const error: unknown = await response.json().catch(() => null);
+        if (response.status === 401 || (record(error) && error.code === "invalid_credentials")) {
+          throw new Error("Check IGLO_API_TOKEN (name:token) and the project URL.");
+        }
+        throw new Error(
+          path === "mailboxes"
+            ? "Use a mailbox UUID or grant inbox:get for address lookup."
+            : "Grant inbox:manage to the API user.",
+        );
+      }
+      if (response.status === 404 && path === "mailboxes") {
+        throw new Error("Check the project URL and make sure the inbox is turned on.");
+      }
+      if (response.status === 404 && path === "import/imap") {
+        throw new Error("Check --mailbox, the project URL and whether the inbox is turned on.");
+      }
+      if (response.status === 404 && path.startsWith("import/jobs/")) {
+        throw new Error(
+          "Import status is unavailable. Check that the inbox is turned on. If it was switched off, run the import again to resume.",
+        );
+      }
+      throw new Error("Inbox request failed (HTTP " + response.status + ")");
+    }
+    const answer: unknown = await response.json().catch(() => null);
+    if (!record(answer)) {
+      throw new Error("Invalid project response");
+    }
+    return answer.data;
+  }
+  let uuid = mailbox;
+  if (mailbox.includes("@")) {
+    const boxes = await call("mailboxes");
+    const match: unknown = Array.isArray(boxes)
+      ? boxes.find((m: unknown) => record(m) && m.address === mailbox.toLowerCase())
+      : null;
+    if (!record(match) || typeof match.uuid !== "string") {
+      throw new Error("Mailbox not found. Check --mailbox and the project URL.");
+    }
+    uuid = match.uuid;
+  }
+  const secret = await password();
+  const clock = createRealClock();
+  process.once("SIGINT", interrupted);
+  try {
+    let job = readJob(
+      await call("import/imap", {
+        mailbox: uuid,
+        include,
+        host,
+        username: user,
+        password: secret,
+        port: Number(port ?? 993),
+      }),
+    );
+    const print = () =>
+      console.log(
+        job.uuid,
+        job.status,
+        job.imported,
+        "imported,",
+        job.duplicates,
+        "duplicates,",
+        job.failed,
+        "failed,",
+        job.skipped,
+        "skipped",
+      );
+    print();
+    while (job.status === "running") {
+      await clock.sleep(1000);
+      job = readJob(await call("import/jobs/" + job.uuid));
+      print();
+    }
+    if (job.notice) {
+      console.log(job.notice);
+    }
+    if (job.skippedFolders.length) {
+      console.log("Skipped folders", JSON.stringify(job.skippedFolders));
+    }
+    for (const issue of job.issues) {
+      console.error(issue);
+    }
+    if (job.error) {
+      console.error(job.error);
+    }
+    if (job.status !== "completed" || job.failed) {
+      switch (job.error) {
+        case "IMAP authentication failed":
+          console.error(
+            "Check --user and the IMAP password. Your provider may require an app password.",
+          );
+          break;
+        case "IMAP address refused":
+          console.error("Check --host. Use an IMAP server address allowed by this instance.");
+          break;
+        case "No selectable IMAP folders":
+          console.error("Check that the account has IMAP access to at least one folder.");
+          break;
+        case "IMAP connection failed":
+          console.error("Check --host, --port and the server's TLS certificate.");
+          break;
+        default:
+          if (job.issues.some((issue) => issue.endsWith("Message exceeds 40 MiB"))) {
+            console.error("Messages over 40 MiB cannot be imported.");
+            break;
+          }
+          console.error(
+            "Run the import again to continue with remaining messages and retry failures.",
+          );
+      }
+      process.exitCode = 1;
+    }
+  } finally {
+    process.off("SIGINT", interrupted);
+  }
 }

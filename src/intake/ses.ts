@@ -1,9 +1,9 @@
 import { parseSns, topicAllowed } from "@/bounces/ses";
+import type { Clock } from "@/clock";
 import type { SnsClient } from "@/bounces/ses";
 import { readSns } from "@/bounces/ses-route";
 import type { Verdicts } from "@/inbox/deliver";
-import { asciiAddress } from "@/validation/settings";
-import { normalize } from "@/inbox/mime";
+import { normalize, routingAddress } from "@/inbox/mime";
 import type { Notice } from "@/intake/adapter";
 import { safeKey, validPrefix } from "@/intake/keys";
 import { HttpError } from "@/server/response";
@@ -44,46 +44,64 @@ export function objectId(key: string, prefix: string) {
     : null;
 }
 
+const refusalHints = {
+  action: "Use the S3 action in the SES receipt rule and check the bucket and prefix.",
+  raw: "Turn off raw message delivery on the SNS subscription.",
+  signature: "Check the SNS signature and timestamp.",
+  topic: "Add the receiving topic ARN in Inbox settings.",
+  confirmation: "Check the SNS subscription confirmation and try again.",
+  recipients: "Check the envelope recipients in the SES receipt rule.",
+  oversized: "Use the S3 action and keep SNS notifications within 256 KiB.",
+};
+type Refusal = keyof typeof refusalHints;
+
+export function createRefusalLog(clock: Clock, attention: (line: string) => void) {
+  const next = new Map<Refusal, number>();
+  return (reason: Refusal) => {
+    const now = clock.now().getTime();
+    if (now >= (next.get(reason) ?? -Infinity)) {
+      next.set(reason, now + 60 * 60_000);
+      attention("Refused SES inbound notice. " + refusalHints[reason]);
+    }
+  };
+}
+
 export async function notification(
   request: Request,
   sns: SnsClient,
   current: () => Settings,
   now: () => Date,
-  attention: (line: string) => void,
+  refused: (reason: Refusal) => void,
 ): Promise<Notice | null> {
-  function invalid(
-    reason = "Use the S3 action in the SES receipt rule and check the bucket and prefix.",
-  ): never {
-    attention("Refused SES inbound notice. " + reason);
+  function invalid(reason: Refusal = "action"): never {
+    refused(reason);
     throw new HttpError(400, "Invalid SES inbound notice.");
   }
   const message = parseSns(
     await readSns(request).catch((error: unknown) => {
       if (error instanceof HttpError && error.status === 413) {
-        attention(
-          "Refused oversized SES notice. Use the S3 action and keep SNS notifications within 256 KiB.",
-        );
+        refused("oversized");
       }
       throw error;
     }),
   );
   if (!message?.Type) {
-    invalid("Turn off raw message delivery on the SNS subscription.");
+    invalid("raw");
   }
   if (
     message.Type !== request.headers.get("x-amz-sns-message-type") ||
     !(await sns.verify(message))
   ) {
-    invalid("Check the SNS signature and timestamp.");
+    invalid("signature");
   }
   const settings = current();
   const topics: unknown = settings["inbox.ses_topic_arns"];
   if (!Array.isArray(topics) || !topicAllowed(message.TopicArn, topics)) {
-    invalid("Add the receiving topic ARN in Inbox settings.");
+    invalid("topic");
   }
   if (message.Type === "SubscriptionConfirmation") {
     if (!(await sns.confirm(message))) {
-      invalid("Check the SNS subscription confirmation and try again.");
+      invalid("confirmation");
     }
     return null;
   }
@@ -120,7 +138,7 @@ export async function notification(
     !recipients.length ||
     recipients.some((r) => typeof r !== "string" || r.length > 512 || !normalize(r))
   ) {
-    invalid("Check the envelope recipients in the SES receipt rule.");
+    invalid("recipients");
   }
   const id = objectId(key, String(settings["inbox.s3_prefix"]));
   if (!id || id !== mail.messageId) {
@@ -143,16 +161,34 @@ export async function notification(
     bucket,
     key,
     received: Number.isFinite(time) ? new Date(time) : now(),
-    recipients: [...new Set(recipients.map((address: string) => asciiAddress(normalize(address))))],
+    recipients: [...new Set(recipients.map(routingAddress))],
     encrypted: Boolean(action.kmsKeyArn),
     verdicts,
   };
 }
 
+export function sweepHeaders(raw: Uint8Array) {
+  let start = 0;
+  let fields = 0;
+  // At most Return-Path, Received, two verdicts, Received-SPF and Authentication-Results.
+  let traceEnd = raw.length;
+  while (start < raw.length) {
+    const lf = raw.indexOf(10, start);
+    const end = lf === -1 ? raw.length : lf;
+    if (end === start || (end === start + 1 && raw[start] === 13)) {
+      break;
+    }
+    if (raw[start] !== 32 && raw[start] !== 9 && ++fields === 7) {
+      traceEnd = start;
+    }
+    start = end + 1;
+  }
+  return { headers: raw.subarray(0, start), ...trace(raw.subarray(0, Math.min(start, traceEnd))) };
+}
+
 // SES prepends its trace. Never search through a sender's headers for a missing verdict.
-export function trace(raw: Uint8Array) {
-  const headers =
-    new TextDecoder().decode(raw.subarray(0, 256 * 1024)).split(/\r?\n\r?\n/, 1)[0] ?? "";
+function trace(raw: Uint8Array) {
+  const headers = new TextDecoder().decode(raw);
   const lines = headers.replaceAll(/\r?\n[ \t]+/g, " ").split(/\r?\n/);
   let index = /^return-path:/i.test(lines[0] ?? "") ? 1 : 0;
   const received = lines[index++] ?? "";
@@ -165,9 +201,11 @@ export function trace(raw: Uint8Array) {
   ) {
     return { recipients, verdicts };
   }
-  const address = /\sfor\s+<?([^<>\s;]+@[^<>\s;]+)>?\s*(?:;|$)/i.exec(received)?.[1];
+  const address = /\sfor\s+<?((?:[^<>\s;@"\\]|"(?:[^"\\]|\\.)*")+@[^<>\s;@"]+)>?\s*(?:;|$)/i.exec(
+    received,
+  )?.[1];
   if (address) {
-    recipients.push(asciiAddress(normalize(address)));
+    recipients.push(routingAddress(address));
   }
   for (const name of ["spam", "virus"] as const) {
     const match = /^x-ses-(spam|virus)-verdict:\s*(\w+)\s*$/i.exec(lines[index] ?? "");

@@ -1,6 +1,9 @@
-import PostalMime from "postal-mime";
+import { isArrayBuffer } from "node:util/types";
+import PostalMime, { decodeWords } from "postal-mime";
 import type { Address as MimeAddress } from "postal-mime";
+import { visibleTokens } from "@/inbox/recipient-scan";
 import type { Address } from "@/inbox/types";
+import { asciiAddress } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
 const MAX_BODY = 1024 * 1024;
@@ -11,6 +14,22 @@ export function plain(value: string) {
 export function normalize(value: string) {
   return plain(value).toLowerCase();
 }
+export function routingAddress(value: string) {
+  // Only an @ outside quoted words separates the local part from the domain.
+  const quoted =
+    value.includes('"') && /^((?:[^@"\\]|"(?:[^"\\]|\\.)*")+)@([^@"]+)$/.exec(value.trim());
+  if (quoted && quoted[1] && quoted[2]) {
+    const local = quoted[1];
+    const bare = local.replaceAll(/\\(.)|"/g, "$1");
+    const atom =
+      /^[a-z0-9!#$%&'*+/=?^_`{|}~.-]+$/i.test(bare) &&
+      !bare.startsWith(".") &&
+      !bare.endsWith(".") &&
+      !bare.includes("..");
+    return asciiAddress((atom ? bare.toLowerCase() : local) + "@" + normalize(quoted[2]));
+  }
+  return asciiAddress(normalize(value));
+}
 export function cleanAddress({ name, address }: Address): Address {
   return { name: plain(name).slice(0, 512), address: normalize(address).slice(0, 512) };
 }
@@ -20,10 +39,12 @@ function addresses(list: Array<MimeAddress> = []) {
     .slice(0, 250)
     .map(cleanAddress);
 }
+
 export function snippet(text: string) {
   return plain(text.slice(0, 1024).replaceAll(/\s+/gu, " ")).slice(0, 200);
 }
-export function textOf(html: string) {
+/** The words of markup without elements that hide theirs: what `sanitizeFragment` returns. */
+export function textOfClean(html: string) {
   const entities = new Map(
     Object.entries({
       amp: "&",
@@ -34,14 +55,8 @@ export function textOf(html: string) {
       nbsp: " ",
     }),
   );
-  const visible = new HTMLRewriter()
-    .on("script,style,head", {
-      element(element) {
-        element.remove();
-      },
-    })
-    .transform(html.slice(0, 2 * MAX_BODY));
-  return visible
+  return html
+    .slice(0, 2 * MAX_BODY)
     .replaceAll(/<[^<>]*>/g, " ")
     .replaceAll(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[0-9a-f]{1,6});/gi, (_, code: string) => {
       const n = Number(code.slice(1).replace(/^x/i, "0x"));
@@ -54,6 +69,18 @@ export function textOf(html: string) {
     .trim()
     .slice(0, MAX_BODY);
 }
+export function textOf(html: string) {
+  return textOfClean(
+    new HTMLRewriter()
+      .on("script,style,head", {
+        element(element) {
+          element.remove();
+        },
+      })
+      .transform(html.slice(0, 2 * MAX_BODY)),
+  );
+}
+/** Without brackets, in its own spelling: other mail clients match ids case by case. */
 export function messageId(value = "") {
   return plain(value).replaceAll(/^<|>$/g, "").slice(0, 998);
 }
@@ -67,6 +94,7 @@ export interface Part {
 export interface ParsedMail {
   identity: string | null;
   from: Address;
+  visibleRecipients?: Array<string>;
   to: Array<Address>;
   cc: Array<Address>;
   bcc: Array<Address>;
@@ -129,35 +157,143 @@ export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
   return { ...mail, failed: true };
 }
 
-export async function parseMime(raw: Uint8Array) {
-  return parse(raw, false);
+export async function parseMime(raw: Uint8Array, routing = false) {
+  return parse(raw, false, routing);
 }
 
-async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail> {
+function contentHash(content: ArrayBuffer, root: boolean, charset: string | null | undefined) {
+  const bytes = new Uint8Array(content);
+  const text = charset !== undefined;
+  if (
+    text &&
+    charset !== null &&
+    !/^(us-ascii|utf-8|iso-8859-[0-9]+|windows-125[0-9]|koi8-[ru]|iso-2022-(jp[12]?|jp-[123]|kr|cn|cn-ext)|euc-(jp|kr|cn|tw)|gb2312|gbk|gb18030|big5|shift[_-]jis)$/.test(
+      charset,
+    )
+  ) {
+    return Bun.SHA256.hash(bytes, "hex");
+  }
+  let end = bytes.length;
+  if (root && bytes[end - 1] === 10) {
+    end--;
+    if (bytes[end - 1] === 13) {
+      end--;
+    }
+  }
+  const body = bytes.subarray(0, end);
+  const first = text ? body.indexOf(13) : -1;
+  if (first < 0) {
+    return Bun.SHA256.hash(body, "hex");
+  }
+  const normalized = body.slice();
+  let offset = first;
+  for (let i = first; i < end; i++) {
+    if (body[i] === 13 && body[i + 1] === 10) {
+      continue;
+    }
+    normalized[offset++] = body[i] ?? 0;
+  }
+  return Bun.SHA256.hash(normalized.subarray(0, offset), "hex");
+}
+
+function record(value: unknown): value is {
+  childNodes?: unknown;
+  contentType?: unknown;
+  contentDisposition?: unknown;
+  contentId?: unknown;
+  content?: unknown;
+  parsed?: unknown;
+  value?: unknown;
+  params?: unknown;
+  charset?: unknown;
+  format?: unknown;
+  delsp?: unknown;
+  filename?: unknown;
+  name?: unknown;
+} {
+  return !!value && typeof value === "object";
+}
+function structured(header: unknown) {
+  if (!record(header) || !record(header.parsed)) {
+    return;
+  }
+  const { value, params } = header.parsed;
+  if (typeof value === "string" && record(params)) {
+    return { value, params };
+  }
+}
+
+// PostalMime 4.2 retains the transfer-decoded tree internally. If its shape changes,
+// fall back to raw replay rather than deduplicating on rendered or partial content.
+function leafDigests(parser: PostalMime) {
+  const parts: Array<Array<string | null>> = [];
+  function visit(node: unknown, root = false): boolean {
+    if (!record(node) || !Array.isArray(node.childNodes)) {
+      return false;
+    }
+    if (node.childNodes.length) {
+      return node.childNodes.every((child) => visit(child));
+    }
+    const type = structured(node.contentType),
+      disposition = structured(node.contentDisposition);
+    const cid = node.contentId ?? "";
+    if (!type || !disposition || typeof cid !== "string" || !isArrayBuffer(node.content)) {
+      return false;
+    }
+    const name = disposition.params.filename || type.params.name || "";
+    if (typeof name !== "string") {
+      return false;
+    }
+    const parameters: Array<string | null> = [];
+    if (type.value.startsWith("text/")) {
+      const { charset, format, delsp } = type.params;
+      for (const value of [charset, format, delsp]) {
+        if (value !== undefined && typeof value !== "string") {
+          return false;
+        }
+        parameters.push(value?.toLowerCase() ?? null);
+      }
+    }
+    parts.push([
+      type.value,
+      decodeWords(name),
+      cid.trim().replaceAll(/^<|>$/g, ""),
+      disposition.value,
+      ...parameters,
+      contentHash(node.content, root, parameters[0]),
+    ]);
+    return true;
+  }
+  return "root" in parser && visit(parser.root, true) && parts.length ? parts : null;
+}
+
+async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Promise<ParsedMail> {
   if (raw.length > MAX_RAW) {
     throw new RangeError("Message too large");
   }
   try {
-    const mail = await PostalMime.parse(raw, {
+    const parser = new PostalMime({
       forceRfc822Attachments: true,
       maxNestingDepth: 32,
-      maxHeadersSize: 256 * 1024,
+      maxHeadersSize: routing ? MAX_RAW : 256 * 1024,
       maxPartCount: 512,
     });
+    const mail = await parser.parse(raw);
     const decodedId = ids(mail.messageId)[0] ?? "";
     const id = messageId(decodedId);
-    const identity =
-      id && !headersOnly && mail.headers.length
-        ? Bun.SHA256.hash(
-            JSON.stringify([
-              decodedId.toLowerCase(),
-              mail.date ?? "",
-              mail.from,
-              mail.subject ?? "",
-            ]),
-            "hex",
-          )
-        : null;
+    const parts = id && !headersOnly && mail.headers.length ? leafDigests(parser) : null;
+    const identity = parts
+      ? Bun.SHA256.hash(
+          JSON.stringify([
+            decodedId.toLowerCase(),
+            mail.date ?? "",
+            mail.from,
+            mail.subject ?? "",
+            parts,
+          ]),
+          "hex",
+        )
+      : null;
     const html = (mail.html ?? "").slice(0, 2 * MAX_BODY);
     const body = mail.text?.slice(0, MAX_BODY);
     const text = body?.trim() ? body : textOf(html);
@@ -174,7 +310,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
           ? new TextEncoder().encode(a.content)
           : new Uint8Array(a.content),
     }));
-    return {
+    const result: ParsedMail = {
       identity,
       from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },
       to: addresses(mail.to),
@@ -192,6 +328,16 @@ async function parse(raw: Uint8Array, headersOnly: boolean): Promise<ParsedMail>
       failed: !mail.headers.length,
       truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > MAX_BODY,
     };
+    if (routing) {
+      const found = new Set<string>();
+      // PostalMime can shorten an obsolete local part or join two addresses
+      // after an unmatched '<'. Its display list must not add recipients.
+      for (const token of visibleTokens(raw)) {
+        found.add(routingAddress(token));
+      }
+      result.visibleRecipients = [...found];
+    }
+    return result;
   } catch {
     if (!headersOnly) {
       return failedMail(raw);

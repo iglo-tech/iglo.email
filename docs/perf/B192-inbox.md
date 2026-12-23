@@ -92,6 +92,144 @@ I built the control with `git archive 581128b75c2bb36f6ad580a398c95b3aa7e7bc34`,
 
 Pooling all three runs per binary, the 900 transactional deliveries took 8.92 s on each (101/s). The 7,500 campaign deliveries took 7.50 s before and 7.32 s after (1,000 vs 1,025/s). The shorter pilot with 500 recipients per campaign had medians of 1,547 and 1,521/s respectively over three runs. There was no aggregate slowdown in the longer comparison. Shared host variation was considerable and the medians in the longer runs favored the control. This measurement cannot rule out a small regression or predict throughput during concurrent intake.
 
+## One-off IMAP import (B192d)
+
+A compiled AOT harness imported 20,000 distinct small messages from one local TLS INBOX. Each had a Message-ID, From, Subject and a five-byte body. The harness shares the importer's process with the fake server, drives the project delivery function and writes job progress to SQLite after every message. The timers include connection, authentication, listing, fetching, parsing, durable file writes, indexing and progress commits. They exclude fixture setup and the HTTP and CLI clients.
+
+| B192a base during the run | Elapsed | Messages/s | Peak harness RSS | Longest event-loop gap |
+| --- | ---: | ---: | ---: | ---: |
+| `8c6d734c`, parser worker | 1,298.410 s | 15.4 | 61.7 MiB | 504.7 ms |
+| `3ecbd555`, parser child and stored-file hashes | 2,889.448 s | 6.9 | 54.1 MiB | 433.0 ms |
+
+The second run includes launching and waiting for 20,000 parser processes. Linux maxRSS measures the harness and fake server together and excludes child RSS. See the parser memory measurements above. A 5 ms interval samples the gap between callbacks. Both runs used one connection, full synchronous commits and a shared disk-backed host. Load varied substantially during the runs, so the difference cannot be attributed to the parser alone. The later B192a identity and parser scheduling changes and the shared download turn landed after the child measurement began. The compiled integration tests exercise those changes.
+
+To repeat with the current parser, use an empty disk-backed directory and let the first invocation generate a test certificate.
+
+```sh
+d=$(mktemp -d "$TMPDIR/imap.XXXXXX")
+bun test/perf/imap.ts "$d" &&
+  bun build --compile --aot ./test/perf/imap.ts --outfile "$d/bench" &&
+  NODE_EXTRA_CA_CERTS="$d/cert.pem" "$d/bench" "$d" 20000
+rm -rf "$d"
+```
+
+### Review follow-up, 500 messages
+
+With the merged core, the harness times parser launch through child exit, the remainder of delivery (including the file syncs, database commit and parser result handling), progress writes and the remaining time including TLS and IMAP. Timings are wall seconds on the shared host. Use the command above with 500 in place of 20000.
+
+| Run | Total | Parser child | Remaining delivery | Progress | Other | Peak harness RSS | Longest gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Per-message progress, static IMAP import | 64.242 | 38.017 | 19.623 | 5.884 | 0.718 | 53.2 MiB | 135.2 ms |
+| Timed checkpoints, lazy IMAP import | 57.740 | 30.988 | 25.189 | 0.842 | 0.722 | 53.7 MiB | 159.5 ms |
+
+The second run took 115.5 ms per message. The parser still runs in a fresh, memory-limited process per message. Deferring imapflow also defers its logger dependency until an import connects. The largest directly avoidable cost was an extra synchronous progress commit on every message. The second run checkpoints roughly once per second and at folder boundaries. Raw mail still commits individually. Variations in storage and child times make these observations unsuitable as a fixed speedup estimate. Loopback IMAP and all other overhead together took 1.4 ms per message. These measurements do not predict the benefit of prefetch on a high-latency network.
+
+### Content identity and UID checkpoints
+
+On the same loopback source, importing a settled UID twice fetched its source twice at `7fdcba7f` and once with the new checkpoint table. The three-message regression downloads three sources on the first run, zero on the second and three after UIDVALIDITY changes. The first run now commits the checkpoint after delivery, at most 256 records per batch.
+
+For the identity comparison I alternated the parser from `7fdcba7f` and the new parser in one Bun process, using the same 500 small messages as the harness. After one warm-up batch each, the median of five batches was 64.8 and 59.7 microseconds of process CPU per message respectively. There was no discernible increase for small messages. Large attachments cost one additional SHA-256 pass over decoded bytes in the parser child.
+
+A 500-message AOT run during sustained CPU contention took 203.859 seconds, including 134.349 seconds waiting for parser processes. Peak RSS was 54.2 MiB and the longest gap was 599 ms. The host was running twelve concurrent CPU benchmarks during this sample. Its wall time is unsuitable for a comparison with the earlier runs.
+
+### Identity from transfer-decoded MIME leaves
+
+Compared with `6036371e`, hashing the original leaves showed no measurable extra CPU cost for these plain-text fixtures. For a 100-byte body the median fell from 48.92 to 36.16 microseconds per message (−12.76 µs). For a 1 MiB body it fell from 3.603 to 3.496 milliseconds (−0.107 ms). Treat the small differences as observations on a shared host.
+
+Both versions ran in one Bun process with PostalMime 4.2.1. I alternated the order of the two versions each round, discarded one warm-up round and took the median of 11 rounds. Each batch called `parseMime` on the same UTF-8 text/plain message with a Message-ID, From and Subject and a body of repeated ASCII x bytes. The 100-byte batch had 2,000 calls and the 1 MiB batch had 20. The measure is user plus system CPU from `process.cpuUsage()` divided by the batch size. It excludes child startup, storage and IMAP.
+
+# 1:1 sending and message rendering (B192c)
+
+## Existing sending
+
+B192c lets the emailer build a message before sending it and keeps the server's replies in the outcome, on the path every campaign and transactional message takes. The control is `git archive 3ecbd555` (B192a before this change), with a frozen install and the project's AOT build. The harness and its arguments are those of the end-to-end section above. Runs alternated on the same shared host, whose load average was 45 to 60 on 12 threads throughout, so the absolute rates are far below that section's. SHA-256 of the control was `c613f29d24c513762f6c61bad2a19701013235b942c26774bfd4b4ed6b888924` and of the candidate `6ec392dc990248c01338bd72dc368c0bf4cd032355cafbfd01a824bb023bd325`. The candidate predates the merge of `23b81002`, which changes inbox storage only.
+
+| Run order | Build | 300 transactional (s) | 2,500 campaign (s) |
+| ---: | --- | ---: | ---: |
+| 1 | after | 6.25 | 2.93 |
+| 2 | before | 9.53 | 6.04 |
+| 3 | before | 8.65 | 5.54 |
+| 4 | after | 6.63 | 5.36 |
+| 5 | after | 5.02 | 4.66 |
+| 6 | before | 8.08 | 5.43 |
+| 7 | before | 7.87 | 5.00 |
+| 8 | after | 6.68 | 6.53 |
+
+Over the four runs of each, 1,200 transactional messages took 34.13 s before and 24.58 s after, and 10,000 campaign messages 22.01 s before and 19.48 s after. Nothing in the change should make sending faster, so the difference is most likely the host's. The runs show no slowdown, but on a host this busy they cannot rule out a small one.
+
+After the first review the emailer also streams 1:1 messages, drops list headers from them and keeps the replies to single recipients. The same harness compared `d1b843a5` with the result, alternating before, after, after, before, before, after at a load of about 20. SHA-256 of the later executable was `ff377387922aef967e6d8062f76d607fad618b7a8f1d7fec0e4c0be3d9807cee`.
+
+| Build | 300 transactional (s) | 2,500 campaign (s) |
+| --- | ---: | ---: |
+| before | 3.44, 3.67, 4.71 | 2.56, 2.34, 3.73 |
+| after | 3.91, 3.56, 4.07 | 3.74, 1.84, 1.97 |
+
+In total 900 transactional messages took 11.82 s before and 11.54 s after, and 7,500 campaign messages 8.63 s and 7.55 s: no slowdown beyond the noise of this host.
+
+## Rendering a message
+
+Measured 2026-12-22 with `test/inbox/measure.ts` on the compiled executable, on the same shared 12-thread host. "Before" is `d1b843a5`, where the document was built in the server (SHA-256 `d3b6a1683f57496102c35afa6b0f9b6e964687dd2bf07ca8207e6d45a8d42198`). "After" builds it in a child process. Opening times are medians of 9 to 15 requests over HTTP. A second client asked for `/api/health` with 5 ms between requests, and its slowest answer bounds the longest gap in the event loop.
+
+| Ordinary HTML | Before, load about 60 | After, load about 60 | After, load about 10 |
+| --- | ---: | ---: | ---: |
+| 20 kB | 2.8, 9.8 and 2.8 ms | 156 and 198 ms | 21 ms |
+| 200 kB | 25, 41 and 160 ms | 211 and 495 ms | 42 ms |
+| 2 MB | not finished in the 12 s allowed | 1,110 ms | 181 ms |
+
+The child costs what starting the executable costs: a median of 31 ms over 15 starts at a load of about 20, with 45 MB of memory. With five times more work than threads on the host it was 150 to 200 ms. There is no quiet "before" run. Other requests gain: their slowest answer during these opens was 17 to 376 ms before, and 48 to 167 ms after at the same load (2 to 5 ms at the lower one).
+
+| Hostile message, after | Open at 1 MB | Open at 2 MB | Slowest other answer |
+| --- | ---: | ---: | ---: |
+| `https://` and many `)` | 30 ms | 35 ms | 0.4 ms |
+| Nested `url(cid:` in one style | 28 ms | 38 ms | 1.5 ms |
+| One attribute, repeated | deadline | deadline | 3.4 ms |
+| Many attributes on one tag | deadline | deadline | 5.1 ms |
+| 99,000 open and 99,000 unmatched end tags | deadline | deadline | 70 ms (load 54) |
+
+All but the last row are from the run at a load of about 10; at 54, the slowest other answer to any shape was 94 ms. Before, the first of these shapes stopped the server: it still answered nothing after five minutes, when I killed it. The deadline in these runs was 2 s. At a load of 54 the 2 MB ordinary message also missed it and showed as text, so I set it to 4 s, about twenty times what that message takes on a quieter host.
+
+## Memory of a send with 25 MiB of files
+
+`test/inbox/measure.ts <executable> send` uploads the files, starts the server again, resets the kernel's peak (`VmHWM`) and sends the message to a loopback sink.
+
+| Build | Files | Before sending | Peak | Growth |
+| --- | --- | ---: | ---: | ---: |
+| Before | 20 MiB (25 MiB got 429) | 125 MiB | 192, 193, 192 MiB | 67 MiB |
+| After | 22 and 3 MiB | 125 MiB | 139, 133, 136 MiB | 8 to 14 MiB |
+| After, DKIM signed by us | 22 and 3 MiB | 96 and 124 MiB | 119 and 137 MiB | 13 to 24 MiB |
+| After | 1 kB | 125 MiB | 126 and 127 MiB | 2 MiB |
+
+These single sends led to a reservation of once the size of the files. The files repeated random 64 KiB blocks, and the sink read as fast as it could.
+
+### Several at once, to a slow server
+
+Review round 2 found that sends that this server signs with DKIM together hold much more: Nodemailer's signer keeps the encoded message in memory until it is sent. So a send now reserves 1.2 times the size of its files, or 2.4 times when the chosen mail server has a DKIM key. `measure.ts <executable> send 25 dkim 5` gives each message its own 25 MiB of random bytes, sends all of them at the same moment and pauses the sink 5 ms after each chunk. "Before" is eeaf58c5, which reserved 25 MiB for each. Both are compiled executables of the test build, measured at a load of 30 to 50.
+
+| Build | Sends at once | Went out | Reserved | Growth, each run |
+| --- | --- | ---: | ---: | --- |
+| Before, signed | 5 | 5 | 125 MiB | 146, 168, 192 and 204 MiB |
+| After, signed | 5 | 2, and 3 got 429 | 120 MiB | 48, 49, 64, 98 and 115 MiB |
+| After, signed | 2 | 2 | 120 MiB | 40, 41 and 55 MiB |
+| After, signed | 1 | 1 | 60 MiB | 0, 1, 3, 11 and 13 MiB |
+| Before, not signed | 5 | 5 | 125 MiB | 132, 138 and 146 MiB |
+| After, not signed | 5 | 4, and 1 got 429 | 120 MiB | 83, 94 and 112 MiB |
+
+The process held 84 to 136 MiB before sending. Growth includes garbage that was not collected yet, so it varies. A refused send stays a draft, and it had waited 2 s for room. An upload reserves three times its file, so a 25 MB upload can also get 429 while a signed send of that size runs. Mail that Amazon SES signs is not affected: the server then has no key here.
+
+### Many large drafts at once
+
+Review round 3 found that drafts waiting for a renderer held their markup. `measure.ts <executable> drafts 40` saves 40 drafts of 3.9 MB at the same moment. "Before" is e8b02084, "after" lets such requests read their body only at their turn and limits those in line to 64 MiB of bodies. Both are compiled executables of the test build, measured 2026-12-23 at a load of 15 to 30.
+
+| Build | Saved | Refused with 429 | At rest | Peak, each run |
+| --- | ---: | ---: | ---: | --- |
+| Before | 40 | 0 | 127 MiB | 508 and 513 MiB |
+| At their turn, without the limit on bodies | 40 | 0 | 127 MiB | 423 and 459 MiB |
+| After | 17 | 23 | 128 MiB | 357 and 375 MiB; 425 and 428 MiB in review |
+| After, bodies counted as they arrive | 17 | 23 | 129 MiB | 349 and 364 MiB |
+| The same, without a declared length (`chunked`) | 4 and 5 | 36 and 35 | 126 MiB | 290 and 309 MiB |
+
+The bodies of refused requests still arrive and count until they are collected. Without a declared length nobody knows how much room a body will need, so many large ones at once take it from each other and more are refused; one or a few at a time are saved like any other. A draft of up to 64 KiB never waits for this and is never refused for it.
+
 ## Backup and verification (B192h)
 
 Measured 2026-12-22 on a shared Linux x64 host with Bun 1.5.0 and XFS under `$TMPDIR`. Each fixture had one project, 20,000 invented messages with distinct database identities, 40,000 UUID files and no uploads. Each message had separate copies of the same zstd-compressed MIME source and its 80 KiB random attachment. The timings cover a compiled whole-instance backup including its verification before publication. Allocated bytes come from `du -sB1`.
@@ -129,3 +267,33 @@ The table follows execution order. Commit times are in milliseconds. Each percen
 I kept 32 because its median elapsed time was 49.28 s against 109.29 s with eight, a 55% reduction (31%, 70% and 23% in the three adjacent pairs). The cost was higher tail latency. The median of the three run-level p99 values was 134.50 ms with 32 and 96.79 ms with eight. The median paired p99 increase was 93.74 ms and 53.20 ms respectively. The worst individual commits were 336.03 and 345.04 ms. Shared CPU and disk load varied considerably, caches were not reset and the baselines were short. These runs support a local trade-off and give no latency guarantee.
 
 An earlier single running-server sample on a separate fixture took 39.875 s with 32 and 2.508 s for immediate warm-cache verification. Its commit p99 rose from 50.74 to 157.10 ms. That executable was `4f4304bc20a84cd1ae007680d80fbe8b8228d3b60c6a0572b47ffcc786605bb1`. The table excludes that sample and the preliminary pair that used a different verification algorithm.
+
+## B192b intake scheduling
+
+With 50,000 unrouted rows due together after an address change, the old query at `6848ed66` used `inbox_due` and a temporary B-tree for ordering. SQLite now merges the pending and delivered scans of that index and looks up the first unrouted row only if both are empty. `EXPLAIN QUERY PLAN` showed no temporary sort for either lookup.
+
+| First row due | Previous median (ms) | Indexed median (ms) |
+| --- | ---: | ---: |
+| One pending row after 50,000 unrouted rows | 9.307 | 0.021 |
+| First unrouted row after removing that pending row | 10.634 | 0.026 |
+
+Bun 1.5.0, in-memory SQLite with the instance 0007 schema and safe integers. All rows had the same due time and no lease. Each pair ran the previous query and the new `intakeStore.due` with that time and checked the selected ID. Each median covers 31 pairs after one warm-up pair. The timings cover selection alone and vary with host load.
+
+## B192b catch-all deliveries
+
+A local two-project instance received a message with `team@example.com` in the SES trace and a folded To list of `z0@example.com` through `z4999@example.com`. One mailbox owned the domain. The signed SNS case also named the list in the envelope. The HTTP S3 fixture held the raw object. Timing began with enabling the sweep or posting SNS and ended when S3 received the delete. A 1 ms interval sampled `performance.now()` in the server process and advanced the test clock by zero to release the loop’s yields.
+
+| Source | Addresses in To | Median elapsed (ms) | Longest gap (ms) |
+| --- | ---: | ---: | ---: |
+| Sweep | 1 | 139.7 | 23.1 |
+| Sweep | 5,000 | 208.2 | 20.8 |
+| SNS | 1 | 88.5 | 20.3 |
+| SNS | 5,000 | 123.7 | 34.1 |
+
+Three runs per row on Bun 1.5.0. With 500 addresses, a separate single sweep at `d79b692e` took 4,520 ms and the longest gap was 4,369 ms. Grouping by mailbox brought that sample to 152 ms with an 18 ms gap. Load varied on the shared machine. An earlier run during development saw a 141.5 ms gap at 5,000 addresses. The regression tests count the durable writes per mailbox, independently of timing.
+
+For a leading Received field ending in `for `, repeated `@` and `>x`, the sweep header reader took 4.7, 7.7, 12.8 and 23.6 microseconds per call at 2,000, 4,000, 8,000 and 16,000 repetitions respectively. Each figure is the median of 31 batches of 100 calls after one warm-up batch.
+
+## Message ids that are never reused (B192c)
+
+`inbox_messages.id` became `AUTOINCREMENT`, so an upload or a copy can tell the draft it began on from a later one with the same UUID. Inserting 2,000 messages of about 2 KB of text into an in-memory database, with the indexes, triggers and search of migration 42, took a median of 64 µs of CPU per message before and 65 µs after (nine alternating runs each, Bun 1.5.0, shared machine under load).

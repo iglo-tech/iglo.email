@@ -1,13 +1,12 @@
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
-import { parseInChild } from "@/inbox/parser";
+import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
 import type { Delivery, ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
 import { UnsafeObjectError } from "@/intake/adapter";
-import { asciiAddress } from "@/validation/settings";
 import type { Transport } from "@/intake/adapter";
-import { objectId, trace } from "@/intake/ses";
+import { objectId, sweepHeaders } from "@/intake/ses";
 import { minute, routing, storedVerdicts } from "@/intake/store";
 import type { IntakeStore, Row } from "@/intake/store";
 import { createLoop } from "@/loops/loop";
@@ -30,6 +29,23 @@ function destination(projects: Array<RoutedInbox>, address: string) {
     }
   }
   return fallback;
+}
+
+function* candidates(envelope: Array<string>, visible: Array<string>) {
+  yield* envelope;
+  yield* visible;
+}
+
+function lookup(all: Array<RoutedInbox>, count: number) {
+  const routes =
+    count > 1 ? all.map((project) => ({ ...project, mailboxFor: project.mailboxLookup() })) : all;
+  return (address: string) => destination(routes, address);
+}
+
+function yieldToServer() {
+  return new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 function payload(
@@ -69,41 +85,77 @@ export function intakeLoops(options: {
 
   function readHeaders(raw: Uint8Array) {
     return options.parser.run(false, async () => {
-      const { from, subject, to, cc } = await parseInChild(raw.slice(0, 256 * 1024), clock);
-      return { from, subject, to, cc };
+      const { from, subject } = await parseInChild(raw.slice(0, 256 * 1024), clock);
+      return { from, subject };
     });
+  }
+
+  function checkClaim(row: Row) {
+    if (!active() || !store.current(row)) {
+      throw new Error("Intake stopped");
+    }
+  }
+
+  async function groupRecipients(row: Row, envelope: Array<string>, visible: Array<string>) {
+    const find = lookup(projects(), envelope.length + visible.length);
+    const groups = new Map<string, { first: string; addresses: Set<string> }>();
+    // Envelope recipients remain due even without a match. Only local visible addresses join them.
+    const required = new Set(envelope);
+    let scanned = 0;
+    for (const address of candidates(envelope, visible)) {
+      if (++scanned % 1024 === 0) {
+        await yieldToServer();
+        checkClaim(row);
+      }
+      const target = address && find(address);
+      if (!target) {
+        continue;
+      }
+      required.add(address);
+      const group = groups.get(target.mailbox);
+      if (group) {
+        group.addresses.add(address);
+      } else {
+        groups.set(target.mailbox, { first: address, addresses: new Set([address]) });
+      }
+    }
+    return { groups, remaining: [...required] };
   }
 
   async function deliver(row: Row, raw: Uint8Array) {
     const route = routing(row);
     let verdicts = storedVerdicts(row);
     let headers;
+    let visible: Array<string> = [];
     if (row.source === "sweep") {
-      const ses = trace(raw);
+      const ses = sweepHeaders(raw);
       verdicts = ses.verdicts;
       if (!route.remaining.length) {
-        headers = await readHeaders(raw);
-        const all = projects();
-        const named = [...headers.to, ...headers.cc]
-          .values()
-          .map((a) => asciiAddress(a.address))
-          .filter((address) => address && destination(all, address));
-        route.remaining = [...new Set([...ses.recipients, ...named])];
+        headers = await options.parser.run(false, () => parseRoutingHeaders(ses.headers, clock));
+        if (headers.failed || !headers.visibleRecipients) {
+          return null;
+        }
+        route.remaining = ses.recipients;
+        visible = headers.visibleRecipients;
       }
     }
 
+    const { groups, remaining } = await groupRecipients(row, route.remaining, visible);
+    route.remaining = remaining;
     let failed = false;
-    for (const address of route.remaining) {
-      if (!active() || !store.current(row)) {
-        throw new Error("Intake stopped");
-      }
-      const target = destination(projects(), address);
-      if (!target) {
+    const servedMailboxes = new Set(route.mailboxes);
+    for (const [mailbox, group] of groups) {
+      await yieldToServer();
+      checkClaim(row);
+      const target = destination(projects(), group.first);
+      if (target?.mailbox !== mailbox) {
+        failed = true;
         continue;
       }
-      const { project, mailbox } = target;
+      store.matched(row);
+      const { project } = target;
       let push = null;
-      if (!route.mailboxes.includes(mailbox)) {
+      if (!servedMailboxes.has(mailbox)) {
         try {
           const delivery = await project.deliver(raw, {
             mailbox,
@@ -116,13 +168,26 @@ export function intakeLoops(options: {
           failed = true;
           continue;
         }
-        if (!store.current(row)) {
-          return false;
-        }
         route.mailboxes.push(mailbox);
       }
-      route.remaining = route.remaining.filter((value) => value !== address);
-      store.record(row, route, push);
+      // An alias can move while the project parses and writes its copy.
+      // Keep the ownership check and the instance commit in the same turn.
+      const owner = lookup(projects(), group.addresses.size);
+      let regroup = false;
+      route.remaining = route.remaining.filter((address) => {
+        if (!group.addresses.has(address)) {
+          return true;
+        }
+        if (owner(address)?.mailbox !== mailbox) {
+          regroup = true;
+          return true;
+        }
+        route.served.push(address);
+        return false;
+      });
+      if (!store.record(row, route, project.slug, push, regroup)) {
+        return false;
+      }
     }
     if (failed) {
       throw new Error("Delivery incomplete");
@@ -130,7 +195,7 @@ export function intakeLoops(options: {
     if (route.remaining.length || !route.mailboxes.length) {
       headers ??= await readHeaders(raw);
       if (store.current(row)) {
-        const ready = route.remaining.some((address) => destination(projects(), address));
+        const ready = route.remaining.some(lookup(projects(), route.remaining.length));
         store.hold(row, route, headers.from, headers.subject, ready);
       }
       return false;
@@ -154,9 +219,11 @@ export function intakeLoops(options: {
     const version = configuration;
     let delivered = row.state === "delivered";
     try {
-      if (!manual && row.state === "unrouted") {
+      if (row.state === "unrouted") {
         const { remaining } = routing(row);
-        if (remaining.length && !remaining.some((address) => destination(projects(), address))) {
+        if (remaining.some(lookup(projects(), remaining.length))) {
+          store.matched(row);
+        } else if (!manual && remaining.length) {
           store.park(row);
           return false;
         }
@@ -170,7 +237,15 @@ export function intakeLoops(options: {
           store.missing(row);
           return false;
         }
-        delivered = await deliver(row, raw);
+        const result = await deliver(row, raw);
+        if (result === null) {
+          if (store.current(row)) {
+            store.matched(row);
+            store.retry(row, version !== configuration, "Could not read all recipients. Retrying.");
+          }
+          return false;
+        }
+        delivered = result;
         if (!delivered) {
           return false;
         }
@@ -296,6 +371,13 @@ export function intakeLoops(options: {
       delivery.wake();
     },
     retry: (id: bigint) => run(id, true),
+    discard(id: bigint) {
+      const discarded = store.discard(id, (addresses) =>
+        addresses.some(lookup(projects(), addresses.length)),
+      );
+      delivery.wake();
+      return discarded;
+    },
     configure() {
       configuration++;
       store.configure();
