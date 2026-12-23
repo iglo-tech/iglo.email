@@ -3,7 +3,7 @@ import { writeTransaction } from "@/db/transaction";
 import { untag } from "@/inbox/mime";
 import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
 import type { Delivery, ParserSlot } from "@/inbox/deliver";
-import { RawChecks } from "@/inbox/files";
+import { MailboxReadError, RawChecks } from "@/inbox/files";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
 import { UnsafeObjectError } from "@/intake/adapter";
@@ -97,6 +97,14 @@ class Repair {
   }
 }
 
+class DamagedDuplicateError extends Error {
+  constructor() {
+    super(
+      "The mailbox copy is missing or damaged and S3 holds a different original. Restore the mailbox file from a backup.",
+    );
+  }
+}
+
 async function checkedCopy(
   checks: RawChecks,
   project: RoutedInbox,
@@ -104,10 +112,13 @@ async function checkedCopy(
   digest: string,
   expected?: string,
 ) {
-  const state = project.copyState(checks, mailbox, digest, expected);
+  let state = project.copyState(checks, mailbox, digest, expected);
   if ("verify" in state) {
     await state.verify();
-    return project.copyState(checks, mailbox, digest, expected);
+    state = project.copyState(checks, mailbox, digest, expected);
+  }
+  if (state.kind === "duplicate" && !state.stored) {
+    throw new DamagedDuplicateError();
   }
   return state;
 }
@@ -295,7 +306,7 @@ export function intakeLoops(options: {
         }
       }
     }
-    let failed = false;
+    let failure = "";
     for (const mailbox of mailboxes) {
       await yieldToServer();
       check();
@@ -309,7 +320,7 @@ export function intakeLoops(options: {
         continue;
       }
       if (!project || (group && target?.mailbox !== mailbox)) {
-        failed = true;
+        failure ||= "Retrying";
         repair?.record("failed", project ? "Recipient changed." : "Project unavailable.");
         continue;
       }
@@ -324,11 +335,9 @@ export function intakeLoops(options: {
             "skipped",
             state.kind === "deleted" ? "Permanently deleted copy." : "Mailbox deleted.",
           );
-        } else if (state.kind === "duplicate" && !state.stored) {
-          throw new Error("Missing duplicate source");
         } else if (repair && state.kind === "duplicate") {
           repair.record("skipped", "Duplicate of another original.");
-        } else if (!state.stored || (repair ? !expiry || copy?.repairFailed : !copy)) {
+        } else if (!state.stored || !copy || (repair && (!expiry || copy.repairFailed))) {
           const existing =
             state.kind === "present" && (repair || !state.stored) ? state.uuid : undefined;
           const delivery = await project.deliver(raw, {
@@ -382,13 +391,18 @@ export function intakeLoops(options: {
             store.saveRepairProgress(row, route);
           }
         }
-      } catch {
+      } catch (error) {
         check();
-        failed = true;
-        repair?.record(
-          "failed",
-          "Could not commit the mailbox copy. Check project holds and storage.",
-        );
+        if (error instanceof DamagedDuplicateError || error instanceof MailboxReadError) {
+          failure = error.message + " Retrying.";
+          repair?.record("failed", error.message);
+        } else {
+          failure ||= "Retrying";
+          repair?.record(
+            "failed",
+            "Could not commit the mailbox copy. Check project holds and storage.",
+          );
+        }
         continue;
       }
       if (!group) {
@@ -422,15 +436,17 @@ export function intakeLoops(options: {
     }
     if (repair) {
       check();
-      if (review.size || (!failed && route.remaining.length)) {
+      if (review.size || (!failure && route.remaining.length)) {
         headers ??= await readHeaders(raw);
         check();
         store.hold(row, route, headers.from, headers.subject, false, repair);
       }
       return true;
     }
-    if (failed) {
-      throw new Error("Delivery incomplete");
+    if (failure) {
+      check();
+      store.retry(row, false, failure);
+      return false;
     }
     if (route.remaining.length || !route.copies.length) {
       headers ??= await readHeaders(raw);
@@ -678,6 +694,8 @@ export function intakeLoops(options: {
           return false;
         }
         store.recovered(finished, report);
+      } else if (finished.error === "repair") {
+        store.recovered(finished, new Repair());
       }
       try {
         await transport(row).remove(row.object_key);
@@ -697,6 +715,13 @@ export function intakeLoops(options: {
         }
         if (error instanceof UnsafeObjectError) {
           store.unsafe(row, error);
+        } else if (error instanceof MailboxReadError) {
+          const report = new Repair();
+          report.record("failed", error.message);
+          if (row.error !== "repair") {
+            attention(`SES ${row.ses_id} stays in S3. ${error.message}`);
+          }
+          store.retry(row, false, "repair", report);
         } else {
           store.retry(row, version !== configuration);
         }
