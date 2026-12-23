@@ -60,7 +60,10 @@ export function createIntake({
       throw new HttpError(404);
     }
     if (held()) {
-      throw new HttpError(503, "Receiving mail is on hold.");
+      throw new HttpError(
+        503,
+        "Receiving mail is on hold. Release the instance restore hold before trying again.",
+      );
     }
     return settings.read();
   };
@@ -121,6 +124,10 @@ export function createIntake({
     return new Response(null, { status: 204 });
   });
   const kept = "/api/instance/inbox/kept";
+  router.route("GET", kept + "/progress", ({ request }) => {
+    auth.authorize(request);
+    return ok({ ...store.repairProgress(), held: held() });
+  });
   router.route("GET", kept, ({ request, url }) => {
     auth.authorize(request);
     const before = url.searchParams.get("before");
@@ -130,14 +137,14 @@ export function createIntake({
     router.route("POST", path, ({ request, params }) => {
       auth.authorize(request);
       current();
-      const queued = store.queueRepair(
+      const result = store.queueRepair(
         params.id === undefined ? undefined : BigInt(messageId(params.id)),
       );
-      if (!queued && params.id) {
+      if (!result.queued && !result.already_queued && params.id) {
         throw new HttpError(409, "This original is no longer kept or is busy.");
       }
       loops.wake();
-      return ok({ queued, note: "Permanently deleted copies are not restored." }, 202);
+      return ok({ ...result, note: "Permanently deleted copies are not restored." }, 202);
     });
   }
   const waiting = "/api/instance/inbox/waiting";

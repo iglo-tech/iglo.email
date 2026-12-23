@@ -1235,12 +1235,12 @@ function Inbox() {
           hint="Use 30 for the first few weeks. Even if you delete mail forever, the original stays in S3 until this period ends. Set 0 to delete all kept originals and remove new ones after delivery."
         />
         <p class="text-light">
-          Repair uses the saved S3 settings to rebuild messages and attachments from all available
+          Repair uses the saved S3 settings to rebuild messages and attachments from retained
           originals. It skips permanently deleted mail.
         </p>
         <button
           type="button"
-          x-bind:disabled="!inboxEnabled || isLoading('settings.repairInbox')"
+          x-bind:disabled="!inboxEnabled || repairPending"
           {...{ "x-on:click.prevent": "repairInbox()" }}
         >
           Repair mail from S3
