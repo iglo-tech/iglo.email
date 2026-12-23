@@ -1,4 +1,5 @@
 import type { App } from "@/app";
+import { writeTransaction } from "@/db/transaction";
 import type { SnsClient } from "@/bounces/ses";
 import type { ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
@@ -26,6 +27,7 @@ export function createIntake({
   auth,
   settings,
   projects,
+  projectDeleted,
   sns,
   endpoint,
   parser,
@@ -37,6 +39,7 @@ export function createIntake({
   auth: InstanceAuth;
   settings: InstanceSettingsReader;
   projects: () => Array<RoutedInbox>;
+  projectDeleted: (slug: string) => boolean;
   sns: SnsClient;
   endpoint: string | undefined;
   parser: ParserSlot;
@@ -67,6 +70,7 @@ export function createIntake({
     app,
     store,
     projects,
+    projectDeleted,
     settings: () => settings.read(),
     storage: client,
     parser,
@@ -80,7 +84,7 @@ export function createIntake({
       const notice = await notification(request, sns, current, () => app.clock.now(), refused);
       if (notice) {
         try {
-          store.insert(notice, "sns");
+          writeTransaction(app.db, () => store.insert(notice, "sns"));
         } catch {
           attention("Could not save an SES inbound notice.");
           throw new HttpError(500);
@@ -116,6 +120,26 @@ export function createIntake({
     }
     return new Response(null, { status: 204 });
   });
+  const kept = "/api/instance/inbox/kept";
+  router.route("GET", kept, ({ request, url }) => {
+    auth.authorize(request);
+    const before = url.searchParams.get("before");
+    return ok(store.kept(before === null ? 0 : messageId(before)));
+  });
+  for (const path of [kept + "/reingest", kept + "/:id/reingest"]) {
+    router.route("POST", path, ({ request, params }) => {
+      auth.authorize(request);
+      current();
+      const queued = store.queueRepair(
+        params.id === undefined ? undefined : BigInt(messageId(params.id)),
+      );
+      if (!queued && params.id) {
+        throw new HttpError(409, "This original is no longer kept or is busy.");
+      }
+      loops.wake();
+      return ok({ queued, note: "Permanently deleted copies are not restored." }, 202);
+    });
+  }
   const waiting = "/api/instance/inbox/waiting";
   router.route("GET", waiting, ({ request, url }) => {
     auth.authorize(request);
@@ -182,6 +206,8 @@ export function createIntake({
   });
   return {
     handle: (request: Request, peer: string) => router.handle(app, request, peer),
+    retiring: store.retiring,
+    retireAddresses: (slug: string) => store.retireAddresses(slug),
     addressesChanged: () => loops.addressesChanged(),
     counts: store.counts,
     start(onFail: (error: unknown) => void) {

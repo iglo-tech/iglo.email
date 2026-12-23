@@ -93,6 +93,7 @@ function changed(list: number): Record<string, Record<string, unknown>> {
       "inbox.ses_topic_arns": ["arn:aws:sns:eu-west-1:123456789012:inbox"],
       "inbox.s3_bucket": "example-mail",
       "inbox.s3_prefix": "incoming/",
+      "inbox.s3_keep_days": 30,
       "inbox.s3_region": "eu-west-1",
       "inbox.s3_access_key": "AKIASYNTHETIC0000000",
       "inbox.s3_secret_key": "synthetic-inbox-secret",
@@ -181,6 +182,7 @@ test("inbox AWS settings mask the secret on a round trip and refuse invalid chan
     "inbox.s3_region": "wrong",
     "inbox.ses_topic_arns": ["invalid"],
     "inbox.s3_prefix": "../",
+    "inbox.s3_keep_days": -1,
   })) {
     const answer = await api(f, cookie, path, "PUT", { ...saved, [key]: value });
     expect(answer.status, key).toBe(400);

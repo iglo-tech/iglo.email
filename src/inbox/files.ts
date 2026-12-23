@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { lstat, mkdir, open, opendir, rename, rm } from "node:fs/promises";
-import { constants } from "node:fs";
+import { constants, lstatSync } from "node:fs";
 import { pipeline } from "node:stream";
 import { createZstdCompress } from "node:zlib";
 
@@ -16,6 +16,34 @@ async function syncDirectory(dir: string) {
 export interface StoredFile {
   name: string;
   sha256: string;
+}
+
+function fingerprint(path: string) {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return stat?.isFile() ? [stat.dev, stat.ino, stat.size, stat.ctimeNs].join(":") : null;
+}
+
+// Scope verified files to one intake attempt. Recheck the file synchronously after
+// any asynchronous reads, including reads of other recipients' copies.
+export class RawChecks {
+  private readonly verified = new Map<string, string>();
+  stored(path: string, hash: string) {
+    const stamp = fingerprint(path);
+    return stamp !== null && this.verified.get(path) === hash + ":" + stamp;
+  }
+  async verify(path: string, hash: string) {
+    const stamp = fingerprint(path);
+    if (!stamp) {
+      return;
+    }
+    const digest = new Bun.SHA256();
+    for await (const chunk of Bun.file(path).stream()) {
+      digest.update(chunk);
+    }
+    if (digest.digest("hex") === hash) {
+      this.verified.set(path, hash + ":" + stamp);
+    }
+  }
 }
 
 export class InboxFiles {
@@ -97,6 +125,16 @@ export class InboxFiles {
       await this.remove(name);
       throw error;
     }
+  }
+  rawCheck(name: string | null, hash: string | null, checks: RawChecks) {
+    if (!name || !hash) {
+      return { stored: false };
+    }
+    const path = this.path(name);
+    if (checks.stored(path, hash)) {
+      return { stored: true };
+    }
+    return { stored: false, verify: () => checks.verify(path, hash) };
   }
   exists(name: string) {
     return Bun.file(this.path(name)).exists();

@@ -3061,3 +3061,11 @@ Corrects the plan of [D208](#d208-business-inbox-11-mail-pwa-web-push-and-react-
   - *SQS between SNS and us.* It would keep the envelope through long outages, but adds a second AWS consumer path for a case the sweep already recovers.
   - *An app per project host with several subscriptions.* The owner would install and sign in once per project.
   - *`allow-same-origin` without scripts in the mail frame.* Simple sizing and working cookies, but one missed script would run in our origin.
+
+## D211. Temporary retention of delivered originals in S3 (owner, 2026-12-22)
+
+During rollout an intake bug could leave a durable but incomplete local message. Allow the instance operator to keep the SES original for a limited time and re-ingest it in place. The normal policy remains deletion after durable delivery. `inbox.s3_keep_days` defaults to 0. Start with 30 days for the first few weeks, then switch to 0 to release all retained originals.
+
+Use the current setting and the time of the final delivery commit. Counting from receipt would shorten recovery after an outage. A separate `kept` state lets the existing sweep recognize delivered mail and the existing deletion loop retry failures without treating retained originals as a backlog. Only an instance session can request repair. Permanent deletion removes the local copy and records a digest and time in its mailbox. This lets expiry and repair distinguish deletion from a project rollback that lost newer messages. **While retention is enabled, even Delete forever leaves the original in S3 until the keep period ends.**
+
+S3 lifecycle counts from object creation, including time spent waiting for delivery. Set it to 60 days for a 30-day keep period, allow for outages and investigate repeated seven-day warnings. The application has no lifecycle permission. See [inbound mail](16-inbox.md#4-ses-inbound).
