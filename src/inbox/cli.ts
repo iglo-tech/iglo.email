@@ -1,4 +1,4 @@
-import { validImapInclude, imapIncludes } from "@/inbox/imap-options";
+import { hostHasPort, validImapInclude, imapIncludes } from "@/inbox/imap-options";
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
@@ -28,6 +28,7 @@ function record(value: unknown): value is {
   uid?: unknown;
   data?: unknown;
   address?: unknown;
+  aliases?: unknown;
   code?: unknown;
 } {
   return !!value && typeof value === "object";
@@ -117,9 +118,9 @@ async function password() {
 
 export async function runInbox(args: Array<string>) {
   const usage = new Error(
-    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address or UUID> --host <host> --user <user> [--port 993] [--include " +
+    "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address, alias or UUID> --host <host> --user <user> [--port 993] [--include " +
       imapIncludes.join(",") +
-      "]\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Set IMAP_PASSWORD or enter it at the hidden prompt.",
+      "]\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Address and alias lookup also need inbox:get. Use a mailbox UUID to skip lookup. Set IMAP_PASSWORD or enter it at the hidden prompt.",
   );
   if (args.includes("--help")) {
     console.log(usage.message);
@@ -148,6 +149,11 @@ export async function runInbox(args: Array<string>) {
   const { url, mailbox, host, user, port } = values;
   if (!url || !mailbox || !host || !user || !URL.canParse(url)) {
     throw usage;
+  }
+  if (hostHasPort(host)) {
+    throw new Error(
+      "Use a host name or IP address for --host and supply the port separately with --port.",
+    );
   }
   const include = values.include?.split(",").map((s) => s.trim());
   if (include && !include.every(validImapInclude)) {
@@ -191,6 +197,11 @@ export async function runInbox(args: Array<string>) {
             : "Grant inbox:manage to the API user.",
         );
       }
+      if (response.status === 409 && path === "import/imap") {
+        throw new Error(
+          "An import is already running. Check progress with GET /api/inbox/import/jobs on this project.",
+        );
+      }
       if (response.status === 404 && path === "mailboxes") {
         throw new Error("Check the project URL and make sure the inbox is turned on.");
       }
@@ -213,8 +224,12 @@ export async function runInbox(args: Array<string>) {
   let uuid = mailbox;
   if (mailbox.includes("@")) {
     const boxes = await call("mailboxes");
+    const matches = (entry: unknown) => record(entry) && entry.address === mailbox.toLowerCase();
     const match: unknown = Array.isArray(boxes)
-      ? boxes.find((m: unknown) => record(m) && m.address === mailbox.toLowerCase())
+      ? boxes.find(
+          (m: unknown) =>
+            matches(m) || (record(m) && Array.isArray(m.aliases) && m.aliases.some(matches)),
+        )
       : null;
     if (!record(match) || typeof match.uuid !== "string") {
       throw new Error("Mailbox not found. Check --mailbox and the project URL.");
