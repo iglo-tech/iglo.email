@@ -4,6 +4,7 @@ import { must } from "@/invariant";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
+import { buildInbox } from "@/../scripts/inbox-build";
 
 const root = resolve(import.meta.dir, "..");
 const destination = join(root, "dist/assets");
@@ -40,6 +41,8 @@ if (!built.success) {
   throw new AggregateError(built.logs, "Browser asset build failed");
 }
 
+const inboxPackages = await buildInbox(join(destination, "inbox"));
+
 // Bundle project, vendored-source and npm licenses alongside executable assets.
 const packages = [
   "saxes",
@@ -62,6 +65,9 @@ const packages = [
   "@lezer/highlight",
   "chart.js",
   "squire-rte",
+  // Its stylesheet carries Tailwind's reset.
+  "tailwindcss",
+  ...inboxPackages,
 ].map((name) => ({ name, parent: root }));
 const seen = new Set<string>();
 const licenseDir = join(admin, "licenses");
@@ -80,6 +86,10 @@ await cp(
   join(root, "assets/licenses/unicode-17.0.0-3.0.txt"),
   join(licenseDir, "unicode-17.0.0-3.0.txt"),
 );
+// The inbox app is adapted from these two projects (D208).
+for (const name of ["agentic-inbox-Apache-2.0.txt", "mailflare-AGPL-3.0.txt"]) {
+  await cp(join(root, "assets/licenses", name), join(licenseDir, name));
+}
 for (let index = 0; index < packages.length; index++) {
   const { name, parent } = must(packages[index], "package");
   let base = parent;
@@ -139,6 +149,8 @@ const mime = new Map([
   [".png", "image/png"],
   [".woff2", "font/woff2"],
   [".txt", "text/plain; charset=utf-8"],
+  [".html", "text/html; charset=utf-8"],
+  [".webmanifest", "application/manifest+json"],
 ]);
 const paths = await files(destination);
 const version = createHash("sha256");

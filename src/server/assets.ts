@@ -8,7 +8,9 @@ export function assetResponse(path: string, method: string): Response | undefine
     ? "/public/static/"
     : path.startsWith("/admin/static/")
       ? "/admin/static/"
-      : undefined;
+      : path.startsWith("/inbox/static/")
+        ? "/inbox/static/"
+        : undefined;
   if (!prefix) {
     return undefined;
   }

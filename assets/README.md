@@ -48,3 +48,11 @@ builder and its distribution, view-specific domain entrypoints, custom
 appearance and update/restart UI are omitted: they are later, dropped, or owned
 by later domain tasks. The bundled editor and chart modules are reusable inputs;
 they do not imply those screens exist.
+
+## The inbox app
+
+`web/inbox/` is adapted from `cloudflare/agentic-inbox` at
+`48039bb6785af34e592c2966f87cde2b255c4c80` (Apache-2.0); its push and mobile
+patterns come from `hieunc229/mailflare` (AGPL-3.0). Adapted files say so in
+their header. Both licenses are in `licenses/` and embedded with the npm
+licenses. The icons in `web/inbox/icons/` are drawn from the iglo.email mark.
