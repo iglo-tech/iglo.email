@@ -51,6 +51,12 @@ function routingKeys(address: string) {
   );
 }
 
+function wantedCopy(row: Row, route: ReturnType<typeof routing>) {
+  const signed = row.source === "sns" ? new Set(route.envelope) : null;
+  return (copy: (typeof route.copies)[number]) =>
+    !signed || copy.served.some((address) => signed.has(address));
+}
+
 function yieldToServer() {
   return new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -220,47 +226,54 @@ export function intakeLoops(options: {
     let verdicts = storedVerdicts(row);
     let headers;
     let visible: Array<string> = [];
-    if (!expiry && row.source === "sweep") {
+    if (row.source === "sweep" && (!expiry || route.scanPending)) {
       const ses = sweepHeaders(raw);
       verdicts = ses.verdicts;
-      if (!route.remaining.length) {
+      if (repair || !route.remaining.length) {
         headers = await options.parser.run(false, () => parseRoutingHeaders(ses.headers, clock));
         if (headers.failed || !headers.visibleRecipients) {
           return null;
         }
         route.envelope = ses.recipients;
-        route.remaining = ses.recipients;
+        route.remaining = [...new Set([...route.remaining, ...ses.recipients])];
         visible = headers.visibleRecipients.filter((address) => !served.has(address));
       }
     }
-    const required = repair ? route.envelope : route.remaining;
+    const required = route.remaining.filter((address) => !served.has(address));
     const { sweptAt } = route;
     const review = new Set(route.review);
     const approved = new Set(manual ? route.review : []);
     const single = required.length + visible.length === 1 ? (required[0] ?? visible[0]) : undefined;
     const { groups, remaining } = await groupRecipients(
       check,
-      expiry ? [] : required.filter((a) => !served.has(a)),
+      required,
       visible,
       review,
       approved,
-      sweptAt && !expiry ? ownershipReview(row.received_at, sweptAt, single) : null,
+      sweptAt && (required.length || visible.length)
+        ? ownershipReview(row.received_at, sweptAt, single)
+        : null,
     );
     route.review = [...review];
-    route.remaining = repair ? [] : remaining;
+    route.remaining = remaining;
+    if (repair && (remaining.length || route.scanPending)) {
+      check();
+      route.scanPending = false;
+      store.saveRepairProgress(row, route);
+    }
     const copies = new Map(route.copies.map((copy) => [copy.mailbox, copy]));
-    const signed = row.source === "sns" ? new Set(route.envelope) : null;
     const mailboxes = new Set(groups.keys());
     if (repair) {
+      const wanted = wantedCopy(row, route);
       for (const copy of route.copies) {
-        if (!signed || copy.served.some((address) => signed.has(address))) {
+        if (wanted(copy)) {
           mailboxes.add(copy.mailbox);
         } else {
           repair.record("skipped", "Outside the signed envelope.");
         }
       }
     }
-    const failedCopies = new Set<string>();
+    let failed = false;
     for (const mailbox of mailboxes) {
       await yieldToServer();
       check();
@@ -274,7 +287,7 @@ export function intakeLoops(options: {
         continue;
       }
       if (!project || (group && target?.mailbox !== mailbox)) {
-        failedCopies.add(mailbox);
+        failed = true;
         repair?.record("failed", project ? "Recipient changed." : "Project unavailable.");
         continue;
       }
@@ -338,12 +351,12 @@ export function intakeLoops(options: {
             copy.message = message;
             delete copy.repairFailed;
             if (!group) {
-              store.repaired(row, route);
+              store.saveRepairProgress(row, route);
             }
           }
         } catch {
           check();
-          failedCopies.add(mailbox);
+          failed = true;
           repair?.record(
             "failed",
             "Could not commit the mailbox copy. Check project holds and storage.",
@@ -365,15 +378,15 @@ export function intakeLoops(options: {
           regroup = true;
         }
       }
+      route.remaining = route.remaining.filter((address) => !served.has(address));
       if (repair) {
         check();
-        store.repaired(row, route);
+        store.saveRepairProgress(row, route);
         if (regroup) {
           repair.record("failed", "Recipient changed.");
         }
         continue;
       }
-      route.remaining = route.remaining.filter((address) => !served.has(address));
       route.hash = digest;
       const notification = push ? { slug: project.slug, push } : null;
       if (!store.record(row, route, notification, regroup, keepDays() > 0, verdicts)) {
@@ -382,20 +395,14 @@ export function intakeLoops(options: {
     }
     if (repair) {
       check();
-      if (review.size && headers) {
-        // A replay key can still exist when repairing its underlying files failed.
-        for (const mailbox of failedCopies) {
-          const copy = copies.get(mailbox);
-          if (copy) {
-            copy.repairFailed = true;
-          }
-        }
-        route.remaining = remaining.filter((address) => !served.has(address));
+      if (review.size || (!failed && route.remaining.length)) {
+        headers ??= await readHeaders(raw);
+        check();
         store.hold(row, route, headers.from, headers.subject, false, repair);
       }
       return true;
     }
-    if (failedCopies.size) {
+    if (failed) {
       throw new Error("Delivery incomplete");
     }
     if (route.remaining.length || !route.copies.length) {
@@ -433,17 +440,20 @@ export function intakeLoops(options: {
       return false;
     }
     const route = routing(row);
-    if (!route.hash || !route.copies.length || route.remaining.length) {
+    if (!route.hash || !route.copies.length) {
       throw new Error("Incomplete delivery record");
+    }
+    if (route.remaining.length || route.scanPending) {
+      return true;
     }
     const served = new Set(route.copies.flatMap((copy) => copy.served));
     if (route.envelope.some((a) => !served.has(a))) {
       throw new Error("Unserved envelope recipient");
     }
-    const envelope = row.source === "sns" ? new Set(route.envelope) : null;
+    const wanted = wantedCopy(row, route);
     const live = projects();
     for (const copy of route.copies) {
-      if (envelope && !copy.served.some((a) => envelope.has(a))) {
+      if (!wanted(copy)) {
         continue;
       }
       const project = live.find((p) => p.slug === copy.project);
@@ -464,12 +474,31 @@ export function intakeLoops(options: {
   async function repairCopies(row: Row) {
     const report = new Repair();
     const version = configuration;
-    const { copies } = routing(row);
-    if (copies.length && copies.every((copy) => options.projectDeleted(copy.project))) {
+    const route = routing(row);
+    const { copies } = route;
+    if (
+      !route.remaining.length &&
+      !route.scanPending &&
+      copies.length &&
+      copies.every((copy) => options.projectDeleted(copy.project))
+    ) {
       for (const _copy of copies) {
         report.record("skipped", "Project deleted.");
       }
       return report;
+    }
+    if (row.repair === "queued") {
+      // A replay key alone cannot prove that the file a repair was asked to replace is intact.
+      const wanted = wantedCopy(row, route);
+      for (const copy of copies) {
+        if (wanted(copy)) {
+          copy.repairFailed = true;
+        }
+      }
+      if (row.source === "sweep") {
+        route.scanPending = true;
+      }
+      store.saveRepairProgress(row, route);
     }
     let reason = "Could not read the original from S3. Check the connection.";
     try {
@@ -550,9 +579,10 @@ export function intakeLoops(options: {
               `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
             );
           }
-          store.retry(finished);
+          store.retry(finished, false, "repair");
           return false;
         }
+        store.recovered(finished, report);
       }
       try {
         await transport(row).remove(row.object_key);

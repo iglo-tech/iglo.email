@@ -30,6 +30,7 @@ export interface Row {
 }
 interface Routing {
   sweptAt: string | null;
+  scanPending: boolean;
   review: Array<string>;
   remaining: Array<string>;
   envelope: Array<string>;
@@ -80,6 +81,7 @@ export function routing(row: Row): Routing {
   }
   return {
     sweptAt: value.sweptAt,
+    scanPending: "scanPending" in value && value.scanPending === true,
     review: "review" in value && strings(value.review) ? value.review : [],
     copies: value.copies,
     envelope: value.envelope,
@@ -91,6 +93,7 @@ function signedEnvelope(route: Routing, addresses: Array<string>) {
   const served = new Set(route.copies.flatMap((copy) => copy.served));
   route.remaining = addresses.filter((address) => !served.has(address));
   route.envelope = addresses;
+  route.scanPending = false;
   const wanted = new Set(route.remaining);
   route.review = route.review.filter((a) => wanted.has(a));
 }
@@ -141,6 +144,19 @@ function failedRepairReasons(repair: string) {
     : null;
 }
 
+function waitingReason(error: string) {
+  switch (error) {
+    case "encrypted":
+      return encryptionHint;
+    case "headerless":
+      return noHeaders;
+    case "repair":
+      return "Mailbox repair failed. Check project holds, storage and S3 access. Retrying.";
+    default:
+      return error || "Waiting for delivery";
+  }
+}
+
 export function intakeStore(
   { db, clock }: Pick<App, "db" | "clock">,
   attention: (line: string) => void,
@@ -150,15 +166,15 @@ export function intakeStore(
   // A draining project has already left routing but can still be registered.
   const retiring = new Map<string, Array<{ digest: string; changed: string }>>();
   const cutoff = () => new Date(clock.now().getTime() - 10 * minute).toISOString();
-  const waiting =
-    "(state='failed' OR (state='pending' AND (received_at<=? OR error<>'' OR attempts>1)))";
+  const waiting = `(state='failed' OR (state='delivered' AND error='repair')
+    OR (state='pending' AND (received_at<=? OR error<>'' OR attempts>1)))`;
   const counts = () => {
     const row = db
       .query<{ waiting: bigint; unrouted: bigint; kept: bigint }, [string]>(`
       SELECT count(*) FILTER (WHERE ${waiting}) AS waiting,
         count(*) FILTER (WHERE state='unrouted') AS unrouted,
         (SELECT count(*) FROM inbox_intake WHERE state='kept') AS kept
-      FROM inbox_intake WHERE state IN ('pending','unrouted','failed')`)
+      FROM inbox_intake WHERE state IN ('pending','unrouted','failed','delivered')`)
       .get(cutoff());
     return {
       kept: Number(row?.kept ?? 0),
@@ -390,8 +406,11 @@ export function intakeStore(
           signedEnvelope(route, signed.envelope);
         }
         const kept = (keep || row.repair === "queued") && !route.remaining.length;
+        // Releasing the held recipients can leave an earlier mailbox repair unfinished.
+        const resumeRepair = kept && !!failedRepairReasons(row.repair);
         db.run(
           `UPDATE inbox_intake SET recipients_json=?,state=?,updated_at=?,error='',
+            repair=CASE WHEN ? THEN 'queued' ELSE repair END,
             verdicts_json=CASE WHEN ? THEN ? ELSE verdicts_json END,
             attempts=CASE WHEN ? THEN 0 ELSE attempts END,
             lease_until=CASE WHEN ? THEN NULL ELSE lease_until END WHERE id=?`,
@@ -399,6 +418,7 @@ export function intakeStore(
             JSON.stringify(route),
             route.remaining.length ? "pending" : kept ? "kept" : "delivered",
             now.toISOString(),
+            resumeRepair,
             current,
             JSON.stringify(verdicts),
             kept,
@@ -507,7 +527,7 @@ export function intakeStore(
         .all();
       for (const row of interrupted) {
         attention(`SES ${row.ses_id} was interrupted. Retrying after backoff.`);
-        retry(row);
+        retry(row, false, row.error === "repair" ? "repair" : "Retrying");
       }
     },
     addressesChanged() {
@@ -522,12 +542,7 @@ export function intakeStore(
           id: Number(row.id),
           ses_id: row.ses_id,
           received_at: row.received_at,
-          reason:
-            row.error === "encrypted"
-              ? encryptionHint
-              : row.error === "headerless"
-                ? noHeaders
-                : row.error || "Waiting for delivery",
+          reason: waitingReason(row.error),
           delete_from_s3: row.error === "headerless",
           dismiss_label: row.error === "headerless" ? "Delete original from S3" : "Dismiss",
         }));
@@ -594,6 +609,7 @@ export function intakeStore(
       route.envelope = route.envelope.filter((address) => !discarded.has(address));
       route.remaining = [];
       route.review = [];
+      route.scanPending = false;
       return db.run(
         `UPDATE inbox_intake SET state='delivered',discarded=1,repair='',recipients_json=?,attempts=0,lease_until=NULL,next_attempt_at=?,updated_at=?
         WHERE state='unrouted' AND id=? AND (lease_until IS NULL OR lease_until<=?)`,
@@ -638,15 +654,22 @@ export function intakeStore(
         attention(`SES ${row.ses_id} repair failed. ${result.reasons.join(" ")}`);
       }
     },
-    repaired(row: Row, route: Routing) {
+    recovered(row: Row, result: RepairReport) {
+      if (row.state === "kept" && failedRepairReasons(row.repair)) {
+        db.run("UPDATE inbox_intake SET repair=? WHERE id=?", [repairResult(result), row.id]);
+      }
+    },
+    saveRepairProgress(row: Row, route: Routing) {
+      const recipients = JSON.stringify(route);
       if (
         !db.run(
           "UPDATE inbox_intake SET recipients_json=? WHERE id=? AND state IN ('delivered','kept') AND source=?",
-          [JSON.stringify(route), row.id, row.source],
+          [recipients, row.id, row.source],
         ).changes
       ) {
         throw new Error("Intake changed during repair");
       }
+      row.recipients_json = recipients;
     },
     swept() {
       db.run("DELETE FROM inbox_sweep_failure");

@@ -1,0 +1,299 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { projectDirectory } from "@/projects/layout";
+import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
+import { fixture, minute, message, team, unknown, unrouted } from "@/test/intake/fixture";
+import { readJson } from "@/test/read-body";
+
+let f: Awaited<ReturnType<typeof fixture>>;
+const kept = "/api/instance/inbox/kept";
+const expiry = 31 * 1440 * minute;
+const raw = message("notice", "Cc: " + unknown + "\r\n");
+const remove = "DELETE inbound/notice";
+
+beforeEach(async () => {
+  f = await fixture(false);
+  await f.set("s3_keep_days", 30);
+});
+afterEach(() => f.close());
+
+function files(slug: string) {
+  return join(projectDirectory(f.live.dataDir, slug), "inbox");
+}
+
+function copyCount(slug: string) {
+  return f.live.instance
+    .inboxes()
+    .find((p) => p.slug === slug)!
+    .unread(0).unread;
+}
+
+async function records() {
+  return (
+    await readJson<{ data: Array<{ repair: { status: string } | null }> }>(
+      await f.call("GET", kept),
+    )
+  ).data;
+}
+
+async function start(signed = false) {
+  f.s3.put("notice", raw, signed ? 0 : 80);
+  await f.set("enabled", true);
+  if (signed) {
+    expect(await f.notify("notice")).toBe(200);
+  }
+  await f.wait(async () => (await records()).length === 1);
+  expect(copyCount("main")).toBe(1);
+  f.clock.advance(minute);
+}
+
+async function expectRepairFailure() {
+  expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+  await f.wait(async () => (await records())[0]?.repair?.status === "failed");
+  expect(await f.live.logs()).toContain("SES notice repair failed");
+  expect(await f.list()).toEqual([]);
+}
+
+async function hold(slug: string) {
+  await f.restart(() => {
+    const store = f.project(slug);
+    placeRestoreHold(store.db, f.clock.now().toISOString());
+    store.db.close();
+  });
+}
+
+async function release(slug: string) {
+  await f.restart(() => {
+    const store = f.project(slug);
+    releaseRestoreHold(store.db, holdRecord(store.db)!, f.clock.now().toISOString());
+    store.db.close();
+  });
+}
+
+async function failRepair(slug: string) {
+  await hold(slug);
+  await expectRepairFailure();
+  await release(slug);
+  f.s3.calls.length = 0;
+}
+
+async function removeRaw() {
+  const store = f.project();
+  await store.files.discard(readdirSync(files("main")));
+  store.db.close();
+  expect(readdirSync(files("main"))).toEqual([]);
+}
+
+function watchDelete(slug: string) {
+  let atDelete: { copies: number; files: number } | undefined;
+  f.s3.onDelete = () => {
+    const store = f.project(slug);
+    atDelete = { copies: store.unread(0).unread, files: readdirSync(files(slug)).length };
+    store.db.close();
+  };
+  return async () => {
+    await f.wait(() => !f.s3.has("notice"));
+    expect(atDelete).toEqual({ copies: 1, files: 1 });
+    const store = f.project(slug);
+    try {
+      const thread = store.unread(1).threads[0]!;
+      const copy = store.thread(thread.uuid)!.messages[0]!;
+      expect(await new Response(store.raw(copy.uuid)).text()).toBe(raw);
+    } finally {
+      store.db.close();
+    }
+  };
+}
+
+for (const path of ["expiry", "zero retention", "discard", "startup sweep"]) {
+  test(
+    path + " cannot delete a failed repair with a replay key but no raw file",
+    async () => {
+      await start(path === "expiry" || path === "zero retention");
+      await removeRaw();
+      await failRepair("main");
+      const check = watchDelete("main");
+      if (path === "expiry") {
+        f.clock.advance(expiry);
+      } else if (path === "zero retention") {
+        await f.set("s3_keep_days", 0);
+      } else if (path === "discard") {
+        expect(await f.notify("notice", [team, unknown])).toBe(200);
+        await f.wait(async () => (await f.list()).length === 1);
+        expect((await f.call("DELETE", unrouted + "/" + (await f.list())[0]!.id)).status).toBe(204);
+      } else {
+        await f.restart(() => f.clock.advance(expiry));
+        await f.wait(() => f.s3.calls.includes("list"));
+      }
+      await check();
+    },
+    30_000,
+  );
+}
+
+const boxes = (slug: string) => "/api/instance/inbox/projects/" + slug + "/mailboxes";
+
+async function failNewCc() {
+  await start();
+  const response = await f.call("POST", boxes("alpha"), { address: unknown });
+  expect(response.status).toBe(200);
+  const { data } = await readJson<{ data: { uuid: string } }>(response);
+  await failRepair("alpha");
+  expect(copyCount("alpha")).toBe(0);
+  return boxes("alpha") + "/" + data.uuid;
+}
+
+test("expiry retries a failed new Cc without another repair or a copy record", async () => {
+  await failNewCc();
+  const check = watchDelete("alpha");
+  f.clock.advance(expiry);
+  await check();
+  expect(copyCount("main")).toBe(1);
+});
+
+test("expiry holds a failed new Cc if it now belongs to another project", async () => {
+  const path = await failNewCc();
+  f.clock.advance(minute);
+  expect((await f.call("DELETE", path + "?delete_mail=true")).status).toBe(204);
+  expect((await f.call("POST", boxes("main"), { address: unknown })).status).toBe(200);
+  await f.set("s3_keep_days", 0);
+  await f.wait(async () => !f.s3.has("notice") || (await f.list()).length === 1);
+  expect(f.s3.calls).not.toContain(remove);
+  expect((await f.list())[0]).toMatchObject({
+    recipients: [unknown],
+    reason: expect.stringContaining("ownership changed"),
+  });
+  expect(copyCount("main")).toBe(1);
+});
+
+test("a permanent deletion after a failed repair settles it without reading S3 again", async () => {
+  await start(true);
+  await failRepair("main");
+  const thread = f.live.instance
+    .inboxes()
+    .find((p) => p.slug === "main")!
+    .unread(1).threads[0]!.uuid;
+  const threads = "/api/instance/inbox/projects/main/threads";
+  expect((await f.call("PATCH", threads, { uuids: [thread], folder: "trash" })).status).toBe(200);
+  expect((await f.call("DELETE", threads, { uuids: [thread] })).status).toBe(200);
+  f.clock.advance(expiry);
+  await f.wait(() => !f.s3.has("notice"));
+  expect(f.s3.calls).not.toContain("GET inbound/notice");
+  expect(copyCount("main")).toBe(0);
+});
+
+test("a failed S3 read during repair still protects a damaged file at expiry", async () => {
+  await start(true);
+  const dir = files("main");
+  writeFileSync(join(dir, readdirSync(dir)[0]!), "broken");
+  f.s3.errors.set("GET inbound/notice", "AccessDenied");
+  await expectRepairFailure();
+  f.s3.errors.clear();
+  const check = watchDelete("main");
+  f.clock.advance(expiry);
+  await check();
+});
+
+test("the first successful read after a failed sweep repair still checks a newly local Cc", async () => {
+  await start();
+  expect((await f.call("POST", boxes("alpha"), { address: unknown })).status).toBe(200);
+  f.s3.errors.set("GET inbound/notice", "AccessDenied");
+  await expectRepairFailure();
+  f.s3.errors.clear();
+  const check = watchDelete("alpha");
+  await f.set("s3_keep_days", 0);
+  await check();
+});
+
+test("expiry backs off while a failed Cc is still held and never drops the recipient", async () => {
+  await start();
+  expect((await f.call("POST", boxes("alpha"), { address: unknown })).status).toBe(200);
+  await hold("alpha");
+  await expectRepairFailure();
+  await f.set("s3_keep_days", 0);
+  await f.wait(async () => !f.s3.has("notice") || (await f.live.logs()).includes("stays in S3"));
+  expect(f.s3.calls).not.toContain(remove);
+  const check = watchDelete("alpha");
+  await release("alpha");
+  f.clock.advance(2 * minute);
+  await check();
+});
+
+async function movedCcWithFailedCopy() {
+  await start();
+  await removeRaw();
+  const response = await f.call("POST", boxes("alpha"), { address: unknown });
+  const { data } = await readJson<{ data: { uuid: string } }>(response);
+  expect(
+    (await f.call("DELETE", boxes("alpha") + "/" + data.uuid + "?delete_mail=true")).status,
+  ).toBe(204);
+  expect((await f.call("POST", boxes("alpha"), { address: unknown })).status).toBe(200);
+  await hold("main");
+  expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+  await f.wait(async () => !!(await f.list())[0]?.reason);
+  const [held] = await f.list();
+  expect(held?.reason).toContain("repair failed");
+  return unrouted + "/" + held!.id;
+}
+
+async function waiting() {
+  const { data } = await readJson<{ data: Array<{ ses_id: string; reason: string }> }>(
+    await f.call("GET", "/api/instance/inbox/waiting"),
+  );
+  expect(await (await f.call("GET", "/api/instance/inbox/summary")).json()).toMatchObject({
+    data: { waiting: data.length, unrouted: 0 },
+  });
+  return data;
+}
+
+for (const action of ["discard", "retry at zero"]) {
+  test(action + " shows the failed copy in waiting until recovery commits", async () => {
+    const path = await movedCcWithFailedCopy();
+    if (action === "discard") {
+      expect((await f.call("DELETE", path)).status).toBe(204);
+    } else {
+      await f.set("s3_keep_days", 0);
+      await f.wait(async () => (await f.list()).length === 1);
+      expect((await f.call("POST", path)).status).toBe(200);
+    }
+    await f.wait(async () => (await f.live.logs()).includes("stays in S3"));
+    expect(await waiting()).toMatchObject([
+      { ses_id: "notice", reason: expect.stringContaining("repair failed") },
+    ]);
+    expect(f.s3.calls).not.toContain(remove);
+    const check = watchDelete("main");
+    await release("main");
+    await check();
+    expect(await waiting()).toEqual([]);
+    expect(copyCount("alpha")).toBe(action === "discard" ? 0 : 1);
+  });
+}
+
+test("releasing a held recipient with retention refreshes the failed repair result", async () => {
+  const path = await movedCcWithFailedCopy();
+  await release("main");
+  await f.wait(async () => (await f.list()).length === 1);
+  expect((await f.call("POST", path)).status).toBe(200);
+  await f.wait(async () => (await records())[0]?.repair?.status !== "queued");
+  expect((await records())[0]?.repair).toMatchObject({ status: "complete", failed: 0 });
+  expect(f.s3.has("notice")).toBe(true);
+  expect(copyCount("alpha")).toBe(1);
+  expect(readdirSync(files("main"))).toHaveLength(1);
+});
+
+test("successful recovery clears the failure even if deleting the original fails", async () => {
+  await start(true);
+  await removeRaw();
+  await failRepair("main");
+  f.s3.errors.set(remove, "AccessDenied");
+  await f.set("s3_keep_days", 0);
+  await f.wait(async () => (await f.live.logs()).includes("s3:DeleteObject"));
+  expect((await records())[0]?.repair).toMatchObject({
+    status: "complete",
+    failed: 0,
+    repaired: 1,
+  });
+  expect(await waiting()).toEqual([]);
+  expect(f.s3.has("notice")).toBe(true);
+});
