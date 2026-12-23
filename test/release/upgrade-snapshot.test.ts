@@ -46,6 +46,9 @@ test("every operation is read, or the crawl fails", async () => {
   expect(await failure(crawl(page, { [lists]: { results: [{ id: 7 }], total: 2 } }))).toContain(
     "rows read",
   );
+  const off = { "/api/inbox/threads/{uuid}": [{ name: "uuid", in: "path", required: true }] };
+  expect(await crawl(off, {})).toEqual({ "/api/inbox/threads/1": "no" });
+  expect(await failure(crawl(off, { "/api/inbox/threads/1": {} }))).toContain("200 !== 404");
   const unknown = { "/api/new": [{ name: "kind", in: "query", required: true }] };
   expect(await failure(crawl(unknown, {}))).toContain("no value for the required kind");
 });

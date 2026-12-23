@@ -19,6 +19,8 @@ const LIVE: Record<string, string> = {
   "/api/users/{id}/twofa/totp": "a new secret for each request",
   "/api/sending/capacity": "a forecast from the current time",
 };
+/** Operations of modules the check leaves off, by path prefix: each must answer 404. */
+const OFF: Record<string, string> = { "/api/inbox/": "the inbox is off until it is configured" };
 /** Every use of an account moves these. */
 const TIMES = new Set(["loggedin_at"]);
 /** The one report without dates to ask for: its week ends at the request. */
@@ -140,16 +142,20 @@ export async function snapshot(
     }
     return search.size ? `?${search}` : "";
   };
-  const read = async (path: string) => {
+  const read = async (path: string, expected = 200) => {
     const response = await get(path);
     const text = await response.text();
-    equal(response.status, 200, `${path}: ${text}`);
+    equal(response.status, expected, `${path}: ${text}`);
     const answer = parse(text, path === WEEK ? WINDOW : TIMES);
     answers[path] = answer;
     return rowsIn(answer, path);
   };
   // The collections first: the other paths name their rows.
   for (const [path, parameters] of paths.toSorted(([a], [b]) => deep(a) - deep(b))) {
+    if (Object.keys(OFF).some((prefix) => path.startsWith(prefix))) {
+      await read(path.replaceAll(/\{\w+\}/g, "1"), 404);
+      continue;
+    }
     const name = /\{(\w+)\}/.exec(path)?.[1];
     if (!name) {
       ids.set(path, idsIn(await read(path + query(path, parameters))));
