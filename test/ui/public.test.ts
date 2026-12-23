@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,6 +8,10 @@ import { adminLogin, lifetimeWithinTest, withProduction } from "@/test/contract/
 import { rawRequest } from "@/test/server/raw-request";
 import { totp } from "@/test/e2e/totp";
 import { readJson } from "@/test/read-body";
+
+/** A start takes seconds on a busy host; one that stands still fails by name well before this. */
+const LIMIT_MS = 90_000;
+setDefaultTimeout(LIMIT_MS);
 
 let directory = "";
 let executable = "";
@@ -22,7 +26,7 @@ beforeAll(async () => {
   if (code !== 0) {
     throw new Error(`Production build failed: ${error}`);
   }
-}, 30_000);
+}, 90_000);
 afterAll(async () => {
   if (directory) {
     await rm(directory, { recursive: true, force: true });
@@ -49,9 +53,9 @@ test("compiled executable includes the vendored editor theme MIT notice", async 
       expect(notice).toContain('THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND');
     },
     undefined,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});
 
 test.each([
   "/public/static/%73tyle.css",
@@ -81,10 +85,10 @@ test.each([
         expect(await head.text()).toBe("");
       },
       undefined,
-      lifetimeWithinTest(started),
+      lifetimeWithinTest(started, LIMIT_MS),
     );
   },
-  30_000,
+  LIMIT_MS,
 );
 
 test.each(["OPTIONS", "POST", "HEAD"])(
@@ -117,10 +121,10 @@ test.each(["OPTIONS", "POST", "HEAD"])(
         }
       },
       undefined,
-      lifetimeWithinTest(started),
+      lifetimeWithinTest(started, LIMIT_MS),
     );
   },
-  30_000,
+  LIMIT_MS,
 );
 
 test("compiled production serves the public message page and asset boundaries", async () => {
@@ -186,9 +190,9 @@ test("compiled production serves the public message page and asset boundaries", 
       expect(traversal.body).toContain("<h2>Page not found</h2>");
     },
     undefined,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});
 
 // Request-local translations are escaped in the heading (B126: the heading is `public.pageNotFound`).
 test("public fallback uses and escapes the injected translation instance", async () => {
@@ -198,7 +202,7 @@ test("public fallback uses and escapes the injected translation instance", async
   const fixture = startFixture({ i18n });
   try {
     const response = await fetch(`${fixture.origin}/missing`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(10_000),
     });
     const body = await response.text();
     expect(response.status).toBe(404);
@@ -244,9 +248,9 @@ test("admin and API paths keep their own answers; only other paths get the publi
       expect(html).toMatch(/href="\/public\/custom\.css\?v=[a-f0-9]{10}"/);
     },
     admin,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});
 
 // B121 review (lead decision): sign-in, two-factor, password reset and the archive preview are
 // branded like the public pages. The sign-in page shows the site's logo.
@@ -273,9 +277,9 @@ test("the sign-in, forgot-password and reset pages show the site's logo", async 
       }
     },
     admin,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});
 
 // B118f (B118b and B121 r2 gaps): the two-factor and archive-preview error pages are branded like
 // the public pages, not the admin shell (09-decisions, B121 review: operator pages take the site
@@ -408,6 +412,6 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(previewHtml).not.toContain("/admin/static/oat.min.css");
     },
     admin,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});

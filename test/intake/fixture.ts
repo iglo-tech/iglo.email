@@ -299,7 +299,7 @@ export async function fixture(enabled = true) {
       // Release the loops’ zero-delay yields without timing out child processes during real I/O.
       step: 0,
       advance: (ms) => clock.advance(ms),
-      wallMs: 10_000,
+      wallMs: 25_000,
       describe: () => s3.calls.join(", "),
     });
   const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);

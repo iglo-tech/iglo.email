@@ -255,8 +255,8 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
         stallMs: 30_000,
       });
       // A delete that S3 leaves unanswered is given up and tried again later, after other messages.
-      const earlier = f.deletions.filter(({ key }) => key !== subject);
-      expect(earlier.map(({ answered }) => answered)).toEqual(earlier.map(() => true));
+      const unanswered = f.deletions.filter(({ key, answered }) => key !== subject && !answered);
+      expect(unanswered.map(({ key }) => key)).toEqual([]);
       const { messages } = await read(must(await found(), subject), "main");
       return must(messages[0], subject).uuid;
     };
@@ -278,11 +278,10 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
         stallMs: 30_000,
       });
     await pushes(1);
-    const [thread] = await threads("shop");
-    const { uuid } = must(thread, "thread");
-    expect(thread).toMatchObject({ subject: "Opening hours", unread_count: 1, message_count: 1 });
-    expect(await threads("shop")).toHaveLength(1);
     expect(await threads("main")).toEqual([]);
+    const inShop = await threads("shop");
+    expect(inShop).toMatchObject([{ subject: "Opening hours", unread_count: 1, message_count: 1 }]);
+    const { uuid } = must(inShop[0], "thread");
     const [received] = (await read(uuid)).messages;
     expect(received).toMatchObject({ direction: "inbound", sender_check: "verified" });
     expect(await shown("shop", must(received, "message").uuid)).toContain(

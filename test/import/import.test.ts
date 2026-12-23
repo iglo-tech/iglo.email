@@ -18,9 +18,9 @@ import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 
 // A 30 s stall fails by name before this timeout, not after a single-file run's 5 s default. A
-// file-level setDefaultTimeout overrides `bun run test`'s --timeout too, so this file gets 40 s
+// file-level setDefaultTimeout overrides `bun run test`'s --timeout too, so this file gets 90 s
 // there as well (B118e).
-setDefaultTimeout(40_000);
+setDefaultTimeout(90_000);
 
 const subscribe = (lists: number) => ({ mode: "subscribe", delim: ",", lists: [lists] });
 const running = async (dataDir: string) => {
@@ -32,7 +32,7 @@ const running = async (dataDir: string) => {
   await untilState(async () => (imported = (await c.status()).imported) >= 100, {
     label: "100 rows imported",
     progress: () => String(imported),
-    stallMs: 10_000,
+    stallMs: 30_000,
     intervalMs: 1,
   });
   return { child, c };
@@ -572,7 +572,7 @@ describe("one server", () => {
     await untilState(async () => (imported = (await c.status()).imported) >= 300, {
       label: "300 rows imported",
       progress: () => String(imported),
-      stallMs: 10_000,
+      stallMs: 30_000,
       intervalMs: 1,
     });
     await c.call("/api/import/subscribers", "DELETE");

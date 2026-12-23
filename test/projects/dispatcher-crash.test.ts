@@ -37,6 +37,8 @@ const RATE = 1;
  */
 const LIMIT_MS = 180_000;
 const STALL_MS = 20_000;
+/** The 20 logins at once each check a password at its production cost. */
+const ANSWER_MS = 60_000;
 /** Granted, claimed and not started at most: the horizon's slots at RATE. */
 const HORIZON_SLOTS = 2 * RATE;
 const hosts = Array.from({ length: PROJECTS }, (_, i) =>
@@ -70,9 +72,9 @@ beforeAll(async () => {
   );
   const first = await startInstance(prepared.executable, template, admin);
   try {
-    const instance = await instanceClient(`http://127.0.0.1:${first.port}`, admin);
-    await instance.useSink(sink.port, { max_conns: 2 });
-    await instance.put("messaging.max_send_rate", RATE);
+    const instance = await instanceSettings(first.port);
+    await answered("sink settings", instance.useSink(sink.port, { max_conns: 2 }));
+    await answered("send rate", instance.put("messaging.max_send_rate", RATE));
     await addReaders(first.port);
   } catch (error) {
     await first.stop();
@@ -96,22 +98,46 @@ async function json<T>(response: Response, what: string): Promise<T> {
   return (await readJson<{ data: T }>(response)).data;
 }
 
+/** The answer to `asked`, or an error that names it: one that failed, or one that never came. */
+async function answered<T>(what: string, asked: Promise<T>): Promise<T> {
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => late.reject(new Error(`${what}: no answer within ${ANSWER_MS} ms`)),
+    ANSWER_MS,
+  );
+  const named = asked.catch((error: unknown) => {
+    throw new Error(`${what}: ${String(error)}`, { cause: error });
+  });
+  try {
+    return await Promise.race([named, late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** A project call under an admin session on its host. */
 async function call(port: number, host: string, session: Session, path: string, body?: unknown) {
-  return request(port, host, path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: sessionHeaders(session),
-    signal: AbortSignal.timeout(STALL_MS),
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }).catch((error: unknown) => {
-    throw new Error(`${path} on ${host}: no answer within ${STALL_MS} ms`, { cause: error });
-  });
+  return answered(
+    `${path} on ${host}`,
+    request(port, host, path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: sessionHeaders(session),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
+  );
 }
 
 /** One admin session on each project's host. */
 async function logInAll(port: number) {
-  const sessions = await Promise.all(hosts.map((host) => logIn(port, host, admin)));
+  const sessions = await Promise.all(
+    hosts.map((host) => answered(`login on ${host}`, logIn(port, host, admin))),
+  );
   return new Map(hosts.map((host, p) => [host, must(sessions[p], `session on ${host}`)]));
+}
+
+/** The instance settings under the admin's session. */
+function instanceSettings(port: number) {
+  return answered("instance login", instanceClient(`http://127.0.0.1:${port}`, admin));
 }
 
 /** In each project, a list of ROWS confirmed readers. */
@@ -215,8 +241,8 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     const unknown = recovered.filter((row) => row.status === "unknown");
     // Unknown and never received: claimed, and not started, when the process stopped.
     const neverStarted = unknown.filter((row) => !receivedBefore.has(row.to_email));
-    const lifted = await instanceClient(`http://127.0.0.1:${second.port}`, admin);
-    await lifted.put("messaging.max_send_rate", 0);
+    const lifted = await instanceSettings(second.port);
+    await answered("send rate", lifted.put("messaging.max_send_rate", 0));
     const expected = PROJECTS * ROWS - unknown.length;
     await untilState(
       async () =>

@@ -5,12 +5,13 @@ import { expect, test } from "bun:test";
 import { createMarkdownBudget, markdownOutputBound, renderMarkdown } from "@/templates/markdown";
 import { families, source } from "@/test/templates/measure-markdown";
 import { asBody } from "@/test/read-body";
+import { cpuMs } from "@/test/cpu-time";
 
 test.each(Object.keys(families))(
   "the %s family at 128 KiB renders or is refused within a second",
   (family) => {
     const body = source(family, 128 * 1024);
-    const started = performance.now();
+    const started = process.cpuUsage();
     let refused: string | null = null;
     try {
       renderMarkdown(
@@ -20,7 +21,7 @@ test.each(Object.keys(families))(
     } catch (error) {
       refused = asBody<Error>(error).message;
     }
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(cpuMs(started)).toBeLessThan(1000);
     if (refused !== null) {
       expect(refused).toBe("Markdown output limit");
     }

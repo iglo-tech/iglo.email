@@ -8,6 +8,7 @@ import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { runnerFixture } from "@/test/campaigns/runner/fixture";
 import type { RunnerFixture } from "@/test/campaigns/runner/fixture";
 import { previewForm, readerSession } from "@/test/campaigns/markdown-support";
+import { cpuMs } from "@/test/cpu-time";
 
 let f: CampaignsFixture | undefined;
 let r: RunnerFixture | undefined;
@@ -100,14 +101,14 @@ for (const { name, source, marker, tables } of documents) {
       ["campaigns:get"],
       [{ id: news, permissions: ["list:get"] }],
     );
-    const started = performance.now();
+    const started = process.cpuUsage();
     const response = await f.request(`/api/campaigns/${campaign.id}/preview`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
       body: previewForm(source),
     });
     const html = await response.text();
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(cpuMs(started)).toBeLessThan(1000);
     expect(response.status).toBe(200);
     expect(html).toContain(marker);
     if (tables !== undefined) {

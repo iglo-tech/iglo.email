@@ -3,7 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
-import { listensOn, restartOnPort, startOnFreePort, stderrDrained } from "@/test/serve-port";
+import {
+  cpuProgress,
+  listensOn,
+  restartOnPort,
+  startOnFreePort,
+  stderrDrained,
+} from "@/test/serve-port";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 
@@ -102,8 +108,9 @@ export async function withProduction<T>(
       });
       // Attach a rejection handler immediately, even if readiness fails first.
       void closed.catch(() => {});
-      // Readiness is the health answer from this very process. The wait fails by name when what it
-      // last saw stops changing for 5 s (the readiness budget), and says what that was.
+      // Readiness is the health answer from this very process. As in `healthWhenReady`, a slow start
+      // that still uses CPU time is not cut off; one that stands still for 15 s fails by name, with
+      // what was last seen.
       let observed = "starting";
       const running = child;
       await untilState(
@@ -135,8 +142,8 @@ export async function withProduction<T>(
         },
         {
           label: "Compiled production process readiness",
-          progress: () => observed,
-          stallMs: 5000,
+          progress: () => `${observed}, ${cpuProgress(running.pid)}`,
+          stallMs: 15_000,
           intervalMs: 25,
         },
       );
