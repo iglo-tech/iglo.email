@@ -232,6 +232,19 @@ function component() {
     },
 
     inboxCheck: '',
+    inboxEnabled: false,
+    inboxRepair: '',
+    async repairInbox() {
+      this.inboxRepair = 'Requesting repair…';
+      try {
+        const { queued } = await api('settings.repairInbox', '/instance/inbox/kept/reingest', 'POST', {});
+        this.inboxRepair = queued
+          ? `Queued ${queued === 1 ? '1 message' : `${queued} messages`} for repair. You can leave this page.`
+          : 'No messages are available for repair right now.';
+      } catch (err) {
+        this.inboxRepair = err.message;
+      }
+    },
     inboxRevision: 0,
     clearInboxCheck() {
       this.inboxRevision++;
@@ -260,10 +273,15 @@ function component() {
       }
     },
 
+    async loadForm() {
+      this.clearInboxCheck();
+      this.form = normalize(await read(base));
+      this.inboxEnabled = this.form['inbox.enabled'] === true;
+    },
+
     async init() {
       try {
-        this.clearInboxCheck();
-        this.form = normalize(await read(base));
+        await this.loadForm();
         this.$nextTick(() => this.buildSearchIndex());
       } catch (e) {
         this.error = e.message;
@@ -651,8 +669,7 @@ function component() {
       this.smtpTestItem = null;
       u.toast(i18n.ts('globals.messages.updated', { name: i18n.t('globals.terms.settings') }), 'success');
       try {
-        this.clearInboxCheck();
-        this.form = normalize(await read(base));
+        await this.loadForm();
       } catch (e) {
         this.error = e.message;
       }

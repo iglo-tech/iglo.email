@@ -18,9 +18,19 @@ export interface StoredFile {
   sha256: string;
 }
 
+export class MailboxReadError extends Error {
+  constructor() {
+    super("Could not read the mailbox file. Check file permissions and storage.");
+  }
+}
+
 function fingerprint(path: string) {
-  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  return stat?.isFile() ? [stat.dev, stat.ino, stat.size, stat.ctimeNs].join(":") : null;
+  try {
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return stat?.isFile() ? [stat.dev, stat.ino, stat.size, stat.ctimeNs].join(":") : null;
+  } catch {
+    throw new MailboxReadError();
+  }
 }
 
 // Scope verified files to one intake attempt. Recheck the file synchronously after
@@ -37,8 +47,12 @@ export class RawChecks {
       return;
     }
     const digest = new Bun.SHA256();
-    for await (const chunk of Bun.file(path).stream()) {
-      digest.update(chunk);
+    try {
+      for await (const chunk of Bun.file(path).stream()) {
+        digest.update(chunk);
+      }
+    } catch {
+      throw new MailboxReadError();
     }
     if (digest.digest("hex") === hash) {
       this.verified.set(path, hash + ":" + stamp);
