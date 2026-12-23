@@ -10,6 +10,14 @@ import { must } from "@/invariant";
 import { asBody } from "@/test/read-body";
 import { readyOnPortZero, stopChild } from "@/test/serve-port";
 import { instanceClient } from "@/test/settings/instance-client";
+import {
+  parse,
+  readPaths,
+  sameInstanceSettings,
+  sameSnapshot,
+  snapshot,
+} from "@/test/release/upgrade-snapshot";
+import type { Allowed, Snapshot } from "@/test/release/upgrade-snapshot";
 import { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
 
@@ -33,6 +41,78 @@ const GRANTS = {
 } as const;
 const USERS = ["owner", "reader", "mailer", "scoped"] as const;
 type User = (typeof USERS)[number];
+
+/** Everything a release may change in an existing install. Extend it with the release that does. */
+const ALLOWED: Allowed = {
+  superAdmin: ["inbox:get", "inbox:send", "inbox:manage"],
+  settings: {
+    "inbox.enabled": false,
+    "inbox.ses_topic_arns": [],
+    "inbox.s3_bucket": "",
+    "inbox.s3_prefix": "inbound/",
+    "inbox.s3_keep_days": 0,
+    "inbox.s3_region": "",
+    "inbox.s3_access_key": "",
+    "inbox.s3_secret_key": "",
+  },
+};
+
+/** Other than the defaults, so that a lost or reset value shows. None of them calls out. */
+const INSTANCE_SETTINGS = {
+  "bounce.enabled": true,
+  "bounce.webhooks_enabled": true,
+  "bounce.ses_enabled": true,
+  "bounce.ses_topic_arns": ["arn:aws:sns:eu-west-1:123456789012:bounces"],
+  "bounce.postmark": { enabled: false, username: "postmark", password: "synthetic-secret" },
+  "ses.cost_per_1000": 0.12,
+  "ses.warning_bounce_rate": 3.5,
+  "ses.events_retention_days": 60,
+  "sources.private_hosts": ["pocketbase"],
+  "validation.disposable_lists": ["https://lists.example.com/disposable.txt"],
+  "validation.known_providers": ["mail.example.com"],
+  "validation.dns_servers": ["127.0.0.1:5353"],
+  "security.trusted_proxies": ["10.0.0.1"],
+  "security.session_duration": "5d",
+  "appearance.admin.custom_css": "body { color: teal; }",
+};
+const sender = (slug: string) => `letters@${slug}.example.org`;
+const projectSettings = (slug: string) => ({
+  "app.site_name": `Letters ${slug}`,
+  "app.site_url": `https://${slug}.example.org`,
+  "app.from_email": [`Letters <${sender(slug)}>`],
+  "app.max_send_errors": 50,
+  "app.enable_public_archive": false,
+  "app.send_optin_confirmation": false,
+  "privacy.individual_tracking": true,
+  // On, the default, in the other projects: a value lost or forced either way shows.
+  "privacy.unsubscribe_header": slug !== "blog",
+  "privacy.allow_wipe": false,
+  "privacy.record_optin_ip": true,
+  "privacy.exportable": ["profile"],
+  "privacy.domain_blocklist": ["blocked.example"],
+  "privacy.preference_fields": [
+    {
+      key: "plan",
+      label: "Plan",
+      type: "text",
+      editable: true,
+      required: false,
+      min: null,
+      max: null,
+      options: [],
+    },
+  ],
+  "marketing.min_interval": "P3D",
+  "security.public_rate_limit": { subscribe: 5, optin: 6, unsubscribe: 7, privacy: 8 },
+  "security.trusted_urls": [`https://${slug}.example.org`],
+  "upload.extensions": ["png", "pdf"],
+  "bounce.actions": {
+    soft: { count: 3, action: "none" },
+    hard: { count: 1, action: "blocklist" },
+    complaint: { count: 1, action: "unsubscribe" },
+  },
+  "appearance.brand.accent": "#aa3300",
+});
 
 export interface UpgradeCheck {
   /** The earlier release's executable, and the one that takes over. */
@@ -59,7 +139,6 @@ interface Filled {
   readonly host: string;
   readonly tokens: Record<User, string>;
   readonly session: string;
-  readonly profiles: Record<string, unknown>;
   readonly list: number;
   readonly staff: number;
   /** A campaign to the staff list, the only one the scoped token may read. */
@@ -75,7 +154,6 @@ interface Filled {
   readonly key: string;
   /** What the first call with `key` answered. */
   readonly receipt: unknown;
-  readonly stored: Record<string, unknown>;
 }
 
 async function serve(executable: string, dataDir: string, admin?: Admin): Promise<Server> {
@@ -175,69 +253,26 @@ async function logIn(server: Server, host: string, user: string, password: strin
     .join("; ");
 }
 
-/** Without what a use of the account itself changes. */
-function settled(value: unknown): unknown {
-  return JSON.parse(JSON.stringify(value), (key, item: unknown) =>
-    key === "loggedin_at" || key === "updated_at" ? undefined : item,
-  );
-}
+/** What sending changes. */
+const MOVES = /campaigns|sends|sequences|enrollments|dashboard|deliverability|activity|export/;
+const MAIL_COUNTS = new Set(["sent_24h", "running_campaigns", "queued_marketing"]);
+const standingStill = (all: Snapshot): Snapshot =>
+  Object.fromEntries(Object.entries(all).filter(([path]) => !MOVES.test(path)));
 
-const paths = (
-  project: Pick<
-    Filled,
-    "list" | "staff" | "scoped" | "finished" | "scheduled" | "draft" | "sequence"
-  >,
-) => [
-  `/api/lists/${project.list}`,
-  `/api/lists/${project.staff}`,
-  "/api/subscribers?per_page=100&order_by=id&order=asc",
-  "/api/roles/lists",
-  "/api/templates",
-  `/api/campaigns/${project.scoped}`,
-  `/api/campaigns/${project.finished}`,
-  `/api/campaigns/${project.scheduled}`,
-  `/api/campaigns/${project.draft}`,
-  `/api/sequences/${project.sequence}`,
-];
-
-/** What the API says about the users, roles, lists, subscribers, campaigns and sequences. */
-async function read(server: Server, project: Omit<Filled, "stored">) {
-  const answers: Record<string, unknown> = {};
-  for (const path of paths(project)) {
-    answers[path] = settled(
-      await call(server, project.host, token(project.tokens.owner), "GET", path),
-    );
-  }
-  return answers;
-}
-
-async function profiles(server: Server, host: string, tokens: Filled["tokens"], session: string) {
-  const answers: Record<string, unknown> = {
-    session: settled(await call(server, host, { cookie: session }, "GET", "/api/profile")),
-  };
+/** Every answer of a project's API, and what each credential says about itself. */
+async function answers(server: Server, project: Filled, paths: Paths) {
+  const { host, tokens } = project;
+  const all = await snapshot((path) => send(server, host, token(tokens.owner), "GET", path), paths);
+  const profile = async (headers: Record<string, string>) =>
+    parse(JSON.stringify(await call(server, host, headers, "GET", "/api/profile")));
+  all.session = await profile({ cookie: project.session });
   for (const user of USERS) {
-    answers[user] = settled(await call(server, host, token(tokens[user]), "GET", "/api/profile"));
+    all[user] = await profile(token(tokens[user]));
   }
-  return answers;
+  return all;
 }
 
-/** Releases may add permissions to the built-in role; every other role keeps exactly its own. */
-function sameProfiles(before: Record<string, unknown>, after: Record<string, unknown>) {
-  type Profile = { user_role: { id: number; permissions: Array<string> } };
-  for (const [user, value] of Object.entries(before)) {
-    const old = asBody<Profile>(value);
-    const now = asBody<Profile>(structuredClone(after[user]));
-    if (old.user_role.id === 1) {
-      const missing = old.user_role.permissions.filter(
-        (permission) => !now.user_role.permissions.includes(permission),
-      );
-      deepStrictEqual(missing, [], `${user}: permissions lost`);
-      now.user_role.permissions = old.user_role.permissions;
-    }
-    deepStrictEqual(now, old, `profile of ${user}`);
-  }
-}
-
+type Paths = Awaited<ReturnType<typeof readPaths>>;
 type Sink = Awaited<ReturnType<typeof startSink>>;
 const subject = (text: string) => /^Subject: (.*)$/m.exec(text)?.[1]?.trim() ?? "";
 /** Everyone who got a mail with this subject, once for each copy, sorted. */
@@ -247,7 +282,8 @@ const got = (sink: Sink, title: string, from = 0) =>
     .filter((message) => subject(message.data) === title)
     .flatMap((message) => message.to)
     .sort();
-const line = (to: string, title: string) => `${title} -> ${to}`;
+const line = (slug: string, to: string, name: string) =>
+  `${name} ${slug} from ${sender(slug)} to ${to}`;
 /** Every mail since `from`, one line for each copy, sorted. The body must be the subject's own. */
 const mails = (sink: Sink, from: number) =>
   sink.messages
@@ -255,7 +291,9 @@ const mails = (sink: Sink, from: number) =>
     .map(({ to, data }) => {
       const title = subject(data);
       const body = data.slice(data.search(/\r?\n\r?\n/));
-      return line(to.join(), body.includes(`Text of ${title}`) ? title : `${title} (wrong body)`);
+      const by = /^From: .*<([^>]+)>/m.exec(data)?.[1] ?? "";
+      const text = body.includes(`Text of ${title}`) ? "" : " (wrong body)";
+      return `${title} from ${by} to ${to.join()}${text}`;
     })
     .sort();
 const reached = (sink: Sink, title: string, count: number, from = 0) =>
@@ -298,15 +336,44 @@ const content = (name: string, slug: string, list: number) => ({
   body: `Text of ${name} ${slug}`,
 });
 
+async function media(server: Server, host: string, session: Record<string, string>) {
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const form = new FormData();
+  form.append("file", new File([Buffer.from(png, "base64")], "logo.png", { type: "image/png" }));
+  const response = await fetch(`http://127.0.0.1:${server.port}/api/media`, {
+    method: "POST",
+    headers: { ...session, host },
+    body: form,
+  });
+  equal(response.status, 200, `media on ${host}: ${await response.text()}`);
+}
+
+/** Who opted out, was blocked, or bounced before the upgrade: no campaign may reach them again. */
+const OPTED_OUT = { unsubscribed: 3, blocklisted: 4, bounced: 5 } as const;
+const audience = (slug: string) =>
+  readers(slug).filter((_, index) => !Object.values<number>(OPTED_OUT).includes(index));
+
 async function fill(
   server: Server,
   { slug, host }: (typeof PROJECTS)[number],
   admin: Admin,
-): Promise<Omit<Filled, "stored" | "profiles">> {
+): Promise<Filled> {
   const cookie = await logIn(server, host, admin.user, admin.password);
   const session = { cookie, "x-csrf-token": /csrf=([^;]+)/.exec(cookie)?.[1] ?? "" };
   const post = <T = { id: number }>(path: string, body: unknown) =>
     call<T>(server, host, session, "POST", path, body);
+  const settings = await call<Record<string, unknown>>(
+    server,
+    host,
+    session,
+    "GET",
+    "/api/settings",
+  );
+  await call(server, host, session, "PUT", "/api/settings", {
+    ...settings,
+    ...projectSettings(slug),
+  });
   const list = await post("/api/lists", { name: "News", type: "public", optin: "single" });
   const other = await post("/api/lists", { name: "Staff", type: "private", optin: "single" });
   const emails = readers(slug);
@@ -322,6 +389,27 @@ async function fill(
     });
     subscribers.push(id);
   }
+  const out = (index: number) => must(subscribers[index], "opted-out reader");
+  await call(server, host, session, "PUT", "/api/subscribers/lists", {
+    ids: [out(OPTED_OUT.unsubscribed)],
+    action: "unsubscribe",
+    target_list_ids: [list.id],
+  });
+  await call(server, host, session, "PUT", "/api/subscribers/blocklist", {
+    ids: [out(OPTED_OUT.blocklisted)],
+  });
+  await post("/webhooks/bounce", {
+    email: emails[OPTED_OUT.bounced],
+    type: "hard",
+    source: "api",
+    meta: { reason: "no such user" },
+  });
+  await post("/api/webhooks", {
+    url: `https://hooks.${slug}.example.org/events`,
+    events: ["reputation.warning"],
+    enabled: true,
+  });
+  await media(server, host, session);
   const role = async (name: keyof typeof GRANTS) =>
     (await post("/api/roles/users", { name, permissions: GRANTS[name] })).id;
   const ids = {
@@ -515,6 +603,21 @@ async function inboxIsOff(server: Server, admin: Admin, projects: Array<Filled>)
   }
 }
 
+/** Every project and its custom styles. */
+async function instanceProjects(server: Server, admin: Admin) {
+  const instance = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
+  const read = async (path: string) => {
+    const response = await instance.call(path);
+    equal(response.status, 200, path);
+    return asBody<unknown>(await response.json());
+  };
+  const answers = [await read("/api/instance/projects")];
+  for (const { slug } of PROJECTS) {
+    answers.push(await read(`/api/instance/projects/${slug}/appearance`));
+  }
+  return answers;
+}
+
 export async function checkUpgrade({ previous, current, directory: parent, log }: UpgradeCheck) {
   await mkdir(parent, { recursive: true });
   const directory = await mkdtemp(join(parent, "upgrade-"));
@@ -529,7 +632,11 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     server = await serve(previous, dataDir, admin);
     const old = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
     await old.useSink(sink.port, { username: "", password: "", email_headers: [] });
-    await old.put("messaging.max_send_rate", 0);
+    await old.update((current) => ({
+      ...current,
+      ...INSTANCE_SETTINGS,
+      "messaging.max_send_rate": 0,
+    }));
     const projects: Array<Filled> = [];
     for (const place of PROJECTS) {
       if (place.slug !== "main") {
@@ -541,25 +648,22 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
         });
         equal(made.status, 200, `project ${slug}: ${await made.text()}`);
       }
-      const filled = await fill(server, place, admin);
-      projects.push({ ...filled, stored: {}, profiles: {} });
+      const css = await old.call(`/api/instance/projects/${place.slug}/appearance`, "PUT", {
+        custom_css: "body { color: navy; }",
+      });
+      equal(css.status, 200, `appearance: ${await css.text()}`);
+      projects.push(await fill(server, place, admin));
     }
     const main = must(projects[0], "main project");
     for (const project of projects) {
-      await reached(sink, `Finished ${project.slug}`, READERS);
       await finishes(server, sink, project, project.finished);
       await permissions(server, project);
     }
     await old.put("messaging.max_send_rate", RATE);
     await start(server, main, main.paced);
     await reached(sink, "Paced main", 3);
-    for (const [index, project] of projects.entries()) {
+    for (const project of projects) {
       await enroll(server, project);
-      projects[index] = {
-        ...project,
-        stored: await read(server, project),
-        profiles: await profiles(server, project.host, project.tokens, project.session),
-      };
     }
     for (const { slug } of projects) {
       await reached(sink, `First ${slug}`, 1);
@@ -568,13 +672,13 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     server = undefined;
     const before = sink.messages.length;
     const pacedBefore = got(sink, "Paced main");
-    ok(pacedBefore.length < READERS, "the campaign ended before the upgrade");
-    const rest = readers("main").filter((email) => !pacedBefore.includes(email));
+    ok(pacedBefore.length < audience("main").length, "the campaign ended before the upgrade");
+    const rest = audience("main").filter((email) => !pacedBefore.includes(email));
     /** One mail to each of `to` in every project. */
-    const each = (name: string, to = (slug: string) => readers(slug)) =>
-      projects.flatMap(({ slug }) => to(slug).map((email) => line(email, `${name} ${slug}`)));
+    const each = (name: string, to = audience) =>
+      projects.flatMap(({ slug }) => to(slug).map((email) => line(slug, email, name)));
     const only = (reader: number) => (slug: string) => readers(slug).slice(reader, reader + 1);
-    const paced = (to: Array<string>) => to.map((email) => line(email, "Paced main"));
+    const paced = (to: Array<string>) => to.map((email) => line("main", email, "Paced"));
     deepStrictEqual(
       mails(sink, 0),
       [
@@ -585,23 +689,68 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       ].sort(),
       "mails of the previous release",
     );
-    log(`previous release: 3 projects, stopped after ${pacedBefore.length} of ${READERS} mails`);
+    log(
+      `previous release: 3 projects, stopped after ${pacedBefore.length} of ${audience("main").length} mails`,
+    );
 
     equal((await command(previous, ["backup", "--data-dir", dataDir, "--output", backup])).code, 0);
+    // A restored backup is held, so two copies of it stand still: one answers as the previous
+    // release, the other as the new one, however long either takes.
+    const reference = join(directory, "reference");
+    await cp(backup, reference, { recursive: true, preserveTimestamps: true });
+    server = await serve(previous, reference);
+    const port = server;
+    const paths = await readPaths((path) =>
+      send(port, main.host, token(main.tokens.owner), "GET", path),
+    );
+    const stored = new Map<string, Snapshot>();
+    for (const project of projects) {
+      const all = await answers(server, project, paths);
+      stored.set(project.slug, all);
+      // A crawl that finds little compares little.
+      const useful = Object.values(all).filter((answer) => JSON.stringify(answer).length > 100);
+      ok(useful.length > 100, `only ${useful.length} answers to compare in ${project.slug}`);
+    }
+    const settings = await (await instanceClient(`http://127.0.0.1:${server.port}`, admin)).read();
+    for (const [key, value] of Object.entries(INSTANCE_SETTINGS)) {
+      if (key !== "bounce.postmark") {
+        deepStrictEqual(settings[key], value, `the previous release's ${key}`);
+      }
+    }
+    const registry = await instanceProjects(server, admin);
+    await server.stop();
+    server = undefined;
+    /** `moving`: this install sends meanwhile, so what counts or lists mail is left out. */
+    const kept = async (now: Server, moving = false) => {
+      for (const project of projects) {
+        const before = must(stored.get(project.slug), "snapshot");
+        sameSnapshot(
+          moving ? standingStill(before) : before,
+          await answers(now, project, moving ? paths.filter(([path]) => !MOVES.test(path)) : paths),
+          ALLOWED,
+          project.slug,
+        );
+      }
+      const instance = await instanceClient(`http://127.0.0.1:${now.port}`, admin);
+      sameInstanceSettings(settings, await instance.read(), ALLOWED);
+      const count = (value: unknown): unknown =>
+        moving
+          ? JSON.parse(JSON.stringify(value), (key, item: unknown) =>
+              MAIL_COUNTS.has(key) ? undefined : item,
+            )
+          : value;
+      deepStrictEqual(count(await instanceProjects(now, admin)), count(registry), "projects");
+    };
 
     server = await serve(current, dataDir);
     for (const project of projects) {
-      sameProfiles(
-        project.profiles,
-        await profiles(server, project.host, project.tokens, project.session),
-      );
-      deepStrictEqual(await read(server, project), project.stored, `data of ${project.slug}`);
       await permissions(server, project);
       await logIn(server, project.host, "reader", admin.password);
     }
     await inboxIsOff(server, admin, projects);
     const instance = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
     equal((await instance.read())["messaging.max_send_rate"], RATE, "send rate");
+    await kept(server, true);
     await instance.put("messaging.max_send_rate", 0);
     await finishes(server, sink, main, main.paced);
     for (const project of projects) {
@@ -657,14 +806,10 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     for (const project of projects) {
       const health = await send(server, project.host, {}, "GET", "/health");
       ok(health.headers.get(HOLD), `${project.slug} is not held`);
-      sameProfiles(
-        project.profiles,
-        await profiles(server, project.host, project.tokens, project.session),
-      );
-      deepStrictEqual(await read(server, project), project.stored, `backup of ${project.slug}`);
       await permissions(server, project);
       equal(await status(server, ...receipt(project, "held")), 503, "a send while held");
     }
+    await kept(server);
     await inboxIsOff(server, admin, projects);
     await Bun.sleep(QUIET_MS);
     await server.stop();
