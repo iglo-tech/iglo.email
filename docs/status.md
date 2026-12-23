@@ -345,6 +345,8 @@ From its round 4: on a phone, text more than about 20 quotes deep is one letter 
 
 From its round 5: a newsletter's hidden preheader shows as text in a quote. Dropping it was tried and removed, because unclosed table parts took visible text with them; a new attempt must never lose a visible word. And on a phone, a table of `width="100%"` with side margins runs past the edge by their size.
 
+From the final review of #321: the shown message (not the quote) can hide a visible word in badly misnested markup such as `<center><v:shape><li style="display:none"></center> word`, because an element that is not allowed is unwrapped and its end tag no longer closes the hidden one inside it. Only a fuzz test wrote that. And on a phone, a table whose inline style says `WIDTH: 100%`, `width : 100%` or has two spaces after the colon shrinks to its text.
+
 New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
 
 ## Accepted trade-offs

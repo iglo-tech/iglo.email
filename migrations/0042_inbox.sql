@@ -91,6 +91,10 @@ CREATE TABLE IF NOT EXISTS inbox_attachments (
  size INTEGER NOT NULL, file TEXT UNIQUE NOT NULL, sha256 TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_parts ON inbox_attachments(message_id);
+CREATE TABLE IF NOT EXISTS inbox_removed_attachments (
+ message_id INTEGER NOT NULL REFERENCES inbox_messages ON DELETE CASCADE, uuid TEXT NOT NULL,
+ PRIMARY KEY(message_id,uuid)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS inbox_contacts (
  mailbox_id INTEGER NOT NULL REFERENCES inbox_mailboxes ON DELETE CASCADE, address TEXT NOT NULL, name TEXT NOT NULL,
  last_at TEXT NOT NULL, PRIMARY KEY(mailbox_id,address)

@@ -202,7 +202,13 @@ test("draft revision, attachments, resend, sending from trash or spam", async ()
     const next = store.updateDraft(d.uuid, { ...d, subject: "Saved" });
     expect(next.revision).toBe(d.revision + 1);
     expect(() => store.updateDraft(d.uuid, d)).toThrow();
-    const part = await store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("data"));
+    const part = await store.addAttachment(
+      d.uuid,
+      crypto.randomUUID(),
+      "a.txt",
+      "text/plain",
+      Buffer.from("data"),
+    );
     store.patch({ uuids: [d.thread_uuid], folder });
     await store.beginSend(
       d.uuid,
@@ -466,7 +472,13 @@ test("recovery releases the mailbox of an interrupted import", async () => {
 test("the startup sweep preserves referenced files while dropping orphans", async () => {
   const a = await receive("keep");
   const d = await draft();
-  const part = await store.addAttachment(d.uuid, "keep.txt", "text/plain", Buffer.from("keep"));
+  const part = await store.addAttachment(
+    d.uuid,
+    crypto.randomUUID(),
+    "keep.txt",
+    "text/plain",
+    Buffer.from("keep"),
+  );
   await store.files.put(raw("orphan"), true);
   await store.prepare();
   expect(readdirSync(join(dir, "inbox"))).toHaveLength(2);
@@ -542,6 +554,20 @@ test("a second merge keeps old notification links pointed at the survivor", asyn
   }
 });
 
+test("an attachment id settled while its file is being written keeps that outcome", async () => {
+  const d = await draft();
+  const add = (id: string, name: string) =>
+    store.addAttachment(d.uuid, id, name, "text/plain", Buffer.from(name));
+  const [twice, removed] = [crypto.randomUUID(), crypto.randomUUID()];
+  const [first, second] = await Promise.all([add(twice, "a.txt"), add(twice, "b.txt")]);
+  expect(second).toEqual(first);
+  const late = add(removed, "c.txt").catch((error: unknown) => error);
+  await store.deleteAttachment(d.uuid, removed);
+  expect(await late).toMatchObject({ status: 409 });
+  expect(store.draft(d.uuid).attachments).toEqual([first]);
+  expect(readdirSync(join(dir, "inbox"))).toHaveLength(1);
+});
+
 test("a claim rejects stale text and changed attachments even with the same count", async () => {
   const d = await draft();
   const next = store.updateDraft(d.uuid, { ...d, subject: "edited" });
@@ -550,7 +576,8 @@ test("a claim rejects stale text and changed attachments even with the same coun
   expect(await claim(d.revision, []).catch((error: unknown) => error)).toMatchObject({
     status: 409,
   });
-  const file = () => store.addAttachment(d.uuid, "a.txt", "text/plain", Buffer.from("content"));
+  const file = () =>
+    store.addAttachment(d.uuid, crypto.randomUUID(), "a.txt", "text/plain", Buffer.from("content"));
   const a = await file();
   expect(await claim(next.revision, []).catch((error: unknown) => error)).toMatchObject({
     status: 409,
@@ -798,7 +825,13 @@ test("the backup hashes cover compressed originals, uploads, forward and resend 
   );
   const inbound = await deliver(input, { mailbox });
   const d = await store.createDraft({ ...draftFields(), forward_message: inbound.message });
-  const part = await store.addAttachment(d.uuid, "more.txt", "text/plain", Buffer.from("more"));
+  const part = await store.addAttachment(
+    d.uuid,
+    crypto.randomUUID(),
+    "more.txt",
+    "text/plain",
+    Buffer.from("more"),
+  );
   await store.beginSend(
     d.uuid,
     { revision: d.revision, attachments: [d.attachments[0]!.uuid, part.uuid] },

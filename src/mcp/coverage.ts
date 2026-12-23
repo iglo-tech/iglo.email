@@ -106,7 +106,7 @@ export const EXCLUDED_OPERATIONS = {
     "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
   deleteInboxDraft:
     "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
-  addInboxDraftAttachment:
+  putInboxDraftAttachment:
     "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
   deleteInboxDraftAttachment:
     "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",

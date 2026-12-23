@@ -289,6 +289,13 @@ interface Call extends Pick<RequestContext, "request" | "params"> {
 }
 
 const param = (call: Call, name = "uuid") => call.params[name] ?? "";
+function attachmentId(call: Call) {
+  const id = param(call, "attachment");
+  if (!UUID.test(id)) {
+    throw invalid("attachment id");
+  }
+  return id;
+}
 function found<T>(value: T | null): T {
   if (value === null) {
     throw new HttpError(404);
@@ -537,11 +544,15 @@ export function createInboxApi(options: {
         },
       ],
       [
-        "POST",
-        "/drafts/:uuid/attachments",
+        "PUT",
+        "/drafts/:uuid/attachments/:attachment",
         "inbox:send",
         async (call) => {
-          store.draft(param(call));
+          const id = attachmentId(call);
+          const earlier = store.uploaded(param(call), id);
+          if (earlier) {
+            return ok(earlier);
+          }
           const type = call.request.headers.get("content-type") ?? "";
           if (type.split(";", 1)[0]?.trim().toLowerCase() !== "multipart/form-data") {
             throw new HttpError(415);
@@ -552,6 +563,7 @@ export function createInboxApi(options: {
           return ok(
             await store.addAttachment(
               param(call),
+              id,
               file.name.slice(0, 512) || "attachment",
               file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream",
               bytes,
@@ -564,7 +576,7 @@ export function createInboxApi(options: {
         "/drafts/:uuid/attachments/:attachment",
         "inbox:send",
         async (call) => {
-          await store.deleteAttachment(param(call), param(call, "attachment"));
+          await store.deleteAttachment(param(call), attachmentId(call));
           return new Response(null, { status: 204 });
         },
       ],

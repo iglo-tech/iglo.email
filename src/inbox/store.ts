@@ -76,6 +76,7 @@ interface MessageRow {
   resend_draft_id: bigint | null;
 }
 interface FileRow {
+  message_id: bigint;
   uuid: string;
   filename: string;
   content_type: string;
@@ -556,13 +557,19 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
       throw damaged();
     }
   }
-  private addFile(id: bigint, part: Omit<Part, "bytes">, size: number, file: StoredFile) {
+  private addFile(
+    id: bigint,
+    part: Omit<Part, "bytes">,
+    size: number,
+    file: StoredFile,
+    uuid: string = crypto.randomUUID(),
+  ) {
     return attachment(
       must(
         this.one<FileRow>(
           `INSERT INTO inbox_attachments(uuid,message_id,filename,content_type,content_id,disposition,size,file,sha256)
 VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
-          crypto.randomUUID(),
+          uuid,
           id,
           plain(part.filename),
           plain(part.content_type),
@@ -1097,15 +1104,43 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
     });
     await this.files.discard(files);
   }
-  async addAttachment(uuid: string, filename: string, type: string, bytes: Uint8Array) {
-    this.draftRow(uuid);
+  /** The draft's attachment `part`; null while that id is still free for an upload. */
+  uploaded(uuid: string, part: string) {
+    const { id } = this.draftRow(uuid);
+    const held = this.one<FileRow>("SELECT * FROM inbox_attachments WHERE uuid=?", part);
+    if (held && held.message_id !== id) {
+      throw new HttpError(409, "This attachment id is used by another message");
+    }
+    if (
+      this.one("SELECT 1 FROM inbox_removed_attachments WHERE message_id=? AND uuid=?", id, part)
+    ) {
+      throw new HttpError(409, "This attachment was removed");
+    }
+    return held && attachment(held);
+  }
+  async addAttachment(
+    uuid: string,
+    part: string,
+    filename: string,
+    type: string,
+    bytes: Uint8Array,
+  ) {
+    const earlier = this.uploaded(uuid, part);
+    if (earlier) {
+      return earlier;
+    }
     if (bytes.length > 25 * 1024 * 1024) {
       throw new HttpError(413);
     }
     const file = await this.files.put(bytes);
+    let stored = false;
     try {
       this.checkActive();
-      return writeTransaction(this.db, () => {
+      const saved = writeTransaction(this.db, () => {
+        const held = this.uploaded(uuid, part);
+        if (held) {
+          return { file: held, stored: false };
+        }
         const row = this.draftRow(uuid);
         const parts = this.parts(row.id);
         if (
@@ -1114,28 +1149,40 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         ) {
           throw new HttpError(413);
         }
-        return this.addFile(
+        const added = this.addFile(
           row.id,
           { filename, content_type: type, disposition: "attachment", content_id: "" },
           bytes.length,
           file,
+          part,
         );
+        return { file: added, stored: true };
       });
-    } catch (error) {
-      await this.files.remove(file.name);
-      throw error;
+      stored = saved.stored;
+      return saved.file;
+    } finally {
+      if (!stored) {
+        await this.files.remove(file.name);
+      }
     }
   }
+  /** Also ends an id the draft does not have: its upload may still be on the way. */
   async deleteAttachment(uuid: string, part: string) {
-    const row = this.draftRow(uuid);
-    const deleted = required(
-      this.one<FileRow>(
+    const deleted = writeTransaction(this.db, () => {
+      const { id } = this.draftRow(uuid);
+      this.db.run("INSERT OR IGNORE INTO inbox_removed_attachments(message_id,uuid) VALUES(?,?)", [
+        id,
+        part,
+      ]);
+      return this.one<FileRow>(
         "DELETE FROM inbox_attachments WHERE uuid=? AND message_id=? RETURNING file",
         part,
-        row.id,
-      ),
-    );
-    await this.files.remove(deleted.file);
+        id,
+      );
+    });
+    if (deleted) {
+      await this.files.remove(deleted.file);
+    }
   }
   async beginSend(
     uuid: string,
