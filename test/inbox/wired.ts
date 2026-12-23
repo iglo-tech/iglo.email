@@ -228,6 +228,7 @@ VALUES('device',?,?,?,'Phone',?)`,
     name: string,
     type: string,
     bytes: Uint8Array,
+    id: string = crypto.randomUUID(),
   ) => {
     const form = new FormData();
     form.append("file", new File([new Uint8Array(bytes)], name, { type }));
@@ -235,9 +236,9 @@ VALUES('device',?,?,?,'Phone',?)`,
       await request(
         port,
         PRIMARY,
-        `/api/instance/inbox/projects/${slug}/drafts/${draft}/attachments`,
+        `/api/instance/inbox/projects/${slug}/drafts/${draft}/attachments/${id}`,
         {
-          method: "POST",
+          method: "PUT",
           headers: { cookie: operator.cookie, "x-csrf-token": operator.csrf },
           body: form,
         },
