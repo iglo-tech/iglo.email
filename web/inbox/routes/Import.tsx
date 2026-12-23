@@ -245,11 +245,14 @@ function JobCard({
   const isSignedIn = job.folders.length > 0;
   const failures = failureLines(job);
   const card = useRef<HTMLLIElement>(null);
-  // Only until the sign-in is settled: later the reader may be anywhere on the page.
+  const shownAt = useRef<number | null>(null);
+  // Only until the sign-in is settled, and not once the reader has scrolled away from it.
   const stage = isSignedIn ? "signed in" : job.status;
   useEffect(() => {
-    if (isFollowed) {
+    const top = card.current?.getBoundingClientRect().top;
+    if (isFollowed && (shownAt.current === null || shownAt.current === top)) {
       card.current?.scrollIntoView({ block: "nearest" });
+      shownAt.current = card.current?.getBoundingClientRect().top ?? null;
     }
   }, [isFollowed, stage]);
   const unnamed = job.failed - job.failures.length;

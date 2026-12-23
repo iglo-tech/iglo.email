@@ -99,7 +99,8 @@ function WaitingMail() {
 /** The server's reason, with what became of the message where it doesn't say. */
 function waitingText(reason: string): string {
   if (reason === "Retrying") {
-    return "It couldn't be delivered yet. The server keeps trying.";
+    // Mail for an address that moved goes back to the list below, for a decision.
+    return "It couldn't be delivered yet. The server tries again, and lists it below if it needs you.";
   }
   if (reason === "Object missing") {
     return "It couldn't be delivered: the original is no longer in Amazon S3.";

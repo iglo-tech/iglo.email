@@ -192,7 +192,7 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await expect(first).toHaveCount(0);
 
   await expect(page.getByRole("listitem").filter({ hasText: "late-three" })).toContainText(
-    "The server keeps trying.",
+    "The server tries again, and lists it below if it needs you.",
   );
 
   // Delivered meanwhile, so there is nothing to dismiss.
@@ -316,6 +316,26 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
 
 test.describe("on a phone", () => {
   test.use({ viewport: PHONE });
+
+  test("a reader who scrolls away during the sign-in stays there", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    await page.getByLabel("App password").fill("abcd");
+    const list = await hold(page, "**/import/jobs");
+    await page.getByRole("button", { name: "Start import" }).click();
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
+    await expect(card).toContainText("Signing in");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    const top = async () => (await card.boundingBox()).y;
+    const before = await top();
+    await page.getByRole("textbox", { name: "Email address there" }).hover();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(top).toBeGreaterThan(before + 20);
+    const chosen = await top();
+    list.release();
+    await expect(card).toContainText("You can close this page.");
+    expect(await top()).toBe(chosen);
+  });
 
   test("the result of starting an import comes into view and is announced", async ({ page }) => {
     await openInbox(page, "/_/settings/import");

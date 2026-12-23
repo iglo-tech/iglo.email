@@ -24,6 +24,10 @@ const jobErrors = new Map([
   ["IMAP stopped after consecutive read failures across folders.", stuck],
   ["Remaining messages deferred after consecutive read failures.", stuck],
   ["Some folders could not be imported", `Some folders couldn't be read. ${again}`],
+  [
+    "Inbox turned off. Turn it on and run the import again.",
+    `Receiving mail was turned off, and that stopped the import. ${again}`,
+  ],
   ["Import interrupted", `The import was interrupted. ${again}`],
   ["interrupted; run it again", `The import was interrupted. ${again}`],
   ["Import failed", `Something went wrong here. ${again}`],
