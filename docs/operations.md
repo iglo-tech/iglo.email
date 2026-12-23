@@ -892,7 +892,9 @@ pages each step follows are listed under [References](#references); they were ch
    message's SPF check does not align with your From address. Wait until the MAIL FROM status is
    Success. SES keeps checking for up to 72 hours; if it shows Failed, fix the records and set the
    domain again.
-3. **Publish DMARC.** Add a TXT record `_dmarc.example.com` with
+3. **Publish DMARC, unless there is a record already.** Run `dig +short TXT _dmarc.example.com` first. If it prints a
+   record, keep that one and add none, also if the SES console offers you one: with two, receivers ignore both, and
+   your present policy is gone. If it prints nothing, add one TXT record `_dmarc.example.com` with
    `v=DMARC1; p=none; rua=mailto:dmarc-reports@example.com`, using a mailbox you read. DMARC passes
    when SPF or DKIM passes and aligns with the From domain, and with steps 1 and 2 both align. Start
    with `p=none`, read the aggregate reports for several weeks, then move to `p=quarantine` and
@@ -1323,20 +1325,23 @@ can approve it line by line before anyone starts. "Only if" lines do not apply t
 **After line 25, the switch, the only way back is that of line 25.** Do not undo any earlier line then: some senders
 still use SES, and their mail would bounce or be deleted. [Roll back](#7-move-the-real-domain) says when you may.
 
+Undo from the last line you did to the first, and only the lines you want to be rid of. **Never restore a backup to
+undo a move:** that erases everything that happened since, in every project.
+
 | # | Where | Change | Purpose | Way back |
 |---|---|---|---|---|
-| 1 | Server | Upgrade to a release with the inbox. Let the SNS path in, and HTTPS and port 993 out (step 1) | The inbox needs them | Restore the backup with the old release, and put back the old rules |
-| 2 | AWS, DNS | Only if `example.com` is not verified in the region you send from: create the identity and add its three DKIM CNAME records (step 1) | SES accepts and signs mail from this domain | Delete the identity and the three records |
-| 3 | AWS, DNS | Only if that identity has no custom MAIL FROM domain: set `bounce.example.com` and add its MX and TXT records (step 1) | Answers pass SPF for your domain | Remove the setting, then the two records |
-| 4 | DNS | Only if there is no DMARC record: add the TXT record `_dmarc.example.com` with `p=none` (step 1) | Shows who sends as you | Remove the record |
-| 5 | AWS, DNS | Only if you send from another region than the one that receives: create the identity in `us-east-1` too and add its three DKIM CNAME records (step 1) | SES receives only for a verified domain | Delete the new identity and its three records |
-| 6 | AWS | Only if the account is in the SES sandbox: ask for production access (step 1) | Answers can go to anyone | None needed |
-| 7 | AWS | Create the private bucket `example-inbound-mail` (step 3) | Holds each message until it is stored here | Empty and delete it |
+| 1 | Server | Upgrade to a release with the inbox. Let the SNS path in, and HTTPS and port 993 out (step 1) | The inbox needs them | Keep the new release: it works the same without the inbox. Close only the ways you opened for it |
+| 2 | AWS, DNS | Only if `example.com` is not verified in the region you send from: create the identity and add its three DKIM CNAME records (step 1) | SES accepts and signs mail from this domain | Leave it: it changes nothing for the old host. Delete it only if nothing sends or receives with this domain |
+| 3 | AWS, DNS | Only if that identity has no custom MAIL FROM domain: set `bounce.example.com` and add its MX and TXT records (step 1) | Answers pass SPF for your domain | Leave it. Or remove the setting first, then the two records |
+| 4 | DNS | Only if there is no DMARC record: add the TXT record `_dmarc.example.com` with `p=none` (step 1) | Shows who sends as you | Remove the record you added |
+| 5 | AWS, DNS | Only if you send from another region than the one that receives, and the identity is missing there: create it in `us-east-1` too and add its three DKIM CNAME records (step 1) | SES receives only for a verified domain | Delete the identity in `us-east-1`, never the one you send with, and its own three records |
+| 6 | AWS | Only if the account is in the SES sandbox in the region you send from: ask for production access (step 1) | Answers can go to anyone | None needed |
+| 7 | AWS | Create the private bucket `example-inbound-mail` (step 3) | Holds each message until it is stored here | Once line 12 is undone and you need no original from it: empty and delete it |
 | 8 | AWS | Lifecycle rule: delete objects under `inbound/` after 60 days (step 3) | Nothing stays forever | Delete the rule |
 | 9 | AWS | Bucket policy: only your receipt rule may write, only under `inbound/` (step 3) | SES can store mail | Remove the policy |
 | 10 | AWS | Create the SNS topic `iglo-email-inbox`; its policy lets only your receipt rule publish (step 3) | Tells iglo.email about new mail | Delete the topic |
 | 11 | AWS | Create the IAM user `iglo-email-inbox` with one access key. It may list the bucket, and read and delete under `inbound/` (step 3) | iglo.email fetches mail and cleans up | Deactivate the key, then delete the user |
-| 12 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | Turn `inbox.enabled` off |
+| 12 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | Once **Settings > Undelivered mail** is empty: turn `inbox.enabled` off. That also closes the app; its mail stays stored |
 | 13 | AWS | HTTPS subscription of the topic to `https://news.example.com/webhooks/service/ses/inbound`, with its own retry policy (step 5) | Delivers the notices, and retries for about an hour | Delete the subscription |
 | 14 | AWS | Only if an older rule matches your two domains, or an IP filter is in the way: its owner narrows it (step 5) | It could bounce or stop your mail | Put back the conditions and filters you wrote down |
 | 15 | AWS | Create the receipt rule `iglo-email-inbox` for `trial.example.com` in the active rule set. Only if no set is active: create `inbound-mail` and activate it (step 5) | SES accepts the trial's mail | Disable **your** rule. Never deactivate a set that has other rules |
@@ -1344,34 +1349,38 @@ still use SES, and their mail would bounce or be deleted. [Roll back](#7-move-th
 | 17 | DNS and the policy's web server | Only with MTA-STS: take over the policy if the old host runs it, name both mail hosts in the file, set `mode: testing`, then change the `id` in the TXT record (step 7) | Senders accept the new host. Until line 28, they no longer insist on encryption | Put back the old file and records, then set another new `id` |
 | 18 | DNS | Only with MTA-STS, and only if the record is missing: add the TXT record `_smtp._tls.example.com` (step 7) | Other providers report failed encryption | Remove the record |
 | 19 | DNS | Lower the TTL of the present `example.com` MX records to 300 (step 7) | Going back takes minutes, not hours | Set the old TTL |
-| 20 | iglo.email | Add the real mailboxes and their other addresses (step 7) | Mail finds its mailbox | Leave them: nothing arrives before the switch |
-| 21 | Old host or elsewhere | For every group, forward and mailbox of other people: give its readers a new address, move their old mail and tell their senders (step 7) | Only you can read mail to the old address after the switch | Go on using the old address |
+| 20 | iglo.email | Add the real mailboxes and their other addresses (step 7) | Mail finds its mailbox | Leave them: deleting a mailbox deletes its mail for good |
+| 21 | Old host or elsewhere | For every group, forward and mailbox of other people: give its readers a new address, copy their old mail there and tell their senders (step 7) | Only you can read mail to the old address after the switch | Go on using the old address |
 | 22 | AWS | Add the recipient `example.com` to your receipt rule (step 7) | SES accepts the real domain's mail | Remove that recipient |
 | 23 | Old host | Turn on IMAP for each mailbox and all its folders, and create an app password. Google may first ask for 2-Step Verification. Move mail worth keeping out of spam and trash (steps 7 and 8) | The import can read all the old mail | Revoke the passwords and put back the old IMAP settings |
 | 24 | iglo.email | Create an API user only for the import, with `inbox:get` and `inbox:manage` (step 7) | The import command may add mail | Disable the user |
-| 25 | DNS | **The switch:** replace all `example.com` MX records with `10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 7) | New mail comes here | Put the old MX records back with TTL 300. See [Roll back](#7-move-the-real-domain) |
+| 25 | DNS | **The switch:** replace all `example.com` MX records with `10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 7) | New mail comes here | Until line 30: put the old MX records back with TTL 300. See [Roll back](#7-move-the-real-domain) |
 | 26 | Old host, iglo.email | After the last import: revoke the app passwords and disable the import's API user (step 7) | Its token could read and delete mail | Create new ones |
-| 27 | DNS, AWS | Remove the trial's MX record, then the recipient `trial.example.com` (step 7) | The trial is over | Add them again |
+| 27 | DNS, AWS | Remove the trial's MX record, then the recipient `trial.example.com` (step 7) | The trial is over | Add the recipient again, then the MX record |
 | 28 | DNS and the policy's web server | Only with MTA-STS: take the old host out of the policy file, go back to `mode: enforce` if your TLS reports are clean, then change the `id` (step 7) | The policy fits the new host | Put back the file with both hosts and `mode: testing`, then change the `id` |
 | 29 | DNS | Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL (step 7) | The old host can no longer send as you | Put the recorded values back |
 | 30 | Old host | Close the old account (step 7) | Ends the cost | **None.** Its mail is deleted, and you can no longer go back to it |
 | 31 | iglo.email | After a few good weeks: set the days to keep to `0` ([why](#originals-in-s3-for-the-first-weeks)) | Delivered mail no longer stays in S3 | Set `30` again. It covers new mail only |
 
-Not changed at any point: an identity, DKIM, MAIL FROM or DMARC record that exists already, the configuration set, the bounce topic and its subscription, and the credentials that send.
+Not changed at any point: an identity, DKIM, MAIL FROM or DMARC record that exists already, the
+configuration set, the bounce topic and its subscription, and the credentials that send. Setting up SES sending for the
+first time is not in the list: it has [its own section](#sending-with-amazon-ses).
 
 ### 1. Before you start
 
-1. Take and verify a [backup](#backups), then [upgrade](#upgrades) to a release with the inbox.
+1. Take and verify a [backup](#backups), then [upgrade](#upgrades) to a release with the inbox. That backup is a way
+   back only if the upgrade itself fails, in the first moments, before anything new has arrived. Later it would erase
+   received and sent mail, new subscribers, unsubscribes and the record of what campaigns have already sent.
 2. Check that the instance host is reachable from the internet over HTTPS with a valid certificate.
    SNS posts to `https://news.example.com/webhooks/service/ses/inbound`. If a login wall or an IP
    allow list sits in front of the server, let that path through.
 3. Allow outbound HTTPS from the server to `sns.us-east-1.amazonaws.com`,
    `s3.us-east-1.amazonaws.com` and, for notifications, the push services of the browsers you use.
    An import also needs port 993 to the old mail server. The server's clock must be right.
-4. Set up sending with SES if you have not ([Sending with Amazon SES](#sending-with-amazon-ses)),
-   and its [bounces](#amazon-ses-bounces). Answers go out through the same SMTP server. An account in
-   the SES sandbox can send only to verified recipients, so leave the sandbox before you move a real
-   domain.
+4. Set up sending with SES if you have not ([Sending with Amazon SES](#sending-with-amazon-ses)), but
+   do the check of point 6 first: keep what is there already. Set up its
+   [bounces](#amazon-ses-bounces). Answers go out through the same SMTP server. An account in the SES
+   sandbox can send only to verified recipients, so leave the sandbox before you move a real domain.
 5. Choose the region. SES receives mail only in some regions: `us-east-1` is one, and AWS keeps
    [the list](https://docs.aws.amazon.com/general/latest/gr/ses.html#ses_inbound_endpoints). Use your
    sending region if it is on the list. The bucket, the topic and the rule must all be in the
@@ -1388,7 +1397,7 @@ and so does a way back.
    | Verified in both regions, and its custom MAIL FROM domain is successful | Nothing |
    | Not verified in the region you send from, for example because its mail goes out through the old host | Line 2: step 1 of [Sending with Amazon SES](#sending-with-amazon-ses) |
    | No custom MAIL FROM domain there | Line 3: step 2 of the same section, with a subdomain that nothing else uses |
-   | `dig +short TXT _dmarc.example.com` prints nothing | Line 4: step 3 of the same section. If it prints a record, keep it: a second one breaks DMARC |
+   | `dig +short TXT _dmarc.example.com` prints nothing | Line 4: step 3 of the same section. If it prints a record, keep it and add none |
    | Not verified in the receiving region, which is another one | Line 5: create the identity there too. It has three DKIM records of its own |
 
    These lines add new names in DNS and change nothing for the old host. Make them when they are approved, and go on
@@ -1710,13 +1719,14 @@ server name and app password. **Keep the old account open and paid until the las
 
    - If `dig +short TXT _smtp._tls.example.com` prints nothing, add that TXT record with the value
      `v=TLSRPTv1; rua=mailto:postmaster@example.com`. Large providers then mail you a daily report about encryption.
+     If there is a record, the reports go to the address in it.
 
    Keep both hosts in the policy until point 15, so that it also fits a roll back.
 2. Lower the TTL of the domain's MX records to 300 seconds. Then wait at least as long as the *old*
    TTL, so that no server still holds the records with the long one.
 3. Go through your list of addresses from step 1. In Zoho they are in the Admin Console. Create every mailbox and
    alias that you will read here, also `postmaster@` and the address your DMARC reports go to. For
-   everything marked **Nothing**, give its readers their new address now, let them test it and tell their senders. Move
+   everything marked **Nothing**, give its readers their new address now, let them test it and tell their senders. Copy
    their old mail there too: it is deleted with the old account, and the import below is only for mail that you may
    read. Create the old address here as well, so that you can forward what still comes to it.
 4. Add the recipient condition `example.com` to the rule `iglo-email-inbox`. This moves nothing yet,
@@ -1846,7 +1856,7 @@ Go on only when you can tick every line:
     - Remove the trial's MX record, then its recipient condition. You can leave the trial mailbox. **Deleting it
       deletes its conversations for good**, also those of real addresses you added to it.
     - With MTA-STS, take the old host out of the policy file. Go back to `mode: enforce` only if the TLS reports
-      sent to `postmaster@` show no failures for the new host; otherwise stay with `testing`. Then change the `id`.
+      show no failures for the new host; otherwise stay with `testing`. Then change the `id`.
     - Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL. If nothing else sends
       with the domain in its envelope, SPF can end as `v=spf1 -all`; the MAIL FROM subdomain keeps its own record.
     - Export what you still need from the old account, such as calendars and contacts. Then close it. That deletes
@@ -1855,8 +1865,8 @@ Go on only when you can tick every line:
 **Roll back.** At any time before point 15, put the old MX records back, with TTL 300, and change nothing else. Mail
 returns to the old host within minutes, but some servers keep the new MX longer. So leave the receipt rule, the
 bucket, the topic and the settings on **for two more weeks**, and until nothing new has come this way for a week and
-**Settings > Undelivered mail** is empty. Only then undo the other lines of the list, if you want to. Turning
-`inbox.enabled` off also closes the app.
+**Settings > Undelivered mail** is empty. Only then undo other lines of [the list](#every-change-in-order), if you
+want to. You never need a backup for this: the release and the data stay as they are.
 
 **Mail that arrived here is not copied back to the old host.** It stays here, so forward what you need before you turn
 anything off. The same goes for answers you sent from the app: they are not in the old host's Sent folder.
@@ -2723,7 +2733,9 @@ database to `backups/pre-migration/` (`instance-…` or `<slug>-…`) and refuse
 cannot. Those snapshots are plain
 `.db` files that are never removed automatically; `--verify` reads them too, an `instance-…`
 snapshot as `instance.db` and a `<slug>-…` one as a project's database. To go back: stop,
-restore the backup from step 1, and put back the old executable.
+restore the backup from step 1, and put back the old executable. Do that only right after a failed upgrade: it erases
+everything since the backup, in every project, such as new subscribers, unsubscribes, received mail and the record of
+what was already sent.
 
 A version with `-` in it, such as `0.1.0-rc.1`, is marked as a prerelease. Do not run one in
 production.
