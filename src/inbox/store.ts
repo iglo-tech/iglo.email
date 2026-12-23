@@ -7,7 +7,7 @@ import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import { InboxFiles } from "@/inbox/files";
-import { plain, normalize, messageId, snippet, textOfClean, MAX_RAW } from "@/inbox/mime";
+import { plain, normalize, untag, messageId, snippet, textOfClean, MAX_RAW } from "@/inbox/mime";
 import type { ParsedMail, Part } from "@/inbox/mime";
 import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/threading";
 import { contacts, listThreads, pageSize } from "@/inbox/search";
@@ -105,15 +105,6 @@ function batch(ids: ReadonlyArray<string>) {
     throw new HttpError(400, "Expected 1 to 200 threads");
   }
   return new Set(ids);
-}
-function untag(address: string) {
-  const value = normalize(address);
-  if (value.includes('"')) {
-    return value;
-  }
-  const plus = value.indexOf("+");
-  const at = value.indexOf("@", plus + 1);
-  return plus >= 0 && at >= 0 ? value.slice(0, plus) + value.slice(at) : value;
 }
 function resolveMailbox(
   value: string,
@@ -287,11 +278,12 @@ export class InboxStore {
       this.mailbox(row),
     );
   }
-  addressChanges(since: string) {
-    return this.all<{ digest: string }>(
-      "SELECT digest FROM inbox_address_changes WHERE changed_at>=?",
-      since,
-    ).map((row) => row.digest);
+  routingHistory(since: string, digests?: Array<string>) {
+    return this.all<{ digest: string; assigned_at: string | null; released_at: string | null }>(
+      `SELECT digest,assigned_at,released_at FROM inbox_address_changes
+       WHERE ${digests ? "digest IN (SELECT value FROM json_each(?))" : "released_at>=? OR assigned_at IS NOT NULL"}`,
+      digests ? JSON.stringify(digests) : since,
+    );
   }
   private recordOwnership(old: Box | null, addresses: Array<string>, domain: string | null) {
     const before = new Set(
@@ -311,10 +303,13 @@ export class InboxStore {
     }
     const now = this.now();
     for (const key of before.symmetricDifference(after)) {
-      this.db.run("INSERT OR REPLACE INTO inbox_address_changes(digest,changed_at) VALUES(?,?)", [
-        Bun.SHA256.hash(key, "hex"),
-        now,
-      ]);
+      // Reassigning an address must not erase the release by its previous owner.
+      this.db.run(
+        `INSERT INTO inbox_address_changes(digest,assigned_at,released_at) VALUES(?,?,?)
+         ON CONFLICT(digest) DO UPDATE SET assigned_at=excluded.assigned_at,
+         released_at=coalesce(excluded.released_at,inbox_address_changes.released_at)`,
+        [Bun.SHA256.hash(key, "hex"), after.has(key) ? now : null, before.has(key) ? now : null],
+      );
     }
   }
   saveMailbox(input: MailboxInput, uuid?: string) {

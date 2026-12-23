@@ -206,7 +206,7 @@ export function createIntake({
   });
   return {
     handle: (request: Request, peer: string) => router.handle(app, request, peer),
-    retiring: (slug: string, digests: Array<string>) => store.retiring(slug, digests),
+    retiring: store.retiring,
     retireAddresses: (slug: string) => store.retireAddresses(slug),
     addressesChanged: () => loops.addressesChanged(),
     counts: store.counts,

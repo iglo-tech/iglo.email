@@ -15,6 +15,7 @@ export interface Verdicts {
 }
 export interface DeliveryMeta {
   mailbox: string;
+  sourceDigest?: string;
   swept?: boolean;
   repair?: string;
   beforeCommit?: () => void;
@@ -77,7 +78,7 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
     if (bytes.length > MAX_RAW) {
       throw new RangeError("Message too large");
     }
-    const hash = "sha256:" + new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    const hash = "sha256:" + (meta.sourceDigest ?? Bun.SHA256.hash(bytes, "hex"));
     const replay = !meta.repair && store.duplicate(meta, hash);
     if (replay) {
       meta.beforeCommit?.();

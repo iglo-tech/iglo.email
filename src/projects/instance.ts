@@ -352,7 +352,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         mailboxFor,
         mailboxLookup,
         copyState,
-        addressChanges: entry.project.inbox.addressChanges,
+        routingHistory: entry.project.inbox.routingHistory,
         unread,
         deliver: (raw, meta) =>
           counted(entry, () => {
@@ -686,7 +686,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       }
       intake?.retiring(
         slug,
-        must(entries[index], "project entry").project.inbox.addressChanges(""),
+        must(entries[index], "project entry").project.inbox.routingHistory(""),
       );
       const entry = must(entries.splice(index, 1)[0], "project entry");
       entry.removed = true;

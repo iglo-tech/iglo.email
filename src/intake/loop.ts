@@ -1,5 +1,6 @@
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
+import { untag } from "@/inbox/mime";
 import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
 import type { Delivery, ParserSlot } from "@/inbox/deliver";
 import type { RoutedInbox } from "@/inbox/project";
@@ -40,6 +41,14 @@ function lookup(all: Array<RoutedInbox>, count: number) {
   const routes =
     count > 1 ? all.map((project) => ({ ...project, mailboxFor: project.mailboxLookup() })) : all;
   return (address: string) => destination(routes, address);
+}
+
+function routingKeys(address: string) {
+  const base = untag(address);
+  const domain = address.slice(address.lastIndexOf("@") + 1);
+  return (base === address ? [address, domain] : [address, base, domain]).map((key) =>
+    Bun.SHA256.hash(key, "hex"),
+  );
 }
 
 function yieldToServer() {
@@ -106,19 +115,42 @@ export function intakeLoops(options: {
     });
   }
 
-  function changedSince(since: string) {
-    const changed = new Set(store.retiredSince(since));
+  function ownershipReview(since: string, discovered: string, single?: string) {
+    const digests = single ? routingKeys(single) : undefined;
+    const released = new Set(store.retiredSince(since));
+    const assigned = new Map<string, string>();
     for (const project of projects()) {
-      for (const digest of project.addressChanges(since)) {
-        changed.add(digest);
+      for (const { digest, assigned_at, released_at } of project.routingHistory(since, digests)) {
+        if (released_at && released_at >= since) {
+          released.add(digest);
+        }
+        if (assigned_at) {
+          assigned.set(digest, assigned_at);
+        }
       }
     }
-    const touched = (key: string) => changed.has(Bun.SHA256.hash(key, "hex"));
-    return (address: string, target: NonNullable<ReturnType<typeof destination>>) =>
-      changed.size > 0 &&
-      (touched(address) ||
-        touched(target.address) ||
-        (target.catchAll && touched(address.slice(address.lastIndexOf("@") + 1))));
+    return (address: string) => {
+      let first: string | undefined;
+      for (const digest of digests ?? routingKeys(address)) {
+        if (released.has(digest)) {
+          return true;
+        }
+        const start = assigned.get(digest);
+        if (!start) {
+          continue;
+        }
+        // A continuously owned exact address masks the base and catch-all. A newly
+        // assigned address may have displaced a fallback that owned it earlier.
+        if (start < since) {
+          return first !== undefined;
+        }
+        if (start < discovered || (first && start < first)) {
+          return true;
+        }
+        first ??= start;
+      }
+      return false;
+    };
   }
 
   async function groupRecipients(
@@ -126,12 +158,12 @@ export function intakeLoops(options: {
     envelope: Array<string>,
     visible: Array<string>,
     review: Set<string>,
-    since?: string,
+    approved: Set<string>,
+    changed: ReturnType<typeof ownershipReview> | null,
   ) {
-    const changed = since && changedSince(since);
     const find = lookup(projects(), envelope.length + visible.length);
     const groups = new Map<string, { first: string; addresses: Set<string> }>();
-    // Envelope recipients remain due even without a match. Only local visible addresses join them.
+    // A previous owner makes a visible address local even while it has no mailbox.
     const required = new Set(envelope);
     let scanned = 0;
     for (const address of candidates(envelope, visible)) {
@@ -139,17 +171,24 @@ export function intakeLoops(options: {
         await yieldToServer();
         check();
       }
-      const target = address && find(address);
+      if (!address) {
+        continue;
+      }
+      const target = find(address);
+      if (changed?.(address)) {
+        review.add(address);
+      }
+      if (target && approved.has(address)) {
+        review.delete(address);
+      }
+      if (review.has(address)) {
+        required.add(address);
+        continue;
+      }
       if (!target) {
         continue;
       }
       required.add(address);
-      if (changed && changed(address, target)) {
-        review.add(address);
-      }
-      if (review.has(address)) {
-        continue;
-      }
       const group = groups.get(target.mailbox);
       if (group) {
         group.addresses.add(address);
@@ -195,14 +234,17 @@ export function intakeLoops(options: {
       }
     }
     const required = repair ? route.envelope : route.remaining;
-    const since = !manual && !repair && route.checkOwnership ? row.received_at : undefined;
-    const review = new Set(manual ? [] : route.review);
+    const { sweptAt } = route;
+    const review = new Set(route.review);
+    const approved = new Set(manual ? route.review : []);
+    const single = required.length + visible.length === 1 ? (required[0] ?? visible[0]) : undefined;
     const { groups, remaining } = await groupRecipients(
       check,
       expiry ? [] : required.filter((a) => !served.has(a)),
       visible,
       review,
-      since,
+      approved,
+      sweptAt && !expiry ? ownershipReview(row.received_at, sweptAt, single) : null,
     );
     route.review = [...review];
     route.remaining = repair ? [] : remaining;
@@ -256,6 +298,7 @@ export function intakeLoops(options: {
             const existing = repair && state.kind === "present" ? state.uuid : undefined;
             const delivery = await project.deliver(raw, {
               mailbox,
+              sourceDigest: digest,
               swept: row.source === "sweep",
               ...(existing
                 ? { repair: existing }
@@ -264,7 +307,12 @@ export function intakeLoops(options: {
               verdicts,
               beforeCommit() {
                 check();
-                if (group && target && since && changedSince(since)(group.first, target)) {
+                if (
+                  group &&
+                  sweptAt &&
+                  !approved.has(group.first) &&
+                  ownershipReview(row.received_at, sweptAt, group.first)(group.first)
+                ) {
                   throw new Error("Address ownership changed");
                 }
                 if (group && destination(projects(), group.first)?.mailbox !== mailbox) {
@@ -339,6 +387,10 @@ export function intakeLoops(options: {
     }
     if (repair) {
       check();
+      if (review.size && headers) {
+        route.remaining = [...review];
+        store.hold(row, route, headers.from, headers.subject, false);
+      }
       return true;
     }
     if (failed) {
@@ -427,7 +479,7 @@ export function intakeLoops(options: {
     } catch {
       report.record("failed", reason);
     }
-    if (!active() || configuration !== version || !store.current(row)) {
+    if (!active() || configuration !== version) {
       throw new Error("Intake changed");
     }
     return report;
@@ -438,7 +490,10 @@ export function intakeLoops(options: {
     let delivered = row.state === "delivered" || row.state === "kept";
     try {
       if (row.state === "kept" && row.repair === "queued") {
-        store.finishRepair(row, await repairCopies(row));
+        const result = await repairCopies(row);
+        if (store.current(row)) {
+          store.finishRepair(row, result);
+        }
         return true;
       }
       if (row.state === "unrouted") {

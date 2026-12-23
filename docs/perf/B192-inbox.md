@@ -259,3 +259,12 @@ On Bun 1.5.0 with in-memory SQLite, seed 30,000 intake rows, all done, dated 30 
 | Kept, 30 days | 4.42 | 1,176.52 |
 
 Changing 30 to 0 selected the first expired original in 3.96 microseconds. The expiry query uses the partial index on ingest time. The separate count scans retained entries and grows with their number. These timings exclude S3, parsing and file writes.
+
+### Sharing the source digest across mailbox deliveries
+
+A two-mailbox delivery at `e447dd0e` hashed the original once in intake and once per mailbox. Intake now passes its digest to both. On Bun 1.5.0, time `Bun.SHA256.hash(bytes, "hex")` with and without two further `new Bun.CryptoHasher("sha256").update(bytes).digest("hex")` calls on the same buffer filled with ASCII a. Median thread CPU time from `process.threadCpuUsage` over nine paired runs after one warm-up pair, excluding parsing, I/O and database work.
+
+| Original | Before | Shared digest |
+| --- | ---: | ---: |
+| 10 MiB | 13.72 ms | 4.96 ms |
+| 40 MiB | 56.85 ms | 18.92 ms |

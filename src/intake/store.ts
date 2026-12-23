@@ -1,3 +1,4 @@
+import type { RoutedInbox } from "@/inbox/project";
 import type { Verdicts } from "@/inbox/deliver";
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
@@ -28,7 +29,7 @@ export interface Row {
   subject: string;
 }
 interface Routing {
-  checkOwnership: boolean;
+  sweptAt: string | null;
   review: Array<string>;
   remaining: Array<string>;
   envelope: Array<string>;
@@ -63,6 +64,8 @@ export function routing(row: Row): Routing {
   if (
     !value ||
     typeof value !== "object" ||
+    !("sweptAt" in value) ||
+    (typeof value.sweptAt !== "string" && (row.source === "sweep" || value.sweptAt !== null)) ||
     !("remaining" in value) ||
     !strings(value.remaining) ||
     !("envelope" in value) ||
@@ -74,7 +77,7 @@ export function routing(row: Row): Routing {
     throw new Error("Invalid intake recipients");
   }
   return {
-    checkOwnership: "checkOwnership" in value && value.checkOwnership === true,
+    sweptAt: value.sweptAt,
     review: "review" in value && strings(value.review) ? value.review : [],
     copies: value.copies,
     envelope: value.envelope,
@@ -119,7 +122,7 @@ export function intakeStore(
   const at = () => clock.now().toISOString();
   let nextReminder = 0;
   // A draining project has already left routing but can still be registered.
-  const retiring = new Map<string, Array<string>>();
+  const retiring = new Map<string, Array<{ digest: string; changed: string }>>();
   const cutoff = () => new Date(clock.now().getTime() - 10 * minute).toISOString();
   const waiting =
     "(state='failed' OR (state='pending' AND (received_at<=? OR error<>'' OR attempts>1)))";
@@ -150,8 +153,15 @@ export function intakeStore(
   }
   return {
     counts,
-    retiring(slug: string, digests: Array<string>) {
-      retiring.set(slug, digests);
+    retiring(this: void, slug: string, history: ReturnType<RoutedInbox["routingHistory"]>) {
+      const now = at();
+      retiring.set(
+        slug,
+        history.map(({ digest, assigned_at, released_at }) => ({
+          digest,
+          changed: assigned_at ? now : (released_at ?? now),
+        })),
+      );
     },
     retireAddresses(slug: string) {
       const digests = retiring.get(slug);
@@ -159,13 +169,13 @@ export function intakeStore(
         retiring.delete(slug);
         return;
       }
-      const now = at();
       writeTransaction(db, () => {
-        for (const digest of digests) {
-          db.run("INSERT OR REPLACE INTO inbox_retired_addresses(digest,changed_at) VALUES(?,?)", [
-            digest,
-            now,
-          ]);
+        for (const { digest, changed } of digests) {
+          db.run(
+            `INSERT INTO inbox_retired_addresses(digest,changed_at) VALUES(?,?)
+            ON CONFLICT(digest) DO UPDATE SET changed_at=max(changed_at,excluded.changed_at)`,
+            [digest, changed],
+          );
         }
       });
       retiring.delete(slug);
@@ -178,8 +188,10 @@ export function intakeStore(
         .all(since)
         .map((row) => row.digest);
       for (const pending of retiring.values()) {
-        for (const digest of pending) {
-          digests.push(digest);
+        for (const { digest, changed } of pending) {
+          if (changed >= since) {
+            digests.push(digest);
+          }
         }
       }
       return digests;
@@ -204,7 +216,7 @@ export function intakeStore(
           notice.bucket,
           notice.key,
           JSON.stringify({
-            checkOwnership: source === "sweep",
+            sweptAt: source === "sweep" ? now : null,
             remaining: notice.recipients,
             envelope: notice.recipients,
             copies: [],
@@ -379,10 +391,9 @@ export function intakeStore(
       return result && result.current;
     },
     hold(row: Row, route: Routing, from: Address, subject: string, ready: boolean) {
-      route.checkOwnership = false;
       db.run(
         `UPDATE inbox_intake SET state=?,recipients_json=?,from_address=?,from_name=?,subject=?,attempts=0,
-        lease_until=NULL,error='',next_attempt_at=?,updated_at=? WHERE id=?`,
+        lease_until=NULL,error='',repair=CASE WHEN state='kept' THEN '' ELSE repair END,next_attempt_at=?,updated_at=? WHERE id=?`,
         [
           ready ? "pending" : "unrouted",
           JSON.stringify(route),

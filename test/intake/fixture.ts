@@ -22,6 +22,15 @@ const bucket = "example-mail";
 export const prefix = "inbound/";
 export const minute = 60_000;
 
+export function shuffle<T>(events: Array<T>, seed: number) {
+  for (let i = events.length - 1; i > 0; i--) {
+    seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+    const j = Math.floor((seed / 2 ** 32) * (i + 1));
+    [events[i], events[j]] = [events[j]!, events[i]!];
+  }
+  return events;
+}
+
 export function message(id: string, headers = "") {
   return (
     headers +

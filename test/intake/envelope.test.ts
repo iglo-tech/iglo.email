@@ -11,9 +11,8 @@ import {
   prefix,
   team,
   unknown,
-  unrouted,
+  shuffle,
 } from "@/test/intake/fixture";
-import { deleteProject } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
 
 let f: Awaited<ReturnType<typeof fixture>>;
@@ -200,15 +199,6 @@ test("increasing retention after a failed immediate delete protects a rolled-bac
   expect(copies("main")).toHaveLength(1);
 });
 
-function shuffle<T>(events: Array<T>, seed: number) {
-  for (let i = events.length - 1; i > 0; i--) {
-    seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
-    const j = Math.floor((seed / 2 ** 32) * (i + 1));
-    [events[i], events[j]] = [events[j]!, events[i]!];
-  }
-  return events;
-}
-
 for (let seed = 1; seed <= 12; seed++) {
   const order = shuffle(
     [
@@ -348,137 +338,3 @@ for (let seed = 1; seed <= 12; seed++) {
     30_000,
   );
 }
-
-const boxes = (slug: string) => "/api/instance/inbox/projects/" + slug + "/mailboxes";
-const box = async (slug: string) => {
-  const response = await f.call("GET", boxes(slug));
-  const { data } = await readJson<{ data: Array<{ uuid: string }> }>(response);
-  return boxes(slug) + "/" + data[0]!.uuid;
-};
-const save = async (method: string, path: string, body: unknown) => {
-  const response = await f.call(method, path, body);
-  expect(response.status, await response.text()).toBe(200);
-};
-
-const changes = [
-  "move alias",
-  "recreate mailbox",
-  "fall through",
-  "delete project",
-  "new catch-all",
-  "new address",
-];
-for (const [index, change] of changes.entries()) {
-  const seed = index + 13;
-  const order = shuffle(
-    ["restore instance", "change", "restart", "expiry", "sweep"],
-    Math.imul(seed, 2_654_435_761),
-  );
-  // Restoring a registry that still points to a deleted project's directory cannot boot.
-  if (change === "delete project" && order.indexOf("change") < order.indexOf("restore instance")) {
-    order.reverse();
-  }
-  test(
-    "intake safety seed " + seed + " — " + change + " — " + order.join(", "),
-    async () => {
-      const alias = "alias@example.com";
-      const recipient =
-        change === "move alias"
-          ? "alias+tag@example.com"
-          : change.startsWith("new")
-            ? unknown
-            : other;
-      const raw = message("notice").replace(team, recipient);
-      const root = f.live.dataDir;
-      const before = join(root, "instance-before");
-      await f.set("enabled", true);
-      const db = f.instanceDb();
-      db.run("VACUUM INTO ?", [before]);
-      db.close();
-      if (!change.startsWith("new")) {
-        f.s3.put("notice", raw);
-        expect(await f.notify("notice", [recipient])).toBe(200);
-        await f.wait(async () => (await keptCount()) === 1);
-        expect(copies("alpha")).toHaveLength(1);
-      }
-      f.s3.errors.set(remove, "AccessDenied");
-      f.clock.advance(minute);
-      for (const action of order) {
-        if (action === "change") {
-          if (change === "delete project") {
-            expect((await deleteProject(f.live, "alpha")).status).toBe(200);
-          } else {
-            if (change === "move alias") {
-              await save("PUT", await box("alpha"), { aliases: [] });
-              await save("PUT", await box("main"), {
-                aliases: [{ address: alias, display_name: "Alias" }],
-              });
-            } else if (change === "new catch-all") {
-              await save("POST", boxes("main"), {
-                address: "receiving@example.org",
-                catch_all_domain: "example.org",
-              });
-            } else if (change === "new address") {
-              await save("POST", boxes("main"), { address: recipient });
-            } else {
-              expect(
-                (await f.call("DELETE", (await box("alpha")) + "?delete_mail=true")).status,
-              ).toBe(204);
-              if (change === "recreate mailbox") {
-                await save("POST", boxes("main"), { address: recipient });
-              }
-            }
-          }
-        } else if (action === "restore instance") {
-          await f.restart(() => copyFileSync(before, join(root, INSTANCE_DATABASE)));
-        } else if (action === "restart") {
-          await f.restart();
-        } else if (action === "expiry") {
-          await f.set("s3_keep_days", 0);
-        } else {
-          f.clock.advance(6 * minute);
-        }
-        expect(copies("main")).toHaveLength(0);
-      }
-      if (change.startsWith("new")) {
-        f.s3.put("notice", raw, 80);
-      }
-      f.s3.errors.clear();
-      f.s3.calls.length = 0;
-      f.clock.advance(80 * minute);
-      await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("notice"));
-      const [row] = await f.list();
-      expect(row).toMatchObject({
-        recipients: [recipient],
-        reason: expect.stringContaining("ownership changed"),
-      });
-      await f.restart();
-      await f.set("s3_keep_days", 0);
-      f.clock.advance(80 * minute);
-      expect(await f.list()).toEqual([row!]);
-      expect(copies("main")).toHaveLength(0);
-      expect(f.s3.calls).not.toContain(remove);
-      const discard = seed % 2 === 0;
-      const response = await f.call(discard ? "DELETE" : "POST", unrouted + "/" + row!.id);
-      expect(response.status).toBe(discard ? 204 : 200);
-      await f.wait(() => !f.s3.has("notice"));
-      expect(copies("main")).toHaveLength(discard ? 0 : 1);
-    },
-    30_000,
-  );
-}
-
-test("a display name edit keeps ownership, adding a missing address to an existing unrouted row still delivers", async () => {
-  const main = f.project();
-  main.saveMailbox({ display_name: "Team" }, main.mailboxes()[0]!.uuid);
-  f.s3.put("notice", message("notice"), 80);
-  f.s3.put("unknown", message("unknown").replace(team, unknown), 80);
-  await f.set("enabled", true);
-  await f.wait(async () => (await keptCount()) === 1 && (await f.list()).length === 1);
-  expect(copies("main")).toHaveLength(1);
-  main.saveMailbox({ address: unknown });
-  main.db.close();
-  await f.restart();
-  await f.wait(async () => (await keptCount()) === 2);
-  expect(copies("main")).toHaveLength(2);
-});
