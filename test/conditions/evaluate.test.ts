@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { compile } from "@/conditions/compile";
 import { createConditionEvaluator } from "@/conditions/evaluate";
+import { createQueryRunner } from "@/subscribers/query-runner";
 import type { ConditionContext } from "@/conditions/types";
 import { validate } from "@/conditions/validate";
 import { childPids } from "@/test/host-processes";
@@ -635,17 +636,27 @@ describe("the sql escape hatch", () => {
     expect(childPids().length).toBe(before);
   });
 
-  // The memory cap reads the child's resident size from /proc, which only Linux has.
+  // The memory limit reads the child's use from /proc, which only Linux has. This runner's time limit
+  // is long, so a slow host cannot reach it first.
   test.skipIf(process.platform !== "linux")(
     "the memory limit is a safe error and leaves no child running",
     async () => {
       const before = childPids().length;
-      expect(await failure({ sql: "length(randomblob(1000000000)) > 0" }, context(rich))).toEqual({
-        kind: "memory",
-        message: "query exceeded the memory limit",
+      const runner = createQueryRunner({
+        path: f.db.filename,
+        timeoutMs: 110_000,
+        concurrency: 1,
+        memoryBytes: 128 * 1024 * 1024,
+      });
+      const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
+      const huge = { sql: "length(randomblob(1000000000)) > 0" };
+      expect(await evaluator.evaluate(huge, context(rich))).toEqual({
+        ok: false,
+        error: { kind: "memory", message: "query exceeded the memory limit" },
       });
       expect(childPids().length).toBe(before);
     },
+    120_000,
   );
 
   test("busy slots are a safe error", async () => {

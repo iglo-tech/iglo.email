@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { parseInChild, parserArgument } from "@/inbox/parser";
 import { TestClock } from "@/test/server/fixture";
 import { ensureProductionBuild } from "@/test/production-build";
+import { expectSwapped, hasSwap, takeMemory } from "@/test/swapped-memory";
 
 // Each test starts processes, which takes long on a busy host. None of them asserts how long.
 setDefaultTimeout(120_000);
@@ -12,58 +13,50 @@ const script = (code: string) => [process.execPath, "-e", code];
 const parser = 'import { runParser } from "@/inbox/parser"; await runParser();';
 
 /**
- * After valid output, a child that writes to `size` MiB of private memory. With `swap` it asks the
- * kernel to move each piece to swap at once; without swap space that changes nothing. It says
- * so on stderr when it has all of it. One above the limit then stays until it is killed.
+ * After valid output, a child that writes to `size` MiB of private memory, with `swap` moved to swap
+ * at once. When it has all of it, it writes its /proc status to stderr. One above the limit then
+ * stays until it is killed.
  */
 const greedy = (size: number, swap: boolean) => () =>
   Bun.spawn(
     script(
       parser +
         `
-      import { dlopen } from "bun:ffi";
-      const libc = dlopen("libc.so.6", {
-        mmap: { args: ["u64", "u64", "i32", "i32", "i32", "i64"], returns: "ptr" },
-        memset: { args: ["ptr", "i32", "u64"], returns: "ptr" },
-        madvise: { args: ["ptr", "u64", "i32"], returns: "i32" },
-      }).symbols;
-      const [READ_WRITE, PRIVATE_ANONYMOUS, MADV_PAGEOUT] = [3, 0x22, 21];
-      const piece = 16 * 1024 * 1024;
-      for (let taken = 0; taken < ${size}; taken += 16) {
-        const at = libc.mmap(0, piece, READ_WRITE, PRIVATE_ANONYMOUS, -1, 0);
-        libc.memset(at, 1, piece);
-        if (${swap}) libc.madvise(at, piece, MADV_PAGEOUT);
-      }
-      await Bun.write(Bun.stderr, "taken");
+      ${takeMemory(size, swap)}
+      await Bun.write(Bun.stderr, status);
       if (${size} > 512) setInterval(() => {}, 1000);
     `,
     ),
     { stdin: source, stdout: "pipe", stderr: "pipe" },
   );
 
-test.each([
-  ["resident", false],
-  ["swapped out", true],
-] as const)(
-  "the watchdog kills a parser above 512 MiB of %s memory even after valid output",
-  async (_, swap) => {
-    const clock = new TestClock();
-    expect((await parseInChild(source, clock, greedy(320, swap))).failed).toBe(false);
+for (const swap of [false, true]) {
+  const kind = swap ? "swapped out" : "resident";
+  test.skipIf(swap && !hasSwap(1024))(
+    `the watchdog kills a parser above 512 MiB of ${kind} memory even after valid output`,
+    async () => {
+      const clock = new TestClock();
+      const small = greedy(320, swap)();
+      expect((await parseInChild(source, clock, () => small)).failed).toBe(false);
+      if (swap) {
+        expectSwapped(await new Response(small.stderr).text(), 256);
+      }
 
-    const child = greedy(640, swap)();
-    const kill = spyOn(child, "kill");
-    const mail = parseInChild(source, clock, () => child);
-    // The child has all its memory, or is dead already.
-    await child.stderr.getReader().read();
-    // The watchdog looks every 5 ms on this same event loop, so it has looked by then.
-    await Bun.sleep(50);
-    const killed = kill.mock.calls.length > 0;
-    child.kill("SIGKILL");
-    expect(killed).toBe(true);
-    expect(await mail).toMatchObject({ failed: true, subject: "Example", text: "" });
-    expect(clock.sleeping).toBe(0);
-  },
-);
+      const child = greedy(640, swap)();
+      const kill = spyOn(child, "kill");
+      const mail = parseInChild(source, clock, () => child);
+      // The child has all its memory, or is dead already.
+      await child.stderr.getReader().read();
+      // The watchdog looks every 5 ms on this same event loop, so it has looked by then.
+      await Bun.sleep(50);
+      const killed = kill.mock.calls.length > 0;
+      child.kill("SIGKILL");
+      expect(killed).toBe(true);
+      expect(await mail).toMatchObject({ failed: true, subject: "Example", text: "" });
+      expect(clock.sleeping).toBe(0);
+    },
+  );
+}
 
 test("the production executable parses mail on stdin", async () => {
   await ensureProductionBuild();

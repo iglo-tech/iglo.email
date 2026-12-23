@@ -3,7 +3,8 @@
 // refresh loop and how reader failures surface. test/contract/analytics.ts covers the rest
 // against both the reference and the compiled executable.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRunnerStore } from "@/campaigns/runner/store";
 import { createAnalyticsReader, ReaderError } from "@/analytics/reader";
@@ -14,7 +15,11 @@ import { createRouter, startServer } from "@/server/server";
 import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { asBody, readJson } from "@/test/read-body";
+import { hasSwap, swappedChild } from "@/test/swapped-memory";
 import { waitWall } from "@/test/wait";
+
+/** For a read that must reach its memory limit, however slow the host is. */
+const PATIENT_MS = 110_000;
 
 const lists = async () =>
   (await data<{ lists: { total: number } }>("/api/dashboard/counts")).lists.total;
@@ -878,23 +883,57 @@ test("output over the cap is refused whole and the child is killed", async () =>
   await exact.close();
 });
 
-// The memory cap reads the child's resident size from /proc, which only Linux has (src/analytics/reader.ts).
-test.skipIf(process.platform !== "linux")("a child above the memory limit is killed", async () => {
-  const hungry = createAnalyticsReader({
-    path: "x",
-    command: [
-      process.execPath,
-      "-e",
-      "const b = Buffer.alloc(120 * 1048576, 1); await Bun.sleep(30000); console.log(b.length)",
-    ],
-    memoryBytes: 80 * 1_048_576,
-    timeoutMs: 3000,
-  });
-  await expect(hungry.read("dashboardCounts", [])).rejects.toMatchObject({
-    kind: "limit",
-  });
-  await hungry.close();
-});
+// The memory limit reads the child's use from /proc, which only Linux has (src/analytics/reader.ts).
+// The time limit is long, so a slow host cannot reach it first.
+test.skipIf(process.platform !== "linux")(
+  "a child above the memory limit is killed",
+  async () => {
+    const hungry = createAnalyticsReader({
+      path: "x",
+      command: [
+        process.execPath,
+        "-e",
+        "const b = Buffer.alloc(120 * 1048576, 1); await Bun.sleep(30000); console.log(b.length)",
+      ],
+      memoryBytes: 80 * 1_048_576,
+      timeoutMs: PATIENT_MS,
+    });
+    await expect(hungry.read("dashboardCounts", [])).rejects.toMatchObject({
+      kind: "limit",
+    });
+    await hungry.close();
+  },
+  120_000,
+);
+
+test.skipIf(!hasSwap(1024))(
+  "memory moved to swap counts for a read's limit",
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), "iglo-reader-swap-"));
+    try {
+      const answers = await swappedChild(
+        directory,
+        { size: 192, limit: 128, output: "{}" },
+        async (command, memoryBytes) => {
+          const reader = createAnalyticsReader({
+            path: "unused",
+            timeoutMs: PATIENT_MS,
+            memoryBytes,
+            command,
+          });
+          return reader.read("dashboardCounts", []).then(
+            (body) => new TextDecoder().decode(body).trim(),
+            (error: unknown) => (error instanceof ReaderError ? error.kind : String(error)),
+          );
+        },
+      );
+      expect(answers).toEqual({ unlimited: "{}", limited: "limit" });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
 
 test("a queue past its bound is refused at once, without touching queued reads", async () => {
   const child = recorded();

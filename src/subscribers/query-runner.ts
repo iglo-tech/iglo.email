@@ -4,7 +4,7 @@
 // interrupt or progress handler and terminating a Worker does not stop a running SQLite step
 // (docs/perf/M1.7-query.md), so the time limit kills the process.
 import { Database } from "bun:sqlite";
-import { closeSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   createIdWriter,
@@ -16,6 +16,7 @@ import {
   STAGE_CHUNK,
 } from "@/subscribers/id-stage";
 import { must } from "@/invariant";
+import { memoryKiB } from "@/process-memory";
 import type { IdList } from "@/subscribers/id-stage";
 import { prepareChecked, prepareCondition, QueryError } from "@/subscribers/query-filter";
 import type { Arg, ConditionArg } from "@/subscribers/query-filter";
@@ -140,7 +141,7 @@ export interface RunnerOptions {
   /** How long a request waits for a free child slot before it is refused as busy. */
   admissionMs?: number;
   /**
-   * Resident memory a child may use. bun:sqlite ignores PRAGMA hard_heap_limit, so the parent
+   * Memory a child may use, resident and swapped out. bun:sqlite ignores PRAGMA hard_heap_limit, so the parent
    * samples /proc and kills a child above the limit.
    */
   memoryBytes?: number;
@@ -309,14 +310,10 @@ export function createQueryRunner(options: RunnerOptions) {
     const limit = options.memoryBytes ?? 256 * 1024 * 1024;
     const pid = child.pid;
     const watchdog = setInterval(() => {
-      try {
-        const found = /^VmRSS:\s*(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf-8"));
-        if (found && Number(found[1]) * 1024 > limit) {
-          overMemory = true;
-          child.kill("SIGKILL");
-        }
-      } catch {
-        /* exited, or no /proc */
+      // Null: exited, or no /proc.
+      if ((memoryKiB(pid) ?? 0) * 1024 > limit) {
+        overMemory = true;
+        child.kill("SIGKILL");
       }
     }, 20);
     const exited = child.exited.then(() => {

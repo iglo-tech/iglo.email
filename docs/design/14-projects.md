@@ -450,7 +450,7 @@ The SES account already knows its limits, so the app reads them instead of havin
 - **Process-wide budgets stay process-wide.** None of these may multiply by the number of projects:
   - the tx attachment memory budget (D74, D87)
   - the read-only helper child limits (D62)
-  - the VmRSS watchdogs
+  - the memory watchdogs (VmRSS and VmSwap)
   - the public rate limiter's memory bounds
   - the in-memory ALTCHA replay state
   - the in-flight sending bound (section 7)
