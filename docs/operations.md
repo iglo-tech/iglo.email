@@ -1315,8 +1315,6 @@ is lost on the way:
 Every change has one way back: see [the list to approve](#every-change-in-order). Use it as soon as something
 looks wrong, then find the cause.
 
-> Paragraphs that start with **Waits for #332** describe texts of the app that are not merged yet.
-
 ### Every change, in order
 
 Everything the guide changes in AWS, in DNS, at the old host and in the instance settings. Whoever owns the
@@ -1661,7 +1659,7 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
 2. From an account somewhere else, send a message to `hello@trial.example.com`. It should appear in the
    app within a minute. Check that:
 
-   - the instance Projects page says "1 delivered original kept in S3.", and the message's object is
+   - the instance Projects page counts one delivered original kept in S3, and the message's object is
      still under `inbound/` in the bucket. With 0 days to keep, both would be gone. The object
      `AMAZON_SES_SETUP_NOTIFICATION` always stays, and iglo.email ignores it;
    - a message with an attachment of a few MB arrives, and the attachment opens;
@@ -1760,10 +1758,14 @@ server name and app password. **Keep the old account open and paid until the las
    The app has the same import under **Settings > Import mail**. For Zoho choose **Another provider** and
    enter the server name.
 
-   > **Waits for #332:** once the app is signed in to the old account, it says "You can close this page". When
-   > the import ends, it lists the folders it left out and why, and what failed. It says "already processed"
-   > where the command says "duplicates".
-8. The last status line must say `completed` and `0 failed`. Otherwise see
+   - The app password is cleared from the form at every start, so enter it again for the next import.
+   - You can close the page as soon as the app shows that it is signed in to the old account.
+   - At the end the app lists what was imported, what was here already, the folders it left out, and what failed.
+   - If the state of a running import is unknown, the app cannot ask the server about it: the connection is gone, or
+     someone turned receiving off, which stops the import. Correct that and reload the page. If the import has
+     stopped, start it again.
+8. The last status line must say `completed` and `0 failed`. In the app, the import must be finished and name no
+   message or folder that failed. Otherwise see
    [An import that stopped](#messages-and-what-to-do). Compare the counts and open a few old messages, one with
    an attachment.
 
@@ -1775,8 +1777,9 @@ each time. Two things to know:
   moved to another folder there, or you write the server name differently. In those cases the import says that it
   "was left out because you deleted it here for good". An ordinary repeat only counts it among the duplicates.
 - If a reply that you sent from here also has a copy in the old account's Sent folder, it shows twice in the
-  conversation. SES gives the sent message a new Message-ID, so the two cannot be matched. **Leave both.**
-  The app moves and deletes only whole conversations, so deleting the copy would delete the original and every answer with it.
+  conversation. SES gives the sent message a new Message-ID, so the two cannot be matched. **Leave both.** The
+  app moves and deletes only whole conversations, so deleting the copy would delete the original and every
+  answer with it.
 
 **Switch**
 
@@ -1792,9 +1795,10 @@ Go on only when all of this is true. Until here nothing has changed for the peop
    `10 inbound-smtp.us-east-1.amazonaws.com` on `example.com`, **with TTL 300**. A new record often gets a
    default of hours, and going back would then take as long. Do not keep an old one beside it:
    mail would then go to either host. Do not touch the MX of `bounce.example.com`.
-10. Check with `dig +short MX example.com`, then send a message from outside to each address
-    on your list. Do not send it from an account at the old host, which may deliver it inside itself. For an address that others use, ask them whether it came: seeing it in your app does
-    not prove that. If something is missing and you cannot correct it at once, roll back.
+10. Check with `dig +short MX example.com`, then send a message from outside to each address on your list. Do
+    not send it from an account at the old host, which may deliver it inside itself. For an address that others
+    use, ask them whether it came: seeing it in your app does not prove that. If something is missing and you
+    cannot correct it at once, roll back.
 11. From now on, write from the app. Leave SPF, DKIM and DMARC as they are for now:
 
     - **SPF.** The app's mail passes SPF through the MAIL FROM subdomain, so the domain's own SPF
@@ -1885,22 +1889,21 @@ Notifications page says so: allow it in the settings of the phone or browser fir
 warnings appear only when something needs you. You act on both in the app, under **Settings > Undelivered mail**:
 
 - **"… late and not delivered yet"**: messages that were not delivered within 10 minutes or failed once.
-  iglo.email keeps trying, after 1 minute at first and later every hour. Read the instance Logs and fix the
-  cause below. Messages that are encrypted, have no mail header or are gone from the bucket count too, and
-  those are not tried again. They keep the warning on until you dismiss
-  them. **Dismiss** leaves the original in S3. For something that is not mail the button says **Delete original from
-  S3**, and does that.
+  The page gives the reason for each one. After a failed delivery iglo.email keeps trying, after 1 minute at first
+  and later every hour: read the instance Logs and fix the cause below. Messages that are encrypted, have no mail
+  header or are gone from the bucket count too, and those are not tried again. They keep the warning on until you
+  dismiss them. **Dismiss** leaves the original in S3. For something that is not mail the button says **Delete
+  original from S3**, and does that.
 - **"… waiting for you to decide where it goes"**: usually no mailbox takes the address. **Add this address**
-  delivers the message, and anything else waiting for that address, by itself. If the address does have a
-  mailbox, it changed hands after the message arrived, for example from one project to another. The same happens
-  when a notice was lost and you added the mailbox after the message arrived. iglo.email does not guess who may read
-  it. Look at the recipients, then press **Try again** to deliver it to the mailbox that
-  has the address now. **Delete** removes a message for good, from S3 too. What you leave there is deleted by the
-  60-day lifecycle rule.
+  delivers the message, and anything else waiting for that address, by itself.
 
-  > **Waits for #332:** the page then says "Address ownership changed after this message arrived. Check the
-  > recipients before retrying." Until then it shows such a message without a reason, and still offers **Add this
-  > address**, which does not help. Late mail also gets its reason, and no promise that all of it is tried again.
+  If the page offers **Try again** but not **Add this address**, the address changed hands after the message arrived,
+  for example from one project to another. The page gives this reason too. The same happens when a notice was lost and you added the mailbox after the
+  message arrived. iglo.email does not guess who may read it, so such a message always waits for you, also when a
+  mailbox takes the address. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
+  the address, or add it there. Then press **Try again**.
+
+  **Delete** removes a message for good, from S3 too. What you leave there is deleted by the 60-day lifecycle rule.
 
 A third line, "… delivered originals kept in S3.", is only a count. It needs nothing from you.
 
@@ -1934,9 +1937,8 @@ weeks, set `0`. That deletes all kept originals and every new one after delivery
 every kept original again and replaces what is stored here. It works in the background, one message at a time, and
 new mail goes first. Folders, read and starred marks and your
 replies stay. There is no notification, and mail you deleted for good does not come back. You can repeat it at any
-time. The page shows how it goes, for example "Repair finished. Started 12/23/2026, 3:09:23 PM. 3 repaired, 0 waiting, 0
-failed, 0 skipped." You can leave the page and come back: it shows the last repair again. If a message failed, the
-reason follows, and the instance Logs name the message. Correct the cause and press the button again. "Skipped" are
+time. The page counts the messages that are repaired, waiting, failed and skipped. You can leave the page and come
+back: it shows the last repair again. If a message failed, the reason follows, and the instance Logs name the message. Correct the cause and press the button again. "Skipped" are
 messages that need no repair here, such as mail you deleted for good.
 
 #### Backups and the mail you can lose
@@ -1961,10 +1963,11 @@ What stops depends on what you [restored](#restore):
 | One project | That project's sending and new mail. Its mail waits in S3 and is delivered after the release | **Everything else:** the instance takes notices and looks in the bucket, and other projects receive, send and have their originals deleted |
 
 After a project restore you do not have to stop the other projects. An original that the restored project is
-missing is not deleted: iglo.email first tries to put the message back, fails while the hold is on, and keeps the
-original. The exception is a mailbox that you added after the backup: the restored project does not know it, so its
-originals are deleted when their days are over. Attachments that are missing on
-their own are not noticed, so raise the days to keep before you begin (point 1). In both cases, if the review takes long, raise the lifecycle rule first.
+missing is not deleted: iglo.email first tries to put the message back, fails while the hold is on, and keeps
+the original. The exception is a mailbox that you added after the backup: the restored project does not know it,
+so its originals are deleted when their days are over. Attachments that are missing on their own are not
+noticed, so raise the days to keep before you begin (point 1). In both cases, if the review takes long, raise
+the lifecycle rule first.
 
 This is another reason to keep originals for 30 days in the first weeks: a backup does not have the mail that came
 after it, but S3 still does.
@@ -1973,10 +1976,9 @@ after it, but S3 still does.
    **before** you stop the server for the restore. A restored `instance.db` brings back the number it had at
    the time of the backup, so then do it after the restore and before the release.
 2. Release every hold that the restore placed: `instance.db` if you restored it, and each restored project
-   ([Restore](#restore)). While one is on, a repair
-   is refused or fails, and the page says that a hold is the reason. Mail that is newer than the restored
-   `instance.db` then comes in by itself, once it is about 70 minutes old. The button in the next point does
-   not cover it.
+   ([Restore](#restore)). While one is on, a repair is refused or fails, and the page says that a hold is the
+   reason. Mail that is newer than the restored `instance.db` then comes in by itself, once it is about 70
+   minutes old. The button in the next point does not cover it.
 3. **Press Repair mail from S3 before the days to keep run out** (instance settings, **Inbox** tab). It puts back what
    the instance knows but a restored project does not have: whole messages, and also attachments that are missing from
    a message that is there. Nothing else brings back such an attachment. It also finds a copy for a Cc address that an
@@ -2048,7 +2050,8 @@ object's name in the bucket:
 2. In the S3 console, upload it under `inbound/` with a **new** name of only ASCII letters, digits, `-` and `_`, at
    most 256 characters, for example `inbound/recovered-20261223-1`. **No file extension:** iglo.email ignores
    `corrected.eml` without a warning. It also ignores a name that it already knows.
-3. Wait about 75 minutes and find the message in the app or under **Settings > Undelivered mail**.
+3. Wait about 75 minutes and find the message in the app. If it waits under **Settings > Undelivered mail**, deliver it
+   from there.
 4. Only when you have opened it there, press **Delete original from S3** on the warning.
 
 **Nothing arrives.** Check in this order:
@@ -2081,11 +2084,11 @@ object's name in the bucket:
 | IMAP connection failed | Check `--host` and `--port`. The server must offer TLS with a valid certificate |
 | No selectable IMAP folders | Allow at least one folder over IMAP in the old account |
 | Some folders could not be imported / IMAP stopped after … / Remaining messages deferred … | Run it again. The folders and messages are named above the reason |
-| Message exceeds 40 MiB | It cannot be imported. Save it from the old account by hand |
+| Message exceeds 40 MiB | Only that message is left out. Save it from the old account by hand |
 | Local delivery or storage failed. Check storage and run the import again. | Check free disk space |
 
-> **Waits for #332:** the app gives the same reasons in other words, for example "The mail server refused the
-> address or the password".
+These are the texts of the command. The app gives the same reasons in its own words and says what to do. There you
+may type the port together with the server name.
 
 **A sent message** can show one of these:
 
@@ -3171,7 +3174,7 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
   2026-12-23 its steps ran on the compiled executable with stand-ins for S3, SNS, SMTP and IMAP, and the app in
   desktop Chromium, also at phone size. The AWS console, DNS, spam placement, installing on a real phone and
   receiving a notification there follow the code and the providers' documentation only. Not confirmed in those
-  documents: that Gmail offers "All
+  documents: that receiving servers of SES pass an MTA-STS policy in `enforce` mode, that Gmail offers "All
   Mail" only with "Show in IMAP" on, and that a mail host you leave still delivers its own customers' mail to you
   internally.
 - Translations other than English have not been reviewed.
