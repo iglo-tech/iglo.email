@@ -23,7 +23,6 @@ import { deepStrictEqual, equal, match, notDeepStrictEqual, ok } from "node:asse
 import { createHmac } from "node:crypto";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import PostalMime from "postal-mime";
 import { must } from "@/invariant";
 import { envelope } from "@/test/bounces/ses-fixture";
 import { startSnsTunnel } from "@/test/bounces/sns-tunnel";
@@ -331,6 +330,11 @@ async function answers(server: Server, project: Filled, paths: Paths) {
 
 type Paths = Awaited<ReturnType<typeof readPaths>>;
 type Sink = Awaited<ReturnType<typeof startSink>>;
+/** Loaded with the first mail: the gate imports this module where no package is installed. */
+async function parseMail(data: string) {
+  const { default: PostalMime } = await import("postal-mime");
+  return PostalMime.parse(data);
+}
 const subject = (text: string) => /^Subject: (.*)$/m.exec(text)?.[1]?.trim() ?? "";
 /** Everyone who got a mail with this subject, once for each copy, sorted. */
 const got = (sink: Sink, title: string, from = 0) =>
@@ -355,22 +359,34 @@ const MODELS: Record<string, string> = {
 };
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 
+/** A header without the values that each mail has its own of. */
+function varying(key: string, value: string, names: ReadonlyMap<string, string>) {
+  if (key === "message-id") {
+    return value.replaceAll(UUID, (uuid) => names.get(uuid) ?? "<own uuid>");
+  }
+  return value.replace(/boundary="[^"]+"/, "boundary");
+}
+
+/** What a uuid in a mail stands for. Never the bare address or title: those may stand there too. */
+export const uuidOf = (what: string) => `uuid of ${what}`;
+
 /**
  * A whole mail, decoded: envelope sender, headers in order, every part. Only what must differ
- * between two mails of a kind is replaced, and by what it stands for, so another reader's link shows:
- * the title, the reader, the date, the part boundary and the uuids. `names` holds whose uuid is whose.
+ * between two mails of a kind is replaced: the title, the reader's address, the date, the part
+ * boundary, and each uuid by what it names, so another reader's link shows, and so does an address
+ * where a uuid belongs. `names` holds that for the uuids; an unknown one may only be a Message-ID.
  */
 export async function whole(
   message: Pick<Sink["messages"][number], "from" | "to" | "data">,
   names: ReadonlyMap<string, string>,
 ) {
-  const { headers, text, html, attachments } = await PostalMime.parse(message.data);
+  const { headers, text, html, attachments } = await parseMail(message.data);
   return JSON.stringify(
     {
       from: message.from,
       headers: headers.map(({ key, value }) => [
         key,
-        key === "date" ? "<date>" : value.replace(/boundary="[^"]+"/, "boundary"),
+        key === "date" ? "<date>" : varying(key, value, names),
       ]),
       text,
       html,
@@ -383,7 +399,7 @@ export async function whole(
     null,
     1,
   )
-    .replaceAll(UUID, (uuid) => names.get(uuid) ?? "<uuid>")
+    .replaceAll(UUID, (uuid) => names.get(uuid) ?? uuid)
     .replaceAll(subject(message.data), "<title>")
     .replaceAll(message.to.join(), "<reader>");
 }
@@ -406,10 +422,13 @@ async function mails(sink: Sink, from: number, names: ReadonlyMap<string, string
   }
   return lines.sort();
 }
+/** More than the whole check sends: a release that never stops sending must not look busy. */
+const MOST_MAILS = 2000;
+const progress = (sink: Sink) => String(Math.min(sink.messages.length, MOST_MAILS));
 const reached = (sink: Sink, title: string, count: number, from = 0) =>
   untilState(() => got(sink, title, from).length >= count, {
     label: `"${title}" to ${count}`,
-    progress: () => String(sink.messages.length),
+    progress: () => progress(sink),
     stallMs: 60_000,
   });
 const campaignStatus = async (server: Server, project: Filled, id: number) =>
@@ -425,7 +444,7 @@ const campaignStatus = async (server: Server, project: Filled, id: number) =>
 async function finishes(server: Server, sink: Sink, project: Filled, id: number) {
   await untilState(async () => (await campaignStatus(server, project, id)) === "finished", {
     label: `Campaign ${id} of ${project.slug}`,
-    progress: () => String(sink.messages.length),
+    progress: () => progress(sink),
     stallMs: 60_000,
   });
 }
@@ -486,10 +505,10 @@ async function reads(
   slug: string,
   names: Map<string, string>,
 ) {
-  const { html = "" } = await PostalMime.parse(mailOf(sink, `Finished ${slug}`).data);
+  const { html = "" } = await parseMail(mailOf(sink, `Finished ${slug}`).data);
   const pixel = must(/\/campaign\/\S+\/px\.png/.exec(html)?.[0], "tracking pixel");
   const link = must(/\/link\/([^/\s]+)\/[^"\s]+/.exec(html), "tracked link");
-  names.set(must(link[1], "link uuid"), `<link ${slug}>`);
+  names.set(must(link[1], "link uuid"), uuidOf(`the link of ${slug}`));
   equal(await status(server, host, {}, "GET", pixel), 200, "pixel");
   equal(await status(server, host, {}, "GET", link[0]), 307, "link");
 }
@@ -499,7 +518,7 @@ async function wipes(server: Server, host: string, sink: Sink, slug: string) {
   const own = sink.messages.find(
     ({ data, to }) => subject(data) === `Finished ${slug}` && to.includes(gone(slug)),
   );
-  const { html = "" } = await PostalMime.parse(must(own, "their mail").data);
+  const { html = "" } = await parseMail(must(own, "their mail").data);
   const [, campaign, reader] = must(
     /\/subscription\/([^/"]+)\/([^/"?]+)/.exec(html),
     "unsubscribe link",
@@ -576,7 +595,7 @@ async function staysGone(server: Server, project: Filled, hooks: Hooks) {
 /** SES reports the receipt as delivered, so the deliverability log has a message. */
 async function delivered(server: Server, sink: Sink, slug: string) {
   const { data, to, from } = mailOf(sink, `Receipt ${slug}`);
-  const { messageId } = await PostalMime.parse(data);
+  const { messageId } = await parseMail(data);
   const now = new Date();
   const event = {
     eventType: "Delivery",
@@ -641,7 +660,7 @@ async function fill(
       preconfirm_subscriptions: true,
     });
     subscribers.push(id);
-    names.set(uuid, email);
+    names.set(uuid, uuidOf(email));
   }
   const out = (index: number) => must(subscribers[index], "opted-out reader");
   await call(server, host, session, "PUT", "/api/subscribers/lists", {
@@ -730,7 +749,7 @@ async function fill(
       archive: true,
       ...(at ? { send_at: at } : {}),
     });
-    names.set(uuid, `${name} ${slug}`);
+    names.set(uuid, uuidOf(`${name} ${slug}`));
     return id;
   };
   const change = (id: number, next: string) =>
@@ -814,7 +833,7 @@ async function schedule(server: Server, project: Filled, names: Map<string, stri
       send_at: new Date(Date.now() + DUE_MS).toISOString(),
     },
   );
-  names.set(uuid, `Due ${slug}`);
+  names.set(uuid, uuidOf(`Due ${slug}`));
   await call(server, host, owner, "PUT", `/api/campaigns/${id}/status`, { status: "scheduled" });
   return id;
 }
@@ -1080,7 +1099,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
         "/api/campaigns",
         content("Fresh", slug, project.list, project.media),
       );
-      names.set(fresh.uuid, `Fresh ${slug}`);
+      names.set(fresh.uuid, uuidOf(`Fresh ${slug}`));
       for (const id of [project.draft, fresh.id]) {
         await start(server, project, id);
         await finishes(server, sink, project, id);

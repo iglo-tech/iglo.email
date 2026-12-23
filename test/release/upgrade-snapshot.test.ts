@@ -1,7 +1,7 @@
 // What the gate's upgrade check must not accept, on answers and mails made here: the check itself
 // compares two whole releases (upgrade-check.test.ts) and shows only that it passes.
 import { expect, test } from "bun:test";
-import { whole } from "@/test/release/upgrade-check";
+import { uuidOf, whole } from "@/test/release/upgrade-check";
 import { readPaths, sameSnapshot, snapshot } from "@/test/release/upgrade-snapshot";
 
 const known = { from: "2026-01-01", to: "2026-01-03", email: "a@example.net", externalId: "a" };
@@ -74,9 +74,9 @@ test("the built-in role gains exactly the allowed permissions, once each", () =>
 test("two mails of a kind differ only in what must differ", async () => {
   const [a, b, campaign] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
   const names = new Map([
-    [a, "a@example.net"],
-    [b, "b@example.net"],
-    [campaign, "Fresh main"],
+    [a, uuidOf("a@example.net")],
+    [b, uuidOf("b@example.net")],
+    [campaign, uuidOf("Fresh main")],
   ]);
   const mail = (to: string, reader: string, end = "", from = "letters@example.org") =>
     whole(
@@ -91,5 +91,7 @@ test("two mails of a kind differ only in what must differ", async () => {
   expect(await mail("b@example.net", b)).toBe(model);
   expect(await mail("b@example.net", b, "\r\nAnother line")).not.toBe(model);
   expect(await mail("b@example.net", a)).not.toBe(model);
+  expect(await mail("b@example.net", "b@example.net")).not.toBe(model);
+  expect(await mail("b@example.net", crypto.randomUUID())).not.toBe(model);
   expect(await mail("b@example.net", b, "", "else@example.org")).not.toBe(model);
 });
