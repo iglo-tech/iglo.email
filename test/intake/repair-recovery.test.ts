@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { projectDirectory } from "@/projects/layout";
+import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
 import { fixture, minute, message, team, unknown, unrouted } from "@/test/intake/fixture";
 import { readJson } from "@/test/read-body";
@@ -167,9 +167,7 @@ test("expiry holds a failed new Cc if it now belongs to another project", async 
   expect(copyCount("main")).toBe(1);
 });
 
-test("a permanent deletion after a failed repair settles it without reading S3 again", async () => {
-  await start(true);
-  await failRepair("main");
+async function deleteMain() {
   const thread = f.live.instance
     .inboxes()
     .find((p) => p.slug === "main")!
@@ -177,6 +175,12 @@ test("a permanent deletion after a failed repair settles it without reading S3 a
   const threads = "/api/instance/inbox/projects/main/threads";
   expect((await f.call("PATCH", threads, { uuids: [thread], folder: "trash" })).status).toBe(200);
   expect((await f.call("DELETE", threads, { uuids: [thread] })).status).toBe(200);
+}
+
+test("a permanent deletion after a failed repair settles it without reading S3 again", async () => {
+  await start(true);
+  await failRepair("main");
+  await deleteMain();
   f.clock.advance(expiry);
   await f.wait(() => !f.s3.has("notice"));
   expect(f.s3.calls).not.toContain("GET inbound/notice");
@@ -296,4 +300,98 @@ test("successful recovery clears the failure even if deleting the original fails
   });
   expect(await waiting()).toEqual([]);
   expect(f.s3.has("notice")).toBe(true);
+});
+
+function watchRaw(slug: string) {
+  const dir = files(slug);
+  let atDelete: Array<Buffer> = [];
+  f.s3.onDelete = () => {
+    atDelete = readdirSync(dir).map((name) => readFileSync(join(dir, name)));
+  };
+  return async () => {
+    await f.wait(() => !f.s3.has("notice"));
+    expect(atDelete).toHaveLength(1);
+    expect(new TextDecoder().decode(Bun.zstdDecompressSync(atDelete[0]!))).toBe(raw);
+    expect(copyCount(slug)).toBe(1);
+  };
+}
+
+for (const days of [30, 0]) {
+  test(
+    "a restored instance with no Cc record checks the newer project's bytes at " + days + " days",
+    async () => {
+      await start();
+      expect((await f.call("POST", boxes("alpha"), { address: unknown })).status).toBe(200);
+      const snapshot = join(f.live.dataDir, "before-repair");
+      const db = f.instanceDb();
+      db.run("VACUUM INTO ?", [snapshot]);
+      db.close();
+      expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+      await f.wait(async () => (await records())[0]?.repair?.status === "complete");
+      expect(copyCount("alpha")).toBe(1);
+      const dir = files("alpha");
+      const store = f.project("alpha");
+      await store.files.discard(readdirSync(dir));
+      store.db.close();
+      const root = f.live.dataDir;
+      await f.restart(() => copyFileSync(snapshot, join(root, INSTANCE_DATABASE)));
+      expect((await records())[0]?.repair).toBeNull();
+      if (!days) {
+        await deleteMain();
+      }
+      await failRepair("alpha");
+      expect(copyCount("alpha")).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+      const check = watchRaw("alpha");
+      if (days) {
+        f.clock.advance(expiry);
+      } else {
+        await f.set("s3_keep_days", 0);
+      }
+      await check();
+      expect(copyCount("main")).toBe(days ? 1 : 0);
+    },
+    30_000,
+  );
+}
+
+function damageRaw(slug: string) {
+  const dir = files(slug);
+  const path = join(dir, readdirSync(dir)[0]!);
+  const bytes = readFileSync(path);
+  bytes[0] = bytes[0]! ^ 1;
+  writeFileSync(path, bytes);
+}
+
+test("expiry detects same-size damage without a prior repair request", async () => {
+  await start(true);
+  damageRaw("main");
+  const check = watchRaw("main");
+  f.clock.advance(expiry);
+  await check();
+});
+
+test("replay after instance rollback verifies the file before marking a recipient served", async () => {
+  await f.set("enabled", true);
+  const root = f.live.dataDir;
+  const snapshot = join(root, "before-delivery");
+  const db = f.instanceDb();
+  db.run("VACUUM INTO ?", [snapshot]);
+  db.close();
+  f.s3.put("notice", raw);
+  expect(await f.notify("notice")).toBe(200);
+  await f.wait(async () => (await records()).length === 1);
+  damageRaw("main");
+  await f.restart(() => copyFileSync(snapshot, join(root, INSTANCE_DATABASE)));
+  expect(await f.notify("notice")).toBe(200);
+  await f.wait(async () => (await records()).length === 1);
+  const store = f.project();
+  try {
+    const thread = store.unread(1).threads[0]!;
+    const copy = store.thread(thread.uuid)!.messages[0]!;
+    expect(await new Response(store.raw(copy.uuid)).text()).toBe(raw);
+  } finally {
+    store.db.close();
+  }
+  expect(copyCount("main")).toBe(1);
 });

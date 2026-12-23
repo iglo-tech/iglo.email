@@ -30,8 +30,7 @@ export async function createProjectInbox(
       unread: () => store.unread(0).unread,
       push: options.instance?.push,
     },
-    copyState: (mailbox: string, digest: string, expected?: string) =>
-      store.copyState(mailbox, digest, expected),
+    copyState: store.copyState.bind(store),
     routingHistory: (since: string, digests?: Array<string>) =>
       store.routingHistory(since, digests),
     mailboxLookup: () => store.mailboxLookup(),

@@ -1,5 +1,5 @@
 import { asciiAddress, asciiDomain } from "@/validation/settings";
-import type { StoredFile } from "@/inbox/files";
+import type { RawChecks, StoredFile } from "@/inbox/files";
 import { refuseWhileHeld } from "@/settings/hold";
 import { verdicts, refused, references, addresses } from "@/inbox/columns";
 import { must } from "@/invariant";
@@ -623,17 +623,22 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       ),
     );
   }
-  copyState(mailbox: string, digest: string, expected?: string) {
+  copyState(checks: RawChecks, mailbox: string, digest: string, expected?: string) {
     const box = this.one<{ id: bigint }>("SELECT id FROM inbox_mailboxes WHERE uuid=?", mailbox);
     if (!box) {
-      return { kind: "mailbox_deleted" } as const;
+      return { kind: "mailbox_deleted", stored: true } as const;
     }
     if (this.one("SELECT 1 FROM inbox_deleted WHERE mailbox_id=? AND digest=?", box.id, digest)) {
-      return { kind: "deleted" } as const;
+      return { kind: "deleted", stored: true } as const;
     }
     const key = "sha256:" + digest;
-    const row = this.one<{ uuid: string; source: string }>(
-      `SELECT m.uuid,(SELECT source_key FROM inbox_replays WHERE message_id=m.id ORDER BY rowid LIMIT 1) source
+    const row = this.one<{
+      uuid: string;
+      source: string;
+      raw_file: string | null;
+      raw_file_sha256: string | null;
+    }>(
+      `SELECT m.uuid,m.raw_file,m.raw_file_sha256,(SELECT source_key FROM inbox_replays WHERE message_id=m.id ORDER BY rowid LIMIT 1) source
        FROM inbox_replays r JOIN inbox_messages m ON m.id=r.message_id
        WHERE r.mailbox_id=? AND r.source_key IN (?,?) ORDER BY m.uuid=? DESC LIMIT 1`,
       box.id,
@@ -642,12 +647,14 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       expected ?? "",
     );
     if (!row) {
-      return { kind: "missing" } as const;
+      return { kind: "missing", stored: false } as const;
     }
-    if (row.source !== key && row.source !== "verdict:" + key) {
-      return { kind: "duplicate" } as const;
-    }
-    return { kind: "present", uuid: row.uuid } as const;
+    const kind = row.source === key || row.source === "verdict:" + key ? "present" : "duplicate";
+    return {
+      kind,
+      uuid: row.uuid,
+      ...this.files.rawCheck(row.raw_file, row.raw_file_sha256, checks),
+    } as const;
   }
   duplicate(meta: DeliveryMeta, hash: string): Delivery | null {
     const find = (key: string) =>

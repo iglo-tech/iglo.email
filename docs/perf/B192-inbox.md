@@ -272,3 +272,16 @@ A two-mailbox delivery at `e447dd0e` hashed the original once in intake and once
 | --- | ---: | ---: |
 | 10 MiB | 13.72 ms | 4.96 ms |
 | 40 MiB | 56.85 ms | 18.92 ms |
+
+### Checking raw mail before deleting an S3 original
+
+On Bun 1.5.0, compare an archive of `58875492` with that archive plus the project file check. Each run uses a fresh two-project instance with zero retention, the injected clock, signed SNS notices and local HTTP S3. Alternate deliveries to one and two projects, using unique messages with 8 KiB of ASCII a appended to the body. Time from posting SNS until the S3 server receives DELETE. Discard the first delivery of each kind per run. Eight paired runs alternate which version goes first. Each run contributes six timings per destination count, 48 per version and count.
+
+| Projects | Median of run medians before (ms) | After (ms) | Median paired change (ms) | Pooled median before (ms) | After (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 94.52 | 81.80 | −10.10 | 93.34 | 78.00 |
+| 2 | 181.77 | 173.80 | −13.62 | 158.53 | 169.72 |
+
+The extra work is one streamed SHA-256 read of the compressed raw file per new mailbox copy and a metadata check before deletion. On this shared host the paired changes for two projects ranged from −86 to +120 ms. The two-project pooled median increased by 11 ms while the median paired change was negative. The sample shows no consistent latency change. It does not measure large incompressible files or cold storage.
+
+The fixture ran in process. SHA-256 of the production builds prepared by the test runner was `e1fae10d26f18928cf985af5ab06dfdb4e9451a1922b9799dd2a65cac86f9f41` before and `08ae5b8528c632f8fea2e3be5222deaec99381187eeceb5425ef1c06ce1e4ab0` after. The measured source hashes after the change were `062b1590eef848fab80a817847ded6b3fddd9551808daf322734eeff112d8ada` (inbox store), `81bd28a0e60eace62d41c275d241c84c31525cd910721b8fe479f8392d5d327b` (files), `b4cdd92c36e05587c42d641ef96fc79395cf9d17aa24196c7b72dcd6f287ac60` (project) and `514459a191317a6808f5b112fdf1b2f8b885a0513049f7bc90a4fc8c4dd01d37` (intake loop).

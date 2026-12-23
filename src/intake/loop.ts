@@ -3,6 +3,7 @@ import { writeTransaction } from "@/db/transaction";
 import { untag } from "@/inbox/mime";
 import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
 import type { Delivery, ParserSlot } from "@/inbox/deliver";
+import { RawChecks } from "@/inbox/files";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
 import { UnsafeObjectError } from "@/intake/adapter";
@@ -94,6 +95,21 @@ class Repair {
       this.reasons.push(reason);
     }
   }
+}
+
+async function checkedCopy(
+  checks: RawChecks,
+  project: RoutedInbox,
+  mailbox: string,
+  digest: string,
+  expected?: string,
+) {
+  const state = project.copyState(checks, mailbox, digest, expected);
+  if ("verify" in state) {
+    await state.verify();
+    return project.copyState(checks, mailbox, digest, expected);
+  }
+  return state;
 }
 
 export function intakeLoops(options: {
@@ -205,7 +221,13 @@ export function intakeLoops(options: {
     return { groups, remaining: [...required] };
   }
 
-  async function deliver(row: Row, raw: Uint8Array, repair?: Repair, manual = false) {
+  async function deliver(
+    row: Row,
+    raw: Uint8Array,
+    checks: RawChecks,
+    repair?: Repair,
+    manual = false,
+  ) {
     const version = configuration;
     const check = () => {
       if (!active() || version !== configuration || !store.current(row)) {
@@ -293,76 +315,81 @@ export function intakeLoops(options: {
       }
       store.matched(row);
       let push = null;
-      if (!copy || repair) {
-        try {
-          const state = project.copyState(mailbox, digest, copy?.message);
-          let message = copy?.message ?? "";
-          if (state.kind === "deleted" || state.kind === "mailbox_deleted") {
-            repair?.record(
-              "skipped",
-              state.kind === "deleted" ? "Permanently deleted copy." : "Mailbox deleted.",
-            );
-          } else if (repair && state.kind === "duplicate") {
-            repair.record("skipped", "Duplicate of another original.");
-          } else if (!expiry || state.kind !== "present" || copy?.repairFailed) {
-            const existing = repair && state.kind === "present" ? state.uuid : undefined;
-            const delivery = await project.deliver(raw, {
-              mailbox,
-              sourceDigest: digest,
-              swept: row.source === "sweep",
-              ...(existing
-                ? { repair: existing }
-                : { deliveredTo: target?.address ?? copy?.served[0] ?? "" }),
-              receivedAt: new Date(row.received_at),
-              verdicts,
-              beforeCommit() {
-                check();
-                if (
-                  group &&
-                  sweptAt &&
-                  !approved.has(group.first) &&
-                  ownershipReview(row.received_at, sweptAt, group.first)(group.first)
-                ) {
-                  throw new Error("Address ownership changed");
-                }
-                if (group && destination(projects(), group.first)?.mailbox !== mailbox) {
-                  throw new Error("Recipient changed");
-                }
-                if (project.copyState(mailbox, digest, existing).kind === "deleted") {
-                  throw new Error("Copy was deleted during delivery");
-                }
-              },
-            });
-            message = delivery.message;
-            if (repair) {
-              if (existing && existing === copy?.message) {
-                repair.repaired++;
-              } else {
-                repair.delivered++;
-              }
-            } else {
-              push = payload(projects(), project.slug, delivery);
-            }
-          }
-          if (!copy) {
-            copy = { mailbox, project: project.slug, message, served: [] };
-            route.copies.push(copy);
-          } else if (message !== copy.message || copy.repairFailed) {
-            copy.message = message;
-            delete copy.repairFailed;
-            if (!group) {
-              store.saveRepairProgress(row, route);
-            }
-          }
-        } catch {
-          check();
-          failed = true;
+      try {
+        const state = await checkedCopy(checks, project, mailbox, digest, copy?.message);
+        check();
+        let message = "uuid" in state ? state.uuid : (copy?.message ?? "");
+        if (state.kind === "deleted" || state.kind === "mailbox_deleted") {
           repair?.record(
-            "failed",
-            "Could not commit the mailbox copy. Check project holds and storage.",
+            "skipped",
+            state.kind === "deleted" ? "Permanently deleted copy." : "Mailbox deleted.",
           );
-          continue;
+        } else if (state.kind === "duplicate" && !state.stored) {
+          throw new Error("Missing duplicate source");
+        } else if (repair && state.kind === "duplicate") {
+          repair.record("skipped", "Duplicate of another original.");
+        } else if (!state.stored || (repair ? !expiry || copy?.repairFailed : !copy)) {
+          const existing =
+            state.kind === "present" && (repair || !state.stored) ? state.uuid : undefined;
+          const delivery = await project.deliver(raw, {
+            mailbox,
+            sourceDigest: digest,
+            swept: row.source === "sweep",
+            ...(existing
+              ? { repair: existing }
+              : { deliveredTo: target?.address ?? copy?.served[0] ?? "" }),
+            receivedAt: new Date(row.received_at),
+            verdicts,
+            beforeCommit() {
+              check();
+              if (
+                group &&
+                sweptAt &&
+                !approved.has(group.first) &&
+                ownershipReview(row.received_at, sweptAt, group.first)(group.first)
+              ) {
+                throw new Error("Address ownership changed");
+              }
+              if (group && destination(projects(), group.first)?.mailbox !== mailbox) {
+                throw new Error("Recipient changed");
+              }
+              if (project.copyState(checks, mailbox, digest, existing).kind === "deleted") {
+                throw new Error("Copy was deleted during delivery");
+              }
+            },
+          });
+          message = delivery.message;
+          if (!(await checkedCopy(checks, project, mailbox, digest, message)).stored) {
+            throw new Error("Missing mailbox source");
+          }
+          if (repair) {
+            if (existing && existing === copy?.message) {
+              repair.repaired++;
+            } else {
+              repair.delivered++;
+            }
+          } else {
+            push = payload(projects(), project.slug, delivery);
+          }
         }
+        if (!copy) {
+          copy = { mailbox, project: project.slug, message, served: [] };
+          route.copies.push(copy);
+        } else if (message !== copy.message || copy.repairFailed) {
+          copy.message = message;
+          delete copy.repairFailed;
+          if (!group) {
+            store.saveRepairProgress(row, route);
+          }
+        }
+      } catch {
+        check();
+        failed = true;
+        repair?.record(
+          "failed",
+          "Could not commit the mailbox copy. Check project holds and storage.",
+        );
+        continue;
       }
       if (!group) {
         continue;
@@ -435,7 +462,7 @@ export function intakeLoops(options: {
     return storage();
   }
 
-  function needsRecovery(row: Row) {
+  function needsRecovery(row: Row, checks: RawChecks, pending?: Array<() => Promise<void>>) {
     if (row.discarded && row.recipients_json === "[]") {
       return false;
     }
@@ -463,15 +490,22 @@ export function intakeLoops(options: {
         }
         throw new Error("Project unavailable");
       }
-      const state = project.copyState(copy.mailbox, route.hash, copy.message);
-      if (state.kind === "missing" || (state.kind === "present" && copy.repairFailed)) {
+      const state = project.copyState(checks, copy.mailbox, route.hash, copy.message);
+      if (state.kind === "present" && copy.repairFailed) {
         return true;
+      }
+      if (!state.stored) {
+        if (pending && "verify" in state) {
+          pending.push(state.verify);
+        } else {
+          return true;
+        }
       }
     }
     return false;
   }
 
-  async function repairCopies(row: Row) {
+  async function repairCopies(row: Row, checks: RawChecks) {
     const report = new Repair();
     const version = configuration;
     const route = routing(row);
@@ -488,7 +522,7 @@ export function intakeLoops(options: {
       return report;
     }
     if (row.repair === "queued") {
-      // A replay key alone cannot prove that the file a repair was asked to replace is intact.
+      // An explicit repair also owes the parsed body and attachments, even with intact raw mail.
       const wanted = wantedCopy(row, route);
       for (const copy of copies) {
         if (wanted(copy)) {
@@ -507,7 +541,7 @@ export function intakeLoops(options: {
         report.record("failed", "The original is missing from S3.");
       } else if (active() && configuration === version && store.current(row)) {
         reason = "The original changed or its delivery record is incomplete.";
-        if (!(await deliver(row, raw, report))) {
+        if (!(await deliver(row, raw, checks, report))) {
           report.record("failed", "Could not read the original recipients.");
         }
       }
@@ -522,10 +556,11 @@ export function intakeLoops(options: {
 
   async function process(row: Row, manual: boolean) {
     const version = configuration;
+    const checks = new RawChecks();
     let delivered = row.state === "delivered" || row.state === "kept";
     try {
       if (row.state === "kept" && row.repair === "queued") {
-        const result = await repairCopies(row);
+        const result = await repairCopies(row, checks);
         if (store.current(row)) {
           store.finishRepair(row, result);
         }
@@ -550,7 +585,7 @@ export function intakeLoops(options: {
           store.missing(row);
           return false;
         }
-        const result = await deliver(row, raw, undefined, manual);
+        const result = await deliver(row, raw, checks, undefined, manual);
         if (result === null) {
           if (store.current(row)) {
             store.matched(row);
@@ -567,13 +602,25 @@ export function intakeLoops(options: {
       if (!finished) {
         return delivered;
       }
-      if (needsRecovery(finished)) {
-        const report = await repairCopies(finished);
+      const pending: Array<() => Promise<void>> = [];
+      let recover = needsRecovery(finished, checks, pending);
+      if (!recover && pending.length) {
+        for (const verify of pending) {
+          await verify();
+        }
         finished = store.finished(row, keepDays());
         if (!finished) {
           return delivered;
         }
-        if (report.failed || needsRecovery(finished)) {
+        recover = needsRecovery(finished, checks);
+      }
+      if (recover) {
+        const report = await repairCopies(finished, checks);
+        finished = store.finished(row, keepDays());
+        if (!finished) {
+          return delivered;
+        }
+        if (report.failed || needsRecovery(finished, checks)) {
           if (!finished.error) {
             attention(
               `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
