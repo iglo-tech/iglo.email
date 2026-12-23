@@ -3069,3 +3069,9 @@ During rollout an intake bug could leave a durable but incomplete local message.
 Use the current setting and the time of the final delivery commit. Counting from receipt would shorten recovery after an outage. A separate `kept` state lets the existing sweep recognize delivered mail and the existing deletion loop retry failures without treating retained originals as a backlog. Only an instance session can request repair. Permanent deletion removes the local copy and records a digest and time in its mailbox. This lets expiry and repair distinguish deletion from a project rollback that lost newer messages. **While retention is enabled, even Delete forever leaves the original in S3 until the keep period ends.**
 
 S3 lifecycle counts from object creation, including time spent waiting for delivery. Set it to 60 days for a 30-day keep period, allow for outages and investigate repeated seven-day warnings. The application has no lifecycle permission. See [inbound mail](16-inbox.md#4-ses-inbound).
+
+## D212. Delegate registry writes with an OCI archive (2026-12-24)
+
+The release coordinator needs to build and verify a release on a replacement host while the GHCR write credential stays on the registry host. The default publisher still pushes directly. With `--archive`, the same Buildx build exports an OCI archive including provenance. The gated host records the archive SHA-256 for transfer and the index digest for publication alongside the gate record. The registry host checks the archive against the sender's checksum and copies every manifest with digest preservation. It never builds the release.
+
+The gated host verifies the public image by digest. Before publishing the draft it checks the version tag against the recorded index again. Only for GitHub's latest stable release does it print the digest-bound command for the registry host to move `:latest`. The two hosts need no shared login. See the [release procedure](../chief-of-staff.md).

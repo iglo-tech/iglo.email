@@ -20,6 +20,18 @@ A redundant healthy check-in auto-settles only itself via `t3_thread_organize` a
 
 Owner, 2026-11-24, amended by D204 (2026-12-03): the lead releases itself once the gate and the release PR are merged; the owner is not needed for it. On the merged release commit the lead runs `bun run release:gate` (unless its record for that tree already exists), then `bun run release:publish --notes <file>` (both executables, the tag over SSH, the draft release, the GHCR image `:<version>`, whose digest it prints and records), all with the Bun the gate ran with, from a clean checkout of the gated commit on `main`; verifies the draft (both checksums, `--version`, an anonymous pull and run of `:<version>`), then runs `bun run release:publish --publish`, which publishes the release and moves `:latest` to the verified image; it refuses, publishing nothing, if `:<version>` no longer has the recorded digest (B184), and then the draft run and the verification are repeated. GitHub Actions runs nothing.
 
+When only a separate registry host has GHCR write access (D212), use `bun run release:publish --archive --notes <file> --dir "$work"` on the gated host. Keep the printed index digest and archive SHA-256 there. Copy `$work/image.tar` to an empty directory on the registry host. From that directory, set `sha` from the gated host's record and `version` to the version without the v. Stop on any error.
+
+```sh
+printf '%s  image.tar\n' "$sha" | sha256sum --check --strict - &&
+docker run --rm -v "$PWD:/input:ro" -v "$HOME/.docker/config.json:/auth.json:ro" \
+  quay.io/skopeo/stable@sha256:c1a3090a906c76e4e5b3401765a30b1e10a0c7785a14464c539a8b887b7d5936 \
+  copy --all --preserve-digests --dest-authfile /auth.json \
+  oci-archive:/input/image.tar "docker://ghcr.io/iglo-tech/iglo.email:$version"
+```
+
+On the gated host verify the draft assets as above, compare the public version's index digest with the record, pull anonymously by digest and check `--version` and `/health`. Stop on any difference. Run `bun run release:publish --publish --archive` there. It repeats the digest check before publishing. Only if it prints a command to move `:latest`, run that command immediately on the registry host. If delayed, repeat the publish check first. Verify the resulting digest and remove both archives.
+
 Owner rule, 2026-11-01: work until nothing remains that can be done without the owner doing something. A merged work plan does not end the goal: after it come the Work queue and every line of the Hardening backlog in [`status.md`](status.md).
 
 - Only these need the owner: making the GHCR package public after its first push, and product scope D89 defers: OIDC, translations and postback messengers.

@@ -4,7 +4,7 @@
 // when its export is gone. Real git against a local bare remote; gh, docker, bun and bash are
 // answered by the injected runner, so nothing builds and nothing touches the network.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { publish, spawnRunner } from "@/../scripts/release-publish";
 import type { RunResult, Runner } from "@/../scripts/release-publish";
@@ -81,6 +81,10 @@ const runner: Runner = async (command, options = {}) => {
   // The merge step writes the packaged files; the stamp goes next to them.
   if (command[0] === "bash" && command[3] === "merge" && command[4]) {
     mkdirSync(command[4], { recursive: true });
+  }
+  if (command.includes("--metadata-file")) {
+    const path = command[command.indexOf("--metadata-file") + 1]!;
+    writeFileSync(path, JSON.stringify({ "containerimage.digest": verified }));
   }
   return answer(command);
 };
@@ -304,4 +308,45 @@ test("stage 1 is skipped when its packaged files and export are there", async ()
   expect(result.code).toBe(0);
   expect(result.output).toContain("already holds the packaged files");
   expect(ran("bun install")).toBe(false);
+});
+
+test("an archive draft records both hashes without registry access and delegates latest only after verification", async () => {
+  const sha = "cd".repeat(32);
+  answers.push(["sha256sum image.tar", ok(`${sha}  image.tar\n`)]);
+  const drafted = await run(["--archive", "--notes", join(repo.root, "notes.md")], {});
+  expect(drafted.code).toBe(0);
+  expect(drafted.output).toContain(`${sha}  image.tar`);
+  const build = calls[index("docker buildx build")]!;
+  expect(build).toContain("type=oci,dest=../image.tar");
+  expect(build).not.toContain("--push");
+  expect(ran("docker login")).toBe(false);
+  expect(ran("docker buildx imagetools")).toBe(false);
+  expect(drafted.output).not.toContain(":latest");
+  const path = join(recordDirectory(repo.work), "iglo-release", `image-v1.0.0-${commit}.json`);
+  expect(JSON.parse(readFileSync(path, "utf-8"))).toMatchObject({
+    digest: verified,
+    archiveSha256: sha,
+  });
+
+  calls = [];
+  answers.push(["docker buildx imagetools inspect", ok(JSON.stringify(`sha256:${sha}`))]);
+  const refused = await run(["--publish", "--archive"], {});
+  expect(refused.code).toBe(1);
+  expect(refused.output).toContain(`is now sha256:${sha}`);
+  expect(refused.output).not.toContain(":latest");
+  expect(ran("gh release edit")).toBe(false);
+  expect(ran("docker buildx imagetools create")).toBe(false);
+
+  answers.pop();
+  lines = [];
+  calls = [];
+  const published = await run(["--publish", "--archive"], {});
+  expect(published.code).toBe(0);
+  expect(ran("docker login")).toBe(false);
+  expect(ran("docker buildx imagetools inspect")).toBe(true);
+  expect(index("gh release edit")).toBeGreaterThan(index("docker buildx imagetools inspect"));
+  expect(ran("docker buildx imagetools create")).toBe(false);
+  expect(published.output).toContain(
+    `docker buildx imagetools create --tag ${image}:latest ${image}@${verified}`,
+  );
 });
