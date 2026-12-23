@@ -1419,7 +1419,7 @@ undo a move:** that erases everything that happened since, in every project.
 | 10 | AWS | Bucket policy: only your receipt rule may write, only under `inbound/` (step 3) | SES can store mail | Remove the policy |
 | 11 | AWS | Create the SNS topic `iglo-email-inbox`; its policy lets only your receipt rule publish (step 3) | Tells iglo.email about new mail | Delete the topic |
 | 12 | AWS | Create the IAM user `iglo-email-inbox` with one access key. It may list the bucket, and read and delete under `inbound/` (step 3) | iglo.email fetches mail and cleans up | Deactivate the key, then delete the user |
-| 13 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | Once **Settings > Undelivered mail** is empty: turn `inbox.enabled` off. That also closes the app; its mail stays stored |
+| 13 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | Once your receipt rule has been off for 75 minutes and **Settings > Undelivered mail** is empty: turn `inbox.enabled` off. That also closes the app; its mail stays stored |
 | 14 | AWS | HTTPS subscription of the topic to `https://news.example.com/webhooks/service/ses/inbound`, with its own retry policy (step 5) | Delivers the notices, and retries for about an hour | Delete the subscription |
 | 15 | AWS | Only if an older rule matches your two domains, or an IP filter is in the way: its owner narrows it (step 5) | It could bounce or stop your mail | Put back the conditions and filters you wrote down |
 | 16 | AWS | Create the receipt rule `iglo-email-inbox` for `trial.example.com` in the active rule set. Only if no set is active: create `inbound-mail` and activate it (step 5) | SES accepts the trial's mail | Disable **your** rule. Never deactivate a set that has other rules |
@@ -2273,7 +2273,10 @@ A refusal that says mail to an address bounced earlier, or that it reported spam
    longer than its TTL.
 2. Leave the receipt rule, the bucket, the topic and the settings on **for two more weeks**, and until nothing new has
    come this way for a week and **Settings > Undelivered mail** is empty.
-3. Turn off `inbox.enabled`, and disable the receipt rule right after it.
+3. Disable the receipt rule. SES then refuses mail that still comes, so its sender finds out.
+4. Wait at least 75 minutes with the setting still on. By then late notices have come and iglo.email has looked in the
+   bucket itself. Check that **Settings > Undelivered mail** is empty, also of late messages.
+5. Only then turn off `inbox.enabled`.
 
 **If you turn the setting off sooner, you can lose mail without a warning.** What still waits, and what SES goes on
 accepting until the rule is disabled, stays in the bucket. Nobody fetches it, and the app and the Projects page no longer

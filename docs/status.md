@@ -359,7 +359,7 @@ Failures on record since v2.5.2 whose cause no change has removed ([runbook](chi
 
 **Browser specs**, which run in the gate's `e2e` step and can't be given to `--one-core`:
 - `inbox-document.e2e.js`. Known: its setup starts a whole instance and ran out of its 30 s once under load (#321). The limit is now 120 s, which clears nothing. Not known: which part of the start was slow. To clear it: make the setup wait for progress of the start instead of a fixed time, and show with a start that is held back that it passes, and with one that hangs that it fails and names the step.
-- `inbox-write.e2e.js`, "another sender's signature replaces an untouched one only". Known: on a busy host the page was not there within the 5 s of an expectation (#314). Nothing has changed since. Not known: what held it up; the load is the likely reason, but nobody has shown it. To clear it: hold back the answers that the page needs until the same expectation fails, then make the test wait for those answers, and show that it passes with the same delay.
+- `inbox-write.e2e.js`, "another sender's signature replaces an untouched one only". **Not explained:** on a busy host the page was not there within the 5 s of an expectation (#314), and what held it up is not known. Nothing has changed since. To clear it, find that out first; if it was a slow answer: hold back the answers that the page needs until the same expectation fails, then make the test wait for those answers, and show that it passes with the same delay.
 - `inbox-read.e2e.js`, "an undo waits for the move it takes back". **Not explained:** it timed out once on a busy host (#314), and the step was not recorded. It passed 3 of 3 then, and 8 of 8 on one core on 2026-12-24.
 - "The both-full case" in the review of #326, most likely "…with a full device in both" in `inbox-certain.e2e.js`. **Not explained:** it timed out once under load and passed alone; neither the exact case nor the step was recorded.
 
@@ -371,10 +371,13 @@ Cleared: `repair-recovery.test.ts`, "expiry reports a failed recovery…" (#315,
 
 None of these is known to lose mail. They come from the acceptance comments and reviews of #314 to #336.
 
+**First: check ownership for mail that a signed notice recorded first.** Today it goes to whoever has the address at delivery, without a review, and only mail that the sweep recorded first is held. Accepted as a known limit for 2.6.0 ([16](design/16-inbox.md#routing-and-backup-restore-limits), [how to move an address](operations.md#moving-an-address-or-a-domain-to-another-project)). `insert()` in `src/intake/store.ts` sets `sweptAt` to `null` for a notice, and `deliver()` in `src/intake/loop.ts` skips the check without it. Two ways to reproduce it, both seen on 2026-12-24 with the fixture of `test/intake/ownership.test.ts`:
+- *Unrouted mail:* `alpha` has the address as an alias. Put the object in S3, remove the alias, then send the signed notice: the message is unrouted, without a reason. Add the address to `main`: `main` gets the mail. With the sweep first, also when the notice follows it, the message is held.
+- *A failed read:* `alpha` has the alias and `GET` of the object answers `AccessDenied`. Put the object and send the notice. Move the address to `main`, then let S3 answer: `main` gets the mail. With the sweep first it is held.
+
 **Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check. Also not tried: a project hold that comes from restoring a backup, with late mail in the app, and the hour-long retry intervals in real time.
 
 **Receiving and repair** (#316, #319, #323, #330, #331, #332, #334)
-- Mail first recorded by a signed notice goes to the new owner of an address that moved after it arrived, without a review: unrouted mail, a late notice and a delivery that keeps failing. Only mail that the sweep recorded first is held for one. The guide says how to move an address safely; the same check for both would be better.
 - A failed manual retry of held mail needs another decision. Binding the approval to the mailbox would avoid that.
 - "Retrying" doesn't say whether S3 refuses access or a project is on hold, and mail for a moved address doesn't say which project or mailbox will get it. Both need an API change.
 - While the whole instance is on restore hold, late mail says "The server keeps trying", but retries resume only when receiving is active again.
