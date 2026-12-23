@@ -1,6 +1,7 @@
 // The inbox app (web/inbox) against the mock of its API, one server per test. The app isn't part of
 // the stack run.ts starts, so these specs need nothing from it.
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { test as base, expect } from "@playwright/test";
 
@@ -11,18 +12,22 @@ export const PHONE = { width: 390, height: 844 };
 export const test = base.extend({
   /** Set to "expected" where a document is meant to be refused something. */
   violations: ["none", { option: true }],
-  server: async ({ baseURL: _ }, use) => {
-    const child = spawn("bun", ["test/inbox/mock-server.ts"], {
+  /** What to run as the server: it prints its origin, and the address of its controls if apart. */
+  script: ["test/inbox/mock-server.ts", { option: true }],
+  server: async ({ script }, use) => {
+    const child = spawn("bun", [script], {
       cwd: root,
+      env: { ...process.env, IGLO_TEST_FAST_PASSWORD_HASH: "1" },
       stdio: ["ignore", "pipe", "inherit"],
     });
-    const origin = await new Promise((resolve, reject) => {
+    const line = await new Promise((resolve, reject) => {
       createInterface({ input: child.stdout }).once("line", resolve);
-      child.once("exit", (code) => reject(new Error(`The mock server ended with ${code}`)));
+      child.once("exit", (code) => reject(new Error(`${script} ended with ${code}`)));
     });
+    const [origin, controls = `${origin}/mock`] = line.split(" ");
     /** Tells the server something happened (see `controls` in test/inbox/mock-server.ts). */
     const mock = async (control, input = {}) => {
-      const response = await fetch(`${origin}/mock/${control}`, {
+      const response = await fetch(`${controls}/${control}`, {
         method: "POST",
         body: JSON.stringify(input),
       });
@@ -30,10 +35,21 @@ export const test = base.extend({
       return response.status === 204 ? undefined : (await response.json()).data;
     };
     await use({ origin, mock });
+    child.removeAllListeners("exit");
     child.kill();
+    await once(child, "exit");
   },
-  context: async ({ browser, server, contextOptions }, use) => {
-    const context = await browser.newContext({ ...contextOptions, baseURL: server.origin });
+  /**
+   * Playwright neither reports nor holds the requests of a page that a worker controls, and ours
+   * takes over at some moment of the first visit.
+   */
+  serviceWorkers: ["block", { option: true }],
+  context: async ({ browser, server, contextOptions, serviceWorkers }, use) => {
+    const context = await browser.newContext({
+      ...contextOptions,
+      serviceWorkers,
+      baseURL: server.origin,
+    });
     await use(context);
     await context.close();
   },

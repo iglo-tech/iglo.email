@@ -193,6 +193,12 @@ export const differences: Array<Difference> = [
     applies: [],
   },
   {
+    area: "Inbox app and compressed files (B192f, D208)",
+    summary:
+      "The instance host serves the inbox app at /inbox/ with the instance session, and a project's own host redirects there. All of it is 404 while the inbox is off. Embedded scripts, styles, SVG and HTML are sent gzipped to a client that accepts it.",
+    applies: [],
+  },
+  {
     area: "Inbox overview and Web Push (B192e, D208)",
     summary:
       "New instance routes for the inbox overview and push devices, with the instance session only and only while the inbox is on; they are not in this document. The Projects page shows unread, waiting and unrouted mail.",
