@@ -1,6 +1,7 @@
 // Inbox Phase 1 end to end on the compiled executable, in real time and with production checks: the
 // SNS signature, the S3 client, the push encryption and the IMAP client are the shipped ones, and
-// only the network they reach is a stand-in (test/inbox/internet.ts). The sink is not an SES host, so
+// only the network they reach is a stand-in (test/inbox/internet.ts). It runs where nothing but
+// loopback exists (test/loopback-only.ts): a client that ignored the proxy reaches nobody. The sink is not an SES host, so
 // answers name the Message-ID we sent; SES's replacement ids are covered in send.test.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import { CERT, envelope, good, TOPIC } from "@/test/bounces/ses-fixture";
 import { imapServer } from "@/test/inbox/imap-server";
 import { startInternet } from "@/test/inbox/internet";
 import { mail } from "@/test/inbox/mail";
+import { inLoopbackOnly } from "@/test/loopback-only";
 import { bucket, fakeS3, inbound, prefix, secret } from "@/test/intake/fixture";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import {
@@ -34,12 +36,19 @@ const password = "fixture-secret";
 const inbox = (slug: string, path: string) => `/api/instance/inbox/projects/${slug}${path}`;
 const token = "acceptance0acceptance0acceptance0acceptance0abcd";
 
-async function open() {
+type Cleanup = () => unknown;
+
+/** Each part adds its cleanup as soon as it runs, so a setup that fails halfway leaves nothing. */
+async function open(cleanups: Array<Cleanup>) {
   const clock = createRealClock();
   const { directory, executable, cleanup } = await prepareExecutable();
+  cleanups.push(cleanup);
   const s3 = await fakeS3(clock);
+  cleanups.push(s3.close);
   const push = pushService();
+  cleanups.push(push.close);
   const sink = await startSink({ clock });
+  cleanups.push(sink.close);
   const { hostname, pathname } = new URL(CERT);
   const internet = await startInternet(directory, {
     [hostname]: (incoming) =>
@@ -68,12 +77,14 @@ async function open() {
         body: await incoming.arrayBuffer(),
       }),
   });
+  cleanups.push(internet.close);
   const admin = await adminCredentials();
   const live = await startInstance(executable, join(directory, "data"), admin, {
     ...internet.environment,
     IGLO_EMAIL_API_USER: "importer",
     IGLO_EMAIL_API_TOKEN: token,
   });
+  cleanups.push(live.stop);
   const origin = `http://${host}:${live.port}`;
   const settings = await instanceClient(origin, admin);
   const session = must((await instanceLogin(live.port, host, admin)).session, "session");
@@ -165,20 +176,16 @@ async function open() {
       return output;
     },
     stop: live.stop,
-    async close() {
-      await live.stop();
-      await internet.close();
-      await push.close();
-      s3.close();
-      await sink.close();
-      await cleanup();
-    },
   };
 }
 
 test("the compiled inbox receives, notifies, answers with a file, threads the reply and imports", async () => {
-  const f = await open();
+  if (!(await inLoopbackOnly(import.meta.path))) {
+    return;
+  }
+  const cleanups: Array<Cleanup> = [];
   try {
+    const f = await open(cleanups);
     await f.call("POST", "/api/instance/projects", {
       name: "Shop",
       slug: "shop",
@@ -303,9 +310,24 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       "outbound",
       "inbound",
     ]);
-    expect(phone.payload(must(f.push.at("phone")[1], "push")).url).toBe(`/inbox/shop/t/${uuid}`);
+    const last = must((await read(uuid)).messages.at(-1), "answer");
+    expect(last.subject).toBe("Thanks");
     expect(await threads("main")).toEqual([]);
 
+    /** The imported threads with the uuids of their messages, by subject. */
+    const imported = async () => {
+      const { threads: found } = await f.call<ThreadPage>("GET", inbox("main", "/threads?q=Old"));
+      const all = await Promise.all(
+        found.map(async ({ uuid: id, subject }) => ({
+          uuid: id,
+          subject,
+          messages: (await f.call<Thread>("GET", inbox("main", `/threads/${id}`))).messages.map(
+            (message) => message.uuid,
+          ),
+        })),
+      );
+      return all.sort((a, b) => a.subject.localeCompare(b.subject));
+    };
     const imap = await imapServer(f.directory, {
       INBOX: {
         flag: "",
@@ -317,27 +339,31 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     try {
       await f.settings.put("webhooks.block_private_addresses", false);
       expect(await f.importMail(imap.port, teamAddress)).toContain("3 imported, 0 duplicates");
+      const first = await imported();
+      expect(first.map(({ subject }) => subject)).toEqual(["Old 1", "Old 2", "Old 3"]);
+      expect(first.map(({ messages }) => messages.length)).toEqual([1, 1, 1]);
       expect(await f.importMail(imap.port, team.uuid)).toContain("0 imported, 3 duplicates");
+      expect(await imported()).toEqual(first);
     } finally {
       imap.close();
     }
-    const imported = await f.call<ThreadPage>("GET", inbox("main", "/threads?q=Old"));
-    expect(imported.threads.map((item) => item.subject).sort()).toEqual([
-      "Old 1",
-      "Old 2",
-      "Old 3",
-    ]);
     expect(await threads("shop")).toHaveLength(1);
-    expect(f.push.at("phone")).toHaveLength(2);
-    expect(f.sink.messages).toHaveLength(1);
 
     expect(f.s3.calls).not.toContain(`GET ${prefix}forged`);
     expect(await f.stop()).toMatchObject({
       code: 0,
       stderr: "[instance] Refused SES inbound notice. Check the SNS signature and timestamp.\n",
     });
+    // Stopped, so nothing can follow: one push for each received message and one mail in all.
+    expect(f.push.at("phone").map((sent) => phone.payload(sent).tag)).toEqual([
+      must(received, "message").uuid,
+      last.uuid,
+    ]);
+    expect(f.sink.messages).toHaveLength(1);
     expect(f.refused).toEqual([]);
   } finally {
-    await f.close();
+    for (const cleanup of cleanups.reverse()) {
+      await cleanup();
+    }
   }
 });
