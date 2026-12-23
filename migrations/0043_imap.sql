@@ -10,5 +10,6 @@ CREATE TABLE IF NOT EXISTS inbox_imap_retry (
     position INTEGER PRIMARY KEY,
     folder_id INTEGER NOT NULL REFERENCES inbox_imap_folders(id) ON DELETE CASCADE,
     uid INTEGER NOT NULL,
+    skipped INTEGER NOT NULL DEFAULT 0,
     UNIQUE(folder_id, uid)
 );

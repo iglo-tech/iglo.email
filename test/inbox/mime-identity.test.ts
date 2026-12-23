@@ -24,9 +24,18 @@ test("every decoded text byte matters except permitted line endings", async () =
     "utf-16le",
     "utf-16be",
     "shift_jis",
+    "koi8-r",
+    "iso-2022-jp",
+    "euc-kr",
+    "gb2312",
+    "gbk",
+    "gb18030",
+    "big5",
+    "unknown",
+    "utf-32",
   ]) {
     const params = charset ? "; charset=" + charset : "";
-    const exact = ["utf-16le", "utf-16be", "shift_jis"].includes(charset);
+    const exact = ["utf-16le", "utf-16be", "unknown", "utf-32"].includes(charset);
     const key = (body: string) => identity(params, Buffer.from(body));
     const original = Buffer.from("A\rB\nC \tZ");
     const first = await identity(params, original);

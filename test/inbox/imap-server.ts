@@ -54,6 +54,7 @@ export async function imapServer(
     brokenListing: 0,
     rangeFailure: "",
     dropListing: "",
+    closeCommand: (_n: number): boolean => false,
     openFailure: (_folder: string): string => "",
     failure: (_folder: string, _uid: number, _listing: boolean): string => "",
     refused: Array<number>(),
@@ -89,6 +90,7 @@ export async function imapServer(
       });
       socket.on("error", () => {});
       socket.write("* OK ready\r\n");
+      let commands = 0;
       let buffer = "",
         folder = "INBOX";
       socket.on("data", (chunk) => {
@@ -98,7 +100,13 @@ export async function imapServer(
           const line = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
           end = buffer.indexOf("\r\n");
-          const [tag, command, arg, range] = line.split(" ");
+          const [tag, command, arg, range, criteria] = line.split(" ");
+          if (state.closeCommand(++commands)) {
+            socket.destroy();
+            return;
+          }
+          const metadataByUid = command === "UID" && arg === "FETCH" && !line.includes("BODY");
+
           let reply = "";
           const box = boxes[folder]!;
           if (
@@ -108,7 +116,7 @@ export async function imapServer(
             socket.destroy();
             return;
           }
-          switch (command) {
+          switch (metadataByUid ? "FETCH" : command) {
             case "CAPABILITY":
               reply =
                 "* CAPABILITY IMAP4rev1" +
@@ -169,11 +177,22 @@ export async function imapServer(
               break;
             }
             case "FETCH": {
-              const [start, last] = arg!.split(":").map(Number);
+              const [a, b] = (metadataByUid ? range! : arg!).split(":").map(Number);
+              const start = metadataByUid ? Math.max(1, a! - state.offset) : a!;
+              const last =
+                metadataByUid && b !== undefined ? Math.min(box.count, b - state.offset) : b;
+              if (
+                start > box.count ||
+                (last ?? start) < start ||
+                (metadataByUid && a! <= state.offset && !b)
+              ) {
+                break;
+              }
+
               const fault =
                 (last !== undefined && state.rangeFailure) ||
-                Array.from({ length: (last ?? start!) - start! + 1 }, (_, i) =>
-                  state.failure(folder, start! + i, true),
+                Array.from({ length: (last ?? start) - start + 1 }, (_, i) =>
+                  state.failure(folder, start + i, true),
                 ).find(Boolean);
               if (fault === "stall") {
                 continue;
@@ -186,11 +205,11 @@ export async function imapServer(
                 socket.write(tag + " " + fault + "\r\n");
                 continue;
               }
-              if (state.brokenListing >= start! && state.brokenListing <= (last ?? start!)) {
+              if (state.brokenListing >= start && state.brokenListing <= (last ?? start)) {
                 socket.write(tag + " NO [SERVERBUG] listing\r\n");
                 continue;
               }
-              for (let i = start!; i <= (last ?? start!); i++) {
+              for (let i = start; i <= (last ?? start); i++) {
                 if (i === state.omitOnce) {
                   state.omitOnce = 0;
                   continue;
@@ -222,12 +241,15 @@ export async function imapServer(
                   socket.write(tag + " NO refused\r\n");
                   continue;
                 }
-                const [first, last] = range!.split(":").map(Number);
+                const byUid = range === "UID";
+                const [a, b] = (byUid ? criteria! : range!).split(":").map(Number);
+                const first = byUid ? Math.max(1, a! - state.offset) : a!;
+                const last = byUid ? Math.min(box.count, (b ?? a!) - state.offset) : b;
                 reply =
                   "* SEARCH " +
                   Array.from(
-                    { length: (last ?? first!) - first! + 1 },
-                    (_, i) => i + first! + state.offset,
+                    { length: (last ?? first) - first + 1 },
+                    (_, i) => i + first + state.offset,
                   ).join(" ") +
                   "\r\n";
                 break;

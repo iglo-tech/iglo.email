@@ -59,12 +59,10 @@ test(
           attempts.push(folder + uid);
           return folder === "INBOX" || uid < 3 ? "NO refused" : "";
         };
-        for (const pair of [
-          ["INBOX1", "INBOX2"],
-          ["Later1", "Later2"],
-        ]) {
-          expect((await start()).failures.map((f) => f.folder + f.uid)).toEqual(pair);
-        }
+        const first = await start();
+        expect(first.failures.map((f) => f.folder + f.uid)).toEqual(["INBOX1", "INBOX2", "Later1"]);
+        expect(first.folders[0]?.error).toBeUndefined();
+        expect(first.error).toContain("across folders");
         attempts.length = 0;
         s.failure = (folder, uid, listing) => {
           if (listing) {
@@ -74,15 +72,15 @@ test(
           return folder === "INBOX" ? "NO refused" : "";
         };
         const third = await start();
-        expect(third.imported).toBe(1);
+        expect(third.imported).toBe(3);
         expect(third.failures.map((f) => f.reason)).toEqual([
           "Source download failed",
           "Source download failed",
         ]);
-        expect(attempts).toEqual(["Later3", "INBOX1", "INBOX1", "INBOX2"]);
+        expect(attempts).toEqual(["Later2", "Later3", "INBOX1", "INBOX1", "INBOX2", "Later1"]);
         attempts.length = 0;
-        expect((await start()).imported).toBe(2);
-        expect(attempts.slice(0, 2)).toEqual(["Later1", "Later2"]);
+        expect((await start()).imported).toBe(0);
+        expect(attempts).toEqual(["INBOX1", "INBOX1", "INBOX2"]);
       },
     ),
   60_000,

@@ -160,7 +160,9 @@ function contentHash(content: ArrayBuffer, root: boolean, charset: string | null
   if (
     text &&
     charset !== null &&
-    !/^(us-ascii|utf-8|iso-8859-[0-9]+|windows-125[0-9])$/.test(charset)
+    !/^(us-ascii|utf-8|iso-8859-[0-9]+|windows-125[0-9]|koi8-[ru]|iso-2022-(jp[12]?|jp-[123]|kr|cn|cn-ext)|euc-(jp|kr|cn|tw)|gb2312|gbk|gb18030|big5|shift[_-]jis)$/.test(
+      charset,
+    )
   ) {
     return Bun.SHA256.hash(bytes, "hex");
   }

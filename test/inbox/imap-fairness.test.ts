@@ -66,6 +66,31 @@ test("repeated runs cover every recovered message and name permanent failures", 
     return { latest, error };
   }
   try {
+    for (const limit of [6, 7, 8, 9, 21, 0]) {
+      const mailbox = store.saveMailbox({ address: "limit" + limit + "@example.com" }).uuid;
+      const delivered = new Set<string>();
+      boxes.INBOX!.count = 1100;
+      const baseline = await attempt(mailbox, delivered);
+      expect(baseline.error).toBe("");
+      const initial = delivered.size;
+      boxes.INBOX!.count += 48;
+      let seed = 158;
+      server.state.closeCommand = (n) => {
+        seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+        return limit ? n > limit : seed % 20 === 0;
+      };
+      for (let run = 0; run < 5 && delivered.size < initial + 48; run++) {
+        const before = delivered.size;
+        const result = await attempt(mailbox, delivered);
+        expect(
+          delivered.size - before,
+          JSON.stringify({ limit, run, error: result.error, folders: result.latest.folders }),
+        ).toBeGreaterThan(0);
+      }
+      expect(delivered.size).toBe(initial + 48);
+      server.state.closeCommand = () => false;
+      boxes.INBOX!.count = count;
+    }
     for (const rolling of [true, false]) {
       for (const reportNext of [true, false]) {
         const mailbox = store.saveMailbox({

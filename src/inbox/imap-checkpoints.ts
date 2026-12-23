@@ -26,19 +26,21 @@ export function checkpoints(
       "IMAP checkpoint",
     );
   });
-  const pending = new Map<number, boolean>();
+  const pending = new Map<number, string>();
   let high = Number(folder.high_uid);
-  const retry = db.query("SELECT 1 FROM inbox_imap_retry WHERE folder_id=? AND uid=?");
-  const insert = db.query("INSERT OR REPLACE INTO inbox_imap_retry(folder_id,uid) VALUES(?,?)");
+
+  const insert = db.query(
+    "INSERT OR REPLACE INTO inbox_imap_retry(folder_id,uid,skipped) VALUES(?,?,?)",
+  );
   const remove = db.query("DELETE FROM inbox_imap_retry WHERE folder_id=? AND uid=?");
   function flush() {
     if (!pending.size) {
       return;
     }
     writeTransaction(db, () => {
-      for (const [uid, settled] of pending) {
-        if (!settled) {
-          insert.run(folder.id, uid);
+      for (const [uid, outcome] of pending) {
+        if (outcome !== "imported" && outcome !== "duplicates" && outcome !== "Gone at source") {
+          insert.run(folder.id, uid, Number(outcome === "skipped"));
         } else if (uid <= high) {
           remove.run(folder.id, uid);
         }
@@ -51,16 +53,17 @@ export function checkpoints(
   return {
     id: folder.id,
     initialHigh: high,
-    hasRetries: !!db
-      .query("SELECT 1 FROM inbox_imap_retry WHERE folder_id=? LIMIT 1")
-      .get(folder.id),
-    known(uid: number) {
-      return uid <= high && !retry.get(folder.id, uid);
-    },
-    record(uid: number, settled: boolean) {
-      pending.set(uid, settled);
+    record(uid: number, outcome: string) {
+      pending.set(uid, outcome);
       if (pending.size >= 256) {
         flush();
+      }
+    },
+    advance(uid: number) {
+      flush();
+      if (uid > high) {
+        db.run("UPDATE inbox_imap_folders SET high_uid=? WHERE id=?", [uid, folder.id]);
+        high = uid;
       }
     },
     flush,
@@ -75,32 +78,38 @@ function sourceKey(input: ImapImportInput, path: string) {
 }
 
 // UID zero represents a folder we could not open or enumerate. Only the retry
-// order survives a restart. Sequence numbers belong to this scan alone.
+// order survives a restart. New exceptions wait until the next scan.
 export function retryPlan(db: Database, input: ImapImportInput) {
   db.run(
-    "CREATE TEMP TABLE IF NOT EXISTS imap_scan(position INTEGER PRIMARY KEY,folder INTEGER,uid INTEGER,seq INTEGER)",
+    "CREATE TEMP TABLE IF NOT EXISTS imap_scan(position INTEGER PRIMARY KEY,folder INTEGER,uid INTEGER,skipped INTEGER)",
   );
+  db.run("CREATE INDEX IF NOT EXISTS temp.imap_order ON imap_scan(skipped,position)");
   db.run("DELETE FROM imap_scan");
   const add = db.query(
-    "INSERT OR REPLACE INTO imap_scan SELECT position,?,uid,? FROM inbox_imap_retry WHERE folder_id=? AND uid=?",
+    "INSERT OR REPLACE INTO imap_scan SELECT position,?,uid,skipped FROM inbox_imap_retry WHERE folder_id=? AND uid=0",
   );
   const find = db.query<{ id: bigint }, [string, string]>(
     "SELECT id FROM inbox_imap_folders WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND source=?",
   );
-  const first = db.query<{ folder: bigint; uid: bigint; seq: bigint }, []>(
-    "SELECT folder,uid,seq FROM imap_scan ORDER BY position LIMIT 1",
+  const first = db.query<{ folder: bigint; uid: bigint }, []>(
+    "SELECT folder,uid FROM imap_scan ORDER BY skipped,position LIMIT 1",
   );
   const done = db.query(
-    "DELETE FROM imap_scan WHERE position=(SELECT min(position) FROM imap_scan)",
+    "DELETE FROM imap_scan WHERE position=(SELECT position FROM imap_scan ORDER BY skipped,position LIMIT 1)",
   );
   const discard = db.query("DELETE FROM imap_scan WHERE folder=?");
   return {
     deferFolder(index: number, path: string) {
       const folder = find.get(input.mailbox, sourceKey(input, path));
-      return !!folder && Number(add.run(index, 0, folder.id, 0).changes) > 0;
+      return !!folder && Number(add.run(index, folder.id).changes) > 0;
     },
-    defer(index: number, id: bigint, uid: number, seq: number) {
-      add.run(index, seq, id, uid);
+    defer(index: number, id: bigint) {
+      return Number(
+        db.run(
+          "INSERT INTO imap_scan SELECT position,?,uid,skipped FROM inbox_imap_retry WHERE folder_id=? AND uid>0",
+          [index, id],
+        ).changes,
+      );
     },
     first() {
       const row = first.get();
@@ -108,13 +117,16 @@ export function retryPlan(db: Database, input: ImapImportInput) {
         row && {
           index: Number(row.folder),
           uid: Number(row.uid),
-          seq: Number(row.seq),
+
           row: undefined,
         }
       );
     },
     done() {
       done.run();
+    },
+    postpone(index: number) {
+      discard.run(index);
     },
     failed(index: number, path: string) {
       discard.run(index);

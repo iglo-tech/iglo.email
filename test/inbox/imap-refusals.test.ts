@@ -80,10 +80,15 @@ test(
         s.gmail = true;
         s.refused = [1];
 
-        expect(await start()).toMatchObject({ status: "failed", failed: 2 });
+        expect(await start()).toMatchObject({
+          status: "completed",
+          failed: 2,
+          imported: 2,
+          skipped: 2,
+        });
         const job = await start();
         expect(job.failed).toBe(2);
-        expect(job.imported).toBe(2);
+        expect(job.imported).toBe(0);
         expect(job.skipped).toBe(2);
         const db = openDatabase(dir);
         try {

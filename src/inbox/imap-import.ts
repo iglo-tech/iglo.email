@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { checkpoints, retryPlan } from "@/inbox/imap-checkpoints";
 import { must } from "@/invariant";
+import { isMap } from "node:util/types";
 import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
 import type { ImapFlow } from "imapflow";
@@ -242,8 +243,9 @@ async function copy(
   input: ImapImportInput,
   uid: number,
   size: number | undefined,
-  row: Markers,
+  row: Markers & { seq: number },
   options: Options,
+  shifted: () => void,
 ) {
   if (size !== undefined && size > MAX_RAW) {
     return "Message exceeds 40 MiB";
@@ -266,6 +268,9 @@ async function copy(
       throw new Error("Disconnected");
     }
     return "Source unavailable";
+  }
+  if (msg.seq < row.seq) {
+    shifted();
   }
   if (msg.source.length > MAX_RAW) {
     return "Message exceeds 40 MiB";
@@ -295,50 +300,65 @@ async function copy(
 }
 
 const fields = { uid: true, size: true, flags: true, labels: true };
-async function metadata(client: ImapFlow, start: number, end: number, singles: boolean) {
+type Item = { uid: number; row: Awaited<ReturnType<ImapFlow["fetchAll"]>>[number] | undefined };
+async function sequenceUid(client: ImapFlow, seq: number) {
+  const ids = await client.search({ seq: String(seq) }, { uid: true }).catch((error: unknown) => {
+    if (!client.usable) {
+      throw error;
+    }
+    return false as const;
+  });
+  if (ids && ids.length === 1 && ids[0]) {
+    return ids[0];
+  }
+  const last = await client.fetchOne(String(seq), fields);
+  if (!last || !last.uid || last.seq !== seq) {
+    throw metadataFailure;
+  }
+  return last.uid;
+}
+
+async function listBlock(client: ImapFlow, start: number, end: number, count: number) {
   const range = start + ":" + end;
-  const uids = singles
-    ? await client.search({ seq: range }, { uid: true }).catch((error: unknown) => {
-        if (!client.usable) {
-          throw error;
-        }
-        return false as const;
-      })
-    : false;
-  const rows = uids ? [] : await client.fetchAll(range, fields);
-  const bySequence = new Map<number, (typeof rows)[number]>();
-  for (const row of rows) {
-    if (!row.uid || row.seq < start || row.seq > end) {
-      continue;
+  const ids = await client.search({ uid: range }, { uid: true }).catch((error: unknown) => {
+    if (!client.usable) {
+      throw error;
     }
-    const previous = bySequence.get(row.seq);
-    if (previous && previous.uid !== row.uid) {
-      throw new Error("Conflicting UIDs");
+    return false as const;
+  });
+  const uids = ids || [];
+  if (!ids) {
+    const rows = await client.fetchAll(range, fields, { uid: true });
+    const found = new Map(
+      rows.filter((row) => row.uid >= start && row.uid <= end).map((row) => [row.uid, row]),
+    );
+    if (found.size) {
+      return [...found].sort(([a], [b]) => a - b).map(([uid, row]) => ({ uid, row }));
     }
-    bySequence.set(row.seq, { ...previous, ...row });
   }
-  const result = [];
-  if (uids) {
-    uids.sort((a, b) => a - b);
+  if (uids.some((uid) => uid < start || uid > end)) {
+    throw metadataFailure;
   }
-  let previous = 0;
-  for (let seq = start; seq <= end; seq++) {
-    const row = bySequence.get(seq);
-    // Identify gaps independently so a broken FETCH can be checkpointed by UID.
-    let uid = row?.uid ?? (uids && uids.length === end - start + 1 ? uids[seq - start] : undefined);
-    if (!uid) {
-      const ids = await client.search({ seq: String(seq) }, { uid: true });
-      if (ids && ids.length === 1) {
-        uid = ids[0];
+  if (!uids.length && count) {
+    // Jump over sparse UID ranges without asking for an unbounded SEARCH response.
+    let low = 1,
+      high = count,
+      next = 0;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const uid = await sequenceUid(client, mid);
+      if (uid < start) {
+        low = mid + 1;
+      } else {
+        next = uid;
+        high = mid - 1;
       }
     }
-    if (!uid || uid <= previous || !client.usable) {
-      throw new Error("Invalid UID list");
+    if (next) {
+      uids.push(next);
     }
-    previous = uid;
-    result.push({ uid, row, seq });
   }
-  return result;
+  return [...new Set(uids)].sort((a, b) => a - b).map((uid) => ({ uid, row: undefined }));
 }
 
 // A collision only evicts a cache entry. Full IDs must match to skip a source.
@@ -368,19 +388,23 @@ async function processMessage(
   client: ImapFlow,
   folder: SourceFolder,
   input: ImapImportInput,
-  item: Awaited<ReturnType<typeof metadata>>[number],
+  item: Item,
   seen: GmailIds,
   options: Options,
+  shifted: () => void,
 ) {
-  const { uid, seq } = item;
+  const { uid } = item;
   const row =
     item.row ??
-    (await timed(client, options.clock, () => client.fetchOne(String(seq), fields)).catch(() => {
+    (await timed(client, options.clock, () =>
+      client.fetchOne(String(uid), fields, { uid: true }),
+    ).catch(() => {
       throw metadataFailure;
     }));
-  if (!row || row.uid !== uid || row.seq !== seq) {
+  if (!row || row.uid !== uid) {
     throw metadataFailure;
   }
+  item.row = row;
   if (!destination(input, folder, row)) {
     return "skipped";
   }
@@ -389,7 +413,7 @@ async function processMessage(
     return "duplicates";
   }
   const outcome = await options.downloads.run(options.signal, () =>
-    copy(client, folder, input, uid, row.size, row, options),
+    copy(client, folder, input, uid, row.size, row, options, shifted),
   );
   if (!folder.all && (outcome === "imported" || outcome === "duplicates")) {
     entry?.remember();
@@ -430,10 +454,17 @@ export async function importImap(input: ImapImportInput, options: Options) {
   const { signal, clock, save } = options;
   let checkpoint = 0;
   let cursor: ReturnType<typeof checkpoints> | undefined;
-  const outstanding = new Set<number>();
+  let batch: Array<Item> = [];
   let consecutive = 0,
-    singleThrough = 0;
+    width = 256,
+    pending = 0;
+  let postponed = false;
+  let previousFailure = -1;
+  let failureFolder = -1;
   let retryUid = 0;
+  let retryMetadata = false;
+  let checkedTail = false;
+  let openingRetry = false;
   const deferred = new Map<number, bigint>();
   const queue = retryPlan(options.db, input);
   const unreadable = new Set<number>();
@@ -463,18 +494,20 @@ export async function importImap(input: ImapImportInput, options: Options) {
     state.notice =
       "Mail arriving after a folder opens is left for normal delivery or the next import.";
   }
+  const listed = new Map<unknown, unknown>();
   let plan: Array<SourceFolder> | undefined;
   let index = 0,
     lastUid = 0,
     retries = 0,
     validity: bigint | undefined;
-  function finishUid(uid: number, outcome: string, known = false) {
+  function finishUid(uid: number, outcome: string) {
     const progress = must(state.folders[index], "progress");
     const settled = outcome === "imported" || outcome === "duplicates";
     if (settled || outcome === "skipped") {
       state[outcome]++;
       retries = 0;
-      if (settled && !known) {
+      if (settled) {
+        previousFailure = -1;
         consecutive = 0;
       }
     } else {
@@ -494,15 +527,14 @@ export async function importImap(input: ImapImportInput, options: Options) {
     if (prior?.uid) {
       queue.done();
       prior = queue.first();
+    } else {
+      batch.shift();
+      lastUid = uid;
     }
-    outstanding.delete(uid);
-    lastUid = uid;
     retryUid = 0;
     const time = clock.now().getTime();
     try {
-      if (!known) {
-        cursor?.record(uid, settled);
-      }
+      cursor?.record(uid, outcome);
       if (time >= checkpoint || processed === progress.total) {
         persist();
         checkpoint = time + 1000;
@@ -511,11 +543,14 @@ export async function importImap(input: ImapImportInput, options: Options) {
       throw localFailure;
     }
   }
+  function countSettled() {
+    const final = must(state.folders[index], "folder");
+    const duplicates = Math.max(0, (final.total ?? 0) - final.processed - pending);
+    state.duplicates += duplicates;
+    state.folders[index] = { ...final, processed: final.processed + duplicates };
+  }
   function nextFolder(error?: string) {
     if (error) {
-      for (const uid of outstanding) {
-        finishUid(uid, "Unable to verify source UID");
-      }
       queue.failed(index, must(plan?.[index], "folder").name);
       state.folders[index] = { ...must(state.folders[index], "folder"), error };
     }
@@ -523,7 +558,10 @@ export async function importImap(input: ImapImportInput, options: Options) {
     cursor = undefined;
     validity = undefined;
     lastUid = 0;
-    retryUid = singleThrough = 0;
+    retryUid = pending = 0;
+    width = 256;
+    checkedTail = openingRetry = false;
+    batch = [];
     selectFolder(index + 1);
   }
   function selectFolder(start: number) {
@@ -537,9 +575,15 @@ export async function importImap(input: ImapImportInput, options: Options) {
       index = prior?.index ?? plan.length;
     }
   }
+  function summary() {
+    if (postponed) {
+      return "Remaining messages deferred after consecutive read failures.";
+    }
+    return state.folders.some((f) => f.error) ? "Some folders could not be imported" : "";
+  }
   while (!signal.aborted) {
     let active = 0,
-      listingEnd = 0,
+      listing = false,
       readingFolder = false;
     let client: ImapFlow | undefined;
     const close = () => client?.close();
@@ -560,8 +604,12 @@ export async function importImap(input: ImapImportInput, options: Options) {
       });
 
       await timed(connection, clock, () => connection.connect());
+      // ImapFlow otherwise repeats LIST and LSUB before every reconnect's EXAMINE.
+      const cache = () =>
+        "folders" in connection && isMap(connection.folders) ? connection.folders : undefined;
       if (!plan) {
         plan = await timed(connection, clock, () => folders(connection, input));
+        cache()?.forEach((value, key) => listed.set(key, value));
         if (!plan.length) {
           return "No selectable IMAP folders";
         }
@@ -584,6 +632,9 @@ export async function importImap(input: ImapImportInput, options: Options) {
         }
         selectFolder(0);
         persist();
+      } else {
+        const target = cache();
+        listed.forEach((value, key) => target?.set(key, value));
       }
       readingFolder = true;
       while (index < plan.length) {
@@ -627,90 +678,101 @@ export async function importImap(input: ImapImportInput, options: Options) {
         if (upper === undefined) {
           upper = box.uidNext > count ? box.uidNext - 1 : 0;
           if (!upper && count) {
-            const last = await timed(connection, clock, () =>
-              metadata(connection, count, count, true),
-            );
-            upper = must(last[0], "last UID").uid;
+            upper = await timed(connection, clock, () => sequenceUid(connection, count));
           }
           bounds.set(index, upper);
+          deferred.set(index, validity);
+          pending = queue.defer(index, cursor.id);
+          lastUid = cursor.initialHigh;
+        }
+        if (box.exists < total && batch.length && !checkedTail) {
+          checkedTail = true;
+          const tail = count
+            ? await timed(connection, clock, () => sequenceUid(connection, count))
+            : 0;
+          if (tail > upper) {
+            arrivals();
+          }
+          while (batch[0] && batch[0].uid > tail) {
+            finishUid(batch[0].uid, "Gone at source");
+          }
         }
         if (box.exists > total || box.uidNext > upper + 1) {
           arrivals();
         }
-        state.folders[index] = { ...progress, total };
+        state.folders[index] = { ...must(state.folders[index], "progress"), total };
         persist();
+        const shifted = () => {
+          if (box.exists >= total) {
+            arrivals();
+          }
+        };
         if (prior) {
           while (prior?.index === index && prior.uid) {
             active = prior.uid;
-            const outcome = await processMessage(connection, folder, input, prior, seen, options);
+            const outcome = await processMessage(
+              connection,
+              folder,
+              input,
+              prior,
+              seen,
+              options,
+              shifted,
+            );
             finishUid(active, outcome);
             active = 0;
           }
           nextFolder();
           continue;
         }
-        for (let seq = 1; seq <= count; seq += 256) {
-          listingEnd = Math.min(count, seq + 255);
-          const singles = seq <= singleThrough || (cursor.hasRetries && seq <= cursor.initialHigh);
-          const batch = await timed(connection, clock, () =>
-            metadata(connection, seq, listingEnd, singles),
+        while (lastUid < upper && count) {
+          if (!batch.length) {
+            listing = true;
+            const start = lastUid + 1;
+            const end = Math.min(upper, lastUid + width);
+            batch = await timed(connection, clock, () => listBlock(connection, start, end, count));
+            if (batch.some((item) => item.uid > upper)) {
+              arrivals();
+              batch = batch.filter((item) => item.uid <= upper);
+            }
+            if (!batch.length) {
+              lastUid = upper;
+              cursor.advance(upper);
+              continue;
+            }
+            if (batch.length > 1 && !batch[0]?.row) {
+              const rows = await timed(connection, clock, () =>
+                connection.fetchAll(start + ":" + end, fields, { uid: true }),
+              );
+              const byUid = new Map(rows.map((row) => [row.uid, row]));
+              for (const item of batch) {
+                item.row = byUid.get(item.uid);
+              }
+            }
+            listing = false;
+          }
+          const item = must(batch[0], "UID");
+          signal.throwIfAborted();
+          active = item.uid;
+          const outcome = await processMessage(
+            connection,
+            folder,
+            input,
+            item,
+            seen,
+            options,
+            shifted,
           );
-          retries = 0;
-          listingEnd = 0;
-          const ready = [];
-          try {
-            for (const item of batch) {
-              const { uid } = item;
-              if (uid > upper) {
-                arrivals();
-                break;
-              }
-              if (uid <= lastUid) {
-                continue;
-              }
-              const known = cursor.known(uid);
-              if (!known && uid <= cursor.initialHigh) {
-                deferred.set(index, validity);
-                queue.defer(index, cursor.id, uid, item.seq);
-                continue;
-              }
-              outstanding.add(uid);
-              ready.push({ item, known });
-            }
-          } catch {
-            throw localFailure;
-          }
-          for (const { item, known } of ready) {
-            const { uid } = item;
-            signal.throwIfAborted();
-            for (const known of outstanding) {
-              if (known >= uid) {
-                break;
-              }
-              finishUid(known, "Gone at source");
-            }
-            active = uid;
-            const outcome = known
-              ? "duplicates"
-              : await processMessage(connection, folder, input, item, seen, options);
-            finishUid(uid, outcome, known);
-            active = 0;
+          finishUid(active, outcome);
+          active = 0;
+          if (!batch.length) {
+            cursor.flush();
           }
         }
-        if (!connection.usable) {
-          throw new Error("Disconnected");
-        }
-        for (const uid of outstanding) {
-          finishUid(uid, "Gone at source");
-        }
-        const final = must(state.folders[index], "folder");
-        nextFolder(
-          deferred.has(index) || final.processed === final.total
-            ? undefined
-            : "Mailbox changed. Run the import again.",
-        );
+        countSettled();
+        nextFolder();
       }
-      return state.folders.some((f) => f.error) ? "Some folders could not be imported" : "";
+      return summary();
     } catch (error) {
       if (signal.aborted) {
         break;
@@ -728,28 +790,53 @@ export async function importImap(input: ImapImportInput, options: Options) {
         return "IMAP authentication failed";
       }
       if (active) {
-        if (retryUid === active || consecutive) {
+        if ((retryUid === active && retryMetadata === (error === metadataFailure)) || consecutive) {
           const wasRetry = !!prior;
           finishUid(
             active,
             error === metadataFailure ? "Metadata unavailable" : "Source download failed",
           );
-          if (wasRetry && prior?.index !== index) {
-            nextFolder();
+          const complete = wasRetry ? prior?.index !== index : lastUid === (bounds.get(index) ?? 0);
+          if (!wasRetry && complete) {
+            countSettled();
+          }
+          if (previousFailure >= 0 && previousFailure !== index) {
+            return "IMAP stopped after consecutive read failures across folders.";
+          }
+          if (failureFolder !== index) {
+            consecutive = 0;
+            failureFolder = index;
           }
           if (++consecutive >= 2) {
-            return "IMAP stopped after consecutive read failures.";
+            previousFailure = index;
+            if (!complete) {
+              queue.postpone(index);
+              postponed = true;
+            }
+            nextFolder();
+            if (index === plan?.length) {
+              return "IMAP stopped after consecutive read failures.";
+            }
+          } else if (complete) {
+            nextFolder();
           }
         } else {
           retryUid = active;
+          retryMetadata = error === metadataFailure;
+          width = Math.max(1, Math.floor(width / 2));
         }
-      } else if (listingEnd > singleThrough) {
-        singleThrough = listingEnd;
+      } else if (listing && width > 1) {
+        width = Math.floor(width / 2);
+      } else if (readingFolder && !openingRetry && !client?.usable && !listing) {
+        openingRetry = true;
       } else if (readingFolder) {
         nextFolder("Unable to read folder");
-        if (++consecutive >= 2 || index === plan?.length) {
+        if (index === plan?.length) {
           return "Some folders could not be imported";
         }
+      }
+      if (index === plan?.length) {
+        return summary();
       }
       if (retries >= (plan ? 4 : 3)) {
         if (plan && index < plan.length) {

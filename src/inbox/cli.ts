@@ -276,7 +276,14 @@ export async function runInbox(args: Array<string>) {
         case "No selectable IMAP folders":
           console.error("Check that the account has IMAP access to at least one folder.");
           break;
+        case "IMAP connection failed":
+          console.error("Check --host, --port and the server's TLS certificate.");
+          break;
         default:
+          if (job.issues.some((issue) => issue.endsWith("Message exceeds 40 MiB"))) {
+            console.error("Messages over 40 MiB cannot be imported.");
+            break;
+          }
           console.error(
             "Run the import again to continue with remaining messages and retry failures.",
           );

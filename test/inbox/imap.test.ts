@@ -107,10 +107,12 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
 
 test("cancel, restart and repeat, retained malformed mail, failed UID and 40 MiB source", async () => {
   const f = await fixture();
+  let oversized = false;
   const server = await imapServer(f.directory, {
     INBOX: {
       flag: "",
       count: 4,
+      metadata: (i) => (i === 2 && oversized ? " RFC822.SIZE 41943041" : ""),
       message: (i) =>
         i === 1
           ? Buffer.from("bad mail")
@@ -169,6 +171,10 @@ test("cancel, restart and repeat, retained malformed mail, failed UID and 40 MiB
       failed: 1,
     });
     expect(server.state.fetched).toEqual([2]);
+    oversized = true;
+    const sizeWarning = await f.cli(server.port, undefined, undefined, 1);
+    expect(sizeWarning).toContain("over 40 MiB");
+    expect(sizeWarning).not.toContain("Run the import again");
   } finally {
     server.close();
     await f.stop();
@@ -369,6 +375,7 @@ test("failed terminal update recovers on next request and older jobs remain addr
 
 test("Gmail imports archived-only mail last, skips flagged mail and downloads a labeled message once", async () => {
   const f = await fixture();
+  let restored = false;
   const server = await imapServer(f.directory, {
     Everything: {
       flag: String.raw`\All`,
@@ -380,7 +387,7 @@ test("Gmail imports archived-only mail last, skips flagged mail and downloads a 
         " FLAGS (" +
         (i === 3 ? String.raw`\Draft` : "") +
         ") X-GM-LABELS (" +
-        (i === 4 ? String.raw`\Spam` : i === 5 ? String.raw`\Trash` : "") +
+        (i === 4 ? String.raw`\Spam` : i === 5 && !restored ? String.raw`\Trash` : "") +
         ")",
     },
     INBOX: {
@@ -430,6 +437,13 @@ test("Gmail imports archived-only mail last, skips flagged mail and downloads a 
     expect(server.state.fetched).toEqual([3]);
     expect(included).toContain("1 imported, 3 duplicates, 0 failed, 2 skipped");
     expect(included).toContain("Junk");
+    restored = true;
+    expect(await f.finish((await start()).uuid)).toMatchObject({
+      imported: 1,
+      skipped: 1,
+      duplicates: 4,
+    });
+    expect(server.state.fetched).toEqual([3, 5]);
     await f.stop();
     const db = openDatabase(f.dir);
     try {
