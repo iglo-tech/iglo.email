@@ -65,9 +65,12 @@ async function icons(destination: string): Promise<Map<string, string>> {
   return names;
 }
 
-/** Builds into `destination` and returns the npm packages whose code the bundles contain. */
-export async function buildInbox(destination: string): Promise<Array<string>> {
+/**
+ * Builds the public files into `destination` and the ones with an address and headers of their own
+ * (the page, its manifest and the service worker) into `fixed`. Returns the npm packages whose code the bundles contain. */
+export async function buildInbox(destination: string, fixed: string): Promise<Array<string>> {
   await mkdir(destination, { recursive: true });
+  await mkdir(fixed, { recursive: true });
   const naming = "[name]-[hash].[ext]";
   const app = await bundle("main.tsx", {
     outdir: destination,
@@ -99,7 +102,7 @@ export async function buildInbox(destination: string): Promise<Array<string>> {
   const iconUrl = (name: string) => must(icon.get(name), `inbox icon ${name}`);
 
   await bundle("worker/sw.ts", {
-    outdir: destination,
+    outdir: fixed,
     naming: "sw.js",
     format: "iife",
     define: {
@@ -131,7 +134,7 @@ export async function buildInbox(destination: string): Promise<Array<string>> {
       },
     ],
   };
-  await writeFile(join(destination, "manifest.webmanifest"), JSON.stringify(manifest));
+  await writeFile(join(fixed, "manifest.webmanifest"), JSON.stringify(manifest));
 
   const page = await readFile(join(source, "index.html"), "utf-8");
   const values = new Map(
@@ -143,7 +146,7 @@ export async function buildInbox(destination: string): Promise<Array<string>> {
     }),
   );
   await writeFile(
-    join(destination, "index.html"),
+    join(fixed, "index.html"),
     page.replaceAll(/%([A-Z_]+)%/g, (_, name: string) => must(values.get(name), `%${name}%`)),
   );
 

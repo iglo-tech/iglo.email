@@ -29,6 +29,8 @@ import {
   storedCopies,
 } from "@/web/inbox/state/draft-copies";
 import type { LocalCopy, MissingFile } from "@/web/inbox/state/draft-copies";
+import { openNews } from "@/web/inbox/state/draft-news";
+import type { DraftNews } from "@/web/inbox/state/draft-news";
 import type { Submitted } from "@/web/inbox/state/outcome";
 
 const LOCAL_MS = 250;
@@ -227,6 +229,10 @@ export class DraftSession {
   #flights = new Map<string, Flight>();
   /** Files that can be uploaded again. */
   #picked = new Map<string, File>();
+  /** Files that were uploaded again, so other windows can list them, and remove them there. */
+  #retried = new Set<string>();
+  /** Null when this browser has no way to tell the draft's other windows. */
+  #news: DraftNews | null;
   /** Requests for that on their way. */
   #removals = new Map<string, Promise<void>>();
   /** What the writer removed in this window. */
@@ -254,6 +260,11 @@ export class DraftSession {
   ) {
     this.#copyKey = newCopyKey(ref);
     this.#show();
+    this.#news = openNews(
+      ref,
+      () => recallMissing(ref).filter((file) => file.isUnwanted),
+      this.#onRemovedElsewhere,
+    );
     window.addEventListener("pagehide", this.#onPageHide);
     window.addEventListener("storage", this.#onStorage);
     window.addEventListener("online", this.#onOnline);
@@ -297,6 +308,15 @@ export class DraftSession {
     if (event.key === null || event.key.startsWith(missingPrefix(this.ref))) {
       this.#show();
       this.lookForFiles();
+    }
+  };
+
+  /** The writer's removal counts here at once, whether or not that window could store it. */
+  readonly #onRemovedElsewhere = (file: MissingFile): void => {
+    if (!this.#isClosed && !recallRemoved(this.ref).has(file.id)) {
+      rememberMissing(this.ref, file);
+      this.#show();
+      this.#track(this.#removeUnwanted());
     }
   };
 
@@ -894,6 +914,7 @@ export class DraftSession {
     const file = this.#picked.get(id);
     if (file && !this.#isBusy()) {
       this.#clearFileError();
+      this.#retried.add(id);
       this.#start(id, file);
     }
   }
@@ -1016,14 +1037,16 @@ export class DraftSession {
       this.#forgetFile(id);
       return;
     }
-    rememberMissing(this.ref, {
+    const removed: MissingFile = {
       id,
       name: attached?.filename ?? flight?.file.name ?? stored?.name ?? "",
       size: attached?.size ?? flight?.file.size ?? stored?.size ?? 0,
       isUnknown: false,
       reason: "",
       isUnwanted: true,
-    });
+    };
+    rememberMissing(this.ref, removed);
+    this.#news?.tell(removed);
   }
 
   /** Asks for every removal that isn't confirmed, except of uploads that are still ending here. */
@@ -1218,6 +1241,14 @@ export class DraftSession {
       this.#setFileError(`Not sent: still being removed: ${titles}.`, removing);
     }
     if (error || conflict || pending.length > 0 || !this.#areFilesSeen(seen, "sent")) {
+      return null;
+    }
+    const unsure = this.#news ? [] : [...seen.uploads].filter(([id]) => this.#retried.has(id));
+    if (unsure.length > 0) {
+      const names = unsure.map(([, name]) => name).join(", ");
+      this.#setFileError(
+        `Not sent yet: this browser can't tell if ${names} was removed in another window. Check the files, then press Send again.`,
+      );
       return null;
     }
     if (!navigator.onLine) {
@@ -1509,6 +1540,7 @@ export class DraftSession {
     clearTimeout(this.#checkTimer);
     window.removeEventListener("pagehide", this.#onPageHide);
     window.removeEventListener("storage", this.#onStorage);
+    this.#news?.close();
     window.removeEventListener("online", this.#onOnline);
     this.#wake();
     this.#unlock();

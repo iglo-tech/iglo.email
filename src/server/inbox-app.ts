@@ -20,8 +20,11 @@ const pagePolicy = [
   "frame-ancestors 'none'",
 ].join("; ");
 
+/** Every file has an extension, and no page has a dot: a project can be called `static` too. */
+const staticFile = /^\/inbox\/static\/.*(?:\.|%2e)/i;
+
 const fixedFile = (name: string, request: AssetRequest, headers: Record<string, string> = {}) =>
-  embeddedFile(must(assets[`/inbox/static/${name}`], name), request, {
+  embeddedFile(must(assets[`/inbox-fixed/static/${name}`], name), request, {
     "Cache-Control": "no-cache",
     "X-Content-Type-Options": "nosniff",
     ...headers,
@@ -43,7 +46,7 @@ export function inboxFile(path: string, request: AssetRequest): Response | undef
       return fixedFile("manifest.webmanifest", request);
     }
   }
-  return path.startsWith("/inbox/static/") ? assetResponse(path, request) : undefined;
+  return staticFile.test(path) ? assetResponse(path, request) : undefined;
 }
 
 /** The app's page, the answer to every other GET under /inbox/ with a session. */

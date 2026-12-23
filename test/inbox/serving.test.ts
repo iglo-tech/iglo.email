@@ -5,7 +5,7 @@ import { must } from "@/invariant";
 import { takesGzip } from "@/server/assets";
 import { instanceLogin } from "@/test/projects/admin-fixture";
 import { request } from "@/test/projects/fixture";
-import { PRIMARY } from "@/test/projects/lifecycle-fixture";
+import { createProject, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { OTHER, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
 
@@ -70,6 +70,37 @@ test("the files a browser fetches without cookies need no session", async () => 
     );
   }
   expect((await visit("/inbox/static/none.js")).status).toBe(404);
+});
+
+test("the page, the manifest and the worker have no second address", async () => {
+  for (const name of ["index.html", "sw.js", "manifest.webmanifest"]) {
+    for (const path of [
+      `/inbox/static/${name}`,
+      `/inbox/static/${name.replace(".", "%2E")}`,
+      `/inbox/static//${name}`,
+      `/inbox/static/x/%2e%2e/${name}`,
+      `/inbox/static/..%2f..%2finbox-fixed/static/${name}`,
+      `/inbox-fixed/static/${name}`,
+    ]) {
+      const answer = await visit(path);
+      expect([path, answer.status === 200]).toEqual([path, false]);
+    }
+  }
+});
+
+test("a project may be called static", async () => {
+  await createProject(f, { slug: "static", name: "Static", hostname: "static.example.test" });
+  expect(where(await visit("/inbox", {}, "static.example.test"))).toEqual([
+    302,
+    `http://${PRIMARY}/inbox/static/`,
+  ]);
+  const thread = "/inbox/static/t/5eed0000-0000-4000-8000-000000000001";
+  for (const path of ["/inbox/static", "/inbox/static/", "/inbox/static/inbox", thread]) {
+    const page = await visit(path, signedIn());
+    expect([path, page.status]).toEqual([path, 200]);
+    expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect((await visit(path)).headers.get("location")).toStartWith("/admin/instance/login?");
+  }
 });
 
 test("a project's own host leads to its mail on the instance host", async () => {

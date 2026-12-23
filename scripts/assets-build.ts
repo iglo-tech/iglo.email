@@ -41,7 +41,10 @@ if (!built.success) {
   throw new AggregateError(built.logs, "Browser asset build failed");
 }
 
-const inboxPackages = await buildInbox(join(destination, "inbox"));
+const inboxPackages = await buildInbox(
+  join(destination, "inbox"),
+  join(destination, "inbox-fixed"),
+);
 
 // Bundle project, vendored-source and npm licenses alongside executable assets.
 const packages = [
