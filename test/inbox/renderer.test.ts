@@ -14,7 +14,8 @@ import { TestClock } from "@/test/server/fixture";
 import type { DocumentInput } from "@/inbox/render";
 import { parseInChild } from "@/inbox/parser";
 import { ensureProductionBuild } from "@/test/production-build";
-import { waitWall } from "@/test/wait";
+import { cpuProgress } from "@/test/serve-port";
+import { untilState, waitWall } from "@/test/wait";
 
 type Renderer = ReturnType<typeof createRenderer>;
 const open = (renderer: Renderer, message: DocumentInput) =>
@@ -131,9 +132,18 @@ function status(pid: string) {
     return "";
   }
 }
-/** Hundredths of a second this process has worked. */
-const worked = (pid: string) => Number(status(pid).split(" ")[11] ?? 0);
+/** Whether a child has taken its message, of 0.9 MB or more: before that it asks to end with us. */
+function atWork(pid: string) {
+  try {
+    const read = /^rchar: (\d+)/m.exec(readFileSync(`/proc/${pid}/io`, "utf-8"))?.[1];
+    return Number(read) > 500_000;
+  } catch {
+    return false;
+  }
+}
 const running = (pid: string) => !["", "Z"].includes(status(pid).split(" ")[0] ?? "");
+/** A child that is held stays as it is until something kills it: it cannot finish by itself. */
+const isHeld = (pid: string) => status(pid).startsWith("T");
 test("the children end with a server that is killed", async () => {
   await ensureProductionBuild();
   const server = Bun.spawn(
@@ -144,19 +154,38 @@ test("the children end with a server that is killed", async () => {
     ],
     { stdout: "ignore" },
   );
-  let children: Array<string> = [];
-  await waitWall(
-    () => {
-      children = childrenOf(server.pid);
-      // Well past their start: they are at work on the message.
-      return children.length === 2 && children.every((pid) => worked(pid) > 40);
-    },
-    { wallMs: 20_000 },
-  );
-  server.kill("SIGKILL");
-  await server.exited;
-  await waitWall(() => !children.some(running), { wallMs: 1000 });
-}, 40_000);
+  const children = new Set<string>();
+  try {
+    await untilState(
+      () => {
+        expect(server.exitCode).toBeNull();
+        for (const pid of childrenOf(server.pid)) {
+          children.add(pid);
+          if (atWork(pid)) {
+            process.kill(Number(pid), "SIGSTOP");
+          }
+        }
+        return children.size === 2 && [...children].every(isHeld);
+      },
+      {
+        label: "both children at work",
+        progress: () => [server.pid, ...children].map((pid) => cpuProgress(Number(pid))).join(),
+        stallMs: 15_000,
+        intervalMs: 5,
+      },
+    );
+    server.kill("SIGKILL");
+    await server.exited;
+    await waitWall(() => ![...children].some(running), {
+      label: "the children to end",
+      wallMs: 15_000,
+      describe: () => [...children].map((pid) => status(pid).slice(0, 1) || "gone").join(),
+    });
+  } finally {
+    server.kill("SIGKILL");
+    [...children].filter(running).forEach((pid) => process.kill(Number(pid), "SIGKILL"));
+  }
+}, 120_000);
 
 test("hostile shapes leave the server responsive", async () => {
   const { clock, renderer } = setup();
