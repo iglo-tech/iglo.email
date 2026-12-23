@@ -462,7 +462,17 @@ export function intakeLoops(options: {
     return storage();
   }
 
-  function needsRecovery(row: Row, checks: RawChecks, pending?: Array<() => Promise<void>>) {
+  function needsRecovery(
+    row: Row,
+    checks: RawChecks,
+    {
+      pending,
+      originalMissing,
+    }: {
+      pending?: Array<() => Promise<void>>;
+      originalMissing?: boolean;
+    } = {},
+  ) {
     if (row.discarded && row.recipients_json === "[]") {
       return false;
     }
@@ -470,7 +480,7 @@ export function intakeLoops(options: {
     if (!route.hash || !route.copies.length) {
       throw new Error("Incomplete delivery record");
     }
-    if (route.remaining.length || route.scanPending) {
+    if (route.remaining.length || (!originalMissing && route.scanPending)) {
       return true;
     }
     const served = new Set(route.copies.flatMap((copy) => copy.served));
@@ -491,7 +501,7 @@ export function intakeLoops(options: {
         throw new Error("Project unavailable");
       }
       const state = project.copyState(checks, copy.mailbox, route.hash, copy.message);
-      if (state.kind === "present" && copy.repairFailed) {
+      if (!originalMissing && state.kind === "present" && copy.repairFailed) {
         return true;
       }
       if (!state.stored) {
@@ -503,6 +513,33 @@ export function intakeLoops(options: {
       }
     }
     return false;
+  }
+
+  async function settleMissingOriginal(row: Row, checks: RawChecks) {
+    // A requested reparse cannot run without S3. Check what is actually on disk.
+    const version = configuration;
+    let complete = false;
+    try {
+      const pending: Array<() => Promise<void>> = [];
+      if (!needsRecovery(row, checks, { pending, originalMissing: true })) {
+        for (const verify of pending) {
+          await verify();
+        }
+        complete = !needsRecovery(row, checks, { originalMissing: true });
+      }
+    } catch {
+      // An unreadable project or file needs the same operator attention as a missing copy.
+    }
+    if (!active() || configuration !== version) {
+      throw new Error("Intake changed");
+    }
+    if (store.current(row)) {
+      if (complete) {
+        store.done(row);
+      } else {
+        store.missingOriginal(row);
+      }
+    }
   }
 
   async function repairCopies(row: Row, checks: RawChecks) {
@@ -534,11 +571,12 @@ export function intakeLoops(options: {
       }
       store.saveRepairProgress(row, route);
     }
+    let missing = false;
     let reason = "Could not read the original from S3. Check the connection.";
     try {
       const raw = await transport(row).read(row.object_key);
       if (!raw) {
-        report.record("failed", "The original is missing from S3.");
+        missing = true;
       } else if (active() && configuration === version && store.current(row)) {
         reason = "The original changed or its delivery record is incomplete.";
         if (!(await deliver(row, raw, checks, report))) {
@@ -551,6 +589,10 @@ export function intakeLoops(options: {
     if (!active() || configuration !== version) {
       throw new Error("Intake changed");
     }
+    if (missing && store.current(row)) {
+      await settleMissingOriginal(row, checks);
+      return null;
+    }
     return report;
   }
 
@@ -561,7 +603,7 @@ export function intakeLoops(options: {
     try {
       if (row.state === "kept" && row.repair === "queued") {
         const result = await repairCopies(row, checks);
-        if (store.current(row)) {
+        if (result && store.current(row)) {
           store.finishRepair(row, result);
         }
         return true;
@@ -603,7 +645,7 @@ export function intakeLoops(options: {
         return delivered;
       }
       const pending: Array<() => Promise<void>> = [];
-      let recover = needsRecovery(finished, checks, pending);
+      let recover = needsRecovery(finished, checks, { pending });
       if (!recover && pending.length) {
         for (const verify of pending) {
           await verify();
@@ -616,17 +658,23 @@ export function intakeLoops(options: {
       }
       if (recover) {
         const report = await repairCopies(finished, checks);
+        if (!report) {
+          return false;
+        }
         finished = store.finished(row, keepDays());
         if (!finished) {
           return delivered;
         }
-        if (report.failed || needsRecovery(finished, checks)) {
-          if (!finished.error) {
+        if (!report.failed && needsRecovery(finished, checks)) {
+          report.record("failed", "Could not verify the stored mailbox copy.");
+        }
+        if (report.failed) {
+          if (finished.error !== "repair") {
             attention(
               `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
             );
           }
-          store.retry(finished, false, "repair");
+          store.retry(finished, false, "repair", report);
           return false;
         }
         store.recovered(finished, report);
@@ -634,7 +682,7 @@ export function intakeLoops(options: {
       try {
         await transport(row).remove(row.object_key);
       } catch (error) {
-        if (active() && (!["delivered", "kept"].includes(row.state) || !row.error)) {
+        if (active() && (!["delivered", "kept"].includes(row.state) || row.error !== "Retrying")) {
           attention(
             `SES ${row.ses_id} could not be deleted from S3. Check s3:DeleteObject. Retrying.`,
           );

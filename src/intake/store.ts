@@ -166,12 +166,15 @@ export function intakeStore(
   // A draining project has already left routing but can still be registered.
   const retiring = new Map<string, Array<{ digest: string; changed: string }>>();
   const cutoff = () => new Date(clock.now().getTime() - 10 * minute).toISOString();
-  const waiting = `(state='failed' OR (state='delivered' AND error='repair')
+  const keptFailure = "state='kept' AND error='repair'";
+  const deliveryFailure = `(state='failed' OR (state='delivered' AND error='repair')
     OR (state='pending' AND (received_at<=? OR error<>'' OR attempts>1)))`;
+  const waiting = `(${deliveryFailure} OR (${keptFailure}))`;
   const counts = () => {
     const row = db
       .query<{ waiting: bigint; unrouted: bigint; kept: bigint }, [string]>(`
-      SELECT count(*) FILTER (WHERE ${waiting}) AS waiting,
+      SELECT count(*) FILTER (WHERE ${deliveryFailure}) +
+        (SELECT count(*) FROM inbox_intake WHERE ${keptFailure}) AS waiting,
         count(*) FILTER (WHERE state='unrouted') AS unrouted,
         (SELECT count(*) FROM inbox_intake WHERE state='kept') AS kept
       FROM inbox_intake WHERE state IN ('pending','unrouted','failed','delivered')`)
@@ -182,15 +185,22 @@ export function intakeStore(
       unrouted: Number(row?.unrouted ?? 0),
     };
   };
-  function retry(row: Row, immediate = false, reason = "Retrying") {
+  function retry(row: Row, immediate = false, reason = "Retrying", report?: RepairReport) {
     const attempts = Number(row.attempts);
     const due = new Date(clock.now().getTime() + minute * Math.min(60, 2 ** (attempts - 1)));
     if (attempts === 5) {
       attention(`SES ${row.ses_id} still needs processing after five attempts. Retrying.`);
     }
     db.run(
-      "UPDATE inbox_intake SET error=?,lease_until=NULL,next_attempt_at=?,updated_at=CASE WHEN state IN ('kept','delivered') THEN updated_at ELSE ? END WHERE id=?",
-      [reason, immediate ? at() : due.toISOString(), at(), row.id],
+      `UPDATE inbox_intake SET error=?,repair=coalesce(?,repair),lease_until=NULL,next_attempt_at=?,
+        updated_at=CASE WHEN state IN ('kept','delivered') THEN updated_at ELSE ? END WHERE id=?`,
+      [
+        reason,
+        report ? repairResult(report) : null,
+        immediate ? at() : due.toISOString(),
+        at(),
+        row.id,
+      ],
     );
   }
   return {
@@ -486,6 +496,14 @@ export function intakeStore(
       );
       attention(`SES ${row.ses_id} disappeared from S3 before delivery.`);
     },
+    missingOriginal(row: Row) {
+      const reason = "The original is missing from S3 and a mailbox copy could not be verified.";
+      db.run(
+        "UPDATE inbox_intake SET state='failed',lease_until=NULL,repair='',error=?,updated_at=? WHERE id=?",
+        [reason, at(), row.id],
+      );
+      attention(`SES ${row.ses_id} repair failed. ${reason}`);
+    },
     finished(row: Row, days: number) {
       const current = db
         .query<Row, [bigint, string]>(
@@ -646,9 +664,14 @@ export function intakeStore(
     },
     finishRepair(row: Row, result: RepairReport) {
       const changed = db.run(
-        `UPDATE inbox_intake SET repair=?,lease_until=NULL,attempts=0,error=''
+        `UPDATE inbox_intake SET repair=?,lease_until=NULL,attempts=0,error=?
         WHERE id=? AND source=? AND state='kept' AND repair='queued'`,
-        [repairResult(result), row.id, row.source],
+        [
+          repairResult(result),
+          result.failed && row.error === "repair" ? "repair" : "",
+          row.id,
+          row.source,
+        ],
       ).changes;
       if (changed && result.failed) {
         attention(`SES ${row.ses_id} repair failed. ${result.reasons.join(" ")}`);
@@ -715,13 +738,15 @@ export function intakeStore(
           attention(`${waiting} waited over seven days. SES IDs: ${ids.join(", ")}`);
         }
         const overdue = db
-          .query<{ ses_id: string }, [string]>(
-            "SELECT ses_id FROM inbox_intake WHERE state='kept' AND repair!='queued' AND error<>'' AND updated_at<=? ORDER BY updated_at,id LIMIT 1",
+          .query<{ ses_id: string; error: string }, [string]>(
+            "SELECT ses_id,error FROM inbox_intake WHERE state='kept' AND repair!='queued' AND error<>'' AND updated_at<=? ORDER BY updated_at,id LIMIT 1",
           )
           .get(new Date(Math.max(0, now - days * day)).toISOString());
         if (overdue) {
           attention(
-            `SES ${overdue.ses_id} is overdue for removal from S3. Check delivery and s3:DeleteObject. Retrying.`,
+            overdue.error === "repair"
+              ? `SES ${overdue.ses_id} ${waitingReason(overdue.error)}`
+              : `SES ${overdue.ses_id} is overdue for removal from S3. Check delivery and s3:DeleteObject. Retrying.`,
           );
         }
         nextReminder = now + day;

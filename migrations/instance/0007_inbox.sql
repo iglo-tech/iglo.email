@@ -12,6 +12,7 @@ CREATE INDEX IF NOT EXISTS inbox_waiting ON inbox_intake(state,received_at DESC,
 CREATE INDEX IF NOT EXISTS inbox_done ON inbox_intake(updated_at) WHERE state='done';
 CREATE INDEX IF NOT EXISTS inbox_repair_due ON inbox_intake(next_attempt_at,id) WHERE state='kept' AND repair='queued';
 CREATE INDEX IF NOT EXISTS inbox_expire_kept ON inbox_intake(updated_at,id) WHERE state='kept';
+CREATE INDEX IF NOT EXISTS inbox_repair_waiting ON inbox_intake(state,error) WHERE state='kept' AND error='repair';
 CREATE INDEX IF NOT EXISTS inbox_kept ON inbox_intake(id) WHERE state='kept';
 CREATE TABLE IF NOT EXISTS inbox_retired_addresses (
  digest TEXT PRIMARY KEY, changed_at TEXT NOT NULL

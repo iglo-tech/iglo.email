@@ -242,7 +242,7 @@ async function movedCcWithFailedCopy() {
 }
 
 async function waiting() {
-  const { data } = await readJson<{ data: Array<{ ses_id: string; reason: string }> }>(
+  const { data } = await readJson<{ data: Array<{ id: number; ses_id: string; reason: string }> }>(
     await f.call("GET", "/api/instance/inbox/waiting"),
   );
   expect(await (await f.call("GET", "/api/instance/inbox/summary")).json()).toMatchObject({
@@ -415,4 +415,98 @@ test("replay after instance rollback verifies the file before marking a recipien
     store.db.close();
   }
   expect(copyCount("main")).toBe(1);
+});
+
+for (const state of ["intact", "damaged", "deleted"]) {
+  test("a missing S3 original ends re-ingest with a local copy that is " + state, async () => {
+    await start(state === "damaged");
+    if (state === "damaged") {
+      damageRaw("main");
+    } else if (state === "deleted") {
+      await deleteMain();
+    }
+    f.s3.objects.delete("inbound/notice");
+    expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+    await f.wait(async () => (await records())[0]?.repair?.status !== "queued");
+    expect(await records()).toEqual([]);
+    const issues = await waiting();
+    if (state === "damaged") {
+      expect(issues).toMatchObject([
+        { ses_id: "notice", reason: expect.stringContaining("missing from S3") },
+      ]);
+      expect((await f.live.logs()).includes("missing from S3")).toBe(true);
+    } else {
+      expect(issues).toEqual([]);
+    }
+    f.s3.calls.length = 0;
+    await f.set("s3_keep_days", 0);
+    await f.restart();
+    f.clock.advance(90 * minute);
+    f.s3.put("barrier");
+    expect(await f.notify("barrier")).toBe(200);
+    await f.wait(() => !f.s3.has("barrier"));
+    expect(f.s3.calls).not.toContain("GET inbound/notice");
+    expect(f.s3.calls).not.toContain(remove);
+    expect(await waiting()).toEqual(issues);
+    if (issues.length) {
+      expect((await f.call("DELETE", "/api/instance/inbox/waiting/" + issues[0]!.id)).status).toBe(
+        204,
+      );
+      expect(await waiting()).toEqual([]);
+    }
+  });
+}
+
+test("a missing S3 original ends automatic recovery and allows dismissal", async () => {
+  await start(true);
+  await removeRaw();
+  f.s3.objects.delete("inbound/notice");
+  await f.set("s3_keep_days", 0);
+  await f.wait(
+    async () => (await records()).length === 0 || (await f.live.logs()).includes("stays in S3"),
+  );
+  expect(await records()).toEqual([]);
+  const [issue] = await waiting();
+  expect(issue?.reason).toContain("missing from S3");
+  expect(await f.live.logs()).not.toContain("stays in S3");
+  expect((await f.call("DELETE", "/api/instance/inbox/waiting/" + issue!.id)).status).toBe(204);
+  expect(f.s3.calls).not.toContain(remove);
+});
+
+test("expiry reports a failed recovery in kept and waiting until the copy is safe", async () => {
+  await start(true);
+  await removeRaw();
+  await hold("main");
+  await f.set("s3_keep_days", 0);
+  await f.wait(async () => (await f.live.logs()).includes("stays in S3"));
+  expect((await records())[0]?.repair).toMatchObject({ status: "failed", failed: 1 });
+  expect(await waiting()).toMatchObject([
+    { ses_id: "notice", reason: expect.stringContaining("repair failed") },
+  ]);
+  expect(f.s3.calls).not.toContain(remove);
+  const check = watchRaw("main");
+  await release("main");
+  f.clock.advance(2 * minute);
+  await check();
+  expect(await waiting()).toEqual([]);
+});
+
+test("extending retention keeps an outstanding recovery visible", async () => {
+  const path = await movedCcWithFailedCopy();
+  await f.set("s3_keep_days", 0);
+  await f.wait(async () => (await f.list()).length === 1);
+  expect((await f.call("POST", path)).status).toBe(200);
+  await f.wait(async () => (await f.live.logs()).includes("stays in S3"));
+  expect(await waiting()).toHaveLength(1);
+  await f.set("s3_keep_days", 30);
+  await f.wait(async () => (await records()).length === 1);
+  expect(await waiting()).toHaveLength(1);
+  expect((await records())[0]?.repair).toMatchObject({ status: "failed", failed: 1 });
+  await expectRepairFailure();
+  expect(await waiting()).toHaveLength(1);
+  await release("main");
+  expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+  await f.wait(async () => (await records())[0]?.repair?.status === "complete");
+  expect(await waiting()).toEqual([]);
+  expect(f.s3.calls).not.toContain(remove);
 });
