@@ -140,6 +140,7 @@ export async function fixture(withOther = false) {
       key = "importer:" + token,
       exit = 0,
       include?: string,
+      sourceHost = host,
     ) {
       const child = Bun.spawn(
         [
@@ -151,7 +152,7 @@ export async function fixture(withOther = false) {
           "--mailbox",
           target,
           "--host",
-          host,
+          sourceHost,
           "--user",
           "test",
           "--port",

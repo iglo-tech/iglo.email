@@ -310,7 +310,7 @@ export interface ImportJob {
   /** Excluded messages in scanned folders, counted in processed. */
   readonly skipped: number;
   readonly imported: number;
-  /** Already here, so left alone. */
+  /** Previously processed, including copies permanently deleted here. */
   readonly duplicates: number;
   readonly failed: number;
   /** The first 100 messages that failed. */
