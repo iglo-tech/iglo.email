@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { plainText } from "@/messaging/plain";
 import { createMessageBudget } from "@/templates/renderer";
 import { asBody } from "@/test/read-body";
+import { cpuMs } from "@/test/cpu-time";
 
 const text = (html: string) => plainText(html, createMessageBudget());
 
@@ -286,11 +287,11 @@ const worstStrayEnds = (size: number) =>
 const lineBreaks = (size: number) => "x<br>".repeat(Math.floor(size / 5));
 /** The size the capped shapes are compared at: a conversion that runs past the cap is quadratic there. */
 const CAP_SIZE = 4 * SIZE;
-/** One conversion's wall time, in milliseconds. */
+/** One conversion's CPU time, in milliseconds. */
 const timed = async (html: string) => {
-  const started = performance.now();
+  const started = process.cpuUsage();
   await text(html);
-  return performance.now() - started;
+  return cpuMs(started);
 };
 /**
  * Linear growth and the cap's stop, in the same rounds. The worst linear case is timed at 64 KiB, 256 KiB
@@ -300,9 +301,10 @@ const timed = async (html: string) => {
  * cap takes hundreds of milliseconds per shape there. Its median over the rounds must sit under 1/CAP_SHARE
  * of the worst linear case's median at the same size. Before the rounds, the linear reference is timed and
  * each capped shape runs once: a single sample at or above half the reference fails at once, so a regression
- * fails at the first slow shape and does not run every round. Within a round every input runs in turn, so
- * host load that slows one slows the others in that round too, and each input's time is the median over the
- * rounds.
+ * fails at the first slow shape and does not run every round. The times are CPU time, which
+ * leaves out waiting for a busy host. Within a round every input runs in turn, so load that slows the CPU
+ * itself slows them all, and each input's time is the median over the rounds. The whole test is 6 s of CPU
+ * time, which took 54 s on a core shared with eight busy processes.
  */
 test(`the worst linear case has each 4x step of input under ${STEP_BOUND}x, and each capped shape at 256 KiB stops (under 1/${CAP_SHARE} of it)`, async () => {
   const capped = [
@@ -346,7 +348,7 @@ test(`the worst linear case has each 4x step of input under ${STEP_BOUND}x, and 
   expect(breakFour! / breakOne!).toBeLessThan(STEP_BOUND);
   const limit = four! / CAP_SHARE;
   expect(capped.flatMap((c, i) => (cappedTimes[i]! >= limit ? [c.name] : []))).toEqual([]);
-}, 30_000);
+}, 120_000);
 
 test("a message past the implied-end cap gives no text part, and its HTML is still converted by the caller", async () => {
   expect(await text("<p>x".repeat(4000))).toBe("");
