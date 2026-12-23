@@ -11,6 +11,9 @@ import { createDelivery, ParserSlot } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import { parseMime } from "@/inbox/mime";
 import { createInboxPurge } from "@/inbox/purge";
+import type { Draft } from "@/inbox/types";
+import { HttpError } from "@/server/response";
+import { seenOf } from "@/test/inbox/wired";
 
 let store: InboxStore,
   deliver: ReturnType<typeof createDelivery>,
@@ -35,6 +38,8 @@ const draftFields = () => ({
   html: "<p>Text</p>",
 });
 const draft = () => store.createDraft(draftFields());
+const attach = (uuid: string, id: string = crypto.randomUUID()) =>
+  store.addAttachment(store.uploadPlace(uuid, id), "a.txt", "text/plain", Buffer.from("a"));
 const failed = (work: Promise<unknown>) => work.catch((error: unknown) => error);
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "inbox-"));
@@ -593,6 +598,58 @@ test("work that began on a draft never lands on a later one with the same id", a
   expect(store.threads({ view: "drafts" }).threads).toHaveLength(1);
   expect(() => store.updateDraft(d.uuid, seen)).toThrow("Draft changed");
   expect(readdirSync(join(dir, "inbox"))).toEqual([]);
+});
+
+test("an upload whose draft is gone is 404, whatever became of its attachment id since", async () => {
+  const other = await draft();
+  for (const change of [
+    (uuid: string, id: string) => store.deleteAttachment(uuid, id),
+    (_: string, id: string) => attach(other.uuid, id),
+    (uuid: string, id: string) => attach(uuid, id),
+  ]) {
+    const d = await draft();
+    const id = crypto.randomUUID();
+    const place = store.uploadPlace(d.uuid, id);
+    const late = () => failed(store.addAttachment(place, "a.txt", "text/plain", Buffer.from("a")));
+    const writing = late();
+    const gone = store.deleteDraft(d.uuid, { revision: d.revision, attachments: [] });
+    await store.createDraft({ ...draftFields(), uuid: d.uuid });
+    await change(d.uuid, id);
+    expect(await writing).toMatchObject({ status: 404 });
+    expect(await late()).toMatchObject({ status: 404 });
+    await gone;
+  }
+});
+
+test("a copy whose source is deleted while its files are copied is 404", async () => {
+  const d = await draft();
+  for (let n = 0; n < 4; n++) {
+    await attach(d.uuid);
+  }
+  const seen = store.draft(d.uuid);
+  const copy = failed(store.createDraft({ ...draftFields(), forward_message: d.uuid }));
+  await store.deleteDraft(d.uuid, seenOf(seen));
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(readdirSync(join(dir, "inbox"))).toEqual([]);
+});
+
+test("a send whose files go away says what became of its draft", async () => {
+  const claim = async (change: (d: Draft) => Promise<unknown>) => {
+    const empty = await draft();
+    await attach(empty.uuid);
+    const d = store.draft(empty.uuid);
+    const source = async function* () {
+      yield Buffer.from("x");
+      await change(d);
+      throw new HttpError(400, "missing");
+    };
+    return failed(store.beginSend(d.uuid, seenOf(d), d.uuid, source()));
+  };
+  const remove = (d: Draft) => store.deleteAttachment(d.uuid, d.attachments[0]!.uuid);
+  expect(await claim((d) => store.deleteDraft(d.uuid, seenOf(d)))).toMatchObject({ status: 404 });
+  expect(await claim(remove)).toMatchObject({ status: 409 });
+  expect(await claim(async () => {})).toMatchObject({ status: 400 });
+  expect(store.sendsMail()).toBe(false);
 });
 
 test("Send again never links a later draft with the id of the message it copies", async () => {

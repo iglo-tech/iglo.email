@@ -930,6 +930,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     const source = input.reply_to_message ?? input.forward_message;
     return this.copyDraft(input, uuid, source ? required(this.row(source)) : null, false);
   }
+  /** The message as it is now; 404 when it is gone, also when a new one has its uuid. */
+  private living(message: MessageRow) {
+    const current = this.row(message.uuid);
+    if (current?.id !== message.id) {
+      throw new HttpError(404);
+    }
+    return current;
+  }
   private async copyDraft(
     input: DraftCreate,
     uuid: string,
@@ -950,7 +958,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     try {
       for (const part of parts) {
         this.checkActive();
-        files.push(await this.files.put(this.checked(part)));
+        const copied = this.files.put(this.checked(part)).catch((error: unknown) => {
+          this.checkActive();
+          if (source) {
+            this.living(source);
+          }
+          throw error;
+        });
+        files.push(await copied);
       }
       this.checkActive();
       let created = false;
@@ -959,10 +974,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           return this.draft(uuid);
         }
         if (source) {
-          const current = this.row(source.uuid);
-          if (current?.id !== source.id) {
-            throw new HttpError(404);
-          }
+          const current = this.living(source);
           if (resend && current.resend_draft_id) {
             return this.existingResend(current.resend_draft_id);
           }
@@ -1115,9 +1127,12 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
     });
     await this.files.discard(files);
   }
-  /** The place for an upload with the attachment id `id`. */
-  uploadPlace(draft: string, id: string): UploadPlace {
+  /** The place for an upload with the attachment id `id`, on the draft row it `began` on. */
+  uploadPlace(draft: string, id: string, began?: bigint): UploadPlace {
     const { id: row } = this.draftRow(draft);
+    if (began !== undefined && began !== row) {
+      throw new HttpError(404);
+    }
     const held = this.one<FileRow>("SELECT * FROM inbox_attachments WHERE uuid=?", id);
     if (held && held.message_id !== row) {
       throw new HttpError(409, "This attachment id is used by another message");
@@ -1129,12 +1144,8 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
     }
     return { draft, row, id, held: held && attachment(held) };
   }
-  private held(place: UploadPlace) {
-    const now = this.uploadPlace(place.draft, place.id);
-    if (now.row !== place.row) {
-      throw new HttpError(404);
-    }
-    return now.held;
+  private held({ draft, id, row }: UploadPlace) {
+    return this.uploadPlace(draft, id, row).held;
   }
   async addAttachment(place: UploadPlace, filename: string, type: string, bytes: Uint8Array) {
     const earlier = this.held(place);
@@ -1216,7 +1227,14 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         yield chunk;
       }
     }
-    const file = await this.files.put(counted(), true);
+    const file = await this.files.put(counted(), true).catch((error: unknown) => {
+      this.checkActive();
+      const row = required(this.row(uuid));
+      if (row.status === "draft") {
+        this.checkSeen(row, seen);
+      }
+      throw error;
+    });
     let claimed = false;
     try {
       this.checkActive();
