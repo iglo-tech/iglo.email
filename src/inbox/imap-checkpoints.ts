@@ -91,8 +91,8 @@ export function retryPlan(db: Database, input: ImapImportInput) {
   const find = db.query<{ id: bigint }, [string, string]>(
     "SELECT id FROM inbox_imap_folders WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND source=?",
   );
-  const first = db.query<{ folder: bigint; uid: bigint }, []>(
-    "SELECT folder,uid FROM imap_scan ORDER BY skipped,position LIMIT 1",
+  const first = db.query<{ folder: bigint; uid: bigint; skipped: bigint }, []>(
+    "SELECT folder,uid,skipped FROM imap_scan ORDER BY skipped,position LIMIT 1",
   );
   const done = db.query(
     "DELETE FROM imap_scan WHERE position=(SELECT position FROM imap_scan ORDER BY skipped,position LIMIT 1)",
@@ -117,7 +117,7 @@ export function retryPlan(db: Database, input: ImapImportInput) {
         row && {
           index: Number(row.folder),
           uid: Number(row.uid),
-
+          skipped: !!row.skipped,
           row: undefined,
         }
       );
@@ -125,8 +125,12 @@ export function retryPlan(db: Database, input: ImapImportInput) {
     done() {
       done.run();
     },
-    postpone(index: number) {
-      discard.run(index);
+    onlySkipped() {
+      db.run("DELETE FROM imap_scan WHERE skipped=0");
+      return !!first.get();
+    },
+    postpone(index: number, skipped: boolean) {
+      db.run("DELETE FROM imap_scan WHERE folder=? AND skipped=?", [index, Number(skipped)]);
     },
     failed(index: number, path: string) {
       discard.run(index);

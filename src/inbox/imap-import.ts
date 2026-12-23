@@ -267,7 +267,9 @@ async function copy(
     if (!client.usable) {
       throw new Error("Disconnected");
     }
-    return "Source unavailable";
+    return !msg && (await gone(client, options.clock, uid))
+      ? "Gone at source"
+      : "Source unavailable";
   }
   if (msg.seq < row.seq) {
     shifted();
@@ -318,47 +320,44 @@ async function sequenceUid(client: ImapFlow, seq: number) {
   return last.uid;
 }
 
-async function listBlock(client: ImapFlow, start: number, end: number, count: number) {
-  const range = start + ":" + end;
-  const ids = await client.search({ uid: range }, { uid: true }).catch((error: unknown) => {
-    if (!client.usable) {
-      throw error;
-    }
-    return false as const;
-  });
-  const uids = ids || [];
-  if (!ids) {
-    const rows = await client.fetchAll(range, fields, { uid: true });
-    const found = new Map(
-      rows.filter((row) => row.uid >= start && row.uid <= end).map((row) => [row.uid, row]),
-    );
-    if (found.size) {
-      return [...found].sort(([a], [b]) => a - b).map(([uid, row]) => ({ uid, row }));
-    }
-  }
-  if (uids.some((uid) => uid < start || uid > end)) {
-    throw metadataFailure;
-  }
-  if (!uids.length && count) {
-    // Jump over sparse UID ranges without asking for an unbounded SEARCH response.
-    let low = 1,
-      high = count,
-      next = 0;
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      const uid = await sequenceUid(client, mid);
-      if (uid < start) {
-        low = mid + 1;
-      } else {
-        next = uid;
-        high = mid - 1;
+async function listUids(client: ImapFlow, start: number, upper: number, count: number) {
+  const found = await client
+    .search({ uid: start + ":" + upper }, { uid: true })
+    .catch((error: unknown) => {
+      if (!client.usable) {
+        throw error;
+      }
+      return false as const;
+    });
+  const ids = found || [];
+  if (!found) {
+    for (let seq = 1; seq <= count; seq += 256) {
+      const end = Math.min(count, seq + 255);
+      const rows = await client.fetchAll(seq + ":" + end, fields);
+      for (const row of rows) {
+        if (row.seq >= seq && row.seq <= end && row.uid >= start && row.uid <= upper) {
+          ids.push(row.uid);
+        }
       }
     }
-    if (next) {
-      uids.push(next);
+  }
+  ids.sort((a, b) => a - b);
+  let length = 0;
+  for (const uid of ids) {
+    if (!Number.isInteger(uid) || uid < start || uid > upper) {
+      throw metadataFailure;
+    }
+    if (uid !== ids[length - 1]) {
+      ids[length++] = uid;
     }
   }
-  return [...new Set(uids)].sort((a, b) => a - b).map((uid) => ({ uid, row: undefined }));
+  ids.length = length;
+  return Uint32Array.from(ids);
+}
+
+async function gone(client: ImapFlow, clock: Clock, uid: number) {
+  const ids = await timed(client, clock, () => client.search({ uid: String(uid) }, { uid: true }));
+  return ids && ids.length === 0;
 }
 
 // A collision only evicts a cache entry. Full IDs must match to skip a source.
@@ -401,6 +400,9 @@ async function processMessage(
     ).catch(() => {
       throw metadataFailure;
     }));
+  if (!row && client.usable && (await gone(client, options.clock, uid))) {
+    return "Gone at source";
+  }
   if (!row || row.uid !== uid) {
     throw metadataFailure;
   }
@@ -455,6 +457,13 @@ export async function importImap(input: ImapImportInput, options: Options) {
   let checkpoint = 0;
   let cursor: ReturnType<typeof checkpoints> | undefined;
   let batch: Array<Item> = [];
+  let listingUids: Uint32Array | undefined;
+  let verified = false,
+    offset = 0,
+    full = false;
+  let skippedPhase = false,
+    across = false;
+  const excessRetries = new Map<number, number>();
   let consecutive = 0,
     width = 256,
     pending = 0;
@@ -502,6 +511,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
     validity: bigint | undefined;
   function finishUid(uid: number, outcome: string) {
     const progress = must(state.folders[index], "progress");
+    const vanished = outcome === "Gone at source";
     const settled = outcome === "imported" || outcome === "duplicates";
     if (settled || outcome === "skipped") {
       state[outcome]++;
@@ -510,17 +520,26 @@ export async function importImap(input: ImapImportInput, options: Options) {
         previousFailure = -1;
         consecutive = 0;
       }
-    } else {
+    } else if (!vanished) {
       state.failed++;
       if (state.failures.length < 100) {
         state.failures.push({ folder: progress.name, uid, reason: outcome });
       }
     }
-    const processed = progress.processed + 1;
+    let processed = progress.processed + Number(!vanished);
+    if (vanished && prior) {
+      const excess = excessRetries.get(index) ?? 0;
+      if (excess) {
+        excessRetries.set(index, excess - 1);
+      } else {
+        state.duplicates++;
+        processed++;
+      }
+    }
     const updated = {
       ...progress,
       processed,
-      total: Math.max(progress.total ?? 0, processed),
+      total: Math.max((progress.total ?? 0) - Number(vanished && !prior), processed),
     };
     state.folders[index] =
       outcome === "skipped" ? { ...updated, skipped: (progress.skipped ?? 0) + 1 } : updated;
@@ -545,7 +564,11 @@ export async function importImap(input: ImapImportInput, options: Options) {
   }
   function countSettled() {
     const final = must(state.folders[index], "folder");
-    const duplicates = Math.max(0, (final.total ?? 0) - final.processed - pending);
+    const remaining = (final.total ?? 0) - final.processed - pending;
+    if (remaining < 0) {
+      excessRetries.set(index, -remaining);
+    }
+    const duplicates = Math.max(0, remaining);
     state.duplicates += duplicates;
     state.folders[index] = { ...final, processed: final.processed + duplicates };
   }
@@ -562,6 +585,9 @@ export async function importImap(input: ImapImportInput, options: Options) {
     width = 256;
     checkedTail = openingRetry = false;
     batch = [];
+    listingUids = undefined;
+    verified = full = false;
+    offset = 0;
     selectFolder(index + 1);
   }
   function selectFolder(start: number) {
@@ -576,6 +602,9 @@ export async function importImap(input: ImapImportInput, options: Options) {
     }
   }
   function summary() {
+    if (across) {
+      return "IMAP stopped after consecutive read failures across folders.";
+    }
     if (postponed) {
       return "Remaining messages deferred after consecutive read failures.";
     }
@@ -685,6 +714,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
           pending = queue.defer(index, cursor.id);
           lastUid = cursor.initialHigh;
         }
+        state.folders[index] = { ...progress, total };
         if (box.exists < total && batch.length && !checkedTail) {
           checkedTail = true;
           const tail = count
@@ -700,7 +730,6 @@ export async function importImap(input: ImapImportInput, options: Options) {
         if (box.exists > total || box.uidNext > upper + 1) {
           arrivals();
         }
-        state.folders[index] = { ...must(state.folders[index], "progress"), total };
         persist();
         const shifted = () => {
           if (box.exists >= total) {
@@ -709,6 +738,11 @@ export async function importImap(input: ImapImportInput, options: Options) {
         };
         if (prior) {
           while (prior?.index === index && prior.uid) {
+            if (prior.skipped && !skippedPhase) {
+              skippedPhase = true;
+              consecutive = 0;
+              previousFailure = -1;
+            }
             active = prior.uid;
             const outcome = await processMessage(
               connection,
@@ -725,24 +759,59 @@ export async function importImap(input: ImapImportInput, options: Options) {
           nextFolder();
           continue;
         }
-        while (lastUid < upper && count) {
-          if (!batch.length) {
-            listing = true;
-            const start = lastUid + 1;
-            const end = Math.min(upper, lastUid + width);
-            batch = await timed(connection, clock, () => listBlock(connection, start, end, count));
-            if (batch.some((item) => item.uid > upper)) {
-              arrivals();
-              batch = batch.filter((item) => item.uid <= upper);
+        if (!verified && lastUid < upper && count) {
+          listing = true;
+          while (!verified) {
+            const start = full ? 1 : lastUid + 1;
+            const bound = upper;
+            listingUids ??= await timed(connection, clock, () =>
+              listUids(connection, start, bound, count),
+            );
+            const prefix = total - listingUids.length;
+            // Sequence numbers are contiguous even when UIDs have gaps.
+            if (
+              prefix === 0 ||
+              (!full &&
+                lastUid > 0 &&
+                prefix > 0 &&
+                (await timed(connection, clock, () => sequenceUid(connection, prefix))) <= lastUid)
+            ) {
+              verified = true;
+              while (offset < listingUids.length && must(listingUids[offset], "UID") <= lastUid) {
+                offset++;
+              }
+            } else if (!full) {
+              full = true;
+              listingUids = undefined;
+            } else {
+              nextFolder(
+                "Incomplete listing: " +
+                  Math.abs(prefix) +
+                  (Math.abs(prefix) === 1 ? " message" : " messages") +
+                  " unaccounted for.",
+              );
+              break;
             }
-            if (!batch.length) {
-              lastUid = upper;
-              cursor.advance(upper);
-              continue;
-            }
-            if (batch.length > 1 && !batch[0]?.row) {
+          }
+          listing = false;
+          if (!verified) {
+            continue;
+          }
+        }
+        while (batch.length || (listingUids && offset < listingUids.length)) {
+          if (!batch.length && listingUids) {
+            const end = Math.min(offset + width, listingUids.length);
+            batch = Array.from(listingUids.subarray(offset, end), (uid) => ({
+              uid,
+              row: undefined,
+            }));
+            offset = end;
+            if (batch.length > 1) {
+              listing = true;
+              const range =
+                must(batch[0], "first UID").uid + ":" + must(batch.at(-1), "last UID").uid;
               const rows = await timed(connection, clock, () =>
-                connection.fetchAll(start + ":" + end, fields, { uid: true }),
+                connection.fetchAll(range, fields, { uid: true }),
               );
               const byUid = new Map(rows.map((row) => [row.uid, row]));
               for (const item of batch) {
@@ -768,6 +837,9 @@ export async function importImap(input: ImapImportInput, options: Options) {
           if (!batch.length) {
             cursor.flush();
           }
+        }
+        if (count) {
+          cursor.advance(upper);
         }
         countSettled();
         nextFolder();
@@ -796,12 +868,20 @@ export async function importImap(input: ImapImportInput, options: Options) {
             active,
             error === metadataFailure ? "Metadata unavailable" : "Source download failed",
           );
-          const complete = wasRetry ? prior?.index !== index : lastUid === (bounds.get(index) ?? 0);
+          const complete = wasRetry
+            ? prior?.index !== index || prior.skipped !== skippedPhase
+            : !batch.length && offset === listingUids?.length;
           if (!wasRetry && complete) {
             countSettled();
           }
           if (previousFailure >= 0 && previousFailure !== index) {
-            return "IMAP stopped after consecutive read failures across folders.";
+            across = true;
+            if (!skippedPhase && queue.onlySkipped()) {
+              retrying = true;
+              nextFolder();
+              continue;
+            }
+            return summary();
           }
           if (failureFolder !== index) {
             consecutive = 0;
@@ -810,7 +890,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
           if (++consecutive >= 2) {
             previousFailure = index;
             if (!complete) {
-              queue.postpone(index);
+              queue.postpone(index, skippedPhase);
               postponed = true;
             }
             nextFolder();

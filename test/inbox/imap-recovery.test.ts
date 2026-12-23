@@ -157,14 +157,15 @@ test(
   60_000,
 );
 test(
-  "expunge preserves the missing UID in the result",
+  "expunge retires the missing UID without a failure",
   () =>
     runImport({ INBOX: { flag: "", count: 2, message: (i) => mail(i + 1) } }, async (s, start) => {
       s.expunge = 2;
       expect(await start()).toMatchObject({
         imported: 1,
-        failed: 1,
-        failures: [{ folder: "INBOX", uid: 2, reason: "Gone at source" }],
+        failed: 0,
+        duplicates: 0,
+        failures: [],
       });
     }),
   60_000,
@@ -197,3 +198,70 @@ test(
     ),
   60_000,
 );
+
+test(
+  "incomplete listings are checked before committing the folder checkpoint",
+  () =>
+    runImport({ INBOX: { flag: "", count: 4, message: (i) => mail(i + 1) } }, async (s, start) => {
+      s.uidNext = 5;
+      s.generic = true;
+      s.omitOnce = 2;
+      expect(await start()).toMatchObject({ imported: 4, duplicates: 0, failed: 0 });
+      expect(s.fetched).toEqual([1, 2, 3, 4]);
+      s.validity++;
+      s.generic = false;
+      s.missingSearch = 2;
+      for (let run = 0; run < 2; run++) {
+        expect(await start()).toMatchObject({
+          status: "failed",
+          duplicates: 0,
+          folders: [{ name: "INBOX", error: expect.stringContaining("1 message") }],
+        });
+      }
+      s.missingSearch = 0;
+      expect(await start()).toMatchObject({ status: "completed", duplicates: 4 });
+    }),
+  60_000,
+);
+
+test("deleted drafts leave the retry list and remaining eligible drafts import", async () => {
+  const inbox = {
+    flag: "",
+    count: 3,
+    message: (uid: number) => mail(uid + 1),
+    metadata: () => String.raw` FLAGS (\Draft)`,
+  };
+  await runImport({ INBOX: inbox }, async (s, start) => {
+    s.uidNext = 4;
+    expect((await start()).skipped).toBe(3);
+    inbox.count = 1;
+    s.offset = 2;
+    expect(await start(["drafts"])).toMatchObject({
+      imported: 1,
+      failed: 0,
+      duplicates: 0,
+      folders: [{ total: 1, processed: 1 }],
+    });
+    expect(s.fetched).toEqual([3]);
+    expect(await start()).toMatchObject({ duplicates: 1, failed: 0, skipped: 0 });
+  });
+}, 60_000);
+
+test("a restored label gets a turn even with two permanently failing messages", async () => {
+  let hidden = true;
+  const inbox = {
+    flag: "",
+    count: 3,
+    message: (uid: number) => mail(uid + 1),
+    metadata: (i: number) => (hidden && i === 1 ? String.raw` X-GM-LABELS (\Trash)` : ""),
+  };
+  await runImport({ Everything: { ...inbox, flag: String.raw`\All` } }, async (s, start) => {
+    s.gmail = true;
+    s.refused = [2, 3];
+    expect((await start()).skipped).toBe(1);
+    hidden = false;
+    s.fetched.length = 0;
+    expect(await start()).toMatchObject({ imported: 1, failed: 2, skipped: 0 });
+    expect(s.fetched.at(-1)).toBe(1);
+  });
+}, 60_000);

@@ -66,6 +66,22 @@ test("repeated runs cover every recovered message and name permanent failures", 
     return { latest, error };
   }
   try {
+    const sparse = store.saveMailbox({ address: "sparse@example.com" }).uuid;
+    const copiesBefore = new Set<string>();
+    boxes.INBOX!.count = 1100;
+    expect((await attempt(sparse, copiesBefore)).error).toBe("");
+    server.state.openFailure = (name) => {
+      server.state.offset = name === "INBOX" ? 5000 : 0;
+      server.state.uidNext = name === "INBOX" ? 6101 : 0;
+      return "";
+    };
+    server.state.closeCommand = (n) => n > 7;
+    const sparseRun = await attempt(sparse, copiesBefore);
+    expect(sparseRun.latest.imported).toBe(1100);
+    expect(copiesBefore.has("INBOX6100")).toBe(true);
+    server.state.closeCommand = () => false;
+    server.state.openFailure = () => "";
+    boxes.INBOX!.count = count;
     for (const limit of [6, 7, 8, 9, 21, 0]) {
       const mailbox = store.saveMailbox({ address: "limit" + limit + "@example.com" }).uuid;
       const delivered = new Set<string>();

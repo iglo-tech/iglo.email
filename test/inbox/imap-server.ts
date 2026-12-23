@@ -68,6 +68,7 @@ export async function imapServer(
     validity: 1,
     unseen: false,
 
+    missingSearch: 0,
     omitOnce: 0,
     omitAlways: 0,
     offset: 0,
@@ -250,7 +251,9 @@ export async function imapServer(
                   Array.from(
                     { length: (last ?? first) - first + 1 },
                     (_, i) => i + first + state.offset,
-                  ).join(" ") +
+                  )
+                    .filter((uid) => !byUid || uid !== state.missingSearch)
+                    .join(" ") +
                   "\r\n";
                 break;
               }
