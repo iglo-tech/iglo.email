@@ -220,7 +220,9 @@ const lateMail = (id, reason) => ({
 });
 
 test("late mail that needs a decision shows up on the open page", async ({ page, server }) => {
-  const look = () => page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  // By the clock: coming back to the window reads every list again anyway.
+  await page.clock.install();
+  const look = () => page.clock.runFor(21_000);
   await server.mock("unrouted", []);
   await server.mock("waiting", [lateMail(1, "Retrying")]);
   await openInbox(page, "/_/settings/unrouted");
