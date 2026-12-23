@@ -26,7 +26,7 @@ import { asBody } from "@/test/read-body";
 export const PUSH_HOST = "push.example.net";
 /** Resolves to a private address. */
 export const PRIVATE_HOST = "intranet.example.net";
-const PUBLIC_ADDRESS = "93.184.216.34";
+export const PUBLIC_ADDRESS = "93.184.216.34";
 
 export interface Received {
   readonly path: string;

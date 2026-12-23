@@ -6,6 +6,7 @@ import { InboxStore } from "@/inbox/store";
 import type { UnroutedMessage } from "@/inbox/types";
 import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
 import { envelope, network, TOPIC } from "@/test/bounces/ses-fixture";
+import type { Clocked } from "@/test/bounces/ses-fixture";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { request } from "@/test/projects/fixture";
 import { readJson } from "@/test/read-body";
@@ -18,7 +19,7 @@ export const team = "team@example.com";
 export const other = "help@example.com";
 export const unknown = "new@example.org";
 export const secret = "synthetic-inbox-secret";
-const bucket = "example-mail";
+export const bucket = "example-mail";
 export const prefix = "inbound/";
 export const minute = 60_000;
 
@@ -42,7 +43,7 @@ export function message(id: string, headers = "") {
   );
 }
 
-async function fakeS3(clock: TestClock) {
+export async function fakeS3(clock: Clocked["clock"]) {
   const objects = new Map<
     string,
     { data: Uint8Array; time: string; headers: Record<string, string> }
