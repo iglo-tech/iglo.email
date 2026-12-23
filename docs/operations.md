@@ -1312,18 +1312,46 @@ is lost on the way:
 3. A trial on a subdomain (step 6), then the old mail (step 7).
 4. The real domain's MX record, last. Until then all its mail goes to the old host.
 
-Every stage has one way back. Use it as soon as something looks wrong, then find the cause:
-
-| Stage | Way back |
-|---|---|
-| Looking around (step 1) | Nothing was changed |
-| Bucket, topic, key and settings (steps 3 and 4) | Turn `inbox.enabled` off. No mail comes this way yet |
-| Receipt rule (step 5) | Set **your** rule to Disabled. Never deactivate a rule set that has other rules |
-| Trial (step 6) | Remove the trial's MX record, then disable your rule |
-| Before the switch (step 7, points 1 to 8) | Take `example.com` out of your rule's recipient conditions. Mail still goes to the old host |
-| After the switch (step 7, from point 9) | Put the old MX records back ([Roll back](#7-move-the-real-domain)). Leave your rule and the settings on |
+Every change has one way back: see [the list to approve](#every-change-in-order). Use it as soon as something
+looks wrong, then find the cause.
 
 > Paragraphs that start with **Waits for #332** describe texts of the app that are not merged yet.
+
+### Every change, in order
+
+Everything the guide changes in AWS, in DNS, at the old host and in the instance settings. Whoever owns the
+accounts can approve it line by line before anyone starts. "Only if" lines do not apply to everyone. Reading and
+checking are not in the list, because they change nothing.
+
+| # | Where | Change | Purpose | Way back |
+|---|---|---|---|---|
+| 1 | AWS, DNS | Only if you send from another region: create the identity `example.com` in `us-east-1` and add its three DKIM CNAME records (step 1) | SES receives only for a verified domain | Delete the new identity and the three records |
+| 2 | AWS | Only if the account is in the SES sandbox: ask for production access (step 1) | Answers can go to anyone | None needed |
+| 3 | AWS | Create the private bucket `example-inbound-mail` (step 3) | Holds each message until it is stored here | Empty and delete it |
+| 4 | AWS | Lifecycle rule: delete objects under `inbound/` after 60 days (step 3) | Nothing stays forever | Delete the rule |
+| 5 | AWS | Bucket policy: only your receipt rule may write, only under `inbound/` (step 3) | SES can store mail | Remove the policy |
+| 6 | AWS | Create the SNS topic `iglo-email-inbox`; its policy lets only your receipt rule publish (step 3) | Tells iglo.email about new mail | Delete the topic |
+| 7 | AWS | Create the IAM user `iglo-email-inbox` with one access key. It may list the bucket, and read and delete under `inbound/` (step 3) | iglo.email fetches mail and cleans up | Deactivate the key, then delete the user |
+| 8 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | Turn `inbox.enabled` off |
+| 9 | AWS | HTTPS subscription of the topic to `https://news.example.com/webhooks/service/ses/inbound`, with its own retry policy (step 5) | Delivers the notices, and retries for about an hour | Delete the subscription |
+| 10 | AWS | Only if an older rule or IP filter is in the way: its owner narrows it (step 5) | It would bounce or stop your mail | Put back the conditions, order and filters you wrote down |
+| 11 | AWS | Create the receipt rule `iglo-email-inbox` for `trial.example.com`, first in the active rule set. Only if no set is active: create `inbound-mail` and activate it (step 5) | SES accepts the trial's mail | Disable **your** rule. Never deactivate a set that has other rules |
+| 12 | DNS | Add `trial.example.com MX 10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 6) | A trial without risk to the real domain | Remove the record |
+| 13 | DNS and the policy's web server | Only with MTA-STS: name both mail hosts in the policy file, set `mode: testing`, then change the `id` in the TXT record (step 7) | Senders accept the new host | Put back the old file, then set another new `id`. Only while the MX points to the old host |
+| 14 | DNS | Lower the TTL of the present `example.com` MX records to 300 (step 7) | Going back takes minutes, not hours | Set the old TTL |
+| 15 | Old host or elsewhere | Set up a replacement for every group, forward and mailbox of other people, and tell those who use it (step 7) | Nobody loses mail | Keep using the old address: it works until line 18 |
+| 16 | AWS | Add the recipient `example.com` to your receipt rule (step 7) | SES accepts the real domain's mail | Remove that recipient. Only while the MX points to the old host |
+| 17 | Old host | Turn IMAP access on and create an app password for each mailbox (step 7) | The import can read the old mail | Revoke the password and turn IMAP off |
+| 18 | DNS | **The switch:** replace all `example.com` MX records with `10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 7) | New mail comes here | Put the old MX records back with TTL 300. See [Roll back](#7-move-the-real-domain) |
+| 19 | Old host | After the last import: revoke the app passwords (step 7) | No access is left open | Create new ones |
+| 20 | DNS, AWS | Remove the trial's MX record, then the recipient `trial.example.com` (step 7) | The trial is over | Add them again |
+| 21 | DNS and the policy's web server | Only with MTA-STS: take the old host out of the policy file, then change the `id` (step 7) | Only the new host is allowed | Add it again, then change the `id` |
+| 22 | DNS | Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL (step 7) | The old host can no longer send as you | Put the recorded values back |
+| 23 | Old host | Close the old account (step 7) | Ends the cost | **None.** Its mail is deleted, and you can no longer go back to it |
+| 24 | iglo.email | After a few good weeks: set the days to keep to `0` ([why](#originals-in-s3-for-the-first-weeks)) | Delivered mail no longer stays in S3 | Set `30` again. It covers new mail only |
+
+Not changed at any point: the present identity and its DKIM records, the MX and TXT records of `bounce.example.com`,
+DMARC, the configuration set, the bounce topic and its subscription, and the credentials that send.
 
 ### 1. Before you start
 
@@ -1463,7 +1491,7 @@ Work in the AWS console, in the receiving region.
    ```
 
 4. **Create the topic.** In SNS, create a **Standard** topic named `iglo-email-inbox`, without
-   encryption, and note its ARN. Set this as its access policy:
+   encryption, and note its ARN. Set this as its access policy, in place of the whole default one:
 
    ```json
    {
@@ -1560,7 +1588,8 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
    delivery off**. iglo.email confirms it by itself. **Go on only when the status is "Confirmed".** If it
    stays "Pending confirmation":
 
-   - Check the ARN and the switch in step 4, then select the subscription and choose **Request confirmation**.
+   - Check the ARN and the switch in step 4, then select the subscription and choose **Request confirmation**
+     (the label may differ). SNS then sends the confirmation to iglo.email once more.
    - If the endpoint is wrong, create a second subscription with the right one.
    - You cannot delete a pending subscription. SNS removes it by itself after 48 hours, and it gets no
      notices until then.
@@ -1624,9 +1653,9 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
 
 1. Add one DNS record. It does not affect mail to `example.com`:
 
-   | Name | Type | Value |
-   |---|---|---|
-   | `trial.example.com` | MX | `10 inbound-smtp.us-east-1.amazonaws.com` |
+   | Name | Type | TTL | Value |
+   |---|---|---|---|
+   | `trial.example.com` | MX | 300 | `10 inbound-smtp.us-east-1.amazonaws.com` |
 
    Check it with `dig +short MX trial.example.com`.
 2. From an account somewhere else, send a message to `hello@trial.example.com`. It should appear in the
@@ -1658,8 +1687,8 @@ server name and app password. **Keep the old account open and paid until the las
    go to point 2.
 
    - In the policy file, add the line `mx: inbound-smtp.us-east-1.amazonaws.com`, keep the old host's `mx:` lines
-     and set `mode: testing`. In that mode senders deliver even if a check fails. AWS does not document its
-     receiving servers for `enforce`.
+     and set `mode: testing`: senders then deliver even if a check fails, which is safer during the move because
+     AWS does not say whether its receiving servers pass `enforce`.
    - Then give the `_mta-sts` TXT record a new `id`. The file comes first, or senders may save the old one again.
    - Wait as long as the **old** file's `max_age` says, in seconds. That is often a week or more. Until then
      a sender may still use its saved copy.
@@ -1673,7 +1702,25 @@ server name and app password. **Keep the old account open and paid until the las
    alias that you will read here, also `postmaster@` and the address your DMARC reports go to. For
    everything marked **Nothing**, set up the replacement now and let the people who use it test it.
 4. Add the recipient condition `example.com` to the rule `iglo-email-inbox`. This moves nothing yet,
-   but **without it SES refuses the domain's mail** once the MX points there.
+   but **without it SES refuses the domain's mail** once the MX points there. Then:
+
+   - **Look at the older rules again.** The trial says nothing about a rule that matches only `example.com`. Your
+     rule must still be first, and no rule for `example.com` may bounce the mail
+     ([step 5](#5-aws-subscription-and-receipt-rule), point 3).
+   - **Test the condition before the switch.** Hand a message directly to SES, past the MX record. Do it from a
+     computer that may connect to port 25: many home connections and cloud servers may not. Use an address of
+     your own at another domain as the sender:
+
+     ```sh
+     printf 'From: you@example.net\nTo: hello@example.com\nSubject: Direct test\n\nHello\n' |
+       curl --crlf --connect-timeout 20 --url smtp://inbound-smtp.us-east-1.amazonaws.com:25 \
+         --mail-from you@example.net --mail-rcpt hello@example.com --upload-file -
+     ```
+
+     The message must appear in the app within a minute. It can be in Spam, because it does not come from
+     your domain's real mail server. If SES refuses the recipient, correct the condition. If the connection times
+     out, port 25 is blocked: use another computer. If SES refuses the computer's IP address, do the same.
+     **Do not switch before this test has worked.**
 
 **Import the history**
 
@@ -1687,8 +1734,8 @@ server name and app password. **Keep the old account open and paid until the las
    ([how](https://help.zoho.com/portal/kb/articles/generate-an-app-specific-password)). It is needed
    when two-factor or SAML sign-in is on, and it can be revoked afterwards. Type it without spaces.
 7. Give an [API user](#api-access-to-the-inbox) of the project the permissions `inbox:get` and
-   `inbox:manage`. Then run this for each mailbox at the old host, on the server or on any computer with
-   the `iglo.email` executable:
+   `inbox:manage`. Then run this for each mailbox at the old host, on the server or on another Linux
+   computer (x86-64 or arm64) with the `iglo.email` executable. `read -rsp` needs bash:
 
    ```sh
    read -rsp 'API user (name:token): ' IGLO_API_TOKEN && export IGLO_API_TOKEN
@@ -1725,8 +1772,8 @@ when a message already arrived here through SES. Use the same `--host`, `--port`
 each time. Two things to know:
 
 - Mail you deleted here for good stays deleted, even if the old server starts a folder over, the message was
-  moved to another folder there, or you write the server name differently. The import counts it as a duplicate and
-  says that it "was left out because you deleted it here for good".
+  moved to another folder there, or you write the server name differently. In those cases the import says that it
+  "was left out because you deleted it here for good". An ordinary repeat only counts it among the duplicates.
 - If a reply that you sent from here also has a copy in the old account's Sent folder, it shows twice in the
   conversation. SES gives the sent message a new Message-ID, so the two cannot be matched. **Leave both.**
   The app moves and deletes only whole conversations, so deleting the copy would delete the original and every answer with it.
@@ -1735,17 +1782,18 @@ each time. Two things to know:
 
 Go on only when all of this is true. Until here nothing has changed for the people who write to you:
 
-- The trial worked, and your rule has the recipient condition `example.com`.
+- The trial worked, and so did the direct test of `example.com` in point 4.
 - No other receipt rule bounces or stops mail for `example.com`. Look once more.
 - Every address on your list has a mailbox or alias here, or a replacement that its users have tested.
 - If the domain uses MTA-STS, the published policy names both hosts and the old `max_age` is over.
 - The import ended `completed` with `0 failed`, and you have your old MX records at hand.
 
 9. Replace **all** the domain's MX records with the single record
-   `10 inbound-smtp.us-east-1.amazonaws.com` on `example.com`. Do not keep an old one beside it:
+   `10 inbound-smtp.us-east-1.amazonaws.com` on `example.com`, **with TTL 300**. A new record often gets a
+   default of hours, and going back would then take as long. Do not keep an old one beside it:
    mail would then go to either host. Do not touch the MX of `bounce.example.com`.
 10. Check with `dig +short MX example.com`, then send a message from outside to each address
-    on your list. For an address that others use, ask them whether it came: seeing it in your app does
+    on your list. Do not send it from an account at the old host, which may deliver it inside itself. For an address that others use, ask them whether it came: seeing it in your app does
     not prove that. If something is missing and you cannot correct it at once, roll back.
 11. From now on, write from the app. Leave SPF, DKIM and DMARC as they are for now:
 
@@ -1764,19 +1812,24 @@ Go on only when all of this is true. Until here nothing has changed for the peop
     old account itself. An import takes the mail that is in a folder when it opens it; what comes later waits
     for the next import. So nobody may send or receive there after the last one. It must end `completed` with
     `0 failed`. Then take a backup and verify it.
-15. Only then: revoke the app passwords, raise the MX TTL again, remove the old host's `include:` from SPF
-    and its DKIM records, and close the old account. Closing it deletes the mail there, so export
-    what you must keep from it, such as calendars and contacts, first. If nothing else sends with the
-    domain in its envelope, SPF can end as `v=spf1 -all`; the MAIL FROM subdomain keeps its own
-    record. Then remove the trial's MX record, recipient condition and mailbox.
-    With MTA-STS, also take the old host out of the policy file and then change the `id`. Go back to
-    `mode: enforce` only if your TLS reports show no failures for the new host.
+15. Only then clean up, in this order:
 
-**Roll back.** At any time before point 15, put the old MX records back. Mail returns to the old host
+    - Revoke the app passwords.
+    - Remove the trial's MX record, then its recipient condition. You can leave the trial mailbox. **Deleting it
+      deletes its conversations for good**, also those of real addresses you added to it.
+    - With MTA-STS, take the old host out of the policy file and then change the `id`. Go back to `mode: enforce`
+      only if your TLS reports show no failures for the new host.
+    - Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL. If nothing else sends
+      with the domain in its envelope, SPF can end as `v=spf1 -all`; the MAIL FROM subdomain keeps its own record.
+    - Export what you still need from the old account, such as calendars and contacts. Then close it. That deletes
+      the mail there, and there is no way back.
+
+**Roll back.** At any time before point 15, put the old MX records back, with TTL 300. Mail returns to the old host
 as the caches expire, within minutes at a TTL of 300. Leave the receipt rule, the topic and the
 settings on for two more weeks, because some mail still comes this way. An MTA-STS policy with both hosts needs no
 change. **Mail
-that arrived here is not copied back to the old host.** It stays here, so forward what you need.
+that arrived here is not copied back to the old host.** It stays here, so forward what you need. The same
+goes for answers you sent from the app: they are not in the old host's Sent folder.
 
 ### 8. Import from Gmail
 
