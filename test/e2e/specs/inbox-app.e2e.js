@@ -1,0 +1,623 @@
+// The inbox app's settings, and its service worker with a push made up by the browser
+// (docs/design/16-inbox.md, sections 8 and 10).
+import { composer, conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
+
+const ready = async (page, context) => {
+  const found = context.serviceWorkers()[0] ?? context.waitForEvent("serviceworker");
+  await openInbox(page);
+  await page.evaluate(async () => void (await navigator.serviceWorker.ready));
+  const worker = await found;
+  // A headless browser never grants notifications, so this keeps what the worker shows, with the
+  // browser's own rule that a repeated tag replaces.
+  await worker.evaluate(() => {
+    self.shown = [];
+    ServiceWorkerRegistration.prototype.showNotification = async (title, options) => {
+      const { body, tag, data } = options;
+      self.shown = self.shown.filter((item) => !tag || item.tag !== tag);
+      self.shown.push({ title, body, tag, data });
+    };
+    navigator.setAppBadge = async (count) => void (self.badge = count);
+    navigator.clearAppBadge = async () => void (self.badge = 0);
+  });
+  return worker;
+};
+const push = (worker, data) =>
+  worker.evaluate(async (text) => {
+    const waits = [];
+    const event = new self.PushEvent("push", text === null ? {} : { data: text });
+    event.waitUntil = (promise) => waits.push(promise);
+    self.dispatchEvent(event);
+    await Promise.all(waits);
+    return self.shown;
+  }, data);
+
+test("a mailbox is added, edited and deleted", async ({ page, server }) => {
+  await openInbox(page, "/_/settings/mailboxes");
+  await page.getByRole("button", { name: "Add mailbox" }).last().click();
+  await page.getByRole("textbox", { name: "Address" }).fill("team@kite.example");
+  await page.getByRole("textbox", { name: "Your name" }).fill("Kite Team");
+  await page.getByRole("button", { name: "Add an address" }).click();
+  await page.getByRole("textbox", { name: "Address 1" }).fill("hi@kite.example");
+  await page.getByRole("textbox", { name: "Signature" }).click();
+  await page.keyboard.type("Fly safe");
+  await page.getByRole("button", { name: "Add mailbox" }).click();
+  await expect(page.getByText("Mailbox added")).toBeVisible();
+  await expect(page.getByText("also hi@kite.example")).toBeVisible();
+
+  await page.goto("/inbox/kite/inbox");
+  await page.getByRole("link", { name: "team@kite.example" }).click();
+  await page.getByRole("button", { name: "Compose" }).click();
+  await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Fly safe");
+
+  await page.goto("/inbox/_/settings/mailboxes");
+  await page.getByRole("button", { name: "Edit team@kite.example" }).click();
+  await page.getByRole("button", { name: "Delete mailbox" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: /^Delete mailbox/ })
+    .click();
+  await expect(page.getByText("Mailbox deleted")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit team@kite.example" })).toHaveCount(0);
+  expect(server.origin).toBeTruthy();
+});
+
+test("an address another mailbox has is refused in words", async ({ page }) => {
+  await openInbox(page, "/_/settings/mailboxes?edit=kite");
+  await page.getByRole("textbox", { name: "Address" }).fill("nonsense");
+  await page.getByRole("button", { name: "Add mailbox" }).click();
+  await expect(page.getByRole("alert")).toContainText(`"nonsense" isn't a full email address`);
+  await page.getByRole("textbox", { name: "Address" }).fill("hello@acme.example");
+  await page.getByRole("button", { name: "Add mailbox" }).click();
+  await expect(page.getByRole("alert")).toContainText(/hello@acme\.example|already|taken/i);
+});
+
+test("mail without a mailbox leads to adding its address", async ({ page }) => {
+  await openInbox(page);
+  await page.getByRole("link", { name: /Undelivered mail/ }).click();
+  const item = page.getByRole("listitem").filter({ hasText: "Oak samples" });
+  await item.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Still no mailbox takes this address")).toBeVisible();
+  await item.getByRole("link", { name: "Add this address" }).click();
+  await expect(page.getByRole("textbox", { name: "Address" })).toHaveValue("sales@acme.example");
+  await page.goBack();
+  await item.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(item).toHaveCount(0);
+});
+
+test("late mail is listed with its reason and can be dismissed", async ({ page, server }) => {
+  const late = {
+    received_at: new Date(0).toISOString(),
+    delete_from_s3: false,
+    dismiss_label: "Dismiss",
+  };
+  await server.mock("waiting", [
+    { ...late, id: 7, ses_id: "late-one", reason: "The project is on hold" },
+    {
+      ...late,
+      id: 9,
+      ses_id: "late-two",
+      reason: "No mail headers",
+      delete_from_s3: true,
+      dismiss_label: "Delete original from S3",
+    },
+  ]);
+  await openInbox(page, "/_/settings/unrouted");
+  const first = page.getByRole("listitem").filter({ hasText: "late-one" });
+  await expect(first).toContainText("The project is on hold");
+  await expect(page.getByText("being delivered right now")).toHaveCount(0);
+  await first.getByRole("button", { name: "Dismiss" }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question).toContainText("The original stays in Amazon S3");
+  await question.getByRole("button", { name: "Dismiss" }).click();
+  await expect(first).toHaveCount(0);
+
+  // Delivered meanwhile, so there is nothing to dismiss.
+  await page.route("**/waiting/9", async (route) => {
+    await server.mock("waiting", []);
+    return route.fallback();
+  });
+  const second = page.getByRole("listitem").filter({ hasText: "late-two" });
+  await second.getByRole("button", { name: "Delete original from S3" }).click();
+  await expect(question).toContainText("deleted from Amazon S3 too");
+  await question.getByRole("button", { name: "Delete original from S3" }).click();
+  await expect(page.getByText("no longer waiting")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Late mail" })).toHaveCount(0);
+});
+
+test("an import shows a wrong password, then its progress, and can be cancelled", async ({
+  page,
+}) => {
+  await openInbox(page, "/_/settings/import");
+  await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+  const password = page.getByLabel("App password");
+  await password.fill("wrong");
+  await page.getByRole("button", { name: "Start import" }).click();
+  await expect(page.getByText("IMAP authentication failed")).toBeVisible();
+  await expect(password).toHaveValue("");
+  await password.fill("abcd efgh");
+  const request = page.waitForRequest(/import\/imap$/);
+  await page.getByRole("button", { name: "Start import" }).click();
+  expect((await request).postDataJSON()).toMatchObject({
+    host: "imap.gmail.com",
+    username: "robin@gmail.example",
+    include: [],
+  });
+  await expect(page.getByText("Import started").first()).toBeVisible();
+  await expect(password).toHaveValue("");
+  await expect(page.getByRole("meter")).toBeVisible();
+  // The folders that are left out don't count.
+  await expect(page.getByText(/ of 1,910$/)).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByText("Cancelled")).toBeVisible();
+  await expect(page.getByText("Not imported: Spam, Drafts.")).toBeVisible();
+
+  await page.getByRole("combobox", { name: "Import from" }).click();
+  await page.getByRole("option", { name: "Another provider" }).click();
+  await page.getByRole("textbox", { name: "IMAP server" }).fill("https://mail.example.com");
+  await password.fill("abcd");
+  await page.getByRole("button", { name: "Start import" }).click();
+  await expect(page.getByRole("alert")).toContainText("without https:// or a path");
+  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com");
+  const port = page.getByRole("textbox", { name: "Port" });
+  await expect(port).toHaveValue("993");
+  await port.fill("99999");
+  await page.getByRole("button", { name: "Start import" }).click();
+  await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
+  await port.fill("1993");
+  await page.getByRole("checkbox", { name: "Drafts" }).click();
+  const other = page.waitForRequest(/import\/imap$/);
+  await page.getByRole("button", { name: "Start import" }).click();
+  expect((await other).postDataJSON()).toMatchObject({
+    host: "mail.example.com",
+    port: 1993,
+    include: ["drafts"],
+  });
+  await expect(page.getByText("3 messages left out")).toBeVisible({ timeout: 10_000 });
+});
+
+test("devices can be tested and removed", async ({ page }) => {
+  await openInbox(page, "/_/settings/notifications");
+  const device = page.getByRole("listitem").filter({ hasText: "Safari on iPhone" });
+  await device.getByRole("button", { name: "Send a test" }).click();
+  await expect(page.getByText("It should show up on Safari on iPhone")).toBeVisible();
+  await device.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
+  await expect(device).toHaveCount(0);
+});
+
+/** A browser that allows notifications, which a headless one never does. */
+const allowPush = (context) =>
+  context.addInitScript(() => {
+    const KEY = "test-subscription";
+    const wrap = (endpoint) => ({
+      endpoint,
+      // Zeros stand for a key the server has replaced since.
+      options: {
+        applicationServerKey: localStorage.getItem("test-old-key") ? new Uint8Array(65) : null,
+      },
+      toJSON: () => ({ endpoint, keys: { p256dh: "p", auth: "a" } }),
+      unsubscribe: async () => {
+        localStorage.removeItem(KEY);
+        localStorage.removeItem("test-old-key");
+        return true;
+      },
+    });
+    const current = () => {
+      const endpoint = localStorage.getItem(KEY);
+      return endpoint ? wrap(endpoint) : null;
+    };
+    Object.defineProperty(Notification, "permission", { get: () => "granted" });
+    Notification.requestPermission = async () => "granted";
+    PushManager.prototype.getSubscription = async () => current();
+    PushManager.prototype.subscribe = async () => {
+      if (!current()) {
+        localStorage.setItem(KEY, `https://push.example/${crypto.randomUUID()}`);
+      }
+      return current();
+    };
+  });
+const subscription = (page) => page.evaluate(() => localStorage.getItem("test-subscription"));
+const synced = (page) =>
+  page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/push/subscriptions") && response.request().method() === "POST",
+  );
+
+test("a removed device stays off until someone turns it on there", async ({ page, context }) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  const enable = page.getByRole("button", { name: "Turn on notifications" });
+  await enable.click();
+  const here = page.getByRole("listitem").filter({ hasText: "this device" });
+  await expect(here).toBeVisible();
+
+  // The browser replaced the subscription and nobody told the server: the same device carries on.
+  await page.evaluate(() => localStorage.setItem("test-subscription", "https://push.example/new"));
+  const renewed = synced(page);
+  await page.reload();
+  expect((await renewed).status()).toBeLessThan(300);
+  await expect(here).toHaveCount(1);
+  await expect(page.getByRole("listitem").filter({ hasText: "Last notification" })).toHaveCount(1);
+
+  // Removed from another device.
+  await page.evaluate(async () => {
+    const url = "/api/instance/push/subscriptions";
+    const { data } = await (await fetch(url)).json();
+    const own = data.find((item) => !item.label.includes("iPhone"));
+    const { value } = await cookieStore.get("instance_csrf");
+    await fetch(`${url}/${own.uuid}`, { method: "DELETE", headers: { "X-CSRF-Token": value } });
+  });
+  const refused = synced(page);
+  await page.reload();
+  expect((await refused).status()).toBe(404);
+  await expect(enable).toBeVisible();
+  await expect(here).toHaveCount(0);
+  await expect.poll(() => subscription(page)).toBeNull();
+  await page.goto("/inbox/");
+  const notice = page
+    .getByRole("status")
+    .filter({ hasText: "Notifications are off on this device" });
+  await expect(notice.getByRole("button", { name: "Turn on" })).toBeVisible();
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await expect(notice).toHaveCount(0);
+  await page.reload();
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await page.goto("/inbox/_/settings/notifications");
+  await expect(enable).toBeVisible();
+  await expect(here).toHaveCount(0);
+
+  await enable.click();
+  await expect(here).toBeVisible();
+  await here.getByRole("button", { name: "Turn off" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Turn off" }).click();
+  await expect(enable).toBeVisible();
+  await expect.poll(() => subscription(page)).toBeNull();
+});
+
+test("after the server's key changed, notifications show as off", async ({ page, context }) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  const enable = page.getByRole("button", { name: "Turn on notifications" });
+  await enable.click();
+  const here = page.getByRole("listitem").filter({ hasText: "this device" });
+  await expect(here).toBeVisible();
+  // The server drops every device with its old key.
+  await page.evaluate(() => localStorage.setItem("test-old-key", "1"));
+  await page.route("**/push/subscriptions", (route) =>
+    route.request().postDataJSON()?.refresh
+      ? route.fulfill({ status: 404, json: { message: "Subscription not found", code: "" } })
+      : route.fallback(),
+  );
+  const refused = synced(page);
+  await page.reload();
+  expect((await refused).status()).toBe(404);
+  await expect(enable).toBeVisible();
+  await expect.poll(() => subscription(page)).toBeNull();
+  await enable.click();
+  await expect(here).toBeVisible();
+});
+
+test("signing out ends notifications here first", async ({ page, context, server }) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  const enable = page.getByRole("button", { name: "Turn on notifications" });
+  const here = page.getByRole("listitem").filter({ hasText: "this device" });
+  await enable.click();
+  await expect(here).toBeVisible();
+  const asked = [];
+  page.on("request", (request) => {
+    if (/DELETE|logout/.test(`${request.method()} ${request.url()}`)) {
+      asked.push(request.method());
+    }
+  });
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByText("Sign in")).toBeVisible();
+  expect(page.url()).toContain("/admin/instance/login?next=%2Finbox%2F");
+  expect(asked).toEqual(["DELETE", "POST"]);
+  expect(await subscription(page)).toBeNull();
+
+  // The server can't be told: that is said, and the browser stops by itself.
+  await server.mock("signIn");
+  await page.goto("/inbox/");
+  await expect(page.getByText("Notifications are off on this device")).toBeVisible();
+  await page.goto("/inbox/_/settings/notifications");
+  await enable.click();
+  await expect(here).toBeVisible();
+  await page.route("**/push/subscriptions/*", (route) => route.abort());
+  await page.getByRole("button", { name: "Sign out" }).click();
+  const question = page.getByRole("alertdialog");
+  await expect(question).toContainText("couldn't reach the server to turn off notifications");
+  expect(await subscription(page)).not.toBeNull();
+  await question.getByRole("button", { name: "Sign out anyway" }).click();
+  await expect(page).toHaveURL(/instance\/login/);
+  expect(await subscription(page)).toBeNull();
+});
+
+test("a session that ended by itself ends notifications in this browser", async ({
+  page,
+  context,
+  server,
+}) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  await page.getByRole("button", { name: "Turn on notifications" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "this device" })).toBeVisible();
+  await server.mock("signOut");
+  await page.reload();
+  await expect(page.getByRole("alertdialog")).toContainText("You've been signed out");
+  await expect.poll(() => subscription(page)).toBeNull();
+  await server.mock("signIn");
+  await page.goto("/inbox/");
+  await expect(page.getByText("Notifications are off on this device")).toBeVisible();
+});
+
+test("a part that a release took away offers a reload and keeps the text", async ({
+  page,
+  server,
+}) => {
+  await page.route("**/Settings-*.js", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/drafts", (route) => route.abort());
+  await openInbox(page, "/acme/inbox");
+  await page.getByRole("button", { name: "Compose" }).click();
+  await composer(page).getByRole("textbox", { name: "Subject" }).fill("Before the release");
+  await page.getByRole("link", { name: "Settings" }).click();
+  const offer = page.getByRole("alert").filter({ hasText: "A new version is ready" });
+  await expect(offer).toBeVisible();
+  // The rest of the app still works.
+  await page.getByRole("link", { name: "Acme Studio" }).click();
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.unrouteAll();
+  await offer.getByRole("button", { name: "Reload" }).click();
+  await expect(page.getByRole("button", { name: "Add mailbox" }).first()).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await server.mock("messages", { slug: "acme", status: "draft" })).map(
+        (item) => item.subject,
+      ),
+    )
+    .toContain("Before the release");
+});
+
+test("a part that breaks says so, and not that there is a new version", async ({ page }) => {
+  await page.route("**/Settings-*.js", async (route) => {
+    const response = await route.fetch();
+    // The part loads, and then fails to draw.
+    const body = await response.text();
+    const name = /(\w+) as Settings\b/.exec(body)?.[1];
+    expect(name).toBeTruthy();
+    await route.fulfill({
+      response,
+      body:
+        body.replace(`${name} as Settings`, "broken as Settings") +
+        "\nfunction broken() { throw new Error('broken on purpose'); }",
+    });
+  });
+  await openInbox(page, "/_/settings/mailboxes");
+  const notice = page.getByRole("alert").filter({ hasText: "Something went wrong" });
+  await expect(notice.getByRole("button", { name: "Reload" })).toBeVisible();
+  await expect(page.getByText("A new version is ready")).toHaveCount(0);
+});
+
+test("coming back after a release offers a reload and never does it by itself", async ({
+  page,
+}) => {
+  await openInbox(page, "/acme/inbox");
+  await page.getByRole("button", { name: "Compose" }).click();
+  const subject = composer(page).getByRole("textbox", { name: "Subject" });
+  await subject.fill("In the middle");
+  await page.evaluate(() => void (window.isSamePage = true));
+  const comeBack = () =>
+    page.evaluate(() => void document.dispatchEvent(new Event("visibilitychange")));
+  const reload = page.getByRole("button", { name: "Reload" });
+  const looked = page.waitForResponse("**/inbox/");
+  await comeBack();
+  await looked;
+  await expect(reload).toHaveCount(0);
+  await page.route("**/inbox/", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/main-\w+\.js/, "main-newer.js");
+    await route.fulfill({ response, body });
+  });
+  await comeBack();
+  await expect(page.getByText("A new version is ready.")).toBeVisible();
+  await expect(subject).toHaveValue("In the middle");
+  expect(await page.evaluate(() => window.isSamePage)).toBe(true);
+  await reload.click();
+  await expect.poll(() => page.evaluate(() => window.isSamePage)).toBeUndefined();
+  await expect(subject).toHaveValue("In the middle");
+});
+
+test.describe("in Safari on an iPhone", () => {
+  test.use({
+    contextOptions: {
+      viewport: PHONE,
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    },
+  });
+  test("notifications explain the Home Screen first", async ({ page }) => {
+    await openInbox(page, "/_/settings/notifications");
+    await expect(page.getByText("Add this app to your Home Screen")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Turn on notifications" })).toHaveCount(0);
+  });
+});
+
+test.describe("the service worker", () => {
+  const message = {
+    id: "1",
+    title: "Nora Lindqvist",
+    body: "New website for Fjord Hotel",
+    url: "/inbox/acme/t/acme-redesign",
+    tag: "message-1",
+    badge: 3,
+  };
+
+  test("shows every push, once per message, and never leads outside the app", async ({
+    page,
+    context,
+  }) => {
+    const worker = await ready(page, context);
+    const shown = { title: message.title, body: message.body, tag: "message-1" };
+    const data = { url: "/inbox/acme/t/acme-redesign" };
+    expect(await push(worker, JSON.stringify(message))).toEqual([{ ...shown, data }]);
+    expect(await push(worker, JSON.stringify(message))).toEqual([{ ...shown, data }]);
+    expect(await worker.evaluate(() => self.badge)).toBe(3);
+    const outside = { ...message, tag: "message-2", url: "https://evil.example/inbox/" };
+    expect(await push(worker, JSON.stringify(outside))).toContainEqual({
+      ...shown,
+      tag: "message-2",
+      data: { url: "/inbox/" },
+    });
+    // iOS ends a subscription whose push shows nothing, so a broken one is shown too.
+    expect(await push(worker, "not json")).toContainEqual({
+      title: "New email",
+      body: "Open your inbox to read it.",
+      tag: "",
+      data: { url: "/inbox/" },
+    });
+  });
+
+  test("a push refreshes an open app, and a click opens its conversation there", async ({
+    page,
+    context,
+    server,
+  }) => {
+    const worker = await ready(page, context);
+    await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+    await server.mock("deliver", {
+      slug: "acme",
+      from: { name: "Ida Berg", address: "ida@fjord.example" },
+      subject: "Keys for the workshop",
+      text: "They are at the desk.",
+    });
+    await push(worker, JSON.stringify(message));
+    await expect(row(page, "Keys for the workshop")).toBeVisible();
+    await worker.evaluate(() => {
+      const notification = { data: self.shown[0].data, close: () => undefined };
+      const event = new self.ExtendableEvent("notificationclick");
+      // Only a real click may focus a window; the worker asks for that last.
+      event.waitUntil = (promise) => void promise.catch(() => undefined);
+      self.dispatchEvent(Object.assign(event, { notification }));
+    });
+    await expect(conversation(page).getByRole("heading", { level: 2 })).toHaveText(
+      "New website for Fjord Hotel",
+    );
+    expect(context.pages()).toHaveLength(1);
+  });
+
+  test("a replaced subscription only refreshes a device the server knows", async ({
+    page,
+    context,
+  }) => {
+    const worker = await ready(page, context);
+    const sent = await worker.evaluate(async () => {
+      const waits = [];
+      const calls = [];
+      const real = self.fetch;
+      self.fetch = async (url, options) => {
+        calls.push({ url, body: JSON.parse(options.body) });
+        return new Response(null, { status: 404 });
+      };
+      let isEnded = false;
+      const event = new self.ExtendableEvent("pushsubscriptionchange");
+      event.waitUntil = (promise) => waits.push(promise);
+      self.dispatchEvent(
+        Object.assign(event, {
+          oldSubscription: { endpoint: "https://push.example/old" },
+          newSubscription: {
+            toJSON: () => ({
+              endpoint: "https://push.example/new",
+              keys: { p256dh: "p", auth: "a" },
+            }),
+            unsubscribe: async () => {
+              isEnded = true;
+            },
+          },
+        }),
+      );
+      await Promise.all(waits);
+      self.fetch = real;
+      return { calls, isEnded };
+    });
+    expect(sent).toMatchObject({
+      calls: [
+        {
+          url: "/api/instance/push/subscriptions",
+          body: {
+            endpoint: "https://push.example/new",
+            old_endpoint: "https://push.example/old",
+            refresh: true,
+          },
+        },
+      ],
+      isEnded: true,
+    });
+  });
+
+  test("offline, the app says so instead of the browser", async ({ page, context }) => {
+    await ready(page, context);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "You're offline" })).toBeVisible();
+    expect(await page.evaluate(() => caches.keys())).toEqual([]);
+    await context.setOffline(false);
+    await page.getByRole("link", { name: "Try again" }).click();
+    await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  });
+
+  test("a click opens its conversation also over the offline page", async ({ page, context }) => {
+    const worker = await ready(page, context);
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "You're offline" })).toBeVisible();
+    await context.setOffline(false);
+    await worker.evaluate((url) => {
+      const event = new self.ExtendableEvent("notificationclick");
+      event.waitUntil = (promise) => void promise.catch(() => undefined);
+      const notification = { data: { url }, close: () => undefined };
+      self.dispatchEvent(Object.assign(event, { notification }));
+    }, message.url);
+    await expect(conversation(page).getByRole("heading", { level: 2 })).toHaveText(
+      "New website for Fjord Hotel",
+    );
+  });
+});
+
+test("a signature is saved again when the server was busy", async ({ page, server }) => {
+  await openInbox(page, "/_/settings/mailboxes");
+  await page.getByRole("button", { name: "Edit fly@kite.example" }).click();
+  await page.getByRole("textbox", { name: "Signature" }).click();
+  await page.keyboard.type("Fly safe");
+  const save = page.getByRole("button", { name: "Save" });
+  await server.mock("fail", { path: "/mailboxes/", method: "PUT", status: 422, times: 1 });
+  await save.click();
+  await expect(page.getByText("The server had a problem")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Signature" })).toContainText("Fly safe");
+  await server.mock("fail", { path: "/mailboxes/", method: "PUT", status: 429, times: 2 });
+  await save.click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+});
+
+test("Compose works from Settings and leads back there", async ({ page }) => {
+  const requests = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  await openInbox(page, "/_/settings/mailboxes");
+  const start = page.getByRole("button", { name: "Compose" });
+  await start.click();
+  const panel = page.getByRole("region", { name: "New message" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("combobox", { name: "To", exact: true })).toBeFocused();
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(page).toHaveURL(/\/_\/settings\/mailboxes$/);
+  await page.keyboard.press("c");
+  await expect(panel).toBeVisible();
+  await expect(page.getByText("Add a mailbox first")).toHaveCount(0);
+  expect(requests.filter((path) => path.includes("/projects/_/"))).toEqual([]);
+});

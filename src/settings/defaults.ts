@@ -46,6 +46,7 @@ export const defaults = {
   "inbox.ses_topic_arns": [],
   "inbox.s3_bucket": "",
   "inbox.s3_prefix": "inbound/",
+  "inbox.s3_keep_days": 0,
   "inbox.s3_region": "",
   "inbox.s3_access_key": "",
   "inbox.s3_secret_key": "",

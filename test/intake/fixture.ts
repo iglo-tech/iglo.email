@@ -22,6 +22,15 @@ const bucket = "example-mail";
 export const prefix = "inbound/";
 export const minute = 60_000;
 
+export function shuffle<T>(events: Array<T>, seed: number) {
+  for (let i = events.length - 1; i > 0; i--) {
+    seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+    const j = Math.floor((seed / 2 ** 32) * (i + 1));
+    [events[i], events[j]] = [events[j]!, events[i]!];
+  }
+  return events;
+}
+
 export function message(id: string, headers = "") {
   return (
     headers +
@@ -40,14 +49,26 @@ async function fakeS3(clock: TestClock) {
   >();
   const calls: Array<string> = [];
   const ranges: Array<string> = [];
+  let onDelete: (() => void) | undefined;
   const errors = new Map<string, string>();
   const stalled = new Map<string, () => void>();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (
+      !req.headers.authorization?.startsWith("AWS4-HMAC-SHA256 ") &&
+      !url.searchParams.has("X-Amz-Signature")
+    ) {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
     const list = url.searchParams.has("list-type");
     const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
     const op = list ? "list" : req.method + " " + key;
     calls.push(op);
+    if (req.method === "DELETE") {
+      onDelete?.();
+    }
     if (req.headers.range) {
       ranges.push(req.headers.range);
     }
@@ -129,6 +150,9 @@ async function fakeS3(clock: TestClock) {
     objects,
     calls,
     ranges,
+    set onDelete(observe: () => void) {
+      onDelete = observe;
+    },
     errors,
     release(op: string) {
       const respond = stalled.get(op);
@@ -160,22 +184,25 @@ async function fakeS3(clock: TestClock) {
 }
 
 export async function fixture(enabled = true) {
+  const provisioned = new TestClock();
   const clock = new TestClock();
+  clock.advance(3 * 1440 * minute);
   const s3 = await fakeS3(clock);
   const sns = network();
   const transports = { inboxEndpoint: s3.endpoint, snsFetch: sns.fetch };
   let live = await openLifecycle(clock, { transports });
   const dataDir = live.dataDir;
   await createProject(live, { slug: "alpha", name: "Alpha", hostname: "alpha.example.com" });
-  const project = (slug = "main") => {
+  const project = (slug = "main", at = clock) => {
     const dir = projectDirectory(dataDir, slug);
     const db = openDatabase(dir);
-    return new InboxStore(db, dir, clock);
+    return new InboxStore(db, dir, at);
   };
-  const main = project();
+  // The receiving addresses predate the aged objects used to exercise sweeps.
+  const main = project("main", provisioned);
   main.saveMailbox({ address: team, catch_all_domain: "example.com" });
   main.db.close();
-  const alpha = project("alpha");
+  const alpha = project("alpha", provisioned);
   alpha.saveMailbox({
     address: other,
     aliases: [{ address: "alias@example.com", display_name: "Alias" }],

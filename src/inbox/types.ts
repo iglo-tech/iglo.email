@@ -203,7 +203,11 @@ export interface ThreadsChanged {
 // Messages: GET /messages/:uuid/{document,quote,raw}, GET /attachments/:uuid,
 // POST /messages/:uuid/resend (answers a Draft)
 
-/** GET /messages/:uuid/quote: sanitized, without remote images, wrapper or attribution line. */
+/**
+ * GET /messages/:uuid/quote: sanitized, without remote images, wrapper or attribution line, and
+ * without `data-quote` and `data-signature`. The app puts it, unchanged, into a last
+ * `<div data-quote="">` of the draft's `html`, which the server keeps, with `colspan` and `rowspan`.
+ */
 export interface Quote {
   readonly html: string;
 }
@@ -346,6 +350,7 @@ export interface InboxSummary {
   /** Pending for at least ten minutes, retried or failed, including missing and unsafe objects. */
   readonly waiting: number;
   readonly unrouted: number;
+  readonly kept: number;
 }
 
 export interface ProjectSummary {
@@ -367,7 +372,8 @@ export interface UnroutedMessage {
   readonly id: number;
   readonly from: Address;
   readonly subject: string;
-  /** Only the recipients no mailbox takes. */
+  readonly reason?: string;
+  /** Recipients without a mailbox or awaiting operator review. */
   readonly recipients: ReadonlyArray<string>;
   readonly received_at: string;
 }

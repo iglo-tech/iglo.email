@@ -122,7 +122,7 @@ export function createPush(options: {
   auth: InstanceAuth;
   settings: InstanceSettingsReader;
   projects: () => Array<RoutedInbox>;
-  counts: () => { waiting: number; unrouted: number };
+  counts: () => { waiting: number; unrouted: number; kept: number };
   transport?: PushTransport | undefined;
   /** How long a request's connection may stay silent, in seconds. */
   idle: (request: Request, seconds: number) => void;

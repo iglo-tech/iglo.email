@@ -1,0 +1,318 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+// From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
+
+import type {
+  Address,
+  Draft,
+  DraftCreate,
+  DraftSend,
+  DraftUpdate,
+  Envelope,
+  ImapImportInput,
+  ImportJob,
+  InboxSummary,
+  Mailbox,
+  MailboxInput,
+  Message,
+  PushKey,
+  PushSubscriptionInput,
+  PushSubscriptionRecord,
+  PushTest,
+  Quote,
+  Attachment,
+  Thread,
+  ThreadPage,
+  ThreadQuery,
+  ThreadsChanged,
+  ThreadsDelete,
+  ThreadsPatch,
+  UnroutedMessage,
+  UnroutedRetry,
+  WaitingMessage,
+} from "@/inbox/types";
+
+const TIMEOUT_MS = 30_000;
+/** Sending waits for the mail server's answer. */
+const SEND_TIMEOUT_MS = 120_000;
+
+/** `status` 0: no answer at all, so the request may or may not have been carried out. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export const isOffline = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 0;
+export const hasStatus = (error: unknown, status: number): boolean =>
+  error instanceof ApiError && error.status === status;
+
+export function errorText(error: unknown): string {
+  return error instanceof ApiError ? error.message : "Something went wrong. Please try again.";
+}
+
+const signedOutListeners = new Set<() => void>();
+
+/** Calls `listener` when the server says the session has ended. */
+export function onSignedOut(listener: () => void): () => void {
+  signedOutListeners.add(listener);
+  return () => signedOutListeners.delete(listener);
+}
+
+function csrfToken(): string {
+  const value = document.cookie
+    .split("; ")
+    .find((item) => item.startsWith("instance_csrf="))
+    ?.slice("instance_csrf=".length);
+  return decodeURIComponent(value ?? "");
+}
+
+function failure(status: number, body: string): ApiError {
+  if (status === 401) {
+    for (const listener of signedOutListeners) {
+      listener();
+    }
+    return new ApiError(status, "You've been signed out.");
+  }
+  let message = "";
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (typeof parsed === "object" && parsed !== null && "message" in parsed) {
+      message = String(parsed.message);
+    }
+  } catch {
+    // A proxy's own error page: the status says enough.
+  }
+  return new ApiError(
+    status,
+    message ||
+      (status >= 500 ? "The server had a problem. Please try again." : "That didn't work."),
+  );
+}
+
+const offline = () =>
+  new ApiError(0, "No connection to the server. Check your internet and try again.");
+
+async function send(url: string, options: RequestInit, timeout: number): Promise<Response> {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  setTimeout(stop, timeout);
+  options.signal?.addEventListener("abort", stop);
+  if (options.signal?.aborted) {
+    stop();
+  }
+  let response: Response;
+  try {
+    response = await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (options.signal?.aborted) {
+      throw error;
+    }
+    throw offline();
+  }
+  if (!response.ok) {
+    throw failure(response.status, await response.text().catch(() => ""));
+  }
+  return response;
+}
+
+type RequestBody =
+  | DraftCreate
+  | DraftSend
+  | DraftUpdate
+  | ImapImportInput
+  | MailboxInput
+  | PushSubscriptionInput
+  | ThreadsDelete
+  | ThreadsPatch;
+
+function requestHeaders(method: string, hasBody: boolean): Headers {
+  const headers = new Headers();
+  if (hasBody) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (method !== "GET") {
+    headers.set("X-CSRF-Token", csrfToken());
+  }
+  return headers;
+}
+
+async function request<T>(
+  method: string,
+  url: string,
+  body?: RequestBody,
+  options: { signal?: AbortSignal; timeout?: number } = {},
+): Promise<T> {
+  const response = await send(
+    url,
+    {
+      method,
+      headers: requestHeaders(method, body !== undefined),
+      body: body && JSON.stringify(body),
+      signal: options.signal,
+    },
+    options.timeout ?? TIMEOUT_MS,
+  );
+  if (response.status === 204) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- 204 is typed void by its callers
+    return undefined as T;
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-assignment -- our own API's envelope, typed by src/inbox/types.ts
+  const answer: Envelope<T> = await response.json();
+  return answer.data;
+}
+
+const BUSY_MS = [500, 1500];
+
+/** Saves text the server has to clean first. With no room for that it answers 429 and stores nothing. */
+async function saveText<T>(method: "POST" | "PUT", url: string, body: RequestBody): Promise<T> {
+  for (const wait of BUSY_MS) {
+    try {
+      return await request<T>(method, url, body);
+    } catch (error) {
+      if (!hasStatus(error, 429)) {
+        throw error;
+      }
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, wait);
+    });
+    if (!navigator.onLine) {
+      throw offline();
+    }
+  }
+  return request<T>(method, url, body);
+}
+
+const get = <T>(url: string, signal?: AbortSignal) =>
+  request<T>("GET", url, undefined, signal ? { signal } : {});
+const project = (slug: string) => `/api/instance/inbox/projects/${encodeURIComponent(slug)}`;
+
+function query(values: Record<string, string | number | undefined>): string {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) {
+    if (value !== undefined && value !== "") {
+      params.set(name, String(value));
+    }
+  }
+  return params.size > 0 ? `?${params}` : "";
+}
+
+/** Uploads with progress, which `fetch` can't report. Repeated with the same `id`, it stores nothing twice. */
+function upload(
+  slug: string,
+  draft: string,
+  id: string,
+  file: File,
+  onProgress: (fraction: number) => void,
+  signal: AbortSignal,
+): Promise<Attachment> {
+  return new Promise((resolve, reject) => {
+    const call = new XMLHttpRequest();
+    call.open("PUT", `${project(slug)}/drafts/${draft}/attachments/${id}`);
+    call.setRequestHeader("X-CSRF-Token", csrfToken());
+    call.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) {
+        onProgress(event.loaded / event.total);
+      }
+    });
+    call.addEventListener("load", () => {
+      if (call.status >= 200 && call.status < 300) {
+        // oxlint-disable-next-line typescript/no-unsafe-assignment -- our own API's envelope, typed by src/inbox/types.ts
+        const answer: Envelope<Attachment> = JSON.parse(call.responseText);
+        resolve(answer.data);
+      } else {
+        reject(failure(call.status, call.responseText));
+      }
+    });
+    call.addEventListener("error", () => reject(offline()));
+    call.addEventListener("abort", () => reject(new ApiError(0, "Cancelled")));
+    signal.addEventListener("abort", () => call.abort());
+    const form = new FormData();
+    form.set("file", file);
+    call.send(form);
+  });
+}
+
+export const api = {
+  summary: (signal?: AbortSignal) => get<InboxSummary>("/api/instance/inbox/summary", signal),
+  unrouted: () => get<Array<UnroutedMessage>>("/api/instance/inbox/unrouted"),
+  retryUnrouted: (id: number) =>
+    request<UnroutedRetry>("POST", `/api/instance/inbox/unrouted/${id}`),
+  discardUnrouted: (id: number) =>
+    request<undefined>("DELETE", `/api/instance/inbox/unrouted/${id}`),
+
+  waiting: () => get<Array<WaitingMessage>>("/api/instance/inbox/waiting"),
+  dismissWaiting: (id: number) => request<undefined>("DELETE", `/api/instance/inbox/waiting/${id}`),
+
+  mailboxes: (slug: string) => get<Array<Mailbox>>(`${project(slug)}/mailboxes`),
+  createMailbox: (slug: string, input: MailboxInput) =>
+    saveText<Mailbox>("POST", `${project(slug)}/mailboxes`, input),
+  updateMailbox: (slug: string, uuid: string, input: MailboxInput) =>
+    saveText<Mailbox>("PUT", `${project(slug)}/mailboxes/${uuid}`, input),
+  deleteMailbox: (slug: string, uuid: string, withMail: boolean) =>
+    request<undefined>(
+      "DELETE",
+      `${project(slug)}/mailboxes/${uuid}${withMail ? "?delete_mail=true" : ""}`,
+    ),
+
+  threads: (slug: string, input: ThreadQuery, signal?: AbortSignal) =>
+    get<ThreadPage>(`${project(slug)}/threads${query({ ...input })}`, signal),
+  thread: (slug: string, uuid: string, signal?: AbortSignal) =>
+    get<Thread>(`${project(slug)}/threads/${uuid}`, signal),
+  patchThreads: (slug: string, patch: ThreadsPatch) =>
+    request<ThreadsChanged>("PATCH", `${project(slug)}/threads`, patch),
+  deleteThreads: (slug: string, uuids: ReadonlyArray<string>) =>
+    request<ThreadsChanged>("DELETE", `${project(slug)}/threads`, { uuids }),
+
+  documentUrl: (slug: string, message: string, images: boolean) =>
+    `${project(slug)}/messages/${message}/document${images ? "?images=1" : ""}`,
+  rawUrl: (slug: string, message: string) => `${project(slug)}/messages/${message}/raw`,
+  raw: async (slug: string, message: string, signal?: AbortSignal) =>
+    send(`${project(slug)}/messages/${message}/raw`, signal ? { signal } : {}, TIMEOUT_MS),
+  attachmentUrl: (slug: string, attachment: string) => `${project(slug)}/attachments/${attachment}`,
+  quote: (slug: string, message: string) =>
+    get<Quote>(`${project(slug)}/messages/${message}/quote`),
+  resend: (slug: string, message: string) =>
+    request<Draft>("POST", `${project(slug)}/messages/${message}/resend`),
+
+  draft: (slug: string, uuid: string) => get<Draft>(`${project(slug)}/drafts/${uuid}`),
+  createDraft: (slug: string, input: DraftCreate) =>
+    saveText<Draft>("POST", `${project(slug)}/drafts`, input),
+  updateDraft: (slug: string, uuid: string, input: DraftUpdate) =>
+    saveText<Draft>("PUT", `${project(slug)}/drafts/${uuid}`, input),
+  deleteDraft: (slug: string, uuid: string, seen: DraftSend) =>
+    request<undefined>("DELETE", `${project(slug)}/drafts/${uuid}`, seen),
+  upload,
+  removeAttachment: (slug: string, draft: string, attachment: string) =>
+    request<undefined>("DELETE", `${project(slug)}/drafts/${draft}/attachments/${attachment}`),
+  sendDraft: (slug: string, uuid: string, seen: DraftSend) =>
+    request<Message>("POST", `${project(slug)}/drafts/${uuid}/send`, seen, {
+      timeout: SEND_TIMEOUT_MS,
+    }),
+  contacts: (slug: string, q: string, mailbox: string, signal?: AbortSignal) =>
+    get<Array<Address>>(`${project(slug)}/contacts${query({ q, mailbox, limit: 8 })}`, signal),
+
+  startImport: (slug: string, input: ImapImportInput) =>
+    request<ImportJob>("POST", `${project(slug)}/import/imap`, input),
+  importJobs: (slug: string) => get<Array<ImportJob>>(`${project(slug)}/import/jobs`),
+  cancelImport: (slug: string, uuid: string) =>
+    request<ImportJob>("DELETE", `${project(slug)}/import/jobs/${uuid}`),
+
+  signOut: () => request<boolean>("POST", "/api/instance/logout"),
+
+  pushKey: () => get<PushKey>("/api/instance/push/key"),
+  pushDevices: () => get<Array<PushSubscriptionRecord>>("/api/instance/push/subscriptions"),
+  savePush: (input: PushSubscriptionInput) =>
+    request<PushSubscriptionRecord>("POST", "/api/instance/push/subscriptions", input),
+  deletePush: (uuid: string) =>
+    request<undefined>("DELETE", `/api/instance/push/subscriptions/${uuid}`),
+  testPush: (uuid: string) =>
+    request<PushTest>("POST", `/api/instance/push/subscriptions/${uuid}/test`),
+};

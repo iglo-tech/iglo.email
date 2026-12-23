@@ -14,6 +14,15 @@ export function plain(value: string) {
 export function normalize(value: string) {
   return plain(value).toLowerCase();
 }
+export function untag(address: string) {
+  const value = normalize(address);
+  if (value.includes('"')) {
+    return value;
+  }
+  const plus = value.indexOf("+");
+  const at = value.indexOf("@", plus + 1);
+  return plus >= 0 && at >= 0 ? value.slice(0, plus) + value.slice(at) : value;
+}
 export function routingAddress(value: string) {
   // Only an @ outside quoted words separates the local part from the domain.
   const quoted =
