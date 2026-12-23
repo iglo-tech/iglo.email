@@ -205,7 +205,8 @@ export function useShortcuts(): void {
       event.ctrlKey ||
       event.altKey ||
       isTyping() ||
-      isCovered()
+      isCovered() ||
+      useUI.getState().signOut !== "no"
     ) {
       return;
     }

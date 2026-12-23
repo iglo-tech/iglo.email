@@ -487,3 +487,34 @@ test.describe("on a phone", () => {
     await expect(row(page, "Issue 48")).toBeVisible();
   });
 });
+
+test("an undo gives the keyboard the conversation it brings back", async ({ page }) => {
+  await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await page.keyboard.press("e");
+  await expect(row(page, "Issue 48")).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
+  // The notice is gone, and the focus didn't go with it.
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await conversation(page).getByRole("button", { name: "Archive" }).click();
+  const title = conversation(page).getByRole("heading", { level: 2 });
+  await expect(title).not.toHaveText(/Issue 48/);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
+  await expect(title).not.toHaveText(/Issue 48/);
+});
+
+test("an address with an unknown project says so and leads back", async ({ page }) => {
+  await openInbox(page, "/nosuch/inbox");
+  await expect(page.getByRole("alert")).toContainText("There is no such project");
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Show all projects" }).click();
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+});

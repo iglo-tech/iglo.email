@@ -16,7 +16,7 @@ import { IconButton } from "@/web/inbox/components/IconButton";
 import { RecipientInput } from "@/web/inbox/components/RecipientInput";
 import type { RecipientField } from "@/web/inbox/components/RecipientInput";
 import { emailHtml, FormattingToolbar, useRichText } from "@/web/inbox/components/RichText";
-import { labelFiles, namedFiles } from "@/web/inbox/lib/files";
+import { labelFiles, namedFiles, TOO_BIG } from "@/web/inbox/lib/files";
 import { isAddress } from "@/web/inbox/lib/addresses";
 import { api } from "@/web/inbox/lib/api";
 import { canonicalHtml, splitQuote, textOf } from "@/web/inbox/lib/html";
@@ -680,6 +680,9 @@ function ComposerForm({
     );
   const absent = titlesOf("failed");
   const unknown = titlesOf("unknown");
+  const areTooBig = missing.every(
+    ({ status, reason }) => status === "unknown" || reason === TOO_BIG,
+  );
   // Files that look exactly the same leave the decision to the buttons beside them.
   const isLookalike = missing.some((file) => !labels.get(file.id)?.isUnique);
   const shownProblem = problem || state.error || (state.save === "refused" ? state.saveError : "");
@@ -813,9 +816,14 @@ function ComposerForm({
                   }
                   description={
                     <div>
-                      {absent.length === 1 &&
+                      {areTooBig &&
+                        absent.length > 0 &&
+                        `Attachments can be 25 MB together, so ${absent.join(", ")} ${absent.length === 1 ? "isn't" : "aren't"} attached. ${isLookalike ? `Remove ${absent.length === 1 ? "it" : "them"} below` : `Send without ${absent.length === 1 ? "it" : "them"}`}, or attach something smaller. `}
+                      {!areTooBig &&
+                        absent.length === 1 &&
                         `${absent.join("")} isn't attached. Attach it again below, or ${isLookalike ? "remove it there" : "send without it"}. `}
-                      {absent.length > 1 &&
+                      {!areTooBig &&
+                        absent.length > 1 &&
                         `These aren't attached: ${absent.join(", ")}. Attach them again below, or ${isLookalike ? "remove them there" : "send without them"}. `}
                       {unknown.length > 0 &&
                         `The upload got no answer${absent.length > 0 || unknown.length > 1 ? `: ${unknown.join(", ")}` : ""}. We're checking whether the server has it.`}

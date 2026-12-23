@@ -2451,3 +2451,65 @@ test("without a way to hear from other tabs a waiting send asks about a retried 
     { status: "sent", files: ["two.zip"] },
   ]);
 });
+
+test("a file that is too big says so after a change of project and a useless retry", async ({
+  page,
+}) => {
+  const panel = await opens["a new message"](page);
+  await picker(panel).setInputFiles(big("film.zip", 26));
+  const notice = panel.getByRole("group", { name: "What needs your attention" });
+  await expect(notice).toContainText("Attachments can be 25 MB together, so film.zip isn't");
+  await expect(notice).not.toContainText("Attach it again below");
+  await panel.getByRole("button", { name: "Try film.zip again" }).click();
+  await expect(notice).toContainText("film.zip is still too big.");
+  await panel.getByRole("combobox", { name: "From" }).click();
+  await page
+    .getByRole("option", { name: /northwind/ })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/compose=northwind/);
+  await expect(files(panel)).toContainText("Too big");
+  await expect(notice).toContainText("Attachments can be 25 MB together, so film.zip isn't");
+  await panel.getByRole("button", { name: "Remove film.zip" }).click();
+  await expect(files(panel)).toHaveCount(0);
+  await expect(notice).toHaveCount(0);
+});
+
+test("a draft that waits for its first save elsewhere isn't called deleted", async ({
+  page,
+  context,
+}) => {
+  const panel = await opens["a new message"](page);
+  const tab = await context.newPage();
+  await tab.goto(page.url());
+  await expect(tab.getByText("isn't saved yet. Go on writing there.")).toBeVisible();
+  await expect(tab.getByText("no longer here")).toHaveCount(0);
+  await subject(panel).fill("Written here");
+  await saved(panel);
+  await tab.getByRole("button", { name: "Try again" }).click();
+  await expect(subject(composer(tab))).toHaveValue("Written here");
+});
+
+test("a send says which file another window removed", async ({ page, context }) => {
+  const panel = await startMessage(page, "Two files");
+  await saved(panel);
+  await picker(panel).setInputFiles([
+    { ...oneFile[0], name: "one.txt" },
+    { ...oneFile[0], name: "two.txt" },
+  ]);
+  await expect(attached(panel)).toHaveCount(2);
+  const tab = await context.newPage();
+  await tab.goto(page.url());
+  const there = composer(tab);
+  await expect(attached(there)).toHaveCount(2);
+  // The click on Send counts for what was on the screen, and the removal comes right after it.
+  const save = await hold(page, "**/drafts/*", withMethod("PUT"));
+  await subject(panel).fill("Two files now");
+  await save.isAsked;
+  await send(panel);
+  await there.getByRole("button", { name: "Remove two.txt" }).click();
+  await expect(files(there)).toHaveCount(1);
+  save.release();
+  await expect(panel.getByText("Removed in another window: two.txt.")).toBeVisible();
+  await expect(panel.getByText("No longer attached")).toHaveCount(0);
+});

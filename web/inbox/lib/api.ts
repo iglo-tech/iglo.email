@@ -89,6 +89,10 @@ function failure(status: number, body: string): ApiError {
   } catch {
     // A proxy's own error page: the status says enough.
   }
+  // Every address of the inbox answers like this while receiving is off.
+  if (status === 404 && message === "404 unknown endpoint") {
+    message = "The server doesn't know this. Receiving mail may have been turned off.";
+  }
   return new ApiError(
     status,
     message ||

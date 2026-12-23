@@ -4,6 +4,7 @@
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { FrameMessage } from "@/inbox/types";
 
 const MAX_HEIGHT = 50_000;
@@ -22,13 +23,26 @@ export function frameHeight(data: unknown): number | null {
     : null;
 }
 
+const isBlankFrame = (data: unknown): boolean =>
+  typeof data === "object" && data !== null && "blank" in data && data.blank === true;
+
 /**
  * A message in a document of its own, without our origin: `sandbox` has no `allow-same-origin`, and
  * the server's policy lets only its height script run (docs/design/16-inbox.md, section 9).
  */
-export function EmailFrame({ url, title }: { readonly url: string; readonly title: string }) {
+export function EmailFrame({
+  url,
+  title,
+  whenBlank,
+}: {
+  readonly url: string;
+  readonly title: string;
+  /** Said once the document has loaded and shows nothing. */
+  readonly whenBlank: ReactNode;
+}) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number | null>(null);
+  const [isBlank, setBlank] = useState(false);
 
   useEffect(() => {
     const listen = (event: MessageEvent) => {
@@ -38,6 +52,7 @@ export function EmailFrame({ url, title }: { readonly url: string; readonly titl
           : null;
       if (next !== null) {
         setHeight(next);
+        setBlank(isBlankFrame(event.data));
       }
     };
     window.addEventListener("message", listen);
@@ -52,6 +67,7 @@ export function EmailFrame({ url, title }: { readonly url: string; readonly titl
     return () => clearTimeout(timer);
   }, [height]);
 
+  const notice = isBlank && whenBlank;
   return (
     <div className="relative">
       {height === null && (
@@ -71,9 +87,11 @@ export function EmailFrame({ url, title }: { readonly url: string; readonly titl
         style={{
           height: height ?? 96,
           colorScheme: "light dark",
-          visibility: height === null ? "hidden" : "visible",
+          // Fixed content can still show in the strip that a dark page's padding leaves.
+          visibility: height === null || notice ? "hidden" : "visible",
         }}
       />
+      {notice}
     </div>
   );
 }

@@ -83,6 +83,7 @@ test("a full address is taken as typed, whatever is suggested", async ({ page })
   const panel = composer(page);
   const to = panel.getByRole("combobox", { name: "To" });
   const chip = panel.getByRole("button", { name: /^Remove / });
+  const suggested = page.getByRole("option", { name: /nora@fjordhotel\.example/ });
   const takes = [
     () => page.keyboard.press("Enter"),
     () => page.keyboard.press("Tab"),
@@ -92,14 +93,17 @@ test("a full address is taken as typed, whatever is suggested", async ({ page })
   for (const take of takes) {
     // Also the start of a known address, which is therefore suggested.
     await to.pressSequentially("nora@fjordhotel.ex");
-    await expect(page.getByRole("option", { name: /nora@fjordhotel\.example/ })).toBeVisible();
+    await expect(suggested).toBeVisible();
+    await expect(to).toHaveAttribute("aria-expanded", "true");
     await take();
     await expect(chip).toHaveAccessibleName("Remove nora@fjordhotel.ex");
     await chip.click();
   }
   // Going to the suggestion with the arrows is choosing it.
   await to.pressSequentially("nora@fjordhotel.ex");
-  await expect(page.getByRole("option", { name: /nora@fjordhotel\.example/ })).toBeVisible();
+  await expect(suggested).toBeVisible();
+  // Those for the text before the last letter show too, but can't be chosen.
+  await expect(to).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(chip).toHaveAccessibleName("Remove Nora Lindqvist");
@@ -671,4 +675,57 @@ test("a sent message shows every problem its recipients had", async ({ page, ser
   const detail = conversation(page).getByText(lines[0]);
   expect(await detail.evaluate((element) => element.innerText)).toBe(lines.join("\n"));
   await expect(page.getByRole("button", { name: "Send again" })).toHaveCount(0);
+});
+
+test("closing the composer gives the keyboard back", async ({ page }) => {
+  await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await page.keyboard.press("c");
+  await expect(composer(page)).toBeVisible();
+  await expect(composer(page).getByRole("combobox", { name: "To" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(composer(page)).toHaveCount(0);
+  await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
+
+  const compose = page.getByRole("button", { name: "Compose" });
+  await compose.click();
+  await composer(page).getByRole("button", { name: "Close and keep the draft" }).click();
+  await expect(composer(page)).toHaveCount(0);
+  await expect(compose).toBeFocused();
+});
+
+test("a reply that is sent or closed leaves the keyboard at the answers", async ({ page }) => {
+  const answers = conversation(page).getByRole("group", { name: "Answer" });
+  const panel = await opens["a reply"](page);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(answers.last()).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(answers.last().getByRole("button", { name: "Reply", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("textbox", { name: "Message" })).toBeFocused();
+  await page.keyboard.type("See you there");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByText("Message sent")).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(answers.last()).toBeFocused();
+});
+
+test("a message refused for its only recipient gives the reason once", async ({ page, server }) => {
+  const reason = "550 no such user";
+  await server.mock("nextSends", [
+    {
+      status: "failed",
+      detail: `The mail server refused the message: ${reason}`,
+      refused: [{ address: "ida@fjord.example", reason }],
+    },
+  ]);
+  const panel = await startMessage(page, "Refused");
+  await panel.getByRole("button", { name: "Send" }).click();
+  const notice = conversation(page).getByText(`ida@fjord.example: ${reason}`);
+  await expect(conversation(page).getByText("This message wasn't sent")).toBeVisible();
+  await expect(notice).toHaveText(`ida@fjord.example: ${reason}`);
+  await expect(conversation(page).getByText("refused the message")).toHaveCount(0);
 });
