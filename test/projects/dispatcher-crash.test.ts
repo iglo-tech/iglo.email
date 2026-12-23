@@ -35,8 +35,10 @@ const RATE = 1;
  * Each test starts the executable twice and logs in to every project twice: 7 s of CPU time, 11 s
  * on an idle 12-thread host and over 30 s on a loaded one. A wait fails when nothing moves.
  */
-const LIMIT_MS = 180_000;
+const LIMIT_MS = 300_000;
 const STALL_MS = 20_000;
+/** The 20 logins at once each check a password at its production cost. */
+const ANSWER_MS = 60_000;
 /** Granted, claimed and not started at most: the horizon's slots at RATE. */
 const HORIZON_SLOTS = 2 * RATE;
 const hosts = Array.from({ length: PROJECTS }, (_, i) =>
@@ -70,9 +72,9 @@ beforeAll(async () => {
   );
   const first = await startInstance(prepared.executable, template, admin);
   try {
-    const instance = await instanceClient(`http://127.0.0.1:${first.port}`, admin);
-    await instance.useSink(sink.port, { max_conns: 2 });
-    await instance.put("messaging.max_send_rate", RATE);
+    const instance = await instanceSettings(first.port);
+    await answered("sink settings", () => instance.useSink(sink.port, { max_conns: 2 }));
+    await answered("send rate", () => instance.put("messaging.max_send_rate", RATE));
     await addReaders(first.port);
   } catch (error) {
     await first.stop();
@@ -89,29 +91,49 @@ afterAll(async () => {
   await prepared?.cleanup();
 });
 
-async function json<T>(response: Response, what: string): Promise<T> {
-  if (response.status !== 200) {
-    throw new Error(`${what}: ${response.status} ${await response.text()}`);
-  }
-  return (await readJson<{ data: T }>(response)).data;
+const answerLimit = () => AbortSignal.timeout(ANSWER_MS);
+
+/** The result of `ask`, or an error that names it: one that failed, or one whose limit expired. */
+async function answered<T>(what: string, ask: () => Promise<T>): Promise<T> {
+  return ask().catch((error: unknown) => {
+    const late = error instanceof DOMException && error.name === "TimeoutError";
+    throw new Error(`${what}: ${late ? `no answer within ${ANSWER_MS} ms` : String(error)}`, {
+      cause: error,
+    });
+  });
 }
 
-/** A project call under an admin session on its host. */
-async function call(port: number, host: string, session: Session, path: string, body?: unknown) {
-  return request(port, host, path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: sessionHeaders(session),
-    signal: AbortSignal.timeout(STALL_MS),
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }).catch((error: unknown) => {
-    throw new Error(`${path} on ${host}: no answer within ${STALL_MS} ms`, { cause: error });
+/** The data a project call under an admin session on its host answers. */
+async function call<T>(port: number, host: string, session: Session, path: string, body?: unknown) {
+  return answered(`${path} on ${host}`, async () => {
+    const response = await request(port, host, path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: sessionHeaders(session),
+      signal: answerLimit(),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (response.status !== 200) {
+      throw new Error(`${response.status} ${await response.text()}`);
+    }
+    return (await readJson<{ data: T }>(response)).data;
   });
 }
 
 /** One admin session on each project's host. */
 async function logInAll(port: number) {
-  const sessions = await Promise.all(hosts.map((host) => logIn(port, host, admin)));
+  const sessions = await Promise.all(
+    hosts.map((host) =>
+      answered(`login on ${host}`, () => logIn(port, host, admin, answerLimit())),
+    ),
+  );
   return new Map(hosts.map((host, p) => [host, must(sessions[p], `session on ${host}`)]));
+}
+
+/** The instance settings under the admin's session. */
+function instanceSettings(port: number) {
+  return answered("instance login", () =>
+    instanceClient(`http://127.0.0.1:${port}`, admin, {}, answerLimit),
+  );
 }
 
 /** In each project, a list of ROWS confirmed readers. */
@@ -120,28 +142,22 @@ async function addReaders(port: number) {
   await Promise.all(
     hosts.map(async (host, p) => {
       const session = must(sessions.get(host), `session on ${host}`);
-      const list = await json<{ id: number }>(
-        await call(port, host, session, "/api/lists", {
-          name: "crash",
-          type: "public",
-          optin: "single",
-        }),
-        `list on ${host}`,
-      );
+      const list = await call<{ id: number }>(port, host, session, "/api/lists", {
+        name: "crash",
+        type: "public",
+        optin: "single",
+      });
       lists.set(host, list.id);
       const all = emails(p);
       for (let start = 0; start < ROWS; start += 10) {
         await Promise.all(
           all.slice(start, start + 10).map(async (email) =>
-            json(
-              await call(port, host, session, "/api/subscribers", {
-                email,
-                name: "Reader",
-                lists: [list.id],
-                preconfirm_subscriptions: true,
-              }),
-              `subscriber on ${host}`,
-            ),
+            call(port, host, session, "/api/subscribers", {
+              email,
+              name: "Reader",
+              lists: [list.id],
+              preconfirm_subscriptions: true,
+            }),
           ),
         );
       }
@@ -154,21 +170,20 @@ async function queueMarketing(port: number, sessions: Map<string, Session>) {
   await Promise.all(
     hosts.map(async (host, p) => {
       const session = must(sessions.get(host), `session on ${host}`);
-      const templates = await json<Array<{ id: number; type: string }>>(
-        await call(port, host, session, "/api/templates"),
-        `templates on ${host}`,
+      const templates = await call<Array<{ id: number; type: string }>>(
+        port,
+        host,
+        session,
+        "/api/templates",
       );
       const template = templates.find((item) => item.type === "tx");
-      await json(
-        await call(port, host, session, "/api/tx", {
-          subscriber_emails: emails(p),
-          template_id: template?.id,
-          kind: "marketing",
-          list_id: lists.get(host),
-          async: true,
-        }),
-        `tx on ${host}`,
-      );
+      await call(port, host, session, "/api/tx", {
+        subscriber_emails: emails(p),
+        template_id: template?.id,
+        kind: "marketing",
+        list_id: lists.get(host),
+        async: true,
+      });
     }),
   );
 }
@@ -178,9 +193,9 @@ async function rows(port: number, sessions: Map<string, Session>) {
   const all: Array<{ to_email: string; status: string }> = [];
   for (const host of hosts) {
     const session = must(sessions.get(host), `session on ${host}`);
-    const page = await json<{
+    const page = await call<{
       results: Array<{ to_email: string; status: string }>;
-    }>(await call(port, host, session, "/api/sends?per_page=100"), `sends on ${host}`);
+    }>(port, host, session, "/api/sends?per_page=100");
     all.push(...page.results);
   }
   return all;
@@ -191,19 +206,24 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   await cp(template, dataDir, { recursive: true });
   const first = await startInstance(prepared.executable, dataDir, admin);
   const before = sink.messages.length;
-  await queueMarketing(first.port, await logInAll(first.port));
-  // Stopped mid-wait: a few messages are out, and most of the 600 rows still wait for a slot.
-  await untilState(() => sink.messages.length >= before + 3, {
-    label: "the first sends",
-    progress: () => String(sink.messages.length),
-    stallMs: STALL_MS,
-  });
-  if (signal === "SIGKILL") {
-    first.child.kill("SIGKILL");
-    await first.child.exited;
-  } else {
-    // A stop cut short by SIGKILL would be the other test.
-    expect(await stopChild(first.child, "SIGTERM", STALL_MS)).toBe(0);
+  try {
+    await queueMarketing(first.port, await logInAll(first.port));
+    // Stopped mid-wait: a few messages are out, and most of the 600 rows still wait for a slot.
+    await untilState(() => sink.messages.length >= before + 3, {
+      label: "the first sends",
+      progress: () => String(sink.messages.length),
+      stallMs: STALL_MS,
+    });
+    if (signal === "SIGKILL") {
+      first.child.kill("SIGKILL");
+      await first.child.exited;
+    } else {
+      // A stop cut short by SIGKILL would be the other test.
+      expect(await stopChild(first.child, "SIGTERM", STALL_MS)).toBe(0);
+    }
+  } catch (error) {
+    await first.stop();
+    throw error;
   }
   const receivedBefore = new Set(sink.messages.slice(before).map((m) => m.to[0]));
 
@@ -215,8 +235,8 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     const unknown = recovered.filter((row) => row.status === "unknown");
     // Unknown and never received: claimed, and not started, when the process stopped.
     const neverStarted = unknown.filter((row) => !receivedBefore.has(row.to_email));
-    const lifted = await instanceClient(`http://127.0.0.1:${second.port}`, admin);
-    await lifted.put("messaging.max_send_rate", 0);
+    const lifted = await instanceSettings(second.port);
+    await answered("send rate", () => lifted.put("messaging.max_send_rate", 0));
     const expected = PROJECTS * ROWS - unknown.length;
     await untilState(
       async () =>

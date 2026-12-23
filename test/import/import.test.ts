@@ -13,14 +13,57 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { provisionApiUser } from "@/test/contract/owned";
-import { portZeroRootUrl, readyOnPortZero } from "@/test/serve-port";
+import { childCpuMs } from "@/test/cpu-time";
+import { cpuProgress, portZeroRootUrl, readyOnPortZero } from "@/test/serve-port";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 
-// A 30 s stall fails by name before this timeout, not after a single-file run's 5 s default. A
-// file-level setDefaultTimeout overrides `bun run test`'s --timeout too, so this file gets 40 s
-// there as well (B118e).
-setDefaultTimeout(40_000);
+// A stall fails by name before this timeout, not after a single-file run's 5 s default. A file-level
+// setDefaultTimeout overrides `bun run test`'s --timeout too, so this file gets 180 s there as well
+// (B118e).
+setDefaultTimeout(180_000);
+
+/**
+ * The server's CPU time until the first rows count. It checks the whole file before it stores a row,
+ * and `imported` stays 0 meanwhile: 2.7 s of CPU time for 30,000 rows, which a busy host can stretch to
+ * any length.
+ */
+const FIRST_ROWS_CPU_MS = 10_000;
+/** Real time in which a server that hangs uses no CPU time and answers nothing. */
+const HANG_MS = 30_000;
+
+/** Waits until `rows` rows are imported. */
+async function rowsImported(
+  pid: number,
+  status: () => Promise<{ imported: number }>,
+  rows: number,
+): Promise<void> {
+  const label = `${rows} rows imported`;
+  const before = childCpuMs(pid);
+  let imported = 0;
+  let asked: Promise<void> | undefined;
+  await untilState(
+    async () => {
+      asked ??= status().then((answer) => {
+        ({ imported } = answer);
+        asked = undefined;
+      });
+      // A server that hangs leaves the question open; the wait goes on and sees no progress.
+      await Promise.race([asked, Bun.sleep(1000)]);
+      const used = childCpuMs(pid) - before;
+      if (imported < rows && used > FIRST_ROWS_CPU_MS) {
+        throw new Error(`${label}: only ${imported} after ${used} ms of the server's CPU time`);
+      }
+      return imported >= rows;
+    },
+    {
+      label,
+      progress: () => `${imported} rows, CPU ${cpuProgress(pid)}`,
+      stallMs: HANG_MS,
+      intervalMs: 1,
+    },
+  );
+}
 
 const subscribe = (lists: number) => ({ mode: "subscribe", delim: ",", lists: [lists] });
 const running = async (dataDir: string) => {
@@ -28,13 +71,7 @@ const running = async (dataDir: string) => {
   const c = await client(origin);
   const lists = await c.list("lifecycle");
   expect((await c.post(subscribe(lists), rows("life", 30_000))).status).toBe(200);
-  let imported = 0;
-  await untilState(async () => (imported = (await c.status()).imported) >= 100, {
-    label: "100 rows imported",
-    progress: () => String(imported),
-    stallMs: 10_000,
-    intervalMs: 1,
-  });
+  await rowsImported(child.pid, c.status, 100);
   return { child, c };
 };
 
@@ -184,6 +221,7 @@ afterAll(async () => {
 describe("one server", () => {
   let c: Awaited<ReturnType<typeof client>>;
   let origin: string;
+  let pid: number;
   let dataDir: string;
   let lists: number;
   const subscribe = (extra: Record<string, unknown> = {}) => ({
@@ -204,7 +242,9 @@ describe("one server", () => {
   };
   beforeAll(async () => {
     dataDir = temporary();
-    ({ origin } = await serve(dataDir));
+    const served = await serve(dataDir);
+    ({ origin } = served);
+    ({ pid } = served.child);
     c = await client(origin);
     lists = await c.list("import-tests");
   });
@@ -568,13 +608,7 @@ describe("one server", () => {
   test("a stop lands between batches: the count and the rows agree", async () => {
     const before = await c.subscribers();
     expect((await c.post(subscribe(), rows("between", 20_000))).status).toBe(200);
-    let imported = 0;
-    await untilState(async () => (imported = (await c.status()).imported) >= 300, {
-      label: "300 rows imported",
-      progress: () => String(imported),
-      stallMs: 10_000,
-      intervalMs: 1,
-    });
+    await rowsImported(pid, c.status, 300);
     await c.call("/api/import/subscribers", "DELETE");
     const done = await c.settled();
     expect(done.status).toBe("finished");

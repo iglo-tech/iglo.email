@@ -42,15 +42,21 @@ export interface InstanceClient {
   useSink(port: number, extra?: Record<string, unknown>): Promise<void>;
 }
 
-/** Logs in to the instance at `origin` with the admin account and returns a client for it. */
+/**
+ * Logs in to the instance at `origin` with the admin account and returns a client for it. `limit`
+ * gives each request its own signal.
+ */
 export async function instanceClient(
   origin: string,
   admin: AdminCredentials,
   headers: Record<string, string> = {},
+  limit?: () => AbortSignal,
 ): Promise<InstanceClient> {
-  const page = await fetch(`${origin}/admin/instance/login`, { headers });
+  const ask = (path: string, init: RequestInit) =>
+    fetch(`${origin}${path}`, { ...init, ...(limit ? { signal: limit() } : {}) });
+  const page = await ask("/admin/instance/login", { headers });
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-  const login = await fetch(`${origin}/admin/instance/login`, {
+  const login = await ask("/admin/instance/login", {
     method: "POST",
     redirect: "manual",
     headers: {
@@ -73,7 +79,7 @@ export async function instanceClient(
   }
   const cookie = `instance_session=${session}; instance_csrf=${csrf}`;
   const call = (path: string, method = "GET", body?: unknown) =>
-    fetch(`${origin}${path}`, {
+    ask(path, {
       method,
       headers: {
         ...headers,

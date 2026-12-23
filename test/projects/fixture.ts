@@ -125,11 +125,14 @@ export async function logIn(
   port: number,
   host: string,
   credentials: Credentials,
+  signal?: AbortSignal,
 ): Promise<Session> {
-  const page = await request(port, host, "/admin/login");
+  const limit = signal ? { signal } : {};
+  const page = await request(port, host, "/admin/login", limit);
   const nonceCookie = page.headers.getSetCookie()[0]?.split(";")[0] ?? "";
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
   const response = await request(port, host, "/admin/login", {
+    ...limit,
     method: "POST",
     headers: { cookie: nonceCookie, "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
