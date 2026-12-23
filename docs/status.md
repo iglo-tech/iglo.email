@@ -120,7 +120,7 @@ Host disk/memory are constrained; no protected cache/worktree/export cleanup or 
 | B192c | [#321](https://github.com/iglo-tech/iglo.email/pull/321), [#324](https://github.com/iglo-tech/iglo.email/pull/324) | 8efdf57f, 6dae51e7 | Inbox API on both mounts, safe display of mail, 1:1 sending, bounces of 1:1 mail; the client chooses an attachment's id |
 | B192d | [#320](https://github.com/iglo-tech/iglo.email/pull/320), [#329](https://github.com/iglo-tech/iglo.email/pull/329) | a1b82896, 09f341a6 | One-off IMAP import through API, MCP and command line, resumable; mail deleted here for good stays deleted |
 | B192e | [#318](https://github.com/iglo-tech/iglo.email/pull/318) | 97547f5c | Web Push without a third-party relay, the inbox overview |
-| B192f | [#314](https://github.com/iglo-tech/iglo.email/pull/314), [#326](https://github.com/iglo-tech/iglo.email/pull/326), [#332](https://github.com/iglo-tech/iglo.email/pull/332), [#334](https://github.com/iglo-tech/iglo.email/pull/334), [#335](https://github.com/iglo-tech/iglo.email/pull/335) | 12cfa6f7, 034420ef, 7e00b58c, 3f068c69, PENDING335 | The app at `/inbox/`: reading, writing, import and undelivered mail; served by the executable. Signing out never hangs, and the server drops the device's notifications with the session |
+| B192f | [#314](https://github.com/iglo-tech/iglo.email/pull/314), [#326](https://github.com/iglo-tech/iglo.email/pull/326), [#332](https://github.com/iglo-tech/iglo.email/pull/332), [#334](https://github.com/iglo-tech/iglo.email/pull/334), [#335](https://github.com/iglo-tech/iglo.email/pull/335) | 12cfa6f7, 034420ef, 7e00b58c, 3f068c69, 305a622a | The app at `/inbox/`: reading, writing, import and undelivered mail; served by the executable. Signing out never hangs, and the server drops the device's notifications with the session |
 | B192g | [#322](https://github.com/iglo-tech/iglo.email/pull/322), [#327](https://github.com/iglo-tech/iglo.email/pull/327) | eb908527, 699348c3 | The setup guide with an approval list of every change; the end-to-end test on the compiled executable |
 | B192h | [#317](https://github.com/iglo-tech/iglo.email/pull/317) | d97e295c | Mail files in backup, verify, restore and a deleted project's archive |
 | B192i | [#323](https://github.com/iglo-tech/iglo.email/pull/323), [#330](https://github.com/iglo-tech/iglo.email/pull/330), [#331](https://github.com/iglo-tech/iglo.email/pull/331) | 6cedc78b, f33cd763, 48d9a53a | Keeping delivered originals in S3 for a time and repairing mail from them (D211) |
@@ -348,6 +348,25 @@ Captured runs (investigation on #211, 2026-11-25, `oven/bun:1.4.5` arm64 on 5680
 
 New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
 
+### Watch: tests that failed on a busy host (B192)
+
+Failures on record since v2.5.2 whose cause no change has removed ([runbook](chief-of-staff.md), release gate). A wider limit doesn't clear one.
+
+**In the gate's one-core step** ([B100](briefs/B100.md), steps 0 and 10), with `--one-core test/projects/dispatcher-crash.test.ts --one-core test/intake/routing.test.ts --one-core test/inbox/imap-fairness.test.ts`. Each leaves Watch when that step passes.
+- `test/projects/dispatcher-crash.test.ts`. Explained: all 26 failures on record were at the test's 30 s limit. On an idle host each test needs about 11 s, mostly to start an instance with 20 projects twice, and v2.5.2 starts the same data no faster (#325). #325 and #333 made the waits depend on progress and let every call name itself when its limit expires. The limit of each call (60 s) and of each test (300 s) is still wall-clock time.
+- `test/intake/routing.test.ts`, "quoted senders, comments and ambiguous results…". Explained: it reached the fixture's 10 s wait in two of three runs at a load of about 60 (#318), while a parser process starts for each of its six messages. It takes about 2.7 s alone. Each message now has its own 10 s, which is still wall-clock time.
+- `test/inbox/imap-fairness.test.ts`, "repeated runs cover every recovered message…". Explained: it reached its 60 s limit once on a loaded host (#314). The file uses about 9 s of CPU time: the test imports 1,100 messages and then runs the importer again and again. It passed in 55 s alone on that host. The limit is unchanged.
+
+**Browser specs**, which run in the gate's `e2e` step and can't be given to `--one-core`:
+- `inbox-document.e2e.js`. Explained: its setup starts a whole instance and ran out of 30 s once under load (#321). It only got a wider limit, 120 s.
+- `inbox-write.e2e.js`, "another sender's signature replaces an untouched one only". Explained: the page didn't load within the 5 s of an expectation on a busy host (#314). Unchanged.
+- `inbox-read.e2e.js`, "an undo waits for the move it takes back". **Not explained:** it timed out once on a busy host (#314), and the step was not recorded. It passed 3 of 3 then, and 8 of 8 on one core on 2026-12-24.
+- "The both-full case" in the review of #326, most likely "…with a full device in both" in `inbox-certain.e2e.js`. **Not explained:** it timed out once under load and passed alone; neither the exact case nor the step was recorded.
+
+**Not identified:** a full run for #315 had 10 failures in six files on an overloaded host. Its report names only `test/intake/repair-recovery.test.ts` and calls most of the others time limits. All six files passed alone and in the full rerun.
+
+Cleared: `repair-recovery.test.ts`, "expiry reports a failed recovery…" (#315, #329), read the list before the cleanup committed and the summary after it. #331 made it wait for the list. Holding the answer to the S3 delete back by 400 ms, and the summary by 1.5 s, fails it without that wait (2 of 2) and passes with it (2 of 2).
+
 ### Inbox follow-ups (B192)
 
 None of these is known to lose mail. They come from the acceptance comments and reviews of #314 to #336.
@@ -390,7 +409,8 @@ None of these is known to lose mail. They come from the acceptance comments and 
 
 **Signing out** (#334, #335)
 - Signing out on the instance's admin pages names no device, so its notifications go on (in the guide). It could remove the device too.
-- `POST /api/instance/logout` takes an explicit `"push_subscription": null` as if it were left out: 200, the session ends and the device stays. [07](design/07-api-and-ui.md) says that any type but a string is a 400. Refuse `null` or document it, with a test.
+- No test covers an explicit `"push_subscription": null` at logout, which means the same as leaving the field out ([07](design/07-api-and-ui.md)).
+- When the answer to the very first subscription was lost, no refresh has succeeded since and the browser doesn't answer at sign-out, the app can't name the device, so it stays on the server.
 - Cancel in "Sign out anyway?" with Settings open can make a new subscription in the browser, if it had lost its own. No removed device comes back on the server. A check that only reads would avoid it.
 - If receiving is turned off while that question is open, Settings still says after Cancel that notifications are on, until a reload with receiving on again.
 - The notice "Notifications are off on this device" comes back once after it was dismissed, when the device was removed from another one and its user signs out and in.
