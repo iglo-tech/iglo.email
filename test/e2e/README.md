@@ -57,6 +57,9 @@ one that needs a handler to run sets `bypassCSP`. `csp.e2e.js` walks every scree
 `inbox-*.e2e.js` test the inbox app (`web/inbox/`). They import `test` from `../inbox-helpers.js`,
 which starts a mock of the inbox API (`test/inbox/mock-server.ts`) for each test, and use nothing
 from the stack. `mock("<control>", {...})` makes that server deliver mail, fail or slow down.
+`inbox-real.e2e.js` runs the app on the real instance instead (`test/inbox/real-server.ts`, two
+projects and a loopback mail sink), for what the mock can only assume. Its controls stand for the
+outside world: arriving mail, the mail server's answers and what it received.
 
 ## Adapting an upstream spec
 

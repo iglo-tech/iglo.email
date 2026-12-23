@@ -179,7 +179,7 @@ export class Router {
       if (url.pathname.startsWith("/api/")) {
         throw new HttpError(404, "404 unknown endpoint");
       }
-      const asset = assetResponse(url.pathname, request.method);
+      const asset = assetResponse(url.pathname, request);
       if (asset) {
         return asset;
       }

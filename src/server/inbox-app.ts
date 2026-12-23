@@ -2,7 +2,8 @@
 // its service worker at fixed names, and the hashed files under /inbox/static/.
 import { must } from "@/invariant";
 import { assets } from "@/server/asset-manifest";
-import { assetResponse } from "@/server/assets";
+import { assetResponse, embeddedFile } from "@/server/assets";
+import type { AssetRequest } from "@/server/assets";
 
 const pagePolicy = [
   "default-src 'none'",
@@ -19,41 +20,38 @@ const pagePolicy = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-function fixedFile(name: string, method: string, headers: Record<string, string> = {}): Response {
-  const asset = must(assets[`/inbox/static/${name}`], name);
-  const file = Bun.file(asset.path);
-  return new Response(method === "HEAD" ? null : file, {
-    headers: {
-      "Content-Type": asset.type,
-      "Content-Length": String(file.size),
-      "Cache-Control": "no-cache",
-      "X-Content-Type-Options": "nosniff",
-      ...headers,
-    },
+/** Every file has an extension, and no page has a dot: a project can be called `static` too. */
+const staticFile = /^\/inbox\/static\/.*(?:\.|%2e)/i;
+
+const fixedFile = (name: string, request: AssetRequest, headers: Record<string, string> = {}) =>
+  embeddedFile(must(assets[`/inbox-fixed/static/${name}`], name), request, {
+    "Cache-Control": "no-cache",
+    "X-Content-Type-Options": "nosniff",
+    ...headers,
   });
-}
 
 /**
  * The files browsers fetch without cookies, so they are served without a session: the bundles and
  * icons, the manifest and the service worker. Undefined for any other path.
  */
-export function inboxFile(path: string, method: string): Response | undefined {
+export function inboxFile(path: string, request: AssetRequest): Response | undefined {
+  const { method } = request;
   if (method === "GET" || method === "HEAD") {
     if (path === "/inbox/sw.js") {
-      return fixedFile("sw.js", method, {
+      return fixedFile("sw.js", request, {
         "Content-Security-Policy": "default-src 'none'; connect-src 'self'",
       });
     }
     if (path === "/inbox/manifest.webmanifest") {
-      return fixedFile("manifest.webmanifest", method);
+      return fixedFile("manifest.webmanifest", request);
     }
   }
-  return path.startsWith("/inbox/static/") ? assetResponse(path, method) : undefined;
+  return staticFile.test(path) ? assetResponse(path, request) : undefined;
 }
 
 /** The app's page, the answer to every other GET under /inbox/ with a session. */
-export function inboxPage(method: string): Response {
-  return fixedFile("index.html", method, {
+export function inboxPage(request: AssetRequest): Response {
+  return fixedFile("index.html", request, {
     "Content-Security-Policy": pagePolicy,
     "Cache-Control": "no-store",
     "Referrer-Policy": "same-origin",
