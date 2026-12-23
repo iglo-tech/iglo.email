@@ -28,13 +28,10 @@ import {
 import { chmod, mkdir, readFile, readlink, rm, stat } from "node:fs/promises";
 import { cpus, homedir, hostname, loadavg, release } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
-import { provisionApiUser } from "@/test/contract/owned";
-import { reportedPort } from "@/test/serve-port";
 import type { GateRecord } from "@/../scripts/release-record";
 import {
   git,
   number,
-  numberAt,
   objectAt,
   recordDirectory,
   stringAt,
@@ -292,7 +289,7 @@ export function gateSteps(plan: Plan): Array<GateStep> {
       name: "upgrade",
       title: "B100 step 8: upgrade from the previous release",
       kind: "task",
-      describe: `download ${plan.previous || "<previous>"} (checksum, --version); its data directory with a list and a subscriber; the new executable on it; data reads back`,
+      describe: `download ${plan.previous || "<previous>"} (checksum, --version); three filled projects and their backup; the new executable takes both over (test/release/upgrade-check.ts)`,
       scripts: [],
       task: upgrade,
     },
@@ -432,123 +429,11 @@ async function upgrade({ gate, previous, log, sh }: StepContext): Promise<void> 
     true,
   );
   const current = join(gate, "exp-c", "dist", "release", "iglo.email-linux-x64");
-  const data = join(gate, "tmp", "upgrade-data");
-  await rm(data, { recursive: true, force: true });
-  await mkdir(data, { recursive: true });
-  const admin = { user: "gate-upgrade-admin", password: crypto.randomUUID() };
-
-  const first = await start(old, data, {
-    IGLO_EMAIL_ADMIN_USER: admin.user,
-    IGLO_EMAIL_ADMIN_PASSWORD: admin.password,
-  });
-  let ids: UpgradeIds;
-  try {
-    const credentials = await provisionApiUser(first.origin, admin);
-    const auth = `Basic ${btoa(`${credentials.user}:${credentials.token}`)}`;
-    const list = await api(first.origin, auth, "POST", "/api/lists", {
-      name: "gate upgrade list",
-      type: "private",
-      optin: "single",
-    });
-    const subscriber = await api(first.origin, auth, "POST", "/api/subscribers", {
-      email: "gate-upgrade@example.com",
-      name: "Gate Upgrade",
-      status: "enabled",
-      lists: [number(list, "id")],
-    });
-    ids = {
-      list: number(list, "id"),
-      subscriber: number(subscriber, "id"),
-      ...credentials,
-    };
-    log(`${previous}: list ${ids.list}, subscriber ${ids.subscriber}`);
-  } finally {
-    await stop(first.child, `${previous} stop`);
-  }
-
-  const second = await start(current, data, {});
-  try {
-    const auth = `Basic ${btoa(`${ids.user}:${ids.token}`)}`;
-    const list = await api(second.origin, auth, "GET", `/api/lists/${ids.list}`);
-    expect("list name", stringAt(list, "name"), "gate upgrade list", true);
-    const subscriber = await api(second.origin, auth, "GET", `/api/subscribers/${ids.subscriber}`);
-    expect("subscriber email", stringAt(subscriber, "email"), "gate-upgrade@example.com", true);
-    const lists = objectAt(subscriber, "lists");
-    const listIds = Array.isArray(lists) ? lists.map((item: unknown) => numberAt(item, "id")) : [];
-    expect("subscriber lists", listIds.includes(ids.list), true, true);
-    log(`new executable: /health answered, list and subscriber read back`);
-  } finally {
-    await stop(second.child, "new executable stop");
-  }
-}
-
-type UpgradeIds = { list: number; subscriber: number; token: string; user: string };
-
-type Started = { child: Bun.Subprocess<"ignore", "pipe", "pipe">; origin: string };
-
-async function start(
-  executable: string,
-  directory: string,
-  env: Record<string, string>,
-): Promise<Started> {
-  const child = Bun.spawn([executable, "serve", "--port", "0", "--root-url", "http://127.0.0.1"], {
-    cwd: directory,
-    env: { PATH: "", ...env },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  try {
-    const port = await reportedPort(child, 15_000);
-    const origin = `http://127.0.0.1:${port}`;
-    expect(
-      "/health",
-      (await healthWithin(`${origin}/health`, 10_000)).trim(),
-      '{"data":true}',
-      true,
-    );
-    return { child, origin };
-  } catch (error) {
-    child.kill("SIGKILL");
-    await child.exited;
-    throw new Error(`${executable} did not start: ${await new Response(child.stderr).text()}`, {
-      cause: error,
-    });
-  }
-}
-
-async function stop(child: Bun.Subprocess<"ignore", "pipe", "pipe">, label: string): Promise<void> {
-  child.kill("SIGTERM");
-  const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
-  const code = await child.exited;
-  clearTimeout(timer);
-  expect(`${label}: exit code`, code, 0, true);
-  expect(`${label}: stderr`, await new Response(child.stderr).text(), "", true);
-}
-
-async function api(
-  origin: string,
-  authorization: string,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<object> {
-  const headers = new Headers({ Authorization: authorization });
-  const init: RequestInit = { method, headers };
-  if (body !== undefined) {
-    headers.set("Content-Type", "application/json");
-    init.body = JSON.stringify(body);
-  }
-  const response = await fetch(`${origin}${path}`, init);
-  const answer = await response.text();
-  if (response.status !== 200) {
-    throw new Error(`${method} ${path}: ${response.status} ${answer}`);
-  }
-  const data = objectAt(JSON.parse(answer), "data");
-  if (data === undefined) {
-    throw new Error(`${method} ${path}: no data in ${answer}`);
-  }
-  return data;
+  // In the export, which has the packages the check needs; this checkout may have none.
+  await sh(
+    `bun test/release/upgrade-check.ts ${old} ${current} ${join(gate, "tmp", "upgrade")}`,
+    join(gate, "exp-c"),
+  );
 }
 
 /** The port in a `listening on port N` line (D144) on `stream`, within `ms`. */

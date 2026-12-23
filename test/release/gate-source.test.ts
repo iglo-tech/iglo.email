@@ -31,7 +31,7 @@ afterEach(async () => {
 });
 
 async function gate(...args: Array<string>) {
-  const child = Bun.spawn(["bun", join(repo.work, script), ...args], {
+  const child = Bun.spawn(["bun", "--no-install", join(repo.work, script), ...args], {
     cwd: repo.work,
     env: repo.env,
     stdout: "pipe",
@@ -102,7 +102,7 @@ async function drive(editAt: string, ...args: Array<string>) {
   const driver = join(repo.work, "test/release/gate-driver.ts");
   await mkdir(dirname(driver), { recursive: true });
   await copyFile(join(import.meta.dir, "gate-driver.ts"), driver);
-  const child = Bun.spawn(["bun", driver, editAt, ...args], {
+  const child = Bun.spawn(["bun", "--no-install", driver, editAt, ...args], {
     cwd: repo.work,
     env: repo.env,
     stdout: "pipe",
