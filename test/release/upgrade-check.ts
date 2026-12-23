@@ -1,8 +1,8 @@
 // The release gate's upgrade check (docs/briefs/B100.md step 11): the previous release fills a data
-// directory with three projects, their users, roles, API tokens, campaigns, sequences and
-// transactional mail, and stops in the middle of a campaign and of each sequence. The new executable
-// takes the directory over, and also the backup the previous release wrote of it. Everything goes
-// through the executables' own HTTP API, command line and SMTP, so it holds for any two releases.
+// directory with three projects and stops in the middle of a campaign and of each sequence. The new
+// executable takes the directory over, and also the backup the previous release wrote of it. What
+// both answer through the API is compared in full (upgrade-snapshot.ts), and so is every mail.
+// Everything goes through the executables' own HTTP API, command line and SMTP.
 import { deepStrictEqual, equal, match, notDeepStrictEqual, ok } from "node:assert/strict";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
