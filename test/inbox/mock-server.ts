@@ -1368,12 +1368,12 @@ export function startMockServer(port = 0) {
     if (url.pathname === "/admin/instance/login") {
       return new Response("Sign in", { headers: { "Content-Type": "text/html" } });
     }
-    const asset = inboxFile(url.pathname, request.method);
+    const asset = inboxFile(url.pathname, request);
     if (asset) {
       return asset;
     }
     if (url.pathname.startsWith("/inbox")) {
-      const page = inboxPage(request.method);
+      const page = inboxPage(request);
       page.headers.append("Set-Cookie", `instance_csrf=${CSRF}; Path=/; SameSite=Lax`);
       return page;
     }

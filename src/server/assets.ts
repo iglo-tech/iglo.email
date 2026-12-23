@@ -3,7 +3,42 @@ import { assets } from "@/server/asset-manifest";
 import { errorResponse, HttpError } from "@/server/response";
 import { posix } from "node:path";
 
-export function assetResponse(path: string, method: string): Response | undefined {
+type Asset = (typeof assets)[string];
+export type AssetRequest = Pick<Request, "method" | "headers">;
+
+/** Whether an Accept-Encoding header takes gzip (RFC 9110, section 12.5.3). */
+export function takesGzip(header: string | null): boolean {
+  const weights = new Map(
+    (header ?? "").split(",").map((item) => {
+      const [coding = "", ...parameters] = item.split(";").map((part) => part.trim().toLowerCase());
+      const weight = parameters.find((parameter) => parameter.startsWith("q="));
+      return [coding, weight ? Number(weight.slice(2)) : 1];
+    }),
+  );
+  return (weights.get("gzip") ?? weights.get("*") ?? 0) > 0;
+}
+
+/** An embedded file, compressed where that was worth it at build time and the client takes it. */
+export function embeddedFile(
+  asset: Asset,
+  { method, headers }: AssetRequest,
+  more: Record<string, string>,
+): Response {
+  const packed = takesGzip(headers.get("accept-encoding")) ? asset.gzip : undefined;
+  const file = Bun.file(packed ?? asset.path);
+  return new Response(method === "HEAD" ? null : file, {
+    headers: {
+      "Content-Type": asset.type,
+      "Content-Length": String(file.size),
+      ...(asset.gzip ? { Vary: "Accept-Encoding" } : undefined),
+      ...(packed ? { "Content-Encoding": "gzip" } : undefined),
+      ...more,
+    },
+  });
+}
+
+export function assetResponse(path: string, request: AssetRequest): Response | undefined {
+  const { method } = request;
   const prefix = path.startsWith("/public/static/")
     ? "/public/static/"
     : path.startsWith("/admin/static/")
@@ -43,12 +78,5 @@ export function assetResponse(path: string, method: string): Response | undefine
       headers: { "Content-Type": "text/plain; charset=utf-8", "Content-Length": "19" },
     });
   }
-  const file = Bun.file(asset.path);
-  return new Response(method === "HEAD" ? null : file, {
-    headers: {
-      "Content-Type": asset.type,
-      "Cache-Control": "public, max-age=31536000, immutable",
-      "Content-Length": String(file.size),
-    },
-  });
+  return embeddedFile(asset, request, { "Cache-Control": "public, max-age=31536000, immutable" });
 }

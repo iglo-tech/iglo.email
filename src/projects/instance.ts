@@ -922,7 +922,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     counts: intakeService.counts,
     transport: config.pushTransport,
   }));
-  const inboxApp = createInboxApp(instanceApp, instanceAuth);
+  const inboxApp = createInboxApp(instanceAuth, config.rootUrl);
   registerSesRoute(sesRouter, {
     clock,
     settings: () => {
@@ -973,7 +973,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       // (section 2); on a project's own host these paths are that project's.
       const instanceOrigin = !claimed || hostname === instanceHost;
       if (pathname === "/inbox" || pathname.startsWith("/inbox/")) {
-        return inboxApp(request, peerAddress, instanceOrigin ? null : claimed.record.slug);
+        return Promise.resolve(inboxApp(request, instanceOrigin ? null : claimed.record.slug));
       }
       if (instanceOrigin) {
         const projectPath = /^\/api\/instance\/inbox\/projects\/([^/]+)\//.exec(pathname);
