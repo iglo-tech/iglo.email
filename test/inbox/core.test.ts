@@ -595,6 +595,23 @@ test("work that began on a draft never lands on a later one with the same id", a
   expect(readdirSync(join(dir, "inbox"))).toEqual([]);
 });
 
+test("Send again never links a later draft with the id of the message it copies", async () => {
+  const d = await draft();
+  const place = store.uploadPlace(d.uuid, crypto.randomUUID());
+  const part = await store.addAttachment(place, "a.txt", "text/plain", Buffer.from("a"));
+  const seen = { revision: d.revision, attachments: [part.uuid] };
+  await store.beginSend(d.uuid, seen, d.uuid, raw(d.uuid));
+  store.settle(d.uuid, { status: "failed" });
+  store.endSend(d.uuid);
+  store.patch({ uuids: [d.thread_uuid], folder: "trash" });
+  const copy = failed(store.resend(d.uuid));
+  const gone = store.deleteThreads([d.thread_uuid]);
+  await store.createDraft({ ...draftFields(), uuid: d.uuid });
+  expect(await gone).toEqual({ changed: 1 });
+  expect(await copy).toMatchObject({ status: 404 });
+  expect(store.threads({ view: "drafts" }).threads).toHaveLength(1);
+});
+
 test("a claim rejects stale text and changed attachments even with the same count", async () => {
   const d = await draft();
   const next = store.updateDraft(d.uuid, { ...d, subject: "edited" });
