@@ -78,13 +78,78 @@ test("mail without a mailbox leads to adding its address", async ({ page }) => {
   await page.getByRole("link", { name: /Undelivered mail/ }).click();
   const item = page.getByRole("listitem").filter({ hasText: "Oak samples" });
   await item.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByText("Still no mailbox takes this address")).toBeVisible();
+  await expect(page.getByText("It isn't delivered yet")).toBeVisible();
   await item.getByRole("link", { name: "Add this address" }).click();
   await expect(page.getByRole("textbox", { name: "Address" })).toHaveValue("sales@acme.example");
   await page.goBack();
   await item.getByRole("button", { name: "Delete" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(item).toHaveCount(0);
+});
+
+test("mail whose address moved shows why it waits, and trying again is what helps", async ({
+  page,
+  server,
+}) => {
+  const reason =
+    "Address ownership changed after this message arrived. Check the recipients before retrying.";
+  await server.mock("reason", { subject: "Oak samples, are you the right person?", reason });
+  await server.mock("reason", {
+    subject: "Your stand number for March",
+    reason: "Mailbox repair failed in acme. The mailbox could not be read.",
+  });
+  await openInbox(page, "/_/settings/unrouted");
+  const moved = page.getByRole("listitem").filter({ hasText: "Oak samples" });
+  const adds = moved.getByRole("link", { name: "Add this address" });
+  await expect(moved).toContainText(reason);
+  await expect(moved).toContainText('It waits until you choose "Try again".');
+  await expect(adds).toHaveCount(0);
+  // Another reason doesn't change that no mailbox takes this one's address.
+  const failed = page.getByRole("listitem").filter({ hasText: "Your stand number" });
+  await expect(failed).toContainText("Mailbox repair failed in acme.");
+  await expect(failed.getByRole("link", { name: "Add this address" })).toBeVisible();
+
+  await moved.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("It isn't delivered yet")).toBeVisible();
+  // No mailbox takes the address, so there is nobody the retry could approve.
+  await expect(moved).toContainText(reason);
+  await expect(adds).toHaveCount(0);
+
+  // Adding the address delivers other mail for it by itself, and this one only on a retry.
+  const add = (address) =>
+    page.evaluate(async (value) => {
+      const { value: token } = await cookieStore.get("instance_csrf");
+      const answer = await fetch("/api/instance/inbox/projects/acme/mailboxes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": token },
+        body: JSON.stringify({ address: value }),
+      });
+      return answer.status;
+    }, address);
+  expect(await add("sales@acme.example")).toBe(200);
+  await page.reload();
+  await expect(moved).toContainText(reason);
+  await moved.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Delivered to the mailbox")).toBeVisible();
+  await expect(moved).toHaveCount(0);
+  expect(await add("events@acme.example")).toBe(200);
+  await page.reload();
+  await expect(failed).toContainText("info@acme.example");
+  await expect(failed).not.toContainText("events@acme.example");
+  expect(await add("info@acme.example")).toBe(200);
+  await page.reload();
+  await expect(page.getByText("Nothing here.")).toBeVisible();
+});
+
+test("a message that is gone meanwhile says so", async ({ page, server }) => {
+  await openInbox(page, "/_/settings/unrouted");
+  const moved = page.getByRole("listitem").filter({ hasText: "Oak samples" });
+  await expect(moved).toBeVisible();
+  await server.mock("routed", { subject: "Oak samples, are you the right person?" });
+  await moved.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("no longer waiting")).toBeVisible();
+  await expect(moved).toHaveCount(0);
 });
 
 test("late mail is listed with its reason and can be dismissed", async ({ page, server }) => {
@@ -95,6 +160,7 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   };
   await server.mock("waiting", [
     { ...late, id: 7, ses_id: "late-one", reason: "The project is on hold" },
+    { ...late, id: 8, ses_id: "late-three", reason: "Retrying" },
     {
       ...late,
       id: 9,
@@ -107,12 +173,16 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await openInbox(page, "/_/settings/unrouted");
   const first = page.getByRole("listitem").filter({ hasText: "late-one" });
   await expect(first).toContainText("The project is on hold");
-  await expect(page.getByText("being delivered right now")).toHaveCount(0);
+  await expect(page.getByText("tried again by itself")).toHaveCount(0);
   await first.getByRole("button", { name: "Dismiss" }).click();
   const question = page.getByRole("alertdialog");
-  await expect(question).toContainText("The original stays in Amazon S3");
+  await expect(question).toContainText("This deletes nothing in Amazon S3");
   await question.getByRole("button", { name: "Dismiss" }).click();
   await expect(first).toHaveCount(0);
+
+  await expect(page.getByRole("listitem").filter({ hasText: "late-three" })).toContainText(
+    "The server keeps trying.",
+  );
 
   // Delivered meanwhile, so there is nothing to dismiss.
   await page.route("**/waiting/9", async (route) => {
@@ -135,7 +205,10 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   const password = page.getByLabel("App password");
   await password.fill("wrong");
   await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByText("IMAP authentication failed")).toBeVisible();
+  await expect(
+    page.getByRole("listitem").getByText("The mail server refused the sign-in"),
+  ).toBeVisible();
+  await expect(page.getByText("You can close this page")).toHaveCount(0);
   await expect(password).toHaveValue("");
   await password.fill("abcd efgh");
   const request = page.waitForRequest(/import\/imap$/);
@@ -145,14 +218,25 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
     username: "robin@gmail.example",
     include: [],
   });
-  await expect(page.getByText("Import started").first()).toBeVisible();
+  await expect(page.getByRole("listitem").getByText("You can close this page")).toBeVisible();
   await expect(password).toHaveValue("");
   await expect(page.getByRole("meter")).toBeVisible();
+  // A refused start leaves no password behind either.
+  await password.fill("second");
+  await page.getByRole("button", { name: "Start import" }).click();
+  await expect(page.getByRole("alert")).toContainText("An import is running");
+  await expect(password).toHaveValue("");
   // The folders that are left out don't count.
   await expect(page.getByText(/ of 1,910$/)).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByText("Cancelled")).toBeVisible();
-  await expect(page.getByText("Not imported: Spam, Drafts.")).toBeVisible();
+  await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
+  await expect(page.getByText("You can close this page")).toHaveCount(0);
+  await expect(page.getByText("Not imported: Spam (37 messages).")).toContainText(
+    "Move messages you want to keep to another folder and run the import again.",
+  );
+  await expect(page.getByText("Not imported: Drafts (37 messages).")).toContainText(
+    'choose "Drafts" above',
+  );
 
   await page.getByRole("combobox", { name: "Import from" }).click();
   await page.getByRole("option", { name: "Another provider" }).click();
@@ -176,6 +260,152 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
     include: ["drafts"],
   });
   await expect(page.getByText("3 messages left out")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Finished", { exact: true })).toBeVisible({ timeout: 15_000 });
+
+  // A port written with the server's name is the one that counts.
+  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:70000");
+  await password.fill("abcd");
+  await page.getByRole("button", { name: "Start import" }).click();
+  await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
+  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:143");
+  const withPort = page.waitForRequest(/import\/imap$/);
+  await page.getByRole("button", { name: "Start import" }).click();
+  expect((await withPort).postDataJSON()).toMatchObject({ host: "mail.example.com", port: 143 });
+});
+
+test.describe("on a phone", () => {
+  test.use({ viewport: PHONE });
+
+  test("the result of starting an import comes into view and is announced", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    const run = async (password) => {
+      await page.getByLabel("App password").fill(password);
+      await page.getByRole("button", { name: "Start import" }).click();
+    };
+    const announced = page.getByRole("status");
+    await run("wrong");
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" }).first();
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(announced.filter({ hasText: "Signing in there." })).toHaveCount(1);
+    await expect(card).toContainText("The mail server refused the sign-in");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(
+      announced.filter({ hasText: "Import stopped. The mail server refused the sign-in" }),
+    ).toHaveCount(1);
+
+    await run("abcd");
+    await expect(card).toContainText("You can close this page.");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(announced.filter({ hasText: "Importing. You can close" })).toHaveCount(1);
+
+    // Someone reading elsewhere stays there when it ends.
+    await page.getByRole("textbox", { name: "Email address there" }).scrollIntoViewIfNeeded();
+    await expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1, {
+      timeout: 15_000,
+    });
+    await expect(page.getByRole("textbox", { name: "Email address there" })).toBeInViewport();
+  });
+});
+
+test.describe("without the service worker", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("an import that can't be followed is not called running", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    await page.getByLabel("App password").fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByText("You can close this page.").last()).toBeVisible();
+    const jobs = "**/import/jobs";
+    await page.route(jobs, (route) => route.fulfill({ status: 404, json: { message: "off" } }));
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
+    await expect(card).toContainText("We can't see this import any more.");
+    await expect(card).not.toContainText("Running");
+    await expect(card).not.toContainText("You can close this page.");
+    await expect(card.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+    // Once the server answers again, the card says how it really is.
+    await page.unroute(jobs);
+    await expect(card).toContainText("Finished", { timeout: 15_000 });
+  });
+});
+
+test("a finished import says what was left out, what failed and why", async ({ page, server }) => {
+  const job = {
+    uuid: crypto.randomUUID(),
+    mailbox_uuid: "",
+    status: "failed",
+    host: "mail.example.com",
+    username: "one@old.example",
+    folders: [
+      { name: "Inbox", total: 900, processed: 900 },
+      { name: "Projects", total: null, processed: 0, error: "Unable to read folder" },
+      { name: "Clients", total: 9, processed: 4, error: "Incomplete listing: 5 messages." },
+      {
+        name: "Junk",
+        total: null,
+        processed: 0,
+        skip_reason: "Move messages you want to keep to another folder and run the import again.",
+      },
+    ],
+    skipped_folders: ["Junk"],
+    skipped: 0,
+    imported: 770,
+    duplicates: 30,
+    failed: 104,
+    failures: [
+      { folder: "Inbox", uid: 1, reason: "Message exceeds 40 MiB" },
+      { folder: "Inbox", uid: 2, reason: "Source download failed" },
+      { folder: "Inbox", uid: 3, reason: "Source download failed" },
+      { folder: "Clients", uid: 3, reason: "A reason this app doesn't know" },
+    ],
+    notice: "25 of the duplicates were left out because you deleted them here for good.",
+    error: "Some folders could not be imported",
+    created_at: new Date(3).toISOString(),
+    finished_at: new Date(3).toISOString(),
+  };
+  const ended = (username, error, folders = []) => ({
+    ...job,
+    uuid: crypto.randomUUID(),
+    username,
+    error,
+    folders,
+    skipped_folders: [],
+    failed: 0,
+    failures: [],
+    notice: undefined,
+    created_at: new Date(1).toISOString(),
+  });
+  await server.mock("imports", {
+    slug: "acme",
+    jobs: [
+      job,
+      ended("two@old.example", "IMAP login temporarily unavailable. Try again later."),
+      ended("three@old.example", "IMAP connection failed"),
+      ended("four@old.example", "IMAP connection failed", job.folders.slice(0, 1)),
+      ended("five@old.example", "Something new"),
+    ],
+  });
+  await openInbox(page, "/_/settings/import");
+  const card = (name) => page.getByRole("listitem").filter({ hasText: `${name}@old.example` });
+  const first = card("one");
+  await expect(first).toContainText("770 messages imported, 30 already processed");
+  await expect(first).toContainText(job.notice);
+  await expect(first).toContainText("Some folders couldn't be read.");
+  await expect(first).toContainText("Projects: It couldn't be read.");
+  await expect(first).toContainText("Clients: Incomplete listing: 5 messages.");
+  await expect(first).toContainText("Not imported: Junk. Move messages you want to keep");
+  await expect(first).toContainText("104 messages couldn't be imported.");
+  await expect(first.getByRole("listitem")).toHaveText([
+    "Inbox: larger than 40 MB",
+    "Inbox: the download failed (2 messages)",
+    "Clients: A reason this app doesn't know",
+    "100 more",
+  ]);
+  await expect(card("two")).toContainText("The mail server doesn't accept sign-ins at the moment.");
+  await expect(card("three")).toContainText("We couldn't connect to the mail server.");
+  await expect(card("four")).toContainText("The connection to the mail server was lost.");
+  await expect(card("five")).toContainText("Something new");
 });
 
 test("devices can be tested and removed", async ({ page }) => {
