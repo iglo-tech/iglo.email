@@ -54,6 +54,14 @@ async function fakeS3(clock: TestClock) {
   const stalled = new Map<string, () => void>();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (
+      !req.headers.authorization?.startsWith("AWS4-HMAC-SHA256 ") &&
+      !url.searchParams.has("X-Amz-Signature")
+    ) {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
     const list = url.searchParams.has("list-type");
     const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
     const op = list ? "list" : req.method + " " + key;

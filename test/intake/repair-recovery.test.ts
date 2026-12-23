@@ -316,6 +316,27 @@ function watchRaw(slug: string) {
   };
 }
 
+test("a stalled read past the lease and a repeated notice store one copy before one delete", async () => {
+  await f.set("s3_keep_days", 0);
+  await f.set("enabled", true);
+  const get = "GET inbound/notice";
+  f.s3.put("notice", raw);
+  f.s3.errors.set(get, "stall");
+  const check = watchRaw("main");
+  expect(await f.notify("notice")).toBe(200);
+  await f.wait(() => f.s3.calls.includes(get));
+  expect(await f.notify("notice")).toBe(200);
+  f.clock.advance(3 * minute);
+  await f.wait(async () => (await waiting()).length === 1);
+  expect(copyCount("main")).toBe(0);
+  expect(f.s3.has("notice")).toBe(true);
+  expect(f.s3.calls).not.toContain(remove);
+  f.s3.errors.delete(get);
+  f.clock.advance(minute);
+  await check();
+  expect(f.s3.calls.filter((call) => call === remove)).toHaveLength(1);
+});
+
 for (const days of [30, 0]) {
   test(
     "a restored instance with no Cc record checks the newer project's bytes at " + days + " days",
