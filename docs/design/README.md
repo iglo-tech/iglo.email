@@ -18,7 +18,7 @@ Kickoff design for porting listmonk v7 to Bun + SQLite and adding lifecycle sequ
 | 12 | [Completeness audit](12-completeness-audit.md) | Audit against typical newsletter, lifecycle and transactional needs (D89) |
 | 14 | [Projects](14-projects.md) | Implemented (D142): several projects in one instance, one configuration, one admin, a global send queue with SES quota planning, project-scoped API and MCP |
 | 15 | [External sources](15-external-sources.md) | Planned (D169, B150): sequences read user activity from a project's PocketBase instead of pushed events |
-| 16 | [Inbox](16-inbox.md) | In progress (D208, D209, B192): per-project mailboxes, SES inbound, 1:1 sending, a React app with Web Push on the instance host, one-off IMAP import (API/MCP/CLI) |
+| 16 | [Inbox](16-inbox.md) | Phase 1 built (D208, D209, D211, B192): per-project mailboxes, SES inbound, 1:1 sending, a React app with Web Push on the instance host, one-off IMAP import (API/MCP/CLI) |
 
 ## Decisions at a glance
 

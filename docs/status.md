@@ -1,10 +1,10 @@
 # Status
 
-Updated 2026-11-17. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-staff.md)
+Updated 2026-12-23. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-staff.md)
 
 ## Active
 
-**Now (2026-12-22): B192, the business inbox, Phase 1** ([design and tasks](design/16-inbox.md#13-tasks), D208, D209). Order: design corrections, B192a, then b, c, d, e, f and h in parallel, g last, then a release.
+**Now (2026-12-23): B192, the business inbox, Phase 1, is merged** ([design](design/16-inbox.md), [setup guide](operations.md#inbox-receiving-mail-and-11-email), D208, D209, D211; tasks and PRs under [Done](#done), what is left under [Inbox follow-ups](#inbox-follow-ups-b192)). Next: the release, proposed as 2.6.0, a minor version because it adds a feature and database migrations. It is off until an operator sets it up. Nothing of it has been tried against real AWS, DNS, mail hosts, push services or phones yet.
 
 All 44 plan tasks are merged. `v0.1.0` (B59 #110, tag on 1ac9f03) built, verified and pushed to GHCR by release run 42641174775 (2026-11-09); the owner published it and made the GHCR package public; the lead verified the download checksum and an anonymous pull and run of `:0.1.0` (amd64+arm64). Owner rule 2026-11-01: work continues until nothing remains that agents can do; see the [runbook](chief-of-staff.md#when-work-ends).
 State-machine audit (B17–B22) and follow-ups B23–B32 (#75–#84, D86–D88) are merged; B33–B63 (#85–#114) merged: D89 scope (MCP, SES only, audit, send-rate cap, notifications, settings cleanup, deliverability docs) and the review hardening backlog. Owner widened the queue 2026-11-07 (D89). Recovery: ~/.local/state/iglo-email-cos/lock.json.
@@ -114,6 +114,17 @@ Host disk/memory are constrained; no protected cache/worktree/export cleanup or 
 
 | Task         | PR                                                     | Merge   | Result                                                                   |
 | ------------ | ------------------------------------------------------ | ------- | ------------------------------------------------------------------------ |
+| B192 design | [#313](https://github.com/iglo-tech/iglo.email/pull/313) | 581128b7 | Inbox design with corrections before coding (D208, D209) |
+| B192a | [#316](https://github.com/iglo-tech/iglo.email/pull/316) | b9b9707b | Storage, threading, search, delivery and the shared seams; project migration 42, instance migration 7 |
+| B192b | [#319](https://github.com/iglo-tech/iglo.email/pull/319) | 4be8c376 | Receiving through Amazon SES, S3 and SNS: route, loop, sweep, undelivered mail, settings with **Check connection** |
+| B192c | [#321](https://github.com/iglo-tech/iglo.email/pull/321), [#324](https://github.com/iglo-tech/iglo.email/pull/324) | 8efdf57f, 6dae51e7 | Inbox API on both mounts, safe display of mail, 1:1 sending, bounces of 1:1 mail; the client chooses an attachment's id |
+| B192d | [#320](https://github.com/iglo-tech/iglo.email/pull/320), [#329](https://github.com/iglo-tech/iglo.email/pull/329) | a1b82896, 09f341a6 | One-off IMAP import through API, MCP and command line, resumable; mail deleted here for good stays deleted |
+| B192e | [#318](https://github.com/iglo-tech/iglo.email/pull/318) | 97547f5c | Web Push without a third-party relay, the inbox overview |
+| B192f | [#314](https://github.com/iglo-tech/iglo.email/pull/314), [#326](https://github.com/iglo-tech/iglo.email/pull/326), [#332](https://github.com/iglo-tech/iglo.email/pull/332), [#334](https://github.com/iglo-tech/iglo.email/pull/334) | 12cfa6f7, 034420ef, 7e00b58c, PENDING334 | The app at `/inbox/`: reading, writing, import and undelivered mail; served by the executable |
+| B192g | [#322](https://github.com/iglo-tech/iglo.email/pull/322), [#327](https://github.com/iglo-tech/iglo.email/pull/327) | eb908527, 699348c3 | The setup guide with an approval list of every change; the end-to-end test on the compiled executable |
+| B192h | [#317](https://github.com/iglo-tech/iglo.email/pull/317) | d97e295c | Mail files in backup, verify, restore and a deleted project's archive |
+| B192i | [#323](https://github.com/iglo-tech/iglo.email/pull/323), [#330](https://github.com/iglo-tech/iglo.email/pull/330), [#331](https://github.com/iglo-tech/iglo.email/pull/331) | 6cedc78b, f33cd763, 48d9a53a | Keeping delivered originals in S3 for a time and repairing mail from them (D211) |
+| B192 tests | [#325](https://github.com/iglo-tech/iglo.email/pull/325), [#328](https://github.com/iglo-tech/iglo.email/pull/328), [#333](https://github.com/iglo-tech/iglo.email/pull/333) | 872ad2a1, 09edf254, PENDING333 | Limits that hold on a busy host; the release gate's upgrade step takes over a populated install and its backup |
 | B120 | [#174](https://github.com/iglo-tech/iglo.email/pull/174) | 5597601 | Generated text/plain alternative on every HTML send without an explicit alt body (HTMLRewriter, linear: one cap of 1024 open elements, past it no text part); hidden content and preheader padding dropped; links `text <URL>`; conversion before the limiter; B37 tests made deterministic (D118; r1-r3 CHANGES, lead decision, two focused verifications; adopter PASS) |
 | B116 | [#175](https://github.com/iglo-tech/iglo.email/pull/175) | 51e5beb | Visible skip reasons: refused sequence starts named in `enrollments.skipped` (`subscriber_blocklisted`, `suppressed` for marketing), stored on the event and shown in the admin Events tab; campaign skips keep a reason (migration 25), `GET /api/campaigns/{id}/skipped` (D131; r1 APPROVE; adopter PASS 6/6; follow-ups into B127) |
 | B126 | [#176](https://github.com/iglo-tech/iglo.email/pull/176) | 148813c | Public copy and states: branded export and opt-in mail (subject, text part, no credit), wipe with in-page confirm and Keep my data, already-unsubscribed by membership (private lists), `app.site_url` with back links, error copy, name label; transactional links truthful under D126 (pending = double opt-in unconfirmed; export yes, wipe no: Cc/Bcc) (D123; r1 CHANGES, r2 APPROVE, r3 CHANGES, lead decision, focused APPROVE; adopter OK) |
@@ -335,6 +346,52 @@ Captured runs (investigation on #211, 2026-11-25, `oven/bun:1.4.5` arm64 on 5680
 - **`contract:settings:reference`**: fixed in B118k (#213): a write that stored an empty SMTP duration, and requests sent during upstream's reload.
 - **B101's media held-send check**: closed. The check (`carried.reachable()` while the sixth send is held) and the `reachable()` counter it read were removed in B119. Restored in a scratch copy, it passed 12 of 12 runs (6 under six busy loops).
 
+New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
+
+### Inbox follow-ups (B192)
+
+None of these is known to lose mail. They come from the acceptance comments and reviews of #314 to #334.
+
+**Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check.
+
+**Receiving and repair** (#316, #319, #323, #330, #331, #332)
+- Mail whose delivery keeps failing goes to the new owner of an address that moved meanwhile, without a review. Only mail found by the sweep is held for one.
+- A failed manual retry of held mail needs another decision. Binding the approval to the mailbox would avoid that.
+- "Retrying" doesn't say whether S3 refuses access or a project is on hold, and mail for a moved address doesn't say which project or mailbox will get it. Both need an API change.
+- The repair result counts unchanged mail as skipped without a reason, and doesn't say that work waits for its next attempt after a restart.
+- An older repair report can point to Logs that are empty after a restart, since they are in memory. Its time is local, the log's is UTC.
+- During a repair, an expired session, being offline, and a proxy's own 401 or 403 page need clearer messages. The last keeps the progress check running.
+- The letter case of the sender's domain is part of a message's identity, so a copy that differs only in it is kept twice.
+- Very long conversations are slow.
+
+**Import** (#320, #329)
+- A reply sent from here that was also imported from the old Sent folder shows twice (in the guide).
+- Imported drafts are stored as received mail (in the guide).
+- A message deleted at the source while another arrives can leave a folder for the next run.
+- Scanning 2,000 messages again, most of them deleted here, takes 10 to 14% longer than before #329.
+- On Gmail, a run stopped between Inbox and All Mail can count the same deletion again in the next run.
+
+**API** (#324, #326)
+- Of two overlapping forwards with one draft id, the slower can answer 404 although the draft exists. Repeating it works.
+- Forwarding a draft while one of its files is removed answers "missing or damaged". Repeating it works.
+- While the send of a deleted draft still runs, a new draft with the same id gets its 409. Nothing is sent, and repeating it works.
+- The API document says "gzipped" without "when smaller", and "with the instance session" also of the worker, the manifest and static files, which need none.
+
+**App** (#314, #332, #334)
+- If the server refuses both the first save and a removal with 403, the file stays at "Removing…". So does a file too big to attach that is removed offline after a change of project, until the connection returns.
+- Notes about files of a draft that is gone stay on the device.
+- Split file handling out of `web/inbox/state/draft.ts`.
+
+**Notifications** (#318)
+- Assert explicitly that a failed settings save brings back the queued notifications.
+
+**Tests** (#316, #328, #331, #332)
+- The parser's memory watchdog test failed 3 times in about 890 runs under load, and the signed-envelope race tests now and then. A release needs them explained or fixed ([runbook](chief-of-staff.md)).
+- The upgrade check skips a status list that has an SQL comment inside, without a word. No released schema has one.
+- The app's mock holds a whole message for review, while the server decides per address.
+
+**Sending and showing mail** (#321)
+
 From B192c (#321, review round 2): one stalled message cancels mail that waits behind it for an SMTP connection. When a message reaches the 60 s limit, `cancelPool` (`src/messaging/email.ts`) ends every operation of that pool, also those that never started, so a stalled 1:1 send can fail campaign and transactional mail queued up to 59 s later. This is how the shared pool already worked; 1:1 mail is a new way to meet it, most likely with a low `max_conns`. Checked with one connection (`test/inbox/shared-pool.test.ts`): the 1:1 message ends `unknown`, the campaign delivery `failed` and the transactional send `failed`/`not_accepted`. None of the cancelled mail reached the server, then or in the next 24 hours, so nothing is sent twice and the reports are true, but its recipients get nothing. Possible fix: move operations that never started to a new pool.
 
 Also from its round 2, for showing mail safely: a quote or draft with more than 200,000 tags becomes its HTML source as escaped text, not its words; and the parser takes its whole 15 s on a message of unmatched end tags, while other intake waits for its one place.
@@ -346,8 +403,6 @@ From its round 4: on a phone, text more than about 20 quotes deep is one letter 
 From its round 5: a newsletter's hidden preheader shows as text in a quote. Dropping it was tried and removed, because unclosed table parts took visible text with them; a new attempt must never lose a visible word. And on a phone, a table of `width="100%"` with side margins runs past the edge by their size.
 
 From the final review of #321: the shown message (not the quote) can hide a visible word in badly misnested markup such as `<center><v:shape><li style="display:none"></center> word`, because an element that is not allowed is unwrapped and its end tag no longer closes the hidden one inside it. Only a fuzz test wrote that. And on a phone, a table whose inline style says `WIDTH: 100%`, `width : 100%` or has two spaces after the colon shrinks to its text.
-
-New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
 
 ## Accepted trade-offs
 

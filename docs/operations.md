@@ -1046,7 +1046,8 @@ leaves it in `ps`, so use a file or netrc in a real environment.
 
 ### References
 
-AWS documentation, checked 2026-11-08 (the last two entries checked 2026-11-13):
+AWS documentation, checked 2026-11-08 (the last two entries checked 2026-11-13, the one on limiting who may send
+2026-12-23):
 
 - Easy DKIM: <https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dkim-easy.html>
 - Verifying identities and the three CNAME records: <https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html>
@@ -1136,25 +1137,28 @@ and bounce provider (D89).
    it every event type but Open and Click ([SES events and deliverability](#ses-events-and-deliverability)).
 
    **Another domain on the same topic.** This setting belongs to one identity, so a domain you add later needs it as
-   well, unless your SMTP server names a configuration set that reports bounces: that covers every domain. Look at
-   the topic's access policy first. If the statement for `ses.amazonaws.com` has no `AWS:SourceArn`, change nothing in it.
-   If it has one, make it a list that keeps every present value and adds the new identity, and leave the rest as it is:
+   well, unless your SMTP server names a configuration set that reports bounces: that covers every domain. **Look at the
+   identity's Notifications tab first, and do not replace another app's topic.**
 
-   ```json
-   {
-     "AWS:SourceArn": [
-       "arn:aws:ses:eu-west-1:123456789012:identity/news.example.com",
-       "arn:aws:ses:eu-west-1:123456789012:identity/example.com"
-     ]
-   }
-   ```
+   - **It names no topic.** Look at the access policy of your topic. If the statement for `ses.amazonaws.com` has no
+     `AWS:SourceArn`, change nothing in it. If it has one, make it a list that keeps every present value and adds the
+     new identity, and leave the rest as it is:
 
-   Then set the Bounce and Complaint feedback of the new identity to the same topic, with the original headers.
+     ```json
+     {
+       "AWS:SourceArn": [
+         "arn:aws:ses:eu-west-1:123456789012:identity/news.example.com",
+         "arn:aws:ses:eu-west-1:123456789012:identity/example.com"
+       ]
+     }
+     ```
 
-   **If the identity already names another app's topic, do not replace it.** Send iglo.email's mail through a
-   configuration set instead ([SES events and deliverability](#ses-events-and-deliverability), steps 2 to 5), and in
-   step 5 leave that app's topic in place. If the policy of your topic has an `AWS:SourceArn`, add the set to the list as
-   `arn:aws:ses:eu-west-1:123456789012:configuration-set/iglo-email`.
+     Then set the Bounce and Complaint feedback of the identity to your topic, with the original headers.
+   - **It names another app's topic.** Leave that and send iglo.email's mail through a configuration set. If your SMTP
+     server names a set already, keep it and use its name below. If the policy of your topic has an `AWS:SourceArn`,
+     first add the set to the list, as `arn:aws:ses:eu-west-1:123456789012:configuration-set/iglo-email`. Then follow
+     [SES events and deliverability](#ses-events-and-deliverability), steps 2 to 5, and skip what the set has already. In
+     step 5 leave the other app's topic in place.
 3. **Turn it on** on the instance Settings page under Bounces (bounce processing, webhooks, the
    Amazon SES switch, and the allowed topic ARNs), or with the `instance` session of
    [Settings](#settings-instance-and-project). The bounce actions stay each project's, under its
@@ -1379,7 +1383,7 @@ undo a move:** that erases everything that happened since, in every project.
 | 1 | Server | Upgrade to a release with the inbox. Let the SNS path in, and HTTPS and port 993 out (step 1) | The inbox needs them | Keep the new release: it works the same without the inbox. Close only the ways you opened for it |
 | 2 | AWS, DNS | Only if `example.com` is not verified in the region you send from: create the identity and add its three DKIM CNAME records (step 1) | SES accepts and signs mail from this domain | Leave it: it changes nothing for the old host. Delete it only if nothing sends or receives with this domain |
 | 3 | AWS, DNS | Only if that identity has no custom MAIL FROM domain: set `bounce.example.com` and add its MX and TXT records (step 1) | Answers pass SPF for your domain | Leave it. Or remove the setting first, then the two records |
-| 4 | AWS, iglo.email | Only if bounces of `example.com` do not reach your bounce topic yet: allow the identity in the topic's policy, then set it as the identity's bounce and complaint feedback. If the identity already names another app's topic, leave that and use a configuration set (step 1) | iglo.email learns which answers bounced | Turn feedback that you turned off on again. Then undo only what you added: the feedback setting or the set's header, then the entry in the policy |
+| 4 | AWS, iglo.email | Only if bounces of `example.com` do not reach your bounce topic yet: allow the identity in the topic's policy, then set it as the identity's bounce and complaint feedback. If the identity already names another app's topic, leave that and use a configuration set, the present one if there is one (step 1) | iglo.email learns which answers bounced | Turn feedback that you turned off on again. Then undo only what you added: the feedback setting, or the header and event destination, then the entry in the policy |
 | 5 | DNS | Only if there is no DMARC record: add the TXT record `_dmarc.example.com` with `p=none` (step 1) | Shows who sends as you | Remove the record you added |
 | 6 | AWS, DNS | Only if you send from another region than the one that receives, and the identity is missing there: create it in `us-east-1` too and add its three DKIM CNAME records (step 1) | SES receives only for a verified domain | Delete the identity in `us-east-1`, never the one you send with, and its own three records |
 | 7 | AWS | Only if the account is in the SES sandbox in the region you send from: ask for production access (step 1) | Answers can go to anyone | None needed |
@@ -1425,7 +1429,8 @@ time is not in the list: see [Sending with Amazon SES](#sending-with-amazon-ses)
    allow list sits in front of the server, let that path through.
 3. Allow outbound HTTPS from the server to `sns.us-east-1.amazonaws.com`,
    `s3.us-east-1.amazonaws.com` and, for notifications, the push services of the browsers you use.
-   An import also needs port 993 to the old mail server. The server's clock must be right.
+   An import also needs port 993 to the old mail server. The server's clock must be right. Give it at least 2 GB of
+   memory: hostile or very large mail can take up to about 1.7 GB for a moment ([design](design/16-inbox.md#9-showing-email-safely)).
 4. Set up sending with SES if you have not ([Sending with Amazon SES](#sending-with-amazon-ses)), but
    do the check of point 6 first: keep what is there already. Set up its
    [bounces](#amazon-ses-bounces). Answers go out through the same SMTP server. An account in the SES
@@ -1511,7 +1516,7 @@ same split.
 | IAM user and access key | **New.** Do not add S3 permissions to the user that sends or reads the SES quota |
 | Receipt rule set | New only if the account has no active one (step 5) |
 
-**Do not touch these, or sending can break:** an existing identity and its DKIM records, the MX and TXT
+**Do not touch these, except as line 4 of the list says, or sending can break:** an existing identity and its DKIM records, the MX and TXT
 records of the MAIL FROM subdomain (`bounce.example.com`; that MX is not the one you change later),
 the configuration set, the `X-SES-CONFIGURATION-SET` header, the settings `bounce.ses_topic_arns`,
 `smtp` and `ses.*`, and any receipt rule you did not make.
@@ -2200,7 +2205,7 @@ A refusal that says mail to an address bounced earlier, or that it reported spam
 **Turning it off.** Point the MX elsewhere first and wait for the caches to expire. Then turn off
 `inbox.enabled`, and only after that disable the receipt rule. Turning off the setting alone does not stop SES:
 mail keeps collecting in the bucket until the lifecycle rule deletes it. While the setting is off, the app and the
-inbox API answer `404` and a running import stops. Stored mail stays on the disk and in backups, and is there again
+inbox API answer `404`, a running import stops and notifications not sent yet are dropped. Stored mail stays on the disk and in backups, and is there again
 when you turn the setting on. Originals kept in S3 stay until the lifecycle rule deletes them. To remove them
 at once, set the days to keep to `0` and wait until the Projects page no longer counts any before you turn receiving
 off. Do not change the bucket or the prefix while messages wait or are kept: they are fetched and deleted only with

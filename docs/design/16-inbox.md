@@ -1,6 +1,6 @@
 # Inbox and 1:1 email
 
-**Status: in progress** ([D208](09-decisions.md#d208-business-inbox-11-mail-pwa-web-push-and-react-spa-shell-owner-2026-12-21), corrected before coding by [D209](09-decisions.md#d209-inbox-design-corrections-before-coding-lead-2026-12-22)). Each task adds an "As built" note to the section it implements.
+**Status: Phase 1 is built** ([D208](09-decisions.md#d208-business-inbox-11-mail-pwa-web-push-and-react-spa-shell-owner-2026-12-21), corrected before coding by [D209](09-decisions.md#d209-inbox-design-corrections-before-coding-lead-2026-12-22)). Each section's "As built" notes are the code. Where they and the text above them differ, they win. What is left is in [status.md](../status.md#hardening-backlog).
 
 This document specifies how `iglo.email` adds receiving mail, per-project mailboxes, 1:1 sending, central instance notifications with PWA Web Push, a one-off IMAP importer (API + MCP + CLI), and an embedded React SPA mail client — while keeping one compiled Bun + SQLite executable and strict project isolation ([D142](09-decisions.md#d142-one-instance-serves-several-projects-owner-2026-11-23)).
 
@@ -9,7 +9,7 @@ This document specifies how `iglo.email` adds receiving mail, per-project mailbo
 Replace external business mailbox providers (Zoho Mail, Gmail "Send mail as", which Google switches off for external SMTP in January 2027) with a self-hosted inbox in `iglo.email`. The reader to design for is someone leaving Gmail who handles all their business mail here every day.
 
 ### Phase 1 (this document)
-- **SES inbound:** mail arrives through an SES receipt rule that writes the raw message to S3 and publishes an SNS notice. S3 holds the message until it is durably stored here.
+- **SES inbound:** mail arrives through an SES receipt rule that writes the raw message to S3 and publishes an SNS notice. S3 holds the message until it is durably stored here, and longer if the instance keeps delivered originals ([D211](09-decisions.md#d211-temporary-retention-of-delivered-originals-in-s3-owner-2026-12-22)).
 - **Per-project mailboxes and aliases, 1:1 sending:** compose, reply, reply-all, forward, drafts, attachments, `From` picker, through the instance's SES configuration.
 - **Embedded React app at `/inbox/` on the instance host:** adapted from `cloudflare/agentic-inbox` (Apache-2.0).
 - **Central overview and Web Push** for every project from one installed app, with no third-party relay.
@@ -61,7 +61,7 @@ web/inbox/                    the React app, its service worker and manifest
 - `mailboxFor(address)` returns `{ mailbox, address, catchAll }` or `null`. The mailbox is a UUID. Prefer an exact or untagged result across projects before using any catch-all. For a batch, `mailboxLookup()` returns the same lookup against a snapshot of the project’s addresses and catch-all domains.
 - `deliver(raw: Uint8Array | Blob, meta: DeliveryMeta)` returns a promise of `{ message, thread, duplicate, push }`. Both ids are UUIDs. The optional fields alongside `mailbox` are `deliveredTo`, `verdicts` (spam, virus, SPF, DKIM, DMARC and policy, lowercase keys), `imported`, `direction`, `folder`, `read`, `starred` and `receivedAt` (a Date). Mark imports explicitly. Their Date header wins if it falls between 1970 and one day after the supplied internal date. Live delivery uses receipt time. The push preview is `{ from, subject, snippet }` or null. An exact replay uses the raw digest before launching a parser. A duplicate in the inbox returns the preview again so the instance can complete an interrupted transaction.
 - `unread(limit)` returns `{ unread, version, threads }`. Zero asks for counts only. `enqueuePush(db, project, payload, now)` in `src/push/store.ts` uses the caller's instance transaction and the payload id for deduplication per subscription.
-- `createInboxApi` and `createInboxImport` receive the project router and authentication, the store and an instance access object. The instance handler receives the original request and peer address. Its access object provides `auth()`, `heldElsewhere(value, domain)`, `addressesChanged()` and `push(payload)`. Call the address check and save synchronously, then notify intake. That notification makes unrouted rows due. Intake supplies the wake-up when its loop lands. The instance app, intake, push, import and API handlers return 404 until their tasks land. The CLI dispatches `inbox` to `runInbox(args)`.
+- `createInboxApi` and `createInboxImport` receive the project router and authentication, the store and an instance access object. The instance handler receives the original request and peer address. Its access object provides `auth()`, `heldElsewhere(value, domain)`, `addressesChanged()` and `push(payload)`. Call the address check and save synchronously, then notify intake. That notification makes unrouted rows due and wakes the intake loop. The CLI dispatches `inbox` to `runInbox(args)`.
 
 One parser slot in the instance budgets serves intake and imports across all projects. The slot covers reading the source through committing and releasing the parsed bytes. Waiting live deliveries go before queued imports, in arrival order within each group. Importers pass `imported: true` and await each delivery before fetching another message.
 
@@ -118,7 +118,7 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 - **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`, `vapid_key` (the server key the subscription was made with), `expired` (notifications that expired unsent since the last delivery).
 - **`push_outbox`**: `id` (never reused), `subscription_id`, `project` (the slug whose mail it announces), `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
 
-0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). Both migrations ship whole in B192a, so parallel tasks never race for a number.
+0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints).
 
 ### As built (B192a)
 
@@ -162,7 +162,7 @@ S3 is the durable queue and SNS only the bell. A **sweep** lists the bucket pref
 | S3 fetch, delivery or a project fails | Retried with backoff from 1 minute to 1 hour, without end while the object exists; an attention line after the 5th attempt. The overview shows how many messages wait. |
 | Crash after the project commit, before the instance one | Replay queues the push. The `dedupe_key` makes delivery a no-op only if the same mailbox still owns the address. If ownership changes before replay, the new owner can also receive a copy. |
 | Disk full or a database error | The transaction rolls back, staged files are removed, the row is retried, the object stays. |
-| Unknown recipient | `unrouted`: the object is kept, the overview lists it (sender, recipient, subject), and an attention line is logged. Adding the address or a catch-all delivers it at once; "Discard" deletes it. |
+| Unknown recipient | `unrouted`: the object is kept, the overview lists it (sender, recipient, subject), and an attention line is logged. Adding the address or a catch-all delivers it at once, unless the address had another owner since the mail arrived: then it waits for a retry by hand (B192i, below). "Discard" deletes it. |
 | Unparseable or oversized parts | Stored with what could be read; the raw source is always downloadable. A parser error is never a reason to drop or loop. |
 | Object gone before delivery | `failed`, with an attention line naming the SES id. |
 | Bucket lifecycle rule | Allow 60 days from creation for 30 days of retention after delivery. Waiting mail and failed listings generate repeated warnings after seven days. |
@@ -230,7 +230,7 @@ A daily warning after seven days includes pending, unrouted, failed and overdue 
 #### Routing and backup restore limits
 
 - If a delayed signed notice is the first record of an object, the current owner receives the mail, even when the address changed after receipt.
-- A signed delivery still pending in a restored `instance.db` follows the current owner for each outstanding address. If an address moved after the backup, another project can receive a copy.
+- A signed delivery that is still pending follows the current owner of each outstanding address, without a review. This holds while S3 or a project fails and retries go on, and in a restored `instance.db`. If the address moved meanwhile, the other project receives the mail.
 - A project snapshot from before a mailbox existed looks like a deleted mailbox. Recreating its address creates a new mailbox and does not restore the old copy.
 - A project snapshot from before a permanent deletion loses that deletion record. Mail deleted after the backup can return from S3.
 - If a restored `instance.db` predates the repair that first delivered to a Cc recipient and that recipient’s file is also lost, expiry can remove the S3 original without knowing about the copy. Run repair before expiry to rediscover the recipient.
@@ -293,7 +293,7 @@ One set of handlers (`src/inbox/api.ts`), mounted twice:
 
 | Mount | For | Authentication |
 |---|---|---|
-| `/api/inbox/*` on the project's host | API users, project users, MCP | the project's, with `inbox:get`, `inbox:send`, `inbox:manage` |
+| `/api/inbox/*` on the project's host | API users, project users, and MCP for the two import tools | the project's, with `inbox:get`, `inbox:send`, `inbox:manage` |
 | `/api/instance/inbox/projects/:slug/*` on the instance host | the app | the instance session, with its CSRF token |
 
 The instance hands the request to that project's handler; the handler only ever sees its own project's store. These calls count as the project's requests, so a project delete drains them like its own.
@@ -331,7 +331,7 @@ What the app relies on, beyond the table (the comments in `types.ts` are the ful
 - `PATCH` and `DELETE /threads` answer `{ changed }`; deleting again what is gone is `200` with `0`.
 - `POST …/unrouted/:id` answers `{ delivered }`, and `POST …/push/subscriptions` is an upsert by `endpoint`, with `old_endpoint` when the browser replaced it. With `refresh: true` it only updates a record the server still has, and answers `404` when it knows neither endpoint.
 
-Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `GET/DELETE /api/instance/inbox/waiting[/:id]` (list, dismiss), `POST /api/instance/inbox/check`, `/api/instance/push/*`.
+Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `GET/DELETE /api/instance/inbox/waiting[/:id]` (list, dismiss), `GET /api/instance/inbox/kept` with `/progress`, and `POST /api/instance/inbox/kept[/:id]/reingest` (originals kept in S3 and their repair, B192i), `POST /api/instance/inbox/check`, `/api/instance/push/*`.
 
 ### As built (B192c)
 
@@ -450,7 +450,7 @@ Before inserting a downloaded message, the importer checks the destination mailb
 
 All previously recorded source digests match byte-for-byte, including known transport variants. New deletions also match the ordinary decoded identity described above, so a change of transport headers or transfer encoding alone need not bring mail back. A reused Message-ID alone never suppresses a message. Copies with changed content can return. Without a usable decoded identity (including missing IDs, failed parsing and separate rejected-verdict identities), only known bytes match. Older deletions have only the inbound source digests recorded at the time. Deleting the mailbox removes its deletion records.
 
-Both mounts see current in-memory counts. Progress is checkpointed about once a second and at folder boundaries. The final update writes all counters with the terminal state. If that write fails, the project retains the result without credentials and retries before the next job operation. After a crash the counts may lag committed mail by the last checkpoint interval. Failures count toward progress and the first 100 retain the folder, UID and a fixed reason. A folder that could not be read has an `error` and the job ends as failed even if other folders finish. The CLI prints both kinds of failure. A malformed message the shared parser can preserve still has its original source. See [measurements](../perf/B192-inbox.md).
+Both mounts see current in-memory counts. Progress is checkpointed about once a second and at folder boundaries. The final update writes all counters with the terminal state. If that write fails, the project retains the result without credentials and retries before the next job operation. A clean stop loses nothing. After a kill, the next run downloads again what came in after the last checkpoint, not just the interrupted message: up to 26 messages in the review's runs, with the interrupted job's `imported` count up to six short. The delivery checks recognize them, so no mail is lost or doubled. Failures count toward progress and the first 100 retain the folder, UID and a fixed reason. A folder that could not be read has an `error` and the job ends as failed even if other folders finish. The CLI prints both kinds of failure. A malformed message the shared parser can preserve still has its original source. See [measurements](../perf/B192-inbox.md).
 
 ## 11. The app (`web/inbox/`)
 
@@ -517,4 +517,12 @@ One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a 
 | **B192e** | VAPID, encryption, push loop and routes, summary and its part of the admin Projects page | `src/push/*`, the `/api/instance/push` and summary routes |
 | **B192f** | The app with its service worker and manifest, its build, `/inbox/` serving and redirects, browser checks | `web/inbox/*`, `scripts/assets-build.ts` |
 | **B192h** | `inbox/` in backup, verify, restore and the deleted-project archive | `src/backup/*`, `src/projects/deleted.ts` |
-| **B192g** | Setup guide, compiled-binary end-to-end test, final documentation | `docs/operations.md`, `test/e2e` |
+| **B192i** | Keeping delivered originals in S3 for a time, repair from them, ownership checks after a restore ([D211](09-decisions.md#d211-temporary-retention-of-delivered-originals-in-s3-owner-2026-12-22)) | `src/intake/*`, `src/inbox/store.ts` |
+| **B192g** | Setup guide, compiled-binary end-to-end test, final documentation | `docs/operations.md`, `test/inbox/acceptance.test.ts` |
+
+### As built (B192g)
+
+- **Guide:** [Inbox: receiving mail and 1:1 email](../operations.md#inbox-receiving-mail-and-11-email). It starts with every change in AWS, in DNS, at the old host and here, numbered, each with its way back, so an owner can approve them before anyone starts. It never uses a backup to undo a move, because that would take back every project.
+- **End to end:** `test/inbox/acceptance.test.ts` drives the compiled executable: mail arrives, a device is notified, an answer with a file goes out, the reply joins the conversation, and old mail is imported. S3, SNS, SMTP, IMAP and the push service are local stand-ins, and the test runs in a network namespace that has only loopback (`test/loopback-only.ts`).
+- **Upgrade:** the release gate's `upgrade` step fills three projects with the previous release, then lets the new executable take over the data directory and its backup (`test/release/upgrade-check.ts`).
+- **Not tested:** real AWS, DNS, mail hosts, push services and phones.
