@@ -1,21 +1,21 @@
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
 
 const again = "Run the import again: it goes on where it stopped.";
-const stuck = `The mail server stopped handing over messages. ${again}`;
+const stuck = `Several messages in a row couldn't be read. ${again}`;
 
 /** The importer's fixed texts (src/inbox/imap-import.ts) as the app says them. */
 const jobErrors = new Map([
   [
     "IMAP authentication failed",
-    "The mail server refused the address or the password. Check both. Most providers want an app password here, not your normal one.",
+    "The mail server refused the sign-in. Check the address and the password, and that the account allows IMAP. Many providers want an app password here, not your normal one.",
   ],
   [
     "IMAP login temporarily unavailable. Try again later.",
-    "The mail server is limiting us. Run the import again later: it goes on where it stopped.",
+    "The mail server doesn't accept sign-ins at the moment. Run the import again later: it goes on where it stopped.",
   ],
   [
     "IMAP address refused",
-    "That server is in a private network, which this instance doesn't connect to.",
+    "The server name leads to a private or reserved address, which this instance doesn't connect to. Check the name.",
   ],
   ["No selectable IMAP folders", "There are no folders to import in that account."],
   ["IMAP stopped after consecutive read failures.", stuck],
@@ -37,9 +37,9 @@ export function jobError(job: Pick<ImportJob, "error" | "folders">): string {
 }
 
 const folderErrors = new Map([
-  ["Unable to read folder", "The mail server didn't open it."],
+  ["Unable to read folder", "It couldn't be read."],
   ["Unable to reconnect to read folder", "The connection was lost."],
-  ["Mailbox changed. Run the import again.", "It changed during the import."],
+  ["Mailbox changed. Run the import again.", "It changed on the mail server."],
 ]);
 export const folderError = (error: string): string => folderErrors.get(error) ?? error;
 

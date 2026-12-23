@@ -32,6 +32,7 @@ import type {
   View,
 } from "@/inbox/types";
 import { inboxFile, inboxPage } from "@/server/inbox-app";
+import { ADDRESS_MOVED } from "@/inbox/types";
 import { projects as seed, unrouted as seedUnrouted } from "@/test/inbox/fixtures";
 import type { SeedProject } from "@/test/inbox/fixtures";
 import { asBody } from "@/test/read-body";
@@ -540,12 +541,28 @@ const addresses = (project: StoredProject, query: string) => {
 
 const noLongerWaiting = "The message is no longer waiting or is being processed.";
 
+const SIGN_IN_MS = 300;
+
+/** A running job as of now. One that will be refused already carries its `error`. */
 const advance = (job: ImportJob): ImportJob => {
   if (job.status !== "running") {
     return job;
   }
-  const elapsed = Date.now() - Date.parse(job.created_at);
+  const started = Date.parse(job.created_at);
+  const elapsed = Date.now() - started - SIGN_IN_MS;
+  if (elapsed < 0 || job.error) {
+    const isOver = elapsed >= 0;
+    return {
+      ...job,
+      folders: [],
+      skipped_folders: [],
+      error: isOver ? job.error : "",
+      status: isOver ? "failed" : "running",
+      finished_at: isOver ? new Date(started + SIGN_IN_MS).toISOString() : null,
+    };
+  }
   const sizes = [420, 180, 1310];
+  const all = sizes.reduce((sum, size) => sum + size, 0);
   let budget = Math.floor(elapsed / 4);
   const folders = job.folders.map((folder, index) => {
     if (folder.skip_reason !== undefined) {
@@ -557,7 +574,7 @@ const advance = (job: ImportJob): ImportJob => {
     return { ...folder, total: processed > 0 || index === 0 ? total : null, processed };
   });
   const processed = folders.reduce((sum, folder) => sum + folder.processed, 0);
-  const done = processed >= sizes.reduce((sum, size) => sum + size, 0);
+  const done = processed >= all;
   return {
     ...job,
     folders,
@@ -573,7 +590,7 @@ const advance = (job: ImportJob): ImportJob => {
           ]
         : [],
     status: done ? "completed" : "running",
-    finished_at: done ? new Date().toISOString() : null,
+    finished_at: done ? new Date(started + SIGN_IN_MS + all * 4).toISOString() : null,
   };
 };
 
@@ -716,6 +733,21 @@ export function startMockServer(port = 0) {
     }
   };
 
+  /** The message for the recipients no mailbox takes, with its reason, or nothing when all are served. */
+  const withoutTaken = (message: UnroutedMessage): Array<UnroutedMessage> => {
+    const mailboxes = [...projects.values()].flatMap((project) => project.mailboxes);
+    const recipients = message.recipients.filter((recipient) => {
+      const address = recipient.replace(/\+[^@]*@/, "@");
+      return !mailboxes.some(
+        (mailbox) =>
+          mailbox.address === address ||
+          mailbox.aliases.some((alias: Alias) => alias.address === address) ||
+          mailbox.catch_all_domain === address.slice(address.lastIndexOf("@") + 1),
+      );
+    });
+    return recipients.length === 0 ? [] : [{ ...message, recipients }];
+  };
+
   const applyMailbox = (project: StoredProject, current: Mailbox, input: MailboxInput) => {
     for (const alias of input.aliases ?? []) {
       claim(alias.address, current.uuid);
@@ -735,6 +767,10 @@ export function startMockServer(port = 0) {
         : { ...item, is_default: next.is_default ? false : item.is_default },
     );
     changed(project);
+    // Mail for a new address is delivered by itself, unless the address changed hands.
+    unrouted = unrouted.flatMap((message) =>
+      message.reason?.includes(ADDRESS_MOVED) ? [message] : withoutTaken(message),
+    );
     return next;
   };
 
@@ -780,8 +816,13 @@ export function startMockServer(port = 0) {
         if (method === "PUT") {
           return applyMailbox(project, mailbox, await json<MailboxInput>());
         }
-        if (mailbox.thread_count > 0 && params.get("delete_mail") !== "true") {
-          throw new Refusal(409, "This mailbox still has mail", "conflict");
+        if (
+          project.jobs.some(
+            (job) => job.mailbox_uuid === uuid && advance(job).status === "running",
+          ) ||
+          (mailbox.thread_count > 0 && params.get("delete_mail") !== "true")
+        ) {
+          throw new Refusal(409, "Mailbox in use", "conflict");
         }
         project.mailboxes = project.mailboxes.filter((item) => item.uuid !== uuid);
         for (const thread of project.threads.values()) {
@@ -1019,14 +1060,21 @@ export function startMockServer(port = 0) {
       }
       case "POST import": {
         if (project.jobs.some((job) => advance(job).status === "running")) {
-          throw new Refusal(409, "An import is already running", "conflict");
+          throw new Refusal(409, "An import is running", "conflict");
         }
         const input = await json<ImapImportInput>();
+        const port = input.port ?? 993;
         if (
+          !input.username ||
+          !input.password ||
+          !(Number.isInteger(port) && port > 0 && port <= 65_535) ||
           !/^[a-zA-Z0-9.:-]+$/.test(input.host) ||
           (input.include ?? []).some((item) => item !== "drafts")
         ) {
           throw new Refusal(400, "Invalid IMAP import");
+        }
+        if (!project.mailboxes.some((mailbox) => mailbox.uuid === input.mailbox)) {
+          throw missing("Mailbox");
         }
         const skipped = [
           {
@@ -1058,34 +1106,34 @@ export function startMockServer(port = 0) {
           duplicates: 0,
           failed: 0,
           failures: [],
-          error: "",
+          // A wrong password ends the job, as on the server, and not this request.
+          error: input.password === "wrong" ? "IMAP authentication failed" : "",
           created_at: new Date().toISOString(),
           finished_at: null,
         };
-        // A wrong password ends the job, as on the server, and not this request.
-        const isRefused = input.password === "wrong";
-        const failed = {
-          ...job,
-          folders: [],
-          skipped_folders: [],
-          status: "failed" as const,
-          error: "IMAP authentication failed",
-          finished_at: job.created_at,
-        };
-        project.jobs = [isRefused ? failed : job, ...project.jobs];
-        return job;
+        project.jobs = [job, ...project.jobs];
+        return advance(job);
       }
       case "GET import": {
         const jobs = project.jobs.map(advance);
-        return action ? jobs.find((job) => job.uuid === action) : jobs;
+        const job = jobs.find((item) => item.uuid === action);
+        if (action && !job) {
+          throw missing("Import");
+        }
+        return job ?? jobs.slice(0, 20);
       }
       case "DELETE import": {
-        project.jobs = project.jobs.map((job) =>
-          job.uuid === action
-            ? { ...advance(job), status: "cancelled", finished_at: new Date().toISOString() }
-            : job,
-        );
-        return project.jobs.find((job) => job.uuid === action);
+        const job = project.jobs.map(advance).find((item) => item.uuid === action);
+        if (!job) {
+          throw missing("Import");
+        }
+        // One that is over stays as it ended.
+        const ended: ImportJob =
+          job.status === "running"
+            ? { ...job, status: "cancelled", finished_at: new Date().toISOString() }
+            : job;
+        project.jobs = project.jobs.map((item) => (item.uuid === action ? ended : item));
+        return ended;
       }
       default:
         throw missing("Endpoint");
@@ -1136,19 +1184,9 @@ export function startMockServer(port = 0) {
         return unrouted;
       case "POST inbox/unrouted": {
         const message = waitingUnrouted(id);
-        const known = [...projects.values()].some((project) =>
-          project.mailboxes.some(
-            (mailbox) =>
-              message.recipients.includes(mailbox.address) ||
-              mailbox.aliases.some((alias: Alias) => message.recipients.includes(alias.address)),
-          ),
-        );
-        // A retry approves the recipients, so what still has no mailbox stays without a reason.
-        const { reason: _, ...approved } = message;
-        unrouted = unrouted.flatMap((item) =>
-          item === message ? (known ? [] : [approved]) : [item],
-        );
-        return { delivered: known };
+        const rest = withoutTaken(message);
+        unrouted = unrouted.flatMap((item) => (item === message ? rest : [item]));
+        return { delivered: rest.length === 0 };
       }
       case "DELETE inbox/unrouted": {
         const message = waitingUnrouted(id);

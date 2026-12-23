@@ -96,6 +96,9 @@ function WaitingMail() {
   );
 }
 
+/** The server then delivers only on a retry, and only once a mailbox takes the address. */
+const hasMoved = (message: UnroutedMessage) => message.reason?.includes(ADDRESS_MOVED) ?? false;
+
 export function UnroutedSettings() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
@@ -122,8 +125,8 @@ export function UnroutedSettings() {
       <WaitingMail />
       <h2 className="mb-1 text-base font-semibold">Mail without a mailbox</h2>
       <p className="mb-5 text-sm text-kumo-subtle">
-        This mail reached the server, but no mailbox has it for the address below. If no mailbox
-        takes that address yet, add it and the mail is delivered by itself.
+        This mail reached the server, but isn't in a mailbox for the address below. Add a new
+        address and its mail is delivered by itself. Where a reason is given, read it first.
       </p>
       {unrouted.isPending ? (
         <Loading label="Loading" />
@@ -148,6 +151,12 @@ export function UnroutedSettings() {
                 To <span className="text-kumo-default">{message.recipients.join(", ")}</span>
               </p>
               {message.reason && <p className="mt-1 break-words">{message.reason}</p>}
+              {hasMoved(message) && (
+                <p className="mt-1 text-kumo-subtle">
+                  It waits until you choose "Try again". Before that, make sure that the right
+                  mailbox takes the address.
+                </p>
+              )}
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
@@ -157,15 +166,13 @@ export function UnroutedSettings() {
                     void change(message, async () =>
                       (await api.retryUnrouted(message.id)).delivered
                         ? "Delivered to the mailbox"
-                        : message.reason
-                          ? "It isn't delivered yet"
-                          : "Still no mailbox takes this address",
+                        : "It isn't delivered yet",
                     )
                   }
                 >
                   Try again
                 </Button>
-                {!message.reason?.includes(ADDRESS_MOVED) && (
+                {!hasMoved(message) && (
                   <Link
                     to={`${settingsPath("mailboxes")}?${new URLSearchParams({ edit: "", address: message.recipients[0] ?? "" })}`}
                     className="inline-flex h-7 items-center rounded-md px-2 font-medium text-kumo-link no-underline hover:underline max-md:h-11"

@@ -259,7 +259,7 @@ test("an import signs in, says what it left out, and a second run adds nothing",
     await page.getByRole("button", { name: "Start import" }).click();
   };
   await run("wrong");
-  await expect(page.getByText("The mail server refused the address or the password")).toBeVisible();
+  await expect(page.getByText("The mail server refused the sign-in")).toBeVisible();
   await expect(page.getByText("You can close this page")).toHaveCount(0);
   await run("fixture-secret");
   await expect(page.getByText(/^3 messages imported/)).toBeVisible();

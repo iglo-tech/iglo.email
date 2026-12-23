@@ -94,6 +94,8 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
     const include: ImapImportInput["include"] = hasDrafts ? ["drafts"] : [];
     setBusy(true);
     setProblem("");
+    // The request has it. Whatever the answer is, it doesn't stay in the page.
+    setPassword("");
     try {
       await api.startImport(slug, {
         mailbox,
@@ -103,7 +105,6 @@ function ImportForm({ projects }: { readonly projects: ReadonlyArray<ProjectMail
         password,
         include,
       });
-      setPassword("");
       await client.invalidateQueries({ queryKey: keys.imports(slug) });
     } catch (error) {
       setProblem(errorText(error));
