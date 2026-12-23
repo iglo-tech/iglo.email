@@ -53,6 +53,7 @@ const stampFile = join(work, "stamp");
 // patches/ stand for node_modules, which the staging checkout links to.
 const inputs = [
   "src",
+  "web",
   "assets",
   "scripts",
   "i18n",

@@ -1,0 +1,182 @@
+/* Copyright (c) 2026 Cloudflare, Inc. Licensed under the Apache 2.0 license.
+   From cloudflare/agentic-inbox app/index.css at 48039bb. Modified for iglo.email. */
+/* Kumo comes first: after Tailwind, its light colors would win over the ones that follow the device. */
+@import "@cloudflare/kumo/styles";
+@import "tailwindcss" source(none);
+/* Named one by one, so the same commit gives the same file wherever it is built. */
+@source "../../node_modules/@cloudflare/kumo/dist/**/*.js";
+@source "./**/*.tsx";
+@source "./index.html";
+
+:root {
+  color-scheme: light dark;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The part of the screen the on-screen keyboard leaves free; state/viewport.ts sets both. */
+.app-viewport {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--viewport-top, 0px);
+  height: var(--viewport-height, 100dvh);
+}
+
+/* `--edge` is the padding an element has besides the notch or the home bar. */
+.safe-top {
+  padding-top: calc(var(--safe-top, env(safe-area-inset-top)) + var(--edge, 0px));
+}
+.safe-bottom {
+  padding-bottom: calc(env(safe-area-inset-bottom) + var(--edge, 0px));
+}
+.safe-x {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* Smaller text makes iOS zoom the page when a field gets focus. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select,
+  .ProseMirror {
+    font-size: 16px !important;
+  }
+}
+
+/* Kumo's hairline is nearly invisible on a dark page. */
+[role="checkbox"][data-unchecked]:not(:focus) {
+  --tw-ring-color: color-mix(in srgb, var(--text-color-kumo-subtle) 70%, transparent);
+}
+
+/* A finger needs 44px. */
+@media (max-width: 767px) {
+  label:has([role="checkbox"]) {
+    padding-block: 12px;
+  }
+  [role="switch"] {
+    position: relative;
+  }
+  [role="switch"]::before {
+    content: "";
+    position: absolute;
+    inset: -14px -4px;
+  }
+  /* A notice: what happened and why in one column, its button and close beside them. */
+  [role="dialog"][aria-modal="false"] button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  [data-kumo-part="surface"]:has(h2[data-toast-title]) {
+    padding-block: 8px;
+  }
+  div:has(> h2[data-toast-title]) {
+    display: grid;
+    flex: 1;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 8px;
+    min-height: 44px;
+    padding-right: 20px;
+  }
+  h2[data-toast-title],
+  h2[data-toast-title] ~ [data-toast-description] {
+    grid-column: 1;
+    overflow-wrap: anywhere;
+  }
+  h2[data-toast-title] {
+    font-size: 15px;
+  }
+  h2[data-toast-title]:has(+ div > button) {
+    grid-row: 1 / span 2;
+  }
+  h2[data-toast-title] ~ div:has(> button) {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+    margin: 0;
+  }
+}
+
+/* Rows outside the screen cost nothing to lay out. */
+.thread-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 65px;
+}
+
+.ProseMirror {
+  outline: none;
+  min-height: 100%;
+  overflow-wrap: anywhere;
+}
+.ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.5em;
+  margin: 0.5em 0;
+}
+.ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.5em;
+  margin: 0.5em 0;
+}
+.ProseMirror a {
+  color: var(--text-color-kumo-link);
+  text-decoration: underline;
+}
+.ProseMirror blockquote {
+  margin: 0.5em 0;
+  padding-left: 0.9em;
+  border-left: 2px solid var(--color-kumo-line);
+  color: var(--text-color-kumo-subtle);
+}
+.ProseMirror pre {
+  font-family: ui-monospace, monospace;
+  background: var(--color-kumo-tint);
+  border-radius: 6px;
+  padding: 0.75em;
+  white-space: pre-wrap;
+}
+.ProseMirror div[data-signature] {
+  margin-top: 1em;
+  color: var(--text-color-kumo-subtle);
+}
+/* The quote as a mail program shows it: without the app's own styles, and with the server's bar. */
+.quoted-text {
+  overflow-x: auto;
+  /* Not "anywhere", which lets a narrow table break its numbers. */
+  overflow-wrap: break-word;
+}
+.quoted-text * {
+  all: revert;
+}
+.quoted-text blockquote {
+  margin: 0 0 0 0.8ex;
+  border-left: 1px solid #ccc;
+  padding-left: 1ex;
+}
+
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--text-color-kumo-placeholder);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

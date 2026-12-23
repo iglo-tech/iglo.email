@@ -79,6 +79,7 @@ function cleanCheckout(): string {
   checkouts.push(checkout);
   for (const path of [
     "src",
+    "web",
     "assets",
     "scripts",
     "i18n",

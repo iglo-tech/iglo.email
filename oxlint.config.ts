@@ -52,6 +52,9 @@ export default defineConfig({
       ],
       rules: { "no-console": "off" },
     },
+    // Exception, for the lead to decide at review: the inbox app writes plain English in its JSX. The rule wants
+    // `&apos;` for every apostrophe there; its reason, a stray `>` or `}`, is a syntax error in TSX already.
+    { files: ["web/inbox/**/*.tsx"], rules: { "react/no-unescaped-entities": "off" } },
     // Exception, for the lead to decide at review: these files test `instanceof` for their own error classes and
     // for the values it is the only exact check for (Promise, Response, Uint8Array, liquidjs Output and Drop). A
     // brand or duck-type check would also accept thenables and objects from other realms, which changes behaviour.
@@ -69,6 +72,9 @@ export default defineConfig({
         "src/subscribers/import/routes.ts",
         "src/templates/renderer.ts",
         "src/webhooks/delivery.ts",
+        "test/inbox/mock-server.ts",
+        "web/inbox/lib/api.ts",
+        "web/inbox/main.tsx",
       ],
       rules: { "@nkzw/no-instanceof": "off" },
     },
