@@ -1210,7 +1210,7 @@ function Inbox() {
       </fieldset>
       <fieldset
         class="card"
-        data-keywords="inbox s3 bucket prefix region aws access key secret connection"
+        data-keywords="inbox s3 bucket prefix region aws access key secret connection repair retention"
       >
         <legend>Amazon S3</legend>
         <TextField
@@ -1232,8 +1232,23 @@ function Inbox() {
           label="Days to keep delivered mail in S3"
           min="0"
           step="1"
-          hint="Use 30 for the first few weeks. The instance API can repair messages from these originals. Even if you delete mail forever, the original stays in S3 until this period ends. Set 0 to delete all kept originals and remove new ones after delivery."
+          hint="Use 30 for the first few weeks. Even if you delete mail forever, the original stays in S3 until this period ends. Set 0 to delete all kept originals and remove new ones after delivery."
         />
+        <p class="text-light">
+          Repair uses the saved S3 settings to rebuild messages and attachments from all available
+          originals. It skips permanently deleted mail.
+        </p>
+        <button
+          type="button"
+          x-bind:disabled="!inboxEnabled || isLoading('settings.repairInbox')"
+          {...{ "x-on:click.prevent": "repairInbox()" }}
+        >
+          Repair mail from S3
+        </button>
+        <p class="text-light" x-show="!inboxEnabled">
+          Turn on receiving and save settings to repair mail.
+        </p>
+        <p role="status" x-text="inboxRepair"></p>
         <TextField
           model="form['inbox.s3_region']"
           name="inbox.s3_region"

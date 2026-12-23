@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
@@ -37,8 +37,8 @@ async function records() {
   ).data;
 }
 
-async function start(signed = false) {
-  f.s3.put("notice", raw, signed ? 0 : 80);
+async function start(signed = false, original = raw) {
+  f.s3.put("notice", original, signed ? 0 : 80);
   await f.set("enabled", true);
   if (signed) {
     expect(await f.notify("notice")).toBe(200);
@@ -382,6 +382,129 @@ function damageRaw(slug: string) {
   const bytes = readFileSync(path);
   bytes[0] = bytes[0]! ^ 1;
   writeFileSync(path, bytes);
+}
+
+test("a failed reparse of an unrecorded Cc rebuilds its attachment before expiry", async () => {
+  const original = message(
+    "notice",
+    "Cc: " + unknown + "\r\nContent-Type: multipart/mixed; boundary=b\r\n",
+  ).replace(
+    "Body",
+    "--b\r\nContent-Type: text/plain\r\n\r\nHello\r\n--b\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=proof.txt\r\n\r\nproof\r\n--b--",
+  );
+  await start(false, original);
+  expect((await f.call("POST", boxes("alpha"), { address: unknown })).status).toBe(200);
+  const root = f.live.dataDir;
+  const snapshot = join(root, "before-repair");
+  const db = f.instanceDb();
+  db.run("VACUUM INTO ?", [snapshot]);
+  db.close();
+  expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+  await f.wait(async () => (await records())[0]?.repair?.status === "complete");
+  const dir = files("alpha");
+  const attachment = readdirSync(dir).filter(
+    (name) => readFileSync(join(dir, name), "utf-8") === "proof",
+  );
+  expect(attachment).toHaveLength(1);
+  const project = f.project("alpha");
+  await project.files.discard(attachment);
+  project.db.close();
+  await f.restart(() => copyFileSync(snapshot, join(root, INSTANCE_DATABASE)));
+  await failRepair("alpha");
+  let atDelete = false;
+  f.s3.onDelete = () => {
+    atDelete = readdirSync(dir).some((name) => readFileSync(join(dir, name), "utf-8") === "proof");
+  };
+  await f.set("s3_keep_days", 0);
+  await f.wait(() => !f.s3.has("notice"));
+  expect(atDelete).toBe(true);
+  const store = f.project("alpha");
+  try {
+    const thread = store.unread(1).threads[0]!;
+    const uuid = store.thread(thread.uuid)!.messages[0]!.uuid;
+    expect(
+      await new Response(store.attachment(store.attachments(uuid)[0]!.uuid).stream).text(),
+    ).toBe("proof");
+    expect(await new Response(store.raw(uuid)).text()).toBe(original);
+  } finally {
+    store.db.close();
+  }
+});
+
+test("an unreadable mailbox file at expiry reports a read failure until verification succeeds", async () => {
+  await start(true);
+  const path = join(files("main"), readdirSync(files("main"))[0]!);
+  chmodSync(path, 0);
+  try {
+    await f.set("s3_keep_days", 0);
+    await f.wait(async () => (await waiting()).length > 0);
+    expect((await waiting())[0]?.reason).toContain("mailbox file");
+    expect((await records())[0]?.repair).toMatchObject({ status: "failed", failed: 1 });
+    f.clock.advance(1440 * minute);
+    await f.wait(async () =>
+      (await f.live.logs()).includes("Mailbox repair failed. Could not read the mailbox file"),
+    );
+    expect(await f.live.logs()).not.toContain("s3:DeleteObject");
+    expect(f.s3.calls).not.toContain(remove);
+  } finally {
+    chmodSync(path, 0o600);
+  }
+  f.s3.errors.set(remove, "AccessDenied");
+  f.clock.advance(65 * minute);
+  await f.wait(async () => (await f.live.logs()).includes("s3:DeleteObject"));
+  expect((await records())[0]?.repair).toMatchObject({ status: "complete", failed: 0 });
+  expect(await waiting()).toEqual([]);
+  f.s3.errors.delete(remove);
+  const check = watchRaw("main");
+  f.clock.advance(65 * minute);
+  await check();
+});
+
+test("rechecking a missing original refuses changed bytes and respects dismissal", async () => {
+  await start(true);
+  await removeRaw();
+  f.s3.objects.delete("inbound/notice");
+  const queue = async () =>
+    (await readJson<{ data: { queued: number } }>(await f.call("POST", kept + "/reingest"))).data
+      .queued;
+  expect(await queue()).toBe(1);
+  await f.wait(async () => (await records()).length === 0);
+  f.s3.put("notice", message("replacement"));
+  expect(await queue()).toBe(1);
+  await f.wait(async () => (await records())[0]?.repair?.status === "failed");
+  const [issue] = await waiting();
+  expect(issue?.reason).toContain("changed");
+  expect(readdirSync(files("main"))).toEqual([]);
+  expect((await f.call("DELETE", "/api/instance/inbox/waiting/" + issue!.id)).status).toBe(204);
+  f.s3.put("notice", raw);
+  expect(await queue()).toBe(0);
+  expect(await waiting()).toEqual([]);
+  expect(f.s3.calls).not.toContain(remove);
+});
+
+for (const mode of ["all", "one"]) {
+  test("explicit repair picks up a restored original for " + mode, async () => {
+    await start(true);
+    await removeRaw();
+    f.s3.objects.delete("inbound/notice");
+    expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+    await f.wait(async () => (await records()).length === 0);
+    const [issue] = await waiting();
+    expect(issue?.reason).toContain("missing from S3");
+    f.s3.put("notice", raw, 80);
+    await f.restart();
+    const response = await f.call(
+      "POST",
+      kept + (mode === "all" ? "" : "/" + issue!.id) + "/reingest",
+    );
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ data: { queued: 1 } });
+    await f.wait(async () => (await records())[0]?.repair?.status === "complete");
+    expect(await waiting()).toEqual([]);
+    const check = watchRaw("main");
+    await f.set("s3_keep_days", 0);
+    await check();
+  });
 }
 
 test("expiry detects same-size damage without a prior repair request", async () => {

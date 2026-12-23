@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDelivery } from "@/inbox/deliver";
@@ -8,6 +8,7 @@ import type { InboxStore } from "@/inbox/store";
 import { readJson } from "@/test/read-body";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 import { fixture, message } from "@/test/intake/fixture";
+import { projectDirectory } from "@/projects/layout";
 
 const copy = (encoding: string, body: string) =>
   Buffer.from(
@@ -74,6 +75,46 @@ test("a signed SES delivery and an IMAP copy with different transfer encoding an
       expect(duplicates).toBe(1);
       expect(store.threads({ view: "inbox" }).threads.map((t) => t.uuid)).toEqual([thread]);
       expect(store.thread(thread)!.messages.map((m) => m.uuid)).toEqual([original]);
+    } finally {
+      store.db.close();
+      server.close();
+    }
+  } finally {
+    await f.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("a damaged imported copy explains why the differently encoded SES original is waiting", async () => {
+  const f = await fixture();
+  const root = mkdtempSync(join(tmpdir(), "imap-damaged-"));
+  try {
+    const ca = certificate(root).cert;
+    const server = await imapServer(root, {
+      INBOX: {
+        flag: "",
+        count: 1,
+        message: () => copy("base64", Buffer.from("First line\nSecond").toString("base64")),
+      },
+    });
+    const store = f.project();
+    try {
+      expect((await runImport(store, server.port, ca)).imported).toBe(1);
+      await store.files.discard(
+        readdirSync(join(projectDirectory(f.live.dataDir, "main"), "inbox")),
+      );
+      f.s3.put("shared", copy("quoted-printable", "First=20line\r\nSecond"));
+      expect(await f.notify("shared")).toBe(200);
+      const waiting = async () =>
+        (
+          await readJson<{ data: Array<{ reason: string }> }>(
+            await f.call("GET", "/api/instance/inbox/waiting"),
+          )
+        ).data;
+      await f.wait(async () => (await waiting()).length === 1);
+      expect((await waiting())[0]?.reason).toContain("different original");
+      expect(store.threads({ view: "inbox" }).threads).toHaveLength(1);
+      expect(f.s3.has("shared")).toBe(true);
     } finally {
       store.db.close();
       server.close();

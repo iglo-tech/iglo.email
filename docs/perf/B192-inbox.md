@@ -312,6 +312,17 @@ Changing 30 to 0 selected the first expired original in 3.96 microseconds. The e
 
 On a repeat with 30 of the 30,000 retained rows marked for recovery, the summary took 690 microseconds at `683914b2` (0 waiting) and 643 microseconds with failed recovery included (30 waiting). Both used the same batch sizes and in-memory setup. SQLite used a covering partial index for the 30 failures. The difference in timing is small enough to treat as noise.
 
+### Requesting repair after restoring missing originals
+
+On Bun 1.5.0 with in-memory SQLite, seed 29,970 retained rows and 30 failed rows whose originals were missing. Reset the rows before each request and alternate the order of the two versions. Median thread CPU time over 11 pairs after one warm-up pair, excluding setup and subsequent delivery work.
+
+| Request | Before (`6cedc78b`) | With restored originals |
+| --- | ---: | ---: |
+| One retained id | 2.0 ms | Below 1 ms timer resolution |
+| All eligible rows | 109.2 ms for 29,970 | 112.8 ms for 30,000 |
+
+The single request uses the primary key. The bulk request changes state only for the 30 missing originals, avoiding a rewrite of the scheduling indexes on every retained row.
+
 ### Sharing the source digest across mailbox deliveries
 
 A two-mailbox delivery at `e447dd0e` hashed the original once in intake and once per mailbox. Intake now passes its digest to both. On Bun 1.5.0, time `Bun.SHA256.hash(bytes, "hex")` with and without two further `new Bun.CryptoHasher("sha256").update(bytes).digest("hex")` calls on the same buffer filled with ASCII a. Median thread CPU time from `process.threadCpuUsage` over nine paired runs after one warm-up pair, excluding parsing, I/O and database work.
