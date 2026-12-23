@@ -320,15 +320,21 @@ async function sequenceUid(client: ImapFlow, seq: number) {
   return last.uid;
 }
 
-async function listUids(client: ImapFlow, start: number, upper: number, count: number) {
-  const found = await client
-    .search({ uid: start + ":" + upper }, { uid: true })
-    .catch((error: unknown) => {
-      if (!client.usable) {
-        throw error;
-      }
-      return false as const;
-    });
+async function listUids(
+  client: ImapFlow,
+  start: number,
+  upper: number,
+  count: number,
+  full: boolean,
+) {
+  const found = full
+    ? false
+    : await client.search({ uid: start + ":" + upper }, { uid: true }).catch((error: unknown) => {
+        if (!client.usable) {
+          throw error;
+        }
+        return false as const;
+      });
   const ids = found || [];
   if (!found) {
     for (let seq = 1; seq <= count; seq += 256) {
@@ -731,8 +737,12 @@ export async function importImap(input: ImapImportInput, options: Options) {
           queue.done();
           prior = null;
         }
-        const total = progress.total ?? box.exists;
+        let total = progress.total ?? box.exists;
         const count = Math.min(total, box.exists);
+        if (!verified && !prior && count < total) {
+          total = count;
+          listingUids = undefined;
+        }
         let upper = bounds.get(index);
         if (upper === undefined) {
           upper = box.uidNext > count ? box.uidNext - 1 : 0;
@@ -803,7 +813,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
             const start = full ? 1 : lastUid + 1;
             const bound = upper;
             listingUids ??= await timed(connection, clock, () =>
-              listUids(connection, start, bound, count),
+              listUids(connection, start, bound, count, full),
             );
             const prefix = total - listingUids.length;
             // Sequence numbers are contiguous even when UIDs have gaps.

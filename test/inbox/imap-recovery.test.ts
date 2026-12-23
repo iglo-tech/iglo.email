@@ -211,6 +211,7 @@ test(
       s.validity++;
       s.generic = false;
       s.missingSearch = 2;
+      s.omitAlways = 2;
       for (let run = 0; run < 2; run++) {
         expect(await start()).toMatchObject({
           status: "failed",
@@ -219,6 +220,7 @@ test(
         });
       }
       s.missingSearch = 0;
+      s.omitAlways = 0;
       expect(await start()).toMatchObject({ status: "completed", duplicates: 4 });
     }),
   60_000,
@@ -263,5 +265,30 @@ test("a restored label gets a turn even with two permanently failing messages", 
     s.fetched.length = 0;
     expect(await start()).toMatchObject({ imported: 1, failed: 2, skipped: 0 });
     expect(s.fetched.at(-1)).toBe(1);
+  });
+}, 60_000);
+
+test("an expunge before SEARCH updates the count on reopen", async () => {
+  const inbox = { flag: "", count: 3, message: (uid: number) => mail(uid + 1) };
+  await runImport({ INBOX: inbox }, async (s, start) => {
+    s.uidNext = 4;
+    s.expungeBeforeSearch = true;
+    expect(await start()).toMatchObject({
+      status: "completed",
+      imported: 2,
+      duplicates: 0,
+      folders: [{ processed: 2, total: 2 }],
+    });
+    expect(s.fetched).toEqual([2, 3]);
+    inbox.count++;
+    s.uidNext = 5;
+    s.expungeBeforeSearch = true;
+    expect(await start()).toMatchObject({
+      status: "completed",
+      imported: 1,
+      duplicates: 1,
+      folders: [{ processed: 2, total: 2 }],
+    });
+    expect(s.fetched).toEqual([2, 3, 4]);
   });
 }, 60_000);

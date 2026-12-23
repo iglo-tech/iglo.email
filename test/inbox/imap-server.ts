@@ -69,6 +69,8 @@ export async function imapServer(
     unseen: false,
 
     missingSearch: 0,
+    searchLimit: 0,
+    expungeBeforeSearch: false,
     omitOnce: 0,
     omitAlways: 0,
     offset: 0,
@@ -243,6 +245,13 @@ export async function imapServer(
                   continue;
                 }
                 const byUid = range === "UID";
+                if (byUid && state.expungeBeforeSearch) {
+                  state.expungeBeforeSearch = false;
+                  box.count--;
+                  state.offset++;
+                  socket.write("* 1 EXPUNGE\r\n");
+                  continue;
+                }
                 const [a, b] = (byUid ? criteria! : range!).split(":").map(Number);
                 const first = byUid ? Math.max(1, a! - state.offset) : a!;
                 const last = byUid ? Math.min(box.count, (b ?? a!) - state.offset) : b;
@@ -253,8 +262,25 @@ export async function imapServer(
                     (_, i) => i + first + state.offset,
                   )
                     .filter((uid) => !byUid || uid !== state.missingSearch)
+                    .slice(0, state.searchLimit || undefined)
                     .join(" ") +
                   "\r\n";
+                if (
+                  state.searchLimit &&
+                  last !== undefined &&
+                  last - first + 1 > state.searchLimit
+                ) {
+                  socket.write(
+                    reply +
+                      tag +
+                      " OK [MESSAGELIMIT " +
+                      state.searchLimit +
+                      " " +
+                      (first + state.searchLimit - 1 + state.offset) +
+                      "] capped\r\n",
+                  );
+                  continue;
+                }
                 break;
               }
               const uid = Number(range);

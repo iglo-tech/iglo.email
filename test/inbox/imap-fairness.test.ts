@@ -69,7 +69,10 @@ test("repeated runs cover every recovered message and name permanent failures", 
     const sparse = store.saveMailbox({ address: "sparse@example.com" }).uuid;
     const copiesBefore = new Set<string>();
     boxes.INBOX!.count = 1100;
+    server.state.searchLimit = 1000;
     expect((await attempt(sparse, copiesBefore)).error).toBe("");
+    expect(copiesBefore.has("INBOX1100")).toBe(true);
+    server.state.searchLimit = 0;
     server.state.openFailure = (name) => {
       server.state.offset = name === "INBOX" ? 5000 : 0;
       server.state.uidNext = name === "INBOX" ? 6101 : 0;

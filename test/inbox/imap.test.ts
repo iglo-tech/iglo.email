@@ -481,16 +481,19 @@ test("turning the inbox off stops a running import and hides both mounts until r
   try {
     await f.allow();
     server.state.hold = 2;
-    const job = await start();
+    const watching = f.cli(server.port, undefined, undefined, 1);
     await waitWall(() => server.state.fetched.includes(2));
     await turn(false);
     await waitWall(() => server.state.closed > 0);
-    expect((await f.call("GET", base + "jobs/" + job.uuid)).status).toBe(404);
+    const output = await watching;
+    expect(output).toContain("inbox is turned on");
+    const uuid = output.split(" ")[0]!;
+    expect((await f.call("GET", base + "jobs/" + uuid)).status).toBe(404);
     expect((await f.api("/api/inbox/import/imap", {})).status).toBe(404);
     expect(server.state.fetched).toEqual([1, 2]);
     server.state.hold = 0;
     await turn(true);
-    expect(await f.finish(job.uuid)).toMatchObject({
+    expect(await f.finish(uuid)).toMatchObject({
       status: "failed",
       imported: 1,
       error: expect.stringContaining("Inbox turned off"),

@@ -197,6 +197,11 @@ export async function runInbox(args: Array<string>) {
       if (response.status === 404 && path === "import/imap") {
         throw new Error("Check --mailbox, the project URL and whether the inbox is turned on.");
       }
+      if (response.status === 404 && path.startsWith("import/jobs/")) {
+        throw new Error(
+          "Import status is unavailable. Check that the inbox is turned on. If it was switched off, run the import again to resume.",
+        );
+      }
       throw new Error("Inbox request failed (HTTP " + response.status + ")");
     }
     const answer: unknown = await response.json().catch(() => null);
