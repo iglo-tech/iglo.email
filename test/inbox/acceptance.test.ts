@@ -49,26 +49,30 @@ async function open(cleanups: Array<Cleanup>) {
   cleanups.push(push.close);
   const sink = await startSink({ clock });
   cleanups.push(sink.close);
+  /** Each original S3 was told to delete, with the subjects the inbox held at that moment. */
+  const deletions: Array<{ key: string; stored: Array<string> }> = [];
+  let stored: (() => Promise<Array<string>>) | undefined;
   const { hostname, pathname } = new URL(CERT);
   const internet = await startInternet(directory, {
     [hostname]: (incoming) =>
       new URL(incoming.url).pathname === pathname
         ? new Response(good.pem)
         : new Response(null, { status: 404 }),
-    "s3.eu-west-1.amazonaws.com": (incoming) => {
+    "s3.eu-west-1.amazonaws.com": async (incoming) => {
       const url = new URL(incoming.url);
-      // The listing signs in a header, reading and deleting in the URL.
-      const signed =
-        incoming.headers.get("authorization")?.startsWith("AWS4-HMAC-SHA256 ") ||
-        url.searchParams.has("X-Amz-Signature");
-      return signed
-        ? fetch(s3.endpoint + url.pathname + url.search, {
-            method: incoming.method,
-            headers: incoming.headers.has("range")
-              ? { range: must(incoming.headers.get("range"), "range") }
-              : {},
-          })
-        : new Response(null, { status: 403 });
+      if (incoming.method === "DELETE") {
+        deletions.push({
+          key: url.pathname.split("/").at(-1) ?? "",
+          stored: (await stored?.()) ?? [],
+        });
+      }
+      return fetch(s3.endpoint + url.pathname + url.search, {
+        method: incoming.method,
+        headers: ["authorization", "range"].flatMap((name): Array<[string, string]> => {
+          const value = incoming.headers.get(name);
+          return value === null ? [] : [[name, value]];
+        }),
+      });
     },
     [PUBLIC_ADDRESS]: async (incoming) =>
       must(push.transport.fetch, "push fetch")(new URL(incoming.url), {
@@ -97,6 +101,10 @@ async function open(cleanups: Array<Cleanup>) {
     clock,
     directory,
     s3,
+    deletions,
+    observeStored(read: () => Promise<Array<string>>) {
+      stored = read;
+    },
     push,
     sink,
     settings,
@@ -212,6 +220,10 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     const threads = async (slug: string) =>
       (await f.call<ThreadPage>("GET", inbox(slug, "/threads?view=inbox"))).threads;
     const read = (uuid: string) => f.call<Thread>("GET", inbox("shop", `/threads/${uuid}`));
+    f.observeStored(async () => {
+      const found = await Promise.all((await threads("shop")).map((thread) => read(thread.uuid)));
+      return found.flatMap(({ messages }) => messages.map((message) => message.subject));
+    });
     const phone = device("phone", PUBLIC_ADDRESS);
     await f.call("POST", "/api/instance/push/subscriptions", phone.subscription);
 
@@ -228,7 +240,14 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
         progress: () => [...f.s3.calls, f.push.received.length].join(),
         stallMs: 30_000,
       });
+    const cleared = (id: string) =>
+      untilState(() => !f.s3.has(id), {
+        label: `Original ${id} deleted from S3`,
+        progress: () => f.s3.calls.join(),
+        stallMs: 30_000,
+      });
     await pushes(1);
+    await cleared("question");
     const [thread] = await threads("shop");
     const { uuid } = must(thread, "thread");
     expect(thread).toMatchObject({ subject: "Opening hours", unread_count: 1, message_count: 1 });
@@ -304,6 +323,7 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     // SNS delivers at least once.
     expect(await f.receive("thanks", shopAddress, reply)).toBe(200);
     await pushes(2);
+    await cleared("thanks");
     expect(await threads("shop")).toHaveLength(1);
     expect((await read(uuid)).messages.map((message) => message.direction)).toEqual([
       "inbound",
@@ -354,6 +374,12 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       code: 0,
       stderr: "[instance] Refused SES inbound notice. Check the SNS signature and timestamp.\n",
     });
+    // Kept for 0 days, the default: each original goes once, and only when its message is stored.
+    expect(f.deletions).toEqual([
+      { key: "question", stored: ["Opening hours"] },
+      { key: "thanks", stored: ["Opening hours", "Re: Opening hours", "Thanks"] },
+    ]);
+    expect(["question", "thanks", "forged"].map(f.s3.has)).toEqual([false, false, true]);
     // Stopped, so nothing can follow: one push for each received message and one mail in all.
     expect(f.push.at("phone").map((sent) => phone.payload(sent).tag)).toEqual([
       must(received, "message").uuid,
