@@ -344,7 +344,7 @@ test("a send waits for a file on its way, and stops when it fails", async ({ pag
   await panel.getByRole("button", { name: "Send" }).click();
   await expect(panel.getByTestId("save-state")).toHaveText("Sending…");
   failing.release();
-  await expect(panel.getByText("Not sent: a file wasn't attached")).toBeVisible();
+  await expect(panel.getByText("Not sent. Not attached: ")).toBeVisible();
   expect(await outbound(server, "With the plan")).toMatchObject([{ status: "draft" }]);
   await panel.getByRole("button", { name: "Remove plan.txt" }).click();
   await page.unroute("**/attachments");

@@ -854,3 +854,103 @@ test("a missing file can be left out without sending", async ({ page, server }) 
   await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
   await expect(panel.getByRole("alert")).toHaveCount(0);
 });
+
+/** Presses Send on a draft whose revision was raised, and stops at the save before the repeat. */
+async function sendUntilRepeat(page, server, panel, uuid) {
+  await server.mock("raiseRevision", { slug: "acme", uuid });
+  const sends = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/send")) {
+      sends.push(request.postDataJSON().attachments.length);
+    }
+  });
+  const saving = await hold(page, "**/drafts/*", withMethod("PUT"));
+  await send(panel);
+  await saving.isAsked;
+  return { sends, release: saving.release };
+}
+
+test("a file added elsewhere before a repeated send stops it", async ({ page, server }) => {
+  const panel = await startMessage(page, "Unseen file");
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, "Unseen file");
+  const { sends, release } = await sendUntilRepeat(page, server, panel, uuid);
+  await server.mock("attach", { slug: "acme", uuid, filename: "unseen.txt" });
+  release();
+  await expect(panel.getByRole("alert")).toContainText("You haven't seen: unseen.txt");
+  await expect(state(panel)).toHaveText("Not sent");
+  expect(sends).toEqual([0]);
+  expect(await outbound(server, "Unseen file")).toMatchObject([{ status: "draft" }]);
+  await send(panel);
+  await expect(page.getByText("Message sent")).toBeVisible();
+  expect(await outbound(server, "Unseen file")).toMatchObject([
+    { status: "sent", files: ["unseen.txt"] },
+  ]);
+});
+
+test("a file that failed in another tab before a repeated send stops it", async ({
+  page,
+  context,
+  server,
+}) => {
+  const panel = await startMessage(page, "Failed there");
+  await saved(panel);
+  const [{ uuid }] = await outbound(server, "Failed there");
+  const tab = await context.newPage();
+  await tab.goto(page.url());
+  const there = composer(tab);
+  await expect(there.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await tab.route("**/attachments", broken);
+  const { sends, release } = await sendUntilRepeat(page, server, panel, uuid);
+  await there.locator('input[type="file"]').setInputFiles(oneFile);
+  await expect(there.getByRole("list", { name: "Attachments" })).toContainText(/plan\.txtThe/);
+  release();
+  await expect(panel.getByRole("alert")).toContainText("plan.txt isn't attached");
+  await expect(state(panel)).toHaveText("Not sent");
+  expect(sends).toEqual([0]);
+  expect(await outbound(server, "Failed there")).toMatchObject([{ status: "draft" }]);
+});
+
+test("Send pressed offline with unsaved changes asks nobody and says where they are", async ({
+  page,
+  context,
+  server,
+}) => {
+  const panel = await startMessage(page, "Before the tunnel");
+  await saved(panel);
+  await context.setOffline(true);
+  const asked = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/drafts")) {
+      asked.push(`${request.method()} ${request.url()}`);
+    }
+  });
+  // In one go, so nothing but Send can have kept the text.
+  const kept = await panel.evaluate(async (element) => {
+    const field = element.querySelector('input[maxlength="900"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(
+      field,
+      "In the tunnel",
+    );
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    [...element.querySelectorAll("button")]
+      .find((button) => button.textContent === "Send" && button.offsetParent)
+      .click();
+    await new Promise((resolve) => {
+      setTimeout(resolve);
+    });
+    return Object.keys(localStorage)
+      .map((key) => localStorage.getItem(key))
+      .join("\n");
+  });
+  expect(kept).toContain("In the tunnel");
+  await expect(state(panel)).toHaveText("Not sent");
+  await expect(panel.getByRole("alert")).toContainText(
+    "Not sent: there's no connection. Your draft is safe on this device.",
+  );
+  await expect(panel.getByRole("alert")).not.toContainText("is saved");
+  await expect(subject(panel)).toBeEnabled();
+  expect(asked).toEqual([]);
+  await context.setOffline(false);
+  await expect.poll(async () => (await outbound(server, "In the tunnel")).length).toBe(1);
+});

@@ -392,6 +392,11 @@ export class DraftSession {
 
   async #saveOnce(canAdopt: boolean): Promise<SaveResult> {
     const { fields } = this.#state;
+    if (!navigator.onLine) {
+      this.#writeCopy();
+      this.#retryLater(new ApiError(0, "No connection"));
+      return "stopped";
+    }
     this.#isDirty = false;
     this.#set({ save: "saving", saveError: "" });
     try {
@@ -814,20 +819,17 @@ export class DraftSession {
   /**
    * Runs a request that names the revision and files on the screen. After a 409 it is repeated once
    * when only the revision changed. Null when the writer has to look again: the screen says at what.
+   * `attempt` compares the files itself, each time.
    */
-  async #confirmed<T>(
-    seen: Seen,
-    what: string,
-    run: (shown: DraftSend) => Promise<T>,
-  ): Promise<T | null> {
+  async #confirmed<T>(attempt: () => Promise<T | null>): Promise<T | null> {
     try {
-      return await run(this.#shown());
+      return await attempt();
     } catch (error) {
       if (!hasStatus(error, 409)) {
         throw error;
       }
     }
-    return (await this.#recheck()) && this.#areFilesSeen(seen, what) ? run(this.#shown()) : null;
+    return (await this.#recheck()) ? attempt() : null;
   }
 
   /** Whether the server has everything that is on the screen. Says why not. */
@@ -871,35 +873,53 @@ export class DraftSession {
     return message;
   }
 
+  /**
+   * What a send request says, or null when it can't leave: the screen says why. The only place that
+   * approves files for a send. It never waits, and the request follows at once, so nothing changes in
+   * between: every await before it can bring files or failures from another window.
+   */
+  #approved(seen: Seen): DraftSend | null {
+    this.#readMissing();
+    const { error, uploads, missing } = this.#state;
+    if (error) {
+      return null;
+    }
+    if (uploads.length > 0) {
+      const names = uploads.map((file) => file.name).join(", ");
+      this.#set({ error: `Not sent. Not attached: ${names}. Remove it or add it again.` });
+      return null;
+    }
+    if (!this.#areFilesSeen(seen, "sent") || missing.length > 0) {
+      return null;
+    }
+    if (!navigator.onLine) {
+      this.#set({
+        error:
+          "Not sent: there's no connection. Your draft is saved. Press Send again when you're online.",
+      });
+      return null;
+    }
+    return this.#shown();
+  }
+
   async #sendSaved(seen: Seen): Promise<Message | null> {
     if (!(await this.#isSaved("sent"))) {
       return null;
     }
     await this.#settleFiles();
-    if (this.#state.uploads.length > 0) {
-      this.#set({ error: "Not sent: a file wasn't attached. Remove it or add it again." });
-    }
-    // Another window may have failed to attach something meanwhile.
-    this.#readMissing();
-    if (this.#state.error || this.#state.missing.length > 0 || !this.#areFilesSeen(seen, "sent")) {
-      return null;
-    }
     let shown = this.#shown();
     // From a request until an answer that rules out that it was sent.
     let isUnclear = false;
     try {
-      const message = await this.#confirmed(seen, "sent", async () => {
+      const message = await this.#confirmed(async () => {
         if (this.#isDirty && !(await this.#isSaved("sent"))) {
           return null;
         }
-        if (!navigator.onLine) {
-          this.#set({
-            error:
-              "Not sent: there's no connection. Your draft is saved. Press Send again when you're online.",
-          });
+        const approved = this.#approved(seen);
+        if (!approved) {
           return null;
         }
-        shown = this.#shown();
+        shown = approved;
         isUnclear = true;
         try {
           return await api.sendDraft(this.ref.slug, this.ref.uuid, shown);
@@ -1045,8 +1065,11 @@ export class DraftSession {
   }
 
   #delete(seen: Seen): Promise<boolean | null> {
-    return this.#confirmed(seen, "deleted", async (shown) => {
-      await api.deleteDraft(this.ref.slug, this.ref.uuid, shown);
+    return this.#confirmed(async () => {
+      if (!this.#areFilesSeen(seen, "deleted")) {
+        return null;
+      }
+      await api.deleteDraft(this.ref.slug, this.ref.uuid, this.#shown());
       return true;
     });
   }
@@ -1073,10 +1096,7 @@ export class DraftSession {
         result = "deleted";
       } else if (this.#state.conflict === seen.conflict) {
         const isRead = isExpected || this.#state.conflict !== null || (await this.#recheck());
-        result =
-          isRead && this.#areFilesSeen(seen, "deleted") && (await this.#delete(seen))
-            ? "deleted"
-            : null;
+        result = isRead && (await this.#delete(seen)) ? "deleted" : null;
       }
     } catch (error) {
       if (hasStatus(error, 404)) {
