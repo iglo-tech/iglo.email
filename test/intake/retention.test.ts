@@ -69,7 +69,7 @@ async function repair(path = all) {
   return { ...(await results(queued, path)), note };
 }
 beforeEach(async () => {
-  f = await fixture();
+  f = await fixture(true, 25_000);
   await f.set("s3_keep_days", 30);
 });
 afterEach(() => f.close());

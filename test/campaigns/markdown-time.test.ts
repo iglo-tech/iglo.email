@@ -6,7 +6,7 @@ import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { previewForm, readerSession, repeat } from "@/test/campaigns/markdown-support";
 import { asBody } from "@/test/read-body";
-import { childCpuMs, cpuMs } from "@/test/cpu-time";
+import { answerTimer, cpuMs } from "@/test/cpu-time";
 
 const fixtures: Array<CampaignsFixture> = [];
 afterEach(async () => {
@@ -35,8 +35,9 @@ function previewRequest(
 }
 
 // B105 (D112): five concurrent previews of block shapes that were the slowest in the B104 review. The
-// served fixture renders them on its one thread, so a read sent after them waits for each; its answer
-// must come before the fixture has used a second of CPU time since the previews were sent.
+// served fixture renders them on its one thread, so a read sent after them waits for each; the read is
+// timed from before the previews are sent, and its answer must come within a second of that, not
+// counting the time in which a busy host gives the two processes no CPU.
 test("five concurrent 64 KiB previews leave a read sent after them answering within a second", async () => {
   const child = Bun.spawn(
     [process.execPath, new URL("./markdown-serve.ts", import.meta.url).pathname],
@@ -50,7 +51,7 @@ test("five concurrent 64 KiB previews leave a read sent after them answering wit
       headers: Record<string, string>;
     }>(JSON.parse(await firstLine(child.stdout)));
     const shapes = ["|\n-\n", "a\n***\n", "__+", "[\n-\n"];
-    const before = childCpuMs(child.pid);
+    const elapsed = answerTimer(child.pid);
     const previews = Array.from({ length: 5 }, (_, i) =>
       fetch(`${ready.origin}/api/campaigns/${ready.campaign}/preview`, {
         method: "POST",
@@ -61,7 +62,7 @@ test("five concurrent 64 KiB previews leave a read sent after them answering wit
     const read = await fetch(`${ready.origin}/api/campaigns/${ready.campaign}`, {
       headers: ready.headers,
     });
-    const readMs = childCpuMs(child.pid) - before;
+    const readMs = elapsed();
     await read.text();
     const statuses = (await Promise.all(previews)).map((r) => r.status);
     expect(statuses.every((code) => code === 200 || code === 400)).toBe(true);

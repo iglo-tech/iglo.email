@@ -184,7 +184,7 @@ export async function fakeS3(clock: Clocked["clock"]) {
   };
 }
 
-export async function fixture(enabled = true) {
+export async function fixture(enabled = true, waitMs = 10_000) {
   const provisioned = new TestClock();
   const clock = new TestClock();
   clock.advance(3 * 1440 * minute);
@@ -299,7 +299,7 @@ export async function fixture(enabled = true) {
       // Release the loops’ zero-delay yields without timing out child processes during real I/O.
       step: 0,
       advance: (ms) => clock.advance(ms),
-      wallMs: 25_000,
+      wallMs: waitMs,
       describe: () => s3.calls.join(", "),
     });
   const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);
