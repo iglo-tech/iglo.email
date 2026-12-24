@@ -346,6 +346,7 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
     test("fits a phone, whatever width the newsletter was made for", async () => {
       const [uuid] = await store({ html: newsletter });
       const { context, page } = await app(frame(uuid), { viewport: { width: 375, height: 700 } });
+      await expect.poll(() => height(page)).toBeGreaterThan(900);
       await settled(page);
       const loaded = page.frames()[1];
       const size = await loaded.evaluate(() => ({
@@ -364,6 +365,7 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
         html: `<table width="100%" bgcolor="#eeeeee">${cell}<table style="border:0; width: 100%">${cell}<table width="600">${cell}`,
       });
       const { context, page } = await app(frame(uuid), { viewport: { width: 375, height: 700 } });
+      await expect.poll(() => height(page)).toBeGreaterThan(0);
       await settled(page);
       const widths = await page
         .frames()[1]

@@ -493,3 +493,26 @@ export async function mailAbout(address, subject) {
   }).toPass();
   return found;
 }
+
+/**
+ * Counts what the page asks this path for, in the page: a request counts once it is made, however
+ * late it arrives. Answers a reader of the count.
+ */
+export async function countAsked(page, path) {
+  await page.addInitScript((end) => {
+    const fetch = window.fetch.bind(window);
+    window.asked = 0;
+    window.fetch = (url, ...rest) => {
+      window.asked += Number(String(url).endsWith(end));
+      return fetch(url, ...rest);
+    };
+  }, path);
+  return () => page.evaluate(() => window.asked);
+}
+/** Hides the page or shows it again, and answers how much `countAsked` had counted right then. */
+export const setHidden = (page, hidden) =>
+  page.evaluate((value) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+    return window.asked;
+  }, hidden);

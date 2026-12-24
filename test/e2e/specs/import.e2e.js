@@ -2,7 +2,18 @@
 // memory with unique addresses instead of fixtures/subs.csv and resetDB, and clears the importer
 // when it ends. The cases after upstream's two are this project's: polling bounds and refusals.
 import { expect } from "@playwright/test";
-import { api, confirm, createUser, logout, selectList, test, unique, signIn } from "../helpers.js";
+import {
+  api,
+  confirm,
+  countAsked,
+  createUser,
+  logout,
+  selectList,
+  setHidden,
+  test,
+  unique,
+  signIn,
+} from "../helpers.js";
 
 const IMPORT = "/admin/subscribers/import";
 const STATUS = "**/api/import/subscribers";
@@ -243,23 +254,17 @@ test("polling stops when the import ends", async ({ page }) => {
 });
 
 test("polling pauses while the page is hidden and resumes when shown", async ({ page }) => {
-  const seen = await running(page);
+  await running(page);
+  const asked = await countAsked(page, "/import/subscribers");
   await page.goto(IMPORT);
-  await expect.poll(() => seen.status).toBeGreaterThan(2);
+  await expect.poll(asked).toBeGreaterThan(2);
 
-  const setHidden = (hidden) =>
-    page.evaluate((value) => {
-      Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }, hidden);
-  await setHidden(true);
-  await page.waitForTimeout(1200);
-  const paused = seen.status;
+  const paused = await setHidden(page, true);
   await page.waitForTimeout(2500);
-  expect(seen.status).toBe(paused);
+  expect(await asked()).toBe(paused);
 
-  await setHidden(false);
-  await expect.poll(() => seen.status).toBeGreaterThan(paused + 1);
+  await setHidden(page, false);
+  await expect.poll(asked).toBeGreaterThan(paused + 1);
 });
 
 test("polling gives up after repeated failures and keeps the last status", async ({ page }) => {
