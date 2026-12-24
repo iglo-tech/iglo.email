@@ -9,6 +9,25 @@ const root = new URL("../..", import.meta.url).pathname;
 
 export const PHONE = { width: 390, height: 844 };
 
+/**
+ * A page is loaded before React has drawn it for the first time, which is all computing. A spec goes
+ * on after that, so its limits are for an app that doesn't draw itself, not for a slow machine.
+ */
+function waitUntilDrawn(page) {
+  for (const name of ["goto", "reload"]) {
+    const open = page[name].bind(page);
+    page[name] = async (...args) => {
+      const response = await open(...args);
+      await page.evaluate(async () => {
+        const { promise, resolve } = Promise.withResolvers();
+        requestIdleCallback(resolve);
+        await promise;
+      });
+      return response;
+    };
+  }
+}
+
 export const test = base.extend({
   /** Set to "expected" where a document is meant to be refused something. */
   violations: ["none", { option: true }],
@@ -50,6 +69,7 @@ export const test = base.extend({
       serviceWorkers,
       baseURL: server.origin,
     });
+    context.on("page", waitUntilDrawn);
     await use(context);
     await context.close();
   },
@@ -84,6 +104,18 @@ export async function openInbox(page, path = "/") {
   await page.goto(`/inbox${path}`);
   await expect(page.getByRole("main")).toBeVisible();
 }
+
+/**
+ * Undo notices stay until they are closed, so the spec's own pace doesn't decide whether their button
+ * is still there. They are known by their 8 s, which only the fallback height of a message's frame has
+ * too. Requests keep their limits. Call it before the page opens.
+ */
+export const keepNotices = (page) =>
+  page.addInitScript(() => {
+    const start = window.setTimeout;
+    window.setTimeout = (run, delay, ...rest) =>
+      delay === 8000 ? 0 : start.call(window, run, delay, ...rest);
+  });
 
 export const composer = (page, name = "New message") => page.getByRole("region", { name });
 

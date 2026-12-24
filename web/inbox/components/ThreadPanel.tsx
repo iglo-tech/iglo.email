@@ -127,14 +127,14 @@ function Toolbar({ row }: { readonly row: ProjectThread }) {
 
 /** Marks an open conversation read once per new message, and only while someone can see it. */
 function useMarkRead(row: ProjectThread, newest: string | undefined): void {
-  const { markRead } = useThreadActions();
+  const { markOpened } = useThreadActions();
   const done = useRef("");
   const isUnread = row.unread_count > 0;
   useEffect(() => {
     const mark = () => {
       if (isUnread && newest && done.current !== newest && document.visibilityState === "visible") {
         done.current = newest;
-        void markRead([row], true);
+        void markOpened(row);
       }
     };
     mark();
