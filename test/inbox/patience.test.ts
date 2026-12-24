@@ -10,6 +10,7 @@ import type { Draft, Mailbox } from "@/inbox/types";
 import { hostileShapes } from "@/test/inbox/hostile-shapes";
 import { TEAM } from "@/test/inbox/mail";
 import { fixture as intake } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { draftOf, read, seenOf, wired } from "@/test/inbox/wired";
 import { adminCredentials, prepareExecutable, startInstance } from "@/test/projects/fixture";
 import { openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
@@ -18,7 +19,7 @@ import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { instanceClient } from "@/test/settings/instance-client";
 
-setDefaultTimeout(120_000);
+setDefaultTimeout(LAST_RESORT_MS);
 const LONG = 12_500;
 const INBOX = "/api/instance/inbox/projects/main";
 const timed = async <T>(work: Promise<T>) => {

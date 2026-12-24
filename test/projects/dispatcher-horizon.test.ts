@@ -131,10 +131,17 @@ async function scenario() {
       async () => sink.heldOpen() > 0 && (await claimed()) >= HORIZON_SLOTS + 1,
     );
     cpSync(stopped, crashed, { recursive: true });
-    // The orderly stop: the message in flight gets its answer, and the two slots are handed back.
+    // The orderly stop hands the two slots back and waits for the message in flight, just short of
+    // its 5 s: the answer comes in time, and the row says sent.
+    const closing = f.close(true);
+    clock.advance(4900);
+    await until("the stop to wait for the answer", async () => {
+      await Bun.sleep(250);
+      return true;
+    });
     holding = false;
     const [accepted] = sink.release().map((message) => message.to[0] ?? "");
-    await f.close(true);
+    await whileProgress(closing, { label: "the orderly stop" });
     expect(f.failures).toEqual([]);
 
     const all = hosts.flatMap((_, p) =>
@@ -142,6 +149,7 @@ async function scenario() {
     );
     const orderly = await recover(stopped);
     expect(orderly.found("unknown")).toEqual([]);
+    expect(orderly.found("sent")).toEqual([accepted!]);
     expect(orderly.final("sent")).toEqual(all);
     expect(sink.messages.map((m) => m.to[0] ?? "").sort()).toEqual(all);
 

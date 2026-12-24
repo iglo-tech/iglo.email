@@ -4,6 +4,14 @@
 // takes longer. "Its processes" are this one and all below it, and those of `pids` with all below
 // them. A test's own time limit is then only the last resort, and stays far away.
 //
+// Two things a caller must know. Its own polling counts as CPU time, so it pauses between two looks:
+// one that does not turns `cpuMs` into a clock that runs while the others wait for the disk.
+// And idle time adds up over all short bursts of work until `progress` changes, so a wait for
+// something that takes long without a visible step gives it one, such as the CPU time used.
+//
+// CPU time counts also while another watched process waits for the disk: a page that animates all the
+// while uses its budget then. Leaving that out would hide a process that spins beside such a wait.
+//
 // No limit in a test sees an endless loop without a pause in this process's own main thread: it keeps
 // every timer from running, this watch too. Linux only, like the test run. Only `node:` imports and
 // no path alias, because Playwright loads this file in Node.

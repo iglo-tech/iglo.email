@@ -11,8 +11,7 @@ import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle
 import { request } from "@/test/projects/fixture";
 import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
-import { waitWall } from "@/test/wait";
+import { untilProgress } from "@/test/progress";
 
 export const inbound = "/webhooks/service/ses/inbound";
 export const unrouted = "/api/instance/inbox/unrouted";
@@ -305,28 +304,25 @@ export async function fixture(enabled = true) {
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
   let running: NodeJS.Timeout | undefined;
   const wait = async (done: () => boolean | Promise<boolean>) => {
-    let over = false;
-    // It polls without a pause, so a hang too is found by the CPU time that takes.
-    const polling = waitWall(() => over || done(), {
-      // Release the loops’ zero-delay yields without timing out child processes during real I/O.
-      step: 0,
-      advance: (ms) => clock.advance(ms),
-      wallMs: LAST_RESORT_MS,
-      limit: Number.POSITIVE_INFINITY,
-    });
     try {
-      await whileProgress(polling, {
-        label: "the intake",
-        // An operation that is only repeated is no progress.
-        progress: () => `${new Set(s3.calls).size} S3 operations, ${s3.objects.size} objects left`,
-        describe: () => s3.calls.slice(-20).join(", "),
-      });
+      await untilProgress(
+        () => {
+          // Releases the loops' zero-length sleeps; no child process runs out of time by it.
+          clock.advance(0);
+          return done();
+        },
+        {
+          label: "the intake",
+          // An operation that is only repeated is no progress.
+          progress: () =>
+            `${new Set(s3.calls).size} S3 operations, ${s3.objects.size} objects left`,
+          describe: () => s3.calls.slice(-20).join(", "),
+        },
+      );
     } catch (error) {
       // From here the time runs, so the product ends every parser that hangs, and the test closes.
       running ??= setInterval(() => clock.advance(minute), 100);
       throw error;
-    } finally {
-      over = true;
     }
   };
   const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);

@@ -1,6 +1,14 @@
 // The shared wait on processes that hang, spin and only wait for their turn.
-import { afterEach, expect, test } from "bun:test";
-import { childrenOf, untilProgress, watchProgress, whileProgress } from "@/test/progress";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  childrenOf,
+  LAST_RESORT_MS,
+  untilProgress,
+  watchProgress,
+  whileProgress,
+} from "@/test/progress";
+
+setDefaultTimeout(LAST_RESORT_MS);
 
 const children: Array<Bun.Subprocess> = [];
 afterEach(async () => {

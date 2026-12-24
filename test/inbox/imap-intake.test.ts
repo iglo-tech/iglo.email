@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,11 @@ import type { InboxStore } from "@/inbox/store";
 import { readJson } from "@/test/read-body";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 import { fixture, message } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { projectDirectory } from "@/projects/layout";
+
+// What hangs or spins is ended, by name, by the fixture's wait.
+setDefaultTimeout(LAST_RESORT_MS);
 
 const copy = (encoding: string, body: string) =>
   Buffer.from(
@@ -83,7 +87,7 @@ test("a signed SES delivery and an IMAP copy with different transfer encoding an
     await f.close();
     rmSync(root, { recursive: true, force: true });
   }
-}, 30_000);
+});
 
 test("a damaged imported copy explains why the differently encoded SES original is waiting", async () => {
   const f = await fixture();
@@ -123,7 +127,7 @@ test("a damaged imported copy explains why the differently encoded SES original 
     await f.close();
     rmSync(root, { recursive: true, force: true });
   }
-}, 30_000);
+});
 
 test("bulk SES repair leaves IMAP originals untouched and neither rerun revives deleted mail", async () => {
   const f = await fixture();
@@ -202,4 +206,4 @@ test("bulk SES repair leaves IMAP originals untouched and neither rerun revives 
     await f.close();
     rmSync(root, { recursive: true, force: true });
   }
-}, 30_000);
+});

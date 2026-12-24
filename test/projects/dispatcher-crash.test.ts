@@ -28,6 +28,7 @@ import {
 } from "@/test/projects/fixture";
 import type { Credentials, Session } from "@/test/projects/fixture";
 import { must } from "@/invariant";
+import { childCpuMs } from "@/test/cpu-time";
 import { LAST_RESORT_MS, untilProgress, whileProgress } from "@/test/progress";
 import { readJson } from "@/test/read-body";
 import { outputOf } from "@/test/serve-port";
@@ -37,6 +38,11 @@ import { startSink } from "@/test/tx/sink";
 const PROJECTS = 20;
 const ROWS = 30;
 const RATE = 1;
+/**
+ * As many as the product ever has under way without a rate, so each has a connection of its own and
+ * none waits inside the product, where it ends as `failed` after 60 s: a slow sink only takes longer.
+ */
+const CONNECTIONS = 200;
 const hosts = Array.from({ length: PROJECTS }, (_, i) =>
   i === 0 ? "127.0.0.1" : `p${String(i).padStart(2, "0")}.example.test`,
 );
@@ -79,9 +85,15 @@ const step = <T>(label: string, work: Promise<T>) =>
 async function start(dataDir: string) {
   const child = spawnInstance(prepared.executable, dataDir, admin);
   try {
-    const port = await whileProgress(outputOf(child).port, { label: "the start names its port" });
+    // A start shows nothing until it is done, so its work is the progress: 5 s of CPU time at most.
+    const progress = () => Math.min(20, Math.floor(childCpuMs(child.pid) / 250));
+    const port = await whileProgress(outputOf(child).port, {
+      label: "the start names its port",
+      progress,
+    });
     const health = await whileProgress(fetch(`http://127.0.0.1:${port}/health`), {
       label: "the first answer",
+      progress,
     });
     expect(health.status).toBe(200);
     return { child, port };
@@ -146,7 +158,7 @@ async function setUp(port: number) {
   );
   instanceSession = instance.credentials();
   await answered("sink settings", () =>
-    instance.useSink(sink.port, { max_conns: 2, wait_timeout: "60s" }),
+    instance.useSink(sink.port, { max_conns: CONNECTIONS, wait_timeout: "60s" }),
   );
   await answered("send rate", () => instance.put("messaging.max_send_rate", RATE));
   // One at a time: each checks a password at its production cost, and the server ends a request
@@ -301,6 +313,10 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     const recovered = await step("the rows after the restart", rows(second.port));
     const unknown = recovered.filter((row) => row.status === "unknown").map((row) => row.to_email);
     const cutsSoFar = sink.cut.length;
+    await step(
+      "a login after the restart",
+      answered("login", () => logIn(second.port, must(hosts[0], "a host"), admin)),
+    );
     await step("the lifted rate", setRate(second.port, 0));
     let final = recovered;
     await untilProgress(

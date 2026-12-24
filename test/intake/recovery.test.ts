@@ -1,10 +1,14 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { writeTransaction } from "@/db/transaction";
 import { createPushStore } from "@/push/store";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { fixture, team, other, unknown, minute, message } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { device } from "@/test/push/fixture";
+
+// What hangs or spins is ended, by name, by the fixture's wait.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
@@ -261,7 +265,7 @@ test("SES spam, virus and DMARC policy, a parser failure and a 40 MiB source", a
     .messages[0]!;
   expect((await new Response(main.raw(full.uuid)).bytes()).length).toBe(large.length);
   main.db.close();
-}, 30_000);
+});
 
 test("an abandoned lease backs off on restart even after an outage", async () => {
   const db = f.instanceDb();
