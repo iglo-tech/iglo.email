@@ -19,6 +19,7 @@ export interface Row {
   verdicts_json: string;
   state: "pending" | "unrouted" | "delivered" | "kept" | "failed";
   discarded: bigint;
+  created_at: string;
   updated_at: string;
   error: string;
   repair: string;
@@ -44,6 +45,7 @@ interface Routing {
   }>;
   hash: string | undefined;
 }
+type Review = (row: Row, route: Routing) => Set<string>;
 
 function strings(value: unknown): value is Array<string> {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -253,13 +255,16 @@ export function intakeStore(
       });
       retiring.delete(slug);
     },
-    retiredSince(since: string) {
-      const digests = db
-        .query<{ digest: string }, [string]>(
-          "SELECT digest FROM inbox_retired_addresses WHERE changed_at>=?",
-        )
-        .all(since)
-        .map((row) => row.digest);
+    retiredSince(since: string, keys?: Array<string>) {
+      const query = "SELECT digest FROM inbox_retired_addresses WHERE changed_at>=?";
+      const rows = keys
+        ? db
+            .query<{ digest: string }, [string, string]>(
+              query + " AND digest IN (SELECT value FROM json_each(?))",
+            )
+            .all(since, JSON.stringify(keys))
+        : db.query<{ digest: string }, [string]>(query).all(since);
+      const digests = rows.map((row) => row.digest);
       for (const pending of retiring.values()) {
         for (const { digest, changed } of pending) {
           if (changed >= since) {
@@ -396,6 +401,12 @@ export function intakeStore(
         [new Date(clock.now().getTime() + minute).toISOString(), id, at()],
       );
     },
+    forRetry(id: bigint) {
+      return db
+        .query<Row, [bigint, string]>(`SELECT * FROM inbox_intake WHERE id=? AND
+        (state='unrouted' OR (state='pending' AND ${waiting}))`)
+        .get(id, cutoff());
+    },
     claim(id: bigint, manual: boolean) {
       const now = clock.now();
       return db
@@ -403,7 +414,7 @@ export function intakeStore(
           Row,
           [string, string, bigint, string]
         >(`UPDATE inbox_intake SET lease_until=?,next_attempt_at=?,attempts=attempts+1
-        WHERE id=? AND (lease_until IS NULL OR lease_until<=?) AND ${manual ? "state='unrouted'" : "state IN ('pending','unrouted','delivered','kept')"} RETURNING *`)
+        WHERE id=? AND (lease_until IS NULL OR lease_until<=?) AND ${manual ? "state IN ('pending','unrouted')" : "state IN ('pending','unrouted','delivered','kept')"} RETURNING *`)
         .get(
           new Date(now.getTime() + 2 * minute).toISOString(),
           now.toISOString(),
@@ -571,20 +582,25 @@ export function intakeStore(
     addressesChanged() {
       db.run("UPDATE inbox_intake SET next_attempt_at=? WHERE state='unrouted'", [at()]);
     },
-    waiting(before: number): Array<WaitingMessage> {
+    waiting(before: number, review: Review): Array<WaitingMessage> {
       return db
         .query<Row, [string, number, number]>(`SELECT * FROM inbox_intake WHERE ${waiting}
         AND (?=0 OR id<?) ORDER BY id DESC LIMIT 100`)
         .all(cutoff(), before, before)
-        .map((row) => ({
-          id: Number(row.id),
-          ses_id: row.ses_id,
-          recipients: row.recipients_json === "[]" ? [] : routing(row).remaining,
-          received_at: row.received_at,
-          reason: waitingReason(row.error, row.repair, row),
-          delete_from_s3: row.error === "headerless",
-          dismiss_label: row.error === "headerless" ? "Delete original from S3" : "Dismiss",
-        }));
+        .map((row) => {
+          const route = row.recipients_json === "[]" ? null : routing(row);
+          const retry = row.state === "pending" && route && review(row, route).size > 0;
+          const reason = waitingReason(row.error, row.repair, row);
+          return {
+            id: Number(row.id),
+            ses_id: row.ses_id,
+            recipients: route?.remaining ?? [],
+            received_at: row.received_at,
+            reason: retry ? ADDRESS_MOVED + " " + reason : reason,
+            delete_from_s3: row.error === "headerless",
+            dismiss_label: row.error === "headerless" ? "Delete original from S3" : "Dismiss",
+          };
+        });
     },
     dismiss(id: bigint) {
       // Only a confirmed non-mail object can be discarded here. Never delete
@@ -597,14 +613,15 @@ export function intakeStore(
         ["headerless", "headerless", at(), at(), id, cutoff()],
       ).changes;
     },
-    list(before: number): Array<UnroutedMessage> {
+    list(before: number, review: Review): Array<UnroutedMessage> {
       return db
         .query<Row, [number, number]>(`SELECT * FROM inbox_intake WHERE state='unrouted' AND
         (?=0 OR (received_at,id)<(SELECT received_at,id FROM inbox_intake WHERE id=?))
         ORDER BY received_at DESC,id DESC LIMIT 100`)
         .all(before, before)
         .map((row) => {
-          const { remaining, review, copies } = routing(row);
+          const route = routing(row);
+          const { remaining, copies } = route;
           const item = {
             id: Number(row.id),
             from: { name: row.from_name, address: row.from_address },
@@ -613,7 +630,7 @@ export function intakeStore(
             received_at: row.received_at,
           };
           const reasons = [];
-          if (review.length) {
+          if (review(row, route).size) {
             reasons.push(ADDRESS_MOVED);
           }
           const failures = failedRepairReasons(row.repair);

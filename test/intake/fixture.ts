@@ -244,6 +244,7 @@ export async function fixture(enabled = true) {
     id: string,
     recipients = [team],
     extra: {
+      timestamp?: string;
       spamVerdict?: { status: string };
       virusVerdict?: { status: string };
       dmarcVerdict?: { status: string };

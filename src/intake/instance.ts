@@ -106,7 +106,7 @@ export function createIntake({
   router.route("GET", path, ({ request, url }) => {
     auth.authorize(request);
     const before = url.searchParams.get("before");
-    return ok(store.list(before === null ? 0 : messageId(before)));
+    return ok(store.list(before === null ? 0 : messageId(before), loops.outstandingReview));
   });
   router.route("POST", path + "/:id", async ({ request, params }) => {
     auth.authorize(request);
@@ -151,7 +151,7 @@ export function createIntake({
   router.route("GET", waiting, ({ request, url }) => {
     auth.authorize(request);
     const before = url.searchParams.get("before");
-    return ok(store.waiting(before === null ? 0 : messageId(before)));
+    return ok(store.waiting(before === null ? 0 : messageId(before), loops.outstandingReview));
   });
   router.route("DELETE", waiting + "/:id", ({ request, params }) => {
     auth.authorize(request);

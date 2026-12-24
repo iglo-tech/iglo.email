@@ -148,9 +148,21 @@ export function intakeLoops(options: {
     });
   }
 
-  function ownershipReview(since: string, discovered: string, single?: string) {
-    const digests = single ? routingKeys(single) : undefined;
-    const released = new Set(store.retiredSince(since));
+  function ownershipReview(
+    row: Row,
+    route: ReturnType<typeof routing>,
+    addresses: Array<string>,
+    visible: Array<string> = [],
+  ) {
+    const discovered = route.sweptAt ?? row.created_at;
+    const since = row.received_at < discovered ? row.received_at : discovered;
+    const single =
+      addresses.length + visible.length === 1 ? (addresses[0] ?? visible[0]) : undefined;
+    const keys = single ? routingKeys(single) : undefined;
+    // Signed envelopes are bounded. Swept headers can be as large as the original.
+    const digests =
+      keys ?? (row.source === "sns" ? [...new Set(addresses.flatMap(routingKeys))] : undefined);
+    const released = new Set(store.retiredSince(since, digests));
     const assigned = new Map<string, string>();
     for (const project of projects()) {
       for (const { digest, assigned_at, released_at } of project.routingHistory(since, digests)) {
@@ -164,7 +176,7 @@ export function intakeLoops(options: {
     }
     return (address: string) => {
       let first: string | undefined;
-      for (const digest of digests ?? routingKeys(address)) {
+      for (const digest of keys ?? routingKeys(address)) {
         if (released.has(digest)) {
           return true;
         }
@@ -186,12 +198,25 @@ export function intakeLoops(options: {
     };
   }
 
+  function outstandingReview(row: Row, route: ReturnType<typeof routing>) {
+    const review = new Set(route.review);
+    if (review.size < route.remaining.length) {
+      const changed = ownershipReview(row, route, route.remaining);
+      for (const address of route.remaining) {
+        if (changed(address)) {
+          review.add(address);
+        }
+      }
+    }
+    return review;
+  }
+
   async function groupRecipients(
     check: () => void,
     envelope: Array<string>,
     visible: Array<string>,
     review: Set<string>,
-    approved: Set<string>,
+    approved: Map<string, string>,
     changed: ReturnType<typeof ownershipReview> | null,
   ) {
     const find = lookup(projects(), envelope.length + visible.length);
@@ -211,7 +236,7 @@ export function intakeLoops(options: {
       if (changed?.(address)) {
         review.add(address);
       }
-      if (target && approved.has(address)) {
+      if (target && approved.get(address) === target.mailbox) {
         review.delete(address);
       }
       if (review.has(address)) {
@@ -237,7 +262,7 @@ export function intakeLoops(options: {
     raw: Uint8Array,
     checks: RawChecks,
     repair?: Repair,
-    manual = false,
+    approved = new Map<string, string>(),
   ) {
     const version = configuration;
     const check = () => {
@@ -273,19 +298,14 @@ export function intakeLoops(options: {
       }
     }
     const required = route.remaining.filter((address) => !served.has(address));
-    const { sweptAt } = route;
     const review = new Set(route.review);
-    const approved = new Set(manual ? route.review : []);
-    const single = required.length + visible.length === 1 ? (required[0] ?? visible[0]) : undefined;
     const { groups, remaining } = await groupRecipients(
       check,
       required,
       visible,
       review,
       approved,
-      sweptAt && (required.length || visible.length)
-        ? ownershipReview(row.received_at, sweptAt, single)
-        : null,
+      required.length || visible.length ? ownershipReview(row, route, required, visible) : null,
     );
     route.review = [...review];
     route.remaining = remaining;
@@ -353,9 +373,8 @@ export function intakeLoops(options: {
               check();
               if (
                 group &&
-                sweptAt &&
-                !approved.has(group.first) &&
-                ownershipReview(row.received_at, sweptAt, group.first)(group.first)
+                approved.get(group.first) !== mailbox &&
+                ownershipReview(row, route, [group.first])(group.first)
               ) {
                 throw new Error("Address ownership changed");
               }
@@ -619,7 +638,7 @@ export function intakeLoops(options: {
     return report;
   }
 
-  async function process(row: Row, manual: boolean) {
+  async function process(row: Row, approved?: Map<string, string>) {
     const version = configuration;
     const checks = new RawChecks();
     let delivered = row.state === "delivered" || row.state === "kept";
@@ -633,10 +652,10 @@ export function intakeLoops(options: {
       }
       if (row.state === "unrouted") {
         const { remaining, review } = routing(row);
-        const blocked = new Set(manual ? [] : review);
+        const blocked = new Set(approved ? [] : review);
         if (remaining.filter((a) => !blocked.has(a)).some(lookup(projects(), remaining.length))) {
           store.matched(row);
-        } else if (!manual && remaining.length) {
+        } else if (!approved && remaining.length) {
           store.park(row);
           return false;
         }
@@ -650,7 +669,7 @@ export function intakeLoops(options: {
           store.missing(row);
           return false;
         }
-        const result = await deliver(row, raw, checks, undefined, manual);
+        const result = await deliver(row, raw, checks, undefined, approved);
         if (result === null) {
           if (store.current(row)) {
             store.matched(row);
@@ -742,11 +761,30 @@ export function intakeLoops(options: {
     if (running) {
       throw new HttpError(409, "An inbound message is being processed. Try again shortly.");
     }
+    let approved;
+    if (manual) {
+      const pending = store.forRetry(id);
+      if (!pending) {
+        throw new HttpError(409, "The message is no longer waiting or is being processed.");
+      }
+      const review = outstandingReview(pending, routing(pending));
+      if (pending.state === "pending" && !review.size) {
+        throw new HttpError(409, "This message is already retrying automatically.");
+      }
+      approved = new Map<string, string>();
+      const find = lookup(projects(), review.size);
+      for (const address of review) {
+        const target = find(address);
+        if (target) {
+          approved.set(address, target.mailbox);
+        }
+      }
+    }
     const row = store.claim(id, manual);
     if (!row) {
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
     }
-    running = process(row, manual).finally(() => {
+    running = process(row, approved).finally(() => {
       running = undefined;
       delivery.wake();
     });
@@ -840,6 +878,7 @@ export function intakeLoops(options: {
       delivery.wake();
     },
     retry: (id: bigint) => run(id, true),
+    outstandingReview,
     discard(id: bigint) {
       const discarded = store.discard(id, (addresses) =>
         addresses.some(lookup(projects(), addresses.length)),

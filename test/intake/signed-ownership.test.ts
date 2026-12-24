@@ -1,0 +1,230 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { ADDRESS_MOVED } from "@/inbox/types";
+import type { WaitingMessage } from "@/inbox/types";
+import { placeRestoreHold } from "@/settings/hold";
+import { fixture, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
+import { api, request, sessionHeaders } from "@/test/projects/fixture";
+import { deleteProject, projectSession } from "@/test/projects/lifecycle-fixture";
+import { readJson } from "@/test/read-body";
+
+let f: Awaited<ReturnType<typeof fixture>>;
+const alias = "alias@example.com";
+const get = "GET inbound/notice";
+const boxes = (slug: string) => "/api/instance/inbox/projects/" + slug + "/mailboxes";
+const copies = (slug: string) =>
+  f.live.instance
+    .inboxes()
+    .find((p) => p.slug === slug)
+    ?.unread(0).unread;
+const late = async () =>
+  (
+    await readJson<{ data: Array<WaitingMessage> }>(
+      await f.call("GET", "/api/instance/inbox/waiting"),
+    )
+  ).data;
+
+beforeEach(async () => {
+  f = await fixture();
+  f.s3.put("notice");
+});
+afterEach(() => f.close());
+
+async function box() {
+  const { data } = await readJson<{ data: Array<{ uuid: string }> }>(
+    await f.call("GET", boxes("alpha")),
+  );
+  return boxes("alpha") + "/" + data[0]!.uuid;
+}
+async function assign(address: string, slug = "main") {
+  expect((await f.call("POST", boxes(slug), { address })).status).toBe(200);
+}
+async function drop() {
+  const host = "alpha.example.com";
+  const headers = sessionHeaders(await projectSession(f.live, host));
+  const create = (path: string, body: unknown) =>
+    request(f.live.port, host, path, { method: "POST", headers, body: JSON.stringify(body) });
+  const name = "mail-manager";
+  const role = await readJson<{ data: { id: number } }>(
+    await create("/api/roles/users", { name, permissions: ["inbox:manage"] }),
+  );
+  const { data } = await readJson<{ data: { username: string; password: string } }>(
+    await create("/api/users", {
+      username: name,
+      type: "api",
+      status: "enabled",
+      user_role_id: role.data.id,
+    }),
+  );
+  const auth = "Basic " + btoa(data.username + ":" + data.password);
+  const path = "/api/inbox/mailboxes/" + (await box()).split("/").at(-1) + "?delete_mail=true";
+  expect((await api(f.live.port, host, auth, "DELETE", path)).status).toBe(204);
+}
+async function releaseAlias() {
+  expect((await f.call("PUT", await box(), { aliases: [] })).status).toBe(200);
+}
+async function fail(address: string) {
+  f.s3.errors.set(get, "AccessDenied");
+  expect(await f.notify("notice", [address])).toBe(200);
+  await f.wait(async () => (await late()).length === 1);
+  f.clock.advance(1000);
+}
+async function review(address: string) {
+  await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("notice"));
+  const [row] = await f.list();
+  expect(row).toMatchObject({ reason: ADDRESS_MOVED, recipients: [address] });
+  expect(f.s3.has("notice")).toBe(true);
+  return row!.id;
+}
+async function approve(id: number) {
+  expect(await (await f.call("POST", unrouted + "/" + id)).json()).toEqual({
+    data: { delivered: true },
+  });
+  await f.wait(() => !f.s3.has("notice"));
+}
+
+for (const recipient of [other, "help+orders@example.com", "alias+tag@example.com"]) {
+  test(
+    "a failed signed delivery cannot fall through to another project's catch-all after deleting " +
+      recipient,
+    async () => {
+      await fail(recipient);
+      await drop();
+      f.s3.errors.clear();
+      f.clock.advance(2 * minute);
+      const id = await review(recipient);
+      expect(copies("main")).toBe(0);
+      await approve(id);
+      expect(copies("main")).toBe(1);
+    },
+  );
+}
+
+for (const slug of ["alpha", "main"]) {
+  test(
+    "a signed notice held for a deleted mailbox cannot follow a recreation in " + slug,
+    async () => {
+      await fail(other);
+      await drop();
+      await assign(other, slug);
+      f.s3.errors.clear();
+      await f.restart();
+      await review(other);
+      expect(copies(slug)).toBe(0);
+    },
+  );
+}
+
+test("an unrouted signed address waits across a temporary assignment, but a first assignment still delivers", async () => {
+  const first = "first@example.org";
+  expect(await f.notify("notice", [unknown, first])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  f.clock.advance(minute);
+  const alpha = f.project("alpha");
+  const uuid = alpha.mailboxes()[0]!.uuid;
+  alpha.saveMailbox({ aliases: [{ address: unknown, display_name: "New" }] }, uuid);
+  alpha.saveMailbox({ aliases: [] }, uuid);
+  alpha.db.close();
+  f.clock.advance(minute);
+  await assign(first);
+  await f.wait(() => copies("main") === 1);
+  const id = await review(unknown);
+  await assign(unknown);
+  await f.restart();
+  expect(await review(unknown)).toBe(id);
+  expect(copies("main")).toBe(1);
+  await approve(id);
+  expect(copies("main")).toBe(2);
+});
+
+test("approval during a stalled read does not follow a second ownership change", async () => {
+  await fail(alias);
+  await releaseAlias();
+  const [issue] = await late();
+  expect(issue?.reason).toContain(ADDRESS_MOVED);
+  f.s3.errors.set(get, "stall");
+  f.s3.calls.length = 0;
+  const retry = f.call("POST", unrouted + "/" + issue!.id);
+  await f.wait(() => f.s3.calls.includes(get));
+  await assign(alias, "alpha");
+  f.s3.release(get);
+  expect(await (await retry).json()).toEqual({ data: { delivered: false } });
+  await review(alias);
+  expect(copies("main")).toBe(0);
+  expect(copies("alpha")).toBe(0);
+});
+
+test("a pending signed delivery shows the move during S3 failure and accepts manual approval", async () => {
+  await fail(alias);
+  await releaseAlias();
+  await assign(alias);
+  const [issue] = await late();
+  expect(issue?.reason).toContain(ADDRESS_MOVED);
+  expect(issue?.recipients).toEqual([alias]);
+  f.s3.errors.clear();
+  await approve(issue!.id);
+  expect(copies("main")).toBe(1);
+});
+
+test("a held project cannot redirect a signed alias while its other recipient is safe", async () => {
+  await f.restart(() => {
+    const alpha = f.project("alpha");
+    placeRestoreHold(alpha.db, f.clock.now().toISOString());
+    alpha.db.close();
+  });
+  expect(await f.notify("notice", [team, alias])).toBe(200);
+  await f.wait(async () => (await late()).length === 1);
+  f.clock.advance(1000);
+  await releaseAlias();
+  await assign(alias);
+  f.clock.advance(2 * minute);
+  await review(alias);
+  expect(copies("main")).toBe(1);
+});
+
+test("a pending signed recipient cannot follow a deleted project", async () => {
+  await fail(other);
+  expect((await deleteProject(f.live, "alpha")).status).toBe(200);
+  await assign(other);
+  f.s3.errors.clear();
+  await f.restart();
+  await review(other);
+  expect(copies("main")).toBe(0);
+});
+
+test("a late signed notice checks ownership from receipt, including a Bcc and a first assignment before discovery", async () => {
+  const timestamp = f.clock.now().toISOString();
+  f.clock.advance(minute);
+  await releaseAlias();
+  await assign(unknown);
+  f.clock.advance(75 * minute);
+  expect(await f.notify("notice", [team, alias, unknown], { timestamp })).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("notice"));
+  expect((await f.list())[0]).toMatchObject({
+    reason: ADDRESS_MOVED,
+    recipients: [alias, unknown],
+  });
+  expect(copies("main")).toBe(1);
+});
+
+test("replay after the mailbox commit and a failed intake commit cannot deliver to the new alias owner", async () => {
+  const db = f.instanceDb();
+  db.run(
+    "CREATE TRIGGER interrupt BEFORE UPDATE OF recipients_json ON inbox_intake BEGIN SELECT RAISE(ABORT,'disk full'); END",
+  );
+  db.close();
+  expect(await f.notify("notice", [alias])).toBe(200);
+  await f.wait(async () => (await late()).length === 1);
+  expect(copies("alpha")).toBe(1);
+  await f.restart(() => {
+    f.clock.advance(minute);
+    const original = f.project("alpha");
+    original.saveMailbox({ aliases: [] }, original.mailboxes()[0]!.uuid);
+    original.db.close();
+    const instance = f.instanceDb();
+    instance.run("DROP TRIGGER interrupt");
+    instance.close();
+  });
+  await review(alias);
+  expect(copies("main")).toBe(0);
+  expect(copies("alpha")).toBe(1);
+});

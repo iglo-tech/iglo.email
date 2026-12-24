@@ -165,6 +165,33 @@ test("a message that is gone meanwhile says so", async ({ page, server }) => {
   await expect(moved).toHaveCount(0);
 });
 
+test("late mail with an ownership change can be approved in place", async ({ page, server }) => {
+  await server.mock("waiting", [
+    {
+      id: 21,
+      ses_id: "changed",
+      recipients: ["office@example.org"],
+      reason:
+        "Address ownership changed after this message arrived. Check the recipients before retrying. Retrying",
+      received_at: new Date(0).toISOString(),
+      delete_from_s3: false,
+      dismiss_label: "Dismiss",
+    },
+  ]);
+  await page.route("**/unrouted/21", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    await server.mock("waiting", []);
+    return route.fulfill({ json: { data: { delivered: true } } });
+  });
+  await openInbox(page, "/_/settings/unrouted");
+  const row = page.getByRole("listitem").filter({ hasText: "office@example.org" });
+  await expect(row).toContainText("Address ownership changed");
+  await expect(row).toContainText("Check S3 access");
+  await row.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Delivered to the mailbox")).toBeVisible();
+  await expect(row).toHaveCount(0);
+});
+
 test("late mail is listed with its reason and can be dismissed", async ({ page, server }) => {
   const late = {
     received_at: new Date(0).toISOString(),

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { fixture, message, minute, other, team, unknown } from "@/test/intake/fixture";
+import { fixture, message, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
 
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
@@ -46,7 +46,7 @@ test("a mailbox saved between the first lookup and the unrouted commit gets its 
   expect(unread("alpha")).toBe(1);
 });
 
-test("an alias moving to another project during a grouped delivery gets one copy there", async () => {
+test("an alias moving to another project during a grouped delivery needs approval for its copy", async () => {
   const alpha = f.project("alpha");
   const main = f.project();
   const db = f.instanceDb();
@@ -54,6 +54,8 @@ test("an alias moving to another project during a grouped delivery gets one copy
     // Drop the second recipient onto main's catch-all as alpha commits its copy.
     alpha.db.exec(`CREATE TRIGGER release_alias AFTER INSERT ON inbox_messages BEGIN
       DELETE FROM inbox_addresses WHERE address='alias@example.com';
+      UPDATE inbox_address_changes SET assigned_at=NULL,released_at='${f.clock.now().toISOString()}'
+      WHERE digest='${Bun.SHA256.hash("alias@example.com", "hex")}';
     END`);
     db.exec(`CREATE TABLE receipt_writes(id INTEGER);
       CREATE TRIGGER count_writes AFTER UPDATE OF recipients_json ON inbox_intake
@@ -61,7 +63,13 @@ test("an alias moving to another project during a grouped delivery gets one copy
       BEGIN INSERT INTO receipt_writes VALUES(NEW.id); END`);
     f.s3.put("transfer");
     expect(await f.notify("transfer", [other, "alias@example.com"])).toBe(200);
-    await f.wait(() => !f.s3.has("transfer"));
+    await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("transfer"));
+    const [row] = await f.list();
+    expect(row?.reason).toContain("ownership changed");
+    expect(main.unread(0).unread).toBe(0);
+    expect(await (await f.call("POST", unrouted + "/" + row!.id)).json()).toEqual({
+      data: { delivered: true },
+    });
     for (const [store, address] of [
       [alpha, other],
       [main, "alias@example.com"],
