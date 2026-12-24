@@ -8,6 +8,7 @@ import {
   PHONE,
   row,
   test,
+  keepNotices,
 } from "../inbox-helpers.js";
 
 const folderOf = async (server, thread) =>
@@ -159,6 +160,7 @@ test("only the message's own frame sets its height", async ({ page }) => {
 const folder = (request) => request.method() === "PATCH" && request.postDataJSON().folder;
 
 test("an undo waits for the move it takes back", async ({ page, server }) => {
+  await keepNotices(page);
   await openInbox(page, "/acme/t/acme-newsletter");
   const move = await hold(page, "**/threads", (request) => folder(request) === "archive");
   const events = [];
@@ -209,6 +211,7 @@ for (const isCarriedOut of [true, false]) {
     page,
     server,
   }) => {
+    await keepNotices(page);
     await openInbox(page, "/acme/inbox");
     const move = await hold(
       page,
@@ -236,6 +239,7 @@ for (const isCarriedOut of [true, false]) {
 
 test("a lost move that is carried out after its undo still shows", async ({ page, server }) => {
   await page.clock.install();
+  await keepNotices(page);
   await openInbox(page, "/acme/inbox");
   let carryOut;
   const move = await hold(
@@ -268,6 +272,7 @@ test("a lost move that is carried out after its undo still shows", async ({ page
 });
 
 test("when neither the move nor its undo gets an answer, that is said", async ({ page }) => {
+  await keepNotices(page);
   await openInbox(page, "/acme/inbox");
   const move = await hold(page, "**/threads", folder, (route) => route.abort("connectionreset"));
   await row(page, "Issue 48").hover();
@@ -386,6 +391,7 @@ test("the original message can be read and downloaded", async ({ page }) => {
 });
 
 test("archiving goes on to the next conversation and can be undone", async ({ page, server }) => {
+  await keepNotices(page);
   await openInbox(page, "/acme/inbox");
   await row(page, "New website for Fjord Hotel").getByRole("link").click();
   const panel = conversation(page);
@@ -655,6 +661,7 @@ test.describe("on a phone", () => {
   });
 
   test("Undo is within a thumb's reach", async ({ page }) => {
+    await keepNotices(page);
     await openInbox(page, "/acme/t/acme-newsletter");
     await page.getByRole("button", { name: "Archive" }).click();
     await expect(page.getByText("Archived: Issue 48: Five papers worth touching")).toBeVisible();
@@ -668,6 +675,7 @@ test.describe("on a phone", () => {
 });
 
 test("an undo gives the keyboard the conversation it brings back", async ({ page }) => {
+  await keepNotices(page);
   await openInbox(page, "/acme/inbox");
   await expect(row(page, "Issue 48")).toBeVisible();
   await page.keyboard.press("j");

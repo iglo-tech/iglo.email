@@ -85,6 +85,17 @@ export async function openInbox(page, path = "/") {
   await expect(page.getByRole("main")).toBeVisible();
 }
 
+/**
+ * Notices stay until they are closed, so the spec's own pace doesn't decide whether their button is
+ * still there. Call it before the page opens.
+ */
+export const keepNotices = (page) =>
+  page.addInitScript(() => {
+    const start = window.setTimeout;
+    window.setTimeout = (run, delay, ...rest) =>
+      delay >= 5000 ? 0 : start.call(window, run, delay, ...rest);
+  });
+
 export const composer = (page, name = "New message") => page.getByRole("region", { name });
 
 export async function addRecipient(panel, field, address) {

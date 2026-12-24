@@ -10,6 +10,7 @@ import {
   row,
   saved,
   test as base,
+  keepNotices,
 } from "../inbox-helpers.js";
 
 const test = base.extend({
@@ -151,6 +152,7 @@ test("search finds a message, and archiving it can be undone", async ({ page, se
   await signIn();
   await server.mock("deliver", { slug: "main", id: "a@example.net", subject: "Invoice" });
   await server.mock("deliver", { slug: "main", id: "b@example.net", subject: "Lunch" });
+  await keepNotices(page);
   await openInbox(page, "/main/inbox");
   const search = page.getByRole("textbox", { name: /^Search / });
   await search.fill("invoice");
