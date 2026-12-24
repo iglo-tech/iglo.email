@@ -9,6 +9,25 @@ const root = new URL("../..", import.meta.url).pathname;
 
 export const PHONE = { width: 390, height: 844 };
 
+/**
+ * A page is loaded before React has drawn it for the first time, which is all computing. A spec goes
+ * on after that, so its limits are for an app that doesn't draw itself, not for a slow machine.
+ */
+function waitUntilDrawn(page) {
+  for (const name of ["goto", "reload"]) {
+    const open = page[name].bind(page);
+    page[name] = async (...args) => {
+      const response = await open(...args);
+      await page.evaluate(async () => {
+        const { promise, resolve } = Promise.withResolvers();
+        requestIdleCallback(resolve);
+        await promise;
+      });
+      return response;
+    };
+  }
+}
+
 export const test = base.extend({
   /** Set to "expected" where a document is meant to be refused something. */
   violations: ["none", { option: true }],
@@ -50,6 +69,7 @@ export const test = base.extend({
       serviceWorkers,
       baseURL: server.origin,
     });
+    context.on("page", waitUntilDrawn);
     await use(context);
     await context.close();
   },

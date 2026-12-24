@@ -77,17 +77,22 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       `${origin}/api/instance/inbox/projects/main/messages/${uuid}/document${query}`;
 
     test.beforeAll(async () => {
-      // A whole instance starts here, and `test.setTimeout` above does not cover hooks.
-      test.setTimeout(120_000);
+      // A whole instance starts here and cleans every hostile message, which is all computing. So the
+      // limit is on how long the instance is silent, not on the whole setup.
+      const start = performance.now();
+      const allowSilence = () => test.setTimeout(performance.now() - start + 30_000);
+      allowSilence();
       server = spawn("bun", ["test/inbox/document-server.ts"], {
         cwd: root,
         stdio: ["pipe", "pipe", "inherit"],
       });
       lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
       ({ origin, cookie } = JSON.parse(await next()));
+      allowSilence();
       browser = await engines[name].launch();
       hostileUuids = [];
       for (let at = 0; at < hostile.length; at += 8) {
+        allowSilence();
         hostileUuids.push(...(await store(...hostile.slice(at, at + 8).map((html) => ({ html })))));
       }
     });
