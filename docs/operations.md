@@ -1123,7 +1123,8 @@ only: SES then refuses mail itself.
 
 A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server. A campaign
 message that is still waiting then ends as `failed`. **It never reached the mail server and is not sent again.** A message that
-has a connection but gets no answer in that time ends as `unknown`, and also ends the ones waiting behind it as `failed`.
+has a connection but gets no answer in that time ends as `unknown`. **It also ends everything else at that SMTP server at once,**
+even with time left: messages being sent on the other connections as `unknown`, and waiting ones as `failed`.
 
 **When it happens:** the mail server is slow, and the send rate is high or there are few connections. Measured with 150 readers and
 a server that took 1.5 seconds per message: at 100 a second over 2 connections, 128 were sent, 20 failed and 2 ended
