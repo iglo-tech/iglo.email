@@ -6,6 +6,7 @@ import {
   conversation,
   expect as withLimit,
   openInbox,
+  PHONE,
   row,
   saved,
   test as base,
@@ -153,3 +154,145 @@ for (const what of ["a new message", "a reply", "a reply that newer mail overtoo
     await expect(page).toHaveURL(/\/inbox\/main\/t\//);
   });
 }
+
+const REFUSED = "One person didn't get this message";
+/**
+ * A reply to two people that is still on its way when newer mail arrives and the page is loaded again,
+ * so it is collapsed. `done` lets the mail server finish: it refuses one of the two.
+ */
+async function reloadedWhileSending({ context, server, signedIn }, newer, viewport) {
+  const page = await signedIn(context);
+  if (viewport) {
+    await page.setViewportSize(viewport);
+  }
+  await server.mock("deliver", { slug: "main", id: "q@example.net" });
+  await openInbox(page, "/main/inbox");
+  await row(page, "Question").getByRole("link").click();
+  const shown = conversation(page);
+  await shown.getByRole("button", { name: "Reply", exact: true }).last().click();
+  const panel = composer(page, "Reply");
+  await expect(panel.getByRole("textbox", { name: "Message" })).toBeFocused();
+  await page.keyboard.type("Yes, on Monday");
+  await addRecipient(panel, "To", "bad@example.net");
+  await saved(panel);
+  await server.mock("refuse", { to: "bad@example.net" });
+  await server.mock("stick", { to: [ANA] });
+  await panel.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => server.mock("held")).toBe(1);
+  await server.mock("deliver", {
+    slug: "main",
+    id: "more@example.net",
+    subject: "Re: Question",
+    headers: ["In-Reply-To: <q@example.net>"],
+    text: newer,
+  });
+  await expect.poll(() => server.mock("unread")).toBe(1);
+  if (viewport) {
+    // The editor covers a phone until the message is out, so this is the app opened afresh.
+    await openInbox(page, "/main/inbox");
+    await row(page, "Question").getByRole("link").click();
+  } else {
+    await page.reload();
+  }
+  await expect(shown.getByRole("article")).toHaveCount(3);
+  await expect.poll(() => server.mock("unread")).toBe(0);
+  // Read by now, so the newest message is the only open one.
+  await page.reload();
+  await expect(shown.getByRole("article")).toHaveCount(3);
+  await expect(
+    shown.getByRole("button", { expanded: false }).filter({ hasText: "Yes, on Monday" }),
+  ).toBeVisible();
+  await expect(shown.getByText("Sending…")).toHaveCount(0);
+  return { page, shown, status: () => server.mock("statusOf", { subject: "Re: Question" }) };
+}
+
+for (const [device, viewport] of [
+  ["a laptop", undefined],
+  ["a phone", PHONE],
+]) {
+  test(`a collapsed reply that one person was refused opens on ${device}, and says so ever after`, async ({
+    context,
+    server,
+    signedIn,
+  }) => {
+    const { page, shown, status } = await reloadedWhileSending(
+      { context, server, signedIn },
+      "One more thing",
+      viewport,
+    );
+    await server.mock("release");
+    await expect.poll(status).toEqual(["sent"]);
+    await expect(shown.getByText(REFUSED)).toBeInViewport();
+    await expect.poll(() => server.mock("unread")).toBe(0);
+    await expect(shown.getByText("bad@example.net: 550 no such user")).toBeVisible();
+
+    await page.reload();
+    const reply = shown
+      .getByRole("button", { expanded: false })
+      .filter({ hasText: "Yes, on Monday" });
+    await expect(reply).toContainText(REFUSED);
+    await reply.click();
+    await expect(shown.getByText("bad@example.net: 550 no such user")).toBeVisible();
+  });
+}
+
+test("a conversation stays unread until the notice in it has been on the screen", async ({
+  context,
+  server,
+  signedIn,
+}) => {
+  const { page, shown, status } = await reloadedWhileSending(
+    { context, server, signedIn },
+    Array.from({ length: 200 }, (_, n) => `Line ${n}`).join("\r\n"),
+    PHONE,
+  );
+  const marked = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH") {
+      marked.push(request.postData());
+    }
+  });
+  // The end of the long message, with the reply far above.
+  await shown
+    .getByRole("article")
+    .last()
+    .evaluate((article) => article.scrollIntoView(false));
+  await server.mock("release");
+  await expect.poll(status).toEqual(["sent"]);
+  const notice = shown.getByText(REFUSED);
+  await expect(notice).toBeAttached();
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve)));
+      }),
+  );
+  await expect(notice).not.toBeInViewport();
+  expect(marked).toEqual([]);
+  expect(await server.mock("unread")).toBe(1);
+
+  await notice.scrollIntoViewIfNeeded();
+  await expect.poll(() => server.mock("unread")).toBe(0);
+});
+
+test("a collapsed reply that may have been sent doesn't claim it wasn't", async ({
+  context,
+  server,
+  signedIn,
+}) => {
+  const { page, shown, status } = await reloadedWhileSending(
+    { context, server, signedIn },
+    "One more thing",
+  );
+  await server.mock("pass", { seconds: 61 });
+  await expect.poll(status).toEqual(["unknown"]);
+  const title = "We don't know if this message was sent";
+  await expect(shown.getByText(title)).toBeVisible();
+  await expect.poll(() => server.mock("unread")).toBe(0);
+  await page.reload();
+  const reply = shown
+    .getByRole("button", { expanded: false })
+    .filter({ hasText: "Yes, on Monday" });
+  await expect(reply).toContainText(title);
+  await expect(shown.getByText(/Not (delivered|sent)/)).toHaveCount(0);
+});

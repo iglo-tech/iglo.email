@@ -125,13 +125,8 @@ next_attempt_at,received_at,created_at,updated_at) VALUES(?,'example-mail',?,?,'
     db.close();
     return rows.map(({ status }) => status);
   },
-  /** Moves the server's clock on, a second at a time. */
-  pass: async ({ seconds }: { seconds: number }) => {
-    for (let left = seconds; left > 0; left--) {
-      f.clock.advance(1000);
-      await Bun.sleep(5);
-    }
-  },
+  /** Moves the server's clock on. */
+  pass: ({ seconds }: { seconds: number }) => f.clock.advance(seconds * 1000),
 };
 
 const control = Bun.serve({

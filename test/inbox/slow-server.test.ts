@@ -1,14 +1,23 @@
 // A 1:1 message on a mail server that is slow or stuck, with campaigns and transactional mail on the
 // same connections: what the API stores in each case, and what reached the server.
+//
+// Nothing here waits for a fixed time. The clock stands still until what has to happen first can be
+// seen, and then moves once. A message that reads as `sending` is already in the queue for a
+// connection, with its own 60 s running.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { must } from "@/invariant";
 import type { Message, ThreadSummary } from "@/inbox/types";
 import { TEAM } from "@/test/inbox/mail";
 import { read, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
-import { waitWall } from "@/test/wait";
 
-setDefaultTimeout(120_000);
+// Only ends a test that hangs.
+setDefaultTimeout(600_000);
+async function until(done: () => boolean | Promise<boolean>) {
+  while (!(await done())) {
+    await Bun.sleep(10);
+  }
+}
 const ANA = "ana@example.net";
 const STUCK = "stuck@example.net";
 
@@ -24,7 +33,7 @@ async function slow(smtp: Record<string, unknown>, more: Record<string, unknown>
     expect([path, answer.status, answer.message]).toEqual([path, 200, ""]);
     return answer.data;
   };
-  /** Presses Send on a new message, and says which it is before the answer comes. */
+  /** Presses Send on a new message, and goes on once it is claimed. It may be sent by then. */
   const send = async (to = ANA) => {
     const { data: draft } = await f.draft("main", team, { to: [{ name: "", address: to }] });
     const answer = f.send("main", draft.uuid);
@@ -33,7 +42,7 @@ async function slow(smtp: Record<string, unknown>, more: Record<string, unknown>
         (await f.thread("main", draft.thread_uuid)).messages.find((m) => m.uuid === draft.uuid),
         "message",
       );
-    await waitWall(async () => (await stored()).status === "sending");
+    await until(async () => (await stored()).status !== "draft");
     return { draft, answer, stored };
   };
   /** A campaign to `count` people, started. */
@@ -79,31 +88,27 @@ const lists = async (f: Wired, uuid: string) => {
     archive: await label("archive"),
   };
 };
-/** Moves the clock on in small steps, so what was woken runs before the next. */
-async function pass(f: Wired, ms: number, each: () => unknown = () => undefined) {
-  for (let left = ms; left > 0; left -= 1000) {
-    f.clock.advance(Math.min(1000, left));
-    await Bun.sleep(5);
-    await each();
-  }
-}
-
 test("1 and 2: waits behind a message that is stuck: stored as not sent, and never goes out", async () => {
   const { f, send } = await slow({ max_conns: 1 });
   try {
     f.endpoint.hold = (to) => to.includes(STUCK);
     await send(STUCK);
-    await waitWall(() => f.sink.heldOpen() === 1);
-    await pass(f, 20_000);
+    await until(() => f.sink.heldOpen() === 1);
+    f.clock.advance(20_000);
     const { draft, answer, stored } = await send();
-    await pass(f, 39_000);
+    f.clock.advance(39_000);
     expect((await stored()).status).toBe("sending");
-    await pass(f, 1000);
+    f.clock.advance(1000);
     const { data } = await answer;
     expect(data).toMatchObject({ status: "failed", status_detail: UNREACHED });
     expect(await lists(f, draft.thread_uuid)).toEqual(labelled("failed"));
     f.endpoint.hold = () => false;
-    await pass(f, 600_000);
+    // Whatever would send it again has had ten minutes, and mail goes through once more.
+    for (let minute = 0; minute < 10; minute++) {
+      f.clock.advance(60_000);
+      const later = await send("later@example.net");
+      expect((await later.answer).data.status).toBe("sent");
+    }
     expect(reached(f)).toBe(0);
   } finally {
     await f.close();
@@ -115,15 +120,15 @@ test("1: gets its connection with seconds left, and is cut: stored as not known"
   try {
     f.endpoint.hold = () => true;
     await send(STUCK);
-    await waitWall(() => f.sink.heldOpen() === 1);
-    await pass(f, 5000);
+    await until(() => f.sink.heldOpen() === 1);
+    f.clock.advance(5000);
     const { answer, stored } = await send();
-    await pass(f, 54_000);
+    f.clock.advance(54_000);
     f.sink.release();
-    await waitWall(() => f.sink.heldOpen() === 1);
-    await pass(f, 5000);
+    await until(() => f.sink.heldOpen() === 1);
+    f.clock.advance(5000);
     expect((await stored()).status).toBe("sending");
-    await pass(f, 2000);
+    f.clock.advance(2000);
     const { data } = await answer;
     expect(data.status).toBe("unknown");
   } finally {
@@ -141,12 +146,12 @@ for (const [what, hasAll] of [
       let isIgnoring = false;
       f.endpoint.hold = (to) => to.includes(STUCK) || hasAll;
       await send(STUCK);
-      await waitWall(() => f.sink.heldOpen() === 1);
-      await pass(f, 30_000);
+      await until(() => f.sink.heldOpen() === 1);
+      f.clock.advance(30_000);
       f.endpoint.ignore = (verb) => !hasAll && verb === "RCPT" && (isIgnoring = true);
       const { draft, answer } = await send();
-      await waitWall(() => (hasAll ? f.sink.heldOpen() === 2 : isIgnoring));
-      await pass(f, 31_000);
+      await until(() => (hasAll ? f.sink.heldOpen() === 2 : isIgnoring));
+      f.clock.advance(31_000);
       const { data } = await answer;
       expect(data.status).toBe("unknown");
       expect(await lists(f, draft.thread_uuid)).toEqual(labelled("unknown"));
@@ -161,20 +166,15 @@ test("4: behind a campaign on a slow server it fails after 60 s, though the serv
   try {
     f.endpoint.hold = () => true;
     await campaign(100);
-    await waitWall(async () => {
-      f.clock.advance(100);
-      await Bun.sleep(10);
-      return f.sink.heldOpen() === 1;
-    });
-    await Bun.sleep(300);
+    await until(() => f.sink.heldOpen() === 1);
     const { draft, answer } = await send();
     let result: Message | undefined;
     void answer.then(({ data }) => (result = data));
     for (let seconds = 0; !result && seconds < 70; seconds++) {
       // One message a second.
-      await waitWall(() => f.sink.heldOpen() === 1 || !!result);
+      await until(() => f.sink.heldOpen() === 1 || !!result);
       f.sink.release();
-      await pass(f, 1000);
+      f.clock.advance(1000);
     }
     expect(result).toMatchObject({ status: "failed", status_detail: UNREACHED });
     expect(f.sink.messages.length).toBeGreaterThan(50);
@@ -189,11 +189,23 @@ test("4: at a low send rate it goes before the campaign that waits", async () =>
   const { f, send, campaign } = await slow({ max_conns: 10 }, { "messaging.max_send_rate": 1 });
   try {
     await campaign(20);
-    await pass(f, 5000);
+    let result: Message | undefined;
+    const second = async () => {
+      const before = f.sink.messages.length;
+      f.clock.advance(1000);
+      await until(() => f.sink.messages.length > before || !!result);
+    };
+    while (f.sink.messages.length < 3) {
+      await second();
+    }
+    const before = f.sink.messages.length;
     const { answer } = await send();
-    await pass(f, 3000);
-    expect((await answer).data.status).toBe("sent");
-    expect(f.sink.messages.length).toBeLessThan(12);
+    void answer.then(({ data }) => (result = data));
+    while (!result) {
+      await second();
+    }
+    expect(result?.status).toBe("sent");
+    expect(f.sink.messages[before]?.to).toEqual([ANA]);
   } finally {
     await f.close();
   }

@@ -69,6 +69,8 @@ const guarded: Connect = function guarded(this: Socket, ...args) {
   const target = asBody<{ host?: string; port?: number }>(list[0]);
   if (target.host === SES_HOST && sesPort) {
     list[0] = { ...target, host: "127.0.0.1", port: sesPort };
+    // The SMTP client drops a silent connection after 30 s of real time. Here only the clock ends one.
+    this.setTimeout = () => this;
   } else if (!["127.0.0.1", "::1", "localhost"].includes(target.host ?? "")) {
     process.nextTick(() => this.destroy(new Error(`Tests never connect to ${target.host}`)));
     return this;
@@ -153,6 +155,8 @@ export async function wired(
           password: "",
           tls_type: "none",
           email_headers: [{ "X-SES-CONFIGURATION-SET": "events" }],
+          // For the greeting, in real time too.
+          wait_timeout: "10m",
         },
       ],
       "bounce.enabled": true,

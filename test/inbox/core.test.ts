@@ -12,6 +12,7 @@ import type { DeliveryMeta } from "@/inbox/deliver";
 import { parseMime } from "@/inbox/mime";
 import { createInboxPurge } from "@/inbox/purge";
 import type { Draft } from "@/inbox/types";
+import { must } from "@/invariant";
 import { HttpError } from "@/server/response";
 import { seenOf } from "@/test/inbox/wired";
 
@@ -505,6 +506,52 @@ test("a restart brings only the messages it interrupted to the inbox, once", asy
   store.recover();
   expect(state()).toEqual(settled);
 });
+for (const spamFirst of [false, true]) {
+  for (const [what, replies, other] of [
+    ["one reply", 1, 0],
+    ["two replies", 2, 0],
+    ["a reply in each conversation", 1, 1],
+  ] as const) {
+    const which = spamFirst ? "older" : "newer";
+    test(`a restart that merges the ${which} conversation out of spam keeps ${what}, the counts and both links`, async () => {
+      const ids = spamFirst ? ["b", "a"] : ["a", "b"];
+      const got = new Map<string, Awaited<ReturnType<typeof receive>>>();
+      for (const id of ids) {
+        got.set(id, await receive(id, "", {}, id));
+      }
+      const [a, b] = [must(got.get("a"), "a"), must(got.get("b"), "b")];
+      const reply = async (message: string, id: string) =>
+        begin(await store.createDraft({ ...draftFields(), reply_to_message: message }), id);
+      for (let n = 0; n < replies; n++) {
+        await reply(b.message, `to-b-${n}@example.com`);
+      }
+      for (let n = 0; n < other; n++) {
+        await reply(a.message, `to-a-${n}@example.com`);
+      }
+      store.patch({ uuids: [b.thread], folder: "spam", read: true });
+      await receive("c", "<a> <b>", {}, "c");
+      store.patch({ uuids: [a.thread], folder: "archive", read: true });
+      expect(store.thread(a.thread)?.uuid).not.toBe(store.thread(b.thread)?.uuid);
+
+      store.recover();
+      const survivor = spamFirst ? b.thread : a.thread;
+      for (const link of [a.thread, b.thread]) {
+        expect(store.thread(link)).toMatchObject({
+          uuid: survivor,
+          folder: "inbox",
+          unread_count: replies + other,
+          message_count: 3 + replies + other,
+          send_problem: "unknown",
+        });
+      }
+      expect(store.threads({ view: "inbox" }).threads.map(({ uuid }) => uuid)).toEqual([survivor]);
+      const listed = store.mailboxes();
+      expect(listed).toMatchObject([{ thread_count: 1, unread_count: 1 }]);
+      store.recover();
+      expect(store.mailboxes()).toEqual(listed);
+    });
+  }
+}
 test("attachments survive a forward and its replay, independent of the original", async () => {
   const data = raw(
     "attachment",

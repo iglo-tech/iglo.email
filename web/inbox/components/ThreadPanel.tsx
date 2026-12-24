@@ -17,12 +17,13 @@ import {
   WarningOctagonIcon,
 } from "@phosphor-icons/react";
 import { Suspense, useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import type { Folder, Message, ProjectThread, Thread } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { part } from "@/web/inbox/lib/part";
 import { IconButton } from "@/web/inbox/components/IconButton";
-import { ThreadMessage } from "@/web/inbox/components/ThreadMessage";
+import { problemOf, ThreadMessage } from "@/web/inbox/components/ThreadMessage";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
 import { errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
@@ -125,28 +126,73 @@ function Toolbar({ row }: { readonly row: ProjectThread }) {
   );
 }
 
+const keyOf = (message: Message) => `${message.uuid} ${message.status}`;
+
+/** Enough of a notice to read its first line. */
+const READABLE_PX = 40;
+
 /**
- * Marks an open conversation read once per message that turns unread, and only while someone can
- * see it. A message that wasn't sent turns unread too, also when a newer one came in meanwhile.
+ * Marks an open conversation read once per message that turns unread, and only when someone could see
+ * it: the page is visible, and every message that wasn't sent has had its notice on the screen. Until
+ * then the conversation stays unread, so whoever leaves it is still told.
  */
-function useMarkRead(row: ProjectThread, messages: ReadonlyArray<Message>): void {
+function useMarkRead(
+  row: ProjectThread,
+  messages: ReadonlyArray<Message>,
+  isExpanded: (message: Message) => boolean,
+  scroller: RefObject<HTMLElement | null>,
+): void {
   const { markOpened } = useThreadActions();
   const done = useRef(new Set<string>());
-  const unread = messages
-    .flatMap((message) => (message.is_read ? [] : `${message.uuid} ${message.status}`))
-    .join();
+  const fresh = messages.filter((message) => !message.is_read);
+  const problems = fresh.filter(
+    (message) => message.direction === "outbound" && problemOf(message),
+  );
+  const unread = fresh.map(keyOf).join();
+  const notices = problems.map((message) => `${keyOf(message)} ${isExpanded(message)}`).join();
   useEffect(() => {
+    const unseen = new Set<Element>();
     const mark = () => {
-      const fresh = unread.split(",").filter((key) => key && !done.current.has(key));
-      if (fresh.length > 0 && document.visibilityState === "visible") {
-        fresh.forEach((key) => done.current.add(key));
+      const keys = unread.split(",").filter((key) => key && !done.current.has(key));
+      if (keys.length > 0 && unseen.size === 0 && document.visibilityState === "visible") {
+        keys.forEach((key) => done.current.add(key));
         void markOpened(row);
       }
     };
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const { target, intersectionRatio, intersectionRect } of entries) {
+          if (intersectionRatio === 1 || intersectionRect.height >= READABLE_PX) {
+            unseen.delete(target);
+            observer.unobserve(target);
+          }
+        }
+        mark();
+      },
+      { threshold: [0, 0.25, 0.5, 0.75, 1] },
+    );
+    for (const message of problems) {
+      const notice = scroller.current?.querySelector(
+        `[data-message="${message.uuid}"] [data-send-state]`,
+      );
+      if (notice && !done.current.has(keyOf(message))) {
+        unseen.add(notice);
+        observer.observe(notice);
+      }
+    }
     mark();
     document.addEventListener("visibilitychange", mark);
-    return () => document.removeEventListener("visibilitychange", mark);
-  }, [unread]);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", mark);
+    };
+  }, [unread, notices]);
+}
+
+/** A message the reader opened or closed. Closed, it opens again when its status changes. */
+interface Toggle {
+  readonly isOpen: boolean;
+  readonly status: Message["status"];
 }
 
 interface Run {
@@ -180,7 +226,6 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
   const { messages } = thread;
   const row: ProjectThread = { ...thread, project: slug };
   const newest = newestMessage(messages);
-  useMarkRead(row, messages);
 
   // What was here when the conversation opened; a message that arrives later opens by itself.
   const [initial] = useState(() => ({
@@ -191,12 +236,23 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
         .map((message) => message.uuid),
     ),
   }));
-  const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // One that turns unread later opens too, and stays open once it is read.
+  const [turned, setTurned] = useState<ReadonlySet<string>>(initial.open);
+  const more = messages.filter((message) => !message.is_read && !turned.has(message.uuid));
+  if (more.length > 0) {
+    setTurned(new Set([...turned, ...more.map((message) => message.uuid)]));
+  }
+  const [toggled, setToggled] = useState<ReadonlyMap<string, Toggle>>(new Map());
   const [isUnfolded, setUnfolded] = useState(false);
-  const isExpanded = ({ uuid }: Message) =>
-    toggled.get(uuid) ?? (initial.open.has(uuid) || !initial.known.has(uuid));
+  const isExpanded = ({ uuid, status }: Message) => {
+    const last = toggled.get(uuid);
+    return last && (last.isOpen || last.status === status)
+      ? last.isOpen
+      : turned.has(uuid) || !initial.known.has(uuid);
+  };
 
   const scroller = useRef<HTMLDivElement>(null);
+  useMarkRead(row, messages, isExpanded, scroller);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const first = messages.findIndex((message) => initial.open.has(message.uuid));
@@ -218,7 +274,10 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
       own={own}
       isExpanded={isExpanded(message)}
       isBeingWritten={place.compose?.uuid === message.uuid}
-      onToggle={() => setToggled(new Map(toggled).set(message.uuid, !isExpanded(message)))}
+      onToggle={() => {
+        const next = { isOpen: !isExpanded(message), status: message.status };
+        setToggled(new Map(toggled).set(message.uuid, next));
+      }}
       onAnswer={(mode) => compose.answer(slug, message, mode)}
       onSendAgain={() => compose.sendAgain(slug, message)}
       onEditDraft={() => place.openCompose({ slug, uuid: message.uuid }, true)}

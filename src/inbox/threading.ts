@@ -45,9 +45,14 @@ interface Link {
 }
 export class Threading {
   constructor(private db: Database) {}
+  /** The thread, or the one it was merged into. */
   get(id: bigint) {
     return must(
-      this.db.query<ThreadRow, [bigint]>("SELECT * FROM inbox_threads WHERE id=?").get(id),
+      this.db
+        .query<ThreadRow, [bigint]>(
+          "SELECT t.* FROM inbox_threads a JOIN inbox_threads t ON t.id=coalesce(a.merged_into,a.id) WHERE a.id=?",
+        )
+        .get(id),
       "inbox thread",
     );
   }

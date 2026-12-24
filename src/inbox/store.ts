@@ -205,12 +205,13 @@ export class InboxStore {
   recover() {
     writeTransaction(this.db, () => {
       const now = this.now();
-      for (const row of this.all<{ thread_id: bigint }>(
+      const interrupted = this.all<{ thread_id: bigint }>(
         "UPDATE inbox_messages SET status='unknown',is_read=0,updated_at=? WHERE status='sending' RETURNING thread_id",
         now,
-      )) {
-        this.threading.move(this.threading.get(row.thread_id), "inbox", now);
-        this.threading.refresh(row.thread_id, now);
+      ).map((row) => row.thread_id);
+      for (const id of new Set(interrupted)) {
+        const thread = this.threading.move(this.threading.get(id), "inbox", now);
+        this.threading.refresh(thread.id, now);
       }
       this.db.run(
         "UPDATE inbox_import_jobs SET status='failed',error='interrupted; run it again',updated_at=?,finished_at=? WHERE status='running'",
