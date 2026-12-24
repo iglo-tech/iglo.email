@@ -14,6 +14,7 @@ import { TestClock } from "@/test/server/fixture";
 import type { DocumentInput } from "@/inbox/render";
 import { parseInChild } from "@/inbox/parser";
 import { ensureProductionBuild } from "@/test/production-build";
+import { childrenOf } from "@/test/cpu-time";
 import { cpuProgress } from "@/test/serve-port";
 import { untilState, waitWall } from "@/test/wait";
 
@@ -122,8 +123,6 @@ test("sixty messages opened at once are all shown, and wait without their conten
   }
 }, 40_000);
 
-const childrenOf = (pid: number) =>
-  readFileSync(`/proc/${pid}/task/${pid}/children`, "utf-8").split(" ").filter(Boolean);
 /** What the kernel says of a process after its name; empty once it is gone, also while asking. */
 function status(pid: string) {
   try {
@@ -159,7 +158,7 @@ test("the children end with a server that is killed", async () => {
     await untilState(
       () => {
         expect(server.exitCode).toBeNull();
-        for (const pid of childrenOf(server.pid)) {
+        for (const pid of childrenOf(server.pid).map(String)) {
           children.add(pid);
           if (atWork(pid)) {
             process.kill(Number(pid), "SIGSTOP");

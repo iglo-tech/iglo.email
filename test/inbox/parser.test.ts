@@ -1,4 +1,5 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseInChild, parserArgument } from "@/inbox/parser";
@@ -13,17 +14,17 @@ const script = (code: string) => [process.execPath, "-e", code];
 const parser = 'import { runParser } from "@/inbox/parser"; await runParser();';
 
 /**
- * After valid output, a child that writes to `size` MiB of private memory, with `swap` moved to swap
- * at once. When it has all of it, it writes its /proc status to stderr. One above the limit then
- * stays until it is killed.
+ * After valid output, a child that writes to `size` MiB of private memory, moved to swap at once if
+ * it has a file for its `peaks`. When it has all of it, it says so on stderr. One above the limit
+ * then stays until it is killed.
  */
-const greedy = (size: number, swap: boolean) => () =>
+const greedy = (size: number, peaks?: string) => () =>
   Bun.spawn(
     script(
       parser +
         `
-      ${takeMemory(size, swap)}
-      await Bun.write(Bun.stderr, status);
+      ${takeMemory(size, peaks)}
+      await Bun.write(Bun.stderr, "taken");
       if (${size} > 512) setInterval(() => {}, 1000);
     `,
     ),
@@ -35,25 +36,30 @@ for (const swap of [false, true]) {
   test.skipIf(swap && !hasSwap(1024))(
     `the watchdog kills a parser above 512 MiB of ${kind} memory even after valid output`,
     async () => {
-      const clock = new TestClock();
-      const small = greedy(320, swap)();
-      expect((await parseInChild(source, clock, () => small)).failed).toBe(false);
-      if (swap) {
-        expectSwapped(await new Response(small.stderr).text(), 256);
-      }
+      const directory = mkdtempSync(join(tmpdir(), "iglo-parser-memory-"));
+      const peaks = swap ? join(directory, "peaks") : undefined;
+      try {
+        const clock = new TestClock();
+        expect((await parseInChild(source, clock, greedy(320))).failed).toBe(false);
 
-      const child = greedy(640, swap)();
-      const kill = spyOn(child, "kill");
-      const mail = parseInChild(source, clock, () => child);
-      // The child has all its memory, or is dead already.
-      await child.stderr.getReader().read();
-      // The watchdog looks every 5 ms on this same event loop, so it has looked by then.
-      await Bun.sleep(50);
-      const killed = kill.mock.calls.length > 0;
-      child.kill("SIGKILL");
-      expect(killed).toBe(true);
-      expect(await mail).toMatchObject({ failed: true, subject: "Example", text: "" });
-      expect(clock.sleeping).toBe(0);
+        const child = greedy(640, peaks)();
+        const kill = spyOn(child, "kill");
+        const mail = parseInChild(source, clock, () => child);
+        // The child has all its memory, or is dead already.
+        await child.stderr.getReader().read();
+        // The watchdog looks every 5 ms on this same event loop, so it has looked by then.
+        await Bun.sleep(50);
+        const killed = kill.mock.calls.length > 0;
+        child.kill("SIGKILL");
+        expect(killed).toBe(true);
+        expect(await mail).toMatchObject({ failed: true, subject: "Example", text: "" });
+        expect(clock.sleeping).toBe(0);
+        if (peaks) {
+          expectSwapped(peaks, 512);
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
     },
   );
 }

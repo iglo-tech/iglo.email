@@ -142,7 +142,8 @@ function start(checkout: string, args: ReadonlyArray<string>) {
   let mark = { cpu: 0, at: performance.now() };
   const watch = setInterval(() => {
     const cpu = treeCpuMs(child.pid);
-    if (cpu - mark.cpu >= WORK_MS) {
+    // Less than before: a process has ended, which is progress too.
+    if (Math.abs(cpu - mark.cpu) >= WORK_MS) {
       mark = { cpu, at: performance.now() };
     } else if (performance.now() - mark.at > STALL_MS) {
       stalled = `The run stood still: ${cpu - mark.cpu} ms of CPU time in ${STALL_MS} ms`;
@@ -242,7 +243,7 @@ console.log("held");
 setInterval(() => {}, 1000);
 `;
 
-test("a builder holds the lock while it lives, and a killed one releases it at once", async () => {
+test("a builder holds the lock while it lives, and a killed one releases it", async () => {
   const checkout = cleanCheckout();
   writeFiles(checkout, "test/short", ["a"], probe);
   mkdirSync(join(checkout, "dist/.test-build"), { recursive: true });

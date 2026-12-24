@@ -16,39 +16,51 @@ export function hasSwap(size: number): boolean {
   return free >= size;
 }
 
-/** Code for a Bun child: writes to `size` MiB of private memory, with `swap` moved to swap at once. */
-export const takeMemory = (size: number, swap: boolean) => `
+/** A child takes its memory in pieces of this many MiB. */
+const PIECE = 16;
+
+/**
+ * Code for a Bun child: writes to `size` MiB of private memory. With `peaks`, each piece is moved to
+ * swap at once, and then the most the child has ever had resident is added to that file, in KiB.
+ */
+export const takeMemory = (size: number, peaks?: string) => `
   const libc = require("bun:ffi").dlopen("libc.so.6", {
     mmap: { args: ["u64", "u64", "i32", "i32", "i32", "i64"], returns: "ptr" },
     memset: { args: ["ptr", "i32", "u64"], returns: "ptr" },
     madvise: { args: ["ptr", "u64", "i32"], returns: "i32" },
   }).symbols;
+  const { appendFileSync, readFileSync } = require("node:fs");
   const [READ_WRITE, PRIVATE_ANONYMOUS, MADV_PAGEOUT] = [3, 0x22, 21];
-  const piece = 16 * 1024 * 1024;
-  for (let taken = 0; taken < ${size}; taken += 16) {
+  const piece = ${PIECE} * 1024 * 1024;
+  const peaks = ${JSON.stringify(peaks ?? "")};
+  for (let taken = 0; taken < ${size}; taken += ${PIECE}) {
     const at = libc.mmap(0, piece, READ_WRITE, PRIVATE_ANONYMOUS, -1, 0);
     libc.memset(at, 1, piece);
-    if (${swap}) libc.madvise(at, piece, MADV_PAGEOUT);
+    if (peaks) {
+      libc.madvise(at, piece, MADV_PAGEOUT);
+      appendFileSync(peaks, /VmHWM:\\s*(\\d+)/.exec(readFileSync("/proc/self/status", "utf-8"))[1] + "\\n");
+    }
   }
-  const status = require("node:fs").readFileSync("/proc/self/status", "utf-8");
 `;
 
 /**
- * Fails unless a child's /proc status shows less than `limit` MiB resident and more with swap. A host
- * can have swap and still keep the pages; a memory test on it would show nothing.
+ * Fails unless the child that wrote `peaks` never had `limit` MiB resident, up to the moment it was
+ * stopped: then a limit that stopped it has counted its swap. After its last line it can have added
+ * one piece. A host can have swap and still keep the pages; a memory test on it would show nothing.
  */
-export function expectSwapped(status: string, limit: number): void {
-  const [resident, swapped] = [field(status, "VmRSS"), field(status, "VmSwap")];
-  if (resident >= limit || resident + swapped <= limit) {
+export function expectSwapped(peaks: string, limit: number): void {
+  const lines = existsSync(peaks) ? readFileSync(peaks, "utf-8").trim().split("\n") : [];
+  const most = Number(lines.at(-1) ?? Number.NaN) / 1024 + PIECE;
+  if (!(most < limit)) {
     throw new Error(
-      `This host did not move the child's memory to swap: ${resident} MiB resident, ${swapped} MiB in swap`,
+      `This host did not move the child's memory to swap: up to ${most} MiB resident, limit ${limit} MiB`,
     );
   }
 }
 
 /**
- * What `run` answers for a child that holds `size` MiB in swap and then ends normally with `output`:
- * first without a limit in its way, to see that the memory is in swap, then with `limit` MiB. The
+ * What `run` answers for a child that moves `size` MiB to swap and then ends normally with `output`:
+ * without a limit in its way, and with `limit` MiB, which its resident memory never reaches. The
  * child waits until this process's timers have run, so a slow host cannot let it slip through.
  */
 export async function swappedChild<T>(
@@ -57,11 +69,14 @@ export async function swappedChild<T>(
   run: (command: Array<string>, memoryBytes: number) => Promise<T>,
 ): Promise<{ unlimited: T; limited: T }> {
   const held = async (name: string, limit: number) => {
-    const [taken, go] = [join(directory, `${name}-taken`), join(directory, `${name}-go`)];
-    const code = `${takeMemory(options.size, true)}
-      const { existsSync, renameSync, writeFileSync } = require("node:fs");
-      writeFileSync(${JSON.stringify(`${taken}-new`)}, status);
-      renameSync(${JSON.stringify(`${taken}-new`)}, ${JSON.stringify(taken)});
+    const [taken, go, peaks] = [
+      join(directory, `${name}-taken`),
+      join(directory, `${name}-go`),
+      join(directory, `${name}-peaks`),
+    ];
+    const code = `${takeMemory(options.size, peaks)}
+      const { existsSync, writeFileSync } = require("node:fs");
+      writeFileSync(${JSON.stringify(taken)}, "");
       while (!existsSync(${JSON.stringify(go)})) await Bun.sleep(5);
       console.log(${JSON.stringify(options.output)});`;
     let ended = false;
@@ -73,9 +88,12 @@ export async function swappedChild<T>(
     }
     await Bun.sleep(100);
     writeFileSync(go, "");
-    return { answer: await answer, status: existsSync(taken) ? readFileSync(taken, "utf-8") : "" };
+    const result = await answer;
+    expectSwapped(peaks, options.limit);
+    return result;
   };
-  const free = await held("free", 8 * options.size);
-  expectSwapped(free.status, options.limit);
-  return { unlimited: free.answer, limited: (await held("limited", options.limit)).answer };
+  return {
+    unlimited: await held("free", 8 * options.size),
+    limited: await held("limited", options.limit),
+  };
 }

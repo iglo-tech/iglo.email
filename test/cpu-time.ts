@@ -16,18 +16,37 @@ export function childCpuMs(pid: number): number {
   return ((user ?? Number.NaN) + (system ?? Number.NaN)) * 10;
 }
 
-/** `pid` and every process below it. */
-export function processTree(pid: number): Array<number> {
-  const path = `/proc/${pid}/task/${pid}/children`;
-  const children = existsSync(path) ? readFileSync(path, "utf-8").split(" ").filter(Boolean) : [];
-  return [pid, ...children.flatMap((child) => processTree(Number(child)))];
+const GONE = new Set(["ENOENT", "ESRCH"]);
+
+/** A /proc file of a process; empty once the process is gone, which can also happen while reading. */
+function processFile(path: string): string {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && GONE.has(String(error.code))) {
+      return "";
+    }
+    throw error;
+  }
 }
 
-/** The CPU time of a process and everything it has started, in ms, those that have ended included. */
+/** The processes that `pid` has started and that still run; none once it is gone itself. */
+export const childrenOf = (pid: number): Array<number> =>
+  processFile(`/proc/${pid}/task/${pid}/children`).split(" ").filter(Boolean).map(Number);
+
+/** `pid` and every process below it. */
+export const processTree = (pid: number): Array<number> => [
+  pid,
+  ...childrenOf(pid).flatMap(processTree),
+];
+
+/**
+ * The CPU time of a process and everything it has started, in ms. A process that has ended counts
+ * through the parent that waited for it, so the sum can also fall when one ends.
+ */
 export function treeCpuMs(pid: number): number {
   return processTree(pid).reduce((sum, member) => {
-    const path = `/proc/${member}/stat`;
-    const stat = existsSync(path) ? readFileSync(path, "utf-8") : "";
+    const stat = processFile(`/proc/${member}/stat`);
     // After the name: utime, stime and the same of the children it has waited for, in 10 ms ticks.
     const ticks = stat
       .slice(stat.lastIndexOf(")") + 2)
