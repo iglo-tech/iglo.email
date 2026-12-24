@@ -140,7 +140,14 @@ async function send(url: string, options: RequestInit, timeout: number): Promise
     throw unanswered(error);
   }
   if (!response.ok) {
-    throw failure(response.status, await response.text().catch(() => ""));
+    const body = await response.text().catch((error: unknown) => {
+      // A refusal is certain without its text. An error that never ends is no better than no answer.
+      if (error instanceof TimeoutError && response.status >= 500) {
+        throw error;
+      }
+      return "";
+    });
+    throw failure(response.status, body);
   }
   return response;
 }

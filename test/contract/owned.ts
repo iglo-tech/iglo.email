@@ -3,15 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
-import {
-  cpuProgress,
-  listensOn,
-  restartOnPort,
-  startOnFreePort,
-  stderrDrained,
-} from "@/test/serve-port";
+import { listensOn, restartOnPort, startOnFreePort, stderrDrained } from "@/test/serve-port";
 import { asBody } from "@/test/read-body";
-import { untilState } from "@/test/wait";
+import { untilProgress } from "@/test/progress";
+import type { ProgressOptions } from "@/test/progress";
 
 async function stop(child: GroupChild, closed: Promise<number>): Promise<number> {
   if (child.exitCode === null && child.signalCode === null) {
@@ -36,6 +31,45 @@ const stopBudgetMs = 9000;
  */
 export function lifetimeWithinTest(testStart: number, testTimeoutMs = 30_000): number {
   return Math.max(1, testStart + testTimeoutMs - stopBudgetMs - Date.now());
+}
+
+/**
+ * Resolves once this very process answers that it is healthy. However slow the host, a start may only
+ * be idle and compute for so long in all: no answer but the healthy one starts either count anew.
+ */
+export async function untilHealthy(
+  child: GroupChild,
+  port: number,
+  signal: AbortSignal,
+  errors: () => string,
+  limits: Pick<ProgressOptions, "idleMs" | "cpuMs"> = {},
+): Promise<void> {
+  let observed = "starting";
+  await untilProgress(
+    async () => {
+      signal.throwIfAborted();
+      if (child.exitCode !== null || child.signalCode !== null) {
+        await stderrDrained(child);
+        throw new Error(`Compiled production process exited before readiness: ${errors()}`);
+      }
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/health`, {
+          headers: { Connection: "close" },
+          signal: AbortSignal.any([signal, AbortSignal.timeout(500)]),
+        });
+        const listening = child.pid !== undefined && listensOn(child.pid, port);
+        observed = `status ${response.status}, ${listening ? "listening" : "not listening"}`;
+        return (
+          response.status === 200 && (await response.text()) === '{"data":true}\n' && listening
+        );
+      } catch {
+        signal.throwIfAborted();
+        observed = "no answer";
+        return false;
+      }
+    },
+    { label: "Compiled production process readiness", describe: () => observed, ...limits },
+  );
 }
 
 export async function withProduction<T>(
@@ -108,45 +142,7 @@ export async function withProduction<T>(
       });
       // Attach a rejection handler immediately, even if readiness fails first.
       void closed.catch(() => {});
-      // Readiness is the health answer from this very process. As in `healthWhenReady`, a slow start
-      // that still uses CPU time is not cut off; one that stands still for 15 s fails by name, with
-      // what was last seen.
-      let observed = "starting";
-      const running = child;
-      await untilState(
-        async () => {
-          lifetime.throwIfAborted();
-          if (running.exitCode !== null || running.signalCode !== null) {
-            await stderrDrained(running);
-            throw new Error(`Compiled production process exited before readiness: ${errors}`);
-          }
-          try {
-            const response = await fetch(`${origin}/health`, {
-              headers: { Connection: "close" },
-              signal: AbortSignal.any([lifetime, AbortSignal.timeout(500)]),
-            });
-            const listening = running.pid !== undefined && listensOn(running.pid, listenPort);
-            observed = `status ${response.status}, ${listening ? "listening" : "not listening"}`;
-            if (
-              response.status === 200 &&
-              (await response.text()) === '{"data":true}\n' &&
-              listening
-            ) {
-              return true;
-            }
-          } catch {
-            lifetime.throwIfAborted();
-            observed = "no answer";
-          }
-          return false;
-        },
-        {
-          label: "Compiled production process readiness",
-          progress: () => `${observed}, ${cpuProgress(running.pid)}`,
-          stallMs: 15_000,
-          intervalMs: 25,
-        },
-      );
+      await untilHealthy(child, listenPort, lifetime, () => errors);
     };
     // A start that fails leaves no process running: the child it spawned is stopped first.
     const launch = async (listenPort: number) => {

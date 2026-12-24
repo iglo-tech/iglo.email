@@ -59,16 +59,11 @@ async function save(page, id, action = () => button(page, "Save changes").click(
 
 async function menu(page, name, action) {
   const item = row(page, name).getByRole("menuitem", { name: action, exact: true });
-  // A menu that is closing still reads as visible, so the whole open-and-click is retried.
-  let patience = 0;
-  await expect(async () => {
-    if (!(await item.isVisible())) {
-      await openMenu(row(page, name));
-    }
-    // Longer each time, so a host on which a click takes that long gets there too.
-    patience += 3000;
-    await item.click({ timeout: patience });
-  }).toPass();
+  // Dismissing the browser's own question leaves the menu open.
+  if (!(await item.isVisible())) {
+    await openMenu(row(page, name));
+  }
+  await item.click();
 }
 
 async function switchFormat(page, format, accept = true) {

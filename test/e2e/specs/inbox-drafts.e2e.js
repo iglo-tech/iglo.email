@@ -1,5 +1,6 @@
 // Keeping drafts in the inbox app: several windows and devices on one draft, lost answers, deleted
 // drafts and files (docs/design/16-inbox.md, section 11).
+import { createServer } from "node:http";
 import {
   addRecipient,
   broken,
@@ -11,6 +12,7 @@ import {
   openInbox,
   opens,
   outbound,
+  passUntil,
   PHONE,
   row,
   saved,
@@ -75,32 +77,83 @@ test("a draft that doesn't open says so after three tries, and at once when it i
   expect(asked).toBe(4);
 });
 
-test.describe("a server that never answers", () => {
+/** Begins an error and never ends it. */
+async function halfAnError() {
+  const server = createServer((_request, response) => {
+    response.writeHead(503, { "Content-Type": "application/json" });
+    response.write('{"message":"Bu');
+  });
+  await new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const close = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return { url: `http://127.0.0.1:${server.address().port}/`, close };
+}
+
+test.describe("a server that", () => {
   test.use({ requestLimit: "on" });
 
-  test("keeps a draft from opening for 30 s, once", async ({ page }) => {
-    await page.clock.install();
-    const panel = await startMessage(page, "Silent server");
-    await page.clock.runFor(1200);
-    await saved(panel);
-    await openInbox(page, "/acme/drafts");
-    await expect(row(page, "Silent server")).toBeVisible();
-    const reading = await hold(page, "**/drafts/*", withMethod("GET"));
-    let asked = 0;
-    page.on("request", (request) => {
-      asked += request.method() === "GET" && /\/drafts\/[^/]+$/.test(request.url()) ? 1 : 0;
+  for (const what of ["never answers", "stops in the middle of an error"]) {
+    test(`${what} keeps a draft from opening for 30 s, once`, async ({ page }) => {
+      await page.clock.install();
+      // When the app asked for a draft and when it gave up, by the page's clock.
+      await page.addInitScript(() => {
+        const fetch = window.fetch.bind(window);
+        window.draftReads = [];
+        window.fetch = (url, options) => {
+          if (options?.method === "GET" && /\/drafts\/[^/]+$/.test(url)) {
+            const read = { from: Date.now() };
+            window.draftReads.push(read);
+            options.signal.addEventListener("abort", () => (read.until = Date.now()));
+          }
+          return fetch(url, options);
+        };
+      });
+      const reads = () => page.evaluate(() => window.draftReads);
+      const now = () => page.evaluate(() => Date.now());
+      const panel = await startMessage(page, "Silent server");
+      await page.clock.runFor(1200);
+      await saved(panel);
+      await openInbox(page, "/acme/drafts");
+      await expect(row(page, "Silent server")).toBeVisible();
+      const broken503 = what === "never answers" ? undefined : await halfAnError();
+      let asked = 0;
+      const begun = page.waitForResponse((response) => response.status() === 503);
+      begun.catch(() => {});
+      await page.route("**/drafts/*", (route) => {
+        if (route.request().method() !== "GET") {
+          return route.fallback();
+        }
+        asked += 1;
+        return broken503 && route.continue({ url: broken503.url });
+      });
+      await stopClock(page);
+      await row(page, "Silent server").getByRole("link").click();
+      // The app needs some time of its own before it asks.
+      await passUntil(page, async () => (await reads()).length, 1);
+      await expect.poll(() => asked).toBe(1);
+      if (broken503) {
+        await begun;
+      }
+      const [{ from }] = await reads();
+      await page.clock.runFor(from + 29_900 - (await now()));
+      expect(await reads()).toEqual([{ from }]);
+      await expect(page.getByText("The draft didn't open")).toHaveCount(0);
+      await page.clock.runFor(200);
+      expect(await reads()).toEqual([{ from, until: from + 30_000 }]);
+      await expect(page.getByText("The draft didn't open")).toBeVisible();
+      await page.clock.runFor(10_000);
+      await expect(page.getByText("The draft didn't open")).toBeVisible();
+      expect(asked).toBe(1);
+      await page.unroute("**/drafts/*");
+      await page.getByRole("button", { name: "Try again" }).click();
+      await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Hello");
+      broken503?.close();
     });
-    await row(page, "Silent server").getByRole("link").click();
-    await reading.isAsked;
-    await stopClock(page);
-    await expect(page.getByText("The draft didn't open")).toBeVisible();
-    await page.clock.runFor(10_000);
-    expect(asked).toBe(1);
-    await expect(page.getByText("The draft didn't open")).toBeVisible();
-    reading.release();
-    await page.getByRole("button", { name: "Try again" }).click();
-    await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Hello");
-  });
+  }
 });
 
 for (const [what, method, isStored] of [
@@ -456,14 +509,14 @@ test("another window leaves an open draft alone", async ({ page, context, server
   });
   await expect.poll(async () => (await outbound(server, "Left behind")).length).toBe(2);
   expect(await outbound(server, "Still writing")).toEqual([]);
+  const held = () =>
+    second.evaluate(async () => (await navigator.locks.query()).held.map((lock) => lock.name));
+  expect(await held()).toHaveLength(1);
   await page.close();
   // The closed window's hold ends a moment after it.
-  await expect
-    .poll(async () => {
-      await second.evaluate(() => window.dispatchEvent(new Event("online")));
-      return (await outbound(server, "Still writing")).length;
-    })
-    .toBe(1);
+  await expect.poll(held).toEqual([]);
+  await second.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(async () => (await outbound(server, "Still writing")).length).toBe(1);
 });
 
 test("a forward isn't sent with files that weren't on the screen", async ({ page, server }) => {

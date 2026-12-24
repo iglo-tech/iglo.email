@@ -62,18 +62,9 @@ async function campaign(page, overrides) {
 
 const status = async (page, id) => (await ok(page, `/api/campaigns/${id}`)).status;
 
-// Same as the menu helper in campaigns.e2e.js: a closing menu still reads as open, so retry.
 async function menu(page, name, action) {
-  const item = row(page, name).getByRole("menuitem", { name: action, exact: true });
-  let patience = 0;
-  await expect(async () => {
-    if (!(await item.isVisible())) {
-      await openMenu(row(page, name));
-    }
-    // Longer each time, so a host on which a click takes that long gets there too.
-    patience += 3000;
-    await item.click({ timeout: patience });
-  }).toPass();
+  await openMenu(row(page, name));
+  await row(page, name).getByRole("menuitem", { name: action, exact: true }).click();
 }
 
 // A listing action (start, pause, resume, cancel) changes the status over the API and then
@@ -224,20 +215,25 @@ test("a scheduled campaign sends nothing before its send_at, and then fires by i
   expect(scheduled).toMatchObject({ status: "scheduled" });
   expect(new Date(scheduled.send_at).getTime()).toBe(tomorrow.getTime());
 
-  // Then brought close by one request. One that arrives after the moment it names is refused, and
-  // asks for twice as much time.
-  let lead = 4000;
-  let at = 0;
-  await expect(async () => {
-    lead *= 2;
-    at = Date.now() + lead;
-    const moved = await api(page, `/api/campaigns/${c.id}`, "PUT", {
+  // Then brought close by one request. Only one that arrived after the moment it names is sent again,
+  // with twice as much time.
+  let lead = 8000;
+  let at = Date.now() + lead;
+  const bringClose = () =>
+    api(page, `/api/campaigns/${c.id}`, "PUT", {
       lists: [list.id],
       send_at: new Date(at).toISOString(),
     });
-    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
-  }).toPass();
-  expect(await status(page, c.id)).toBe("scheduled");
+  let moved = await bringClose();
+  while (moved.body?.message === "Scheduled date should be in the future." && at < Date.now()) {
+    lead *= 2;
+    at = Date.now() + lead;
+    moved = await bringClose();
+  }
+  expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+  // From the answer itself: by the next request the campaign may have started already.
+  expect(moved.body.data.status).toBe("scheduled");
+  expect(Date.parse(moved.body.data.send_at)).toBe(at);
   // The runner scans for due campaigns every five seconds (src/campaigns/runner/runner.ts,
   // scanInterval). Were nothing to fire it, the test would stand still past that and end as a hang.
   await productTimer("the time until send_at and one scan", at + 5000 - Date.now(), () =>
