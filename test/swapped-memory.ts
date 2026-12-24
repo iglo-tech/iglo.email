@@ -1,6 +1,7 @@
 // Memory in swap, for the tests of the memory limits of child processes.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { untilProgress, whileProgress } from "@/test/progress";
 
 /** A field of a /proc file, in MiB. */
 const field = (text: string, name: string) =>
@@ -15,6 +16,15 @@ export function hasSwap(size: number): boolean {
   }
   return free >= size;
 }
+
+/**
+ * SQL that holds 1 GB again and again and never ends. A memory limit that works has all the time it
+ * needs to see it, however late it looks; without one the query spins.
+ */
+export const ENDLESS_MEMORY_SQL =
+  "(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + (length(randomblob(1000000000)) > 0) FROM c) SELECT count(*) FROM c) > 0";
+/** A time limit that no test reaches: only the memory limit decides. */
+export const NO_TIME_LIMIT_MS = 2 ** 31 - 1;
 
 /** A child takes its memory in pieces of this many MiB. */
 const PIECE = 16;
@@ -83,12 +93,10 @@ export async function swappedChild<T>(
     const answer = run([process.execPath, "-e", code], limit * 1024 * 1024).finally(() => {
       ended = true;
     });
-    while (!ended && !existsSync(taken)) {
-      await Bun.sleep(5);
-    }
+    await untilProgress(() => ended || existsSync(taken), { label: `memory of the ${name} child` });
     await Bun.sleep(100);
     writeFileSync(go, "");
-    const result = await answer;
+    const result = await whileProgress(answer, { label: `the ${name} child` });
     expectSwapped(peaks, options.limit);
     return result;
   };
