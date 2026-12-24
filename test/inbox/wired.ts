@@ -16,6 +16,7 @@ import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import type { Captured } from "@/test/tx/sink";
+import type { Cleanup } from "@/test/watch-test";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import type {
   Draft,
@@ -104,6 +105,7 @@ export async function wired(
     clock?: TestClock;
     alone?: boolean;
     forBrowser?: boolean;
+    cleanup?: Cleanup;
     socketLimit?: boolean;
   } = {},
 ) {
@@ -118,6 +120,7 @@ export async function wired(
     answer: (verb) => endpoint.answer?.(verb),
     reply: (message) => (endpoint.reply ? endpoint.reply(message) : `250 Ok ${sesId((sent += 1))}`),
   });
+  options.cleanup?.("the mail server", () => sink.close());
   sesPort = sink.port;
   keepsSocketLimit = !!options.socketLimit;
   let life: LifecycleFixture;
@@ -131,6 +134,7 @@ export async function wired(
       },
       ...(options.dataDir ? { dataDir: options.dataDir } : undefined),
       ...(options.forBrowser ? { forBrowser: true } : undefined),
+      ...(options.cleanup ? { cleanup: options.cleanup } : undefined),
     });
   } catch (error) {
     sesPort = undefined;
@@ -168,8 +172,8 @@ export async function wired(
           password: "",
           tls_type: "none",
           email_headers: [{ "X-SES-CONFIGURATION-SET": "events" }],
-          // For the greeting, in real time too.
-          wait_timeout: "10m",
+          // For the greeting, in real time too. The longest there is: past it the default of 5 s applies.
+          wait_timeout: "5m",
         },
       ],
       "bounce.enabled": true,

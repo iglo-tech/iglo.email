@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
@@ -13,7 +13,11 @@ import {
   unknown,
   shuffle,
 } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { readJson } from "@/test/read-body";
+
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const kept = "/api/instance/inbox/kept";
@@ -49,7 +53,7 @@ beforeEach(async () => {
   f = await fixture(false);
   await f.set("s3_keep_days", 30);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 for (const state of ["pending", "waiting", "missing", "unrouted", "kept", "delivered"] as const) {
   test("a signed envelope and verdict supersede the sweep while " + state, async () => {
@@ -217,124 +221,174 @@ for (let seed = 1; seed <= 12; seed++) {
     ],
     Math.imul(seed, 2_654_435_761),
   );
-  test(
-    "intake safety seed " + seed + " — " + order.join(", "),
-    async () => {
-      const root = f.live.dataDir;
-      const instance = join(root, "instance-before");
-      const project = join(root, "project-before");
-      const both = seed % 2 === 0;
-      const rolledBack = seed % 3 === 0 ? "alpha" : "main";
-      const snapshot = f.project(rolledBack);
-      snapshot.db.run("VACUUM INTO ?", [project]);
-      snapshot.db.close();
-      const alpha = f.project("alpha");
-      placeRestoreHold(alpha.db, f.clock.now().toISOString());
-      alpha.db.close();
-      await f.set("enabled", true);
-      const db = f.instanceDb();
-      db.run("VACUUM INTO ?", [instance]);
-      db.close();
-      const put = () => f.s3.put("notice", original, 80);
-      const release = () => {
-        const store = f.project("alpha");
-        const hold = holdRecord(store.db);
-        if (hold && !hold.releasedAt) {
-          releaseRestoreHold(store.db, hold, f.clock.now().toISOString());
-        }
-        store.db.close();
-      };
-      let signed = false;
-      let allowed = new Set<string>();
-      const removals: Array<{ main: number; alpha: number; both: boolean }> = [];
-      f.s3.onDelete = () => {
-        removals.push({
-          main: copies("main").length,
-          alpha: copies("alpha").length,
-          both: !signed || both,
-        });
-      };
-      // Keep failed deletes retryable while injecting further restores.
-      f.s3.errors.set(remove, "AccessDenied");
-      if (seed % 4 !== 0) {
-        put();
-        f.clock.advance(6 * minute);
-        await f.wait(() => waiting("Retrying"));
-        expect(copies("main")).toHaveLength(1);
+  test("intake safety seed " + seed + " — " + order.join(", "), async () => {
+    const root = f.live.dataDir;
+    const instance = join(root, "instance-before");
+    const project = join(root, "project-before");
+    const both = seed % 2 === 0;
+    const rolledBack = seed % 3 === 0 ? "alpha" : "main";
+    const snapshot = f.project(rolledBack);
+    snapshot.db.run("VACUUM INTO ?", [project]);
+    snapshot.db.close();
+    const alpha = f.project("alpha");
+    placeRestoreHold(alpha.db, f.clock.now().toISOString());
+    alpha.db.close();
+    await f.set("enabled", true);
+    const db = f.instanceDb();
+    db.run("VACUUM INTO ?", [instance]);
+    db.close();
+    /** The original is gone while a mailbox that should have a copy has none: at the last check. */
+    let bothGone = false;
+    let gaveUp = false;
+    let isDone = false;
+    const put = () => f.s3.put("notice", original, 80);
+    const release = () => {
+      const store = f.project("alpha");
+      const hold = holdRecord(store.db);
+      if (hold && !hold.releasedAt) {
+        releaseRestoreHold(store.db, hold, f.clock.now().toISOString());
       }
-      const sign = async () => {
-        expect(await f.notify("notice", both ? [team, other] : [team], rejection)).toBe(200);
-        signed = true;
-        allowed = new Set(copies("alpha").map((m) => m.uuid));
-      };
-      const check = () => {
-        const main = copies("main");
-        const peer = copies("alpha");
-        expect(main.length).toBeLessThanOrEqual(1);
-        expect(peer.length).toBeLessThanOrEqual(1);
-        if (signed && !both) {
-          expect(peer.every((m) => allowed.has(m.uuid))).toBe(true);
-        }
-      };
-      for (const action of order) {
-        switch (action) {
-          case "notice":
-            await sign();
-            break;
-          case "sweep":
-            f.clock.advance(80 * minute);
-            break;
-          case "missing":
-            f.s3.objects.delete(prefix + "notice");
-            break;
-          case "return":
-            put();
-            break;
-          case "release":
-            await f.restart(release);
-            break;
-          case "restart":
-            await f.restart();
-            break;
-          case "restore instance":
-            await f.restart(() => {
-              copyFileSync(instance, join(root, INSTANCE_DATABASE));
-              signed = false;
-            });
-            break;
-          case "restore project":
-            await f.restart(() =>
-              copyFileSync(project, join(projectDirectory(root, rolledBack), PROJECT_DATABASE)),
-            );
-            break;
-          case "repair":
-            expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
-            break;
-          case "expiry":
-            await f.set("s3_keep_days", 0);
-            break;
-        }
-        await keptCount();
-        check();
-      }
+      store.db.close();
+    };
+    let signed = false;
+    let allowed = new Set<string>();
+    const removals: Array<{ main: number; alpha: number; both: boolean }> = [];
+    f.s3.onDelete = () => {
+      removals.push({
+        main: copies("main").length,
+        alpha: copies("alpha").length,
+        both: !signed || both,
+      });
+    };
+    // Keep failed deletes retryable while injecting further restores.
+    f.s3.errors.set(remove, "AccessDenied");
+    if (seed % 4 !== 0) {
       put();
-      if (!signed) {
-        await sign();
+      await f.settled();
+      f.clock.advance(6 * minute);
+      await f.wait(() => waiting("Retrying"));
+      expect(copies("main")).toHaveLength(1);
+    }
+    const sign = async () => {
+      expect(await f.notify("notice", both ? [team, other] : [team], rejection)).toBe(200);
+      signed = true;
+      allowed = new Set(copies("alpha").map((m) => m.uuid));
+    };
+    const intakeHas = (condition: string) => {
+      const store = f.instanceDb();
+      try {
+        return store.query(`SELECT 1 FROM inbox_intake WHERE ${condition}`).get() !== null;
+      } finally {
+        store.close();
       }
-      await f.restart(release);
-      f.s3.errors.clear();
-      await f.set("s3_keep_days", 0);
-      f.clock.advance(80 * minute);
-      await f.wait(() => !f.s3.has("notice"));
+    };
+    const check = () => {
+      const main = copies("main");
+      const peer = copies("alpha");
+      // Only an action changes what is gone, so what the product found when it gave up is what was
+      // gone at this check or the last.
+      const before = bothGone;
+      const lacksCopy = !main.length || ((!signed || both) && !peer.length);
+      bothGone = !f.s3.has("notice") && lacksCopy;
+      const gives = intakeHas(
+        "state='failed' AND error LIKE 'The original is missing from S3 and a mailbox copy%'",
+      );
+      if (gives && !gaveUp) {
+        expect(before || bothGone).toBe(true);
+      }
+      gaveUp = gives;
+      // Only a restore takes a copy away, and it checks before and after with the product stopped. So
+      // a message that is done since the last check has every copy now.
+      const finished = intakeHas("state='done'");
+      if (finished && !isDone) {
+        expect(lacksCopy).toBe(false);
+      }
+      isDone = finished;
+      expect(main.length).toBeLessThanOrEqual(1);
+      expect(peer.length).toBeLessThanOrEqual(1);
+      if (signed && !both) {
+        expect(peer.every((m) => allowed.has(m.uuid))).toBe(true);
+      }
+    };
+    for (const action of order) {
+      switch (action) {
+        case "notice":
+          await sign();
+          break;
+        case "sweep":
+          await f.settled();
+          f.clock.advance(80 * minute);
+          break;
+        case "missing":
+          f.s3.objects.delete(prefix + "notice");
+          break;
+        case "return":
+          put();
+          break;
+        case "release":
+          await f.restart(release);
+          break;
+        case "restart":
+          await f.restart();
+          break;
+        case "restore instance":
+          await f.restart(() => {
+            check();
+            copyFileSync(instance, join(root, INSTANCE_DATABASE));
+            signed = false;
+            check();
+          });
+          break;
+        case "restore project":
+          await f.restart(() => {
+            check();
+            copyFileSync(project, join(projectDirectory(root, rolledBack), PROJECT_DATABASE));
+            check();
+          });
+          break;
+        case "repair":
+          // It would clear a wrong end that no check has seen.
+          await f.settled();
+          check();
+          expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+          break;
+        case "expiry":
+          await f.set("s3_keep_days", 0);
+          break;
+      }
+      await keptCount();
       check();
-      expect(removals.length).toBeGreaterThan(0);
-      for (const attempt of removals) {
-        expect(attempt.main).toBe(1);
-        if (attempt.both) {
-          expect(attempt.alpha).toBe(1);
-        }
+    }
+    put();
+    if (!signed) {
+      await sign();
+    }
+    await f.restart(release);
+    f.s3.errors.clear();
+    await f.set("s3_keep_days", 0);
+    // The product may have given up while the original and a mailbox's copy were both gone, and says
+    // what to do. The original is back, so that is all that is left.
+    await f.settled();
+    check();
+    if (gaveUp) {
+      expect(
+        await waiting("Restore the original under the same key, then choose Repair mail from S3."),
+      ).toBe(true);
+      expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+    }
+    await f.settled();
+    check();
+    // When the product had found the original gone and every copy there, it was done with it. It
+    // takes the one that came back for a new object only once it has forgotten that, after 90 days.
+    f.clock.advance(isDone ? 91 * day : 80 * minute);
+    await f.wait(() => !f.s3.has("notice"));
+    check();
+    expect(removals.length).toBeGreaterThan(0);
+    for (const attempt of removals) {
+      expect(attempt.main).toBe(1);
+      if (attempt.both) {
+        expect(attempt.alpha).toBe(1);
       }
-    },
-    30_000,
-  );
+    }
+  });
 }

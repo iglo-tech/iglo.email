@@ -15,11 +15,10 @@ import { createRouter, startServer } from "@/server/server";
 import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { asBody, readJson } from "@/test/read-body";
-import { hasSwap, swappedChild } from "@/test/swapped-memory";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { closing } from "@/test/watch-test";
+import { hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { waitWall } from "@/test/wait";
-
-/** For a read that must reach its memory limit, however slow the host is. */
-const PATIENT_MS = 110_000;
 
 const lists = async () =>
   (await data<{ lists: { total: number } }>("/api/dashboard/counts")).lists.total;
@@ -884,7 +883,7 @@ test("output over the cap is refused whole and the child is killed", async () =>
 });
 
 // The memory limit reads the child's use from /proc, which only Linux has (src/analytics/reader.ts).
-// The time limit is long, so a slow host cannot reach it first.
+// Nothing else ends this child, so the result does not depend on how fast it is.
 test.skipIf(process.platform !== "linux")(
   "a child above the memory limit is killed",
   async () => {
@@ -893,17 +892,20 @@ test.skipIf(process.platform !== "linux")(
       command: [
         process.execPath,
         "-e",
-        "const b = Buffer.alloc(120 * 1048576, 1); await Bun.sleep(30000); console.log(b.length)",
+        "const b = Buffer.alloc(120 * 1048576, 1); setInterval(() => b.length, 1000)",
       ],
       memoryBytes: 80 * 1_048_576,
-      timeoutMs: PATIENT_MS,
+      timeoutMs: NO_TIME_LIMIT_MS,
     });
-    await expect(hungry.read("dashboardCounts", [])).rejects.toMatchObject({
-      kind: "limit",
-    });
-    await hungry.close();
+    const read = whileProgress(hungry.read("dashboardCounts", []), { label: "the memory limit" });
+    await closing(
+      async () => {
+        await expect(read).rejects.toMatchObject({ kind: "limit" });
+      },
+      () => whileProgress(hungry.close(), { label: "the close" }),
+    );
   },
-  120_000,
+  LAST_RESORT_MS,
 );
 
 test.skipIf(!hasSwap(1024))(
@@ -917,7 +919,7 @@ test.skipIf(!hasSwap(1024))(
         async (command, memoryBytes) => {
           const reader = createAnalyticsReader({
             path: "unused",
-            timeoutMs: PATIENT_MS,
+            timeoutMs: NO_TIME_LIMIT_MS,
             memoryBytes,
             command,
           });
@@ -932,7 +934,7 @@ test.skipIf(!hasSwap(1024))(
       rmSync(directory, { recursive: true, force: true });
     }
   },
-  120_000,
+  LAST_RESORT_MS,
 );
 
 test("a queue past its bound is refused at once, without touching queued reads", async () => {
