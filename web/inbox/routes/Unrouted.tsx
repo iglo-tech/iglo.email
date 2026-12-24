@@ -63,14 +63,15 @@ function WaitingMail({ retry, busy }: { retry: (id: number) => void; busy: numbe
               </div>
               {message.recipients?.length > 0 && (
                 <p className="break-all text-kumo-subtle">
-                  Still waiting for delivery to {message.recipients.join(", ")}
+                  {message.retry_repair ? "Repair pending for" : "Still waiting for delivery to"}{" "}
+                  {message.recipients.join(", ")}
                 </p>
               )}
               <div className="mt-1 flex flex-wrap items-center gap-3">
                 <p className="mr-auto min-w-0 break-all text-xs text-kumo-subtle">
                   ID {message.ses_id}
                 </p>
-                {hasMoved(message) && (
+                {(message.retry_repair || hasMoved(message)) && (
                   <Button
                     size="sm"
                     className="max-md:h-11"

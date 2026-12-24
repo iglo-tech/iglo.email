@@ -172,7 +172,7 @@ function waitingReason(error: string, repair: string, row?: Pick<Row, "discarded
       const action =
         row?.discarded || row?.state === "delivered"
           ? "Recovery will retry automatically."
-          : "After fixing the problem, choose Repair mail from S3.";
+          : "After fixing the problem, choose Try again or Repair mail from S3.";
       return `Mailbox repair failed. ${details} ${action}`;
     }
     default:
@@ -326,11 +326,12 @@ export function intakeStore(
           const finished = swept.state === "kept" || swept.state === "delivered";
           const resume = swept.state !== "failed" && (!finished || route.remaining.length > 0);
           db.run(
-            `UPDATE inbox_intake SET source='sns',recipients_json=?,verdicts_json=?,
+            `UPDATE inbox_intake SET source='sns',recipients_json=?,verdicts_json=?,received_at=min(received_at,?),
              state=?,next_attempt_at=?,lease_until=NULL WHERE id=?`,
             [
               JSON.stringify(route),
               JSON.stringify(notice.verdicts),
+              notice.received.toISOString(),
               resume ? "pending" : swept.state,
               now,
               swept.id,
@@ -405,7 +406,7 @@ export function intakeStore(
     forRetry(id: bigint) {
       return db
         .query<Row, [bigint, string]>(`SELECT * FROM inbox_intake WHERE id=? AND
-        (state='unrouted' OR (state='pending' AND ${waiting}))`)
+        (state='unrouted' OR (state='pending' AND ${waiting}) OR (${keptFailure} AND repair!='queued'))`)
         .get(id, cutoff());
     },
     claim(id: bigint, manual: boolean) {
@@ -415,7 +416,8 @@ export function intakeStore(
           Row,
           [string, string, bigint, string]
         >(`UPDATE inbox_intake SET lease_until=?,next_attempt_at=?,attempts=attempts+1
-        WHERE id=? AND (lease_until IS NULL OR lease_until<=?) AND ${manual ? "state IN ('pending','unrouted')" : "state IN ('pending','unrouted','delivered','kept')"} RETURNING *`)
+        ${manual ? ",repair=CASE WHEN state='kept' THEN 'queued' ELSE repair END" : ""}
+        WHERE id=? AND (lease_until IS NULL OR lease_until<=?) AND ${manual ? "state IN ('pending','unrouted','kept')" : "state IN ('pending','unrouted','delivered','kept')"} RETURNING *`)
         .get(
           new Date(now.getTime() + 2 * minute).toISOString(),
           now.toISOString(),
@@ -570,6 +572,10 @@ export function intakeStore(
       );
     },
     recover() {
+      // Older explicit repairs recorded failure only in the report, outside the waiting index.
+      db.run(`UPDATE inbox_intake SET error='repair' WHERE state='kept' AND error!='repair'
+        AND repair!='queued' AND (json_extract(nullif(repair,''),'$.status')='failed'
+          OR json_array_length(recipients_json,'$.remaining')>0)`);
       // The data-directory lock excludes a live claimant. An unfinished attempt may have
       // crashed the parser, so give other mail a turn even after a long outage.
       const interrupted = db
@@ -590,12 +596,24 @@ export function intakeStore(
         .all(cutoff(), before, before)
         .map((row) => {
           const route = row.recipients_json === "[]" ? null : routing(row);
-          const retry = row.state === "pending" && route && review(row, route).size > 0;
+          const repair = row.state === "kept" && row.repair !== "queued";
+          const retry = (row.state === "pending" || repair) && route && review(row, route).size > 0;
+          const recipients = new Set(route?.remaining);
+          if (repair && route) {
+            for (const copy of route.copies) {
+              if (copy.repairFailed) {
+                for (const address of copy.served) {
+                  recipients.add(address);
+                }
+              }
+            }
+          }
           const reason = waitingReason(row.error, row.repair, row);
           return {
             id: Number(row.id),
             ses_id: row.ses_id,
-            recipients: route?.remaining ?? [],
+            recipients: [...recipients],
+            retry_repair: repair,
             received_at: row.received_at,
             reason: retry ? ADDRESS_MOVED + " " + reason : reason,
             delete_from_s3: row.error === "headerless",
@@ -771,16 +789,12 @@ export function intakeStore(
       const changed = db.run(
         `UPDATE inbox_intake SET repair=?,lease_until=NULL,attempts=0,error=?
         WHERE id=? AND source=? AND state='kept' AND repair='queued'`,
-        [
-          repairResult(result),
-          result.failed && row.error === "repair" ? "repair" : "",
-          row.id,
-          row.source,
-        ],
+        [repairResult(result), result.failed ? "repair" : "", row.id, row.source],
       ).changes;
       if (changed && result.failed) {
         attention(`SES ${row.ses_id} repair failed. ${result.reasons.join(" ")}`);
       }
+      return changed > 0 && !result.failed;
     },
     recovered(row: Row, result: RepairReport) {
       if (row.state === "kept" && failedRepairReasons(row.repair)) {

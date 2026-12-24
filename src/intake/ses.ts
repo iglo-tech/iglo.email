@@ -155,7 +155,10 @@ export async function notification(
   if (typeof policy === "string") {
     verdicts.policy = policy;
   }
-  const time = Date.parse(String(receipt.timestamp ?? mail.timestamp));
+  // SES timestamps receipt of the mail and execution of the action separately.
+  const arrived = Date.parse(String(mail.timestamp));
+  const triggered = Date.parse(String(receipt.timestamp));
+  const time = Math.min(...[arrived, triggered].filter(Number.isFinite));
   return {
     id,
     bucket,

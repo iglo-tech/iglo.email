@@ -159,42 +159,44 @@ export function intakeLoops(options: {
     const single =
       addresses.length + visible.length === 1 ? (addresses[0] ?? visible[0]) : undefined;
     const keys = single ? routingKeys(single) : undefined;
-    // Signed envelopes are bounded. Swept headers can be as large as the original.
+    // Only the initial visible header list can be as large as the original.
     const digests =
-      keys ?? (row.source === "sns" ? [...new Set(addresses.flatMap(routingKeys))] : undefined);
+      keys ?? (visible.length ? undefined : [...new Set(addresses.flatMap(routingKeys))]);
     const released = new Set(store.retiredSince(since, digests));
-    const assigned = new Map<string, string>();
+    const assigned = new Map<string, { start: string; project: string }>();
     for (const project of projects()) {
       for (const { digest, assigned_at, released_at } of project.routingHistory(since, digests)) {
         if (released_at && released_at >= since) {
           released.add(digest);
         }
         if (assigned_at) {
-          assigned.set(digest, assigned_at);
+          assigned.set(digest, { start: assigned_at, project: project.slug });
         }
       }
     }
     return (address: string) => {
-      let first: string | undefined;
+      let first;
       for (const digest of keys ?? routingKeys(address)) {
         if (released.has(digest)) {
           return true;
         }
-        const start = assigned.get(digest);
-        if (!start) {
+        const owner = assigned.get(digest);
+        if (!owner) {
           continue;
         }
         // A continuously owned exact address masks the base and catch-all. A newly
         // assigned address may have displaced a fallback that owned it earlier.
-        if (start < since) {
-          return first !== undefined;
+        if (owner.start < since) {
+          return !!first && first.project !== owner.project;
         }
-        if (start < discovered || (first && start < first)) {
-          return true;
+        if (!first || owner.start < first.start) {
+          if (first && first.project !== owner.project) {
+            return true;
+          }
+          first = owner;
         }
-        first ??= start;
       }
-      return false;
+      return !!first && first.start < discovered;
     };
   }
 
@@ -583,7 +585,7 @@ export function intakeLoops(options: {
     }
   }
 
-  async function repairCopies(row: Row, checks: RawChecks) {
+  async function repairCopies(row: Row, checks: RawChecks, approved?: Map<string, string>) {
     const report = new Repair();
     const version = configuration;
     const route = routing(row);
@@ -621,7 +623,7 @@ export function intakeLoops(options: {
       } else if (active() && configuration === version && store.current(row)) {
         reason =
           "The original changed or its delivery record is incomplete. Check the S3 key and restore the original bytes.";
-        if (!(await deliver(row, raw, checks, report))) {
+        if (!(await deliver(row, raw, checks, report, approved))) {
           report.record("failed", "Could not read the original recipients.");
         }
       }
@@ -644,11 +646,8 @@ export function intakeLoops(options: {
     let delivered = row.state === "delivered" || row.state === "kept";
     try {
       if (row.state === "kept" && row.repair === "queued") {
-        const result = await repairCopies(row, checks);
-        if (result && store.current(row)) {
-          store.finishRepair(row, result);
-        }
-        return true;
+        const result = await repairCopies(row, checks, approved);
+        return !!result && store.current(row) && store.finishRepair(row, result);
       }
       if (row.state === "unrouted") {
         const { remaining, review } = routing(row);
@@ -711,7 +710,7 @@ export function intakeLoops(options: {
           report.record("failed", "Could not verify the stored mailbox copy.");
         }
         if (report.failed) {
-          if (finished.error !== "repair") {
+          if (finished.error !== "repair" || finished.attempts === 1n) {
             attention(
               `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
             );

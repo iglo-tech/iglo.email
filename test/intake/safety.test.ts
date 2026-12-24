@@ -29,7 +29,7 @@ const issues = async () =>
   (await readJson<{ data: Array<WaitingMessage> }>(await f.call("GET", waiting))).data;
 
 const noScan = "No complete scan of S3 yet since the start or the last settings change.";
-const found = "All mail that arrived before 2026-01-05 01:54 UTC has been found in S3.";
+const found = "All originals written to S3 before 2026-01-05 01:54 UTC have been found.";
 const secondPage = "list inbound/b";
 
 test("the cutoff uses the start of the complete scan, and listed mail can still be waiting", async () => {
@@ -65,7 +65,7 @@ test("a failed page cannot advance the scan cutoff, and changes of prefix or buc
   expect(await check()).toContain(noScan);
   f.s3.errors.clear();
   f.clock.advance(5 * minute);
-  const completed = "All mail that arrived before 2026-01-05 01:59 UTC has been found in S3.";
+  const completed = "All originals written to S3 before 2026-01-05 01:59 UTC have been found.";
   await f.wait(() => f.s3.calls.filter((c) => c === "list").length >= 4);
   await f.wait(async () => (await check()).includes(completed));
   f.s3.errors.set(secondPage, "AccessDenied");
@@ -77,7 +77,7 @@ test("a failed page cannot advance the scan cutoff, and changes of prefix or buc
   expect(await check()).toContain(noScan);
   f.s3.errors.clear();
   await f.restart();
-  await f.wait(async () => (await check()).includes("has been found in S3"));
+  await f.wait(async () => (await check()).includes("have been found"));
   f.s3.errors.set("list", "AccessDenied");
   await f.set("s3_prefix", "other/");
   expect(await check()).toContain(noScan);

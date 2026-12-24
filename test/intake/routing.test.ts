@@ -65,7 +65,7 @@ test("an alias moving to another project during a grouped delivery needs approva
     expect(await f.notify("transfer", [other, "alias@example.com"])).toBe(200);
     await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("transfer"));
     const [row] = await f.list();
-    expect(row?.reason).toContain("ownership changed");
+    expect(row?.reason).toContain("ownership may have changed");
     expect(main.unread(0).unread).toBe(0);
     expect(await (await f.call("POST", unrouted + "/" + row!.id)).json()).toEqual({
       data: { delivered: true },

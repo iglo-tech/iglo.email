@@ -246,6 +246,7 @@ export async function fixture(enabled = true) {
     recipients = [team],
     extra: {
       timestamp?: string;
+      mailTimestamp?: string;
       spamVerdict?: { status: string };
       virusVerdict?: { status: string };
       dmarcVerdict?: { status: string };
@@ -260,14 +261,15 @@ export async function fixture(enabled = true) {
     topic = TOPIC,
     bad = false,
     host = PRIMARY,
-  ) =>
-    post(
+  ) => {
+    const { mailTimestamp, ...receipt } = extra;
+    return post(
       {
         TopicArn: topic,
         Message: JSON.stringify({
           notificationType: "Received",
           mail: {
-            timestamp: clock.now().toISOString(),
+            timestamp: mailTimestamp ?? clock.now().toISOString(),
             messageId: id,
             source: "sender@example.net",
             destination: recipients,
@@ -280,7 +282,7 @@ export async function fixture(enabled = true) {
             spfVerdict: { status: "PASS" },
             dkimVerdict: { status: "PASS" },
             dmarcVerdict: { status: "GRAY" },
-            ...extra,
+            ...receipt,
             action: {
               type: "S3",
               topicArn: topic,
@@ -294,6 +296,7 @@ export async function fixture(enabled = true) {
       bad,
       host,
     );
+  };
   const list = async () =>
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
   const wait = (done: () => boolean | Promise<boolean>) =>

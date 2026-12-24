@@ -301,7 +301,7 @@ test("undelivered mail says why it waits, and what is no longer there is said", 
   await expect(item("ID lost")).toHaveCount(0);
 
   const adds = { name: "Add this address" };
-  await expect(item("moved")).toContainText("Address ownership changed");
+  await expect(item("moved")).toContainText("Address ownership may have changed");
   await expect(item("moved").getByRole("link", adds)).toHaveCount(0);
   await expect(item("unknown").getByRole("link", adds)).toBeVisible();
 

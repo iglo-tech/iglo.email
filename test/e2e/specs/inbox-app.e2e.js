@@ -105,7 +105,7 @@ test("mail whose address moved shows why it waits, and trying again is what help
   server,
 }) => {
   const reason =
-    "Address ownership changed after this message arrived. Check the recipients before retrying.";
+    "Address ownership may have changed since this message arrived. Check the recipients before retrying.";
   await server.mock("reason", { subject: "Oak samples, are you the right person?", reason });
   await server.mock("reason", {
     subject: "Your stand number for March",
@@ -172,7 +172,7 @@ test("late mail with an ownership change can be approved in place", async ({ pag
       ses_id: "changed",
       recipients: ["office@example.org"],
       reason:
-        "Address ownership changed after this message arrived. Check the recipients before retrying. Retrying",
+        "Address ownership may have changed since this message arrived. Check the recipients before retrying. Retrying",
       received_at: new Date(0).toISOString(),
       delete_from_s3: false,
       dismiss_label: "Dismiss",
@@ -185,7 +185,7 @@ test("late mail with an ownership change can be approved in place", async ({ pag
   });
   await openInbox(page, "/_/settings/unrouted");
   const row = page.getByRole("listitem").filter({ hasText: "office@example.org" });
-  await expect(row).toContainText("Address ownership changed");
+  await expect(row).toContainText("Address ownership may have changed");
   await expect(row).toContainText("Check S3 access");
   await row.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText("Delivered to the mailbox")).toBeVisible();
@@ -253,6 +253,26 @@ const lateMail = (id, reason) => ({
   delete_from_s3: false,
 });
 
+test("late mail can retry the failed repair of a retained message", async ({ page, server }) => {
+  await server.mock("waiting", [
+    {
+      ...lateMail(22, "Mailbox repair failed. Release the project restore hold."),
+      recipients: ["service@example.org"],
+      retry_repair: true,
+    },
+  ]);
+  await page.route("**/unrouted/22", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    await server.mock("waiting", []);
+    return route.fulfill({ json: { data: { delivered: true } } });
+  });
+  await openInbox(page, "/_/settings/unrouted");
+  const row = page.getByRole("listitem").filter({ hasText: "service@example.org" });
+  await expect(row).toContainText("Repair pending for service@example.org");
+  await row.getByRole("button", { name: "Try again" }).click();
+  await expect(row).toHaveCount(0);
+});
+
 test("late mail that needs a decision shows up on the open page", async ({ page, server }) => {
   // By the clock: coming back to the window reads every list again anyway.
   await page.clock.install();
@@ -272,7 +292,7 @@ test("late mail that needs a decision shows up on the open page", async ({ page,
       recipients: ["sales@acme.example"],
       received_at: new Date().toISOString(),
       reason:
-        "Address ownership changed after this message arrived. Check the recipients before retrying.",
+        "Address ownership may have changed since this message arrived. Check the recipients before retrying.",
     },
   ]);
   await look();

@@ -193,7 +193,7 @@ export function createIntake({
     const scan =
       scannedBefore === null
         ? "No complete scan of S3 yet since the start or the last settings change."
-        : `All mail that arrived before ${new Date(scannedBefore).toISOString().slice(0, 16).replace("T", " ")} UTC has been found in S3.`;
+        : `All originals written to S3 before ${new Date(scannedBefore).toISOString().slice(0, 16).replace("T", " ")} UTC have been found.`;
     return ok(
       `${message} ${scan} ${outstanding} outstanding in addition to the messages under Undelivered mail.`,
     );

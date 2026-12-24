@@ -136,6 +136,41 @@ test("an unrouted signed address waits across a temporary assignment, but a firs
   expect(copies("main")).toBe(2);
 });
 
+test("adding an exact address to its own catch-all project keeps delivery automatic", async () => {
+  const address = "sales@example.com";
+  await fail(address);
+  await assign(address);
+  f.s3.errors.clear();
+  f.clock.advance(2 * minute);
+  await f.wait(async () => !f.s3.has("notice") || (await f.list()).length > 0);
+  expect(f.s3.has("notice")).toBe(false);
+  expect(copies("main")).toBe(1);
+});
+
+test("ownership is checked again after grouping even when the destination UUID is unchanged", async () => {
+  const second = "orders@example.org";
+  await assign(second);
+  f.clock.advance(minute);
+  const main = f.project();
+  try {
+    // The first mailbox commit coincides with release and reassignment of the second address.
+    main.db.exec(`CREATE TRIGGER reassign AFTER INSERT ON inbox_messages BEGIN
+      UPDATE inbox_address_changes SET released_at='${f.clock.now().toISOString()}',assigned_at='${f.clock.now().toISOString()}'
+      WHERE digest='${Bun.SHA256.hash(second, "hex")}';
+    END`);
+    expect(await f.notify("notice", [team, second])).toBe(200);
+    await f.wait(async () => !f.s3.has("notice") || (await late()).length > 0);
+    expect(copies("main")).toBe(1);
+    expect((await late())[0]).toMatchObject({
+      recipients: [second],
+      reason: expect.stringContaining(ADDRESS_MOVED),
+    });
+    expect(f.s3.has("notice")).toBe(true);
+  } finally {
+    main.db.close();
+  }
+});
+
 test("approval during a stalled read does not follow a second ownership change", async () => {
   await fail(alias);
   await releaseAlias();

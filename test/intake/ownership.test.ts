@@ -139,7 +139,7 @@ for (const [index, change] of changes.entries()) {
       const [row] = await f.list();
       expect(row).toMatchObject({
         recipients: [recipient],
-        reason: expect.stringContaining("ownership changed"),
+        reason: expect.stringContaining("ownership may have changed"),
       });
       await f.restart();
       await f.set("s3_keep_days", 0);
@@ -219,7 +219,7 @@ for (const [index, owner] of ["exact", "exact and trace", "tagged base", "catch-
       const [row] = await f.list();
       expect(row).toMatchObject({
         recipients: [recipient],
-        reason: expect.stringContaining("ownership changed"),
+        reason: expect.stringContaining("ownership may have changed"),
       });
       const path = unrouted + "/" + row!.id;
       for (const action of order) {
@@ -286,7 +286,7 @@ for (const repair of [false, true]) {
       );
       await f.set("s3_keep_days", 0);
       await f.restart();
-      expect((await f.list())[0]?.reason).toContain("ownership changed");
+      expect((await f.list())[0]?.reason).toContain("ownership may have changed");
       expect(f.s3.calls).not.toContain(remove);
     },
   );
@@ -310,6 +310,44 @@ test("project deletion preserves a release that predates the original", async ()
   expect(copies("main")).toBe(1);
 });
 
+for (const delay of [2000, 18 * 60 * minute]) {
+  for (const first of ["sweep", "notice"]) {
+    test(`a signed Bcc moved before S3 wrote the original (${delay} ms delay, ${first} first)`, async () => {
+      const alias = "alias@example.com";
+      await f.set("enabled", true);
+      const timestamp = f.clock.now().toISOString();
+      const signed = delay === 2000 ? { timestamp } : { mailTimestamp: timestamp };
+      f.clock.advance(1000);
+      await save("PUT", await box("alpha"), { aliases: [] });
+      await save("POST", boxes("main"), { address: alias });
+      await f.set("enabled", false);
+      f.clock.advance(delay - 1000);
+      f.s3.put("notice", message("notice").replace(team, other));
+      if (first === "sweep") {
+        f.clock.advance(76 * minute);
+      }
+      await f.set("enabled", true);
+      if (first === "sweep") {
+        await f.wait(async () => (await keptCount()) === 1);
+        expect(copies("alpha")).toBe(1);
+      }
+      expect(await f.notify("notice", [other, alias], signed)).toBe(200);
+      await f.wait(async () => (await f.list()).length === 1 || copies("main") !== 0);
+      expect((await f.list())[0]).toMatchObject({
+        recipients: [alias],
+        received_at: timestamp,
+        reason: expect.stringContaining("ownership may have changed"),
+      });
+      expect(copies("main")).toBe(0);
+      expect(copies("alpha")).toBe(1);
+      expect(await f.notify("notice", [other, alias], signed)).toBe(200);
+      await f.restart();
+      expect((await f.list())[0]?.received_at).toBe(timestamp);
+      expect(copies("main")).toBe(0);
+    });
+  }
+}
+
 test("late signed Bcc after a sweep still checks who owned the address at receipt", async () => {
   await f.set("enabled", true);
   const old = await box("alpha");
@@ -326,7 +364,7 @@ test("late signed Bcc after a sweep still checks who owned the address at receip
   await f.wait(async () => (await f.list()).length === 1 || copies("main") > 1);
   expect((await f.list())[0]).toMatchObject({
     recipients: [unknown],
-    reason: expect.stringContaining("ownership changed"),
+    reason: expect.stringContaining("ownership may have changed"),
   });
   expect(copies("main")).toBe(1);
   await f.set("s3_keep_days", 0);
@@ -385,7 +423,7 @@ for (const rollback of [true, false]) {
       expect(f.s3.has("notice")).toBe(true);
       expect(f.s3.calls).not.toContain(remove);
       expect(row?.recipients).toEqual([unknown]);
-      expect(row?.reason).toContain("ownership changed");
+      expect(row?.reason).toContain("ownership may have changed");
       expect(row?.reason).toContain("repair failed");
       expect(row?.reason).toContain("main");
       expect(logs).toContain("SES notice repair failed");
