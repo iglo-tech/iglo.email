@@ -14,7 +14,9 @@ import type {
   DraftSend,
   Folder,
   MailboxInput,
+  MessageStatus,
   PushPayload,
+  SeenMessage,
   ThreadQuery,
   ThreadsPatch,
   View,
@@ -41,6 +43,15 @@ export interface InstanceAccess {
 }
 
 const FOLDERS = ["inbox", "archive", "spam", "trash"] as const satisfies ReadonlyArray<Folder>;
+const STATUSES = [
+  "received",
+  "draft",
+  "sending",
+  "sent",
+  "unknown",
+  "failed",
+  "bounced",
+] as const satisfies ReadonlyArray<MessageStatus>;
 const VIEWS = [...FOLDERS, "sent", "drafts", "starred"] as const satisfies ReadonlyArray<View>;
 type Writable<T> = { -readonly [Key in keyof T]: T[Key] };
 const oneOf = <T extends string>(values: ReadonlyArray<T>, value: string): value is T =>
@@ -192,6 +203,18 @@ async function mailboxInput(fields: Fields, renderer: Renderer): Promise<Mailbox
   }
   return input;
 }
+function seenMessage(value: unknown): SeenMessage {
+  const fields = record(value, "seen");
+  const status = text(fields, "status", 16);
+  const refused = fields.get("refused");
+  if (!oneOf(STATUSES, status)) {
+    throw invalid("seen");
+  }
+  if (typeof refused !== "number" || !Number.isSafeInteger(refused) || refused < 0) {
+    throw invalid("seen");
+  }
+  return { uuid: text(fields, "uuid", 64), status, refused };
+}
 function threadsPatch(fields: Fields): ThreadsPatch {
   const patch: Writable<ThreadsPatch> = { uuids: uuids(fields) };
   if (fields.has("folder")) {
@@ -203,6 +226,12 @@ function threadsPatch(fields: Fields): ThreadsPatch {
   }
   if (fields.has("read")) {
     patch.read = flag(fields, "read");
+  }
+  if (fields.has("seen")) {
+    if (!patch.read) {
+      throw invalid("seen");
+    }
+    patch.seen = list(fields, "seen", Infinity).map(seenMessage);
   }
   if (fields.has("starred")) {
     patch.starred = flag(fields, "starred");

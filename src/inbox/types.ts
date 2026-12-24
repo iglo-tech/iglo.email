@@ -104,8 +104,11 @@ export interface ThreadSummary {
    * `last_message_at` are its own.
    */
   readonly draft_uuid: string | null;
-  /** The state of the thread's newest sent message when it needs attention. */
-  readonly send_problem: "failed" | "unknown" | "bounced" | null;
+  /**
+   * What is wrong with the thread's newest sent message. `refused`: it was sent, but the mail
+   * server turned down some of its recipients.
+   */
+  readonly send_problem: "failed" | "unknown" | "bounced" | "refused" | null;
 }
 
 export interface Thread extends ThreadSummary {
@@ -181,11 +184,21 @@ export interface Attachment {
   readonly size: number;
 }
 
+/** A message as a page showed it. Whatever makes one unread again changes its status or `refused`. */
+export interface SeenMessage {
+  readonly uuid: string;
+  readonly status: MessageStatus;
+  /** How many recipients it said were refused. */
+  readonly refused: number;
+}
+
 /** PATCH /threads, 1 to 200 uuids. "Report spam" is `spam`, "Not spam" and restore are `inbox`. */
 export interface ThreadsPatch {
   readonly uuids: ReadonlyArray<string>;
   /** false marks the newest received message unread. */
   readonly read?: boolean;
+  /** With `read: true`: marks only these messages, and only those that are still as they were seen. */
+  readonly seen?: ReadonlyArray<SeenMessage>;
   readonly starred?: boolean;
   readonly folder?: Folder;
 }

@@ -2,7 +2,13 @@
 // server refuses. A move can be taken back.
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { useQueryClient } from "@tanstack/react-query";
-import type { Folder, ProjectThread, ThreadsChanged, ThreadsPatch } from "@/inbox/types";
+import type {
+  Folder,
+  ProjectThread,
+  SeenMessage,
+  ThreadsChanged,
+  ThreadsPatch,
+} from "@/inbox/types";
 import { api, ApiError, errorText, hasStatus, isUnanswered } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import { changeCached, invalidateProject, keys, rowKey } from "@/web/inbox/lib/queries";
@@ -286,7 +292,14 @@ export function useThreadActions() {
     star: (rows: ReadonlyArray<ProjectThread>, on: boolean) => apply(rows, { is_starred: on }),
     markRead: (rows: ReadonlyArray<ProjectThread>, read: boolean) => apply(rows, { read }),
     /** The app's own read mark, for a conversation that was opened. */
-    markOpened: (row: ProjectThread) => apply([row], { read: true }, () => true),
+    markOpened: (row: ProjectThread, seen: ReadonlyArray<SeenMessage>) =>
+      run(
+        [row],
+        () => changeCached(client, [row], { read: true }),
+        () =>
+          eachBatch([row], (slug, uuids) => api.patchThreads(slug, { uuids, read: true, seen })),
+        () => true,
+      ),
     deleteForever: async (rows: ReadonlyArray<ProjectThread>) => {
       const results = await run(
         rows,

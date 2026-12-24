@@ -124,19 +124,9 @@ function Recipients({
   );
 }
 
-/** What happened to a message we sent, and what to do about it. */
-function SendState({
-  message,
-  onSendAgain,
-}: {
-  readonly message: Message;
-  readonly onSendAgain: () => Promise<void>;
-}) {
-  const [isBusy, setBusy] = useState(false);
+/** What went wrong with a message we sent, as a title and the reasons. */
+export function problemOf(message: Message): readonly [string, string] | undefined {
   const { status, status_detail: detail, refused } = message;
-  if (status === "sending") {
-    return <p className="mt-2 text-sm text-kumo-subtle">Sending…</p>;
-  }
   const people = refused.map((person) => `${person.address}: ${person.reason}`);
   const explain = (...reasons: ReadonlyArray<string>) =>
     [...reasons.filter(Boolean), ...people].join("\n");
@@ -144,7 +134,7 @@ function SendState({
   const isRepeated =
     status === "failed" && refused.some(({ reason }) => reason && detail.endsWith(reason));
   const lines = explain(isRepeated ? "" : detail);
-  const texts: Partial<Record<Message["status"], [string, string]>> = {
+  const texts: Partial<Record<Message["status"], readonly [string, string]>> = {
     failed: ["This message wasn't sent", lines],
     bounced: ["This message didn't reach everyone", lines],
     unknown: [
@@ -166,7 +156,23 @@ function SendState({
           ? ["There was a problem with a recipient", detail]
           : undefined,
   };
-  const text = texts[status];
+  return texts[status];
+}
+
+/** What happened to a message we sent, and what to do about it. */
+function SendState({
+  message,
+  onSendAgain,
+}: {
+  readonly message: Message;
+  readonly onSendAgain: () => Promise<void>;
+}) {
+  const [isBusy, setBusy] = useState(false);
+  const { status } = message;
+  if (status === "sending") {
+    return <p className="mt-2 text-sm text-kumo-subtle">Sending…</p>;
+  }
+  const text = problemOf(message);
   if (!text) {
     return null;
   }
@@ -180,8 +186,14 @@ function SendState({
       className="mt-3"
       variant={status === "unknown" || status === "sent" ? "alert" : "error"}
       icon={<WarningCircleIcon size={18} weight="fill" aria-hidden />}
-      title={text[0]}
-      description={<span className="break-words whitespace-pre-line">{text[1]}</span>}
+      description={
+        <>
+          <p data-outcome className="text-base leading-snug font-medium">
+            {text[0]}
+          </p>
+          <p className="mt-0.5 break-words whitespace-pre-line">{text[1]}</p>
+        </>
+      }
       action={
         // Whoever was refused is only part of the recipients: sending again would reach the others twice.
         status !== "sent" && (
@@ -244,7 +256,7 @@ export function ThreadMessage({
   }
 
   if (!isExpanded) {
-    const problem = ["failed", "bounced", "unknown"].includes(message.status);
+    const problem = isMe && problemOf(message);
     return (
       <article data-message={message.uuid} className="border-t border-kumo-line first:border-t-0">
         <button
@@ -257,13 +269,15 @@ export function ThreadMessage({
           <span className="min-w-0 flex-1">
             <span className="flex items-baseline gap-2">
               <span className="truncate text-sm font-medium text-kumo-default">{sender}</span>
-              {problem && (
-                <span className="shrink-0 text-xs font-medium text-kumo-danger">Not delivered</span>
-              )}
               <time className="ml-auto shrink-0 text-xs text-kumo-subtle">
                 {messageDate(message.message_at)}
               </time>
             </span>
+            {problem && (
+              <span data-outcome className="block text-sm font-medium text-kumo-danger">
+                {problem[0]}
+              </span>
+            )}
             <span className="block truncate text-sm text-kumo-subtle">{message.snippet}</span>
           </span>
         </button>
