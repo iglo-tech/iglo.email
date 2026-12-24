@@ -180,6 +180,9 @@ test("one restored project waits while its peer receives the same message", asyn
   await f.wait(() => unread("main") === 1);
   expect(unread("alpha")).toBe(0);
   await f.wait(() => counts().waiting === 1);
+  expect(await (await f.call("GET", "/api/instance/inbox/waiting")).json()).toMatchObject({
+    data: [{ ses_id: "held-project", recipients: [other] }],
+  });
   expect(f.s3.has("held-project")).toBe(true);
   await f.restart(() => {
     const alpha = f.project("alpha");

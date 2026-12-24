@@ -13,7 +13,13 @@ import { settingsPath } from "@/web/inbox/lib/navigation";
 import { keys, useSummary } from "@/web/inbox/lib/queries";
 
 /** Mail that arrived over ten minutes ago, or failed, and isn't in every mailbox it is for. */
-function WaitingMail() {
+function WaitingMail({
+  retry,
+  busy,
+}: {
+  retry: (id: number, repair: boolean) => void;
+  busy: number | null;
+}) {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
   const count = useSummary().data?.waiting ?? 0;
@@ -61,8 +67,26 @@ function WaitingMail() {
                   {messageDate(message.received_at)}
                 </time>
               </div>
-              <div className="mt-1 flex items-center justify-between gap-3">
-                <p className="min-w-0 break-all text-xs text-kumo-subtle">ID {message.ses_id}</p>
+              {message.recipients?.length > 0 && (
+                <p className="break-all text-kumo-subtle">
+                  {message.retry_repair ? "Repair pending for" : "Still waiting for delivery to"}{" "}
+                  {message.recipients.join(", ")}
+                </p>
+              )}
+              <div className="mt-1 flex flex-wrap items-center gap-3">
+                <p className="mr-auto min-w-0 break-all text-xs text-kumo-subtle">
+                  ID {message.ses_id}
+                </p>
+                {(message.retry_repair || hasMoved(message)) && (
+                  <Button
+                    size="sm"
+                    className="max-md:h-11"
+                    loading={busy === message.id}
+                    onClick={() => retry(message.id, message.retry_repair)}
+                  >
+                    Try again
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -115,6 +139,16 @@ function useFreshLists(): void {
 
 /** The server's reason, with what became of the message where it doesn't say. */
 function waitingText(reason: string): string {
+  if (reason.startsWith(ADDRESS_MOVED)) {
+    const failure = reason.slice(ADDRESS_MOVED.length).trim();
+    return (
+      ADDRESS_MOVED +
+      " " +
+      (failure === "Retrying"
+        ? "Check S3 access and whether the project is on hold, then choose Try again."
+        : failure)
+    );
+  }
   if (reason === "Retrying") {
     // The reason hides the cause, and neither of the two likely ones ends by itself. Once it does, mail
     // for an address that moved goes to the list below instead of a mailbox.
@@ -132,7 +166,8 @@ function waitingText(reason: string): string {
 }
 
 /** The server then delivers only on a retry, and only once a mailbox takes the address. */
-const hasMoved = (message: UnroutedMessage) => message.reason?.includes(ADDRESS_MOVED) ?? false;
+const hasMoved = (message: UnroutedMessage | WaitingMessage) =>
+  message.reason?.includes(ADDRESS_MOVED) ?? false;
 
 export function UnroutedSettings() {
   const client = useQueryClient();
@@ -152,13 +187,22 @@ export function UnroutedSettings() {
     setBusy(null);
     await Promise.all([
       client.invalidateQueries({ queryKey: keys.unrouted }),
+      client.invalidateQueries({ queryKey: keys.waiting }),
       client.invalidateQueries({ queryKey: keys.summary }),
     ]);
   };
 
+  const retry = (id: number, repair = false) =>
+    void change({ id }, async () => {
+      const { delivered } = await api.retryUnrouted(id);
+      if (repair) {
+        return "The server checked the message.";
+      }
+      return delivered ? "Delivered to the mailbox" : "It isn't delivered yet";
+    });
   return (
     <div>
-      <WaitingMail />
+      <WaitingMail retry={retry} busy={busy} />
       <h2 className="mb-1 text-base font-semibold">Mail without a mailbox</h2>
       <p className="mb-5 text-sm text-kumo-subtle">
         This mail reached the server, but isn't in a mailbox for the address below. Add a new
@@ -198,13 +242,7 @@ export function UnroutedSettings() {
                   size="sm"
                   className="max-md:h-11"
                   loading={busy === message.id}
-                  onClick={() =>
-                    void change(message, async () =>
-                      (await api.retryUnrouted(message.id)).delivered
-                        ? "Delivered to the mailbox"
-                        : "It isn't delivered yet",
-                    )
-                  }
+                  onClick={() => retry(message.id)}
                 >
                   Try again
                 </Button>

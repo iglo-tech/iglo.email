@@ -168,7 +168,7 @@ test("expiry holds a failed new Cc if it now belongs to another project", async 
   expect(f.s3.calls).not.toContain(remove);
   expect((await f.list())[0]).toMatchObject({
     recipients: [unknown],
-    reason: expect.stringContaining("ownership changed"),
+    reason: expect.stringContaining("ownership may have changed"),
   });
   expect(copyCount("main")).toBe(1);
 });
@@ -261,6 +261,53 @@ async function waiting() {
   });
   return data;
 }
+
+test("a failed repair for a new Cc stays in Late mail until an operator retries it", async () => {
+  await start();
+  expect((await f.call("POST", boxes("alpha"), { address: unknown })).status).toBe(200);
+  await hold("alpha");
+  await expectRepairFailure();
+  const [issue] = await waiting();
+  expect(issue).toMatchObject({
+    recipients: [unknown],
+    retry_repair: true,
+    reason: expect.stringContaining("project restore hold"),
+  });
+  const check = () => f.call("POST", "/api/instance/inbox/check").then((r) => r.text());
+  expect(await check()).toContain("0 outstanding in addition");
+  const retry = async () => readJson<unknown>(await f.call("POST", unrouted + "/" + issue!.id));
+  expect(await retry()).toEqual({ data: { delivered: false } });
+  await f.restart(() => {
+    // Older versions saved the failed report without setting the waiting flag.
+    const db = f.instanceDb();
+    db.run("UPDATE inbox_intake SET error='' WHERE state='kept'");
+    db.close();
+  });
+  expect(await waiting()).toEqual([issue!]);
+  await release("alpha");
+  expect(await waiting()).toEqual([issue!]);
+  expect(await retry()).toEqual({ data: { delivered: true } });
+  expect(copyCount("alpha")).toBe(1);
+  expect(copyCount("main")).toBe(1);
+  expect(await waiting()).toEqual([]);
+  expect(await check()).toContain("0 outstanding in addition");
+  expect((await records())[0]?.repair?.status).toBe("complete");
+  expect(f.s3.has("notice")).toBe(true);
+});
+
+test("a failed repair of a served copy can be retried from Late mail", async () => {
+  await start(true);
+  await removeRaw();
+  await failRepair("main");
+  const [issue] = await waiting();
+  expect(issue).toMatchObject({ recipients: [team], retry_repair: true });
+  expect(await (await f.call("POST", unrouted + "/" + issue!.id)).json()).toEqual({
+    data: { delivered: true },
+  });
+  expect(await waiting()).toEqual([]);
+  expect(readdirSync(files("main"))).toHaveLength(1);
+  expect(copyCount("main")).toBe(1);
+});
 
 for (const action of ["discard", "retry at zero"]) {
   test(action + " shows the failed copy in waiting until recovery commits", async () => {

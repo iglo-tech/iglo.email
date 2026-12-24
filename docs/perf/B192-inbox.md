@@ -350,3 +350,14 @@ On Bun 1.5.0, compare an archive of `58875492` with that archive plus the projec
 The extra work is one streamed SHA-256 read of the compressed raw file per new mailbox copy and a metadata check before deletion. On this shared host the paired changes for two projects ranged from −86 to +120 ms. The two-project pooled median increased by 11 ms while the median paired change was negative. The sample shows no consistent latency change. It does not measure large incompressible files or cold storage.
 
 The fixture ran in process. SHA-256 of the production builds prepared by the test runner was `e1fae10d26f18928cf985af5ab06dfdb4e9451a1922b9799dd2a65cac86f9f41` before and `08ae5b8528c632f8fea2e3be5222deaec99381187eeceb5425ef1c06ce1e4ab0` after. The measured source hashes after the change were `062b1590eef848fab80a817847ded6b3fddd9551808daf322734eeff112d8ada` (inbox store), `81bd28a0e60eace62d41c275d241c84c31525cd910721b8fe479f8392d5d327b` (files), `b4cdd92c36e05587c42d641ef96fc79395cf9d17aa24196c7b72dcd6f287ac60` (project) and `514459a191317a6808f5b112fdf1b2f8b885a0513049f7bc90a4fc8c4dd01d37` (intake loop).
+
+## B192b signed receipt ownership checks
+
+On Bun 1.5.0, compare `9e24f92f` with the ownership change on the same four CPUs. Six rounds alternated which checkout ran first. Each fresh two-project fixture posted 14 signed notices for 8 KiB messages, alternating one mailbox and one in each project. Measure from posting to the local S3 server receiving DELETE. Discard the first pair per run, leaving 36 observations per case and revision.
+
+| Destinations | Median before | Median after | 90th percentile before | 90th percentile after |
+| --- | ---: | ---: | ---: | ---: |
+| One mailbox | 72.5 ms | 70.6 ms | 103.0 ms | 106.4 ms |
+| Two projects | 143.0 ms | 147.3 ms | 183.7 ms | 207.7 ms |
+
+The medians moved by about 3% in either direction. Tail latency varied on the shared machine. Signed notices look up the exact, base and domain digests by key in each project and the instance. The production builds prepared by the test runner had SHA-256 `51686b3deb00391f843f1d8330089455ac9a4523eb7d0da4526dc43b219c2741` before and `f582ef4f37c223913c36ff7205fff4408b2cd0268d5e4f670745f4fab172d0af` after.
