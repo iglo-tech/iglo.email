@@ -1,6 +1,6 @@
 // The shared wait on processes that hang, spin and only wait for their turn.
 import { afterEach, expect, test } from "bun:test";
-import { childrenOf, untilProgress, whileProgress } from "@/test/progress";
+import { childrenOf, untilProgress, watchProgress, whileProgress } from "@/test/progress";
 
 const children: Array<Bun.Subprocess> = [];
 afterEach(async () => {
@@ -71,11 +71,14 @@ test("a process that waits for a CPU neither hangs nor spins", async () => {
   try {
     const slow = start("sh", "-c", `exec ${pinned} nice -n 19 sh -c '${spin}'`);
     let failure = "";
-    const work = whileProgress(slow.exited, { label: "slow", idleMs: 300, cpuMs: 5000 }).catch(
-      (error: unknown) => {
-        failure = String(error);
-      },
-    );
+    const work = whileProgress(slow.exited, {
+      label: "slow",
+      idleMs: 300,
+      cpuMs: 5000,
+      sampleMs: 50,
+    }).catch((error: unknown) => {
+      failure = String(error);
+    });
     await Bun.sleep(2000);
     expect(failure).toBe("");
     slow.kill("SIGKILL");
@@ -112,4 +115,42 @@ test("a process that has ended has no children", async () => {
   const child = start("true");
   await child.exited;
   expect(childrenOf(child.pid)).toEqual([]);
+});
+
+test("processes this one has not started are watched by their pids, with all below them", async () => {
+  // Each shell leaves its process to init: a busy one, and an idle one that has a busy child.
+  const outside = [`sh -c '${spin}'`, `sh -c 'sh -c "${spin}" & wait'`].map((command) =>
+    start("sh", "-c", `timeout 30 ${command} > /dev/null & echo $!`),
+  );
+  const pids = await Promise.all(
+    outside.map(async (shell) => Number(await new Response(shell.stdout).text())),
+  );
+  const never = new Promise(() => {});
+  try {
+    for (const pid of pids) {
+      const limits = { label: "outside", idleMs: 600, cpuMs: 1000 };
+      expect(await failureOf(whileProgress(never, { ...limits, pids: () => [pid] }))).toContain(
+        "outside: spins",
+      );
+    }
+    expect(await failureOf(whileProgress(never, { label: "unnamed", idleMs: 600 }))).toContain(
+      "unnamed: hangs",
+    );
+  } finally {
+    pids.forEach((pid) => process.kill(pid));
+  }
+});
+
+test("a watch tells a stall once, and nothing after it is stopped", async () => {
+  const told: Array<string> = [];
+  const watch = (label: string) =>
+    watchProgress({ label, idleMs: 300, sampleMs: 50, onStall: (message) => told.push(message) });
+  const stopped = watch("stopped");
+  await Bun.sleep(100);
+  expect(stopped().idle).toBeLessThan(300);
+  const left = watch("left");
+  await untilProgress(() => told.length > 0, { label: "the stall" });
+  await Bun.sleep(600);
+  expect(told).toEqual([expect.stringContaining("left: hangs")]);
+  expect(left().idle).toBeGreaterThanOrEqual(300);
 });

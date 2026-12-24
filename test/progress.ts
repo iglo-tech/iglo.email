@@ -4,8 +4,9 @@
 // takes longer. "Its processes" are this one and all below it, and those of `pids` with all below
 // them. A test's own time limit is then only the last resort, and stays far away.
 //
-// Not seen: an endless loop without a pause in this process's own main thread, which also keeps the
-// watch from running. Linux only, like the test run. Only `node:` imports, so Node can load it too.
+// No limit in a test sees an endless loop without a pause in this process's own main thread: it keeps
+// every timer from running, this watch too. Linux only, like the test run. Only `node:` imports and
+// no path alias, because Playwright loads this file in Node.
 import { readFileSync, readdirSync } from "node:fs";
 
 export interface ProgressOptions {
@@ -17,15 +18,16 @@ export interface ProgressOptions {
   idleMs?: number;
   /** CPU time the processes may use without progress. */
   cpuMs?: number;
-  /** Processes to watch that this one has not started. */
+  /** Processes to watch, each with all below it, that this one has not started. */
   pids?: () => ReadonlyArray<number>;
+  /** Time between two looks at the processes. One reads a few files for each of their threads. */
+  sampleMs?: number;
   /** Adds the state a test is waiting on to the failure message. */
   describe?: () => string;
 }
 
 /** For a test whose waits all go through this file: far beyond what a slow host needs. */
 export const LAST_RESORT_MS = 3_600_000;
-const SAMPLE_MS = 50;
 const GONE = new Set(["ENOENT", "ESRCH"]);
 
 /** What `read` gives, or `gone` when the process has ended, which can also happen while reading. */
@@ -77,7 +79,7 @@ function ownMs(): number {
 }
 
 /** Counts the idle and the CPU time of the watched processes from one `sample` to the next. */
-function createMeter(pids: () => ReadonlyArray<number>) {
+function createMeter(pids: () => ReadonlyArray<number>, sampleMs: number) {
   const read = () => {
     const all = [...new Set([process.pid, ...pids()].flatMap(processTree))];
     return {
@@ -91,7 +93,7 @@ function createMeter(pids: () => ReadonlyArray<number>) {
   return () => {
     const now = read();
     // A timer that comes late was held up by this process's own work or its own disk.
-    const elapsed = Math.min(now.at - last.at, SAMPLE_MS);
+    const elapsed = Math.min(now.at - last.at, sampleMs);
     const idle = now.busy ? 0 : Math.max(0, elapsed - (now.own - last.own));
     const cpu = Math.max(0, now.cpu - last.cpu);
     last = now;
@@ -104,35 +106,60 @@ const pause = (ms: number) =>
     setTimeout(resolve, ms);
   });
 
-/** The result of `work`, or an error that names it once it hangs or spins without progress. */
-export async function whileProgress<T>(work: Promise<T>, options: ProgressOptions): Promise<T> {
-  const { label, progress = () => "", idleMs = 20_000, cpuMs = 60_000 } = options;
-  let settled = false;
-  const result = work.finally(() => {
-    settled = true;
-  });
-  const stalled = (async () => {
-    const sample = createMeter(options.pids ?? (() => []));
-    let mark = progress();
-    let used = { idle: 0, cpu: 0 };
-    while (!settled && used.idle < idleMs && used.cpu < cpuMs) {
-      await pause(SAMPLE_MS);
-      const { idle, cpu } = sample();
-      const now = progress();
-      used = now === mark ? { idle: used.idle + idle, cpu: used.cpu + cpu } : { idle: 0, cpu: 0 };
-      mark = now;
+/** Idle and CPU time used without progress, in ms. */
+export interface Unmoved {
+  idle: number;
+  cpu: number;
+}
+
+/**
+ * Watches from now until the function it returns is called, which gives the most idle and the most
+ * CPU time used without progress. A hang or a spin ends the watch and is told to `onStall`, once.
+ */
+export function watchProgress(
+  options: ProgressOptions & { onStall: (message: string) => void },
+): () => Unmoved {
+  const { label, progress = () => "", idleMs = 20_000, cpuMs = 60_000, sampleMs = 250 } = options;
+  const sample = createMeter(options.pids ?? (() => []), sampleMs);
+  const most = { idle: 0, cpu: 0 };
+  let mark = progress();
+  let used = { idle: 0, cpu: 0 };
+  const timer = setInterval(() => {
+    const { idle, cpu } = sample();
+    const now = progress();
+    used = now === mark ? { idle: used.idle + idle, cpu: used.cpu + cpu } : { idle: 0, cpu: 0 };
+    mark = now;
+    most.idle = Math.max(most.idle, used.idle);
+    most.cpu = Math.max(most.cpu, used.cpu);
+    if (used.idle < idleMs && used.cpu < cpuMs) {
+      return;
     }
-    if (settled) {
-      return result;
-    }
+    clearInterval(timer);
     const why = used.idle < idleMs ? "spins" : "hangs";
     const detail = [mark, options.describe?.()].filter(Boolean).join("; ");
-    throw new Error(
+    options.onStall(
       `${label}: ${why}, no progress in ${Math.round(used.idle)} ms idle and ` +
         `${used.cpu} ms of CPU time${detail ? ` (${detail})` : ""}`,
     );
-  })();
-  return Promise.race([result, stalled]);
+  }, sampleMs);
+  return () => {
+    clearInterval(timer);
+    return most;
+  };
+}
+
+/** The result of `work`, or an error that names it once it hangs or spins without progress. */
+export async function whileProgress<T>(work: Promise<T>, options: ProgressOptions): Promise<T> {
+  const stalled = Promise.withResolvers<never>();
+  const stop = watchProgress({
+    ...options,
+    onStall: (message) => stalled.reject(new Error(message)),
+  });
+  try {
+    return await Promise.race([work, stalled.promise]);
+  } finally {
+    stop();
+  }
 }
 
 /** Resolves once `done()` is true; fails as `whileProgress` does, also when `done` never answers. */
