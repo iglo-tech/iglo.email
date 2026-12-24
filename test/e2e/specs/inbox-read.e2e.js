@@ -191,7 +191,7 @@ const loseAnswers = (page, isLost, isCarriedOut) =>
     return route.abort("connectionreset");
   });
 
-/** One notice at a time says it, however many answers are lost, and stays until it is closed. */
+/** One notice at a time says it, however many answers are lost. */
 async function closeUnknown(page) {
   const notice = page.getByRole("dialog").filter({ hasText: UNKNOWN });
   await expect(notice).toHaveCount(1);
@@ -485,15 +485,26 @@ for (const [what, isBroken] of Object.entries(halves)) {
   });
 }
 
-test("the notice that nobody answered stays until it is closed", async ({ page }) => {
+test("the notice that nobody answered stays for 20 s, and can be closed before", async ({
+  page,
+}) => {
   await page.clock.install();
   await openInbox(page, "/acme/inbox");
   await loseAnswers(page, (request) => request.method() === "PATCH", false);
   await archive(page, "Issue 48");
   await expect(page.getByText(UNKNOWN)).toBeVisible();
-  await page.clock.runFor(60_000);
+  await page.clock.runFor(15_000);
+  // Another lost answer starts the time again.
+  const lost = page.waitForEvent("requestfailed", (request) => request.method() === "PATCH");
   await archive(page, "New website for Fjord Hotel");
-  await page.clock.runFor(60_000);
+  await lost;
+  await isIdle(page);
+  await page.clock.runFor(15_000);
+  await expect(page.getByText(UNKNOWN)).toHaveCount(1);
+  await page.clock.runFor(6000);
+  await expect(page.getByText(UNKNOWN)).toHaveCount(0);
+
+  await archive(page, "Issue 48");
   await closeUnknown(page);
 
   await archive(page, "Issue 48");

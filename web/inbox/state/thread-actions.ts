@@ -11,6 +11,8 @@ import { focusShown, isFocusLost } from "@/web/inbox/state/focus";
 import { useUI } from "@/web/inbox/state/ui";
 
 const UNDO_MS = 8000;
+/** Can come long after the click, and wait behind Undo notices. */
+const UNANSWERED_MS = 20_000;
 /** The API's limit for one request. */
 const BATCH = 200;
 
@@ -118,13 +120,13 @@ export function useThreadActions() {
 
   const sayFailed = (error: unknown) => {
     if (isUnanswered(error)) {
-      // It can come long after the click, so it stays until it is closed, once for all of them.
+      // One notice for all of them; another lost answer starts its time again.
       toasts.add({
         id: "unanswered",
         title: "No answer from the server",
         description: "We don't know if this worked. The list is updated once the server answers.",
         variant: "error",
-        timeout: 0,
+        timeout: UNANSWERED_MS,
       });
       return;
     }
