@@ -1119,6 +1119,58 @@ the guard is holding with the line it holds at, and the forecast for the 24 hour
 rendered when opened; reload it for newer values. A sending-enabled `false` from AWS is shown there
 only: SES then refuses mail itself.
 
+### Messages that wait too long for a connection
+
+A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server. A campaign
+message that is still waiting then ends as `failed`. **It never reached the mail server and is not sent again.** A message that
+has a connection but gets no answer in that time ends as `unknown`, and also ends the ones waiting behind it as `failed`.
+
+**When it happens:** the mail server is slow, and the send rate is high or there are few connections. Measured with 150 readers and
+a server that took 1.5 seconds per message: at 100 a second over 2 connections, 128 were sent, 20 failed and 2 ended
+unknown. At the default 14 a second over 10 connections all 150 were sent.
+
+Estimate it with *2 × send rate ÷ connections × seconds per message*. Above 60, messages fail. These limits are calculated, not measured,
+for one project sending alone; projects that send at the same time share the connections and reach them sooner:
+
+| Send rate | Connections | Fails from about |
+|---|---|---|
+| 14 a second (default) | 10 (default) | 21 seconds per message |
+| 50 a second | 10 | 6 seconds per message |
+| No limit (`0`; then 200 messages count instead of 2 × rate) | 10 | 3 seconds per message |
+
+**To avoid it,** in the instance settings raise **Max. connections** of the SMTP server, as far as your mail server allows, or lower
+**Maximum send rate** under Performance.
+
+**To find them.** The campaign ends as "finished" all the same (or pauses, after 1,000 errors with the default `app.max_send_errors`),
+and no admin page lists the readers. Signs of it:
+
+- On the Campaigns page the finished campaign shows less than 100% sent. `GET /api/campaigns/<id>` has both numbers, `sent` and `to_send`.
+  Skipped readers, for example someone who unsubscribed meanwhile, are missing from `sent` too: `GET /api/campaigns/<id>/skipped` lists them.
+- The project's Logs page has a line `error sending campaign message` for each, without the reader.
+- stderr has the reader's number: `[main] error sending message in campaign News: subscriber 12: proven-not-accepted at local`.
+  `ambiguous at …` is an `unknown` one, which may have been delivered.
+
+The database has them all. On the server, as the user that runs iglo.email, with the `sqlite3` tool (not part of iglo.email) and your own data directory, this lists the addresses
+that failed for campaign 7 of the project `main` and may still get its mail. It leaves out anyone who has unsubscribed or was blocklisted since:
+
+```sh
+sqlite3 -readonly /var/lib/iglo.email/projects/main/iglo-email.db "
+SELECT s.email FROM campaign_deliveries d
+JOIN subscribers s ON s.id = d.subscriber_id
+WHERE d.campaign_id = 7 AND d.status = 'failed' AND s.status = 'enabled'
+  AND EXISTS (SELECT 1 FROM campaign_lists c
+    JOIN subscriber_lists l ON l.list_id = c.list_id
+    WHERE c.campaign_id = d.campaign_id AND l.subscriber_id = s.id
+      AND l.status <> 'unsubscribed');"
+```
+
+`failed` also covers messages that the mail server refused or that could not be built; stderr tells them apart. To reach these readers
+after all, correct the cause first and send a new campaign to a list with only them. Don't include `unknown` ones: they may already have
+the message.
+
+Transactional and sequence mail that waits too long ends as `failed` too, but you find it on the project's **Send log** page (`/admin/sends`) with
+the status "failed". `POST /api/sends/<id>/resend` sends one again within 30 days.
+
 ## Amazon SES bounces
 
 Sending through SES is ordinary SMTP (see [Sending with Amazon SES](#sending-with-amazon-ses)). SES
