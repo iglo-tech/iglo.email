@@ -52,8 +52,8 @@ const RATE = 1;
  * product, where it ends as `failed` after 60 s, so a slow sink only takes longer.
  */
 const CONNECTIONS = 200;
-/** The messages the sink answers before it holds one, at the least. */
-const ANSWERED = 2;
+/** Answered before the sink holds one: few, as the held one has 60 s from its slot. */
+const ANSWERED = 1;
 const hosts = Array.from({ length: PROJECTS }, (_, i) =>
   i === 0 ? "127.0.0.1" : `p${String(i).padStart(2, "0")}.example.test`,
 );
