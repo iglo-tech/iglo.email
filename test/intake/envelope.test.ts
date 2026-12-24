@@ -263,6 +263,7 @@ for (let seed = 1; seed <= 12; seed++) {
     f.s3.errors.set(remove, "AccessDenied");
     if (seed % 4 !== 0) {
       put();
+      await f.settled();
       f.clock.advance(6 * minute);
       await f.wait(() => waiting("Retrying"));
       expect(copies("main")).toHaveLength(1);
@@ -272,17 +273,10 @@ for (let seed = 1; seed <= 12; seed++) {
       signed = true;
       allowed = new Set(copies("alpha").map((m) => m.uuid));
     };
-    const hasGivenUp = () => {
+    const intakeHas = (condition: string) => {
       const store = f.instanceDb();
       try {
-        return (
-          store
-            .query(
-              `SELECT 1 FROM inbox_intake WHERE state='failed'
-               AND error LIKE 'The original is missing from S3 and a mailbox copy%'`,
-            )
-            .get() !== null
-        );
+        return store.query(`SELECT 1 FROM inbox_intake WHERE ${condition}`).get() !== null;
       } finally {
         store.close();
       }
@@ -294,7 +288,9 @@ for (let seed = 1; seed <= 12; seed++) {
       // gone at this check or the last.
       const before = bothGone;
       bothGone = !f.s3.has("notice") && (!main.length || ((!signed || both) && !peer.length));
-      const gives = hasGivenUp();
+      const gives = intakeHas(
+        "state='failed' AND error LIKE 'The original is missing from S3 and a mailbox copy%'",
+      );
       if (gives && !gaveUp) {
         expect(before || bothGone).toBe(true);
       }
@@ -311,6 +307,7 @@ for (let seed = 1; seed <= 12; seed++) {
           await sign();
           break;
         case "sweep":
+          await f.settled();
           f.clock.advance(80 * minute);
           break;
         case "missing":
@@ -362,7 +359,10 @@ for (let seed = 1; seed <= 12; seed++) {
       ).toBe(true);
       expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
     }
-    f.clock.advance(80 * minute);
+    await f.settled();
+    // When the product had found the original gone and every copy there, it was done with it. It
+    // takes the one that came back for a new object only once it has forgotten that, after 90 days.
+    f.clock.advance(intakeHas("state='done'") ? 91 * day : 80 * minute);
     await f.wait(() => !f.s3.has("notice"));
     check();
     expect(removals.length).toBeGreaterThan(0);
