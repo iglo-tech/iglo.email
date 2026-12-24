@@ -57,6 +57,7 @@ const problems = {
   failed: "Not sent",
   bounced: "Not delivered",
   unknown: "Maybe not sent",
+  refused: "Not sent to everyone",
 } as const;
 
 /** The other side of the conversation, for the avatar. */

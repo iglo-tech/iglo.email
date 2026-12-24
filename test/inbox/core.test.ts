@@ -12,6 +12,7 @@ import type { DeliveryMeta } from "@/inbox/deliver";
 import { parseMime } from "@/inbox/mime";
 import { createInboxPurge } from "@/inbox/purge";
 import type { Draft } from "@/inbox/types";
+import { must } from "@/invariant";
 import { HttpError } from "@/server/response";
 import { seenOf } from "@/test/inbox/wired";
 
@@ -412,6 +413,145 @@ test("an accepted send can learn its SES id later, then bounce and return to the
     unread_count: 1,
   });
 });
+const begin = async (d: Draft, id: string) =>
+  store.beginSend(d.uuid, { revision: d.revision, attachments: [] }, id, raw(id));
+const refusal = { address: "a@example.com", reason: "550 no such user" };
+for (const [what, outcome, problem] of [
+  ["wasn't sent", { status: "failed", detail: "refused" }, "failed"],
+  ["may not have been sent", { status: "unknown" }, "unknown"],
+  ["wasn't sent to everyone", { status: "sent", refused: [refusal] }, "refused"],
+] as const) {
+  test(`a new message that ${what} comes to the inbox as unread, once`, async () => {
+    const d = await draft();
+    await begin(d, "trouble@example.com");
+    expect(store.thread(d.thread_uuid)).toMatchObject({ folder: "archive", unread_count: 0 });
+    store.settle(d.uuid, outcome);
+    expect(store.threads({ view: "inbox" }).threads).toMatchObject([
+      { uuid: d.thread_uuid, unread_count: 1, send_problem: problem },
+    ]);
+
+    store.patch({ uuids: [d.thread_uuid], folder: "archive", read: true });
+    store.settle(d.uuid, outcome);
+    // A notice that knows less, or adds a line, is no new trouble either.
+    store.settle(d.uuid, { status: "unknown" });
+    expect(store.thread(d.thread_uuid)).toMatchObject({
+      folder: "archive",
+      unread_count: 0,
+      send_problem: problem,
+    });
+  });
+}
+test("a message that went out stays where it is, and one confirmed later loses its label", async () => {
+  const [plain, late] = [await draft(), await draft()];
+  await begin(plain, "plain@example.com");
+  store.settle(plain.uuid, { status: "sent" });
+  expect(store.thread(plain.thread_uuid)).toMatchObject({
+    folder: "archive",
+    unread_count: 0,
+    send_problem: null,
+  });
+  await begin(late, "late@example.com");
+  store.settle(late.uuid, { status: "unknown" });
+  store.settle(late.uuid, { status: "sent", notes: ["a@example.com: a temporary problem"] });
+  expect(store.thread(late.thread_uuid)).toMatchObject({ folder: "inbox", send_problem: null });
+  store.patch({ uuids: [late.thread_uuid], folder: "archive", read: true });
+  store.settle(late.uuid, { status: "sent" });
+  expect(store.thread(late.thread_uuid)).toMatchObject({ folder: "archive", unread_count: 0 });
+});
+test("refusals the inbox already told of don't come back, and those SES's notice overtook still come", async () => {
+  const [told, overtaken] = [await draft(), await draft()];
+  await begin(told, "told@example.com");
+  store.settle(told.uuid, { status: "unknown", refused: [refusal] });
+  expect(store.thread(told.thread_uuid)).toMatchObject({ folder: "inbox", unread_count: 1 });
+  store.patch({ uuids: [told.thread_uuid], folder: "archive", read: true });
+  store.settle(told.uuid, { status: "sent" });
+  expect(store.thread(told.thread_uuid)).toMatchObject({
+    folder: "archive",
+    unread_count: 0,
+    send_problem: "refused",
+  });
+
+  await begin(overtaken, "overtaken@example.com");
+  store.settle(overtaken.uuid, { status: "sent" });
+  store.settle(overtaken.uuid, { status: "sent", refused: [refusal] });
+  expect(store.thread(overtaken.thread_uuid)).toMatchObject({
+    folder: "inbox",
+    unread_count: 1,
+    send_problem: "refused",
+  });
+});
+test("a restart brings only the messages it interrupted to the inbox, once", async () => {
+  const [before, cut] = [await draft(), await draft()];
+  await begin(before, "before@example.com");
+  store.settle(before.uuid, { status: "failed" });
+  store.patch({ uuids: [before.thread_uuid], folder: "archive", read: true });
+  const question = await receive("question");
+  store.patch({ uuids: [question.thread], folder: "archive", read: true });
+  const answer = await store.createDraft({ ...draftFields(), reply_to_message: question.message });
+  await begin(cut, "cut@example.com");
+  await begin(answer, "answer@example.com");
+  const state = () =>
+    [before.thread_uuid, cut.thread_uuid, question.thread].map((uuid) => {
+      const thread = store.thread(uuid);
+      return [thread?.folder, thread?.send_problem, thread?.messages.map((m) => m.is_read)];
+    });
+  store.recover();
+  expect(state()).toEqual([
+    ["archive", "failed", [true]],
+    ["inbox", "unknown", [false]],
+    ["inbox", "unknown", [true, false]],
+  ]);
+  store.patch({ uuids: [cut.thread_uuid, question.thread], folder: "archive", read: true });
+  const settled = state();
+  store.recover();
+  expect(state()).toEqual(settled);
+});
+for (const spamFirst of [false, true]) {
+  for (const [what, replies, other] of [
+    ["one reply", 1, 0],
+    ["two replies", 2, 0],
+    ["a reply in each conversation", 1, 1],
+  ] as const) {
+    const which = spamFirst ? "older" : "newer";
+    test(`a restart that merges the ${which} conversation out of spam keeps ${what}, the counts and both links`, async () => {
+      const ids = spamFirst ? ["b", "a"] : ["a", "b"];
+      const got = new Map<string, Awaited<ReturnType<typeof receive>>>();
+      for (const id of ids) {
+        got.set(id, await receive(id, "", {}, id));
+      }
+      const [a, b] = [must(got.get("a"), "a"), must(got.get("b"), "b")];
+      const reply = async (message: string, id: string) =>
+        begin(await store.createDraft({ ...draftFields(), reply_to_message: message }), id);
+      for (let n = 0; n < replies; n++) {
+        await reply(b.message, `to-b-${n}@example.com`);
+      }
+      for (let n = 0; n < other; n++) {
+        await reply(a.message, `to-a-${n}@example.com`);
+      }
+      store.patch({ uuids: [b.thread], folder: "spam", read: true });
+      await receive("c", "<a> <b>", {}, "c");
+      store.patch({ uuids: [a.thread], folder: "archive", read: true });
+      expect(store.thread(a.thread)?.uuid).not.toBe(store.thread(b.thread)?.uuid);
+
+      store.recover();
+      const survivor = spamFirst ? b.thread : a.thread;
+      for (const link of [a.thread, b.thread]) {
+        expect(store.thread(link)).toMatchObject({
+          uuid: survivor,
+          folder: "inbox",
+          unread_count: replies + other,
+          message_count: 3 + replies + other,
+          send_problem: "unknown",
+        });
+      }
+      expect(store.threads({ view: "inbox" }).threads.map(({ uuid }) => uuid)).toEqual([survivor]);
+      const listed = store.mailboxes();
+      expect(listed).toMatchObject([{ thread_count: 1, unread_count: 1 }]);
+      store.recover();
+      expect(store.mailboxes()).toEqual(listed);
+    });
+  }
+}
 test("attachments survive a forward and its replay, independent of the original", async () => {
   const data = raw(
     "attachment",
@@ -1460,3 +1600,44 @@ for (const [label, left, right, duplicate] of [
     expect((await deliver(right, { mailbox })).message).toBe(other.message);
   });
 }
+
+test("a page's own read mark leaves alone what came or changed since it looked", async () => {
+  const question = await receive("q", "", { deliveredTo: address });
+  const d = await store.createDraft({ ...draftFields(), reply_to_message: question.message });
+  await begin(d, "ours@example.com");
+  const thread = () => must(store.thread(question.thread), "thread");
+  const look = () =>
+    thread().messages.map(({ uuid, status, refused }) => ({
+      uuid,
+      status,
+      refused: refused.length,
+    }));
+  const read = () => thread().messages.map((message) => message.is_read);
+  const mark = (seen: ReturnType<typeof look>) =>
+    store.patch({ uuids: [question.thread], read: true, seen });
+
+  const sending = look();
+  store.settle(d.uuid, {
+    status: "sent",
+    refused: [{ address: "bad@example.net", reason: "550 no such user" }],
+  });
+  clock.advance(1000);
+  await receive("more", "<q>", {}, "Re: Invoice");
+  expect(read()).toEqual([false, false, false]);
+  mark(sending);
+  expect(read()).toEqual([true, false, false]);
+  expect(thread().unread_count).toBe(2);
+
+  // Sent, before the refusal was known.
+  mark(look().map((message) => ({ ...message, refused: 0 })));
+  expect(read()).toEqual([true, false, true]);
+  const refusal = look();
+  store.settle(d.uuid, { status: "bounced", detail: "permanent" });
+  mark(refusal);
+  expect(read()).toEqual([true, false, true]);
+  mark([]);
+  expect(store.unread(0).unread).toBe(1);
+  mark(look());
+  expect(read()).toEqual([true, true, true]);
+  expect(store.unread(0).unread).toBe(0);
+});

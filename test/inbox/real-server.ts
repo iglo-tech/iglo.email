@@ -12,7 +12,9 @@ import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { must } from "@/invariant";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 import { mail } from "@/test/inbox/mail";
-import { wired } from "@/test/inbox/wired";
+import { read, wired } from "@/test/inbox/wired";
+import type { Mailbox } from "@/inbox/types";
+import { projectDirectory } from "@/projects/layout";
 import type { Slug } from "@/test/inbox/wired";
 import { asBody } from "@/test/read-body";
 
@@ -90,6 +92,41 @@ next_attempt_at,received_at,created_at,updated_at) VALUES(?,'example-mail',?,?,'
     db.close();
   },
   settings: (values: Record<string, unknown>) => f.settings(values),
+  /** One connection to the mail server, which answers nothing about mail to these people. */
+  stick: async ({ to, connections = 1 }: { to: Array<string>; connections?: number }) => {
+    const { data } = await read<{ smtp: Array<Record<string, unknown>> }>(
+      await f.call("GET", "/api/instance/settings"),
+    );
+    await f.settings({ smtp: [{ ...data.smtp[0], password: "", max_conns: connections }] });
+    f.endpoint.hold = (people) => people.some((address) => to.includes(address));
+  },
+  held: () => f.sink.heldOpen(),
+  release: () => f.sink.release(),
+  unread: () => f.instance.inboxes().reduce((sum, inbox) => sum + inbox.unread(0).unread, 0),
+  /** Sends a message past the app, as another person or a campaign does. */
+  sendTo: async ({ to }: { to: string }) => {
+    const [box] = (await f.app<Array<Mailbox>>("main", "GET", "/mailboxes")).data;
+    const { data } = await f.draft("main", must(box, "mailbox"), {
+      to: [{ name: "", address: to }],
+      subject: "Someone else's",
+    });
+    void f.send("main", data.uuid);
+  },
+  /** The status of our messages with this subject. */
+  statusOf: async ({ subject }: { subject: string }) => {
+    const db = new Database(join(projectDirectory(f.dataDir, "main"), "iglo-email.db"), {
+      readonly: true,
+    });
+    const rows = db
+      .query<{ status: string }, [string]>(
+        "SELECT status FROM inbox_messages WHERE direction='outbound' AND subject=?",
+      )
+      .all(subject);
+    db.close();
+    return rows.map(({ status }) => status);
+  },
+  /** Moves the server's clock on. */
+  pass: ({ seconds }: { seconds: number }) => f.clock.advance(seconds * 1000),
 };
 
 const control = Bun.serve({

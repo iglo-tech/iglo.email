@@ -437,7 +437,20 @@ test("threads are listed, changed and deleted; mailboxes with mail need a clear 
   const gone = await f.app("main", "DELETE", `/mailboxes/${box.uuid}?delete_mail=true`);
   expect([gone.status, gone.text]).toEqual([204, ""]);
   expect((await f.app("main", "GET", `/threads/${uuids[0]}`)).status).toBe(404);
-  for (const body of [{ uuids: "x" }, { uuids: [], read: true }, { uuids, folder: "sent" }, [1]]) {
+  const seen = { uuid: uuids[0], status: "received", refused: 0 };
+  for (const body of [
+    { uuids: "x" },
+    { uuids: [], read: true },
+    { uuids, folder: "sent" },
+    [1],
+    { uuids, seen: [seen] },
+    { uuids, read: false, seen: [seen] },
+    { uuids, read: true, seen: "x" },
+    { uuids, read: true, seen: [uuids[0]] },
+    { uuids, read: true, seen: [{ ...seen, status: "read" }] },
+    { uuids, read: true, seen: [{ ...seen, refused: -1 }] },
+    { uuids, read: true, seen: [{ ...seen, refused: "0" }] },
+  ]) {
     expect((await f.app("main", "PATCH", "/threads", body)).status).toBe(400);
   }
   for (const bad of ["view=all", "limit=0", "limit=101", "limit=x", "before=x"]) {

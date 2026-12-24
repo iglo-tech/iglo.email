@@ -62,6 +62,7 @@ export async function read<T>(response: Response): Promise<Answer<T>> {
  * open fixture has, and any other address fails, also when no fixture is open.
  */
 let sesPort: number | undefined;
+let keepsSocketLimit = false;
 type Connect = (...args: Array<unknown>) => Socket;
 const real: Connect = asBody(Socket.prototype.connect);
 const guarded: Connect = function guarded(this: Socket, ...args) {
@@ -69,6 +70,10 @@ const guarded: Connect = function guarded(this: Socket, ...args) {
   const target = asBody<{ host?: string; port?: number }>(list[0]);
   if (target.host === SES_HOST && sesPort) {
     list[0] = { ...target, host: "127.0.0.1", port: sesPort };
+    if (!keepsSocketLimit) {
+      // The SMTP client drops a silent connection after 30 s of real time. Here only the clock ends one.
+      this.setTimeout = () => this;
+    }
   } else if (!["127.0.0.1", "::1", "localhost"].includes(target.host ?? "")) {
     process.nextTick(() => this.destroy(new Error(`Tests never connect to ${target.host}`)));
     return this;
@@ -84,13 +89,23 @@ const hosts: Record<Slug, string> = { main: PRIMARY, other: OTHER };
 export interface Endpoint {
   reply?: (message: Captured) => string | null;
   reject?: (to: string) => boolean | string;
-  hold?: () => boolean;
+  hold?: (to: Array<string>) => boolean;
+  ignore?: (verb: string, to: Array<string>) => boolean;
   answer?: (verb: string) => string | undefined;
 }
 
-/** `alone` leaves the instance with its first project, as most have it. */
+/**
+ * `alone` leaves the instance with its first project, as most have it. `socketLimit` keeps the SMTP
+ * client's own limit on a silent connection, which runs in real time.
+ */
 export async function wired(
-  options: { dataDir?: string; clock?: TestClock; alone?: boolean; forBrowser?: boolean } = {},
+  options: {
+    dataDir?: string;
+    clock?: TestClock;
+    alone?: boolean;
+    forBrowser?: boolean;
+    socketLimit?: boolean;
+  } = {},
 ) {
   const clock = options.clock ?? new TestClock();
   const endpoint: Endpoint = {};
@@ -98,11 +113,13 @@ export async function wired(
   const sink = await startSink({
     clock,
     reject: (to) => endpoint.reject?.(to) ?? false,
-    hold: () => endpoint.hold?.() ?? false,
+    hold: (to) => endpoint.hold?.(to) ?? false,
+    ignore: (verb, to) => endpoint.ignore?.(verb, to) ?? false,
     answer: (verb) => endpoint.answer?.(verb),
     reply: (message) => (endpoint.reply ? endpoint.reply(message) : `250 Ok ${sesId((sent += 1))}`),
   });
   sesPort = sink.port;
+  keepsSocketLimit = !!options.socketLimit;
   let life: LifecycleFixture;
   try {
     life = await openLifecycle(clock, {
@@ -151,6 +168,8 @@ export async function wired(
           password: "",
           tls_type: "none",
           email_headers: [{ "X-SES-CONFIGURATION-SET": "events" }],
+          // For the greeting, in real time too.
+          wait_timeout: "10m",
         },
       ],
       "bounce.enabled": true,
