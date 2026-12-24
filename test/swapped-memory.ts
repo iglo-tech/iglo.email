@@ -70,8 +70,7 @@ export function expectSwapped(peaks: string, limit: number): void {
 
 /**
  * What `run` answers for a child that moves `size` MiB to swap and then ends normally with `output`:
- * without a limit in its way, and with `limit` MiB, which its resident memory never reaches. The
- * child waits until this process's timers have run, so a slow host cannot let it slip through.
+ * without a limit in its way, and with `limit` MiB, which its resident memory never reaches.
  */
 export async function swappedChild<T>(
   directory: string,
@@ -94,8 +93,10 @@ export async function swappedChild<T>(
       ended = true;
     });
     await untilProgress(() => ended || existsSync(taken), { label: `memory of the ${name} child` });
-    await Bun.sleep(100);
-    writeFileSync(go, "");
+    // The limited child is left as it is: only the limit ends it, and without one it hangs.
+    if (name === "free") {
+      writeFileSync(go, "");
+    }
     const result = await whileProgress(answer, { label: `the ${name} child` });
     expectSwapped(peaks, options.limit);
     return result;
