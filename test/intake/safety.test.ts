@@ -115,8 +115,8 @@ test("the outstanding count covers fresh leases, queued deliveries and cleanup w
   expect(await check()).toContain("1 outstanding");
   f.s3.errors.clear();
   f.clock.advance(2 * minute);
-  await f.wait(() => !f.s3.has("c"));
-  expect(await check()).toContain("0 outstanding");
+  await f.wait(async () => (await check()).includes("0 outstanding"));
+  expect(f.s3.has("c")).toBe(false);
 });
 
 test("disabled intake exposes only the preflight check, and one GET reads one byte", async () => {

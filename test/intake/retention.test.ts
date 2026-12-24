@@ -3,6 +3,7 @@ import { copyFileSync, readdirSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { projectDirectory, INSTANCE_DATABASE, PROJECT_DATABASE } from "@/projects/layout";
+import type { WaitingMessage } from "@/inbox/types";
 import { placeRestoreHold } from "@/settings/hold";
 import { fixture, minute, message, other, team, unknown, unrouted } from "@/test/intake/fixture";
 import { PRIMARY, deleteProject } from "@/test/projects/lifecycle-fixture";
@@ -642,26 +643,24 @@ test("late signed Bcc cannot deliver a substituted object", async () => {
   f.clock.advance(6 * minute);
   await count(1);
   f.s3.put("replaced", message("different"));
+  const alpha = f.live.instance.inboxes().find((p) => p.slug === "alpha")!;
   expect(await f.notify("replaced", [team, other])).toBe(200);
-  await f.wait(async () =>
-    (await (await f.call("GET", "/api/instance/inbox/waiting")).text()).includes("replaced"),
-  );
-  expect(
-    f.live.instance
-      .inboxes()
-      .find((p) => p.slug === "alpha")!
-      .unread(0).unread,
-  ).toBe(0);
+  // The swept message is already old enough for Late mail before the second read.
+  await f.wait(async () => {
+    const { data } = await readJson<{ data: Array<WaitingMessage> }>(
+      await f.call("GET", "/api/instance/inbox/waiting"),
+    );
+    return (
+      alpha.unread(0).unread > 0 ||
+      data.some((m) => m.ses_id === "replaced" && m.reason === "Retrying")
+    );
+  });
+  expect(alpha.unread(0).unread).toBe(0);
   expect(f.s3.has("replaced")).toBe(true);
   f.s3.put("replaced", message("replaced"));
   f.clock.advance(2 * minute);
   await count(1);
-  expect(
-    f.live.instance
-      .inboxes()
-      .find((p) => p.slug === "alpha")!
-      .unread(0).unread,
-  ).toBe(1);
+  expect(alpha.unread(0).unread).toBe(1);
 });
 
 for (const manual of [true, false]) {
