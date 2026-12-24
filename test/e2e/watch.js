@@ -21,6 +21,21 @@ export async function productTimer(name, ms, work) {
   return result;
 }
 
+/** How many parts each test has finished, and the one it is in. */
+const parts = new WeakMap();
+
+/**
+ * One of many like parts of a test, such as a screen of all screens. Once `work` is done, which includes its
+ * checks, the counts start anew; one that hangs is named.
+ */
+export async function part(name, work) {
+  const info = test.info();
+  const done = parts.get(info)?.done ?? 0;
+  parts.set(info, { name, done });
+  await work();
+  parts.set(info, { name: "", done: done + 1 });
+}
+
 export const test = base.extend({
   /** Idle and CPU time a whole test may use, apart from the timers it names. */
   idleMs: [20_000, { option: true }],
@@ -38,9 +53,17 @@ export const test = base.extend({
         progress: () => {
           const timer = timers.get(info);
           const left = timer ? Math.ceil(timer.until - performance.now()) : 0;
-          return left > 0 ? left : (timer?.name ?? "");
+          const waiting = left > 0 ? left : (timer?.name ?? "");
+          const done = parts.get(info)?.done;
+          return done ? `${done} parts done${waiting && `, ${waiting}`}` : waiting;
         },
-        describe: () => (timers.has(info) ? `${timers.get(info).ms} ms were expected` : ""),
+        describe: () =>
+          [
+            timers.has(info) && `${timers.get(info).ms} ms were expected`,
+            parts.get(info)?.name && `in ${parts.get(info).name}`,
+          ]
+            .filter(Boolean)
+            .join("; "),
         onStall: (message) => {
           reasons.add(message);
           // Ends the step that waits now, so the report shows where.

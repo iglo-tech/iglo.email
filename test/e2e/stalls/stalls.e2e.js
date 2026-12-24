@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { expect } from "@playwright/test";
-import { test } from "../watch.js";
+import { part, test } from "../watch.js";
 
 test.use({ idleMs: 3000, cpuMs: 4000 });
 
@@ -61,6 +61,20 @@ test("an endless loop in the server", async ({ page }) => {
     await page.goto(`http://127.0.0.1:${port}/`); // stalls here
   } finally {
     server.kill("SIGKILL");
+  }
+});
+
+test("a hang in the middle part", async ({ page }) => {
+  await page.setContent(PAGE);
+  await part("the first", () => page.waitForTimeout(2000));
+  await part("the second", () => expect(page.getByText("Never")).toBeVisible()); // stalls here
+  await part("the third", () => page.waitForTimeout(2000));
+});
+
+test("parts that are idle for longer than one may be", async ({ page }) => {
+  await page.setContent(PAGE);
+  for (const name of ["one", "two", "three"]) {
+    await part(name, () => page.waitForTimeout(2000));
   }
 });
 
