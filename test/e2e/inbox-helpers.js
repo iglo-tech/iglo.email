@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { expect } from "@playwright/test";
+import { isLoopbackOnly } from "../loopback-only.ts";
 import { noteLostNetwork, test as base } from "./watch.js";
 
 const root = new URL("../..", import.meta.url).pathname;
@@ -11,11 +12,15 @@ const root = new URL("../..", import.meta.url).pathname;
 export const PHONE = { width: 390, height: 844 };
 
 /**
- * Says whether the browser is online as a spec wants it. With nothing but loopback, as in run.ts's
- * network, Chromium says offline for good although it reaches the server, and has no switch for it.
- * Requests are let through or not by `setOffline` itself.
+ * Corrects `navigator.onLine` where Chromium gets it wrong, and does nothing elsewhere. With nothing but
+ * loopback, as in run.ts's network, it says offline for good although it reaches the server, sends
+ * no events, and has no switch for it. So there the page is told what `setOffline` tells Chromium,
+ * with the same events; `setOffline` itself still decides whether requests get through.
  */
 export async function sayOnline(context) {
+  if (!isLoopbackOnly()) {
+    return;
+  }
   await context.addInitScript(() => {
     let isOnline = true;
     Object.defineProperty(Navigator.prototype, "onLine", { get: () => isOnline });
