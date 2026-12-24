@@ -14,7 +14,7 @@ let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture();
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 test("an insert failure returns 500, fetch failures leave S3 intact, a missing key and a broken row cannot stop delivery", async () => {
   f.s3.put("one");

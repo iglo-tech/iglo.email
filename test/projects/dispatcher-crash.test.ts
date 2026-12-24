@@ -1,8 +1,8 @@
 // B141 (14-projects sections 7, 14 invariant 3, and 15, D155): at-most-once survives the dispatcher.
 // The compiled executable with 20 projects, each with 30 due marketing rows, sends at rate 1/s. The
 // process is stopped mid-wait, by a real SIGKILL or SIGTERM, and started again. What the stopped
-// process had claimed is unknown and never sent again, and with the rate lifted every other row is
-// sent, once.
+// process had claimed is unknown and never sent again, and with the rate lifted no other row is lost
+// or sent twice.
 //
 // The moment of the stop is fixed by the sink, not by time. The product has one connection then, and
 // the signal goes out in the turn in which the sink takes a message on it without answering. So that
@@ -19,12 +19,11 @@
 // without the hold, and with the sessions it was set up with, so a test pays for its own sends,
 // stop and restart only.
 //
-// No wait here has a time limit (test/progress.ts). The product has its own, and a slow host can make
-// it give up on a message. The sink never ends a conversation or refuses one, so that takes the
-// shortest of them, a mail server silent for 30 s. Triggers in the databases note when each row
-// changed: one that ended unsent that long after its claim is excused, and any sooner is a failure.
-// Whether the connection was lost says nothing. A loss that a slow host could hide here has no such
-// excuse in dispatcher-horizon.test.ts, where the client has no limit.
+// No wait here has a time limit (test/progress.ts), but the product has, on the real clock: on a slow
+// host or with a slow mail server it can give up on a message, and on others with it. So this file
+// asks only for what holds at any speed. A row that ends `failed` or `unknown` after the restart is
+// allowed, whatever the reason: that nothing is lost without one is in dispatcher-horizon.test.ts
+// and dispatcher-volume.test.ts, on a clock that stands still.
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cp } from "node:fs/promises";
@@ -57,11 +56,6 @@ const RATE = 1;
  * product, where it ends as `failed` after 60 s, so a slow sink only takes longer.
  */
 const CONNECTIONS = 200;
-/**
- * What the product waits at least for a mail server before it leaves a message unsent, less a second
- * as its timers and the notes of the rows are on different clocks.
- */
-const PATIENCE_MS = 29_000;
 /** Idle time in a wait for a send: the product gives a silent mail server 60 s before it gives up. */
 const SEND_IDLE_MS = 80_000;
 /** Answered before the sink holds one: few, as the held one has 60 s from its slot. */
@@ -173,10 +167,9 @@ beforeAll(async () => {
     await step("the setup", setUp(first.port));
     // Copied only once it has stopped cleanly: its database is whole on disk.
     expect(await stop(first)).toBe(0);
-    inEveryProject(template, (db) => {
-      releaseRestoreHold(db, must(holdRecord(db), "a hold"), new Date().toISOString());
-      noteChanges(db);
-    });
+    inEveryProject(template, (db) =>
+      releaseRestoreHold(db, must(holdRecord(db), "a hold"), new Date().toISOString()),
+    );
   } finally {
     first.child.kill("SIGKILL");
   }
@@ -332,43 +325,17 @@ async function stoppedWith(dataDir: string, status: string) {
     .sort();
 }
 
-/** From here on the database notes each change of a send's status, whoever makes it, and when. */
-function noteChanges(db: Database) {
-  db.run("CREATE TABLE test_changes (to_email TEXT, status TEXT, error TEXT, at INTEGER)");
-  db.run(`CREATE TRIGGER test_note_change AFTER UPDATE OF status ON sends
-    WHEN NEW.status <> OLD.status BEGIN
-      INSERT INTO test_changes
-      VALUES (NEW.to_email, NEW.status, NEW.error, CAST(unixepoch('subsec') * 1000 AS INTEGER));
-    END`);
-}
-
-/** What the notes in the databases of a stopped process say of the messages left unsent. */
-function leftUnsent(dataDir: string) {
-  /** Claimed by a process that was gone at the next start. */
-  const interrupted: Array<string> = [];
-  /** Given up by the process that had claimed them, after it had waited as long as it does. */
-  const gaveUp: Array<string> = [];
-  inEveryProject(dataDir, (db) => {
-    const claimed = new Map<string, number>();
-    const changes = db
-      .query<{ to_email: string; status: string; error: string | null; at: number }, []>(
-        "SELECT * FROM test_changes ORDER BY rowid",
+/** The recipients recovery found claimed by a process that was gone, in a stopped process's databases. */
+const interruptedIn = (dataDir: string) =>
+  inEveryProject(dataDir, (db) =>
+    db
+      .query<{ to_email: string }, []>(
+        "SELECT to_email FROM sends WHERE status = 'unknown' AND error = 'interrupted'",
       )
-      .all();
-    for (const { to_email, status, error, at } of changes) {
-      if (status === "sending") {
-        claimed.set(to_email, at);
-      } else if (status === "unknown" && error === "interrupted") {
-        interrupted.push(to_email);
-      } else if (status === "unknown" || status === "failed") {
-        if (at - (claimed.get(to_email) ?? at) >= PATIENCE_MS) {
-          gaveUp.push(to_email);
-        }
-      }
-    }
-  });
-  return { interrupted: interrupted.sort(), gaveUp };
-}
+      .all(),
+  )
+    .flatMap((found) => found.map((row) => row.to_email))
+    .sort();
 
 /** Once the sink has read everything a stopped process sent it. */
 const drained = () => untilProgress(() => sink.open() === 0, { label: "the sink to finish" });
@@ -407,6 +374,7 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   }
   await drained();
   const unanswered = sink.release().map((message) => message.to[0] ?? "");
+  const restarted = sink.messages.length;
   const stopped = {
     sending: await stoppedWith(dataDir, "sending"),
     unknown: await stoppedWith(dataDir, "unknown"),
@@ -436,9 +404,10 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     return {
       unanswered,
       stopped,
-      ...leftUnsent(dataDir),
+      interrupted: interruptedIn(dataDir),
       final,
       received: sink.messages.slice(before).map((m) => m.to[0] ?? ""),
+      receivedLater: sink.messages.slice(restarted).map((m) => m.to[0] ?? ""),
     };
   } finally {
     second.child.kill("SIGKILL");
@@ -446,52 +415,54 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
 }
 
 type Result = Awaited<ReturnType<typeof stopMidWait>>;
-/** `lost` stay unknown, and every other row is sent unless given up; none is received twice. */
-function expectSentOnce(lost: Array<string>, { gaveUp, final, received }: Result) {
+/** What holds at any speed. `lost` was claimed when the process stopped. */
+function expectNoneLostOrRepeated(lost: Array<string>, result: Result) {
+  const { final, received, receivedLater } = result;
+  const ended = (status: string) =>
+    final.filter((row) => row.status === status).map((row) => row.to_email);
   expect(final.map((row) => row.to_email).sort()).toEqual(
     hosts.flatMap((_, p) => emails(p)).sort(),
   );
-  const status = new Map(final.map((row) => [row.to_email, row.status]));
-  expect(lost.filter((email) => status.get(email) !== "unknown")).toEqual([]);
-  const excused = new Set([...lost, ...gaveUp]);
-  expect(final.filter((row) => row.status !== "sent" && !excused.has(row.to_email))).toEqual([]);
+  expect(ended("sent").length + ended("unknown").length + ended("failed").length).toBe(
+    final.length,
+  );
   const times = new Map<string, number>();
   for (const email of received) {
     times.set(email, (times.get(email) ?? 0) + 1);
   }
   expect([...times].filter(([, count]) => count > 1)).toEqual([]);
-  expect(final.filter((row) => row.status === "sent" && !times.has(row.to_email))).toEqual([]);
+  expect(ended("sent").filter((email) => !times.has(email))).toEqual([]);
+  // It is proven not to have been accepted.
+  expect(ended("failed").filter((email) => times.has(email))).toEqual([]);
+  expect(lost.filter((email) => !ended("unknown").includes(email))).toEqual([]);
+  expect(lost.filter((email) => receivedLater.includes(email))).toEqual([]);
 }
 
 test(
-  "SIGKILL mid-wait: what the process had claimed is unknown and never sent again; the rest is sent once",
+  "SIGKILL mid-wait: exactly what the process had claimed is unknown and never sent again; the rest is not lost or sent twice",
   async () => {
     const result = await stopMidWait("SIGKILL", "kill");
-    const { unanswered, stopped, interrupted, gaveUp } = result;
+    const { unanswered, stopped, interrupted } = result;
     expect(unanswered).toHaveLength(1);
     expect(stopped.sending).toContain(unanswered[0]!);
-    expect(stopped.unknown.filter((email) => !gaveUp.includes(email))).toEqual([]);
     expect(stopped.queued.length).toBeGreaterThan(0);
     expect(interrupted).toEqual(stopped.sending);
-    expectSentOnce(stopped.sending, result);
+    expectNoneLostOrRepeated([...stopped.sending, ...stopped.unknown], result);
   },
   LAST_RESORT_MS,
 );
 
 test(
-  "SIGTERM mid-wait: only the message that never got its answer is unknown; the rest is sent once",
+  "SIGTERM mid-wait: nothing stays claimed, and the message that never got its answer is unknown and never sent again; the rest is not lost or sent twice",
   async () => {
     const result = await stopMidWait("SIGTERM", "term");
-    const { unanswered, stopped, interrupted, gaveUp } = result;
+    const { unanswered, stopped, interrupted } = result;
     expect(unanswered).toHaveLength(1);
     expect(stopped.sending).toEqual([]);
     expect(stopped.unknown).toContain(unanswered[0]!);
-    expect(
-      stopped.unknown.filter((email) => !unanswered.includes(email) && !gaveUp.includes(email)),
-    ).toEqual([]);
     expect(stopped.queued.length).toBeGreaterThan(0);
     expect(interrupted).toEqual([]);
-    expectSentOnce(unanswered, result);
+    expectNoneLostOrRepeated(stopped.unknown, result);
   },
   LAST_RESORT_MS,
 );

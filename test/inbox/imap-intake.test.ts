@@ -25,7 +25,7 @@ beforeEach(async () => {
 afterEach(async () => {
   opened.splice(0).forEach((it) => it.close());
   rmSync(root, { recursive: true, force: true });
-  await f.close();
+  await f?.close();
 });
 
 const copy = (encoding: string, body: string) =>

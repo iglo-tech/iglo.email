@@ -9,7 +9,7 @@ let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture();
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 const unread = (slug: string) =>
   f.live.instance
@@ -38,13 +38,21 @@ test("a new alias at startup does not resurrect a copy deleted from the mailbox 
   expect(await f.list()).toEqual([]);
 });
 
+const digest = (address: string) => Bun.SHA256.hash(address, "hex");
+
 test("a mailbox saved between the first lookup and the unrouted commit gets its copy", async () => {
+  // The mailbox gets its address as main commits the first copy, which is after that lookup.
+  const saved = "saved@example.org";
+  const main = f.project();
+  main.saveMailbox({ address: saved });
+  main.db.exec(`CREATE TRIGGER save_mailbox AFTER INSERT ON inbox_messages BEGIN
+    UPDATE inbox_mailboxes SET address='${unknown}' WHERE address='${saved}';
+    UPDATE inbox_addresses SET address='${unknown}' WHERE address='${saved}';
+    UPDATE inbox_address_changes SET digest='${digest(unknown)}' WHERE digest='${digest(saved)}';
+  END`);
+  main.db.close();
   f.s3.put("race");
   expect(await f.notify("race", [unknown, team, other])).toBe(200);
-  await f.wait(() => unread("main") === 1);
-  const main = f.project();
-  main.saveMailbox({ address: unknown });
-  main.db.close();
   await f.wait(() => !f.s3.has("race"));
   expect(unread("main")).toBe(2);
   expect(unread("alpha")).toBe(1);

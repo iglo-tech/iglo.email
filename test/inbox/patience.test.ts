@@ -2,6 +2,7 @@
 // its answer. Bun cuts a connection that is silent for 10 s unless the server asked for longer; Bun
 // 1.5.0 spares requests with a body, which a send and a saved draft are.
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -32,15 +33,39 @@ const timed = async <T>(work: Promise<T>) => {
   return { answer, ms: performance.now() - start };
 };
 
-/** Everything the server says to one request before the connection ends. */
-async function raw(port: number, message: string) {
+/** Everything the server says to one request before the connection ends. `written` runs once the whole request is on its way. */
+async function raw(port: number, message: string, written = () => {}) {
   const socket = connect(port, PRIMARY);
-  socket.write(message);
+  socket.write(message, written);
   const chunks: Array<Uint8Array> = [];
   for await (const chunk of socket) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString();
+}
+
+const post = (path: string, session: { cookie: string; csrf: string }, body: string) =>
+  [
+    `POST ${INBOX}${path} HTTP/1.1`,
+    `Host: ${PRIMARY}`,
+    `Cookie: ${session.cookie}`,
+    `X-CSRF-Token: ${session.csrf}`,
+    "Content-Type: application/json",
+    `Content-Length: ${Buffer.byteLength(body)}`,
+    "Connection: close",
+    "",
+    body,
+  ].join("\r\n");
+/** Whether the kernel still holds something for either side of a connection to `port`. */
+function inTransit(port: number) {
+  const end = `:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  return readFileSync("/proc/net/tcp", "utf-8")
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .some(
+      ([, local = "", remote = "", , queues]) =>
+        (local.endsWith(end) || remote.endsWith(end)) && queues !== "00000000:00000000",
+    );
 }
 
 test("the executable answers all who wait behind messages that take as long as they may", async () => {
@@ -64,17 +89,22 @@ test("the executable answers all who wait behind messages that take as long as t
   const { data: draft } = await call<Draft>("POST", "/drafts", draftOf(box));
   const html = hostileShapes(1_900_000).find(({ name }) => name === "many attributes")?.html;
   // Each takes a place for its whole 4 s, two at a time.
+  let written = 0;
+  const request = post("/drafts", client.credentials(), JSON.stringify({ ...draftOf(box), html }));
   const hostile = Array.from({ length: 8 }, () =>
-    call("POST", "/drafts", { ...draftOf(box), html }),
+    watch.named("a hostile draft", () => raw(port, request, () => written++)),
   );
-  // They are in line first.
-  await Bun.sleep(1500);
+  // They are in line first: the server has read them all, and answered something since.
+  await watch.until("the hostile drafts to arrive", () => written === 8 && !inTransit(port));
+  await call("GET", "/mailboxes");
   const [page, quote, saved] = await Promise.all([
     timed(call("GET", `/messages/${draft.uuid}/document`)),
     timed(call<{ html: string }>("GET", `/messages/${draft.uuid}/quote`)),
     timed(call<Draft>("POST", "/drafts", { ...draftOf(box), html: "<p>Late</p>" })),
   ]);
-  expect((await Promise.all(hostile)).map(({ status }) => status)).toEqual(hostile.map(() => 422));
+  expect((await Promise.all(hostile)).map((answer) => answer.slice(9, 12))).toEqual(
+    hostile.map(() => "422"),
+  );
   for (const { ms } of [page, quote, saved]) {
     expect(ms).toBeGreaterThan(LONG);
   }
@@ -89,23 +119,9 @@ test("a send whose mail server takes its time is answered with what became of it
   const { data: draft } = await f.draft("main", box);
   f.endpoint.hold = () => true;
   // Over a socket of its own: fetch hides a cut by asking again.
-  const body = JSON.stringify(seenOf(draft));
-  const sending = timed(
-    raw(
-      f.port,
-      [
-        `POST ${INBOX}/drafts/${draft.uuid}/send HTTP/1.1`,
-        `Host: ${PRIMARY}`,
-        `Cookie: ${f.operator.cookie}`,
-        `X-CSRF-Token: ${f.operator.csrf}`,
-        "Content-Type: application/json",
-        `Content-Length: ${body.length}`,
-        "Connection: close",
-        "",
-        body,
-      ].join("\r\n"),
-    ),
-  );
+  const request = post(`/drafts/${draft.uuid}/send`, f.operator, JSON.stringify(seenOf(draft)));
+  const sending = timed(raw(f.port, request));
+  await watch.until("the mail server to have it", () => f.sink.heldOpen() === 1);
   await Bun.sleep(LONG + 500);
   f.sink.release();
   const { answer, ms } = await watch.named("the send", () => sending);
@@ -143,6 +159,7 @@ test("a connection check is answered when S3 takes its time", async () => {
   watch.cleanup("the close", () => f.close());
   f.s3.errors.set("list", "stall");
   const checking = timed(f.call("POST", "/api/instance/inbox/check"));
+  await watch.until("S3 to have it", () => f.s3.calls.includes("list"));
   await Bun.sleep(LONG + 500);
   f.s3.errors.clear();
   f.s3.release("list");

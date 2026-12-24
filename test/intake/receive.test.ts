@@ -24,7 +24,7 @@ let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture(false);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 test("off and restore hold consume nothing, an unclaimed host accepts only signed notices for the saved topic, bucket and prefix", async () => {
   f.s3.put("one");
