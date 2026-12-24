@@ -89,19 +89,21 @@ let answers = 0;
  * The server closes a connection that stays silent for 10 s, so a request this process had no CPU to
  * send fails. It is asked again then, and each `ask` can be: a repeated one changes nothing.
  */
-async function answered<T>(what: string, ask: () => Promise<T>): Promise<T> {
+async function answered<T>(what: string, ask: (isRepeated: boolean) => Promise<T>): Promise<T> {
   asking.add(what);
   try {
+    let isRepeated = false;
     let result: { value: T } | undefined;
     while (!result) {
       const asked = performance.now();
       try {
-        result = { value: await ask() };
+        result = { value: await ask(isRepeated) };
       } catch (error) {
         const isCut = error instanceof Error && "code" in error && error.code === "ECONNRESET";
         if (!isCut || performance.now() - asked < IDLE_SECONDS * 1000) {
           throw error;
         }
+        isRepeated = true;
       }
     }
     return result.value;
@@ -263,16 +265,16 @@ async function call<T>(
   host: string,
   path: string,
   body?: unknown,
-  /** Answered when an earlier try got through: what it asked for is there. */
+  /** The answer to a repeated request when the first got through: what it asked for is there. */
   existing = 200,
 ) {
-  return answered(`${path} on ${host}`, async () => {
+  return answered(`${path} on ${host}`, async (isRepeated) => {
     const response = await request(port, host, path, {
       method: body === undefined ? "GET" : "POST",
       headers: sessionHeaders(must(sessions.get(host), `session on ${host}`)),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    if (response.status !== 200 && response.status !== existing) {
+    if (response.status !== 200 && !(isRepeated && response.status === existing)) {
       throw new Error(`${response.status} ${await response.text()}`);
     }
     return (await readJson<{ data: T }>(response)).data;
@@ -394,6 +396,8 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   let first: Running | undefined;
   /** Accepted without an answer since the process was last frozen. */
   let held: Array<string> = [];
+  /** Accepted without an answer, and given up by the product before it was frozen. */
+  const skipped: Array<string> = [];
   try {
     hold = (to) => {
       if (!first || messages() < before + ANSWERED) {
@@ -418,9 +422,8 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
       const claimed = (await rowsIn(dataDir))("sending");
       isMidWait = held.some((email) => claimed.includes(email));
       if (!isMidWait) {
-        // The product gave up on it before it was frozen.
         held = [];
-        sink.release();
+        skipped.push(...sink.release().flatMap((message) => message.to));
         child.kill("SIGCONT");
       }
     }
@@ -430,11 +433,12 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     if (signal === "SIGTERM") {
       expect(code).toBe(0);
     }
+    // What the sink reads only now gets no answer either.
+    await drained();
   } finally {
     hold = () => false;
     first?.child.kill("SIGKILL");
   }
-  await drained();
   const unanswered = sink.release().map((message) => message.to[0] ?? "");
   const restarted = sink.messages.length;
   const rowsAtStop = await rowsIn(dataDir);
@@ -442,6 +446,8 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     sending: rowsAtStop("sending"),
     unknown: rowsAtStop("unknown"),
     queued: rowsAtStop("queued"),
+    sent: rowsAtStop("sent"),
+    failed: rowsAtStop("failed"),
   };
 
   // Started again: recovery settles every row that was claimed when the process stopped.
@@ -465,6 +471,7 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     expect(await stop(second)).toBe(0);
     await drained();
     return {
+      skipped,
       unanswered,
       stopped,
       interrupted: interruptedIn(dataDir),
@@ -480,7 +487,7 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
 type Result = Awaited<ReturnType<typeof stopMidWait>>;
 /** What holds at any speed. `lost` was claimed when the process stopped. */
 function expectNoneLostOrRepeated(lost: Array<string>, result: Result) {
-  const { final, received, receivedLater } = result;
+  const { final, received, receivedLater, skipped, stopped } = result;
   const ended = (status: string) =>
     final.filter((row) => row.status === status).map((row) => row.to_email);
   expect(final.map((row) => row.to_email).sort()).toEqual(
@@ -497,6 +504,13 @@ function expectNoneLostOrRepeated(lost: Array<string>, result: Result) {
   expect(ended("sent").filter((email) => !times.has(email))).toEqual([]);
   // It is proven not to have been accepted.
   expect(ended("failed").filter((email) => times.has(email))).toEqual([]);
+  // The stop comes only after a message the product had not given up on. The others never got an
+  // answer either, so they had ended as unknown by then.
+  expect(skipped.filter((email) => !stopped.unknown.includes(email))).toEqual([]);
+  // What had ended by the stop stays as it was.
+  for (const status of ["sent", "failed", "unknown"] as const) {
+    expect(stopped[status].filter((email) => !ended(status).includes(email))).toEqual([]);
+  }
   expect(lost.filter((email) => !ended("unknown").includes(email))).toEqual([]);
   expect(lost.filter((email) => receivedLater.includes(email))).toEqual([]);
 }
