@@ -1,8 +1,9 @@
 // Waits that do not depend on how fast the host is. A wait fails when nothing the test can see has
 // moved while its processes were either idle (they hang) or computing (they spin). Time in which one
 // of them waits for a CPU, the disk or a swapped-out page counts as neither, so a slow host only
-// takes longer. "Its processes" are this one and all below it, and those of `pids` with all below
-// them. A test's own time limit is then only the last resort, and stays far away.
+// takes longer. Where pages are read in between, idle time counts for a quarter. "Its processes" are
+// this one and all below it, and those of `pids` with all below them. A test's own time limit is then
+// only the last resort, and stays far away.
 //
 // Two things a caller must know. Its own polling counts as CPU time, so it pauses between two looks:
 // one that does not turns `cpuMs` into a clock that runs while the others wait for the disk.
@@ -105,6 +106,13 @@ function ownMs(): number {
 /** Time since the host started, in ms: the clock of `Usage.started`. */
 const hostMs = () => Number(text("/proc/uptime").split(" ")[0]) * 1000;
 
+/**
+ * Idle time in an interval in which a process waited for a page counts as this part of it. A look
+ * finds a wait that lasts (D), and between two looks there can be many short ones; but a hang beside
+ * something that reads a page now and then must still be told, after 80 s instead of 20.
+ */
+const PAGING_SHARE = 1 / 4;
+
 /** Counts the idle and the CPU time of the watched processes from one `sample` to the next. */
 function createMeter(pids: () => ReadonlyArray<number>, sampleMs: number) {
   /** The last look at every process seen, by pid and start. */
@@ -153,7 +161,8 @@ function createMeter(pids: () => ReadonlyArray<number>, sampleMs: number) {
     now.processes.forEach((usage) => seen.set(key(usage), usage));
     // A timer that comes late was held up by this process's own work or its own disk.
     const elapsed = Math.min(now.at - last.at, sampleMs);
-    const idle = now.busy || faults > 0 ? 0 : Math.max(0, elapsed - (now.own - last.own));
+    const share = faults > 0 ? PAGING_SHARE : 1;
+    const idle = now.busy ? 0 : share * Math.max(0, elapsed - (now.own - last.own));
     last = now;
     return { idle, cpu: own + Math.max(0, children - ended) };
   };

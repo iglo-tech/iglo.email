@@ -1,4 +1,6 @@
 // The shared wait on processes that hang, spin and only wait for their turn.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   childrenOf,
@@ -206,4 +208,41 @@ test("the CPU time of a child counts once, also after it has ended", async () =>
   // Twice would be 6 s. Starting and watching add a little to the 3 s.
   expect(cpu).toBeGreaterThan(2500);
   expect(cpu).toBeLessThan(5000);
+});
+
+test("a hang beside a process that keeps reading a page from the disk is told, only later", async () => {
+  // On a disk: the page of a file in memory has nowhere to go without swap.
+  const directory = mkdtempSync("/var/tmp/iglo-paging-");
+  const file = join(directory, "page");
+  writeFileSync(file, new Uint8Array(4096));
+  const pager = start(
+    process.execPath,
+    "-e",
+    `const libc = require("bun:ffi").dlopen("libc.so.6", {
+      mmap: { args: ["u64", "u64", "i32", "i32", "i32", "i64"], returns: "ptr" },
+      madvise: { args: ["ptr", "u64", "i32"], returns: "i32" },
+      fsync: { args: ["i32"], returns: "i32" },
+    }).symbols;
+    const fd = require("node:fs").openSync(${JSON.stringify(file)}, "r+");
+    libc.fsync(fd);
+    const [READ, PRIVATE, MADV_PAGEOUT] = [1, 2, 21];
+    const at = libc.mmap(0, 4096, READ, PRIVATE, fd, 0);
+    setInterval(() => {
+      require("bun:ffi").read.u8(at, 0);
+      libc.madvise(at, 4096, MADV_PAGEOUT);
+    }, 20);`,
+  );
+  const faults = () =>
+    Number(readFileSync(`/proc/${pager.pid}/stat`, "utf-8").split(") ")[1]?.split(" ")[9]);
+  try {
+    const started = faults();
+    await untilProgress(() => faults() >= started + 20, { label: "pages read", progress: faults });
+    const [from, at] = [faults(), performance.now()];
+    const hung = whileProgress(new Promise(() => {}), { label: "beside", idleMs: 1000 });
+    expect(await failureOf(hung)).toContain("beside: hangs");
+    expect(faults()).toBeGreaterThan(from + 20);
+    expect(performance.now() - at).toBeGreaterThan(3000);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
