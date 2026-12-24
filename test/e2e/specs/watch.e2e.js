@@ -26,17 +26,21 @@ test("each way of standing still ends the test at its step, and a slow one goes 
     );
   });
   const reports = output.split(/^ {2}\d+\) /m).slice(1);
-  for (const [title, how] of [
+  for (const [title, how, where = "waiting at"] of [
     ["a silent server", "hangs"],
     ["an element that never comes", "hangs"],
+    ["a value that never changes", "hangs", "waiting at"],
+    ["a promise that nothing keeps", "hangs", "waiting after"],
     ["an endless loop in the page", "spins"],
     ["an endless loop in the server", "spins"],
   ]) {
     const report = reports.find((text) => text.includes(`› ${title}`));
     expect(report, `${title}\n${output}`).toContain(`${how}, no progress in`);
-    expect(report, title).toContain(`> ${stallOf(title)} |`);
+    const lines = output.split("\n");
+    const line = lines.findIndex((text) => text.includes(`› ${title} (`));
+    expect(lines[line + 1], title).toContain(`${where} ${spec}:${stallOf(title)} (`);
     expect(report, title).toContain("trace.zip");
   }
-  expect(output).toContain("4 failed");
+  expect(output).toContain("6 failed");
   expect(output).toContain("1 passed");
 });

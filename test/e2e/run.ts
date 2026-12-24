@@ -149,7 +149,7 @@ async function playwright(
       "test",
       "--config",
       "test/e2e/playwright.config.js",
-      "--reporter=list,json",
+      "--reporter=list,json,test/e2e/pending.js",
       "--output",
       resolve(results, name),
       ...args,

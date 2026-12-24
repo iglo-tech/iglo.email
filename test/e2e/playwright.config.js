@@ -13,7 +13,7 @@ export default defineConfig({
   // Neither decides a test: test/e2e/watch.js ends one that hangs or spins. This is the last resort.
   timeout: 600_000,
   expect: { timeout: 0 },
-  reporter: "list",
+  reporter: [["list"], [new URL("pending.js", import.meta.url).pathname]],
   use: {
     baseURL: process.env.E2E_ORIGIN,
     // A failure keeps the DOM snapshots, network and console; the screencast frames are left out,

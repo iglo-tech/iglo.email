@@ -26,6 +26,16 @@ test("an element that never comes", async ({ page }) => {
   await expect(page.getByText("Never")).toBeVisible(); // stalls here
 });
 
+test("a value that never changes", async ({ page }) => {
+  await page.setContent(PAGE);
+  await expect.poll(() => page.title()).toBe("Never"); // stalls here
+});
+
+test("a promise that nothing keeps", async ({ page }) => {
+  await page.setContent(PAGE); // stalls here
+  await Promise.withResolvers().promise;
+});
+
 test("an endless loop in the page", async ({ page }) => {
   await page.setContent(PAGE);
   await page.evaluate(() => {
