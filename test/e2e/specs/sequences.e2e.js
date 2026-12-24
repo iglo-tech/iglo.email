@@ -178,9 +178,13 @@ test("the editor saves what it shows, keeps what it hides and shows a refusal", 
   // A condition that is not JSON stops in the page; one the API refuses shows its message.
   const editor = page.locator(".step-card .cm-content").first();
   await editor.fill("{ not json");
+  // The check of what was typed comes later, and its message moves the button.
+  const check = page.getByTestId("condition-error").first();
+  await expect(check).toContainText("not valid JSON");
   await page.getByTestId("btn-save").click();
   await expect(page.getByTestId("error")).toContainText("not valid JSON");
   await editor.fill('{"attr": "plan", "op": "nope", "value": 1}');
+  await expect(check).toContainText("op");
   await page.getByTestId("btn-save").click();
   await expect(page.getByTestId("error")).toContainText("steps.0.condition");
 
@@ -219,6 +223,7 @@ test("live enrollments are named before a save, and a viewer without SQL is refu
   await logout(page);
   await login(page, user.username, "e2e-user-password", `/admin/sequences/${seq.id}`);
   await page.locator(".step-card .cm-content").first().fill('{"sql": "subscribers.id > 0"}');
+  await expect(page.getByTestId("condition-error")).toContainText("permission denied");
   await page.getByTestId("btn-save").click();
   await confirm(page);
   await expect(page.getByTestId("error")).toContainText("condition");
