@@ -1,6 +1,7 @@
 // What the adapted specs and the agent-browser check run against: dist/iglo.email on a generated
 // data directory, the loopback SMTP sink, and a second instance that never gets an administrator.
 import { resolve } from "node:path";
+import { childrenOf } from "@/test/cpu-time";
 import { withProduction } from "@/test/contract/owned";
 import { apiClient, startMailbox, startProduction } from "@/test/worked-example/harness";
 import type { Mailbox } from "@/test/worked-example/harness";
@@ -12,11 +13,14 @@ export interface Stack {
   dataDir: string;
   blankOrigin: string;
   mailbox: Mailbox;
+  /** Its two servers, whose work a spec waits for. */
+  pids: ReadonlyArray<number>;
   /** The server's recent stderr, which carries what needs attention (for a diagnosis). */
   errors: () => string;
 }
 
 export async function withStack(run: (stack: Stack) => Promise<number>): Promise<number> {
+  const others = new Set(childrenOf(process.pid));
   const production = await startProduction();
   const mailbox = await startMailbox();
   try {
@@ -50,6 +54,7 @@ export async function withStack(run: (stack: Stack) => Promise<number>): Promise
           dataDir: production.dataDir,
           blankOrigin,
           mailbox,
+          pids: childrenOf(process.pid).filter((pid) => !others.has(pid)),
           errors: production.errors,
         }),
       undefined,

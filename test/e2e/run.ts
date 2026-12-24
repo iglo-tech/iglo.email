@@ -160,6 +160,7 @@ async function playwright(
         ...process.env,
         E2E_ORIGIN: stack.origin,
         E2E_DATA_DIR: stack.dataDir,
+        E2E_PIDS: stack.pids.join(","),
         E2E_BLANK_ORIGIN: stack.blankOrigin,
         E2E_MAIL: `http://127.0.0.1:${mailPort}`,
         E2E_ADMIN_USER: admin.user,
