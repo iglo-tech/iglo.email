@@ -240,6 +240,7 @@ for (let seed = 1; seed <= 12; seed++) {
     /** The original is gone while a mailbox that should have a copy has none: at the last check. */
     let bothGone = false;
     let gaveUp = false;
+    let isDone = false;
     const put = () => f.s3.put("notice", original, 80);
     const release = () => {
       const store = f.project("alpha");
@@ -287,7 +288,8 @@ for (let seed = 1; seed <= 12; seed++) {
       // Only an action changes what is gone, so what the product found when it gave up is what was
       // gone at this check or the last.
       const before = bothGone;
-      bothGone = !f.s3.has("notice") && (!main.length || ((!signed || both) && !peer.length));
+      const lacksCopy = !main.length || ((!signed || both) && !peer.length);
+      bothGone = !f.s3.has("notice") && lacksCopy;
       const gives = intakeHas(
         "state='failed' AND error LIKE 'The original is missing from S3 and a mailbox copy%'",
       );
@@ -295,6 +297,13 @@ for (let seed = 1; seed <= 12; seed++) {
         expect(before || bothGone).toBe(true);
       }
       gaveUp = gives;
+      // Only a restore takes a copy away, and it checks before and after with the product stopped. So
+      // a message that is done since the last check has every copy now.
+      const finished = intakeHas("state='done'");
+      if (finished && !isDone) {
+        expect(lacksCopy).toBe(false);
+      }
+      isDone = finished;
       expect(main.length).toBeLessThanOrEqual(1);
       expect(peer.length).toBeLessThanOrEqual(1);
       if (signed && !both) {
@@ -324,14 +333,18 @@ for (let seed = 1; seed <= 12; seed++) {
           break;
         case "restore instance":
           await f.restart(() => {
+            check();
             copyFileSync(instance, join(root, INSTANCE_DATABASE));
             signed = false;
+            check();
           });
           break;
         case "restore project":
-          await f.restart(() =>
-            copyFileSync(project, join(projectDirectory(root, rolledBack), PROJECT_DATABASE)),
-          );
+          await f.restart(() => {
+            check();
+            copyFileSync(project, join(projectDirectory(root, rolledBack), PROJECT_DATABASE));
+            check();
+          });
           break;
         case "repair":
           expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
@@ -352,6 +365,7 @@ for (let seed = 1; seed <= 12; seed++) {
     await f.set("s3_keep_days", 0);
     // The product may have given up while the original and a mailbox's copy were both gone, and says
     // what to do. The original is back, so that is all that is left.
+    await f.settled();
     check();
     if (gaveUp) {
       expect(
@@ -360,9 +374,10 @@ for (let seed = 1; seed <= 12; seed++) {
       expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
     }
     await f.settled();
+    check();
     // When the product had found the original gone and every copy there, it was done with it. It
     // takes the one that came back for a new object only once it has forgotten that, after 90 days.
-    f.clock.advance(intakeHas("state='done'") ? 91 * day : 80 * minute);
+    f.clock.advance(isDone ? 91 * day : 80 * minute);
     await f.wait(() => !f.s3.has("notice"));
     check();
     expect(removals.length).toBeGreaterThan(0);
