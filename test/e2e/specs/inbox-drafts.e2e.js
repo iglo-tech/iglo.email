@@ -17,6 +17,7 @@ import {
   test,
   withMethod,
 } from "../inbox-helpers.js";
+import { productTimer } from "../watch.js";
 
 test("a draft survives a reload and waits in Drafts", async ({ page }) => {
   const panel = await startMessage(page, "Half written");
@@ -1012,7 +1013,7 @@ test("a busy server is asked again, and a refused text stays on the device", asy
   await page.keyboard.type("Busy ");
   await expect(panel.getByTestId("save-state")).toHaveText("Couldn't save. Trying again…");
   await answerWith(429, 0);
-  await expect(panel.getByTestId("save-state")).toHaveText("Draft saved");
+  await productTimer("the draft's next try to save", 10_000, () => saved(panel));
   expect((await outbound(server, "Hard to clean"))[0].html).toContain("Busy");
 
   await answerWith(422, 99);
