@@ -159,6 +159,13 @@ test("only the message's own frame sets its height", async ({ page }) => {
 
 const words = (page) => page.frameLocator("iframe").getByText("Five papers").first();
 const again = (page) => page.getByRole("button", { name: "Try again" });
+/** Whether the focus is on the message, and not lost to the page. */
+const isAtMessage = (page) =>
+  page.evaluate(
+    () =>
+      document.activeElement.contains(document.querySelector("iframe")) &&
+      document.activeElement !== document.body,
+  );
 test.describe("a message that hasn't loaded", () => {
   const MISSING = "This message may not have loaded.";
   const isDocument = /\/document(\?|$)/;
@@ -219,10 +226,25 @@ test.describe("a message that hasn't loaded", () => {
     await openInbox(page, "/acme/t/acme-newsletter");
     await slow.isAsked;
     await page.clock.runFor(8000);
-    await expect(page.getByText(MISSING)).toBeVisible();
+    await again(page).focus();
     slow.release();
     await expect(words(page)).toBeVisible();
     await expect(page.getByText(MISSING)).toHaveCount(0);
+    // The button went with the notice, and the keyboard stays at the message.
+    expect(await isAtMessage(page)).toBe(true);
+  });
+
+  test("a late message leaves the keyboard where it is", async ({ page }) => {
+    const slow = await hold(page, isDocument);
+    await openInbox(page, "/acme/t/acme-newsletter");
+    await slow.isAsked;
+    await page.clock.runFor(8000);
+    await expect(again(page)).toBeVisible();
+    const archive = conversation(page).getByRole("button", { name: "Archive" });
+    await archive.focus();
+    slow.release();
+    await expect(page.getByText(MISSING)).toHaveCount(0);
+    await expect(archive).toBeFocused();
   });
 
   test("trying again keeps the place and the keyboard, and can fail again", async ({ page }) => {
@@ -241,13 +263,7 @@ test.describe("a message that hasn't loaded", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByText(MISSING)).toHaveCount(0);
     expect(await top()).toBe(before);
-    expect(
-      await page.evaluate(
-        () =>
-          document.activeElement.contains(document.querySelector("iframe")) &&
-          document.activeElement !== document.body,
-      ),
-    ).toBe(true);
+    expect(await isAtMessage(page)).toBe(true);
     await page.clock.runFor(8000);
     await expect(page.getByText(MISSING)).toBeVisible();
     expect(await top()).toBe(before);

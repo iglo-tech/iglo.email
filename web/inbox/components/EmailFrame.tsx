@@ -48,6 +48,7 @@ export function EmailFrame({
 }) {
   const place = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
+  const status = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [isMissing, setMissing] = useState(false);
   const [height, setHeight] = useState<number | null>(null);
@@ -60,6 +61,10 @@ export function EmailFrame({
           ? frameHeight(event.data)
           : null;
       if (next !== null) {
+        // The button goes away, as after a click on it.
+        if (status.current?.contains(document.activeElement)) {
+          place.current?.focus({ preventScroll: true });
+        }
         setHeight(next);
         setMissing(false);
         setBlank(isBlankFrame(event.data));
@@ -91,7 +96,7 @@ export function EmailFrame({
       tabIndex={-1}
       className={`relative outline-none ${height === null ? "min-h-24" : ""}`}
     >
-      <div role="status">
+      <div ref={status} role="status">
         {isMissing && (
           <Notice>
             <span className="min-w-0 flex-1 self-center">This message may not have loaded.</span>
