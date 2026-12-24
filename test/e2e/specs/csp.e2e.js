@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { generateRuntimeFunction } from "@alpinejs/csp/src/parser.js";
 import { expect } from "@playwright/test";
 import { api, ORIGIN, test, unique, signIn } from "../helpers.js";
+import { part } from "../watch.js";
 
 // Loads each address as a classic script on an admin page, as injected markup would.
 const asScript = (page, paths) =>
@@ -120,17 +121,22 @@ test("every screen works under the policy", async ({ page }) => {
     "/admin/settings/maintenance",
   ];
   for (const path of paths) {
-    const response = await page.goto(path);
-    expect(response.headers()["content-security-policy"], path).toContain("script-src 'self'");
-    await page.waitForFunction(() => window.Alpine && document.body._x_dataStack);
-    await page.waitForLoadState("networkidle");
-    for (const [name, value] of await page.evaluate(directives)) {
-      if (name === "x-ref" || !value) {
-        continue;
+    await part(path, async () => {
+      const response = await page.goto(path);
+      expect(response.headers()["content-security-policy"], path).toContain("script-src 'self'");
+      await page.waitForFunction(() => window.Alpine && document.body._x_dataStack);
+      await page.waitForLoadState("networkidle");
+      for (const [name, value] of await page.evaluate(directives)) {
+        if (name === "x-ref" || !value) {
+          continue;
+        }
+        const expression = name === "x-for" ? value.replace(/^.*?\s(?:in|of)\s/, "") : value;
+        expect(
+          () => generateRuntimeFunction(expression),
+          `${path} ${name}="${value}"`,
+        ).not.toThrow();
       }
-      const expression = name === "x-for" ? value.replace(/^.*?\s(?:in|of)\s/, "") : value;
-      expect(() => generateRuntimeFunction(expression), `${path} ${name}="${value}"`).not.toThrow();
-    }
+    });
   }
 
   // The frames: a preview's <style> survives the inherited policy, and the media picker opens.

@@ -31,6 +31,7 @@ test("each way of standing still ends the test at its step, and a slow one goes 
     ["an element that never comes", "hangs"],
     ["a value that never changes", "hangs", "waiting at"],
     ["a promise that nothing keeps", "hangs", "waiting after"],
+    ["a hang in the middle part", "hangs"],
     ["an endless loop in the page", "spins"],
     ["an endless loop in the server", "spins"],
   ]) {
@@ -41,6 +42,7 @@ test("each way of standing still ends the test at its step, and a slow one goes 
     expect(lines[line + 1], title).toContain(`${where} ${spec}:${stallOf(title)} (`);
     expect(report, title).toContain("trace.zip");
   }
-  expect(output).toContain("6 failed");
-  expect(output).toContain("1 passed");
+  expect(output).toContain("(1 parts done; in the second)");
+  expect(output).toContain("7 failed");
+  expect(output).toContain("2 passed");
 });
