@@ -16,6 +16,8 @@ export default defineConfig({
   reporter: [["list"], [new URL("pending.js", import.meta.url).pathname]],
   use: {
     baseURL: process.env.E2E_ORIGIN,
+    // Playwright scrolls an element that is still moving, and a menu fixed to its button moves away with the page.
+    contextOptions: { reducedMotion: "reduce" },
     // A failure keeps the DOM snapshots, network and console; the screencast frames are left out,
     // since recording them cost a quarter of the CPU of a run (the failure screenshot stays).
     trace: { mode: "retain-on-failure", screenshots: false, snapshots: true },
