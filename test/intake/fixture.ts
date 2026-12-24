@@ -11,6 +11,7 @@ import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle
 import { request } from "@/test/projects/fixture";
 import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
 import { waitWall } from "@/test/wait";
 
 export const inbound = "/webhooks/service/ses/inbound";
@@ -302,14 +303,31 @@ export async function fixture(enabled = true) {
   };
   const list = async () =>
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
-  const wait = (done: () => boolean | Promise<boolean>) =>
-    waitWall(done, {
+  const wait = async (done: () => boolean | Promise<boolean>) => {
+    let over = false;
+    // It polls without a pause, so a hang too is found by the CPU time that takes.
+    const polling = waitWall(() => over || done(), {
       // Release the loops’ zero-delay yields without timing out child processes during real I/O.
       step: 0,
       advance: (ms) => clock.advance(ms),
-      wallMs: 10_000,
-      describe: () => s3.calls.join(", "),
+      wallMs: LAST_RESORT_MS,
+      limit: Number.POSITIVE_INFINITY,
     });
+    try {
+      await whileProgress(polling, {
+        label: "the intake",
+        // An operation that is only repeated is no progress.
+        progress: () => `${new Set(s3.calls).size} S3 operations, ${s3.objects.size} objects left`,
+        describe: () => s3.calls.slice(-20).join(", "),
+      });
+    } catch (error) {
+      // The product ends a parser that hangs, and the test's cleanup does not wait for it.
+      clock.advance(minute);
+      throw error;
+    } finally {
+      over = true;
+    }
+  };
   const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);
   return {
     clock,

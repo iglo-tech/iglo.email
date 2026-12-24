@@ -1,5 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { fixture, message, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
+
+// What hangs or spins is ended by the fixture's wait.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
@@ -171,11 +175,7 @@ test("quoted senders, comments and ambiguous results cannot supply a passing ver
     80,
   );
   await f.restart();
-  let remaining = f.s3.objects.size;
-  while (remaining > 0) {
-    await f.wait(() => f.s3.objects.size < remaining);
-    remaining = f.s3.objects.size;
-  }
+  await f.wait(() => f.s3.objects.size === 0);
   const main = f.project();
   expect(main.threads({ view: "spam" }).threads.map((t) => t.subject)).toEqual(["Private spoof"]);
   expect(
@@ -507,4 +507,4 @@ test("a real parser limit keeps the swept object until the signed envelope arriv
   await f.wait(() => !f.s3.has("incomplete"));
   expect(unread("main")).toBe(1);
   expect(unread("alpha")).toBe(1);
-}, 30_000);
+});
