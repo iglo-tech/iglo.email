@@ -227,8 +227,8 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
       }
     }
     const sent = this.db
-      .query<{ status: string; to_json: string }, [bigint]>(
-        `SELECT status,to_json FROM inbox_messages WHERE thread_id=? AND direction='outbound' AND status!='draft' ORDER BY message_at DESC,id DESC LIMIT 1`,
+      .query<{ status: string; to_json: string; refused_json: string }, [bigint]>(
+        `SELECT status,to_json,refused_json FROM inbox_messages WHERE thread_id=? AND direction='outbound' AND status!='draft' ORDER BY message_at DESC,id DESC LIMIT 1`,
       )
       .get(id);
     const latest = this.db
@@ -240,6 +240,9 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
       this.db.run("DELETE FROM inbox_threads WHERE id=?", [id]);
       return;
     }
+    const refused = sent?.status === "sent" && sent.refused_json !== "[]" ? "refused" : null;
+    const problem =
+      sent && ["unknown", "failed", "bounced"].includes(sent.status) ? sent.status : refused;
     this.db.run(
       `UPDATE inbox_threads SET (message_count,unread_count,has_attachments)=(
  SELECT count(*),coalesce(sum(1-is_read),0),coalesce(max(EXISTS(SELECT 1 FROM inbox_attachments WHERE message_id=m.id AND disposition!='embedded')),0)
@@ -250,7 +253,7 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
         JSON.stringify(participants),
         sent ? JSON.stringify(addresses(sent.to_json).slice(0, 10)) : "[]",
         !!sent,
-        sent && ["unknown", "failed", "bounced"].includes(sent.status) ? sent.status : null,
+        problem,
         latest.snippet,
         latest.message_at,
         now,

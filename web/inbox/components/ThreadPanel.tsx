@@ -125,22 +125,28 @@ function Toolbar({ row }: { readonly row: ProjectThread }) {
   );
 }
 
-/** Marks an open conversation read once per new message, and only while someone can see it. */
-function useMarkRead(row: ProjectThread, newest: string | undefined): void {
+/**
+ * Marks an open conversation read once per message that turns unread, and only while someone can
+ * see it. A message that wasn't sent turns unread too, also when a newer one came in meanwhile.
+ */
+function useMarkRead(row: ProjectThread, messages: ReadonlyArray<Message>): void {
   const { markOpened } = useThreadActions();
-  const done = useRef("");
-  const isUnread = row.unread_count > 0;
+  const done = useRef(new Set<string>());
+  const unread = messages
+    .flatMap((message) => (message.is_read ? [] : `${message.uuid} ${message.status}`))
+    .join();
   useEffect(() => {
     const mark = () => {
-      if (isUnread && newest && done.current !== newest && document.visibilityState === "visible") {
-        done.current = newest;
+      const fresh = unread.split(",").filter((key) => key && !done.current.has(key));
+      if (fresh.length > 0 && document.visibilityState === "visible") {
+        fresh.forEach((key) => done.current.add(key));
         void markOpened(row);
       }
     };
     mark();
     document.addEventListener("visibilitychange", mark);
     return () => document.removeEventListener("visibilitychange", mark);
-  }, [isUnread, newest]);
+  }, [unread]);
 }
 
 interface Run {
@@ -174,7 +180,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
   const { messages } = thread;
   const row: ProjectThread = { ...thread, project: slug };
   const newest = newestMessage(messages);
-  useMarkRead(row, newest?.uuid);
+  useMarkRead(row, messages);
 
   // What was here when the conversation opened; a message that arrives later opens by itself.
   const [initial] = useState(() => ({

@@ -279,7 +279,12 @@ const threadSummary = {
   has_attachments: boolean,
   last_message_at: time,
   draft_uuid: nullable(uuid),
-  send_problem: { type: ["string", "null"], enum: ["failed", "unknown", "bounced", null] },
+  send_problem: {
+    type: ["string", "null"],
+    enum: ["failed", "unknown", "bounced", "refused", null],
+    description:
+      "What is wrong with the newest sent message. `refused`: it was sent, but the mail server turned down some of its recipients.",
+  },
 };
 const draftFields = {
   mailbox: uuid,

@@ -84,7 +84,8 @@ const hosts: Record<Slug, string> = { main: PRIMARY, other: OTHER };
 export interface Endpoint {
   reply?: (message: Captured) => string | null;
   reject?: (to: string) => boolean | string;
-  hold?: () => boolean;
+  hold?: (to: Array<string>) => boolean;
+  ignore?: (verb: string, to: Array<string>) => boolean;
   answer?: (verb: string) => string | undefined;
 }
 
@@ -98,7 +99,8 @@ export async function wired(
   const sink = await startSink({
     clock,
     reject: (to) => endpoint.reject?.(to) ?? false,
-    hold: () => endpoint.hold?.() ?? false,
+    hold: (to) => endpoint.hold?.(to) ?? false,
+    ignore: (verb, to) => endpoint.ignore?.(verb, to) ?? false,
     answer: (verb) => endpoint.answer?.(verb),
     reply: (message) => (endpoint.reply ? endpoint.reply(message) : `250 Ok ${sesId((sent += 1))}`),
   });

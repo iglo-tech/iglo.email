@@ -206,9 +206,10 @@ export class InboxStore {
     writeTransaction(this.db, () => {
       const now = this.now();
       for (const row of this.all<{ thread_id: bigint }>(
-        "UPDATE inbox_messages SET status='unknown',updated_at=? WHERE status='sending' RETURNING thread_id",
+        "UPDATE inbox_messages SET status='unknown',is_read=0,updated_at=? WHERE status='sending' RETURNING thread_id",
         now,
       )) {
+        this.threading.move(this.threading.get(row.thread_id), "inbox", now);
         this.threading.refresh(row.thread_id, now);
       }
       this.db.run(
@@ -1543,7 +1544,6 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       const order = ["sending", "unknown", "failed", "sent", "bounced"];
       const advance = order.indexOf(outcome.status) > order.indexOf(row.status);
       const status = advance ? outcome.status : row.status;
-      const bounce = advance && status === "bounced";
       const noted = ["sent", "bounced"].includes(row.status) ? row.status_detail : "";
       const detail = outcome.notes
         ? [...new Set([...noted.split("\n"), ...outcome.notes.map(plain)])]
@@ -1562,6 +1562,8 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         }
       }
       const refusals = JSON.stringify(recipients);
+      const firstRefusals = row.refused_json === "[]" && recipients.length > 0;
+      const trouble = status === "sent" ? firstRefusals : advance;
       const sesId = row.ses_id || messageId(outcome.sesId);
       const visible = row.sent_message_id
         ? row.rfc_message_id
@@ -1579,7 +1581,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       }
       this.db.run(
         `UPDATE inbox_messages SET status=?,status_detail=?,refused_json=?,rfc_message_id=?,sent_message_id=?,ses_id=?,updated_at=?,is_read=? WHERE id=?`,
-        [status, detail, refusals, visible, local, sesId, now, bounce ? 0 : row.is_read, row.id],
+        [status, detail, refusals, visible, local, sesId, now, trouble ? 0 : row.is_read, row.id],
       );
       if (replaced) {
         this.db.run(
@@ -1589,7 +1591,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         );
       }
       let t = this.threading.get(row.thread_id);
-      if (bounce) {
+      if (trouble) {
         t = this.threading.move(t, "inbox", now);
       }
       if (replaced || sesId !== row.ses_id) {

@@ -104,8 +104,11 @@ export interface ThreadSummary {
    * `last_message_at` are its own.
    */
   readonly draft_uuid: string | null;
-  /** The state of the thread's newest sent message when it needs attention. */
-  readonly send_problem: "failed" | "unknown" | "bounced" | null;
+  /**
+   * What is wrong with the thread's newest sent message. `refused`: it was sent, but the mail
+   * server turned down some of its recipients.
+   */
+  readonly send_problem: "failed" | "unknown" | "bounced" | "refused" | null;
 }
 
 export interface Thread extends ThreadSummary {

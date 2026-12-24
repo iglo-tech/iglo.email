@@ -412,6 +412,99 @@ test("an accepted send can learn its SES id later, then bounce and return to the
     unread_count: 1,
   });
 });
+const begin = async (d: Draft, id: string) =>
+  store.beginSend(d.uuid, { revision: d.revision, attachments: [] }, id, raw(id));
+const refusal = { address: "a@example.com", reason: "550 no such user" };
+for (const [what, outcome, problem] of [
+  ["wasn't sent", { status: "failed", detail: "refused" }, "failed"],
+  ["may not have been sent", { status: "unknown" }, "unknown"],
+  ["wasn't sent to everyone", { status: "sent", refused: [refusal] }, "refused"],
+] as const) {
+  test(`a new message that ${what} comes to the inbox as unread, once`, async () => {
+    const d = await draft();
+    await begin(d, "trouble@example.com");
+    expect(store.thread(d.thread_uuid)).toMatchObject({ folder: "archive", unread_count: 0 });
+    store.settle(d.uuid, outcome);
+    expect(store.threads({ view: "inbox" }).threads).toMatchObject([
+      { uuid: d.thread_uuid, unread_count: 1, send_problem: problem },
+    ]);
+
+    store.patch({ uuids: [d.thread_uuid], folder: "archive", read: true });
+    store.settle(d.uuid, outcome);
+    // A notice that knows less, or adds a line, is no new trouble either.
+    store.settle(d.uuid, { status: "unknown" });
+    expect(store.thread(d.thread_uuid)).toMatchObject({
+      folder: "archive",
+      unread_count: 0,
+      send_problem: problem,
+    });
+  });
+}
+test("a message that went out stays where it is, and one confirmed later loses its label", async () => {
+  const [plain, late] = [await draft(), await draft()];
+  await begin(plain, "plain@example.com");
+  store.settle(plain.uuid, { status: "sent" });
+  expect(store.thread(plain.thread_uuid)).toMatchObject({
+    folder: "archive",
+    unread_count: 0,
+    send_problem: null,
+  });
+  await begin(late, "late@example.com");
+  store.settle(late.uuid, { status: "unknown" });
+  store.settle(late.uuid, { status: "sent", notes: ["a@example.com: a temporary problem"] });
+  expect(store.thread(late.thread_uuid)).toMatchObject({ folder: "inbox", send_problem: null });
+  store.patch({ uuids: [late.thread_uuid], folder: "archive", read: true });
+  store.settle(late.uuid, { status: "sent" });
+  expect(store.thread(late.thread_uuid)).toMatchObject({ folder: "archive", unread_count: 0 });
+});
+test("refusals the inbox already told of don't come back, and those SES's notice overtook still come", async () => {
+  const [told, overtaken] = [await draft(), await draft()];
+  await begin(told, "told@example.com");
+  store.settle(told.uuid, { status: "unknown", refused: [refusal] });
+  expect(store.thread(told.thread_uuid)).toMatchObject({ folder: "inbox", unread_count: 1 });
+  store.patch({ uuids: [told.thread_uuid], folder: "archive", read: true });
+  store.settle(told.uuid, { status: "sent" });
+  expect(store.thread(told.thread_uuid)).toMatchObject({
+    folder: "archive",
+    unread_count: 0,
+    send_problem: "refused",
+  });
+
+  await begin(overtaken, "overtaken@example.com");
+  store.settle(overtaken.uuid, { status: "sent" });
+  store.settle(overtaken.uuid, { status: "sent", refused: [refusal] });
+  expect(store.thread(overtaken.thread_uuid)).toMatchObject({
+    folder: "inbox",
+    unread_count: 1,
+    send_problem: "refused",
+  });
+});
+test("a restart brings only the messages it interrupted to the inbox, once", async () => {
+  const [before, cut] = [await draft(), await draft()];
+  await begin(before, "before@example.com");
+  store.settle(before.uuid, { status: "failed" });
+  store.patch({ uuids: [before.thread_uuid], folder: "archive", read: true });
+  const question = await receive("question");
+  store.patch({ uuids: [question.thread], folder: "archive", read: true });
+  const answer = await store.createDraft({ ...draftFields(), reply_to_message: question.message });
+  await begin(cut, "cut@example.com");
+  await begin(answer, "answer@example.com");
+  const state = () =>
+    [before.thread_uuid, cut.thread_uuid, question.thread].map((uuid) => {
+      const thread = store.thread(uuid);
+      return [thread?.folder, thread?.send_problem, thread?.messages.map((m) => m.is_read)];
+    });
+  store.recover();
+  expect(state()).toEqual([
+    ["archive", "failed", [true]],
+    ["inbox", "unknown", [false]],
+    ["inbox", "unknown", [true, false]],
+  ]);
+  store.patch({ uuids: [cut.thread_uuid, question.thread], folder: "archive", read: true });
+  const settled = state();
+  store.recover();
+  expect(state()).toEqual(settled);
+});
 test("attachments survive a forward and its replay, independent of the original", async () => {
   const data = raw(
     "attachment",

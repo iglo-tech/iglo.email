@@ -304,7 +304,9 @@ function summarize(project: StoredProject, thread: StoredThread): ThreadSummary 
     send_problem:
       sent?.status === "failed" || sent?.status === "unknown" || sent?.status === "bounced"
         ? sent.status
-        : null,
+        : sent?.status === "sent" && sent.refused.length > 0
+          ? "refused"
+          : null,
   };
 }
 
@@ -1057,6 +1059,11 @@ export function startMockServer(port = 0) {
           message.status = outcome.status;
           message.detail = outcome.detail;
           message.refused = outcome.refused ?? [];
+          const thread = project.threads.get(message.threadUuid);
+          if (thread && (outcome.status !== "sent" || message.refused.length > 0)) {
+            message.read = false;
+            thread.folder = "inbox";
+          }
           message.at = new Date().toISOString();
           for (const item of project.messages.values()) {
             if (item.resendDraft === uuid) {
