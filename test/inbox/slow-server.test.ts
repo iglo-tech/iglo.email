@@ -192,14 +192,23 @@ test("4: behind a campaign on a slow server it fails after 60 s, though the serv
 test("4: at a low send rate it goes before the campaign that waits", async () => {
   const { f, send, campaign } = await slow({ max_conns: 10 }, { "messaging.max_send_rate": 1 });
   try {
-    await campaign(20);
     let result: Message | undefined;
     const second = async () => {
       const before = f.sink.messages.length;
       f.clock.advance(1000);
-      await until(() => f.sink.messages.length > before || !!result);
+      await until(() => {
+        // The product's loops yield through the clock between two batches; no time passes.
+        f.clock.advance(0);
+        return f.sink.messages.length > before || !!result;
+      });
     };
-    while (f.sink.messages.length < 3) {
+    // The first start comes a second after the first message asks for one. A clock that moved before
+    // that would stand still short of it, so this one asks before the campaign, whenever that does.
+    const first = await send("first@example.net");
+    await second();
+    await first.answer;
+    await campaign(20);
+    while (f.sink.messages.length < 4) {
       await second();
     }
     const before = f.sink.messages.length;

@@ -237,6 +237,9 @@ for (let seed = 1; seed <= 12; seed++) {
     const db = f.instanceDb();
     db.run("VACUUM INTO ?", [instance]);
     db.close();
+    /** The original is gone while a mailbox that should have a copy has none: at the last check. */
+    let bothGone = false;
+    let gaveUp = false;
     const put = () => f.s3.put("notice", original, 80);
     const release = () => {
       const store = f.project("alpha");
@@ -269,9 +272,33 @@ for (let seed = 1; seed <= 12; seed++) {
       signed = true;
       allowed = new Set(copies("alpha").map((m) => m.uuid));
     };
+    const hasGivenUp = () => {
+      const store = f.instanceDb();
+      try {
+        return (
+          store
+            .query(
+              `SELECT 1 FROM inbox_intake WHERE state='failed'
+               AND error LIKE 'The original is missing from S3 and a mailbox copy%'`,
+            )
+            .get() !== null
+        );
+      } finally {
+        store.close();
+      }
+    };
     const check = () => {
       const main = copies("main");
       const peer = copies("alpha");
+      // Only an action changes what is gone, so what the product found when it gave up is what was
+      // gone at this check or the last.
+      const before = bothGone;
+      bothGone = !f.s3.has("notice") && (!main.length || ((!signed || both) && !peer.length));
+      const gives = hasGivenUp();
+      if (gives && !gaveUp) {
+        expect(before || bothGone).toBe(true);
+      }
+      gaveUp = gives;
       expect(main.length).toBeLessThanOrEqual(1);
       expect(peer.length).toBeLessThanOrEqual(1);
       if (signed && !both) {
@@ -326,11 +353,13 @@ for (let seed = 1; seed <= 12; seed++) {
     await f.restart(release);
     f.s3.errors.clear();
     await f.set("s3_keep_days", 0);
-    // The product may have looked while the original and a restored mailbox's copy were both gone.
-    // It gives up then and says what to do. The original is back, so that is all that is left.
-    if (
-      await waiting("Restore the original under the same key, then choose Repair mail from S3.")
-    ) {
+    // The product may have given up while the original and a mailbox's copy were both gone, and says
+    // what to do. The original is back, so that is all that is left.
+    check();
+    if (gaveUp) {
+      expect(
+        await waiting("Restore the original under the same key, then choose Repair mail from S3."),
+      ).toBe(true);
       expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
     }
     f.clock.advance(80 * minute);

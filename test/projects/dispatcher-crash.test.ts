@@ -4,17 +4,18 @@
 // process had claimed is unknown and never sent again, and with the rate lifted no other row is lost
 // or sent twice.
 //
-// The moment of the stop is fixed by the sink, not by time. The product has one connection then, and
-// the signal goes out in the turn in which the sink takes a message on it without answering. So that
-// message is accepted, no other conversation is open, and the rows it may lose are known: after
-// SIGKILL those the stopped process had claimed, read from its database before anything recovers
-// them, and after SIGTERM that one message.
+// The moment of the stop is a state, not a time: the sink has accepted a message without answering,
+// and its row is still claimed. Once the sink has one, the process is frozen and its database read.
+// By then the product may have given up on that message, for example because the sink got no CPU for
+// 30 s. Then it goes on, and a later message is taken. Else the frozen process gets the signal, so
+// nothing can change in between. What it may lose is what its database had claimed, read before
+// anything recovers it.
 //
 // How many rows may be claimed at a stop, what an orderly stop does with an answer that still comes,
 // and a queue for few connections are in dispatcher-horizon.test.ts, on a test clock: here a send
 // starts every second, however late this process gets to look.
 //
-// B183: the first start of 20 projects, their lists and their subscribers are set up once, in an
+// B183: the starts of 20 projects, their lists and their subscribers are set up once, in an
 // install that holds its sending and is stopped with its rows queued; each test starts a copy of it
 // without the hold, and with the sessions it was set up with, so a test pays for its own sends,
 // stop and restart only.
@@ -26,7 +27,8 @@
 // and dispatcher-volume.test.ts, on a clock that stands still.
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { cp } from "node:fs/promises";
+import { readdirSync, readFileSync } from "node:fs";
+import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   adminCredentials,
@@ -40,6 +42,7 @@ import {
 import type { Credentials, Session } from "@/test/projects/fixture";
 import { must } from "@/invariant";
 import { PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
+import { IDLE_SECONDS } from "@/server/server";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
 import { childCpuMs } from "@/test/cpu-time";
 import { LAST_RESORT_MS, untilProgress, whileProgress } from "@/test/progress";
@@ -58,7 +61,7 @@ const RATE = 1;
 const CONNECTIONS = 200;
 /** Idle time in a wait for a send: the product gives a silent mail server 60 s before it gives up. */
 const SEND_IDLE_MS = 80_000;
-/** Answered before the sink holds one: few, as the held one has 60 s from its slot. */
+/** Answered before the sink holds one. */
 const ANSWERED = 1;
 const hosts = Array.from({ length: PROJECTS }, (_, i) =>
   i === 0 ? "127.0.0.1" : `p${String(i).padStart(2, "0")}.example.test`,
@@ -69,7 +72,7 @@ let prepared: Awaited<ReturnType<typeof prepareExecutable>>;
 let admin: Credentials;
 let sink: Awaited<ReturnType<typeof startSink>>;
 /** Called with each message the sink has taken: true keeps the answer back, so it is accepted, and the sender does not know. */
-let hold: () => boolean = () => false;
+let hold: (to: Array<string>) => boolean = () => false;
 /** The stopped install every test copies: projects, settings, and in each project its list. */
 let template: string;
 const lists = new Map<string, number>();
@@ -82,10 +85,26 @@ let smtp: Array<Record<string, unknown>>;
 /** The requests not answered yet, by name, and how many have been. */
 const asking = new Set<string>();
 let answers = 0;
+/**
+ * The server closes a connection that stays silent for 10 s, so a request this process had no CPU to
+ * send fails. It is asked again then, and each `ask` can be: a repeated one changes nothing.
+ */
 async function answered<T>(what: string, ask: () => Promise<T>): Promise<T> {
   asking.add(what);
   try {
-    return await ask();
+    let result: { value: T } | undefined;
+    while (!result) {
+      const asked = performance.now();
+      try {
+        result = { value: await ask() };
+      } catch (error) {
+        const isCut = error instanceof Error && "code" in error && error.code === "ECONNRESET";
+        if (!isCut || performance.now() - asked < IDLE_SECONDS * 1000) {
+          throw error;
+        }
+      }
+    }
+    return result.value;
   } catch (error) {
     throw new Error(`${what}: ${String(error)}`, { cause: error });
   } finally {
@@ -112,7 +131,8 @@ async function start(dataDir: string) {
     const answer = async () => {
       const port = await outputOf(child).port;
       named = `port ${port}, no answer yet`;
-      return { port, health: await fetch(`http://127.0.0.1:${port}/health`) };
+      const health = await answered("health", () => fetch(`http://127.0.0.1:${port}/health`));
+      return { port, health };
     };
     const { port, health } = await whileProgress(answer(), {
       label: "the start",
@@ -148,10 +168,21 @@ function stop(running: Running) {
 const emails = (p: number) =>
   Array.from({ length: ROWS }, (_, i) => `crash-${p}-${i}@example.test`);
 
+/** A step of the setup on the template, which then stops cleanly: its databases are whole on disk. */
+async function whileRunning(work: (port: number) => Promise<void>) {
+  const running = await start(template);
+  try {
+    await step("the setup", work(running.port));
+    expect(await stop(running)).toBe(0);
+  } finally {
+    running.child.kill("SIGKILL");
+  }
+}
+
 beforeAll(async () => {
   admin = await adminCredentials();
   prepared = await prepareExecutable();
-  sink = await startSink({ hold: () => hold() });
+  sink = await startSink({ hold: (to) => hold(to) });
   template = join(prepared.directory, "template");
   registerProjects(
     template,
@@ -162,24 +193,22 @@ beforeAll(async () => {
       primary: i === 0,
     })),
   );
-  const first = await start(template);
-  try {
-    await step("the setup", setUp(first.port));
-    // Copied only once it has stopped cleanly: its database is whole on disk.
-    expect(await stop(first)).toBe(0);
-    inEveryProject(template, (db) =>
-      releaseRestoreHold(db, must(holdRecord(db), "a hold"), new Date().toISOString()),
-    );
-  } finally {
-    first.child.kill("SIGKILL");
-  }
+  await whileRunning(setUp);
+  // The queue is there before anything is sent: on a slow disk, writing it would keep the product
+  // from a conversation for longer than the 60 s a message has. The hold is placed and released with
+  // the product stopped, which waits only 5 s for a database that another process is writing.
+  inEveryProject(template, (db) => placeRestoreHold(db, new Date().toISOString()));
+  await whileRunning(queueMarketing);
+  inEveryProject(template, (db) =>
+    releaseRestoreHold(db, must(holdRecord(db), "a hold"), new Date().toISOString()),
+  );
 }, LAST_RESORT_MS);
 afterAll(async () => {
   await sink?.close();
   await prepared?.cleanup();
 });
 
-/** The sink, the rate, and in each project a session, its readers and a due message to each. */
+/** The sink, the rate, and in each project a session and its readers. */
 async function setUp(port: number) {
   const instance = await answered("instance login", () =>
     instanceClient(`http://127.0.0.1:${port}`, admin),
@@ -196,10 +225,6 @@ async function setUp(port: number) {
     sessions.set(host, await answered(`login on ${host}`, () => logIn(port, host, admin)));
   }
   await addReaders(port);
-  // The queue is there before anything is sent: on a slow disk, writing it would keep the product
-  // from a conversation for longer than the 60 s a message has.
-  inEveryProject(template, (db) => placeRestoreHold(db, new Date().toISOString()));
-  await queueMarketing(port);
 }
 
 /** Runs `work` on each project's database in `dataDir`. */
@@ -233,14 +258,21 @@ const set = (port: number, key: string, value: unknown) =>
   });
 
 /** The data a project call under an admin session on its host answers. */
-async function call<T>(port: number, host: string, path: string, body?: unknown) {
+async function call<T>(
+  port: number,
+  host: string,
+  path: string,
+  body?: unknown,
+  /** Answered when an earlier try got through: what it asked for is there. */
+  existing = 200,
+) {
   return answered(`${path} on ${host}`, async () => {
     const response = await request(port, host, path, {
       method: body === undefined ? "GET" : "POST",
       headers: sessionHeaders(must(sessions.get(host), `session on ${host}`)),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    if (response.status !== 200) {
+    if (response.status !== 200 && response.status !== existing) {
       throw new Error(`${response.status} ${await response.text()}`);
     }
     return (await readJson<{ data: T }>(response)).data;
@@ -260,21 +292,24 @@ async function addReaders(port: number) {
       const all = emails(p);
       for (let start = 0; start < ROWS; start += 10) {
         await Promise.all(
-          all.slice(start, start + 10).map(async (email) =>
-            call(port, host, "/api/subscribers", {
-              email,
-              name: "Reader",
-              lists: [list.id],
-              preconfirm_subscriptions: true,
-            }),
-          ),
+          all
+            .slice(start, start + 10)
+            .map(async (email) =>
+              call(
+                port,
+                host,
+                "/api/subscribers",
+                { email, name: "Reader", lists: [list.id], preconfirm_subscriptions: true },
+                409,
+              ),
+            ),
         );
       }
     }),
   );
 }
 
-/** In each project, an async marketing call to each of its readers. */
+/** In each project a due message to each of its readers: an async marketing call. */
 async function queueMarketing(port: number) {
   await Promise.all(
     hosts.map(async (host, p) => {
@@ -291,6 +326,7 @@ async function queueMarketing(port: number) {
           kind: "marketing",
           list_id: lists.get(host),
           async: true,
+          idempotency_key: email,
         });
       }
     }),
@@ -310,19 +346,21 @@ async function rows(port: number) {
 }
 
 /**
- * The recipients with `status` in the database of every project of a stopped process, read from a
- * copy: opening the files themselves would already recover what a kill left in them.
+ * The recipients by status in the databases of a stopped or frozen process, read from a copy:
+ * opening the files themselves would already recover what a kill left in them.
  */
-async function stoppedWith(dataDir: string, status: string) {
+async function rowsIn(dataDir: string) {
   const copy = `${dataDir}-read`;
+  await rm(copy, { recursive: true, force: true });
   await cp(dataDir, copy, { recursive: true });
-  return inEveryProject(copy, (db) =>
-    db
-      .query<{ to_email: string }, [string]>("SELECT to_email FROM sends WHERE status = ?")
-      .all(status),
-  )
-    .flatMap((found) => found.map((row) => row.to_email))
-    .sort();
+  const all = inEveryProject(copy, (db) =>
+    db.query<{ to_email: string; status: string }, []>("SELECT to_email, status FROM sends").all(),
+  ).flat();
+  return (status: string) =>
+    all
+      .filter((row) => row.status === status)
+      .map((row) => row.to_email)
+      .sort();
 }
 
 /** The recipients recovery found claimed by a process that was gone, in a stopped process's databases. */
@@ -340,6 +378,12 @@ const interruptedIn = (dataDir: string) =>
 /** Once the sink has read everything a stopped process sent it. */
 const drained = () => untilProgress(() => sink.open() === 0, { label: "the sink to finish" });
 
+/** Whether every thread of a process has stopped after SIGSTOP. */
+const isFrozen = (pid: number) =>
+  readdirSync(`/proc/${pid}/task`).every((thread) =>
+    /\) T [^)]*$/.test(readFileSync(`/proc/${pid}/task/${thread}/stat`, "utf-8")),
+  );
+
 async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   const dataDir = join(prepared.directory, `data-${tag}`);
   await cp(template, dataDir, { recursive: true });
@@ -348,23 +392,41 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   const before = sink.messages.length;
   const messages = () => sink.messages.length;
   let first: Running | undefined;
-  let signalled = false;
+  /** Accepted without an answer since the process was last frozen. */
+  let held: Array<string> = [];
   try {
-    // Stopped mid-wait: some messages are out, one is accepted, and its row does not say so yet.
-    hold = () => {
-      if (first && !signalled && messages() >= before + ANSWERED) {
-        signalled = true;
-        first.child.kill(signal);
+    hold = (to) => {
+      if (!first || messages() < before + ANSWERED) {
+        return false;
       }
-      return signalled;
+      if (held.length === 0) {
+        first.child.kill("SIGSTOP");
+      }
+      held.push(...to);
+      return true;
     };
-    first = await start(dataDir);
-    await untilProgress(() => signalled, {
-      label: "a message to hold",
-      progress: messages,
-      idleMs: SEND_IDLE_MS,
-    });
-    const code = await exitOf(first, signal);
+    const running = (first = await start(dataDir));
+    const { child } = running;
+    let isMidWait = false;
+    while (!isMidWait) {
+      await untilProgress(() => held.length > 0, {
+        label: "a message to hold",
+        progress: messages,
+        idleMs: SEND_IDLE_MS,
+      });
+      await untilProgress(() => isFrozen(child.pid), { label: "the process to freeze" });
+      const claimed = (await rowsIn(dataDir))("sending");
+      isMidWait = held.some((email) => claimed.includes(email));
+      if (!isMidWait) {
+        // The product gave up on it before it was frozen.
+        held = [];
+        sink.release();
+        child.kill("SIGCONT");
+      }
+    }
+    child.kill(signal);
+    child.kill("SIGCONT");
+    const code = await exitOf(running, signal);
     if (signal === "SIGTERM") {
       expect(code).toBe(0);
     }
@@ -375,10 +437,11 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   await drained();
   const unanswered = sink.release().map((message) => message.to[0] ?? "");
   const restarted = sink.messages.length;
+  const rowsAtStop = await rowsIn(dataDir);
   const stopped = {
-    sending: await stoppedWith(dataDir, "sending"),
-    unknown: await stoppedWith(dataDir, "unknown"),
-    queued: await stoppedWith(dataDir, "queued"),
+    sending: rowsAtStop("sending"),
+    unknown: rowsAtStop("unknown"),
+    queued: rowsAtStop("queued"),
   };
 
   // Started again: recovery settles every row that was claimed when the process stopped.
@@ -443,11 +506,12 @@ test(
   async () => {
     const result = await stopMidWait("SIGKILL", "kill");
     const { unanswered, stopped, interrupted } = result;
-    expect(unanswered).toHaveLength(1);
-    expect(stopped.sending).toContain(unanswered[0]!);
+    expect(unanswered.some((email) => stopped.sending.includes(email))).toBe(true);
+    const lost = [...stopped.sending, ...stopped.unknown];
+    expect(unanswered.filter((email) => !lost.includes(email))).toEqual([]);
     expect(stopped.queued.length).toBeGreaterThan(0);
     expect(interrupted).toEqual(stopped.sending);
-    expectNoneLostOrRepeated([...stopped.sending, ...stopped.unknown], result);
+    expectNoneLostOrRepeated(lost, result);
   },
   LAST_RESORT_MS,
 );
@@ -457,9 +521,9 @@ test(
   async () => {
     const result = await stopMidWait("SIGTERM", "term");
     const { unanswered, stopped, interrupted } = result;
-    expect(unanswered).toHaveLength(1);
+    expect(unanswered).not.toEqual([]);
     expect(stopped.sending).toEqual([]);
-    expect(stopped.unknown).toContain(unanswered[0]!);
+    expect(unanswered.filter((email) => !stopped.unknown.includes(email))).toEqual([]);
     expect(stopped.queued.length).toBeGreaterThan(0);
     expect(interrupted).toEqual([]);
     expectNoneLostOrRepeated(stopped.unknown, result);
