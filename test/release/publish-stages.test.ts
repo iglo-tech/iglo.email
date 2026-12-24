@@ -4,7 +4,7 @@
 // when its export is gone. Real git against a local bare remote; gh, docker, bun and bash are
 // answered by the injected runner, so nothing builds and nothing touches the network.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { publish, spawnRunner } from "@/../scripts/release-publish";
 import type { RunResult, Runner } from "@/../scripts/release-publish";
@@ -176,7 +176,7 @@ test("--publish refuses when no draft run recorded the image it pushed", async (
   const missing = await run(["--archive", "--publish"], {});
   expect(missing.code).toBe(1);
   expect(missing.output).toContain("no recorded digest");
-  expect(missing.output).toContain("without --publish first");
+  expect(missing.output).toContain("release:publish --archive without --publish first");
   expect({ edit: ran("gh release edit"), latest: ran("docker buildx imagetools create") }).toEqual({
     edit: false,
     latest: false,
@@ -293,35 +293,6 @@ test("refuses when HEAD is not on the remote's main", async () => {
   await expectNothingPublic();
 });
 
-/** A work area whose packaged files say they are HEAD's, with or without the export. */
-function packaged(withExport: boolean): string {
-  const work = join(repo.root, "work-area");
-  mkdirSync(join(work, "release"), { recursive: true });
-  writeFileSync(join(work, "release", ".commit"), `${commit}\n`);
-  writeFileSync(join(work, "release", "SHA256SUMS"), "");
-  if (withExport) {
-    mkdirSync(join(work, "src"), { recursive: true });
-    writeFileSync(join(work, "src", "Dockerfile"), "FROM scratch\n");
-  }
-  return work;
-}
-
-test("stage 1 runs again when its export is gone", async () => {
-  const work = packaged(false);
-  const result = await run(["--notes", join(repo.root, "notes.md"), "--dir", work]);
-  expect(result.code).toBe(0);
-  expect(result.output).toContain(`build: exporting ${commit}`);
-  expect(ran("bun install --frozen-lockfile")).toBe(true);
-});
-
-test("stage 1 is skipped when its packaged files and export are there", async () => {
-  const work = packaged(true);
-  const result = await run(["--notes", join(repo.root, "notes.md"), "--dir", work]);
-  expect(result.code).toBe(0);
-  expect(result.output).toContain("already holds the packaged files");
-  expect(ran("bun install")).toBe(false);
-});
-
 test("an archive draft records both hashes without registry access and delegates latest only after verification", async () => {
   const sha = "cd".repeat(32);
   answers.push(["sha256sum image.tar", ok(`${sha}  image.tar\n`)]);
@@ -370,14 +341,73 @@ for (const mode of [[], ["--archive"]]) {
   test(`${name} refuses unsafe work directories before cleanup`, async () => {
     const alias = join(repo.root, "alias");
     symlinkSync(repo.work, alias);
-    for (const dir of ["", ".", repo.work, "..", repo.root, "/", alias]) {
+    mkdirSync(join(repo.work, "src"));
+    mkdirSync(join(repo.work, "test"));
+    writeFileSync(join(repo.work, "test", "keep"), "checkout");
+    const other = join(repo.root, "other");
+    mkdirSync(other);
+    symlinkSync(join(repo.work, "src"), join(other, "link"));
+    const foreign = join(repo.root, "foreign");
+    mkdirSync(foreign);
+    writeFileSync(join(foreign, "keep"), "foreign");
+    const throughLink = "../other/link/../";
+    for (const dir of [
+      "",
+      ".",
+      repo.work,
+      "..",
+      repo.root,
+      "/",
+      alias,
+      "test",
+      foreign,
+      throughLink,
+    ]) {
       const result = await run([...mode, "--notes", join(repo.root, "notes.md"), "--dir", dir]);
       expect(result.code).toBe(1);
       expect(result.output).toContain("refused: --dir");
+      if (dir === throughLink) {
+        expect(result.output).toContain(`--dir ${repo.work} `);
+      }
       expect(ran("rm")).toBe(false);
+      expect(ran("docker login")).toBe(false);
       await expectNothingPublic();
       lines = [];
     }
+  });
+
+  test(`${name} resumes a marked directory and rebuilds only when its export is gone`, async () => {
+    const work = join(repo.root, "work-area");
+    mkdirSync(work);
+    answers.push(["sha256sum image.tar", ok(`${"cd".repeat(32)}  image.tar\n`)]);
+    const args = [...mode, "--notes", join(repo.root, "notes.md"), "--dir", work];
+    expect((await run(args)).code).toBe(0);
+    calls = [];
+    lines = [];
+    const rebuilt = await run(args);
+    expect(rebuilt.code).toBe(0);
+    expect(rebuilt.output).toContain(`build: exporting ${commit}`);
+    expect(ran("bun install --frozen-lockfile")).toBe(true);
+    mkdirSync(join(work, "src"));
+    writeFileSync(join(work, "src", "Dockerfile"), "FROM scratch\n");
+    writeFileSync(join(work, "release", "SHA256SUMS"), "");
+    calls = [];
+    lines = [];
+    const resumed = await run(args);
+    expect(resumed.code).toBe(0);
+    expect(resumed.output).toContain("already holds the packaged files");
+    expect(ran("rm")).toBe(false);
+    expect(ran("bun install")).toBe(false);
+
+    const copy = join(repo.root, "copied-work");
+    cpSync(work, copy, { recursive: true });
+    calls = [];
+    lines = [];
+    const copied = await run([...mode, "--dir", copy]);
+    expect(copied.code).toBe(1);
+    expect(copied.output).toContain("refused: --dir");
+    expect(ran("rm")).toBe(false);
+    expect(ran("gh release upload")).toBe(false);
   });
 
   test(`${name} rejects draft-only options at parse time`, async () => {
@@ -429,4 +459,12 @@ test("no delegated latest command after a failed edit or on resuming an older re
   expect(older.output).toContain("latest release is v1.0.1");
   expect(older.output).not.toContain("docker buildx imagetools create");
   expect(ran("docker buildx imagetools create")).toBe(false);
+});
+
+test("archive publication explains a missing remote tag before attempting registry access", async () => {
+  const result = await run(["--publish", "--archive"], {});
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("the draft run may not have happened yet");
+  expect(ran("docker")).toBe(false);
+  await expectNothingPublic();
 });

@@ -3074,4 +3074,6 @@ S3 lifecycle counts from object creation, including time spent waiting for deliv
 
 The release coordinator needs to build and verify a release on a replacement host while the GHCR write credential stays on the registry host. The default publisher still pushes directly. With `--archive`, the same Buildx build exports an OCI archive. Both modes use `--provenance=false` so switching transports leaves the index unchanged for the same build. The gated host records the archive SHA-256 for transfer and the index digest for publication alongside the gate record. The registry host checks the archive against the sender's checksum and copies every manifest with digest preservation. It never builds the release.
 
+A second draft run can produce a new index digest. When it does, copy the new archive and repeat the checksum, digest and smoke checks before publication.
+
 The gated host verifies the public image by digest. Before publishing the draft it checks the version tag against the recorded index again. Only for GitHub's latest stable release does it print the digest-bound command for the registry host to move `:latest`. The two hosts need no shared login. See the [release procedure](../chief-of-staff.md).

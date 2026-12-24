@@ -22,7 +22,8 @@
 //
 // Options: --notes <file> (the draft's body; needed when the draft does not exist yet),
 // --remote <url> (default git@github.com:iglo-tech/iglo.email.git), --dir <work directory>
-// (default ~/iglo-release-publish/v<version>-<short commit>).
+// (default ~/iglo-release-publish/v<version>-<short commit>). Use a new or empty directory
+// for the first run. Resume only in a directory this publisher marked.
 //
 // The image push (and --publish's :latest) needs a GHCR credential with write:packages: GHCR_TOKEN,
 // a docker credential for ghcr.io, or a gh token with that scope. The run refuses before any stage
@@ -30,13 +31,14 @@
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   isTrueAt,
   missingRecord,
@@ -209,6 +211,26 @@ export async function publish(args: Array<string>, context: PublishContext): Pro
   }
 }
 
+function prepareWorkDirectory(cwd: string, requested: string): string {
+  // Preserve the order in which the filesystem follows symlinks and processes "..".
+  const path = isAbsolute(requested) ? requested : `${cwd}/${requested}`;
+  mkdirSync(path, { recursive: true });
+  const work = realpathSync.native(path);
+  const marker = ".iglo-email-release-publish";
+  const file = join(work, marker);
+  const contents = `iglo.email release:publish v1\n${work}\n`;
+  const entries = readdirSync(work, { withFileTypes: true });
+  if (entries.length === 0) {
+    writeFileSync(file, contents, { flag: "wx" });
+  } else if (
+    !entries.some((entry) => entry.name === marker && entry.isFile()) ||
+    readFileSync(file, "utf-8") !== contents
+  ) {
+    throw new Refusal(`--dir ${work} must be empty or marked by release:publish`);
+  }
+  return work;
+}
+
 /** Runs the release; `cleanups` (the GHCR logout) run after it whether it succeeds or not. */
 async function release(
   options: Options,
@@ -334,7 +356,7 @@ async function release(
   if (options.publish) {
     if (!remoteTag) {
       throw new Refusal(
-        `tag ${tag} is not on ${options.remote}: ${options.archive ? "check the remote tag before retrying" : "run release:publish without --publish first"}`,
+        `tag ${tag} is not on ${options.remote}: ${options.archive ? "the draft run may not have happened yet. Check the remote tag before retrying" : "run release:publish without --publish first"}`,
       );
     }
     if (draft === undefined) {
@@ -343,7 +365,7 @@ async function release(
     const pushed = recordedDigest(records, version, commit);
     const missingDigest = () =>
       new Refusal(
-        `no recorded digest for ${image}:${version} of ${commit} (${imagePath(records, version, commit)}): run release:publish without --publish first`,
+        `no recorded digest for ${image}:${version} of ${commit} (${imagePath(records, version, commit)}): run release:publish${options.archive ? " --archive" : ""} without --publish first`,
       );
     if (options.archive && pushed === undefined) {
       throw missingDigest();
@@ -439,17 +461,10 @@ async function release(
   if (notes !== undefined && !existsSync(notes)) {
     throw new Refusal(`notes file ${notes} does not exist`);
   }
-  const work = resolve(
+  const work = prepareWorkDirectory(
     cwd,
     options.dir ?? join(context.home, "iglo-release-publish", `${tag}-${commit.slice(0, 12)}`),
   );
-  if (existsSync(work)) {
-    const directory = realpathSync(work);
-    const checkout = realpathSync(cwd);
-    if (checkout === directory || checkout.startsWith(join(directory, sep))) {
-      throw new Refusal("--dir must not be the checkout or a directory containing it");
-    }
-  }
   const registry = await registryAccess();
   const source = join(work, "src");
   const out = join(work, "release");
