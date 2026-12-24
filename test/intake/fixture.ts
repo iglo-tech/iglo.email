@@ -187,16 +187,18 @@ export async function fakeS3(clock: Clocked["clock"]) {
   };
 }
 
-/** The product's limit for one S3 call. */
+/** The product's limit for one S3 call (src/intake/s3.ts). `settled` fails when it is another. */
 const S3_LIMIT_MS = 30_000;
 
 /** Counts the sleeps behind work under way: the limit of an S3 call, and a loop's pause before more. */
 class IntakeClock extends TestClock {
   working = 0;
+  hasLimitedS3 = false;
   override sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
     const sleeping = super.sleep(milliseconds, signal);
     if (milliseconds === 0 || milliseconds === S3_LIMIT_MS) {
       this.working++;
+      this.hasLimitedS3 ||= milliseconds === S3_LIMIT_MS;
       const done = () => {
         this.working--;
       };
@@ -400,6 +402,9 @@ async function open({ clock, s3, watch, cleanup, end }: Parts, enabled: boolean)
   /** Nothing is under way that a step of the clock would cut: no S3 call, and no message claimed. */
   const settled = () =>
     wait(() => {
+      if (s3.calls.length > 0 && !clock.hasLimitedS3) {
+        throw new Error(`S3 was called without a limit of ${S3_LIMIT_MS} ms: update S3_LIMIT_MS`);
+      }
       if (clock.working > 0) {
         return false;
       }

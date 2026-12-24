@@ -347,6 +347,9 @@ for (let seed = 1; seed <= 12; seed++) {
           });
           break;
         case "repair":
+          // It would clear a wrong end that no check has seen.
+          await f.settled();
+          check();
           expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
           break;
         case "expiry":
