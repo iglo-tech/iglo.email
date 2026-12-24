@@ -9,27 +9,25 @@
 //
 // The mail server has two connections, and the rate is lifted after the restart: many more messages
 // are under way than it can take at once, and wait inside the product while no time passes.
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LAST_RESORT_MS } from "@/test/progress";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
-import { readJson } from "@/test/read-body";
+import { asBody, readJson } from "@/test/read-body";
+import { PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import { TestClock } from "@/test/server/fixture";
 import { instanceClient } from "@/test/settings/instance-client";
 import { startSink } from "@/test/tx/sink";
-import { watchTest } from "@/test/watch-test";
-import type { TestWatch } from "@/test/watch-test";
+import { watchEachTest } from "@/test/watch-test";
 
 // What hangs or spins is ended by the watch.
 setDefaultTimeout(LAST_RESORT_MS);
-let watch: TestWatch;
-beforeEach(() => {
-  watch = watchTest();
-});
 
 const ROWS = 15;
 const CONNECTIONS = 2;
@@ -71,20 +69,34 @@ async function statuses(call: Call) {
       .sort();
 }
 
-/** What is open, closed also when a wait gives up: then the clock runs, so what hangs is cut. */
-const cleanups: Array<() => Promise<void> | void> = [];
 const clock = new TestClock();
-afterEach(async () => {
-  const running = setInterval(() => clock.advance(60_000), 100);
-  try {
-    for (const close of cleanups.splice(0)) {
-      await watch.named("the cleanup", async () => close());
-    }
-  } finally {
-    watch.stop();
-    clearInterval(running);
-  }
+const watch = watchEachTest({
+  // While the test closes, the clock runs, so what hangs is cut.
+  ending: () => {
+    const running = setInterval(() => clock.advance(60_000), 100);
+    return () => clearInterval(running);
+  },
 });
+
+/**
+ * Takes the SMTP client's own limits, which run on real time, from its connections to `port`: a
+ * socket silent for 30 s. `useSink` below gives the wait for a greeting its longest, 5 min.
+ */
+function withoutSocketLimits(port: number) {
+  type Connect = (...args: Array<unknown>) => Socket;
+  const real = asBody<Connect>(Socket.prototype.connect);
+  const patient: Connect = function patient(this: Socket, ...args) {
+    const list = asBody<Array<unknown>>(Array.isArray(args[0]) ? args[0] : args);
+    if (asBody<{ port?: number }>(list[0]).port === port) {
+      this.setTimeout = () => this;
+    }
+    return real.apply(this, args);
+  };
+  Socket.prototype.connect = asBody(patient);
+  watch.cleanup("the sockets", () => {
+    Socket.prototype.connect = asBody(real);
+  });
+}
 
 /**
  * Three projects with due rows, stopped while one message is accepted and not answered and the
@@ -92,12 +104,11 @@ afterEach(async () => {
  */
 async function stoppedAtHorizon() {
   let holding = true;
-  const sink = await startSink({ hold: () => holding });
   const root = mkdtempSync(join(tmpdir(), "iglo-horizon-"));
-  cleanups.unshift(
-    () => sink.close(),
-    () => rmSync(root, { recursive: true, force: true }),
-  );
+  watch.cleanup("the data", () => rmSync(root, { recursive: true, force: true }));
+  const sink = await startSink({ hold: () => holding });
+  watch.cleanup("the mail server", () => sink.close());
+  withoutSocketLimits(sink.port);
   const [stopped, crashed] = [join(root, "stopped"), join(root, "crashed")];
   const until = (label: string, done: () => boolean | Promise<boolean>) =>
     watch.until(label, () => {
@@ -105,11 +116,8 @@ async function stoppedAtHorizon() {
       clock.advance(0);
       return done();
     });
-  const open = async (dataDir: string) => {
-    const f = await watch.named("the start", () => openLifecycle(clock, { dataDir }));
-    cleanups.unshift(() => f.close(true));
-    return f;
-  };
+  const open = (dataDir: string) =>
+    watch.named("the start", () => openLifecycle(clock, { dataDir, cleanup: watch.cleanup }));
   /** Reopens a data directory, lifts the rate and returns what recovery found. */
   const reopen = async (dataDir: string) => {
     const f = await open(dataDir);
@@ -138,7 +146,11 @@ async function stoppedAtHorizon() {
     await createProject(f, { slug, name: slug, hostname: hosts[i + 1]! });
   }
   const instance = await instanceClient(`http://${PRIMARY}:${f.port}`, f.admin);
-  await instance.useSink(sink.port, { max_conns: CONNECTIONS });
+  await instance.useSink(sink.port, {
+    max_conns: CONNECTIONS,
+    wait_timeout: "5m",
+    idle_timeout: "5m",
+  });
   await instance.put("messaging.max_send_rate", 1);
   const call = await connect(f.port, f.admin);
   for (const p of hosts.keys()) {
@@ -191,6 +203,21 @@ async function stoppedAtHorizon() {
 const all = hosts
   .flatMap((_, p) => Array.from({ length: ROWS }, (_unused, i) => `reader-${p}-${i}@example.test`))
   .sort();
+/** The recipients a stopped copy has claimed, read before anything recovers it. */
+const claimedIn = (dataDir: string) =>
+  ["main", "p01", "p02"]
+    .flatMap((slug) => {
+      const db = new Database(join(projectDirectory(dataDir, slug), PROJECT_DATABASE));
+      try {
+        return db
+          .query<{ to_email: string }, []>("SELECT to_email FROM sends WHERE status = 'sending'")
+          .all();
+      } finally {
+        db.close();
+      }
+    })
+    .map((row) => row.to_email)
+    .sort();
 /** Turns of the event loop in which a stop that does not wait would show. */
 const settle = () => Bun.sleep(250);
 const receivedBy = (messages: ReadonlyArray<{ to: Array<string> }>) =>
@@ -299,4 +326,38 @@ test("a stop that runs out of time hands back what waits for a connection; only 
   expect(final("unknown")).toEqual(unknown);
   expect(final("sent")).toEqual(rest);
   expect(receivedBy(sink.messages)).toEqual([...before, ...accepted, ...rest].sort());
+});
+
+test("a crash with messages in every phase, just after a final reply, loses what was claimed and nothing else", async () => {
+  const { f, sink, claimed, before, answer, hold, until, recover, crashed } =
+    await queuedForConnections();
+  // The replies are on their way and the product has had no turn since: nothing is settled. The other
+  // rows under way, of several projects, have no connection yet or not even their turn.
+  const late = `${crashed}-late`;
+  const accepted = answer();
+  cpSync(crashed, late, { recursive: true });
+  hold();
+  const lost = claimedIn(late);
+  expect(accepted).toHaveLength(CONNECTIONS);
+  expect(lost.filter((email) => accepted.includes(email))).toEqual(accepted.sort());
+  expect(lost.length).toBeGreaterThan(BATCH);
+  expect(new Set(lost.map((email) => email.split("-")[1])).size).toBeGreaterThan(1);
+  // The original is out of the way, with what it still sends.
+  const closing = f.close(true);
+  await until("the original to have its stop cut", () => {
+    clock.advance(1000);
+    return sink.open() === 0;
+  });
+  await watch.named("the original's stop", () => closing);
+  answer();
+  const received = sink.messages.length;
+  const { found, final } = await recover(late);
+  const unknown = [...claimed, ...lost].sort();
+  expect(found("unknown")).toEqual(unknown);
+  expect(found("sent")).toEqual([]);
+  const rest = all.filter((email) => !unknown.includes(email));
+  expect(final("unknown")).toEqual(unknown);
+  expect(final("sent")).toEqual(rest);
+  expect(receivedBy(sink.messages.slice(received))).toEqual(rest);
+  expect(receivedBy(sink.messages.slice(0, before.length))).toEqual(before);
 });

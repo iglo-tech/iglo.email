@@ -5,6 +5,7 @@ import { compile } from "@/conditions/compile";
 import { createConditionEvaluator } from "@/conditions/evaluate";
 import { createQueryRunner } from "@/subscribers/query-runner";
 import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { closing } from "@/test/watch-test";
 import { ENDLESS_MEMORY_SQL, NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 import type { ConditionContext } from "@/conditions/types";
 import { validate } from "@/conditions/validate";
@@ -651,17 +652,18 @@ describe("the sql escape hatch", () => {
         memoryBytes: 128 * 1024 * 1024,
       });
       const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
-      try {
-        const work = evaluator.evaluate({ sql: ENDLESS_MEMORY_SQL }, context(rich));
-        expect(await whileProgress(work, { label: "the memory limit" })).toEqual({
-          ok: false,
-          error: { kind: "memory", message: "query exceeded the memory limit" },
-        });
-        // Before the close, which would end a child the limit left running.
-        expect(childPids().length).toBe(before);
-      } finally {
-        await whileProgress(runner.close(), { label: "the close" });
-      }
+      await closing(
+        async () => {
+          const work = evaluator.evaluate({ sql: ENDLESS_MEMORY_SQL }, context(rich));
+          expect(await whileProgress(work, { label: "the memory limit" })).toEqual({
+            ok: false,
+            error: { kind: "memory", message: "query exceeded the memory limit" },
+          });
+          // Before the close, which would end a child the limit left running.
+          expect(childPids().length).toBe(before);
+        },
+        () => whileProgress(runner.close(), { label: "the close" }),
+      );
     },
     LAST_RESORT_MS,
   );

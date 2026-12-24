@@ -12,8 +12,8 @@ import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
 import { request } from "@/test/projects/fixture";
 import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
-import { watchTest } from "@/test/watch-test";
-import type { TestWatch } from "@/test/watch-test";
+import { closing, undoAll, watchTest } from "@/test/watch-test";
+import type { Cleanup, TestWatch } from "@/test/watch-test";
 
 export const inbound = "/webhooks/service/ses/inbound";
 export const unrouted = "/api/instance/inbox/unrouted";
@@ -205,31 +205,53 @@ export async function fixture(enabled = true) {
       running ??= setInterval(() => clock.advance(minute), 100);
     },
   });
-  const end = () => {
-    clearInterval(running);
-    watch.stop();
+  const cleanups: Array<{ label: string; undo: () => unknown }> = [];
+  let over = false;
+  const parts: Parts = {
+    clock,
+    s3,
+    watch,
+    cleanup(label, undo) {
+      if (over) {
+        // It came only after the watch had given it up.
+        void undo();
+      } else {
+        cleanups.push({ label, undo });
+      }
+    },
+    async end() {
+      over = true;
+      await undoAll(watch, cleanups).finally(() => {
+        clearInterval(running);
+        watch.stop();
+      });
+    },
   };
-  try {
-    return await watch.named("the fixture", () => open(clock, s3, watch, end, enabled));
-  } catch (error) {
-    s3.close();
-    end();
-    throw error;
-  }
+  parts.cleanup("the S3 server", s3.close);
+  let ready = false;
+  const opening = async () => {
+    const f = await watch.named("the fixture", () => open(parts, enabled));
+    ready = true;
+    return f;
+  };
+  return closing(opening, async () => (ready ? undefined : parts.end()));
 }
 
-async function open(
-  clock: TestClock,
-  s3: Awaited<ReturnType<typeof fakeS3>>,
-  watch: TestWatch,
-  end: () => void,
-  enabled: boolean,
-) {
+interface Parts {
+  readonly clock: TestClock;
+  readonly s3: Awaited<ReturnType<typeof fakeS3>>;
+  readonly watch: TestWatch;
+  readonly cleanup: Cleanup;
+  /** Undoes all that is left and ends the watch. */
+  end(): Promise<void>;
+}
+
+async function open({ clock, s3, watch, cleanup, end }: Parts, enabled: boolean) {
   const provisioned = new TestClock();
   const sns = network();
   const transports = { inboxEndpoint: s3.endpoint, snsFetch: sns.fetch };
   const start = async (options: { dataDir?: string } = {}): Promise<LifecycleFixture> => {
-    const f = await openLifecycle(clock, { ...options, transports });
+    const f = await openLifecycle(clock, { ...options, transports, cleanup });
     return {
       ...f,
       call: (method, path, body) =>
@@ -377,14 +399,12 @@ async function open(
       before?.();
       live = await watch.named("the start", () => start({ dataDir }));
     },
-    async close() {
+    close() {
       s3.close();
-      try {
+      return closing(async () => {
         await live.close();
-      } finally {
-        end();
-      }
-      expect(live.failures).toEqual([]);
+        expect(live.failures).toEqual([]);
+      }, end);
     },
   };
 }

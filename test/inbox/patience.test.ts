@@ -12,16 +12,18 @@ import { TEAM } from "@/test/inbox/mail";
 import { fixture as intake } from "@/test/intake/fixture";
 import { LAST_RESORT_MS } from "@/test/progress";
 import { draftOf, read, seenOf, wired } from "@/test/inbox/wired";
-import { adminCredentials, prepareExecutable, startInstance } from "@/test/projects/fixture";
+import { adminCredentials, prepareExecutable, spawnInstance } from "@/test/projects/fixture";
 import { openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { device } from "@/test/push/fixture";
 import { asBody } from "@/test/read-body";
+import { readyOnPortZero, stopChild } from "@/test/serve-port";
 import { TestClock } from "@/test/server/fixture";
 import { instanceClient } from "@/test/settings/instance-client";
-import { watchTest } from "@/test/watch-test";
+import { watchEachTest } from "@/test/watch-test";
 
-// What hangs or spins is ended by a watch, in each test.
+// What hangs or spins is ended by the watch.
 setDefaultTimeout(LAST_RESORT_MS);
+const watch = watchEachTest();
 const LONG = 12_500;
 const INBOX = "/api/instance/inbox/projects/main";
 const timed = async <T>(work: Promise<T>) => {
@@ -42,127 +44,109 @@ async function raw(port: number, message: string) {
 }
 
 test("the executable answers all who wait behind messages that take as long as they may", async () => {
-  const watch = watchTest();
   const build = await prepareExecutable();
+  watch.cleanup("the executable", build.cleanup);
   const dataDir = await mkdtemp(join(tmpdir(), "inbox-patience-"));
+  watch.cleanup("the data", () => rm(dataDir, { recursive: true, force: true }));
   const admin = await adminCredentials();
-  const server = await watch.named("the start", () =>
-    startInstance(build.executable, dataDir, admin),
+  const child = spawnInstance(build.executable, dataDir, admin);
+  watch.cleanup("the stop", () => stopChild(child));
+  const { port } = await watch.named("the start", () => readyOnPortZero(child));
+  const client = await watch.named("the login", () =>
+    instanceClient(`http://127.0.0.1:${port}`, admin),
   );
-  try {
-    const client = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
-    await client.put("inbox.enabled", true);
-    const call = async <T>(method: string, path: string, body?: unknown) =>
-      watch.named(`${method} ${path}`, async () =>
-        read<T>(await client.call(INBOX + path, method, body)),
-      );
-    const { data: box } = await call<Mailbox>("POST", "/mailboxes", { address: TEAM });
-    const { data: draft } = await call<Draft>("POST", "/drafts", draftOf(box));
-    const html = hostileShapes(1_900_000).find(({ name }) => name === "many attributes")?.html;
-    // Each takes a place for its whole 4 s, two at a time.
-    const hostile = Array.from({ length: 8 }, () =>
-      call("POST", "/drafts", { ...draftOf(box), html }),
+  await watch.named("the setting", () => client.put("inbox.enabled", true));
+  const call = async <T>(method: string, path: string, body?: unknown) =>
+    watch.named(`${method} ${path}`, async () =>
+      read<T>(await client.call(INBOX + path, method, body)),
     );
-    // They are in line first.
-    await Bun.sleep(1500);
-    const [page, quote, saved] = await Promise.all([
-      timed(call("GET", `/messages/${draft.uuid}/document`)),
-      timed(call<{ html: string }>("GET", `/messages/${draft.uuid}/quote`)),
-      timed(call<Draft>("POST", "/drafts", { ...draftOf(box), html: "<p>Late</p>" })),
-    ]);
-    expect((await Promise.all(hostile)).map(({ status }) => status)).toEqual(
-      hostile.map(() => 422),
-    );
-    for (const { ms } of [page, quote, saved]) {
-      expect(ms).toBeGreaterThan(LONG);
-    }
-    expect(page.answer.text).toMatch(/<p>Hello<\/p>|Reload to try again/);
-    expect(quote.answer.data.html).toBe("<p>Hello</p>");
-    expect(saved.answer.data.html).toBe("<p>Late</p>");
-  } finally {
-    await watch.named("the stop", () => server.stop());
-    await rm(dataDir, { recursive: true, force: true });
-    await build.cleanup();
-    watch.stop();
+  const { data: box } = await call<Mailbox>("POST", "/mailboxes", { address: TEAM });
+  const { data: draft } = await call<Draft>("POST", "/drafts", draftOf(box));
+  const html = hostileShapes(1_900_000).find(({ name }) => name === "many attributes")?.html;
+  // Each takes a place for its whole 4 s, two at a time.
+  const hostile = Array.from({ length: 8 }, () =>
+    call("POST", "/drafts", { ...draftOf(box), html }),
+  );
+  // They are in line first.
+  await Bun.sleep(1500);
+  const [page, quote, saved] = await Promise.all([
+    timed(call("GET", `/messages/${draft.uuid}/document`)),
+    timed(call<{ html: string }>("GET", `/messages/${draft.uuid}/quote`)),
+    timed(call<Draft>("POST", "/drafts", { ...draftOf(box), html: "<p>Late</p>" })),
+  ]);
+  expect((await Promise.all(hostile)).map(({ status }) => status)).toEqual(hostile.map(() => 422));
+  for (const { ms } of [page, quote, saved]) {
+    expect(ms).toBeGreaterThan(LONG);
   }
+  expect(page.answer.text).toMatch(/<p>Hello<\/p>|Reload to try again/);
+  expect(quote.answer.data.html).toBe("<p>Hello</p>");
+  expect(saved.answer.data.html).toBe("<p>Late</p>");
 });
 
 test("a send whose mail server takes its time is answered with what became of it", async () => {
-  const watch = watchTest();
-  const f = await watch.named("the fixture", () => wired({ alone: true }));
-  try {
-    const box = await f.mailbox("main", TEAM);
-    const { data: draft } = await f.draft("main", box);
-    f.endpoint.hold = () => true;
-    // Over a socket of its own: fetch hides a cut by asking again.
-    const body = JSON.stringify(seenOf(draft));
-    const sending = timed(
-      raw(
-        f.port,
-        [
-          `POST ${INBOX}/drafts/${draft.uuid}/send HTTP/1.1`,
-          `Host: ${PRIMARY}`,
-          `Cookie: ${f.operator.cookie}`,
-          `X-CSRF-Token: ${f.operator.csrf}`,
-          "Content-Type: application/json",
-          `Content-Length: ${body.length}`,
-          "Connection: close",
-          "",
-          body,
-        ].join("\r\n"),
-      ),
-    );
-    await Bun.sleep(LONG + 500);
-    f.sink.release();
-    const { answer, ms } = await watch.named("the send", () => sending);
-    expect(ms).toBeGreaterThan(LONG);
-    expect(answer).toStartWith("HTTP/1.1 200");
-    expect(answer).toContain('"status":"sent"');
-    expect(f.sink.messages).toHaveLength(1);
-  } finally {
-    await watch.named("the close", () => f.close());
-    watch.stop();
-  }
+  const f = await watch.named("the fixture", () => wired({ alone: true, cleanup: watch.cleanup }));
+  const box = await f.mailbox("main", TEAM);
+  const { data: draft } = await f.draft("main", box);
+  f.endpoint.hold = () => true;
+  // Over a socket of its own: fetch hides a cut by asking again.
+  const body = JSON.stringify(seenOf(draft));
+  const sending = timed(
+    raw(
+      f.port,
+      [
+        `POST ${INBOX}/drafts/${draft.uuid}/send HTTP/1.1`,
+        `Host: ${PRIMARY}`,
+        `Cookie: ${f.operator.cookie}`,
+        `X-CSRF-Token: ${f.operator.csrf}`,
+        "Content-Type: application/json",
+        `Content-Length: ${body.length}`,
+        "Connection: close",
+        "",
+        body,
+      ].join("\r\n"),
+    ),
+  );
+  await Bun.sleep(LONG + 500);
+  f.sink.release();
+  const { answer, ms } = await watch.named("the send", () => sending);
+  expect(ms).toBeGreaterThan(LONG);
+  expect(answer).toStartWith("HTTP/1.1 200");
+  expect(answer).toContain('"status":"sent"');
+  expect(f.sink.messages).toHaveLength(1);
 });
 
 test("a device's test is answered however late the push service is", async () => {
-  const watch = watchTest();
-  const f = await openLifecycle(new TestClock(), {
-    pushTransport: {
-      lookup: async () => ["93.184.216.34"],
-      fetch: asBody<typeof fetch>(async () => {
-        await Bun.sleep(LONG);
-        return new Response(null, { status: 201 });
-      }),
-    },
-  });
-  try {
-    await f.call("PUT", "/api/instance/settings/inbox.enabled", true);
-    const added = await read<{ uuid: string }>(
-      await f.call("POST", "/api/instance/push/subscriptions", device("phone").subscription),
-    );
-    const tested = await watch.named("the device's test", async () =>
-      read(await f.call("POST", `/api/instance/push/subscriptions/${added.data.uuid}/test`)),
-    );
-    expect(tested.data).toEqual({ accepted: true, error: null });
-  } finally {
-    await watch.named("the close", () => f.close());
-    watch.stop();
-  }
+  const f = await watch.named("the fixture", () =>
+    openLifecycle(new TestClock(), {
+      cleanup: watch.cleanup,
+      pushTransport: {
+        lookup: async () => ["93.184.216.34"],
+        fetch: asBody<typeof fetch>(async () => {
+          await Bun.sleep(LONG);
+          return new Response(null, { status: 201 });
+        }),
+      },
+    }),
+  );
+  await f.call("PUT", "/api/instance/settings/inbox.enabled", true);
+  const added = await read<{ uuid: string }>(
+    await f.call("POST", "/api/instance/push/subscriptions", device("phone").subscription),
+  );
+  const tested = await watch.named("the device's test", async () =>
+    read(await f.call("POST", `/api/instance/push/subscriptions/${added.data.uuid}/test`)),
+  );
+  expect(tested.data).toEqual({ accepted: true, error: null });
 });
 
 test("a connection check is answered when S3 takes its time", async () => {
-  const f = await intake(false);
-  try {
-    f.s3.errors.set("list", "stall");
-    const checking = timed(f.call("POST", "/api/instance/inbox/check"));
-    await Bun.sleep(LONG + 500);
-    f.s3.errors.clear();
-    f.s3.release("list");
-    const { answer, ms } = await checking;
-    expect(ms).toBeGreaterThan(LONG);
-    expect(await answer.text()).toContain("empty");
-  } finally {
-    await f.close();
-  }
+  const f = await watch.named("the fixture", () => intake(false));
+  watch.cleanup("the close", () => f.close());
+  f.s3.errors.set("list", "stall");
+  const checking = timed(f.call("POST", "/api/instance/inbox/check"));
+  await Bun.sleep(LONG + 500);
+  f.s3.errors.clear();
+  f.s3.release("list");
+  const { answer, ms } = await checking;
+  expect(ms).toBeGreaterThan(LONG);
+  expect(await answer.text()).toContain("empty");
 });

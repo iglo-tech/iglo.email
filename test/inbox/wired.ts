@@ -16,6 +16,7 @@ import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import type { Captured } from "@/test/tx/sink";
+import type { Cleanup } from "@/test/watch-test";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import type {
   Draft,
@@ -90,7 +91,13 @@ export interface Endpoint {
 
 /** `alone` leaves the instance with its first project, as most have it. */
 export async function wired(
-  options: { dataDir?: string; clock?: TestClock; alone?: boolean; forBrowser?: boolean } = {},
+  options: {
+    dataDir?: string;
+    clock?: TestClock;
+    alone?: boolean;
+    forBrowser?: boolean;
+    cleanup?: Cleanup;
+  } = {},
 ) {
   const clock = options.clock ?? new TestClock();
   const endpoint: Endpoint = {};
@@ -102,6 +109,7 @@ export async function wired(
     answer: (verb) => endpoint.answer?.(verb),
     reply: (message) => (endpoint.reply ? endpoint.reply(message) : `250 Ok ${sesId((sent += 1))}`),
   });
+  options.cleanup?.("the mail server", () => sink.close());
   sesPort = sink.port;
   let life: LifecycleFixture;
   try {
@@ -114,6 +122,7 @@ export async function wired(
       },
       ...(options.dataDir ? { dataDir: options.dataDir } : undefined),
       ...(options.forBrowser ? { forBrowser: true } : undefined),
+      ...(options.cleanup ? { cleanup: options.cleanup } : undefined),
     });
   } catch (error) {
     sesPort = undefined;
