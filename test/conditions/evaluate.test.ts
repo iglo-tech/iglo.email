@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { compile } from "@/conditions/compile";
 import { createConditionEvaluator } from "@/conditions/evaluate";
 import { createQueryRunner } from "@/subscribers/query-runner";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { ENDLESS_MEMORY_SQL, NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 import type { ConditionContext } from "@/conditions/types";
 import { validate } from "@/conditions/validate";
 import { childPids } from "@/test/host-processes";
@@ -636,27 +638,31 @@ describe("the sql escape hatch", () => {
     expect(childPids().length).toBe(before);
   });
 
-  // The memory limit reads the child's use from /proc, which only Linux has. This runner's time limit
-  // is long, so a slow host cannot reach it first.
+  // The memory limit reads the child's use from /proc, which only Linux has. Nothing else ends this
+  // query, so the result does not depend on how fast it fills its memory.
   test.skipIf(process.platform !== "linux")(
     "the memory limit is a safe error and leaves no child running",
     async () => {
       const before = childPids().length;
       const runner = createQueryRunner({
         path: f.db.filename,
-        timeoutMs: 110_000,
+        timeoutMs: NO_TIME_LIMIT_MS,
         concurrency: 1,
         memoryBytes: 128 * 1024 * 1024,
       });
       const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
-      const huge = { sql: "length(randomblob(1000000000)) > 0" };
-      expect(await evaluator.evaluate(huge, context(rich))).toEqual({
-        ok: false,
-        error: { kind: "memory", message: "query exceeded the memory limit" },
-      });
+      try {
+        const work = evaluator.evaluate({ sql: ENDLESS_MEMORY_SQL }, context(rich));
+        expect(await whileProgress(work, { label: "the memory limit" })).toEqual({
+          ok: false,
+          error: { kind: "memory", message: "query exceeded the memory limit" },
+        });
+      } finally {
+        await runner.close();
+      }
       expect(childPids().length).toBe(before);
     },
-    120_000,
+    LAST_RESORT_MS,
   );
 
   test("busy slots are a safe error", async () => {
