@@ -116,7 +116,7 @@ Host disk/memory are constrained; no protected cache/worktree/export cleanup or 
 | ------------ | ------------------------------------------------------ | ------- | ------------------------------------------------------------------------ |
 | B192 design | [#313](https://github.com/iglo-tech/iglo.email/pull/313) | 581128b7 | Inbox design with corrections before coding (D208, D209) |
 | B192a | [#316](https://github.com/iglo-tech/iglo.email/pull/316) | b9b9707b | Storage, threading, search, delivery and the shared seams; project migration 42, instance migration 7 |
-| B192b | [#319](https://github.com/iglo-tech/iglo.email/pull/319), [#339](https://github.com/iglo-tech/iglo.email/pull/339) | 4be8c376, PENDING339 | Receiving through Amazon SES, S3 and SNS: route, loop, sweep, undelivered mail, settings with **Check connection**. Waiting mail whose address changes owner needs an operator's approval |
+| B192b | [#319](https://github.com/iglo-tech/iglo.email/pull/319), [#339](https://github.com/iglo-tech/iglo.email/pull/339) | 4be8c376, 6fe2100e | Receiving through Amazon SES, S3 and SNS: route, loop, sweep, undelivered mail, settings with **Check connection**. Waiting mail whose address changes owner needs an operator's approval |
 | B192c | [#321](https://github.com/iglo-tech/iglo.email/pull/321), [#324](https://github.com/iglo-tech/iglo.email/pull/324) | 8efdf57f, 6dae51e7 | Inbox API on both mounts, safe display of mail, 1:1 sending, bounces of 1:1 mail; the client chooses an attachment's id |
 | B192d | [#320](https://github.com/iglo-tech/iglo.email/pull/320), [#329](https://github.com/iglo-tech/iglo.email/pull/329) | a1b82896, 09f341a6 | One-off IMAP import through API, MCP and command line, resumable; mail deleted here for good stays deleted |
 | B192e | [#318](https://github.com/iglo-tech/iglo.email/pull/318) | 97547f5c | Web Push without a third-party relay, the inbox overview |
@@ -354,22 +354,22 @@ New safe exotic-response differences are backlog under D57, by PR link; actual s
 Failures on record since v2.5.2 whose cause no change has removed ([runbook](chief-of-staff.md), release gate). A wider limit doesn't clear one.
 
 **In the gate's one-core step** ([B100](briefs/B100.md), steps 0 and 10), with `--one-core test/projects/dispatcher-crash.test.ts --one-core test/intake/routing.test.ts --one-core test/inbox/imap-fairness.test.ts --one-core test/inbox/renderer.test.ts --one-core test/subscribers/query.test.ts --one-core test/ui/public.test.ts --one-core test/production-build.test.ts`. Since #340 the step sets the suite's 30 s per test. It is an extra check before each release and clears nothing. A test leaves Watch only when its cause is fixed or its dependence on time is removed, and an injected fault shows it. `renderer.test.ts` and `public.test.ts` are cleared (below) and run there as an extra check. On Watch:
-- `test/projects/dispatcher-crash.test.ts`. Explained: all 26 failures on record were at the test's 30 s limit. On an idle host each test needs about 11 s, mostly to start an instance with 20 projects twice, and v2.5.2 starts the same data no faster (#325). #325 and #333 made the waits depend on progress and let every call name itself when its limit expires. The limit of each call (60 s) and of each test (300 s) is still wall-clock time.
+- `test/projects/dispatcher-crash.test.ts`. The cause fits the logs, which only show a timeout: all 26 failures on record were at the test's 30 s limit. On an idle host each test needs about 11 s, mostly to start an instance with 20 projects twice, and v2.5.2 starts the same data no faster (#325). #325 and #333 made the waits depend on progress and let every call name itself when its limit expires. The limit of each call (60 s) and of each test (300 s) is still wall-clock time.
 - `test/intake/routing.test.ts`, "quoted senders, comments and ambiguous results…". Explained: it reached the fixture's 10 s wait in two of three runs at a load of about 60 (#318), while a parser process starts for each of its six messages. It takes about 2.7 s alone. Each message now has its own 10 s, which is still wall-clock time.
 - `test/inbox/imap-fairness.test.ts`, "repeated runs cover every recovered message…". Explained: it reached its 60 s limit once on a loaded host (#314). The file uses about 9 s of CPU time: the test imports 1,100 messages and then runs the importer again and again. It passed in 55 s alone on that host. The limit is unchanged.
-
 - `test/production-build.test.ts`, "a template reference changed alone is rewritten by the next run". Explained: it reached its 120 s limit in the full run for #315, with three runs and two builds in it. #340 ends a run that uses almost no CPU time (under 300 ms in 60 s), so a rebuild that hangs is caught, and gives each test 15 minutes, which is a wider limit.
-- `test/subscribers/query.test.ts`, the memory limit of a raw query. Explained by one of two causes, and the log of the full run for #315 can't tell which; both reproduce its message. Either the query's memory went to swap, which the limit didn't count: fixed in the product by #340. Or the query didn't reach the memory limit within its 4 s: the test now allows 110 s, which is only a wider limit. Without a memory limit the test fails.
+- `test/subscribers/query.test.ts`, the memory limit of a raw query. Explained by one of two causes, and the log of the full run for #315 can't tell which; both reproduce its message. Either the query's memory went to swap, which the limit didn't count: fixed in the product by #340. Or the query didn't reach the memory limit within its 4 s: the test now allows 110 s, which is only a wider limit. Without a memory limit the test fails. With the longer limits here and in the analytics test, a memory watchdog that works but is slow, up to 110 s, now passes.
 
-**Browser specs on Watch.** The gate's one-core step can't run them. Before the tag, run these three tests ten times on one core, from a checkout of the release commit after `bun install --frozen-lockfile`. It must report 30 tests passed. Like the step above, this clears nothing.
+**Browser specs on Watch.** The gate's one-core step can't run them. Before the tag, run these five tests ten times on one core, from a checkout of the release commit after `bun install --frozen-lockfile`. It must report 50 tests passed. Like the step above, this clears nothing.
 
 ```sh
-taskset -c 0 node_modules/.bin/playwright test --config test/e2e/playwright.config.js --workers 1 --repeat-each 10 inbox-write inbox-document inbox-read -g "another sender's signature replaces an untouched one only|loads in its frame with the session, and cannot read it|an undo waits for the move it takes back"
+taskset -c 0 node_modules/.bin/playwright test --config test/e2e/playwright.config.js --workers 1 --repeat-each 10 inbox-write inbox-document inbox-read inbox-certain -g "another sender's signature replaces an untouched one only|loads in its frame with the session, and cannot read it|an undo waits for the move it takes back|an upload that arrives late: the writer (sends without|removes) it in a second tab"
 ```
 
-- `inbox-write`, "another sender's signature replaces an untouched one only" ([#314](https://github.com/iglo-tech/iglo.email/pull/314#issuecomment-7972097703)). Explained, not replayed: the app is drawn for the first time only after the page counts as loaded, and that computing fell under the 5 s of the first check. With 7 s of drawing in steps of 0.1 s, this test fails with the old helper (2 of 2) and passes with the new one (2 of 2). One long block of drawing, or a processor slowed down 10 times, doesn't fail with the old helper either. Since #341 the specs go on when the page is idle and then apply the same 5 s. An app that never draws still fails.
-- The setup of `inbox-document` ([#321](https://github.com/iglo-tech/iglo.email/pull/321#issuecomment-7961483128)). Explained, not replayed, and which step was slow isn't known: the setup starts an instance and cleans 121 hostile messages, and had 30 s for all of it. That took 9 s alone and 24 s with four at once on one core (measured with 107 messages). #341 gives each step 30 s and names the one that stops. In total that is a wider limit.
+- `inbox-write`, "another sender's signature replaces an untouched one only" ([#314](https://github.com/iglo-tech/iglo.email/pull/314#issuecomment-7972097703)). A cause that fits, not replayed: the app is drawn for the first time only after the page counts as loaded, and that computing fell under the 5 s of the first check. With 7 s of drawing in steps of 0.1 s that run back to back, this test fails with the old helper (2 of 2) and passes with the new one (2 of 2). With small gaps between the steps both fail, so the new helper covers only drawing that leaves no idle moment. One long block of drawing, or a processor slowed down 10 times, doesn't fail with the old helper either. Since #341 the specs go on when the page is idle and then apply the same 5 s. An app that never draws still fails.
+- The setup of `inbox-document` ([#321](https://github.com/iglo-tech/iglo.email/pull/321#issuecomment-7961483128)). A cause that fits, not replayed, and which step was slow isn't known: the setup starts an instance and cleans 121 hostile messages, and had 30 s for all of it. That took 9 s alone and 24 s with four at once on one core (measured with 107 messages), both under 30 s, which a busier machine could reach. #341 gives each step 30 s and names the one that stops. In total that is a wider limit.
 - `inbox-read`, "an undo waits for the move it takes back" (#314). A cause that fits, not a proven one, because the original run left no trace: the Undo notice closes after 8 s, and of four steps delayed by 9 s only the delay before the click on Undo failed. Since #341 the specs that press Undo keep that notice open, so its clock no longer decides the result. An undo that doesn't wait, and one that sends nothing, both fail the spec.
+- `inbox-certain`, "an upload that arrives late: the writer sends without it in a second tab" and "… removes it in a second tab" (#341). Each ran into the 30 s limit once, on a host with a load above 100. They take about 4 s alone and up to 24 s with five at once on one core, so the load fits as the cause but isn't proven. Unchanged.
 
 **Cleared:**
 - **The ten failures of a full run for #315**, in six files on an overloaded host ([table](https://github.com/iglo-tech/iglo.email/pull/340#issuecomment-8014530162)). Seven are cleared. Three are on Watch (above): `dispatcher-crash.test.ts`, one case of `production-build.test.ts` and `query.test.ts`.
@@ -380,16 +380,20 @@ taskset -c 0 node_modules/.bin/playwright test --config test/e2e/playwright.conf
 - `inbox-certain.e2e.js`, "… with a full device in both" (#326), which runs in the gate's `e2e` step. Both ways it can fail were reproduced with the old spec, and #341 removes them. The recorded failure can't be matched to one of the two.
   - When the news of a removal reached the first tab late, the case "before the removal arrives" failed although the app was right. The spec now waits until that tab shows the removal.
   - Two 15 MB files went through the test's own process and used up the 30 s in 6 of 16 runs on two cores. As files on disk, 16 of 16 passed.
-- **The release tests' upgrade check** (#338) failed when its run crossed midnight UTC, because its fixture ended the counted period at the next midnight, before the later events. The period now ends 30 days after the setup (#340). With a shifted clock that crosses midnight during the run, the old check failed 4 of 4 times and the new one passed 4 of 4. `contract:analytics` had the same kind of fault in its chart checks: 3 of 9 crossings failed before, none of 9 now.
+- **The release tests' upgrade check** (#338) failed when its run crossed midnight UTC, because its fixture ended the counted period at the next midnight, before the later events. The counts now end at the next midnight as of each read (#340). With a shifted clock that crosses midnight during the run, the old check failed 4 of 4 times and the new one passed 4 of 4. `contract:analytics` had the same kind of fault in its chart checks: 3 of 9 crossings failed before, none of 9 now.
 
 ### Inbox follow-ups (B192)
 
-None of these is known to lose mail. They come from the acceptance comments and reviews of #314 to #336.
+None of these is known to lose mail. They come from the acceptance comments and reviews of #314 to #341.
 
 **Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check. Also not tried: a project hold that comes from restoring a backup, with late mail in the app, and the hour-long retry intervals in real time.
 
-**Receiving and repair** (#316, #319, #323, #330, #331, #332, #334)
+**Receiving and repair** (#316, #319, #323, #330, #331, #332, #334, #339)
 - When the server stops between storing a copy and recording that, and the address changes owner before the next start, the former owner keeps the copy but may get no notification for it. The new owner gets one only after a decision.
+- When every recorded copy belongs to a deleted project, **Repair mail from S3** should still look for a newly routable Cc before it reports "Project deleted."
+- Signed mail that was already waiting at the upgrade keeps its old arrival time, also after a repeated notice. An address that moved between the real arrival and the stored time can escape review.
+- If the instance write fails after a mailbox commit, the error says that the S3 original changed. It should name the failed delivery record.
+- Nothing reports a notice with an unknown arrival time. A changed time format at SES would show only as more mail waiting for review.
 - A failed manual retry of held mail needs another decision. Keeping the approval until the delivery succeeds would avoid that.
 - "Retrying" doesn't say whether S3 refuses access or a project is on hold, and mail for a moved address doesn't say which project or mailbox will get it. Both need an API change.
 - While the whole instance is on restore hold, late mail says "The server keeps trying", but retries resume only when receiving is active again.
@@ -419,6 +423,10 @@ None of these is known to lose mail. They come from the acceptance comments and 
   - A slow move that the server carries out after its Undo takes the conversation away again without a word.
   - After an unknown outcome neither Undo nor `z` is offered, and the notice doesn't say how to get the conversation back.
   - "Delete forever" by keyboard with a lost answer leaves the focus on the page body.
+- A first load that failed is tried again only by hand (#341).
+- On a phone, a refusal covers the "No answer" notice for a few seconds (#341).
+- If every ticked row leaves the list, the toolbar or an open delete question closes without a word (#341).
+- Escape leaves the ticks of rows that aren't shown (#341).
 - When the app's script fails to load, the page stays blank until a reload. It should say so and offer one.
 - The lists under Undelivered mail show only the newest 100 messages without saying so. "Showing the newest 100 of N" would take about 15 lines.
 - Notes about files of a draft that is gone stay on the device.
@@ -443,7 +451,8 @@ None of these is known to lose mail. They come from the acceptance comments and 
 **Notifications** (#318)
 - Assert explicitly that a failed settings save brings back the queued notifications.
 
-**Memory limits** (#336)
+**Memory limits** (#336, #340)
+- A parser or renderer child whose server is killed while the child is still starting, before it asks the kernel to end with its parent (`endWithParent` in `src/inbox/child.ts`), can go on running without a time or memory limit. The children for subscriber queries and analytics reports never ask for that, and their limits live in the server, so a long query can outlive a killed server (found by reading the code, not reproduced).
 - A message with 2 MB of HTML and a 10 MB inline picture took 262 MiB in the renderer when run from source, over its 256 MiB, so only its text was shown. The compiled executable took 190 MiB and showed it in full. Find out what makes the difference before changing the limit.
 - An element with a very large number of repeated attributes reaches the renderer's limit, and the message shows as text.
 

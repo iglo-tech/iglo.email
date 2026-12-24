@@ -2025,7 +2025,8 @@ warnings appear only when something needs you. You act on both in the app, under
 
   If the page offers **Try again** but not **Add this address**, the address changed hands after the message arrived,
   for example from one project to another. The page gives this reason too. The same happens when a notice was lost and you added the mailbox after the
-  message arrived, or when a notice has no usable arrival time and the address ever changed hands. iglo.email does not guess who may read it, so such a message always waits for you, also when a
+  message arrived, or when a notice has no usable arrival time and the address, or a
+  catch-all for its domain, ever changed hands. iglo.email does not guess who may read it, so such a message always waits for you, also when a
   mailbox takes the address. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
   the address, or add it there. Then press **Try again**. A late message whose address changed hands has the same button.
   If the attempt fails, it needs your decision again.
