@@ -37,12 +37,12 @@ for (const swap of [false, true]) {
     `the watchdog kills a parser above 512 MiB of ${kind} memory even after valid output`,
     async () => {
       const directory = mkdtempSync(join(tmpdir(), "iglo-parser-memory-"));
-      const peaks = swap ? join(directory, "peaks") : undefined;
+      const peaks = (name: string) => (swap ? join(directory, name) : undefined);
       try {
         const clock = new TestClock();
-        expect((await parseInChild(source, clock, greedy(320))).failed).toBe(false);
+        expect((await parseInChild(source, clock, greedy(320, peaks("small")))).failed).toBe(false);
 
-        const child = greedy(640, peaks)();
+        const child = greedy(640, peaks("large"))();
         const kill = spyOn(child, "kill");
         const mail = parseInChild(source, clock, () => child);
         // The child has all its memory, or is dead already.
@@ -54,8 +54,10 @@ for (const swap of [false, true]) {
         expect(killed).toBe(true);
         expect(await mail).toMatchObject({ failed: true, subject: "Example", text: "" });
         expect(clock.sleeping).toBe(0);
-        if (peaks) {
-          expectSwapped(peaks, 512);
+        if (swap) {
+          // The small one had 192 of its 320 MiB in swap too: counted twice, it would be over 512.
+          expectSwapped(join(directory, "small"), 128);
+          expectSwapped(join(directory, "large"), 512);
         }
       } finally {
         rmSync(directory, { recursive: true, force: true });

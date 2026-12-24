@@ -57,12 +57,24 @@ function truncated(at: Date, interval: string): string {
   return new Date(value).toISOString().replace(".000Z", "Z");
 }
 
-/** What a dashboard chart counts in all; each row must be of a day from `since` to today. */
-function charted(rows: Array<{ count: number; date: string }>, since: Date): number {
-  const [first, last] = [since, new Date()].map((at) => at.toISOString().slice(0, 10));
+/**
+ * What a dashboard chart counts in all, of events between `from` and `to`: one row for each UTC day
+ * that has any, oldest first.
+ */
+function charted(rows: Array<{ count: number; date: string }>, from: Date, to: Date): number {
+  const days: Array<string> = [];
+  for (let day = Date.parse(truncated(from, "day")); day <= to.getTime(); day += 86_400_000) {
+    days.push(new Date(day).toISOString().slice(0, 10));
+  }
+  const dates = rows.map((row) => row.date);
+  same(
+    dates,
+    days.filter((day) => dates.includes(day)),
+    "charts-days",
+  );
   for (const row of rows) {
     same(Object.keys(row), ["count", "date"], "charts-keys");
-    check(row.date >= first! && row.date <= last!, `charts-date-${row.date}`);
+    check(Number.isInteger(row.count) && row.count > 0, `charts-count-${row.count}`);
   }
   return rows.reduce((sum, row) => sum + row.count, 0);
 }
@@ -736,8 +748,8 @@ export async function runAnalyticsContract(target: {
 
     // Charts count by date and include the current day.
     const chartData = await charts();
-    same(charted(chartData.campaign_views, startedAt), 5, "charts-views");
-    same(charted(chartData.link_clicks, startedAt), 4, "charts-clicks");
+    same(charted(chartData.campaign_views, startedAt, finishedAt), 5, "charts-views");
+    same(charted(chartData.link_clicks, startedAt, finishedAt), 4, "charts-clicks");
 
     // Individual tracking on: rows name subscribers, and unique counts become available.
     await setting("privacy.individual_tracking", true);
@@ -749,6 +761,7 @@ export async function runAnalyticsContract(target: {
     await click(links1.a, camp1.uuid, ada.uuid);
     await click(links1.a, camp1.uuid, ada.uuid);
     await click(links1.b, camp1.uuid, bob.uuid);
+    const individualAt = new Date();
     same(
       summed(await analytics("campaigns", "views", ids), "campaign_id"),
       // Bob was blocklisted before the send, so the runner delivered nothing to him and his view
@@ -824,7 +837,11 @@ export async function runAnalyticsContract(target: {
       await fetch(local(tracked!), { redirect: "manual" });
 
       // They stay out of the campaign routes and charts.
-      same(charted((await charts()).campaign_views, startedAt), 8, "sends-not-in-charts");
+      same(
+        charted((await charts()).campaign_views, startedAt, individualAt),
+        8,
+        "sends-not-in-charts",
+      );
       const sendPath = `/api/sends/analytics?${wide}`;
       check((await call(sendPath, "GET", undefined, "")).status === 403, "sends-anon");
       check((await call(sendPath, "GET", undefined, scoped)).status === 403, "sends-permission");
