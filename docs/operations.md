@@ -2027,7 +2027,8 @@ warnings appear only when something needs you. You act on both in the app, under
   message arrived. iglo.email does not guess who may read it, so such a message always waits for you, also when a
   mailbox takes the address. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
   the address, or add it there. Then press **Try again**. A late message whose address changed hands has the same button.
-  If the attempt fails, it needs your decision again.
+  If the attempt fails, it needs your decision again. A message whose original is kept in S3 and whose repair failed is
+  also listed as late, with **Try again**: fix the reason it gives first.
 
   **Delete** removes a message for good, from S3 too. What you leave there is deleted by the 60-day lifecycle rule.
 
