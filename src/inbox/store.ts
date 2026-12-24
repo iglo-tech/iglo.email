@@ -985,7 +985,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         if (input.starred !== undefined) {
           this.db.run("UPDATE inbox_threads SET is_starred=? WHERE id=?", [input.starred, row.id]);
         }
-        if (input.read) {
+        if (input.read && input.seen) {
+          this.db.run(
+            `UPDATE inbox_messages SET is_read=1 WHERE thread_id=? AND is_read=0 AND EXISTS(
+  SELECT 1 FROM json_each(?) seen WHERE seen.value->>'uuid'=inbox_messages.uuid
+  AND seen.value->>'status'=inbox_messages.status AND seen.value->>'refused'=json_array_length(refused_json))`,
+            [row.id, JSON.stringify(input.seen)],
+          );
+        } else if (input.read) {
           this.db.run("UPDATE inbox_messages SET is_read=1 WHERE thread_id=? AND is_read=0", [
             row.id,
           ]);

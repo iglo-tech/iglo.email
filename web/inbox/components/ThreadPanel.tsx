@@ -18,7 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import type { Folder, Message, ProjectThread, Thread } from "@/inbox/types";
+import type { Folder, Message, ProjectThread, SeenMessage, Thread } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { part } from "@/web/inbox/lib/part";
@@ -126,20 +126,26 @@ function Toolbar({ row }: { readonly row: ProjectThread }) {
   );
 }
 
-const keyOf = (message: Message) => `${message.uuid} ${message.status}`;
+/** All of a title, but for a rounded fraction of a pixel. */
+const WHOLE = 0.99;
 
-/** Enough of a notice to read its first line. */
-const READABLE_PX = 40;
+const seenOf = ({ uuid, status, refused }: Message): SeenMessage => ({
+  uuid,
+  status,
+  refused: refused.length,
+});
+const keyOf = (message: Message) => Object.values(seenOf(message)).join(" ");
 
 /**
  * Marks an open conversation read once per message that turns unread, and only when someone could see
- * it: the page is visible, and every message that wasn't sent has had its notice on the screen. Until
+ * it: the page is visible, and every message that wasn't sent has had its outcome on the screen. Until
  * then the conversation stays unread, so whoever leaves it is still told.
  */
 function useMarkRead(
   row: ProjectThread,
   messages: ReadonlyArray<Message>,
   isExpanded: (message: Message) => boolean,
+  isUnfolded: boolean,
   scroller: RefObject<HTMLElement | null>,
 ): void {
   const { markOpened } = useThreadActions();
@@ -149,44 +155,55 @@ function useMarkRead(
     (message) => message.direction === "outbound" && problemOf(message),
   );
   const unread = fresh.map(keyOf).join();
-  const notices = problems.map((message) => `${keyOf(message)} ${isExpanded(message)}`).join();
+  const outcomes = problems.map((message) => `${keyOf(message)} ${isExpanded(message)}`).join();
   useEffect(() => {
-    const unseen = new Set<Element>();
+    const titleOf = (message: Message) =>
+      scroller.current?.querySelector(`[data-message="${message.uuid}"] [data-outcome]`);
+    const isNew = (message: Message) => !done.current.has(keyOf(message));
+    const unseen = new Map(
+      problems.flatMap((message) => (isNew(message) ? [[message.uuid, titleOf(message)]] : [])),
+    );
+    // A full-page composer hides the conversation that stays below it.
+    const isVisible = () =>
+      document.visibilityState === "visible" && !!scroller.current?.getClientRects().length;
     const mark = () => {
-      const keys = unread.split(",").filter((key) => key && !done.current.has(key));
-      if (keys.length > 0 && unseen.size === 0 && document.visibilityState === "visible") {
-        keys.forEach((key) => done.current.add(key));
-        void markOpened(row);
+      if (fresh.some(isNew) && unseen.size === 0 && isVisible()) {
+        fresh.forEach((message) => done.current.add(keyOf(message)));
+        void markOpened(row, fresh.map(seenOf));
       }
     };
     const observer = new IntersectionObserver(
       (entries) => {
-        for (const { target, intersectionRatio, intersectionRect } of entries) {
-          if (intersectionRatio === 1 || intersectionRect.height >= READABLE_PX) {
-            unseen.delete(target);
-            observer.unobserve(target);
+        for (const { target, intersectionRatio } of entries) {
+          if (intersectionRatio >= WHOLE && isVisible()) {
+            for (const [uuid, title] of unseen) {
+              if (title === target) {
+                unseen.delete(uuid);
+              }
+            }
           }
         }
         mark();
       },
-      { threshold: [0, 0.25, 0.5, 0.75, 1] },
+      { threshold: [0, WHOLE] },
     );
-    for (const message of problems) {
-      const notice = scroller.current?.querySelector(
-        `[data-message="${message.uuid}"] [data-send-state]`,
-      );
-      if (notice && !done.current.has(keyOf(message))) {
-        unseen.add(notice);
-        observer.observe(notice);
+    // Observing again reports where each title is now.
+    const look = () => {
+      observer.disconnect();
+      for (const title of [scroller.current, ...unseen.values()]) {
+        if (title) {
+          observer.observe(title);
+        }
       }
-    }
-    mark();
-    document.addEventListener("visibilitychange", mark);
+      mark();
+    };
+    look();
+    document.addEventListener("visibilitychange", look);
     return () => {
       observer.disconnect();
-      document.removeEventListener("visibilitychange", mark);
+      document.removeEventListener("visibilitychange", look);
     };
-  }, [unread, notices]);
+  }, [unread, outcomes, isUnfolded]);
 }
 
 /** A message the reader opened or closed. Closed, it opens again when its status changes. */
@@ -252,7 +269,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
   };
 
   const scroller = useRef<HTMLDivElement>(null);
-  useMarkRead(row, messages, isExpanded, scroller);
+  useMarkRead(row, messages, isExpanded, isUnfolded, scroller);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const first = messages.findIndex((message) => initial.open.has(message.uuid));

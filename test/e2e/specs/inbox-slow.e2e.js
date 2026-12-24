@@ -236,6 +236,16 @@ for (const [device, viewport] of [
   });
 }
 
+const LONG = Array.from({ length: 200 }, (_, n) => `Line ${n}`).join("\r\n");
+/** Whatever the page does once it has drawn what it shows now has begun. */
+const drawn = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve)));
+      }),
+  );
+
 test("a conversation stays unread until the notice in it has been on the screen", async ({
   context,
   server,
@@ -243,7 +253,7 @@ test("a conversation stays unread until the notice in it has been on the screen"
 }) => {
   const { page, shown, status } = await reloadedWhileSending(
     { context, server, signedIn },
-    Array.from({ length: 200 }, (_, n) => `Line ${n}`).join("\r\n"),
+    LONG,
     PHONE,
   );
   const marked = [];
@@ -261,12 +271,7 @@ test("a conversation stays unread until the notice in it has been on the screen"
   await expect.poll(status).toEqual(["sent"]);
   const notice = shown.getByText(REFUSED);
   await expect(notice).toBeAttached();
-  await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve)));
-      }),
-  );
+  await drawn(page);
   await expect(notice).not.toBeInViewport();
   expect(marked).toEqual([]);
   expect(await server.mock("unread")).toBe(1);
@@ -295,4 +300,163 @@ test("a collapsed reply that may have been sent doesn't claim it wasn't", async 
     .filter({ hasText: "Yes, on Monday" });
   await expect(reply).toContainText(title);
   await expect(shown.getByText(/Not (delivered|sent)/)).toHaveCount(0);
+});
+
+test("a read mark that arrives late leaves a refusal unread that came meanwhile", async ({
+  context,
+  server,
+  signedIn,
+}) => {
+  const { page, shown, status } = await reloadedWhileSending(
+    { context, server, signedIn },
+    LONG,
+    PHONE,
+  );
+  await shown
+    .getByRole("article")
+    .last()
+    .evaluate((article) => article.scrollIntoView(false));
+  const held = [];
+  await page.route("**/threads", (route) =>
+    route.request().method() === "PATCH" ? void held.push(route) : route.fallback(),
+  );
+  await server.mock("deliver", {
+    slug: "main",
+    id: "last@example.net",
+    subject: "Re: Question",
+    headers: ["In-Reply-To: <q@example.net>"],
+    text: "And another",
+  });
+  await expect.poll(() => held.length).toBe(1);
+  await server.mock("release");
+  await expect.poll(status).toEqual(["sent"]);
+  const notice = shown.getByText(REFUSED);
+  await expect(notice).toBeAttached();
+  await expect(notice).not.toBeInViewport();
+  const answered = page.waitForResponse((response) => response.request().method() === "PATCH");
+  await held[0].continue();
+  expect(await (await answered).json()).toEqual({ data: { changed: 1 } });
+  expect(await server.mock("unread")).toBe(1);
+
+  await page.unroute("**/threads");
+  await notice.scrollIntoViewIfNeeded();
+  await expect.poll(() => server.mock("unread")).toBe(0);
+});
+
+test("the end of a long notice on the screen doesn't count as having seen its outcome", async ({
+  context,
+  server,
+  signedIn,
+}) => {
+  const { page, shown, status } = await reloadedWhileSending(
+    { context, server, signedIn },
+    LONG,
+    PHONE,
+  );
+  await shown
+    .getByRole("article")
+    .last()
+    .evaluate((article) => article.scrollIntoView(false));
+  await server.mock("pass", { seconds: 61 });
+  await expect.poll(status).toEqual(["unknown"]);
+  const title = shown.getByText("We don't know if this message was sent");
+  await expect(title).toBeAttached();
+  const reason = shown.getByText("bad@example.net: 550 no such user");
+  // Its last 50 px are below the top edge.
+  await reason.evaluate((element) => {
+    let scroller = element;
+    while (getComputedStyle(scroller).overflowY !== "auto") {
+      scroller = scroller.parentElement;
+    }
+    const { bottom } = element.getBoundingClientRect();
+    scroller.scrollTop += bottom - scroller.getBoundingClientRect().top - 50;
+  });
+  await drawn(page);
+  await expect(reason).toBeInViewport();
+  await expect(title).not.toBeInViewport();
+  expect(await server.mock("unread")).toBe(1);
+
+  await title.scrollIntoViewIfNeeded();
+  await expect.poll(() => server.mock("unread")).toBe(0);
+});
+
+test("mail that arrives under the editor on a phone stays unread until the editor is closed", async ({
+  context,
+  server,
+  signedIn,
+}) => {
+  const page = await signedIn(context);
+  await page.setViewportSize(PHONE);
+  await server.mock("deliver", { slug: "main", id: "q@example.net" });
+  await openInbox(page, "/main/inbox");
+  await row(page, "Question").getByRole("link").click();
+  const shown = conversation(page);
+  await expect.poll(() => server.mock("unread")).toBe(0);
+  await shown.getByRole("button", { name: "Reply", exact: true }).last().click();
+  await expect(composer(page, "Reply").getByRole("textbox", { name: "Message" })).toBeFocused();
+  await server.mock("deliver", {
+    slug: "main",
+    id: "more@example.net",
+    subject: "Re: Question",
+    headers: ["In-Reply-To: <q@example.net>"],
+    text: "One more thing",
+  });
+  await expect(page.locator("article[data-message]")).toHaveCount(2);
+  await drawn(page);
+  expect(await server.mock("unread")).toBe(1);
+  await page.goBack();
+  await expect(shown.getByRole("article")).toHaveCount(2);
+  await expect.poll(() => server.mock("unread")).toBe(0);
+});
+
+test("a reply that was closed by hand while it was sending opens when somebody was refused", async ({
+  context,
+  server,
+  signedIn,
+}) => {
+  const { shown, status } = await reloadedWhileSending(
+    { context, server, signedIn },
+    "One more thing",
+  );
+  // An open message has its text in a frame, so it is found by its place.
+  const reply = shown.getByRole("article").nth(1);
+  await reply.getByRole("button", { expanded: false }).click();
+  await expect(shown.getByText("Sending…")).toBeVisible();
+  await reply.getByRole("button", { name: "Collapse this message" }).click();
+  await expect(shown.getByText("Sending…")).toHaveCount(0);
+  await server.mock("release");
+  await expect.poll(status).toEqual(["sent"]);
+  await expect(shown.getByText("bad@example.net: 550 no such user")).toBeVisible();
+  await expect.poll(() => server.mock("unread")).toBe(0);
+});
+
+test("a notice that comes while the tab is hidden counts once the tab is looked at", async ({
+  context,
+  server,
+  signedIn,
+}) => {
+  const { page, shown, status } = await reloadedWhileSending(
+    { context, server, signedIn },
+    "One more thing",
+  );
+  // A hidden tab asks for nothing, so the news is the answer to what it asked right before.
+  const asked = [];
+  await page.route("**/threads/*", (route) => void asked.push(route));
+  await expect.poll(() => asked.length).toBe(1);
+  await server.mock("release");
+  await expect.poll(status).toEqual(["sent"]);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await asked[0].continue();
+  await page.unroute("**/threads/*");
+  await expect(shown.getByText(REFUSED)).toBeInViewport();
+  await drawn(page);
+  expect(await server.mock("unread")).toBe(1);
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(() => server.mock("unread")).toBe(0);
 });

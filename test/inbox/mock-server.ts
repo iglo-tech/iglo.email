@@ -864,7 +864,14 @@ export function startMockServer(port = 0) {
             const received = messagesOf(project, id);
             if (patch.read === true) {
               for (const message of received) {
-                message.read = true;
+                message.read ||=
+                  !patch.seen ||
+                  patch.seen.some(
+                    ({ uuid: seen, status, refused }) =>
+                      seen === message.uuid &&
+                      status === message.status &&
+                      refused === message.refused.length,
+                  );
               }
             } else if (patch.read === false) {
               const last = received.findLast((message) => message.direction === "inbound");

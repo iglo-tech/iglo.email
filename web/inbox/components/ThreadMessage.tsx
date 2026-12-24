@@ -186,8 +186,14 @@ function SendState({
       className="mt-3"
       variant={status === "unknown" || status === "sent" ? "alert" : "error"}
       icon={<WarningCircleIcon size={18} weight="fill" aria-hidden />}
-      title={text[0]}
-      description={<span className="break-words whitespace-pre-line">{text[1]}</span>}
+      description={
+        <>
+          <p data-outcome className="text-base leading-snug font-medium">
+            {text[0]}
+          </p>
+          <p className="mt-0.5 break-words whitespace-pre-line">{text[1]}</p>
+        </>
+      }
       action={
         // Whoever was refused is only part of the recipients: sending again would reach the others twice.
         status !== "sent" && (
@@ -268,7 +274,7 @@ export function ThreadMessage({
               </time>
             </span>
             {problem && (
-              <span data-send-state className="block text-sm font-medium text-kumo-danger">
+              <span data-outcome className="block text-sm font-medium text-kumo-danger">
                 {problem[0]}
               </span>
             )}
@@ -351,11 +357,7 @@ export function ThreadMessage({
         </div>
       </header>
 
-      {isMe && (
-        <div data-send-state>
-          <SendState message={message} onSendAgain={onSendAgain} />
-        </div>
-      )}
+      {isMe && <SendState message={message} onSendAgain={onSendAgain} />}
       {message.has_virus && (
         <Banner
           className="mt-3"

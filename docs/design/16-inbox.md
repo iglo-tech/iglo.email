@@ -312,7 +312,7 @@ The instance hands the request to that project's handler; the handler only ever 
 | `GET/POST /mailboxes`, `PUT/DELETE /mailboxes/:uuid` | mailboxes with aliases, signature, catch-all. A mailbox with mail is deleted only with `?delete_mail=true` |
 | `GET /threads?mailbox=&view=inbox\|sent\|drafts\|starred\|archive\|spam\|trash&q=&before=&limit=` | thread list; `q` searches every folder but spam and trash unless `view` names one, with `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `before:`, `after:` |
 | `GET /threads/:uuid` | the thread and its messages, without bodies' HTML |
-| `PATCH /threads` | `{ uuids, read?, starred?, folder? }`, up to 200 threads in one transaction |
+| `PATCH /threads` | `{ uuids, read?, seen?, starred?, folder? }`, up to 200 threads in one transaction. `seen` is for an automatic `read: true`: `[{ uuid, status, refused }]`, the messages the page showed, with the number of refused recipients. Only those that are still so are marked read; what came or changed since stays unread |
 | `DELETE /threads` | `{ uuids }`: forever, only from trash or spam |
 | `GET /messages/:uuid/document?images=1` | the HTML document for the frame (section 9) |
 | `GET /messages/:uuid/quote` | sanitized HTML for the composer |

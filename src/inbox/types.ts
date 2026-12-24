@@ -184,11 +184,21 @@ export interface Attachment {
   readonly size: number;
 }
 
+/** A message as a page showed it. Whatever makes one unread again changes its status or `refused`. */
+export interface SeenMessage {
+  readonly uuid: string;
+  readonly status: MessageStatus;
+  /** How many recipients it said were refused. */
+  readonly refused: number;
+}
+
 /** PATCH /threads, 1 to 200 uuids. "Report spam" is `spam`, "Not spam" and restore are `inbox`. */
 export interface ThreadsPatch {
   readonly uuids: ReadonlyArray<string>;
   /** false marks the newest received message unread. */
   readonly read?: boolean;
+  /** With `read: true`: marks only these messages, and only those that are still as they were seen. */
+  readonly seen?: ReadonlyArray<SeenMessage>;
   readonly starred?: boolean;
   readonly folder?: Folder;
 }

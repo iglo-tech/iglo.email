@@ -23,6 +23,15 @@ export const nullable = (schema: Schema) =>
     ? { anyOf: [schema, { type: "null" }] }
     : { ...schema, type: [schema.type, "null"] };
 const choice = (...values: Array<string>) => ({ type: "string", enum: values });
+const messageStatus = choice(
+  "received",
+  "draft",
+  "sending",
+  "sent",
+  "unknown",
+  "failed",
+  "bounced",
+);
 /** Every property is required unless it is named in `optional`. */
 export const object = (properties: Record<string, Schema>, optional: Array<string> = []) => ({
   type: "object",
@@ -1279,6 +1288,17 @@ export const schemas = {
     {
       uuids: { ...array(string), minItems: 1, maxItems: 200 },
       read: { ...boolean, description: "false marks the newest received message unread." },
+      seen: {
+        ...array(
+          input({ uuid: string, status: messageStatus, refused: integer }, [
+            "uuid",
+            "status",
+            "refused",
+          ]),
+        ),
+        description:
+          "Only with `read: true`: the messages a page showed, each with its status and the number of refused recipients. Only these are marked read, and only those that are still so.",
+      },
       starred: boolean,
       folder: inboxFolder,
     },
@@ -1290,7 +1310,7 @@ export const schemas = {
     mailbox_uuid: uuid,
     direction: choice("inbound", "outbound"),
     status: {
-      ...choice("received", "draft", "sending", "sent", "unknown", "failed", "bounced"),
+      ...messageStatus,
       description: "unknown: the server may have accepted it. It is never sent again by itself.",
     },
     status_detail: string,

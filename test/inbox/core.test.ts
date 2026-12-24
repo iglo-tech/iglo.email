@@ -1600,3 +1600,44 @@ for (const [label, left, right, duplicate] of [
     expect((await deliver(right, { mailbox })).message).toBe(other.message);
   });
 }
+
+test("a page's own read mark leaves alone what came or changed since it looked", async () => {
+  const question = await receive("q", "", { deliveredTo: address });
+  const d = await store.createDraft({ ...draftFields(), reply_to_message: question.message });
+  await begin(d, "ours@example.com");
+  const thread = () => must(store.thread(question.thread), "thread");
+  const look = () =>
+    thread().messages.map(({ uuid, status, refused }) => ({
+      uuid,
+      status,
+      refused: refused.length,
+    }));
+  const read = () => thread().messages.map((message) => message.is_read);
+  const mark = (seen: ReturnType<typeof look>) =>
+    store.patch({ uuids: [question.thread], read: true, seen });
+
+  const sending = look();
+  store.settle(d.uuid, {
+    status: "sent",
+    refused: [{ address: "bad@example.net", reason: "550 no such user" }],
+  });
+  clock.advance(1000);
+  await receive("more", "<q>", {}, "Re: Invoice");
+  expect(read()).toEqual([false, false, false]);
+  mark(sending);
+  expect(read()).toEqual([true, false, false]);
+  expect(thread().unread_count).toBe(2);
+
+  // Sent, before the refusal was known.
+  mark(look().map((message) => ({ ...message, refused: 0 })));
+  expect(read()).toEqual([true, false, true]);
+  const refusal = look();
+  store.settle(d.uuid, { status: "bounced", detail: "permanent" });
+  mark(refusal);
+  expect(read()).toEqual([true, false, true]);
+  mark([]);
+  expect(store.unread(0).unread).toBe(1);
+  mark(look());
+  expect(read()).toEqual([true, true, true]);
+  expect(store.unread(0).unread).toBe(0);
+});

@@ -21,8 +21,12 @@ async function until(done: () => boolean | Promise<boolean>) {
 const ANA = "ana@example.net";
 const STUCK = "stuck@example.net";
 
-async function slow(smtp: Record<string, unknown>, more: Record<string, unknown> = {}) {
-  const f = await wired({ alone: true });
+async function slow(
+  smtp: Record<string, unknown>,
+  more: Record<string, unknown> = {},
+  socketLimit = false,
+) {
+  const f = await wired({ alone: true, socketLimit });
   const { data } = await read<{ smtp: Array<Record<string, unknown>> }>(
     await f.call("GET", "/api/instance/settings"),
   );
@@ -206,6 +210,28 @@ test("4: at a low send rate it goes before the campaign that waits", async () =>
     }
     expect(result?.status).toBe("sent");
     expect(f.sink.messages[before]?.to).toEqual([ANA]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("the server has the whole message and falls silent: not known after the client's own 30 s, and never sent again", async () => {
+  const { f, send } = await slow({ max_conns: 1 }, {}, true);
+  try {
+    let whole = 0;
+    f.endpoint.hold = (to) => to.includes(ANA) && !!(whole += 1);
+    // The clock stands still, so its 60 s can't be what ends this.
+    const { draft, answer } = await send();
+    const { data } = await answer;
+    expect(data).toMatchObject({ status: "unknown", refused: [] });
+    expect(await lists(f, draft.thread_uuid)).toEqual(labelled("unknown"));
+    for (let minute = 0; minute < 10; minute++) {
+      f.clock.advance(60_000);
+      const later = await send("later@example.net");
+      expect((await later.answer).data.status).toBe("sent");
+    }
+    expect(whole).toBe(1);
+    expect(reached(f)).toBe(0);
   } finally {
     await f.close();
   }
