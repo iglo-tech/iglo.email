@@ -32,9 +32,15 @@ export async function startSink(
   const messages: Array<Captured> = [];
   const sockets = new Set<Socket>();
   const held: Array<{ message: Captured; socket: Socket }> = [];
+  let cutShort = 0;
   const server = createServer((socket) => {
     sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
+    // Between two messages, or after QUIT: nothing is lost when the connection ends here.
+    let idle = false;
+    socket.on("close", () => {
+      sockets.delete(socket);
+      cutShort += idle ? 0 : 1;
+    });
     socket.setEncoding("latin1");
     let buffer = "";
     let data: Array<string> | null = null;
@@ -46,6 +52,7 @@ export async function startSink(
         setTimeout(() => socket.resume(), options.pauseMs);
       }
       buffer += chunk;
+      idle = false;
       let at: number;
       while ((at = buffer.indexOf("\r\n")) >= 0) {
         const line = buffer.slice(0, at);
@@ -64,6 +71,7 @@ export async function startSink(
                 socket.destroy();
               } else {
                 socket.write(`${reply}\r\n`);
+                idle = true;
               }
             }
             current = { from: "", to: [], data: "" };
@@ -98,6 +106,7 @@ export async function startSink(
         } else if (verb === "RSET" || verb === "NOOP") {
           socket.write("250 ok\r\n");
         } else if (verb === "QUIT") {
+          idle = true;
           socket.end("221 bye\r\n");
         } else {
           socket.write("502 unsupported\r\n");
@@ -116,14 +125,22 @@ export async function startSink(
   return {
     port: address.port,
     messages,
+    /** Connections still open. */
+    open: () => sockets.size,
+    /** Connections that ended in the middle of a message, or before the first one. */
+    cutShort: () => cutShort,
     /** Held messages whose connection is still open: none was cut. */
     heldOpen: () => held.filter((entry) => sockets.has(entry.socket)).length,
-    /** Answers every held message: it is accepted now and joins `messages`. */
+    /**
+     * Answers every held message: it is accepted now, joins `messages` and is returned. A sender
+     * that is gone by then never learns of it.
+     */
     release() {
-      for (const { message, socket } of held.splice(0)) {
+      return held.splice(0).map(({ message, socket }) => {
         messages.push(message);
         socket.write("250 queued\r\n");
-      }
+        return message;
+      });
     },
     async close() {
       for (const socket of sockets) {

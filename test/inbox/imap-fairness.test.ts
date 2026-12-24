@@ -7,10 +7,14 @@ import { productionMigrations, runMigrations } from "@/db/migrations";
 import { InboxStore } from "@/inbox/store";
 import type { Progress } from "@/inbox/imap-import";
 import { importImap, ImportDownloads } from "@/inbox/imap-import";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
 import { TestClock } from "@/test/server/fixture";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 
-test("repeated runs cover every recovered message and name permanent failures", async () => {
+/** Import runs begun and messages delivered: what moves while the test works. */
+let steps = 0;
+
+async function everyRecoveredMessage() {
   const root = mkdtempSync(join(tmpdir(), "imap-order-"));
   const ca = certificate(root).cert;
   const db = openDatabase(root);
@@ -34,6 +38,7 @@ test("repeated runs cover every recovered message and name permanent failures", 
   const downloads = new ImportDownloads();
   async function attempt(mailbox: string, delivered: Set<string>) {
     let latest: Progress | undefined;
+    steps++;
     const error = await importImap(
       {
         mailbox,
@@ -56,6 +61,7 @@ test("repeated runs cover every recovered message and name permanent failures", 
           const id = "text" in raw ? await raw.text() : Buffer.from(raw).toString();
           expect(delivered.has(id)).toBe(false);
           delivered.add(id);
+          steps++;
           return { duplicate: false, message: id, thread: id, push: null };
         },
       },
@@ -276,4 +282,10 @@ test("repeated runs cover every recovered message and name permanent failures", 
     db.close();
     rmSync(root, { recursive: true, force: true });
   }
-}, 60_000);
+}
+
+test(
+  "repeated runs cover every recovered message and name permanent failures",
+  () => whileProgress(everyRecoveredMessage(), { label: "the imports", progress: () => steps }),
+  LAST_RESORT_MS,
+);
