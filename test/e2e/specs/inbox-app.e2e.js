@@ -782,8 +782,14 @@ const allowPush = (context) =>
     const KEY = "test-subscription";
     // Names the one push call that never answers.
     const HANGING = "test-hanging";
-    const answer = (call, value) =>
-      localStorage.getItem(HANGING) === call ? new Promise(() => {}) : value();
+    window.unanswered = 0;
+    const answer = (call, value) => {
+      if (localStorage.getItem(HANGING) !== call) {
+        return value();
+      }
+      window.unanswered += 1;
+      return new Promise(() => {});
+    };
     const container = navigator.serviceWorker;
     const registration = container.getRegistration.bind(container);
     container.getRegistration = async (scope) =>
@@ -952,6 +958,14 @@ const pushIsOn = async (page) => {
 };
 const hangs = (page, call) =>
   page.evaluate((name) => localStorage.setItem("test-hanging", name), call);
+const unanswered = (page) => page.evaluate(() => window.unanswered);
+/** On a stopped clock: once `act` has led to the call that never answers, as long as the app waits. */
+async function giveUpAfter(page, act) {
+  const before = await unanswered(page);
+  await act();
+  await expect.poll(() => unanswered(page)).toBeGreaterThan(before);
+  await page.clock.runFor(11_000);
+}
 for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
   test(`signing out goes on when ${call} never answers`, async ({ page, context, server }) => {
     await allowPush(context);
@@ -963,9 +977,10 @@ for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
     const leave = page.getByRole("button", { name: /Sign out|Signing out/ });
     const question = page.getByRole("alertdialog");
     await stopClock(page);
-    await leave.click();
-    await expect(leave).toHaveText("Signing out…");
-    await page.clock.runFor(11_000);
+    await giveUpAfter(page, async () => {
+      await leave.click();
+      await expect(leave).toHaveText("Signing out…");
+    });
     await expect(question).toContainText(
       "couldn't confirm that notifications are off on this device",
     );
@@ -983,10 +998,10 @@ for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
     );
     expect(await devicesHere(page)).toBe(isOff ? 0 : 1);
 
-    await leave.click();
-    await page.clock.runFor(11_000);
-    await question.getByRole("button", { name: "Sign out anyway" }).click();
-    await page.clock.runFor(11_000);
+    await giveUpAfter(page, () => leave.click());
+    await giveUpAfter(page, () =>
+      question.getByRole("button", { name: "Sign out anyway" }).click(),
+    );
     await expect(page).toHaveURL(/instance\/login/);
     await server.mock("signIn");
     expect(await devicesHere(page)).toBe(0);
@@ -1036,12 +1051,14 @@ for (const path of ["at the removal", "since a refresh"]) {
       const refused = synced(page);
       await page.reload();
       expect((await refused).status()).toBe(404);
+      // The app and the settings each end the subscription that the server doesn't know.
+      await expect.poll(() => unanswered(page)).toBe(2);
     }
     await stopClock(page);
-    await page.getByRole("button", { name: "Sign out" }).click();
-    await page.clock.runFor(11_000);
-    await page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click();
-    await page.clock.runFor(11_000);
+    await giveUpAfter(page, () => page.getByRole("button", { name: "Sign out" }).click());
+    await giveUpAfter(page, () =>
+      page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click(),
+    );
     await expect(page).toHaveURL(/instance\/login/);
     expect(await subscription(page)).not.toBeNull();
     await server.mock("signIn");

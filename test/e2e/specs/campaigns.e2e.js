@@ -72,15 +72,15 @@ async function menu(page, name, action) {
 }
 
 async function switchFormat(page, format, accept = true) {
-  const settings = page.locator('button[popovertarget="content-settings"]');
-  await settings.click();
+  await page.locator('button[popovertarget="content-settings"]').click();
+  // Asking for confirmation closes the menu.
   await page.locator('#content-settings select[name="content_type"]').selectOption(format);
   if (accept) {
     await confirm(page);
   } else {
     await button(page.locator("dialog[open]"), "Cancel").click();
   }
-  await settings.click();
+  await expect(page.locator("#content-settings")).toBeHidden();
 }
 
 async function editorReady(page) {
