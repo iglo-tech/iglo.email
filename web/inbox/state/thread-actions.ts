@@ -117,14 +117,18 @@ export function useThreadActions() {
   };
 
   const sayFailed = (error: unknown) => {
-    const isUnknown = isUnanswered(error);
-    toasts.add({
-      title: isUnknown ? "No answer from the server" : "That didn't work",
-      description: isUnknown
-        ? "We don't know if this worked. The list is updated once the server answers."
-        : errorText(error),
-      variant: "error",
-    });
+    if (isUnanswered(error)) {
+      // It can come long after the click, so it stays until it is closed, once for all of them.
+      toasts.add({
+        id: "unanswered",
+        title: "No answer from the server",
+        description: "We don't know if this worked. The list is updated once the server answers.",
+        variant: "error",
+        timeout: 0,
+      });
+      return;
+    }
+    toasts.add({ title: "That didn't work", description: errorText(error), variant: "error" });
   };
 
   /**

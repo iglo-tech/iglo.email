@@ -191,6 +191,15 @@ const loseAnswers = (page, isLost, isCarriedOut) =>
     return route.abort("connectionreset");
   });
 
+/** One notice at a time says it, however many answers are lost, and stays until it is closed. */
+async function closeUnknown(page) {
+  const notice = page.getByRole("dialog").filter({ hasText: UNKNOWN });
+  await expect(notice).toHaveCount(1);
+  // Its button has a name once the notice is pointed at or focused.
+  await notice.hover();
+  await notice.getByRole("button", { name: "Close" }).click();
+  await expect(notice).toHaveCount(0);
+}
 /** Holds the archiving. On release its answer is lost; carried out, that happened before. */
 async function holdLost(page, isCarriedOut) {
   const done = Promise.withResolvers();
@@ -457,7 +466,7 @@ for (const [what, isBroken] of Object.entries(halves)) {
     await openInbox(page, "/acme/inbox");
     await row(page, "Issue 48").hover();
     await row(page, "Issue 48").getByRole("button", { name: "Move to trash" }).click();
-    await expect(page.getByText(UNKNOWN)).toHaveCount(1);
+    await closeUnknown(page);
     await expect(row(page, "Issue 48")).toHaveCount(0);
     await page.getByRole("link", { name: "Trash" }).click();
     await row(page, "Issue 48").getByRole("checkbox").click();
@@ -467,11 +476,30 @@ for (const [what, isBroken] of Object.entries(halves)) {
       .getByRole("button", forever)
       .click();
     await page.getByRole("alertdialog").getByRole("button", forever).click();
-    await expect(page.getByText(UNKNOWN)).toHaveCount(2);
+    await expect(page.getByText(UNKNOWN)).toHaveCount(1);
     await expect(row(page, "Issue 48")).toHaveCount(0);
     await expect(page.getByText("That didn't work")).toHaveCount(0);
   });
 }
+
+test("the notice that nobody answered stays until it is closed", async ({ page }) => {
+  await page.clock.install();
+  await openInbox(page, "/acme/inbox");
+  await loseAnswers(page, (request) => request.method() === "PATCH", false);
+  await archive(page, "Issue 48");
+  await expect(page.getByText(UNKNOWN)).toBeVisible();
+  await page.clock.runFor(60_000);
+  await archive(page, "New website for Fjord Hotel");
+  await page.clock.runFor(60_000);
+  await closeUnknown(page);
+
+  await archive(page, "Issue 48");
+  await expect(page.getByText(UNKNOWN)).toBeVisible();
+  await page.keyboard.press("F6");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(UNKNOWN)).toHaveCount(0);
+});
 
 test("a list that couldn't be read again is read with a later summary", async ({ page }) => {
   await page.clock.install();
@@ -536,7 +564,6 @@ test("no action claims a result when its answer is lost", async ({ page }) => {
   await openInbox(page, "/acme/inbox");
   await loseAnswers(page, (request) => ["PATCH", "DELETE"].includes(request.method()), true);
   const bar = page.getByRole("toolbar", { name: "Selected conversations" });
-  const said = page.getByText(UNKNOWN);
   const names = ["New website for Fjord Hotel", "Issue 48"];
   const pick = async () => {
     for (const name of names) {
@@ -544,9 +571,8 @@ test("no action claims a result when its answer is lost", async ({ page }) => {
     }
   };
   const lose = async (action) => {
-    const before = await said.count();
     await action();
-    await expect(said).toHaveCount(before + 1);
+    await closeUnknown(page);
   };
   await lose(() =>
     row(page, names[0])
