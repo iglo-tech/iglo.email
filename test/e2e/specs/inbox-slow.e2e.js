@@ -244,6 +244,38 @@ const drawn = (page) =>
       }),
   );
 
+/** How much of an element is below the top edge of the conversation: 0 and less is out of sight. */
+const pixelsShown = (locator) =>
+  locator.evaluate((element) => {
+    let scroller = element;
+    while (getComputedStyle(scroller).overflowY !== "auto") {
+      scroller = scroller.parentElement;
+    }
+    return element.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
+  });
+/** Scrolls until this much of an element is left below the top edge. */
+const leave = (locator, pixels) =>
+  locator.evaluate((element, left) => {
+    let scroller = element;
+    while (getComputedStyle(scroller).overflowY !== "auto") {
+      scroller = scroller.parentElement;
+    }
+    const { bottom } = element.getBoundingClientRect();
+    scroller.scrollTop += bottom - scroller.getBoundingClientRect().top - left;
+  }, pixels);
+/** Goes to the end of the long message, which leaves the reply, and any notice in it, far above. */
+async function toTheEnd(shown) {
+  const articles = shown.getByRole("article");
+  // Until its frame has loaded, the message is short and everything fits on the screen.
+  await expect
+    .poll(async () => (await articles.last().boundingBox())?.height)
+    .toBeGreaterThan(1500);
+  await articles.last().evaluate((article) => article.scrollIntoView(false));
+  expect(await pixelsShown(articles.nth(1)), "the reply starts out of sight").toBeLessThanOrEqual(
+    0,
+  );
+}
+
 test("a conversation stays unread until the notice in it has been on the screen", async ({
   context,
   server,
@@ -260,17 +292,13 @@ test("a conversation stays unread until the notice in it has been on the screen"
       marked.push(request.postData());
     }
   });
-  // The end of the long message, with the reply far above.
-  await shown
-    .getByRole("article")
-    .last()
-    .evaluate((article) => article.scrollIntoView(false));
+  await toTheEnd(shown);
   await server.mock("release");
   await expect.poll(status).toEqual(["sent"]);
   const notice = shown.getByText(REFUSED);
   await expect(notice).toBeAttached();
   await drawn(page);
-  await expect(notice).not.toBeInViewport();
+  expect(await pixelsShown(notice)).toBeLessThanOrEqual(0);
   expect(marked).toEqual([]);
   expect(await server.mock("unread")).toBe(1);
 
@@ -310,10 +338,7 @@ test("a read mark that arrives late leaves a refusal unread that came meanwhile"
     LONG,
     PHONE,
   );
-  await shown
-    .getByRole("article")
-    .last()
-    .evaluate((article) => article.scrollIntoView(false));
+  await toTheEnd(shown);
   const held = [];
   await page.route("**/threads", (route) =>
     route.request().method() === "PATCH" ? void held.push(route) : route.fallback(),
@@ -330,7 +355,7 @@ test("a read mark that arrives late leaves a refusal unread that came meanwhile"
   await expect.poll(status).toEqual(["sent"]);
   const notice = shown.getByText(REFUSED);
   await expect(notice).toBeAttached();
-  await expect(notice).not.toBeInViewport();
+  expect(await pixelsShown(notice)).toBeLessThanOrEqual(0);
   const answered = page.waitForResponse((response) => response.request().method() === "PATCH");
   await held[0].continue();
   expect(await (await answered).json()).toEqual({ data: { changed: 1 } });
@@ -341,42 +366,38 @@ test("a read mark that arrives late leaves a refusal unread that came meanwhile"
   await expect.poll(() => server.mock("unread")).toBe(0);
 });
 
-test("the end of a long notice on the screen doesn't count as having seen its outcome", async ({
-  context,
-  server,
-  signedIn,
-}) => {
-  const { page, shown, status } = await reloadedWhileSending(
-    { context, server, signedIn },
-    LONG,
-    PHONE,
-  );
-  await shown
-    .getByRole("article")
-    .last()
-    .evaluate((article) => article.scrollIntoView(false));
-  await server.mock("pass", { seconds: 61 });
-  await expect.poll(status).toEqual(["unknown"]);
-  const title = shown.getByText("We don't know if this message was sent");
-  await expect(title).toBeAttached();
-  const reason = shown.getByText("bad@example.net: 550 no such user");
-  // Its last 50 px are below the top edge.
-  await reason.evaluate((element) => {
-    let scroller = element;
-    while (getComputedStyle(scroller).overflowY !== "auto") {
-      scroller = scroller.parentElement;
-    }
-    const { bottom } = element.getBoundingClientRect();
-    scroller.scrollTop += bottom - scroller.getBoundingClientRect().top - 50;
-  });
-  await drawn(page);
-  await expect(reason).toBeInViewport();
-  await expect(title).not.toBeInViewport();
-  expect(await server.mock("unread")).toBe(1);
+for (const [what, part] of [
+  ["the end of a long notice", (reason) => [reason, 50]],
+  ["the lower half of its title", (_, title, height) => [title, height / 2]],
+]) {
+  test(`${what} on the screen doesn't count as having seen its outcome`, async ({
+    context,
+    server,
+    signedIn,
+  }) => {
+    const { page, shown, status } = await reloadedWhileSending(
+      { context, server, signedIn },
+      LONG,
+      PHONE,
+    );
+    await toTheEnd(shown);
+    await server.mock("pass", { seconds: 61 });
+    await expect.poll(status).toEqual(["unknown"]);
+    const title = shown.getByText("We don't know if this message was sent");
+    await expect(title).toBeAttached();
+    const reason = shown.getByText("bad@example.net: 550 no such user");
+    const { height } = await title.boundingBox();
+    const [element, pixels] = part(reason, title, height);
+    await leave(element, pixels);
+    expect(Math.abs((await pixelsShown(element)) - pixels)).toBeLessThan(2);
+    expect(await pixelsShown(title)).toBeLessThan(height * 0.6);
+    await drawn(page);
+    expect(await server.mock("unread")).toBe(1);
 
-  await title.scrollIntoViewIfNeeded();
-  await expect.poll(() => server.mock("unread")).toBe(0);
-});
+    await title.scrollIntoViewIfNeeded();
+    await expect.poll(() => server.mock("unread")).toBe(0);
+  });
+}
 
 test("mail that arrives under the editor on a phone stays unread until the editor is closed", async ({
   context,
