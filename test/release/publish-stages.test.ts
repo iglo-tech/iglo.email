@@ -4,7 +4,7 @@
 // when its export is gone. Real git against a local bare remote; gh, docker, bun and bash are
 // answered by the injected runner, so nothing builds and nothing touches the network.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { publish, spawnRunner } from "@/../scripts/release-publish";
 import type { RunResult, Runner } from "@/../scripts/release-publish";
@@ -89,10 +89,14 @@ const runner: Runner = async (command, options = {}) => {
   return answer(command);
 };
 
-async function run(args: Array<string>, env: Record<string, string> = { GHCR_TOKEN: "t" }) {
+async function run(
+  args: Array<string>,
+  env: Record<string, string> = { GHCR_TOKEN: "t" },
+  execute: Runner = runner,
+) {
   const code = await publish([...args, "--remote", repo.remote], {
     cwd: repo.work,
-    runner,
+    runner: execute,
     log: (line) => lines.push(line),
     env,
     home: repo.root,
@@ -405,7 +409,19 @@ for (const mode of [[], ["--archive"]]) {
     lines = [];
     const copied = await run([...mode, "--dir", copy]);
     expect(copied.code).toBe(1);
-    expect(copied.output).toContain("refused: --dir");
+    expect(copied.output).toContain("Choose a new or empty directory with --dir");
+    expect(ran("rm")).toBe(false);
+    expect(ran("gh release upload")).toBe(false);
+
+    const marker = join(work, ".iglo-email-release-publish");
+    const saved = join(repo.root, "saved-marker");
+    renameSync(marker, saved);
+    symlinkSync(saved, marker);
+    calls = [];
+    lines = [];
+    const linked = await run([...mode, "--dir", work]);
+    expect(linked.code).toBe(1);
+    expect(linked.output).toContain("refused: --dir");
     expect(ran("rm")).toBe(false);
     expect(ran("gh release upload")).toBe(false);
   });
@@ -466,5 +482,29 @@ test("archive publication explains a missing remote tag before attempting regist
   expect(result.code).toBe(1);
   expect(result.output).toContain("the draft run may not have happened yet");
   expect(ran("docker")).toBe(false);
+  await expectNothingPublic();
+});
+
+test("a replacement work directory survives a swap during registry login", async () => {
+  const work = join(repo.root, "work-area");
+  const replacement = join(repo.root, "replacement");
+  mkdirSync(join(replacement, "src"), { recursive: true });
+  writeFileSync(join(replacement, "src", "keep"), "original");
+  const result = await run(
+    ["--notes", join(repo.root, "notes.md"), "--dir", work],
+    { GHCR_TOKEN: "t" },
+    async (command, options) => {
+      if (command[0] === "docker" && command[1] === "login") {
+        renameSync(work, join(repo.root, "previous"));
+        renameSync(replacement, work);
+      }
+      return runner(command, options);
+    },
+  );
+  expect(ran("docker login")).toBe(true);
+  expect(result.code).toBe(1);
+  expect(result.output).toContain("refused: --dir");
+  expect(ran("rm")).toBe(false);
+  expect(readFileSync(join(work, "src", "keep"), "utf-8")).toBe("original");
   await expectNothingPublic();
 });

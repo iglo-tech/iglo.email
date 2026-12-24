@@ -216,19 +216,25 @@ function prepareWorkDirectory(cwd: string, requested: string): string {
   const path = isAbsolute(requested) ? requested : `${cwd}/${requested}`;
   mkdirSync(path, { recursive: true });
   const work = realpathSync.native(path);
+  checkWorkDirectory(work, "prepare");
+  return work;
+}
+
+function checkWorkDirectory(work: string, stage: "prepare" | "cleanup"): void {
   const marker = ".iglo-email-release-publish";
   const file = join(work, marker);
   const contents = `iglo.email release:publish v1\n${work}\n`;
   const entries = readdirSync(work, { withFileTypes: true });
-  if (entries.length === 0) {
+  if (stage === "prepare" && entries.length === 0) {
     writeFileSync(file, contents, { flag: "wx" });
   } else if (
     !entries.some((entry) => entry.name === marker && entry.isFile()) ||
     readFileSync(file, "utf-8") !== contents
   ) {
-    throw new Refusal(`--dir ${work} must be empty or marked by release:publish`);
+    throw new Refusal(
+      `--dir ${work} has no valid release:publish marker. Choose a new or empty directory with --dir.`,
+    );
   }
-  return work;
 }
 
 /** Runs the release; `cleanups` (the GHCR logout) run after it whether it succeeds or not. */
@@ -482,6 +488,7 @@ async function release(
     log(`build: ${out} already holds the packaged files of ${commit}`);
   } else {
     log(`build: exporting ${commit} to ${source}`);
+    checkWorkDirectory(work, "cleanup");
     await must(["rm", "-rf", source, out]);
     await must(["mkdir", "-p", source]);
     await must([
