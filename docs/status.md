@@ -371,8 +371,6 @@ taskset -c 0 node_modules/.bin/playwright test --config test/e2e/playwright.conf
 - The setup of `inbox-document` ([#321](https://github.com/iglo-tech/iglo.email/pull/321#issuecomment-7961483128)). Explained, not replayed, and which step was slow isn't known: the setup starts an instance and cleans 121 hostile messages, and had 30 s for all of it. That took 9 s alone and 24 s with four at once on one core (measured with 107 messages). #341 gives each step 30 s and names the one that stops. In total that is a wider limit.
 - `inbox-read`, "an undo waits for the move it takes back" (#314). A cause that fits, not a proven one, because the original run left no trace: the Undo notice closes after 8 s, and of four steps delayed by 9 s only the delay before the click on Undo failed. Since #341 the specs that press Undo keep that notice open, so its clock no longer decides the result. An undo that doesn't wait, and one that sends nothing, both fail the spec.
 
-**Not in the one-core step, because load doesn't matter:** the release tests' upgrade check failed once when the run crossed midnight UTC (#338): the analytics counts read 0 instead of 1. Explained: its fixture sets the end of the counted period to the next UTC midnight during setup, before the later events. Unchanged. Until it is fixed, don't run it around midnight UTC.
-
 **Cleared:**
 - **The ten failures of a full run for #315**, in six files on an overloaded host ([table](https://github.com/iglo-tech/iglo.email/pull/340#issuecomment-8014530162)). Seven are cleared. Three are on Watch (above): `dispatcher-crash.test.ts`, one case of `production-build.test.ts` and `query.test.ts`.
   - `test/inbox/renderer.test.ts`, "the children end with a server that is killed": on a busy host the children were done before the test saw both at work. It now freezes each child at work (#340). With children that aren't tied to their server it fails.
@@ -382,6 +380,7 @@ taskset -c 0 node_modules/.bin/playwright test --config test/e2e/playwright.conf
 - `inbox-certain.e2e.js`, "… with a full device in both" (#326), which runs in the gate's `e2e` step. Both ways it can fail were reproduced with the old spec, and #341 removes them. The recorded failure can't be matched to one of the two.
   - When the news of a removal reached the first tab late, the case "before the removal arrives" failed although the app was right. The spec now waits until that tab shows the removal.
   - Two 15 MB files went through the test's own process and used up the 30 s in 6 of 16 runs on two cores. As files on disk, 16 of 16 passed.
+- **The release tests' upgrade check** (#338) failed when its run crossed midnight UTC, because its fixture ended the counted period at the next midnight, before the later events. The period now ends 30 days after the setup (#340). With a shifted clock that crosses midnight during the run, the old check failed 4 of 4 times and the new one passed 4 of 4. `contract:analytics` had the same kind of fault in its chart checks: 3 of 9 crossings failed before, none of 9 now.
 
 ### Inbox follow-ups (B192)
 
