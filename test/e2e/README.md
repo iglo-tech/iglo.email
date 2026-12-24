@@ -8,7 +8,15 @@ file from a queue, longest first, and runs it serially with one Playwright proce
 a file keep their order and their shared setup. Specs change settings every user of a server shares
 (SMTP, captcha, tracking, trusted URLs, and `reset` in the subscribers files empties every list), so
 two files never share a server. Everything stops when the run ends. It needs no Docker and is not
-part of `bun run check`. The release gate runs it on two stacks before any tag (`bun run release:gate`, its `e2e` step; D96, D204); no workflow runs it. If Playwright cannot find its browser, `node_modules/.bin/playwright
+part of `bun run check`.
+
+The whole run happens in a network namespace with nothing but loopback, made by `bwrap` (the Linux
+package `bubblewrap`, no root and no changed settings). Chromium drops waiting requests with
+`ERR_NETWORK_CHANGED` whenever an interface of the host changes, as a starting container makes it,
+and in there none does. Without `bwrap`, or where the host refuses it, the run stops and says so.
+`E2E_HOST_NETWORK=1` runs on the host's network on purpose; the release gate ignores it.
+
+The release gate runs it on two stacks before any tag (`bun run release:gate`, its `e2e` step; D96, D204); no workflow runs it. If Playwright cannot find its browser, `node_modules/.bin/playwright
 install chromium` fetches the revision it pins. Failures leave a screenshot and trace in
 `dist/e2e-results/<spec file>`; the trace has DOM snapshots, network and console but no screencast
 frames, which cost a quarter of the CPU of a run. The run ends with the slowest spec files, and

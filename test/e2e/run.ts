@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { root, withStacks } from "@/test/e2e/stack";
 import type { Stack } from "@/test/e2e/stack";
 import { admin } from "@/test/worked-example/harness";
-import { isLoopbackOnly, loopbackOnly } from "@/test/loopback-only";
+import { isLoopbackOnly, loopbackOnly, whyNoLoopbackOnly } from "@/test/loopback-only";
 import { asBody } from "@/test/read-body";
 
 const results = resolve(root, "dist/e2e-results");
@@ -208,7 +208,17 @@ async function summarise(outcomes: Array<Outcome>, seconds: number, stacks: numb
 
 // Chromium drops the requests that wait for a connection (ERR_NETWORK_CHANGED) whenever an interface
 // of the host changes, as a starting container makes it. In here none ever does.
-if (!isLoopbackOnly()) {
+if (process.env.E2E_HOST_NETWORK === "1") {
+  console.log("On the host's network (E2E_HOST_NETWORK=1): a change to it can fail any spec.");
+} else if (!isLoopbackOnly()) {
+  const refusal = whyNoLoopbackOnly();
+  if (refusal) {
+    console.error(
+      `The browser specs need a network namespace of their own, and got none: ${refusal}\n` +
+        "See test/e2e/README.md. E2E_HOST_NETWORK=1 runs them without it; the release gate never does.",
+    );
+    process.exit(2);
+  }
   const { command, env } = loopbackOnly([process.execPath, ...process.argv.slice(1)]);
   process.exit(await Bun.spawn(command, { env, stdio: ["inherit", "inherit", "inherit"] }).exited);
 }

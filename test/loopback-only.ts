@@ -14,6 +14,16 @@ export function onlyLoopback(devices: string): boolean {
   return rows.length === 1 && /^ *lo:/.test(rows[0] ?? "");
 }
 
+/** Why this host gives no such namespace; empty when it does. */
+export function whyNoLoopbackOnly(): string {
+  if (!Bun.which("bwrap")) {
+    return "bwrap (the package bubblewrap) isn't installed.";
+  }
+  const { command, env } = loopbackOnly([process.execPath, "--version"]);
+  const { exitCode, stderr } = Bun.spawnSync(command, { env });
+  return exitCode === 0 ? "" : `bwrap was refused: ${stderr.toString().trim()}`;
+}
+
 const CHILD = "IGLO_TEST_LOOPBACK_ONLY";
 
 /** Whether this process already has loopback and nothing else. */
