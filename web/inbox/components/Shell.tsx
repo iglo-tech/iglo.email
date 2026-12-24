@@ -394,7 +394,7 @@ export function Shell() {
   const client = useQueryClient();
   const { pathname } = useLocation();
   const summary = useSummary();
-  useFreshness(summary.data);
+  useFreshness(summary.data, summary.dataUpdatedAt);
   useKeyboardAwareViewport();
   useShortcuts();
   usePreloadedComposer();

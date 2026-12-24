@@ -3,8 +3,14 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
-import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  useInfiniteQuery,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import type { InfiniteData, Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import type {
   Folder,
@@ -15,8 +21,8 @@ import type {
   Thread,
   ThreadQuery,
 } from "@/inbox/types";
-import { api } from "@/web/inbox/lib/api";
-import { mergePage } from "@/web/inbox/lib/merge";
+import { api, hasStatus } from "@/web/inbox/lib/api";
+import { mergePage, newestFirst } from "@/web/inbox/lib/merge";
 import type { Cursor, Page } from "@/web/inbox/lib/merge";
 import type { ListRef } from "@/web/inbox/lib/navigation";
 
@@ -51,8 +57,29 @@ export function useSummary() {
   });
 }
 
-/** Refetches what is on screen when the summary says a project's mail changed. Mounted once. */
-export function useFreshness(summary: InboxSummary | undefined): void {
+/** Whether a list or conversation on screen shows old mail because reading it again failed. */
+function isBehind({ queryKey: [kind], state }: Query): boolean {
+  if (kind === "threads") {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- keys.threads holds these pages
+    const list = state.data as InfiniteData<Page, Cursor> | undefined;
+    return (
+      list !== undefined &&
+      (state.status === "error" || list.pages.some((page) => page.failed.length > 0))
+    );
+  }
+  return (
+    kind === "thread" &&
+    state.data !== undefined &&
+    state.status === "error" &&
+    !hasStatus(state.error, 404)
+  );
+}
+
+/**
+ * Refetches what is on screen when the summary says a project's mail changed, and with each summary
+ * (`readAt`) what couldn't be read before. Mounted once.
+ */
+export function useFreshness(summary: InboxSummary | undefined, readAt: number): void {
   const client = useQueryClient();
   const versions = useRef(new Map<string, string>());
   useEffect(() => {
@@ -63,7 +90,8 @@ export function useFreshness(summary: InboxSummary | undefined): void {
         void invalidateProject(client, project.slug);
       }
     }
-  }, [client, summary]);
+    void client.refetchQueries({ type: "active", predicate: isBehind }, { cancelRefetch: false });
+  }, [client, summary, readAt]);
 }
 
 export async function invalidateProject(client: QueryClient, slug: string): Promise<void> {
@@ -238,20 +266,92 @@ function belongs(row: ProjectThread, view: ListRef["view"]): boolean {
 
 const countsAsUnread = (row: ProjectThread) => row.folder === "inbox" && row.unread_count > 0;
 
-/** Shows a change everywhere before the server has it. Returns what puts the caches back. */
+/** What a change did to `old`, taken back in the row as it is now. */
+function revertRow<T extends Omit<ProjectThread, "project">>(
+  row: T,
+  old: ProjectThread,
+  change: RowChange,
+): T {
+  return {
+    ...row,
+    folder: change.folder === undefined ? row.folder : old.folder,
+    is_starred: change.is_starred === undefined ? row.is_starred : old.is_starred,
+    unread_count: change.read === undefined ? row.unread_count : old.unread_count,
+  };
+}
+
+/** Puts rows back into the pages by date, where a list doesn't have them already. */
+function insertRows(
+  pages: ReadonlyArray<Page>,
+  rows: ReadonlyArray<ProjectThread>,
+  view: ListRef["view"],
+): Array<Page> {
+  const next = pages.map((page) => ({ ...page, rows: [...page.rows] }));
+  const known = new Set(next.flatMap((page) => page.rows.map((row) => listKey(row, view))));
+  for (const row of rows.filter((item) => !known.has(listKey(item, view)))) {
+    const page = next.find((item) => item.rows.some((other) => newestFirst(row, other) < 0));
+    if (page) {
+      page.rows.splice(
+        page.rows.findIndex((other) => newestFirst(row, other) < 0),
+        0,
+        row,
+      );
+    } else {
+      next.at(-1)?.rows.push(row);
+    }
+  }
+  return next;
+}
+
+function addUnread(client: QueryClient, differences: ReadonlyMap<string, number>): void {
+  client.setQueryData<InboxSummary>(
+    keys.summary,
+    (summary) =>
+      summary && {
+        ...summary,
+        unread: [...differences.values()].reduce((sum, delta) => sum + delta, summary.unread),
+        projects: summary.projects.map((project) => ({
+          ...project,
+          unread: project.unread + (differences.get(project.slug) ?? 0),
+        })),
+      },
+  );
+}
+
+const viewOf = (key: QueryKey): ListRef["view"] =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- keys.threads puts the list there
+  (key[2] as ListRef).view;
+
+/** Takes a change back for these rows and leaves everything else as it is by now. */
+export type Restore = (rows: ReadonlyArray<ProjectThread>) => void;
+
+/** Shows a change everywhere before the server has it. */
 export function changeCached(
   client: QueryClient,
   rows: ReadonlyArray<ProjectThread>,
   change: RowChange | "remove",
-): () => void {
-  const changed = new Set(rows.map(rowKey));
-  const undo: Array<() => void> = [];
-  const lists = client.getQueriesData<InfiniteData<Page, Cursor>>({ queryKey: ["threads"] });
-  for (const [key, data] of lists) {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- keys.threads puts the list there
-    const { view } = key[2] as ListRef;
+): Restore {
+  const changed = new Map(rows.map((row) => [rowKey(row), row]));
+  const listsNow = () =>
+    client.getQueriesData<InfiniteData<Page, Cursor>>({ queryKey: ["threads"] });
+  const changeUnread = (keysOf: Iterable<string>, sign: 1 | -1) => {
+    const differences = new Map<string, number>();
+    for (const key of keysOf) {
+      const row = changed.get(key);
+      if (row) {
+        const after = change !== "remove" && countsAsUnread(changeRow(row, change));
+        const delta = sign * (Number(after) - Number(countsAsUnread(row)));
+        differences.set(row.project, (differences.get(row.project) ?? 0) + delta);
+      }
+    }
+    addUnread(client, differences);
+  };
+
+  const taken = new Map<string, Array<ProjectThread>>();
+  for (const [key, data] of listsNow()) {
+    const view = viewOf(key);
+    const gone: Array<ProjectThread> = [];
     if (data) {
-      undo.push(() => client.setQueryData(key, data));
       client.setQueryData<InfiniteData<Page, Cursor>>(key, {
         ...data,
         pages: data.pages.map((page) => ({
@@ -261,41 +361,60 @@ export function changeCached(
               return [row];
             }
             const next = change === "remove" ? undefined : changeRow(row, change);
-            return next && belongs(next, view) ? [next] : [];
+            if (next && belongs(next, view)) {
+              return [next];
+            }
+            gone.push(row);
+            return [];
           }),
         })),
       });
     }
+    taken.set(hashKey(key), gone);
   }
   for (const row of rows) {
-    const key = keys.thread(row.project, row.uuid);
-    const data = client.getQueryData<Thread>(key);
-    if (data && change !== "remove") {
-      undo.push(() => client.setQueryData(key, data));
-      client.setQueryData<Thread>(key, changeRow(data, change));
+    if (change !== "remove") {
+      client.setQueryData<Thread>(
+        keys.thread(row.project, row.uuid),
+        (data) => data && changeRow(data, change),
+      );
     }
   }
-  const summary = client.getQueryData<InboxSummary>(keys.summary);
-  if (summary) {
-    undo.push(() => client.setQueryData(keys.summary, summary));
-    const difference = new Map<string, number>();
-    for (const row of rows) {
-      const after = change === "remove" ? undefined : changeRow(row, change);
-      const delta = Number(after ? countsAsUnread(after) : false) - Number(countsAsUnread(row));
-      difference.set(row.project, (difference.get(row.project) ?? 0) + delta);
+  changeUnread(changed.keys(), 1);
+
+  const counted = new Set(changed.keys());
+  return (restored) => {
+    const back = new Set(restored.map(rowKey));
+    for (const [key, data] of listsNow()) {
+      const view = viewOf(key);
+      if (data) {
+        const pages = data.pages.map((page) => ({
+          ...page,
+          rows: page.rows.flatMap((row) => {
+            const old = back.has(rowKey(row)) ? changed.get(rowKey(row)) : undefined;
+            if (!old || change === "remove") {
+              return [row];
+            }
+            const next = revertRow(row, old, change);
+            return change.folder === undefined || belongs(next, view) ? [next] : [];
+          }),
+        }));
+        const missing = (taken.get(hashKey(key)) ?? []).filter((row) => back.has(rowKey(row)));
+        client.setQueryData<InfiniteData<Page, Cursor>>(key, {
+          ...data,
+          pages: insertRows(pages, missing, view),
+        });
+      }
     }
-    client.setQueryData<InboxSummary>(keys.summary, {
-      ...summary,
-      unread: [...difference.values()].reduce((sum, delta) => sum + delta, summary.unread),
-      projects: summary.projects.map((project) => ({
-        ...project,
-        unread: project.unread + (difference.get(project.slug) ?? 0),
-      })),
-    });
-  }
-  return () => {
-    for (const restore of undo) {
-      restore();
+    for (const row of restored) {
+      if (change !== "remove") {
+        client.setQueryData<Thread>(
+          keys.thread(row.project, row.uuid),
+          (data) => data && revertRow(data, row, change),
+        );
+      }
     }
+    const uncounted = [...back].filter((key) => counted.delete(key));
+    changeUnread(uncounted, -1);
   };
 }

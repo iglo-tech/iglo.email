@@ -191,6 +191,39 @@ const loseAnswers = (page, isLost, isCarriedOut) =>
     return route.abort("connectionreset");
   });
 
+/** Holds the archiving. On release its answer is lost; carried out, that happened before. */
+async function holdLost(page, isCarriedOut) {
+  const done = Promise.withResolvers();
+  const asked = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  await page.route("**/threads", async (route) => {
+    if (folder(route.request()) !== "archive") {
+      return route.fallback();
+    }
+    asked.resolve();
+    if (isCarriedOut) {
+      await route.fetch();
+    }
+    done.resolve();
+    await released.promise;
+    return route.abort("connectionreset");
+  });
+  return { isAsked: asked.promise, isDone: done.promise, release: released.resolve };
+}
+/** The folders this page asks for, from now on. */
+function folders(page) {
+  const sent = [];
+  page.on("request", (request) => folder(request) && sent.push(folder(request)));
+  return sent;
+}
+const isArchive = (request) => folder(request) === "archive";
+const isAcme = (request) => request.url().includes("/acme/");
+const isLook = (response) => response.url().endsWith("/threads/acme-newsletter");
+async function archive(page, name) {
+  await row(page, name).hover();
+  await row(page, name).getByRole("button", { name: "Archive" }).click();
+}
+
 for (const isCarriedOut of [true, false]) {
   const what = isCarriedOut ? "was carried out" : "never arrived";
   test(`a move whose answer is lost shows what the server has, when it ${what}`, async ({
@@ -207,35 +240,75 @@ for (const isCarriedOut of [true, false]) {
     expect(await folderOf(server, "acme-newsletter")).toBe(isCarriedOut ? "archive" : "inbox");
   });
 
-  test(`an undo is sent although the answer to the move is lost, when it ${what}`, async ({
+  test(`an undo whose move got no answer asks first, when it ${what}`, async ({ page, server }) => {
+    await keepNotices(page);
+    await openInbox(page, "/acme/inbox");
+    const move = await holdLost(page, isCarriedOut);
+    const sent = folders(page);
+    await archive(page, "Issue 48");
+    await move.isAsked;
+    await page.getByRole("button", { name: "Undo" }).click();
+    const look = page.waitForResponse(isLook);
+    move.release();
+    await look;
+    await expect(row(page, "Issue 48")).toBeVisible();
+    await expect.poll(() => folderOf(server, "acme-newsletter")).toBe("inbox");
+    expect(sent).toEqual(isCarriedOut ? ["archive", "inbox"] : ["archive"]);
+    await expect(page.getByText(UNKNOWN)).toHaveCount(0);
+  });
+
+  test(`a late undo leaves what another tab decided since, when the move ${what}`, async ({
     page,
+    context,
     server,
   }) => {
     await keepNotices(page);
     await openInbox(page, "/acme/inbox");
-    const move = await hold(
-      page,
-      "**/threads",
-      (request) => folder(request) === "archive",
-      async (route) => {
-        if (isCarriedOut) {
-          await route.fetch();
-        }
-        return route.abort("connectionreset");
-      },
-    );
-    await row(page, "Issue 48").hover();
-    await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
+    const move = await holdLost(page, isCarriedOut);
+    const sent = folders(page);
+    await archive(page, "Issue 48");
     await move.isAsked;
+    await move.isDone;
     await page.getByRole("button", { name: "Undo" }).click();
-    const back = page.waitForResponse((response) => folder(response.request()) === "inbox");
+    const tab = await context.newPage();
+    await openInbox(tab, "/acme/t/acme-newsletter");
+    await conversation(tab).getByRole("button", { name: "Move to trash" }).click();
+    await expect.poll(() => folderOf(server, "acme-newsletter")).toBe("trash");
+    const look = page.waitForResponse(isLook);
     move.release();
-    expect((await back).status()).toBe(200);
-    await expect(row(page, "Issue 48")).toBeVisible();
-    expect(await folderOf(server, "acme-newsletter")).toBe("inbox");
-    await expect(page.getByText(UNKNOWN)).toHaveCount(0);
+    await look;
+    await expect(row(page, "Issue 48")).toHaveCount(0);
+    expect(sent).toEqual(["archive"]);
+    expect(await folderOf(server, "acme-newsletter")).toBe("trash");
   });
 }
+
+test("a late undo after a confirmed move leaves what another tab decided since", async ({
+  page,
+  context,
+  server,
+}) => {
+  await keepNotices(page);
+  await openInbox(page, "/acme/inbox");
+  const move = await hold(page, "**/threads", isArchive, async (route) => {
+    await context.request.fetch(`${server.origin}${new URL(route.request().url()).pathname}`, {
+      method: "PATCH",
+      headers: route.request().headers(),
+      data: { uuids: ["acme-newsletter"], folder: "trash" },
+    });
+    return route.fulfill({ json: { data: { changed: 1 } } });
+  });
+  const sent = folders(page);
+  await archive(page, "Issue 48");
+  await move.isAsked;
+  await page.getByRole("button", { name: "Undo" }).click();
+  const look = page.waitForResponse(isLook);
+  move.release();
+  await look;
+  await expect(row(page, "Issue 48")).toHaveCount(0);
+  expect(sent).toEqual(["archive"]);
+  expect(await folderOf(server, "acme-newsletter")).toBe("trash");
+});
 
 test("a lost move that is carried out after its undo still shows", async ({ page, server }) => {
   await page.clock.install();
@@ -247,23 +320,22 @@ test("a lost move that is carried out after its undo still shows", async ({ page
     "**/threads",
     (request) => folder(request) === "archive",
     (route) => {
-      const { method, headers, postData } = {
-        method: route.request().method(),
-        headers: route.request().headers(),
-        postData: route.request().postData(),
+      const request = route.request();
+      const options = {
+        method: request.method(),
+        headers: request.headers(),
+        data: request.postData(),
       };
-      carryOut = () =>
-        page.request.fetch(route.request().url(), { method, headers, data: postData });
+      carryOut = () => page.request.fetch(request.url(), options);
       return route.abort("connectionreset");
     },
   );
-  await row(page, "Issue 48").hover();
-  await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
+  await archive(page, "Issue 48");
   await move.isAsked;
   await page.getByRole("button", { name: "Undo" }).click();
-  const back = page.waitForResponse((response) => folder(response.request()) === "inbox");
+  const look = page.waitForResponse(isLook);
   move.release();
-  await back;
+  await look;
   await expect(row(page, "Issue 48")).toBeVisible();
   expect((await carryOut()).status()).toBe(200);
   expect(await folderOf(server, "acme-newsletter")).toBe("archive");
@@ -271,16 +343,152 @@ test("a lost move that is carried out after its undo still shows", async ({ page
   await expect(row(page, "Issue 48")).toHaveCount(0);
 });
 
-test("when neither the move nor its undo gets an answer, that is said", async ({ page }) => {
+for (const [what, lose] of Object.entries({
+  "nor its undo": (page) => loseAnswers(page, (request) => folder(request) === "inbox", false),
+  "nor the question where it is": (page) =>
+    page.route("**/threads/acme-newsletter", (route) => route.abort("connectionreset")),
+})) {
+  test(`when neither the move ${what} gets an answer, that is said`, async ({ page }) => {
+    await keepNotices(page);
+    await openInbox(page, "/acme/inbox");
+    const move = await holdLost(page, true);
+    await lose(page);
+    await archive(page, "Issue 48");
+    await move.isAsked;
+    await page.getByRole("button", { name: "Undo" }).click();
+    move.release();
+    await expect(page.getByText(UNKNOWN)).toHaveCount(1);
+  });
+}
+
+test("an undo takes back only what the server didn't refuse", async ({ page, server }) => {
   await keepNotices(page);
-  await openInbox(page, "/acme/inbox");
-  const move = await hold(page, "**/threads", folder, (route) => route.abort("connectionreset"));
-  await row(page, "Issue 48").hover();
-  await row(page, "Issue 48").getByRole("button", { name: "Archive" }).click();
-  await move.isAsked;
+  await openInbox(page);
+  const refused = await hold(
+    page,
+    "**/threads",
+    (request) => isArchive(request) && !isAcme(request),
+    (route) => route.fulfill({ status: 403, json: { message: "Not allowed here" } }),
+  );
+  const taken = await hold(page, "**/threads", (r) => isArchive(r) && isAcme(r));
+  const back = [];
+  page.on("request", (request) => folder(request) === "inbox" && back.push(isAcme(request)));
+  for (const name of ["New website for Fjord Hotel", "Oferta na kawę"]) {
+    await row(page, name).getByRole("checkbox").click();
+  }
+  await page
+    .getByRole("toolbar", { name: "Selected conversations" })
+    .getByRole("button", { name: "Archive" })
+    .click();
+  await Promise.all([refused.isAsked, taken.isAsked]);
   await page.getByRole("button", { name: "Undo" }).click();
-  move.release();
-  await expect(page.getByText(UNKNOWN)).toHaveCount(1);
+  refused.release();
+  taken.release();
+  await expect(page.getByText("Not allowed here")).toBeVisible();
+  await expect.poll(() => back).toEqual([true]);
+  await expect.poll(() => folderOf(server, "acme-redesign")).toBe("inbox");
+  await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+  await expect(row(page, "Oferta na kawę")).toBeVisible();
+});
+
+for (const isLost of [false, true]) {
+  const what = isLost ? "whose deletion got no answer" : "deleted for good";
+  test(`the undo key doesn't bring back mail ${what}`, async ({ page }) => {
+    await openInbox(page, "/acme/inbox");
+    await row(page, "Issue 48").hover();
+    await row(page, "Issue 48").getByRole("button", { name: "Move to trash" }).click();
+    await page.getByRole("link", { name: "Trash" }).click();
+    if (isLost) {
+      await loseAnswers(page, (request) => request.method() === "DELETE", true);
+    }
+    await row(page, "Issue 48").getByRole("checkbox").click();
+    const forever = { name: "Delete forever" };
+    await page
+      .getByRole("toolbar", { name: "Selected conversations" })
+      .getByRole("button", forever)
+      .click();
+    await page.getByRole("alertdialog").getByRole("button", forever).click();
+    await expect(page.getByText(isLost ? UNKNOWN : "Conversation deleted")).toBeVisible();
+    await page.getByRole("link", { name: /^Inbox/ }).click();
+    await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
+    await expect(row(page, "Issue 48")).toHaveCount(0);
+    // Nothing the server says from now on could take the row away again.
+    await page.route("**/threads?*", () => {});
+    await page.evaluate(() => {
+      window.appeared = false;
+      new MutationObserver(() => {
+        window.appeared ||= [...document.querySelectorAll("[data-row]")].some((item) =>
+          item.textContent.includes("Issue 48"),
+        );
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const sent = folders(page);
+    const look = isLost && page.waitForResponse(isLook);
+    await page.keyboard.press("z");
+    await (isLost ? look : expect(page.getByText("Already deleted")).toBeVisible());
+    await page.evaluate(async () => {
+      const { promise, resolve } = Promise.withResolvers();
+      requestIdleCallback(resolve);
+      await promise;
+    });
+    expect(await page.evaluate(() => window.appeared)).toBe(false);
+    expect(sent).toEqual([]);
+  });
+}
+
+/** What the page gets after the headers of a success: a body that breaks off, or half of one. */
+const halves = { "breaks off": true, "isn't whole": false };
+for (const [what, isBroken] of Object.entries(halves)) {
+  test(`an answer that ${what} after its headers isn't called a failure`, async ({ page }) => {
+    await page.addInitScript((isBroken) => {
+      const ask = window.fetch;
+      window.fetch = async (url, options) => {
+        const response = await ask(url, options);
+        if (!["PATCH", "DELETE"].includes(options?.method)) {
+          return response;
+        }
+        const body = new ReadableStream({
+          start: (stream) => stream.enqueue(new TextEncoder().encode('{"data":{"chan')),
+          pull: (stream) => (isBroken ? stream.error(new TypeError("lost")) : stream.close()),
+        });
+        return new Response(body, { status: 200 });
+      };
+    }, isBroken);
+    await openInbox(page, "/acme/inbox");
+    await row(page, "Issue 48").hover();
+    await row(page, "Issue 48").getByRole("button", { name: "Move to trash" }).click();
+    await expect(page.getByText(UNKNOWN)).toHaveCount(1);
+    await expect(row(page, "Issue 48")).toHaveCount(0);
+    await page.getByRole("link", { name: "Trash" }).click();
+    await row(page, "Issue 48").getByRole("checkbox").click();
+    const forever = { name: "Delete forever" };
+    await page
+      .getByRole("toolbar", { name: "Selected conversations" })
+      .getByRole("button", forever)
+      .click();
+    await page.getByRole("alertdialog").getByRole("button", forever).click();
+    await expect(page.getByText(UNKNOWN)).toHaveCount(2);
+    await expect(row(page, "Issue 48")).toHaveCount(0);
+    await expect(page.getByText("That didn't work")).toHaveCount(0);
+  });
+}
+
+test("a list that couldn't be read again is read with a later summary", async ({ page }) => {
+  await page.clock.install();
+  await openInbox(page, "/acme/inbox");
+  await loseAnswers(page, (request) => folder(request) === "archive", true);
+  let isRefused = true;
+  await page.route("**/threads?*", (route) =>
+    isRefused ? route.fulfill({ status: 403, json: { message: "No" } }) : route.fallback(),
+  );
+  await archive(page, "Issue 48");
+  await expect(page.getByText(UNKNOWN)).toBeVisible();
+  // The new version of the project is known after this, and the list still isn't.
+  await page.clock.runFor(21_000);
+  await expect(row(page, "Issue 48")).toBeVisible();
+  isRefused = false;
+  await page.clock.runFor(21_000);
+  await expect(row(page, "Issue 48")).toHaveCount(0);
 });
 
 test("a lost move shows as soon as the connection is back", async ({ page, server }) => {

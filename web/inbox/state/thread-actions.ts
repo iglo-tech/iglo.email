@@ -3,10 +3,10 @@
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Folder, ProjectThread, ThreadsChanged, ThreadsPatch } from "@/inbox/types";
-import { api, ApiError, errorText, isUnanswered } from "@/web/inbox/lib/api";
+import { api, ApiError, errorText, hasStatus, isUnanswered } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import { changeCached, invalidateProject, keys, rowKey } from "@/web/inbox/lib/queries";
-import type { RowChange } from "@/web/inbox/lib/queries";
+import type { Restore, RowChange } from "@/web/inbox/lib/queries";
 import { focusShown, isFocusLost } from "@/web/inbox/state/focus";
 import { useUI } from "@/web/inbox/state/ui";
 
@@ -26,11 +26,10 @@ function grouped<K extends string>(
   return groups;
 }
 
-/** What became of an action: whether all of it was done, and whether any of it may have been. */
-interface Outcome {
-  readonly isDone: boolean;
-  readonly mayBeDone: boolean;
-  /** How many conversations the server says it changed. */
+/** What became of one request, with the conversations it was for. */
+interface Result {
+  readonly rows: ReadonlyArray<ProjectThread>;
+  /** How many of them the server says it changed. */
   readonly changed: number;
   readonly error?: unknown;
 }
@@ -39,41 +38,49 @@ interface Outcome {
 async function eachBatch(
   rows: ReadonlyArray<ProjectThread>,
   send: (slug: string, uuids: Array<string>) => Promise<ThreadsChanged>,
-): Promise<Outcome> {
-  const calls: Array<Promise<ThreadsChanged>> = [];
-  for (const [slug, group] of grouped(rows, (row) => row.project)) {
-    const uuids = [...new Set(group.map((row) => row.uuid))];
-    for (let index = 0; index < uuids.length; index += BATCH) {
-      calls.push(send(slug, uuids.slice(index, index + BATCH)));
+): Promise<Array<Result>> {
+  const batches: Array<Array<ProjectThread>> = [];
+  for (const group of grouped(rows, (row) => row.project).values()) {
+    const threads = [...new Map(group.map((row) => [row.uuid, row])).values()];
+    for (let index = 0; index < threads.length; index += BATCH) {
+      batches.push(threads.slice(index, index + BATCH));
     }
   }
-  let changed = 0;
-  const errors: Array<unknown> = [];
-  for (const answer of await Promise.allSettled(calls)) {
-    if (answer.status === "fulfilled") {
-      changed += answer.value.changed;
-    } else {
-      errors.push(answer.reason);
+  const answers = await Promise.allSettled(
+    batches.map((batch) =>
+      send(
+        batch[0]?.project ?? "",
+        batch.map((row) => row.uuid),
+      ),
+    ),
+  );
+  return batches.map((batch, index) => {
+    const answer = answers[index];
+    if (answer?.status === "fulfilled") {
+      return { rows: batch, changed: answer.value.changed };
     }
-  }
-  return {
-    isDone: errors.length === 0,
-    mayBeDone: errors.length < calls.length || errors.some((error) => !isRefusal(error)),
-    changed,
-    // A missing answer leaves more open than a refusal.
-    error: errors.find(isUnanswered) ?? errors[0],
-  };
+    const error: unknown = answer?.reason;
+    return { rows: batch, changed: 0, error };
+  });
 }
 
+const hasFailed = (result: Result): boolean => "error" in result;
 /** The server's own no: it changed nothing. */
-const isRefusal = (error: unknown): boolean =>
+const isRefusal = ({ error }: Result): boolean =>
   error instanceof ApiError && error.status >= 400 && error.status < 500;
+const rowsOf = (results: ReadonlyArray<Result>): Array<ProjectThread> =>
+  results.flatMap((result) => result.rows);
+
+const isDeleted = (row: ProjectThread) => useUI.getState().deleted.get(rowKey(row)) === "yes";
 
 const patchOf = (change: RowChange): Omit<ThreadsPatch, "uuids"> => ({
   folder: change.folder,
   starred: change.is_starred,
   read: change.read,
 });
+
+const patch = (rows: ReadonlyArray<ProjectThread>, change: RowChange) =>
+  eachBatch(rows, (slug, uuids) => api.patchThreads(slug, { uuids, ...patchOf(change) }));
 
 const MAX_NAME = 80;
 
@@ -99,7 +106,7 @@ function movedText(folder: Folder, rows: ReadonlyArray<ProjectThread>): string {
 export function useThreadActions() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
-  const { setUndo, setReturning } = useUI.getState();
+  const { setDeleted, setUndo, setReturning } = useUI.getState();
 
   const settle = async (rows: ReadonlyArray<ProjectThread>) => {
     const slugs = new Set(rows.map((row) => row.project));
@@ -109,70 +116,85 @@ export function useThreadActions() {
     ]);
   };
 
+  const sayFailed = (error: unknown) => {
+    const isUnknown = isUnanswered(error);
+    toasts.add({
+      title: isUnknown ? "No answer from the server" : "That didn't work",
+      description: isUnknown
+        ? "We don't know if this worked. The list is updated once the server answers."
+        : errorText(error),
+      variant: "error",
+    });
+  };
+
   /**
-   * Shows the change, sends it and answers what became of it. `onShown` gets what puts the lists back.
-   * The server's state is read again in any case, and later with each summary that names a new
-   * version, so a request that is carried out late shows as well.
+   * Shows a change, sends it and takes back on the screen what failed. The server's state is read
+   * again in any case, and later with each summary that names a new version, so a request that is
+   * carried out late shows as well.
    */
   const run = async (
     rows: ReadonlyArray<ProjectThread>,
-    change: RowChange | "remove",
-    send: () => Promise<Outcome>,
-    onShown?: (restore: () => void) => void,
+    show: () => Restore,
+    send: () => Promise<Array<Result>>,
     isTakenBack = () => false,
-  ): Promise<Outcome> => {
+  ): Promise<Array<Result>> => {
     await Promise.all([
       client.cancelQueries({ queryKey: ["threads"] }),
       client.cancelQueries({ queryKey: keys.summary }),
     ]);
-    const restore = changeCached(client, rows, change);
-    onShown?.(restore);
-    const outcome = await send();
-    if (!outcome.isDone) {
-      restore();
-      const isUnknown = isUnanswered(outcome.error);
-      // Whoever has taken it back already gets the answer to that instead.
-      if (!isUnknown || !isTakenBack()) {
-        toasts.add({
-          title: isUnknown ? "No answer from the server" : "That didn't work",
-          description: isUnknown
-            ? "We don't know if this worked. The list is updated once the server answers."
-            : errorText(outcome.error),
-          variant: "error",
-        });
+    const restore = show();
+    const results = await send();
+    const failed = results.filter(hasFailed);
+    if (failed.length > 0) {
+      restore(rowsOf(failed).filter((row) => !isDeleted(row)));
+      const errors = failed.map((result) => result.error);
+      const refused = errors.filter((error) => !isUnanswered(error));
+      // Whoever has taken it back already gets the answer to that instead of "we don't know".
+      if (refused.length > 0 || !isTakenBack()) {
+        sayFailed(isTakenBack() ? refused[0] : (errors.find(isUnanswered) ?? errors[0]));
       }
     }
     void settle(rows);
-    return outcome;
+    return results;
   };
 
-  const apply = (
-    rows: ReadonlyArray<ProjectThread>,
-    change: RowChange,
-    onShown?: (restore: () => void) => void,
-    isTakenBack?: () => boolean,
-  ) =>
+  const apply = (rows: ReadonlyArray<ProjectThread>, change: RowChange) =>
     run(
       rows,
-      change,
-      () => eachBatch(rows, (slug, uuids) => api.patchThreads(slug, { uuids, ...patchOf(change) })),
-      onShown,
-      isTakenBack,
+      () => changeCached(client, rows, change),
+      () => patch(rows, change),
     );
+
+  /** The rows that the server has in `folder` now. */
+  const stillIn = async (folder: Folder, rows: ReadonlyArray<ProjectThread>) => {
+    const looks = await Promise.allSettled(rows.map((row) => api.thread(row.project, row.uuid)));
+    const failed = looks.find((look) => look.status === "rejected" && !hasStatus(look.reason, 404));
+    if (failed?.status === "rejected") {
+      sayFailed(failed.reason);
+    }
+    void settle(rows);
+    return rows.filter((_, index) => {
+      const look = looks[index];
+      return look?.status === "fulfilled" && look.value.folder === folder;
+    });
+  };
 
   const move = async (rows: ReadonlyArray<ProjectThread>, folder: Folder) => {
     const moving = rows.filter((row) => row.folder !== folder);
     if (moving.length === 0) {
       return;
     }
-    let restore: (() => void) | undefined;
+    let restore: Restore | undefined;
     let isTakenBack = false;
-    const pending = apply(
+    let isAnswered = false;
+    const pending = run(
       moving,
-      { folder },
-      (shown) => {
+      () => {
+        const shown = changeCached(client, moving, { folder });
         restore = shown;
+        return shown;
       },
+      () => patch(moving, { folder }),
       () => isTakenBack,
     );
     let toast = "";
@@ -184,20 +206,31 @@ export function useThreadActions() {
       }
     };
     const undo = async () => {
+      const isLate = !isAnswered;
       isTakenBack = true;
       withdraw();
       // The undo waits for the move, or the server could carry them out the other way round.
-      const { isDone, mayBeDone } = await pending;
-      if (isDone) {
-        restore?.();
+      const moved = rowsOf((await pending).filter((result) => !isRefusal(result)));
+      const left = moved.filter((row) => !isDeleted(row));
+      if (left.length === 0 && moved.length > 0) {
+        toasts.add({ title: "Already deleted" });
       }
-      // Without a clear refusal the way back is sent too: a folder can be set twice.
-      if (mayBeDone) {
-        for (const [previous, group] of grouped(moving, (row) => row.folder)) {
-          await apply(isDone ? group.map((row) => ({ ...row, folder })) : group, {
-            folder: previous,
-          });
-        }
+      // By now somebody may have moved a conversation on, which counts more than this undo.
+      const { deleted } = useUI.getState();
+      const isUnclear = (row: ProjectThread) => isLate || deleted.has(rowKey(row));
+      const back = [
+        ...left.filter((row) => !isUnclear(row)),
+        ...(await stillIn(folder, left.filter(isUnclear))),
+      ];
+      for (const [previous, group] of grouped(back, (row) => row.folder)) {
+        await run(
+          group,
+          () => {
+            restore?.(group.filter((row) => !isDeleted(row)));
+            return (failed) => changeCached(client, failed, { folder });
+          },
+          () => patch(group, { folder: previous }),
+        );
       }
     };
     const undoByKey = () => void undo();
@@ -220,7 +253,9 @@ export function useThreadActions() {
       }),
     );
     setUndo(undoByKey);
-    if (!(await pending).isDone) {
+    const results = await pending;
+    isAnswered = true;
+    if (results.some(hasFailed)) {
       withdraw();
     }
   };
@@ -230,10 +265,20 @@ export function useThreadActions() {
     star: (rows: ReadonlyArray<ProjectThread>, on: boolean) => apply(rows, { is_starred: on }),
     markRead: (rows: ReadonlyArray<ProjectThread>, read: boolean) => apply(rows, { read }),
     deleteForever: async (rows: ReadonlyArray<ProjectThread>) => {
-      const { isDone, changed: count } = await run(rows, "remove", () =>
-        eachBatch(rows, (slug, uuids) => api.deleteThreads(slug, uuids)),
+      const results = await run(
+        rows,
+        () => changeCached(client, rows, "remove"),
+        async () => {
+          setDeleted(rows, "yes");
+          const answers = await eachBatch(rows, (slug, uuids) => api.deleteThreads(slug, uuids));
+          for (const answer of answers.filter(hasFailed)) {
+            setDeleted(answer.rows, isRefusal(answer) ? "no" : "unsure");
+          }
+          return answers;
+        },
       );
-      if (isDone) {
+      if (!results.some(hasFailed)) {
+        const count = results.reduce((sum, { changed }) => sum + changed, 0);
         toasts.add({
           title:
             count === 0

@@ -107,6 +107,17 @@ function failure(status: number, body: string): ApiError {
 const offline = () =>
   new ApiError(0, "No connection to the server. Check your internet and try again.");
 
+/** An answer that breaks off, or isn't ours, says as little as none. */
+function dataOf<T>(body: string): T {
+  try {
+    // oxlint-disable-next-line typescript/no-unsafe-assignment -- our own API's envelope, typed by src/inbox/types.ts
+    const answer: Envelope<T> = JSON.parse(body);
+    return answer.data;
+  } catch {
+    throw offline();
+  }
+}
+
 async function send(url: string, options: RequestInit, timeout: number): Promise<Response> {
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -172,9 +183,10 @@ async function request<T>(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- 204 is typed void by its callers
     return undefined as T;
   }
-  // oxlint-disable-next-line typescript/no-unsafe-assignment -- our own API's envelope, typed by src/inbox/types.ts
-  const answer: Envelope<T> = await response.json();
-  return answer.data;
+  const text = await response.text().catch((error: unknown) => {
+    throw options.signal?.aborted ? error : offline();
+  });
+  return dataOf<T>(text);
 }
 
 const BUSY_MS = [500, 1500];
@@ -233,9 +245,7 @@ function upload(
     });
     call.addEventListener("load", () => {
       if (call.status >= 200 && call.status < 300) {
-        // oxlint-disable-next-line typescript/no-unsafe-assignment -- our own API's envelope, typed by src/inbox/types.ts
-        const answer: Envelope<Attachment> = JSON.parse(call.responseText);
-        resolve(answer.data);
+        resolve(Promise.resolve(call.responseText).then((body) => dataOf<Attachment>(body)));
       } else {
         reject(failure(call.status, call.responseText));
       }

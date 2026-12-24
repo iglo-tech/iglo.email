@@ -23,6 +23,11 @@ interface UIState {
   readonly hasPushEnded: boolean;
   /** Threads ticked in the list, by `rowKey`. */
   readonly selected: ReadonlyMap<string, ProjectThread>;
+  /**
+   * Threads deleted for good here, by `rowKey`, which nothing may show again. "unsure": the server
+   * didn't answer, so it has to be asked first.
+   */
+  readonly deleted: ReadonlyMap<string, "yes" | "unsure">;
   /** Takes back the last move, for the `z` key. */
   readonly undo: (() => void) | null;
   /** The row, by `rowKey`, that takes the focus once an undo has put it back. */
@@ -35,6 +40,7 @@ interface UIState {
   setPushEnded: (ended: boolean) => void;
   toggleSelected: (rows: ReadonlyArray<ProjectThread>, on?: boolean) => void;
   clearSelected: () => void;
+  setDeleted: (rows: ReadonlyArray<ProjectThread>, deleted: "yes" | "unsure" | "no") => void;
   setUndo: (undo: (() => void) | null) => void;
   setReturning: (key: string | null) => void;
 }
@@ -47,6 +53,7 @@ export const useUI = create<UIState>((set) => ({
   hasNewRelease: false,
   hasPushEnded: pushHasEnded(),
   selected: new Map(),
+  deleted: new Map(),
   undo: null,
   returning: null,
   setSidebar: (isSidebarOpen) => set({ isSidebarOpen }),
@@ -72,6 +79,18 @@ export const useUI = create<UIState>((set) => ({
       return { selected: next };
     }),
   clearSelected: () => set(({ selected }) => (selected.size > 0 ? { selected: new Map() } : {})),
+  setDeleted: (rows, state) =>
+    set(({ deleted }) => {
+      const next = new Map(deleted);
+      for (const row of rows) {
+        if (state === "no") {
+          next.delete(rowKey(row));
+        } else {
+          next.set(rowKey(row), state);
+        }
+      }
+      return { deleted: next };
+    }),
   setUndo: (undo) => set({ undo }),
   setReturning: (returning) => set({ returning }),
 }));
