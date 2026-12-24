@@ -11,7 +11,7 @@ import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle
 import { request } from "@/test/projects/fixture";
 import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
-import { waitWall } from "@/test/wait";
+import { untilProgress } from "@/test/progress";
 
 export const inbound = "/webhooks/service/ses/inbound";
 export const unrouted = "/api/instance/inbox/unrouted";
@@ -303,13 +303,19 @@ export async function fixture(enabled = true) {
   const list = async () =>
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
   const wait = (done: () => boolean | Promise<boolean>) =>
-    waitWall(done, {
-      // Release the loops’ zero-delay yields without timing out child processes during real I/O.
-      step: 0,
-      advance: (ms) => clock.advance(ms),
-      wallMs: 10_000,
-      describe: () => s3.calls.join(", "),
-    });
+    untilProgress(
+      () => {
+        // Releases the loops' zero-delay yields; no child process runs out of time by it.
+        clock.advance(0);
+        return done();
+      },
+      {
+        label: "the intake",
+        pollMs: 1,
+        progress: () => `${s3.calls.length} S3 calls, ${s3.objects.size} objects left`,
+        describe: () => s3.calls.join(", "),
+      },
+    );
   const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);
   return {
     clock,

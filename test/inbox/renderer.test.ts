@@ -14,7 +14,7 @@ import { TestClock } from "@/test/server/fixture";
 import type { DocumentInput } from "@/inbox/render";
 import { parseInChild } from "@/inbox/parser";
 import { ensureProductionBuild } from "@/test/production-build";
-import { childrenOf } from "@/test/cpu-time";
+import { childrenOf } from "@/test/progress";
 import { cpuProgress } from "@/test/serve-port";
 import { untilState, waitWall } from "@/test/wait";
 

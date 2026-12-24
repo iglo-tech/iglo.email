@@ -45,6 +45,8 @@ const hosts = Array.from({ length: PROJECTS }, (_, i) =>
 let prepared: Awaited<ReturnType<typeof prepareExecutable>>;
 let admin: Credentials;
 let sink: Awaited<ReturnType<typeof startSink>>;
+/** Whether the sink takes messages without answering: accepted, and the sender does not know. */
+let holding = false;
 /** The stopped install every test copies: projects, settings, and in each project its list. */
 let template: string;
 const lists = new Map<string, number>();
@@ -110,7 +112,7 @@ const emails = (p: number) =>
 beforeAll(async () => {
   admin = await adminCredentials();
   prepared = await prepareExecutable();
-  sink = await startSink();
+  sink = await startSink({ hold: () => holding });
   template = join(prepared.directory, "template");
   registerProjects(
     template,
@@ -264,14 +266,24 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
       label: "the first sends",
       progress: messages,
     });
+    if (signal === "SIGKILL") {
+      // Killed at the worst moment: a message is accepted, and its row does not say so yet.
+      holding = true;
+      await untilProgress(() => sink.heldOpen() > 0, {
+        label: "a message without its answer",
+        progress: messages,
+      });
+    }
     const code = await stop(first, signal);
     if (signal === "SIGTERM") {
       expect(code).toBe(0);
     }
   } finally {
+    holding = false;
     first.child.kill("SIGKILL");
   }
   await drained();
+  const unanswered = sink.release().map((message) => message.to[0]);
   const receivedBefore = new Set(sink.messages.slice(before).map((m) => m.to[0]));
   const cut = sink.cutShort() - cutBefore;
 
@@ -296,7 +308,7 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     const sent = final.filter((row) => row.status === "sent").map((row) => row.to_email);
     const received = sink.messages.slice(before).map((m) => m.to[0]);
     const cutLater = sink.cutShort() - cutBefore - cut;
-    return { unknown, neverStarted, cut, cutLater, sent, final, received };
+    return { unknown, neverStarted, unanswered, cut, cutLater, sent, final, received };
   } finally {
     second.child.kill("SIGKILL");
   }
@@ -323,7 +335,13 @@ test(
   "SIGKILL mid-wait leaves unknown at most the horizon's slots plus SMTP flight; the rest is sent once",
   async () => {
     const result = await stopMidWait("SIGKILL", "kill");
-    expect(result.neverStarted.length).toBeLessThanOrEqual(HORIZON_SLOTS + result.cut);
+    // A message that was accepted before the kill is never sent again: its row says unknown.
+    expect(result.unanswered.length).toBeGreaterThan(0);
+    const unknown = new Set(result.unknown.map((row) => row.to_email));
+    expect(result.unanswered.filter((email) => !unknown.has(email ?? ""))).toEqual([]);
+    expect(result.neverStarted.length).toBeLessThanOrEqual(
+      HORIZON_SLOTS + result.cut - result.unanswered.length,
+    );
     // The kill cuts at most the pool's two connections; any other was cut before it.
     expect(result.unknown.length).toBeLessThanOrEqual(HORIZON_SLOTS + Math.max(2, result.cut));
     expectSentOnce(result);

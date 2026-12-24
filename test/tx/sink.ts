@@ -131,12 +131,16 @@ export async function startSink(
     cutShort: () => cutShort,
     /** Held messages whose connection is still open: none was cut. */
     heldOpen: () => held.filter((entry) => sockets.has(entry.socket)).length,
-    /** Answers every held message: it is accepted now and joins `messages`. */
+    /**
+     * Answers every held message: it is accepted now, joins `messages` and is returned. A sender
+     * that is gone by then never learns of it.
+     */
     release() {
-      for (const { message, socket } of held.splice(0)) {
+      return held.splice(0).map(({ message, socket }) => {
         messages.push(message);
         socket.write("250 queued\r\n");
-      }
+        return message;
+      });
     },
     async close() {
       for (const socket of sockets) {

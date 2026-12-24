@@ -23,16 +23,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { processTree, treeCpuMs } from "@/test/cpu-time";
+import { LAST_RESORT_MS, processTree, whileProgress } from "@/test/progress";
 
 const repository = resolve(import.meta.dir, "..");
 /**
- * A run that uses less than WORK_MS of CPU time in STALL_MS stands still: it hangs, or it waits for
- * something that does not come. Looking at the lock 20 times a second costs less than that. How long
- * a run that works takes is the host's business, so the tests' own limit only ends what this misses.
+ * CPU time a run may use without a word of output. A whole build takes about 40 s of it and prints
+ * nothing until it ends; how long that takes is the host's business.
  */
-const [STALL_MS, WORK_MS] = [60_000, 300];
-setDefaultTimeout(900_000);
+const BUILD_CPU_MS = 400_000;
+setDefaultTimeout(LAST_RESORT_MS);
 
 // Reads an embedded asset through the generated manifest (as the admin pages do), asks for the
 // executable, and prints the change times of both, which a rebuild would move.
@@ -132,32 +131,36 @@ function writeFiles(
 /** Starts `bun test <args>` in the checkout as a developer's own run. */
 function start(checkout: string, args: ReadonlyArray<string>) {
   // Not IGLO_TEST_PREBUILT or BUN_TEST_WORKER_ID: the run is a developer's own.
-  const child = Bun.spawn([process.execPath, "test", "--timeout=60000", ...args], {
+  const child = Bun.spawn([process.execPath, "test", "--timeout=0", ...args], {
     cwd: checkout,
     env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
     stdout: "pipe",
     stderr: "pipe",
   });
-  let stalled = "";
-  let mark = { cpu: 0, at: performance.now() };
-  const watch = setInterval(() => {
-    const cpu = treeCpuMs(child.pid);
-    // Less than before: a process has ended, which is progress too.
-    if (Math.abs(cpu - mark.cpu) >= WORK_MS) {
-      mark = { cpu, at: performance.now() };
-    } else if (performance.now() - mark.at > STALL_MS) {
-      stalled = `The run stood still: ${cpu - mark.cpu} ms of CPU time in ${STALL_MS} ms`;
-      Bun.spawnSync(["kill", "-KILL", ...processTree(child.pid).map(String)], { stderr: "ignore" });
-    }
-  }, 1000);
   return (async () => {
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]).finally(() => clearInterval(watch));
-    const output = [stdout, stderr, stalled].join("\n");
-    return { code, output, builds: new Set(output.match(/BUILD \d+:\d+/g)) };
+    let output = "";
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const decoder = new TextDecoder();
+      for await (const chunk of stream) {
+        output += decoder.decode(chunk, { stream: true });
+      }
+    };
+    const ended = Promise.all([child.exited, read(child.stdout), read(child.stderr)]);
+    const failure = await whileProgress(ended, {
+      label: "The run",
+      progress: () => output.length,
+      cpuMs: BUILD_CPU_MS,
+    }).then(() => "", String);
+    if (failure) {
+      Bun.spawnSync(["kill", "-KILL", ...processTree(child.pid).map(String)], { stderr: "ignore" });
+      await ended;
+    }
+    const code = await child.exited;
+    return {
+      code,
+      output: [output, failure].join("\n"),
+      builds: new Set(output.match(/BUILD \d+:\d+/g)),
+    };
   })();
 }
 

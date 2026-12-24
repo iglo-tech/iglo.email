@@ -138,12 +138,12 @@ export async function whileProgress<T>(work: Promise<T>, options: ProgressOption
 /** Resolves once `done()` is true; fails as `whileProgress` does, also when `done` never answers. */
 export async function untilProgress(
   done: () => boolean | Promise<boolean>,
-  options: ProgressOptions,
+  options: ProgressOptions & { pollMs?: number },
 ): Promise<void> {
   let over = false;
   const poll = async () => {
     while (!over && !(await done())) {
-      await pause(25);
+      await pause(options.pollMs ?? 25);
     }
   };
   await whileProgress(poll(), options).finally(() => {
