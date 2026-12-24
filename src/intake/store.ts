@@ -32,6 +32,7 @@ export interface Row {
 }
 interface Routing {
   sweptAt: string | null;
+  unknownReceipt: boolean;
   scanPending: boolean;
   review: Array<string>;
   remaining: Array<string>;
@@ -84,6 +85,7 @@ export function routing(row: Row): Routing {
   }
   return {
     sweptAt: value.sweptAt,
+    unknownReceipt: "unknownReceipt" in value && value.unknownReceipt === true,
     scanPending: "scanPending" in value && value.scanPending === true,
     review: "review" in value && strings(value.review) ? value.review : [],
     copies: value.copies,
@@ -92,7 +94,8 @@ export function routing(row: Row): Routing {
     remaining: value.remaining,
   };
 }
-function signedEnvelope(route: Routing, addresses: Array<string>) {
+function signedEnvelope(route: Routing, addresses: Array<string>, unknownReceipt = false) {
+  route.unknownReceipt ||= unknownReceipt;
   const served = new Set(route.copies.flatMap((copy) => copy.served));
   route.remaining = addresses.filter((address) => !served.has(address));
   route.envelope = addresses;
@@ -296,6 +299,7 @@ export function intakeStore(
           notice.key,
           JSON.stringify({
             sweptAt: source === "sweep" ? now : null,
+            unknownReceipt: notice.unknownReceipt,
             remaining: notice.recipients,
             envelope: notice.recipients,
             copies: [],
@@ -322,7 +326,7 @@ export function intakeStore(
           .get(notice.id, notice.bucket, notice.key);
         if (swept) {
           const route = routing(swept);
-          signedEnvelope(route, notice.recipients);
+          signedEnvelope(route, notice.recipients, notice.unknownReceipt);
           const finished = swept.state === "kept" || swept.state === "delivered";
           const resume = swept.state !== "failed" && (!finished || route.remaining.length > 0);
           db.run(
@@ -448,7 +452,7 @@ export function intakeStore(
             return false;
           }
           const signed = routing(merged);
-          signedEnvelope(route, signed.envelope);
+          signedEnvelope(route, signed.envelope, signed.unknownReceipt);
         }
         const kept = (keep || row.repair === "queued") && !route.remaining.length;
         // Releasing the held recipients can leave an earlier mailbox repair unfinished.

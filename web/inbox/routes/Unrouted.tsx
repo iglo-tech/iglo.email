@@ -13,7 +13,13 @@ import { settingsPath } from "@/web/inbox/lib/navigation";
 import { keys, useSummary } from "@/web/inbox/lib/queries";
 
 /** Mail that arrived over ten minutes ago, or failed, and isn't in every mailbox it is for. */
-function WaitingMail({ retry, busy }: { retry: (id: number) => void; busy: number | null }) {
+function WaitingMail({
+  retry,
+  busy,
+}: {
+  retry: (id: number, repair: boolean) => void;
+  busy: number | null;
+}) {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
   const count = useSummary().data?.waiting ?? 0;
@@ -76,7 +82,7 @@ function WaitingMail({ retry, busy }: { retry: (id: number) => void; busy: numbe
                     size="sm"
                     className="max-md:h-11"
                     loading={busy === message.id}
-                    onClick={() => retry(message.id)}
+                    onClick={() => retry(message.id, message.retry_repair)}
                   >
                     Try again
                   </Button>
@@ -186,12 +192,14 @@ export function UnroutedSettings() {
     ]);
   };
 
-  const retry = (id: number) =>
-    void change({ id }, async () =>
-      (await api.retryUnrouted(id)).delivered
-        ? "Delivered to the mailbox"
-        : "It isn't delivered yet",
-    );
+  const retry = (id: number, repair = false) =>
+    void change({ id }, async () => {
+      const { delivered } = await api.retryUnrouted(id);
+      if (repair) {
+        return "The server checked the message.";
+      }
+      return delivered ? "Delivered to the mailbox" : "It isn't delivered yet";
+    });
   return (
     <div>
       <WaitingMail retry={retry} busy={busy} />

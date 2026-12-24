@@ -245,8 +245,9 @@ export async function fixture(enabled = true) {
     id: string,
     recipients = [team],
     extra: {
-      timestamp?: string;
-      mailTimestamp?: string;
+      timestamp?: string | null;
+      mailTimestamp?: string | null;
+      snsTimestamp?: string;
       spamVerdict?: { status: string };
       virusVerdict?: { status: string };
       dmarcVerdict?: { status: string };
@@ -262,20 +263,22 @@ export async function fixture(enabled = true) {
     bad = false,
     host = PRIMARY,
   ) => {
-    const { mailTimestamp, ...receipt } = extra;
+    const now = clock.now().toISOString();
+    const { mailTimestamp = now, timestamp = now, snsTimestamp = now, ...receipt } = extra;
     return post(
       {
         TopicArn: topic,
+        Timestamp: snsTimestamp,
         Message: JSON.stringify({
           notificationType: "Received",
           mail: {
-            timestamp: mailTimestamp ?? clock.now().toISOString(),
+            timestamp: mailTimestamp ?? undefined,
             messageId: id,
             source: "sender@example.net",
             destination: recipients,
           },
           receipt: {
-            timestamp: clock.now().toISOString(),
+            timestamp: timestamp ?? undefined,
             recipients,
             spamVerdict: { status: "PASS" },
             virusVerdict: { status: "PASS" },

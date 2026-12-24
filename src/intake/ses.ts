@@ -66,11 +66,21 @@ export function createRefusalLog(clock: Clock, attention: (line: string) => void
   };
 }
 
+function sesTime(value: unknown) {
+  if (typeof value !== "string") {
+    return Infinity;
+  }
+  try {
+    return Temporal.Instant.from(value).epochMilliseconds;
+  } catch {
+    return Infinity;
+  }
+}
+
 export async function notification(
   request: Request,
   sns: SnsClient,
   current: () => Settings,
-  now: () => Date,
   refused: (reason: Refusal) => void,
 ): Promise<Notice | null> {
   function invalid(reason: Refusal = "action"): never {
@@ -155,15 +165,15 @@ export async function notification(
   if (typeof policy === "string") {
     verdicts.policy = policy;
   }
-  // SES timestamps receipt of the mail and execution of the action separately.
-  const arrived = Date.parse(String(mail.timestamp));
-  const triggered = Date.parse(String(receipt.timestamp));
-  const time = Math.min(...[arrived, triggered].filter(Number.isFinite));
+  // Only mail.timestamp establishes arrival. Action and publication times bound the displayed date.
+  const sent = Date.parse(message.Timestamp ?? "");
+  const arrived = sesTime(mail.timestamp);
   return {
     id,
     bucket,
     key,
-    received: Number.isFinite(time) ? new Date(time) : now(),
+    received: new Date(Math.min(arrived, sesTime(receipt.timestamp), sent)),
+    unknownReceipt: arrived > sent,
     recipients: [...new Set(recipients.map(routingAddress))],
     encrypted: Boolean(action.kmsKeyArn),
     verdicts,

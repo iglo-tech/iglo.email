@@ -155,7 +155,11 @@ export function intakeLoops(options: {
     visible: Array<string> = [],
   ) {
     const discovered = route.sweptAt ?? row.created_at;
-    const since = row.received_at < discovered ? row.received_at : discovered;
+    const since = route.unknownReceipt
+      ? ""
+      : row.received_at < discovered
+        ? row.received_at
+        : discovered;
     const single =
       addresses.length + visible.length === 1 ? (addresses[0] ?? visible[0]) : undefined;
     const keys = single ? routingKeys(single) : undefined;
@@ -163,11 +167,18 @@ export function intakeLoops(options: {
     const digests =
       keys ?? (visible.length ? undefined : [...new Set(addresses.flatMap(routingKeys))]);
     const released = new Set(store.retiredSince(since, digests));
+    const previous = route.unknownReceipt
+      ? new Map<string, { project: string; at: string }>()
+      : null;
     const assigned = new Map<string, { start: string; project: string }>();
     for (const project of projects()) {
       for (const { digest, assigned_at, released_at } of project.routingHistory(since, digests)) {
         if (released_at && released_at >= since) {
-          released.add(digest);
+          if (previous && !previous.has(digest)) {
+            previous.set(digest, { project: project.slug, at: released_at });
+          } else {
+            released.add(digest);
+          }
         }
         if (assigned_at) {
           assigned.set(digest, { start: assigned_at, project: project.slug });
@@ -176,11 +187,25 @@ export function intakeLoops(options: {
     }
     return (address: string) => {
       let first;
-      for (const digest of keys ?? routingKeys(address)) {
+      const path = keys ?? routingKeys(address);
+      for (const digest of path) {
         if (released.has(digest)) {
           return true;
         }
         const owner = assigned.get(digest);
+        const prior = previous?.get(digest);
+        if (prior) {
+          // Removing a more specific address can leave the same project in continuous control.
+          const fallback = assigned.get(path.at(-1) ?? "");
+          const current = path.map((key) => assigned.get(key)).find(Boolean);
+          if (
+            fallback?.project !== prior.project ||
+            fallback.start >= prior.at ||
+            current?.project !== prior.project
+          ) {
+            return true;
+          }
+        }
         if (!owner) {
           continue;
         }
@@ -196,7 +221,7 @@ export function intakeLoops(options: {
           first = owner;
         }
       }
-      return !!first && first.start < discovered;
+      return !route.unknownReceipt && !!first && first.start < discovered;
     };
   }
 

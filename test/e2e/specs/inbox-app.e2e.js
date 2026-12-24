@@ -253,25 +253,31 @@ const lateMail = (id, reason) => ({
   delete_from_s3: false,
 });
 
-test("late mail can retry the failed repair of a retained message", async ({ page, server }) => {
-  await server.mock("waiting", [
-    {
-      ...lateMail(22, "Mailbox repair failed. Release the project restore hold."),
-      recipients: ["service@example.org"],
-      retry_repair: true,
-    },
-  ]);
-  await page.route("**/unrouted/22", async (route) => {
-    expect(route.request().method()).toBe("POST");
-    await server.mock("waiting", []);
-    return route.fulfill({ json: { data: { delivered: true } } });
+for (const delivered of [true, false]) {
+  test(`late mail confirms a repair check when delivered is ${delivered}`, async ({
+    page,
+    server,
+  }) => {
+    await server.mock("waiting", [
+      {
+        ...lateMail(22, "Mailbox repair failed. Release the project restore hold."),
+        recipients: ["service@example.org"],
+        retry_repair: true,
+      },
+    ]);
+    await page.route("**/unrouted/22", async (route) => {
+      expect(route.request().method()).toBe("POST");
+      await server.mock("waiting", []);
+      return route.fulfill({ json: { data: { delivered } } });
+    });
+    await openInbox(page, "/_/settings/unrouted");
+    const row = page.getByRole("listitem").filter({ hasText: "service@example.org" });
+    await expect(row).toContainText("Repair pending for service@example.org");
+    await row.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByText("The server checked the message.")).toBeVisible();
+    await expect(row).toHaveCount(0);
   });
-  await openInbox(page, "/_/settings/unrouted");
-  const row = page.getByRole("listitem").filter({ hasText: "service@example.org" });
-  await expect(row).toContainText("Repair pending for service@example.org");
-  await row.getByRole("button", { name: "Try again" }).click();
-  await expect(row).toHaveCount(0);
-});
+}
 
 test("late mail that needs a decision shows up on the open page", async ({ page, server }) => {
   // By the clock: coming back to the window reads every list again anyway.

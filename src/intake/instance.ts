@@ -84,7 +84,7 @@ export function createIntake({
     "POST",
     "/webhooks/service/ses/inbound",
     async ({ request }) => {
-      const notice = await notification(request, sns, current, () => app.clock.now(), refused);
+      const notice = await notification(request, sns, current, refused);
       if (notice) {
         try {
           writeTransaction(app.db, () => store.insert(notice, "sns"));

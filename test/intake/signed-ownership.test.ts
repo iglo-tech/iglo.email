@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import type { WaitingMessage } from "@/inbox/types";
 import { placeRestoreHold } from "@/settings/hold";
-import { fixture, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
+import { fixture, message, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
 import { api, request, sessionHeaders } from "@/test/projects/fixture";
 import { deleteProject, projectSession } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
@@ -29,11 +29,11 @@ beforeEach(async () => {
 });
 afterEach(() => f.close());
 
-async function box() {
+async function box(slug = "alpha") {
   const { data } = await readJson<{ data: Array<{ uuid: string }> }>(
-    await f.call("GET", boxes("alpha")),
+    await f.call("GET", boxes(slug)),
   );
-  return boxes("alpha") + "/" + data[0]!.uuid;
+  return boxes(slug) + "/" + data[0]!.uuid;
 }
 async function assign(address: string, slug = "main") {
   expect((await f.call("POST", boxes(slug), { address })).status).toBe(200);
@@ -81,6 +81,137 @@ async function approve(id: number) {
   });
   await f.wait(() => !f.s3.has("notice"));
 }
+
+const noTime = { mailTimestamp: null, timestamp: null };
+const future = "2099-01-01T00:00:00.000Z";
+for (const [description, times] of [
+  ["both timestamps missing", noTime],
+  ["both timestamps unreadable", { mailTimestamp: "invalid", timestamp: "invalid" }],
+  ["both timestamps in the future", { mailTimestamp: future, timestamp: future }],
+  ["only an action time", { mailTimestamp: null }],
+  ["a future mail time and a current action time", { mailTimestamp: future }],
+] as const) {
+  test("a signed Bcc needs review after a move with " + description, async () => {
+    f.clock.advance(1000);
+    await releaseAlias();
+    await assign(alias);
+    f.clock.advance(1000);
+    const received = f.clock.now().toISOString();
+    expect(await f.notify("notice", [alias], times)).toBe(200);
+    const id = await review(alias);
+    expect((await f.list())[0]?.received_at).toBe(received);
+    expect(copies("main")).toBe(0);
+    await approve(id);
+    expect(copies("main")).toBe(1);
+    expect(
+      f.live.instance
+        .inboxes()
+        .find((p) => p.slug === "main")
+        ?.unread(1).threads[0]?.last_message_at,
+    ).toBe(received);
+  });
+}
+
+test("the signed SNS time bounds the receipt time even if handling is delayed", async () => {
+  f.clock.advance(1000);
+  await releaseAlias();
+  await assign(alias);
+  f.clock.advance(1000);
+  const snsTimestamp = f.clock.now().toISOString();
+  f.clock.advance(minute);
+  expect(await f.notify("notice", [alias], { snsTimestamp })).toBe(200);
+  await review(alias);
+  expect((await f.list())[0]?.received_at).toBe(snsTimestamp);
+});
+
+test("an unknown receipt time still delivers to continuous owners and a first assignment", async () => {
+  const exact = "orders@example.com";
+  await assign(exact);
+  f.clock.advance(minute);
+  expect(await f.notify("notice", [team, exact, unknown], noTime)).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  expect((await f.list())[0]?.recipients).toEqual([unknown]);
+  expect(copies("main")).toBe(2);
+  await assign(unknown, "alpha");
+  await f.wait(() => !f.s3.has("notice"));
+  expect(copies("alpha")).toBe(1);
+});
+
+test("a project's own catch-all stays in control when it drops an alias and receipt time is unknown", async () => {
+  const address = "parts@example.com";
+  const main = await box("main");
+  f.clock.advance(1000);
+  const aliases = [{ address, display_name: "Parts" }];
+  expect((await f.call("PUT", main, { aliases })).status).toBe(200);
+  f.clock.advance(1000);
+  expect((await f.call("PUT", main, { aliases: [] })).status).toBe(200);
+  expect(await f.notify("notice", [address], noTime)).toBe(200);
+  await f.wait(async () => !f.s3.has("notice") || (await f.list()).length > 0);
+  expect(copies("main")).toBe(1);
+  expect(await f.list()).toEqual([]);
+});
+
+test("unknown receipt time survives a restart and a later sweep after a failed read", async () => {
+  f.clock.advance(1000);
+  await releaseAlias();
+  await assign(alias);
+  f.clock.advance(1000);
+  f.s3.put("notice");
+  f.s3.errors.set(get, "AccessDenied");
+  expect(await f.notify("notice", [alias], noTime)).toBe(200);
+  await f.wait(async () => (await late()).length === 1);
+  expect((await late())[0]).toMatchObject({
+    received_at: f.clock.now().toISOString(),
+    reason: expect.stringContaining(ADDRESS_MOVED),
+  });
+  await f.restart(() => {
+    f.s3.errors.clear();
+    f.clock.advance(76 * minute);
+  });
+  await review(alias);
+  expect(copies("main")).toBe(0);
+});
+
+test("an unknown late signed Bcc checks releases from before the S3 write", async () => {
+  await f.set("s3_keep_days", 30);
+  f.clock.advance(1000);
+  await releaseAlias();
+  await assign(alias);
+  f.clock.advance(1000);
+  const written = f.clock.now().toISOString();
+  f.s3.put("notice");
+  f.clock.advance(76 * minute);
+  await f.wait(async () =>
+    (await (await f.call("GET", "/api/instance/inbox/kept")).text()).includes("notice"),
+  );
+  expect(copies("main")).toBe(1);
+  expect(await f.notify("notice", [team, alias], noTime)).toBe(200);
+  await f.wait(async () => (await f.list()).length > 0 || copies("main") !== 1);
+  expect((await f.list())[0]).toMatchObject({
+    reason: ADDRESS_MOVED,
+    recipients: [alias],
+    received_at: written,
+  });
+  expect(copies("main")).toBe(1);
+});
+
+test("a late notice with unknown arrival keeps an approved sweep delivery and adds the Bcc", async () => {
+  await f.set("s3_keep_days", 30);
+  f.s3.put("notice", message("notice").replace(team, alias));
+  f.clock.advance(1000);
+  await releaseAlias();
+  await assign(alias);
+  f.clock.advance(76 * minute);
+  const id = await review(alias);
+  expect(await (await f.call("POST", unrouted + "/" + id)).json()).toEqual({
+    data: { delivered: true },
+  });
+  expect(copies("main")).toBe(1);
+  expect(await f.notify("notice", [alias, other], noTime)).toBe(200);
+  await f.wait(() => copies("alpha") === 1);
+  expect(await f.list()).toEqual([]);
+  expect(copies("main")).toBe(1);
+});
 
 for (const recipient of [other, "help+orders@example.com", "alias+tag@example.com"]) {
   test(
