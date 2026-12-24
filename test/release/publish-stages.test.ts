@@ -4,7 +4,7 @@
 // when its export is gone. Real git against a local bare remote; gh, docker, bun and bash are
 // answered by the injected runner, so nothing builds and nothing touches the network.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { publish, spawnRunner } from "@/../scripts/release-publish";
 import type { RunResult, Runner } from "@/../scripts/release-publish";
@@ -72,10 +72,10 @@ function answer(command: Array<string>): RunResult {
   return ok(fixed.find(([prefix]) => line.startsWith(prefix))?.[1] ?? "");
 }
 
-/** git, rm and mkdir run for real in the fixture; the rest is answered. */
+/** Only git runs for real in the fixture; the rest is answered. */
 const runner: Runner = async (command, options = {}) => {
   calls.push(command);
-  if (command[0] === "git" || command[0] === "rm" || command[0] === "mkdir") {
+  if (command[0] === "git") {
     return spawnRunner(command, { ...options, env: { ...repo.env, ...options.env } });
   }
   // The merge step writes the packaged files; the stamp goes next to them.
@@ -126,6 +126,7 @@ test("the release pushes only :<version>; --publish moves :latest after publishi
   expect(drafted.output).not.toContain("failed");
   expect(drafted.code).toBe(0);
   const build = calls.find((command) => command.join(" ").startsWith("docker buildx build"));
+  expect(build).toContain("--provenance=false");
   expect(build?.filter((_, at) => build[at - 1] === "-t")).toEqual([`${image}:1.0.0`]);
   expect(calls.flat().some((part) => part.endsWith(":latest"))).toBe(false);
   expect(await remoteTags()).toContain("refs/tags/v1.0.0");
@@ -170,6 +171,12 @@ test("--publish refuses when no draft run recorded the image it pushed", async (
   const result = await run(["--publish"]);
   expect(result.code).toBe(1);
   expect(result.output).toContain(`refused: no recorded digest for ${image}:1.0.0 of ${commit}`);
+  lines = [];
+  answers.push(["docker buildx imagetools inspect", fail("not found")]);
+  const missing = await run(["--archive", "--publish"], {});
+  expect(missing.code).toBe(1);
+  expect(missing.output).toContain("no recorded digest");
+  expect(missing.output).toContain("without --publish first");
   expect({ edit: ran("gh release edit"), latest: ran("docker buildx imagetools create") }).toEqual({
     edit: false,
     latest: false,
@@ -193,6 +200,11 @@ test("--publish of a prerelease leaves :latest alone", async () => {
   const result = await run(["--publish"]);
   expect(result.code).toBe(0);
   expect(ran("gh release edit v1.1.0-rc.1 --draft=false --prerelease")).toBe(true);
+  lines = [];
+  answers.push(["gh release view --json tagName", ok("v1.1.0-rc.1")]);
+  const archived = await run(["--publish", "--archive"], {});
+  expect(archived.code).toBe(0);
+  expect(archived.output).not.toContain("docker buildx imagetools create");
   expect(ran("docker buildx imagetools create")).toBe(false);
 });
 
@@ -319,6 +331,7 @@ test("an archive draft records both hashes without registry access and delegates
   const build = calls[index("docker buildx build")]!;
   expect(build).toContain("type=oci,dest=../image.tar");
   expect(build).not.toContain("--push");
+  expect(build).toContain("--provenance=false");
   expect(ran("docker login")).toBe(false);
   expect(ran("docker buildx imagetools")).toBe(false);
   expect(drafted.output).not.toContain(":latest");
@@ -334,6 +347,7 @@ test("an archive draft records both hashes without registry access and delegates
   expect(refused.code).toBe(1);
   expect(refused.output).toContain(`is now sha256:${sha}`);
   expect(refused.output).not.toContain(":latest");
+  expect(refused.output).not.toContain("without --publish");
   expect(ran("gh release edit")).toBe(false);
   expect(ran("docker buildx imagetools create")).toBe(false);
 
@@ -349,4 +363,70 @@ test("an archive draft records both hashes without registry access and delegates
   expect(published.output).toContain(
     `docker buildx imagetools create --tag ${image}:latest ${image}@${verified}`,
   );
+});
+
+for (const mode of [[], ["--archive"]]) {
+  const name = mode.length ? "archive" : "direct";
+  test(`${name} refuses unsafe work directories before cleanup`, async () => {
+    const alias = join(repo.root, "alias");
+    symlinkSync(repo.work, alias);
+    for (const dir of ["", ".", repo.work, "..", repo.root, "/", alias]) {
+      const result = await run([...mode, "--notes", join(repo.root, "notes.md"), "--dir", dir]);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("refused: --dir");
+      expect(ran("rm")).toBe(false);
+      await expectNothingPublic();
+      lines = [];
+    }
+  });
+
+  test(`${name} rejects draft-only options at parse time`, async () => {
+    for (const flag of ["--notes", "--dir"]) {
+      const result = await run([...mode, "--publish", flag, "unused"]);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("refused: --publish cannot be combined");
+      expect(calls).toEqual([]);
+      lines = [];
+    }
+  });
+}
+
+test("archive publication distinguishes a missing image from registry and network errors", async () => {
+  expect((await run(["--notes", join(repo.root, "notes.md")])).code).toBe(0);
+  calls = [];
+  for (const [error, advice] of [
+    ["manifest unknown", "copy the recorded archive"],
+    ["image: not found", "copy the recorded archive"],
+    ["403 Forbidden", "retry the read"],
+    ["connection refused", "retry the read"],
+  ] as const) {
+    lines = [];
+    answers.push(["docker buildx imagetools inspect", fail(error)]);
+    const result = await run(["--publish", "--archive"], {});
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(advice);
+    expect(result.output).not.toContain("without --publish");
+    expect(ran("gh release edit")).toBe(false);
+    answers.pop();
+  }
+});
+
+test("no delegated latest command after a failed edit or on resuming an older release", async () => {
+  expect((await run(["--notes", join(repo.root, "notes.md")])).code).toBe(0);
+  calls = [];
+  lines = [];
+  answers.push(["gh release edit", fail("edit refused")]);
+  const failed = await run(["--publish", "--archive"], {});
+  expect(failed.code).toBe(1);
+  expect(failed.output).toContain("edit refused");
+  expect(failed.output).not.toContain("docker buildx imagetools create");
+  answers.pop();
+  draft = "published";
+  lines = [];
+  answers.push(["gh release view --json tagName", ok("v1.0.1")]);
+  const older = await run(["--publish", "--archive"], {});
+  expect(older.code).toBe(0);
+  expect(older.output).toContain("latest release is v1.0.1");
+  expect(older.output).not.toContain("docker buildx imagetools create");
+  expect(ran("docker buildx imagetools create")).toBe(false);
 });

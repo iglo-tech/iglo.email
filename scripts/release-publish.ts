@@ -27,9 +27,16 @@
 // The image push (and --publish's :latest) needs a GHCR credential with write:packages: GHCR_TOKEN,
 // a docker credential for ghcr.io, or a gh token with that scope. The run refuses before any stage
 // when there is none, or when it cannot log in to ghcr.io with it.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import {
   isTrueAt,
   missingRecord,
@@ -151,7 +158,7 @@ function parse(args: Array<string>): Options {
     const flag = args[index];
     const value = () => {
       const next = args[index + 1];
-      if (next === undefined || next.startsWith("--")) {
+      if (next === undefined || !next.trim() || next.startsWith("--")) {
         throw new Refusal(`${flag} needs a value`);
       }
       index += 1;
@@ -170,6 +177,9 @@ function parse(args: Array<string>): Options {
     } else {
       throw new Refusal(`Unknown option ${flag}`);
     }
+  }
+  if (options.publish && (options.notes !== undefined || options.dir !== undefined)) {
+    throw new Refusal("--publish cannot be combined with --notes or --dir");
   }
   return options;
 }
@@ -324,11 +334,19 @@ async function release(
   if (options.publish) {
     if (!remoteTag) {
       throw new Refusal(
-        `tag ${tag} is not on ${options.remote}: run release:publish without --publish first`,
+        `tag ${tag} is not on ${options.remote}: ${options.archive ? "check the remote tag before retrying" : "run release:publish without --publish first"}`,
       );
     }
     if (draft === undefined) {
       throw new Refusal(`there is no release ${tag} to publish`);
+    }
+    const pushed = recordedDigest(records, version, commit);
+    const missingDigest = () =>
+      new Refusal(
+        `no recorded digest for ${image}:${version} of ${commit} (${imagePath(records, version, commit)}): run release:publish without --publish first`,
+      );
+    if (options.archive && pushed === undefined) {
+      throw missingDigest();
     }
     const registry = await registryAccess();
     const inspect = [
@@ -342,6 +360,14 @@ async function release(
     ];
     const digest = registry ? await registry.run(inspect) : await runner(inspect, { cwd });
     if (digest.code !== 0) {
+      if (options.archive) {
+        const advice = /(?:not found|manifest unknown)\s*$/i.test(digest.stderr)
+          ? "copy the recorded archive to GHCR before retrying"
+          : "check network and registry access, then retry the read";
+        throw new Refusal(
+          `${image}:${version} cannot be read: ${advice} (${digest.stderr.trim()})`,
+        );
+      }
       throw new Refusal(
         `${image}:${version} cannot be read: run release:publish without --publish first (${digest.stderr.trim()})`,
       );
@@ -354,13 +380,15 @@ async function release(
         `${image}:${version} has no readable digest: imagetools printed ${JSON.stringify(digest.stdout.trim())}`,
       );
     }
-    const pushed = recordedDigest(records, version, commit);
     if (pushed === undefined) {
-      throw new Refusal(
-        `no recorded digest for ${image}:${version} of ${commit} (${imagePath(records, version, commit)}): run release:publish without --publish first`,
-      );
+      throw missingDigest();
     }
     if (pushed !== verified) {
+      if (options.archive) {
+        throw new Refusal(
+          `${image}:${version} is now ${verified}, expected ${pushed}. Check the recorded archive and its copy on GHCR before retrying.`,
+        );
+      }
       throw new Refusal(
         `${image}:${version} is now ${verified}, not ${pushed}, the image the draft run pushed and the lead verified: run release:publish without --publish again and verify the new image`,
       );
@@ -411,11 +439,18 @@ async function release(
   if (notes !== undefined && !existsSync(notes)) {
     throw new Refusal(`notes file ${notes} does not exist`);
   }
-  const registry = await registryAccess();
-
   const work = resolve(
+    cwd,
     options.dir ?? join(context.home, "iglo-release-publish", `${tag}-${commit.slice(0, 12)}`),
   );
+  if (existsSync(work)) {
+    const directory = realpathSync(work);
+    const checkout = realpathSync(cwd);
+    if (checkout === directory || checkout.startsWith(join(directory, sep))) {
+      throw new Refusal("--dir must not be the checkout or a directory containing it");
+    }
+  }
+  const registry = await registryAccess();
   const source = join(work, "src");
   const out = join(work, "release");
 
@@ -559,9 +594,10 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
         builder,
         "--platform",
         "linux/amd64,linux/arm64",
+        "--provenance=false",
         ...(options.archive
           ? ["--output", "type=oci,dest=../image.tar", "--metadata-file", metadata]
-          : ["--push", "--provenance=false"]),
+          : ["--push"]),
         "-t",
         name,
         "--build-arg",
