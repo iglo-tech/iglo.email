@@ -92,7 +92,7 @@ function ThreadRow({
   const client = useQueryClient();
   const place = usePlace();
   const toggleSelected = useUI((state) => state.toggleSelected);
-  const hasSelection = useUI((state) => state.selected.size > 0);
+  const hasSelection = triage.selected.length > 0;
   const ref = { slug: row.project, uuid: row.uuid };
   const isUnread = row.unread_count > 0;
   const isDrafts = list.view === "drafts";
@@ -282,10 +282,10 @@ function SelectionBar({
   readonly rows: ReadonlyArray<ProjectThread>;
   readonly triage: ReturnType<typeof useTriage>;
 }) {
-  const { selected, clearSelected, toggleSelected } = useUI();
+  const { clearSelected, toggleSelected } = useUI();
   const [isAsking, setAsking] = useState(false);
-  const chosen = [...selected.values()];
-  const areAll = rows.length > 0 && rows.every((row) => selected.has(rowKey(row)));
+  const chosen = triage.selected;
+  const areAll = chosen.length === new Set(rows.map(rowKey)).size;
   const areOut = chosen.every((row) => row.folder === "spam" || row.folder === "trash");
   const isUnread = chosen.some((row) => row.unread_count > 0);
   return (
@@ -485,7 +485,7 @@ export function ThreadList({
   const threads = useThreads(list, summary.data?.projects);
   const triage = useTriage();
   const { thread, compose } = usePlace();
-  const { selected, clearSelected, returning, setReturning } = useUI();
+  const { ticked, clearSelected, returning, setReturning } = useUI();
   const rows = uniqueRows(threads.data?.pages.flatMap((page) => page.rows) ?? [], list.view);
   const failed = [...new Set(threads.data?.pages.flatMap((page) => page.failed))];
   const own = ownAddresses(projects.flatMap((project) => project.mailboxes));
@@ -543,7 +543,7 @@ export function ThreadList({
   return (
     <section aria-label={title} className="flex h-full min-h-0 flex-col bg-kumo-base">
       <div className="flex h-13 shrink-0 items-center gap-1 border-b border-kumo-line px-2 md:px-3">
-        {selected.size > 0 ? (
+        {triage.selected.length > 0 ? (
           <SelectionBar rows={rows} triage={triage} />
         ) : (
           <>
@@ -621,7 +621,7 @@ export function ThreadList({
                     ? compose?.uuid === row.draft_uuid
                     : thread?.uuid === row.uuid && thread.slug === row.project
                 }
-                isSelected={selected.has(rowKey(row))}
+                isSelected={ticked.has(rowKey(row))}
                 triage={triage}
               />
             ))}

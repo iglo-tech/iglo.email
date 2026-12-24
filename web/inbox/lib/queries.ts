@@ -303,6 +303,8 @@ function insertRows(
   return next;
 }
 
+const summaryReadAt = (client: QueryClient) => client.getQueryState(keys.summary)?.dataUpdatedAt;
+
 function addUnread(client: QueryClient, differences: ReadonlyMap<string, number>): void {
   client.setQueryData<InboxSummary>(
     keys.summary,
@@ -315,6 +317,8 @@ function addUnread(client: QueryClient, differences: ReadonlyMap<string, number>
           unread: project.unread + (differences.get(project.slug) ?? 0),
         })),
       },
+    // Still the time of the server's last word.
+    { updatedAt: summaryReadAt(client) },
   );
 }
 
@@ -322,14 +326,18 @@ const viewOf = (key: QueryKey): ListRef["view"] =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- keys.threads puts the list there
   (key[2] as ListRef).view;
 
-/** Takes a change back for these rows and leaves everything else as it is by now. */
-export type Restore = (rows: ReadonlyArray<ProjectThread>) => void;
+/**
+ * Takes a change back for these rows and leaves everything else as it is by now. The unread count
+ * too when the server refused, unless a summary has come since and counted without the change.
+ */
+export type Restore = (rows: ReadonlyArray<ProjectThread>, why: "refused" | "undone") => void;
 
-/** Shows a change everywhere before the server has it. */
+/** Shows a change everywhere before the server has it. `isCounted`: also in the unread count. */
 export function changeCached(
   client: QueryClient,
   rows: ReadonlyArray<ProjectThread>,
   change: RowChange | "remove",
+  isCounted = true,
 ): Restore {
   const changed = new Map(rows.map((row) => [rowKey(row), row]));
   const listsNow = () =>
@@ -380,10 +388,12 @@ export function changeCached(
       );
     }
   }
-  changeUnread(changed.keys(), 1);
+  const readAt = summaryReadAt(client);
+  if (isCounted) {
+    changeUnread(changed.keys(), 1);
+  }
 
-  const counted = new Set(changed.keys());
-  return (restored) => {
+  return (restored, why) => {
     const back = new Set(restored.map(rowKey));
     for (const [key, data] of listsNow()) {
       const view = viewOf(key);
@@ -414,7 +424,8 @@ export function changeCached(
         );
       }
     }
-    const uncounted = [...back].filter((key) => counted.delete(key));
-    changeUnread(uncounted, -1);
+    if (isCounted && why === "refused" && summaryReadAt(client) === readAt) {
+      changeUnread(back, -1);
+    }
   };
 }

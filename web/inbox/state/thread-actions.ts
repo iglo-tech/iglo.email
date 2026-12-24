@@ -151,11 +151,17 @@ export function useThreadActions() {
     const results = await send();
     const failed = results.filter(hasFailed);
     if (failed.length > 0) {
-      restore(rowsOf(failed).filter((row) => !isDeleted(row)));
-      const errors = failed.map((result) => result.error);
-      const refused = errors.filter((error) => !isUnanswered(error));
-      if (refused.length > 0 || !isLossSilent()) {
-        sayFailed(isLossSilent() ? refused[0] : (errors.find(isUnanswered) ?? errors[0]));
+      restore(
+        rowsOf(failed).filter((row) => !isDeleted(row)),
+        "refused",
+      );
+      const lost = failed.find((result) => isUnanswered(result.error));
+      const refused = failed.find((result) => !isUnanswered(result.error));
+      if (lost && !isLossSilent()) {
+        sayFailed(lost.error);
+      }
+      if (refused) {
+        sayFailed(refused.error);
       }
     }
     void settle(rows);
@@ -235,8 +241,12 @@ export function useThreadActions() {
         await run(
           group,
           () => {
-            restore?.(group.filter((row) => !isDeleted(row)));
-            return (failed) => changeCached(client, failed, { folder });
+            restore?.(
+              group.filter((row) => !isDeleted(row)),
+              "undone",
+            );
+            // The server counts the unread again right after this.
+            return (failed) => changeCached(client, failed, { folder }, false);
           },
           () => patch(group, { folder: previous }),
         );
