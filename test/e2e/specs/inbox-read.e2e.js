@@ -160,7 +160,7 @@ test("only the message's own frame sets its height", async ({ page }) => {
 const words = (page) => page.frameLocator("iframe").getByText("Five papers").first();
 const again = (page) => page.getByRole("button", { name: "Try again" });
 test.describe("a message that hasn't loaded", () => {
-  const MISSING = "This message hasn't loaded.";
+  const MISSING = "This message may not have loaded.";
   const isDocument = /\/document(\?|$)/;
   test.use({ violations: "expected" });
   test.beforeEach(({ page }) => page.clock.install());
@@ -252,6 +252,28 @@ test.describe("a message that hasn't loaded", () => {
     await expect(page.getByText(MISSING)).toBeVisible();
     expect(await top()).toBe(before);
     slow.release();
+  });
+
+  test("can be read when its script is blocked by a second policy", async ({ page }) => {
+    await page.route(isDocument, async (route) => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      const policy = `${headers["content-security-policy"]}, script-src 'self'`;
+      await route.fulfill({ response, headers: { ...headers, "content-security-policy": policy } });
+    });
+    await openInbox(page, "/acme/t/acme-newsletter");
+    const frame = conversation(page).locator("iframe");
+    for (const _try of ["first", "again"]) {
+      await expect(frame).toBeHidden();
+      await page.clock.runFor(8000);
+      await expect(page.getByText(MISSING)).toBeVisible();
+      await expect(words(page)).toBeVisible();
+      expect((await frame.boundingBox()).height).toBe(480);
+      const last = page.frameLocator("iframe").locator("body > :not(script)").last();
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport();
+      await again(page).click();
+    }
   });
 
   test("isn't said of a short message, nor of one whose images don't come", async ({

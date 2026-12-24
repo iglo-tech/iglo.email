@@ -10,8 +10,13 @@ import type { FrameMessage } from "@/inbox/types";
 import { Notice } from "@/web/inbox/components/Notice";
 
 const MAX_HEIGHT = 50_000;
-/** A document says its height as soon as it is there. Without that for so long, the reader is told. */
+/**
+ * A document says its height as soon as it is there. Without that for so long it is shown as it is, with
+ * a scrollbar of its own, and the reader is told: it is lost or slow, or something on the way blocks its
+ * script, and the app can't see which.
+ */
 const PATIENCE_MS = 8000;
+const FALLBACK_HEIGHT = 480;
 
 /** The reported height in whole pixels, or null for anything but the message our script sends. */
 export function frameHeight(data: unknown): number | null {
@@ -89,7 +94,7 @@ export function EmailFrame({
       <div role="status">
         {isMissing && (
           <Notice>
-            <span className="min-w-0 flex-1 self-center">This message hasn't loaded.</span>
+            <span className="min-w-0 flex-1 self-center">This message may not have loaded.</span>
             <Button size="sm" className="max-md:h-11" onClick={retry}>
               Try again
             </Button>
@@ -110,12 +115,13 @@ export function EmailFrame({
         title={title}
         sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
         referrerPolicy="no-referrer"
-        className={`w-full border-0 ${isMissing ? "absolute top-0 left-0" : "block"}`}
+        className="block w-full border-0"
         style={{
-          height: height ?? 96,
+          // The same while it is tried again, so the page doesn't move.
+          height: height ?? (isMissing || attempt > 0 ? FALLBACK_HEIGHT : 96),
           colorScheme: "light dark",
           // Fixed content can still show in the strip that a dark page's padding leaves.
-          visibility: height === null || notice ? "hidden" : "visible",
+          visibility: (height === null && !isMissing) || notice ? "hidden" : "visible",
         }}
       />
       {notice}
