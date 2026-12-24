@@ -303,6 +303,7 @@ export async function fixture(enabled = true) {
   };
   const list = async () =>
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
+  let running: NodeJS.Timeout | undefined;
   const wait = async (done: () => boolean | Promise<boolean>) => {
     let over = false;
     // It polls without a pause, so a hang too is found by the CPU time that takes.
@@ -321,8 +322,8 @@ export async function fixture(enabled = true) {
         describe: () => s3.calls.slice(-20).join(", "),
       });
     } catch (error) {
-      // The product ends a parser that hangs, and the test's cleanup does not wait for it.
-      clock.advance(minute);
+      // From here the time runs, so the product ends every parser that hangs, and the test closes.
+      running ??= setInterval(() => clock.advance(minute), 100);
       throw error;
     } finally {
       over = true;
@@ -352,7 +353,11 @@ export async function fixture(enabled = true) {
     },
     async close() {
       s3.close();
-      await live.close();
+      try {
+        await live.close();
+      } finally {
+        clearInterval(running);
+      }
       expect(live.failures).toEqual([]);
     },
   };
