@@ -184,7 +184,19 @@ export function createIntake({
     }
     const { cancel, result } = checking;
     const message = await result;
-    return ok(cancel.signal.aborted ? "Inbox settings changed. Check again." : message);
+    if (cancel.signal.aborted) {
+      return ok("Inbox settings changed. Check again.");
+    }
+    const { scannedBefore, outstanding } = store.scanStatus(
+      Number(settings.read()["inbox.s3_keep_days"]),
+    );
+    const scan =
+      scannedBefore === null
+        ? "No complete scan of S3 yet since the start or the last settings change."
+        : `All mail that arrived before ${new Date(scannedBefore).toISOString().slice(0, 16).replace("T", " ")} UTC has been found in S3.`;
+    return ok(
+      `${message} ${scan} ${outstanding} outstanding in addition to the messages under Undelivered mail.`,
+    );
   });
   let started = false;
   let fail: ((error: unknown) => void) | undefined;
@@ -200,6 +212,13 @@ export function createIntake({
     }
   }
   const unsubscribe = settings.subscribe((next, previous) => {
+    if (
+      next["inbox.enabled"] !== previous["inbox.enabled"] ||
+      next["inbox.s3_bucket"] !== previous["inbox.s3_bucket"] ||
+      next["inbox.s3_prefix"] !== previous["inbox.s3_prefix"]
+    ) {
+      store.resetScan();
+    }
     if (
       Object.keys(next).some(
         (key) =>

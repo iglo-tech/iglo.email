@@ -827,6 +827,7 @@ export function intakeLoops(options: {
     },
     async process(now: number) {
       try {
+        const cutoff = now - 70 * minute;
         store.maintain(keepDays());
         const current = settings();
         const bucket = String(current["inbox.s3_bucket"]);
@@ -845,7 +846,7 @@ export function intakeLoops(options: {
           writeTransaction(db, () => {
             for (const { key, modified } of page.objects) {
               const id = objectId(key, prefix);
-              if (id && modified.getTime() < now - 70 * minute) {
+              if (id && modified.getTime() < cutoff) {
                 store.insert(
                   { id, key, bucket, received: modified, recipients: [], verdicts: {} },
                   "sweep",
@@ -857,7 +858,7 @@ export function intakeLoops(options: {
           token = page.next;
         } while (token && active());
         if (!token && active() && current === settings()) {
-          store.swept();
+          store.swept(cutoff);
         }
       } catch {
         if (active()) {

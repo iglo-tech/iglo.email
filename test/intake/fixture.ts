@@ -65,7 +65,8 @@ export async function fakeS3(clock: Clocked["clock"]) {
     }
     const list = url.searchParams.has("list-type");
     const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
-    const op = list ? "list" : req.method + " " + key;
+    const page = "list " + url.searchParams.get("continuation-token");
+    const op = list ? (errors.has(page) ? page : "list") : req.method + " " + key;
     calls.push(op);
     if (req.method === "DELETE") {
       onDelete?.();

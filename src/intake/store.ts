@@ -185,6 +185,7 @@ export function intakeStore(
   attention: (line: string) => void,
 ) {
   const at = () => clock.now().toISOString();
+  let scannedBefore: number | null = null;
   let nextReminder = 0;
   // A draining project has already left routing but can still be registered.
   const retiring = new Map<string, Array<{ digest: string; changed: string }>>();
@@ -798,8 +799,23 @@ export function intakeStore(
       }
       row.recipients_json = recipients;
     },
-    swept() {
+    swept(before: number) {
       db.run("DELETE FROM inbox_sweep_failure");
+      scannedBefore = before;
+    },
+    resetScan() {
+      scannedBefore = null;
+    },
+    scanStatus(days: number) {
+      const expiry = new Date(Math.max(0, clock.now().getTime() - days * day)).toISOString();
+      const outstanding = db
+        .query<{ n: bigint }, [string, string]>(`
+        SELECT count(*) n FROM inbox_intake
+        WHERE (state IN ('pending','delivered') OR
+          (state='kept' AND (repair='queued' OR lease_until IS NOT NULL OR error<>'' OR updated_at<=?)))
+        AND NOT ${waiting}`)
+        .get(expiry, cutoff());
+      return { scannedBefore, outstanding: Number(outstanding?.n ?? 0) };
     },
     sweepFailed() {
       const now = clock.now().getTime();
