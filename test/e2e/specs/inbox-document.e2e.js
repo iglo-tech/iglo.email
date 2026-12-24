@@ -61,6 +61,15 @@ const newsletter = `<body style="height:100%!important;margin:0"><style>html,bod
 
 /** The page a sanitized message has. Its text alone, whatever the reason, comes in the reader's colors. */
 const HTML_PAGE = ":root{color-scheme:light}";
+/** Waits for one step of the setup, and says which one it was if that stops. */
+async function step(what, work) {
+  const { promise, reject } = Promise.withResolvers();
+  const late = () => reject(new Error(`The setup stopped: ${what} took more than 30 s`));
+  const timer = setTimeout(late, 30_000);
+  const result = await Promise.race([work, promise]);
+  clearTimeout(timer);
+  return result;
+}
 const settled = (page) => page.waitForTimeout(400);
 const height = (page) => page.evaluate(() => window.heights.at(-1));
 
@@ -77,23 +86,21 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       `${origin}/api/instance/inbox/projects/main/messages/${uuid}/document${query}`;
 
     test.beforeAll(async () => {
-      // A whole instance starts here and cleans every hostile message, which is all computing. So the
-      // limit is on how long the instance is silent, not on the whole setup.
-      const start = performance.now();
-      const allowSilence = () => test.setTimeout(performance.now() - start + 30_000);
-      allowSilence();
+      // A whole instance starts here and cleans every hostile message. Each step has its own limit
+      // and says which one stopped.
+      test.setTimeout(0);
       server = spawn("bun", ["test/inbox/document-server.ts"], {
         cwd: root,
         stdio: ["pipe", "pipe", "inherit"],
       });
       lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
-      ({ origin, cookie } = JSON.parse(await next()));
-      allowSilence();
-      browser = await engines[name].launch();
+      ({ origin, cookie } = JSON.parse(await step("starting the instance", next())));
+      browser = await step(`starting ${name}`, engines[name].launch());
       hostileUuids = [];
       for (let at = 0; at < hostile.length; at += 8) {
-        allowSilence();
-        hostileUuids.push(...(await store(...hostile.slice(at, at + 8).map((html) => ({ html })))));
+        const batch = hostile.slice(at, at + 8).map((html) => ({ html }));
+        const what = `storing hostile messages ${at + 1} to ${at + batch.length} of ${hostile.length}`;
+        hostileUuids.push(...(await step(what, store(...batch))));
       }
     });
     test.afterAll(async () => {

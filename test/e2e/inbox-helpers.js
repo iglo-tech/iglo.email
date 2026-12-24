@@ -106,14 +106,15 @@ export async function openInbox(page, path = "/") {
 }
 
 /**
- * Notices stay until they are closed, so the spec's own pace doesn't decide whether their button is
- * still there. Call it before the page opens.
+ * Undo notices stay until they are closed, so the spec's own pace doesn't decide whether their button
+ * is still there. They are known by their 8 s, which only the fallback height of a message's frame has
+ * too. Requests keep their limits. Call it before the page opens.
  */
 export const keepNotices = (page) =>
   page.addInitScript(() => {
     const start = window.setTimeout;
     window.setTimeout = (run, delay, ...rest) =>
-      delay >= 5000 ? 0 : start.call(window, run, delay, ...rest);
+      delay === 8000 ? 0 : start.call(window, run, delay, ...rest);
   });
 
 export const composer = (page, name = "New message") => page.getByRole("region", { name });
