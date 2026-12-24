@@ -63,13 +63,18 @@ export const test = base.extend({
    * takes over at some moment of the first visit.
    */
   serviceWorkers: ["block", { option: true }],
-  context: async ({ browser, server, contextOptions, serviceWorkers }, use) => {
+  /** Off, a request may be held as long as a spec likes. "on" is for the spec about the limit. */
+  requestLimit: ["off", { option: true }],
+  context: async ({ browser, server, contextOptions, serviceWorkers, requestLimit }, use) => {
     const context = await browser.newContext({
       ...contextOptions,
       serviceWorkers,
       baseURL: server.origin,
     });
     context.on("page", waitUntilDrawn);
+    if (requestLimit === "off") {
+      await dropTimers(context, REQUEST_LIMITS);
+    }
     await use(context);
     await context.close();
   },
@@ -105,17 +110,23 @@ export async function openInbox(page, path = "/") {
   await expect(page.getByRole("main")).toBeVisible();
 }
 
+/** The app's timers of exactly these lengths never fire. Call it before the page opens. */
+const dropTimers = (target, delays) =>
+  target.addInitScript((dropped) => {
+    const start = window.setTimeout;
+    window.setTimeout = (run, delay, ...rest) =>
+      dropped.includes(delay) ? 0 : start.call(window, run, delay, ...rest);
+  }, delays);
+
+/** The app's limits for one request, and for one send. */
+const REQUEST_LIMITS = [30_000, 120_000];
+
 /**
  * Undo notices stay until they are closed, so the spec's own pace doesn't decide whether their button
  * is still there. They are known by their 8 s, which only the fallback height of a message's frame has
- * too. Requests keep their limits. Call it before the page opens.
+ * too. Call it before the page opens, and after `page.clock.install`, which brings all timers back.
  */
-export const keepNotices = (page) =>
-  page.addInitScript(() => {
-    const start = window.setTimeout;
-    window.setTimeout = (run, delay, ...rest) =>
-      delay === 8000 ? 0 : start.call(window, run, delay, ...rest);
-  });
+export const keepNotices = (page) => dropTimers(page, [8000, ...REQUEST_LIMITS]);
 
 export const composer = (page, name = "New message") => page.getByRole("region", { name });
 

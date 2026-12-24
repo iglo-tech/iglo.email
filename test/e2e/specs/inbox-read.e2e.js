@@ -485,6 +485,27 @@ for (const [what, isBroken] of Object.entries(halves)) {
   });
 }
 
+test.describe("with the app's own limit for a request", () => {
+  test.use({ requestLimit: "on" });
+
+  test("a change without an answer is given up after 30 s, and not before", async ({ page }) => {
+    await page.clock.install();
+    await openInbox(page, "/acme/inbox");
+    const move = await hold(page, "**/threads", (request) => request.method() === "PATCH");
+    const lost = page.waitForEvent("requestfailed", (request) => request.method() === "PATCH");
+    await page.clock.pauseAt(Date.now() + 3_600_000);
+    await archive(page, "Issue 48");
+    await move.isAsked;
+    await page.clock.runFor(29_900);
+    await expect(row(page, "Issue 48")).toHaveCount(0);
+    await expect(page.getByText(UNKNOWN)).toHaveCount(0);
+    await page.clock.runFor(200);
+    await lost;
+    await expect(page.getByText(UNKNOWN)).toBeVisible();
+    move.release();
+  });
+});
+
 test("the notice that nobody answered stays for 20 s, and can be closed before", async ({
   page,
 }) => {
