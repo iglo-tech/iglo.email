@@ -313,6 +313,36 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       await context.close();
     });
 
+    test("reports its height once its text is there, before its images are", async () => {
+      const src = "https://images.example.com/slow.png";
+      const [uuid] = await store({ html: `<p>Hello</p><img src="${src}" width="10">` });
+      const { context, page } = await app("");
+      // A frame that isn't drawn, as in a tab in the background, gets no call about its size.
+      await page.addInitScript(() => {
+        if (self !== top) {
+          window.ResizeObserver = class {
+            observe() {
+              this.isSilent = true;
+            }
+          };
+        }
+      });
+      await page.reload();
+      let asked = 0;
+      await page.route(src, () => {
+        asked += 1;
+      });
+      await page.evaluate(
+        (html) => {
+          document.body.innerHTML = html;
+        },
+        frame(uuid, "?images=1"),
+      );
+      await expect.poll(() => asked).toBe(1);
+      await expect.poll(() => height(page)).toBeGreaterThan(20);
+      await context.close();
+    });
+
     test("fits a phone, whatever width the newsletter was made for", async () => {
       const [uuid] = await store({ html: newsletter });
       const { context, page } = await app(frame(uuid), { viewport: { width: 375, height: 700 } });

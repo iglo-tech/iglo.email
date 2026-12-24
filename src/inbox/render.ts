@@ -428,7 +428,7 @@ img{max-width:100%}pre{white-space:pre-wrap}
 .iglo-quote>summary{display:inline-block;margin:8px 0;padding:0 10px;border:1px solid;border-radius:10px;cursor:pointer;opacity:.65;list-style:none;font:14px/20px sans-serif}
 .iglo-quote>summary::-webkit-details-marker{display:none}
 @media(max-width:640px){table,td,th,div,p,[style*="width"]:not(img){width:auto!important;min-width:0!important;max-width:100%!important}table *:not(pre,code){white-space:normal!important}table[width="100%"],table[style^="width:100%"],table[style*=";width:100%"],table[style*=" width:100%"],table[style^="width: 100%"],table[style*=";width: 100%"],table[style*=" width: 100%"]{width:100%!important}img{max-width:100%!important;min-width:0!important;height:auto!important}}`;
-const SCRIPT = `(()=>{const e=document.documentElement,p=()=>{const b=document.body,s=b&&getComputedStyle(b);parent.postMessage({type:"iglo-inbox-height",height:Math.ceil(Math.max(e.getBoundingClientRect().height,b?b.scrollHeight:0)),blank:document.readyState==="complete"&&!!b&&b.scrollHeight<=Math.ceil(parseFloat(s.paddingTop)+parseFloat(s.paddingBottom))},"*")};new ResizeObserver(p).observe(e);addEventListener("load",p)})()`;
+const SCRIPT = `(()=>{const e=document.documentElement,p=()=>{const b=document.body,s=b&&getComputedStyle(b);parent.postMessage({type:"iglo-inbox-height",height:Math.ceil(Math.max(e.getBoundingClientRect().height,b?b.scrollHeight:0)),blank:document.readyState==="complete"&&!!b&&b.scrollHeight<=Math.ceil(parseFloat(s.paddingTop)+parseFloat(s.paddingBottom))},"*")};new ResizeObserver(p).observe(e);document.addEventListener("DOMContentLoaded",p);addEventListener("load",p)})()`;
 
 export interface DocumentInput {
   html: string;
