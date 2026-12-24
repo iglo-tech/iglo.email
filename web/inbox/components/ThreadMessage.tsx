@@ -17,10 +17,10 @@ import {
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useState } from "react";
-import type { ReactNode } from "react";
 import type { Address, Attachment, Message } from "@/inbox/types";
 import { AttachmentList } from "@/web/inbox/components/Attachments";
 import { EmailFrame } from "@/web/inbox/components/EmailFrame";
+import { Notice } from "@/web/inbox/components/Notice";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { PictureDialog, SourceDialog } from "@/web/inbox/components/MessageDialogs";
 import { formatAddress, hasMoreRecipients } from "@/web/inbox/lib/addresses";
@@ -199,14 +199,6 @@ function SendState({
         )
       }
     />
-  );
-}
-
-function Notice({ children }: { readonly children: ReactNode }) {
-  return (
-    <div className="mt-3 flex items-start gap-2 rounded-md bg-kumo-tint px-3 py-2 text-sm text-kumo-default">
-      {children}
-    </div>
   );
 }
 

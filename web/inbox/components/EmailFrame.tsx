@@ -5,12 +5,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { Button } from "@cloudflare/kumo";
 import type { FrameMessage } from "@/inbox/types";
+import { Notice } from "@/web/inbox/components/Notice";
 
 const MAX_HEIGHT = 50_000;
-/** A document that never says its height still gets shown, with a scrollbar of its own. */
+/** A document says its height as soon as it is there. Without that for so long, the reader is told. */
 const PATIENCE_MS = 8000;
-const FALLBACK_HEIGHT = 480;
 
 /** The reported height in whole pixels, or null for anything but the message our script sends. */
 export function frameHeight(data: unknown): number | null {
@@ -40,7 +41,10 @@ export function EmailFrame({
   /** Said once the document has loaded and shows nothing. */
   readonly whenBlank: ReactNode;
 }) {
+  const place = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [isMissing, setMissing] = useState(false);
   const [height, setHeight] = useState<number | null>(null);
   const [isBlank, setBlank] = useState(false);
 
@@ -52,6 +56,7 @@ export function EmailFrame({
           : null;
       if (next !== null) {
         setHeight(next);
+        setMissing(false);
         setBlank(isBlankFrame(event.data));
       }
     };
@@ -63,14 +68,35 @@ export function EmailFrame({
     if (height !== null) {
       return undefined;
     }
-    const timer = setTimeout(() => setHeight(FALLBACK_HEIGHT), PATIENCE_MS);
+    const timer = setTimeout(() => setMissing(true), PATIENCE_MS);
     return () => clearTimeout(timer);
-  }, [height]);
+  }, [height, attempt]);
+
+  const retry = () => {
+    // The button goes away, and the keyboard stays at this message.
+    place.current?.focus({ preventScroll: true });
+    setMissing(false);
+    setAttempt((count) => count + 1);
+  };
 
   const notice = isBlank && whenBlank;
   return (
-    <div className="relative">
-      {height === null && (
+    <div
+      ref={place}
+      tabIndex={-1}
+      className={`relative outline-none ${height === null ? "min-h-24" : ""}`}
+    >
+      <div role="status">
+        {isMissing && (
+          <Notice>
+            <span className="min-w-0 flex-1 self-center">This message hasn't loaded.</span>
+            <Button size="sm" className="max-md:h-11" onClick={retry}>
+              Try again
+            </Button>
+          </Notice>
+        )}
+      </div>
+      {height === null && !isMissing && (
         <div className="absolute inset-0 animate-pulse space-y-2.5 py-1" aria-hidden>
           <div className="h-3 w-11/12 rounded bg-kumo-fill" />
           <div className="h-3 w-4/5 rounded bg-kumo-fill" />
@@ -78,12 +104,13 @@ export function EmailFrame({
         </div>
       )}
       <iframe
+        key={attempt}
         ref={frame}
         src={url}
         title={title}
         sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
         referrerPolicy="no-referrer"
-        className="block w-full border-0"
+        className={`w-full border-0 ${isMissing ? "absolute top-0 left-0" : "block"}`}
         style={{
           height: height ?? 96,
           colorScheme: "light dark",

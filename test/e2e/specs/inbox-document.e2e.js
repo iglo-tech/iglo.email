@@ -321,6 +321,25 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       await context.close();
     });
 
+    test("reports its height out of view too, while an image doesn't come", async () => {
+      const src = "https://images.example.com/slow.png";
+      const [uuid] = await store({ html: `<p>Hello</p><img src="${src}" width="10">` });
+      const { context, page } = await app("");
+      let asked = 0;
+      await page.route(src, () => {
+        asked += 1;
+      });
+      await page.evaluate(
+        (html) => {
+          document.body.innerHTML = `<div style="height:9000px"></div>${html}`;
+        },
+        frame(uuid, "?images=1"),
+      );
+      await expect.poll(() => asked).toBe(1);
+      await expect.poll(() => height(page)).toBeGreaterThan(20);
+      await context.close();
+    });
+
     test("fits a phone, whatever width the newsletter was made for", async () => {
       const [uuid] = await store({ html: newsletter });
       const { context, page } = await app(frame(uuid), { viewport: { width: 375, height: 700 } });
