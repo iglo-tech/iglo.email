@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   fixture,
   team,
@@ -10,17 +10,21 @@ import {
   message,
   secret,
 } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { intakeStore } from "@/intake/store";
 import { TOPIC } from "@/test/bounces/ses-fixture";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { placeRestoreHold, holdRecord, releaseRestoreHold } from "@/settings/hold";
 
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
+
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture(false);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 test("off and restore hold consume nothing, an unclaimed host accepts only signed notices for the saved topic, bucket and prefix", async () => {
   f.s3.put("one");

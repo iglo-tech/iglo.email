@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createQueryRunner, openReadOnly } from "@/subscribers/query-runner";
-import { hasSwap, swappedChild } from "@/test/swapped-memory";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { closing } from "@/test/watch-test";
+import { ENDLESS_MEMORY_SQL, hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { childPids } from "@/test/host-processes";
 import { queryFixture } from "@/test/subscribers/fixture";
 import type { QueryFixture } from "@/test/subscribers/fixture";
@@ -48,8 +50,6 @@ async function seed() {
 
 // The limit covers starting the child, which a loaded host (parallel test workers) can slow.
 const QUERY_TIMEOUT_MS = 4000;
-/** For a query that must reach its memory limit, however slow the host is. */
-const PATIENT_MS = 110_000;
 
 beforeAll(async () => {
   f = await queryFixture({ timeoutMs: QUERY_TIMEOUT_MS });
@@ -234,29 +234,35 @@ describe("GET /api/subscribers", () => {
     expect(childPids().length).toBe(before);
   });
 
-  // The memory limit reads the child's use from /proc, which only Linux has. This query's time limit
-  // is long, so a slow host cannot reach it first.
+  // The memory limit reads the child's use from /proc, which only Linux has. Nothing else ends this
+  // query, so the result does not depend on how fast it fills its memory.
   test.skipIf(process.platform !== "linux")(
     "a raw query has a memory limit that stops the SQLite allocations",
     async () => {
       const before = childPids().length;
-      const patient = await queryFixture({ timeoutMs: PATIENT_MS });
-      try {
-        const reader = { email: "one@example.test", name: "One", status: "enabled" };
-        expect((await patient.json("/api/subscribers", "POST", reader)).status).toBe(200);
-        // Memory: SQLite's allocations in the child are capped.
-        const query = q("length(randomblob(1000000000)) > 0");
-        const big = await patient.json(`/api/subscribers?query=${query}`);
-        expect(big.body).toEqual({
-          message: "Error fetching Subscribers: query exceeded the memory limit",
-          code: "internal_error",
-        });
-        expect(childPids().length).toBe(before);
-      } finally {
-        await patient.close();
-      }
+      const patient = await whileProgress(queryFixture({ timeoutMs: NO_TIME_LIMIT_MS }), {
+        label: "the fixture",
+      });
+      await closing(
+        async () => {
+          const reader = { email: "one@example.test", name: "One", status: "enabled" };
+          const added = patient.json("/api/subscribers", "POST", reader);
+          expect((await whileProgress(added, { label: "a new subscriber" })).status).toBe(200);
+          // Memory: SQLite's allocations in the child are capped.
+          const big = await whileProgress(
+            patient.json(`/api/subscribers?query=${q(ENDLESS_MEMORY_SQL)}`),
+            { label: "the memory limit" },
+          );
+          expect(big.body).toEqual({
+            message: "Error fetching Subscribers: query exceeded the memory limit",
+            code: "internal_error",
+          });
+          expect(childPids().length).toBe(before);
+        },
+        () => whileProgress(patient.close(), { label: "the close" }),
+      );
     },
-    PATIENT_MS + 10_000,
+    LAST_RESORT_MS,
   );
 
   test.skipIf(!hasSwap(1024))(
@@ -270,7 +276,7 @@ describe("GET /api/subscribers", () => {
           async (command, memoryBytes) => {
             const runner = createQueryRunner({
               path: join(directory, "unused.db"),
-              timeoutMs: PATIENT_MS,
+              timeoutMs: NO_TIME_LIMIT_MS,
               concurrency: 1,
               memoryBytes,
               command,
@@ -286,7 +292,7 @@ describe("GET /api/subscribers", () => {
         rmSync(directory, { recursive: true, force: true });
       }
     },
-    PATIENT_MS + 10_000,
+    LAST_RESORT_MS,
   );
 
   test("requires subscriber read permission and sql_query for fragments", async () => {

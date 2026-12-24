@@ -23,16 +23,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { processTree, treeCpuMs } from "@/test/cpu-time";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
 
 const repository = resolve(import.meta.dir, "..");
 /**
- * A run that uses less than WORK_MS of CPU time in STALL_MS stands still: it hangs, or it waits for
- * something that does not come. Looking at the lock 20 times a second costs less than that. How long
- * a run that works takes is the host's business, so the tests' own limit only ends what this misses.
+ * CPU time a run may use without a word of output. A whole build takes about 40 s of it and prints
+ * nothing until it ends; how long that takes is the host's business.
  */
-const [STALL_MS, WORK_MS] = [60_000, 300];
-setDefaultTimeout(900_000);
+const BUILD_CPU_MS = 400_000;
+setDefaultTimeout(LAST_RESORT_MS);
 
 // Reads an embedded asset through the generated manifest (as the admin pages do), asks for the
 // executable, and prints the change times of both, which a rebuild would move.
@@ -132,32 +131,41 @@ function writeFiles(
 /** Starts `bun test <args>` in the checkout as a developer's own run. */
 function start(checkout: string, args: ReadonlyArray<string>) {
   // Not IGLO_TEST_PREBUILT or BUN_TEST_WORKER_ID: the run is a developer's own.
-  const child = Bun.spawn([process.execPath, "test", "--timeout=60000", ...args], {
+  const child = Bun.spawn([process.execPath, "test", "--timeout=0", ...args], {
     cwd: checkout,
     env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
     stdout: "pipe",
     stderr: "pipe",
+    // A group of its own: what the run leaves behind is reached by it, also once the run has ended.
+    detached: true,
   });
-  let stalled = "";
-  let mark = { cpu: 0, at: performance.now() };
-  const watch = setInterval(() => {
-    const cpu = treeCpuMs(child.pid);
-    // Less than before: a process has ended, which is progress too.
-    if (Math.abs(cpu - mark.cpu) >= WORK_MS) {
-      mark = { cpu, at: performance.now() };
-    } else if (performance.now() - mark.at > STALL_MS) {
-      stalled = `The run stood still: ${cpu - mark.cpu} ms of CPU time in ${STALL_MS} ms`;
-      Bun.spawnSync(["kill", "-KILL", ...processTree(child.pid).map(String)], { stderr: "ignore" });
-    }
-  }, 1000);
   return (async () => {
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]).finally(() => clearInterval(watch));
-    const output = [stdout, stderr, stalled].join("\n");
-    return { code, output, builds: new Set(output.match(/BUILD \d+:\d+/g)) };
+    let output = "";
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const decoder = new TextDecoder();
+      for await (const chunk of stream) {
+        output += decoder.decode(chunk, { stream: true });
+      }
+    };
+    const ended = Promise.all([child.exited, read(child.stdout), read(child.stderr)]);
+    try {
+      await whileProgress(ended, {
+        label: "The run",
+        // A line that is only repeated is no progress.
+        progress: () => new Set(output.split("\n")).size,
+        cpuMs: BUILD_CPU_MS,
+      });
+    } catch (error) {
+      // The group exists as long as one of its processes holds the output open.
+      process.kill(-child.pid, "SIGKILL");
+      await ended;
+      throw new Error(`${String(error)}\n${output}`, { cause: error });
+    }
+    return {
+      code: await child.exited,
+      output,
+      builds: new Set(output.match(/BUILD \d+:\d+/g)),
+    };
   })();
 }
 
@@ -254,7 +262,8 @@ test("a builder holds the lock while it lives, and a killed one releases it", as
   );
   try {
     const reader = held.stdout.getReader();
-    expect(new TextDecoder().decode((await reader.read()).value)).toContain("held");
+    const taken = await whileProgress(reader.read(), { label: "the lock's holder" });
+    expect(new TextDecoder().decode(taken.value)).toContain("held");
     let finished = false;
     const run = start(checkout, ["test/short"]).finally(() => {
       finished = true;
@@ -299,6 +308,7 @@ test("a template reference changed alone is rewritten by the next run", async ()
   expect(second.builds).not.toEqual(first.builds);
   // Up to date again: a third run builds nothing.
   const third = await start(checkout, ["test/short"]);
+  expect({ code: third.code, output: third.output }).toMatchObject({ code: 0 });
   expect(third.builds).toEqual(second.builds);
 });
 
@@ -333,7 +343,10 @@ test("release:package lists the licenses the build embedded, not files earlier b
     [process.execPath, "scripts/release.ts", "package", "dist/iglo.email", "dist/release"],
     { cwd: checkout, env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe" },
   );
-  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  const [code, stderr] = await whileProgress(
+    Promise.all([child.exited, new Response(child.stderr).text()]),
+    { label: "release:package" },
+  ).finally(() => child.kill("SIGKILL"));
   expect(code, stderr).toBe(0);
   const notices = readFileSync(join(checkout, "dist/release/THIRD-PARTY-NOTICES.txt"), "utf-8");
   expect(notices).not.toContain("left-behind@0.0.1");

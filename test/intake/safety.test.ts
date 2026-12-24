@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   fixture,
   inbound,
@@ -10,6 +10,7 @@ import {
   unknown,
   unrouted,
 } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import type { WaitingMessage } from "@/inbox/types";
@@ -17,11 +18,14 @@ import { defaults } from "@/settings/defaults";
 import { writeStoredValue } from "@/settings/stored";
 import { readJson } from "@/test/read-body";
 
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
+
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture(false);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 const waiting = "/api/instance/inbox/waiting";
 const check = async () => (await f.call("POST", "/api/instance/inbox/check")).text();
@@ -115,8 +119,8 @@ test("the outstanding count covers fresh leases, queued deliveries and cleanup w
   expect(await check()).toContain("1 outstanding");
   f.s3.errors.clear();
   f.clock.advance(2 * minute);
-  await f.wait(() => !f.s3.has("c"));
-  expect(await check()).toContain("0 outstanding");
+  await f.wait(async () => (await check()).includes("0 outstanding"));
+  expect(f.s3.has("c")).toBe(false);
 });
 
 test("disabled intake exposes only the preflight check, and one GET reads one byte", async () => {
@@ -463,4 +467,4 @@ test("one refusal per reason per hour preserves an earlier warning through 5200 
   f.clock.advance(minute);
   expect(await post("{}")).toBe(400);
   expect((await f.live.logs()).split("raw message delivery")).toHaveLength(3);
-}, 30_000);
+});
