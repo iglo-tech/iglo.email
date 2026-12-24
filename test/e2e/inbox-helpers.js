@@ -56,6 +56,9 @@ export const test = base.extend({
       env: { ...process.env, IGLO_TEST_FAST_PASSWORD_HASH: "1" },
       stdio: ["ignore", "pipe", "inherit"],
     });
+    // The worker ends after a failure, also when this teardown was cut off.
+    const abandon = () => child.kill("SIGKILL");
+    process.once("exit", abandon);
     const line = await new Promise((resolve, reject) => {
       createInterface({ input: child.stdout }).once("line", resolve);
       child.once("exit", (code) => reject(new Error(`${script} ended with ${code}`)));
@@ -74,6 +77,7 @@ export const test = base.extend({
     child.removeAllListeners("exit");
     child.kill();
     await once(child, "exit");
+    process.off("exit", abandon);
   },
   /**
    * Playwright neither reports nor holds the requests of a page that a worker controls, and ours
