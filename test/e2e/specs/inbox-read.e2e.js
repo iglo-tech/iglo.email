@@ -538,6 +538,45 @@ test("a lost move shows as soon as the connection is back", async ({ page, serve
   await expect(row(page, "Issue 48")).toHaveCount(0);
 });
 
+for (const isCarriedOut of [true, false]) {
+  const what = isCarriedOut ? "was carried out" : "never arrived";
+  test(`the read mark of an opened conversation is lost without a notice, when it ${what}`, async ({
+    page,
+  }) => {
+    const opened = row(page, "New website for Fjord Hotel");
+    const unread = opened.getByRole("img", { name: "Unread" });
+    await openInbox(page, "/acme/inbox");
+    await expect(unread).toBeVisible();
+    await page.route("**/threads", async (route) => {
+      if (route.request().method() !== "PATCH") {
+        return route.fallback();
+      }
+      if (isCarriedOut) {
+        await route.fetch();
+      }
+      await page.context().setOffline(true);
+      return route.abort("connectionreset");
+    });
+    const lost = page.waitForEvent("requestfailed", (request) => request.method() === "PATCH");
+    await opened.getByRole("link").click();
+    await lost;
+    await expect(unread).toBeVisible();
+    const list = page.waitForResponse(
+      (response) => response.ok() && new URL(response.url()).pathname.endsWith("/acme/threads"),
+    );
+    await page.context().setOffline(false);
+    await (await list).finished();
+    await expect(unread).toHaveCount(isCarriedOut ? 0 : 1);
+    await expect(page.getByText(UNKNOWN)).toHaveCount(0);
+
+    // The user's own change says so.
+    const button = isCarriedOut ? "Mark as unread" : "Mark as read";
+    await opened.hover();
+    await opened.getByRole("button", { name: button }).click();
+    await expect(page.getByText(UNKNOWN)).toBeVisible();
+  });
+}
+
 test("a move that fails late leaves the undo of the next one", async ({ page, server }) => {
   await openInbox(page, "/acme/inbox");
   const first = await hold(

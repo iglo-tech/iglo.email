@@ -134,13 +134,14 @@ export function useThreadActions() {
   /**
    * Shows a change, sends it and takes back on the screen what failed. The server's state is read
    * again in any case, and later with each summary that names a new version, so a request that is
-   * carried out late shows as well.
+   * carried out late shows as well. With `isLossSilent` a missing answer is not mentioned: whoever
+   * has taken a move back gets the answer to that instead, and nobody asked for an automatic change.
    */
   const run = async (
     rows: ReadonlyArray<ProjectThread>,
     show: () => Restore,
     send: () => Promise<Array<Result>>,
-    isTakenBack = () => false,
+    isLossSilent = () => false,
   ): Promise<Array<Result>> => {
     await Promise.all([
       client.cancelQueries({ queryKey: ["threads"] }),
@@ -153,20 +154,24 @@ export function useThreadActions() {
       restore(rowsOf(failed).filter((row) => !isDeleted(row)));
       const errors = failed.map((result) => result.error);
       const refused = errors.filter((error) => !isUnanswered(error));
-      // Whoever has taken it back already gets the answer to that instead of "we don't know".
-      if (refused.length > 0 || !isTakenBack()) {
-        sayFailed(isTakenBack() ? refused[0] : (errors.find(isUnanswered) ?? errors[0]));
+      if (refused.length > 0 || !isLossSilent()) {
+        sayFailed(isLossSilent() ? refused[0] : (errors.find(isUnanswered) ?? errors[0]));
       }
     }
     void settle(rows);
     return results;
   };
 
-  const apply = (rows: ReadonlyArray<ProjectThread>, change: RowChange) =>
+  const apply = (
+    rows: ReadonlyArray<ProjectThread>,
+    change: RowChange,
+    isLossSilent?: () => boolean,
+  ) =>
     run(
       rows,
       () => changeCached(client, rows, change),
       () => patch(rows, change),
+      isLossSilent,
     );
 
   /** The rows that the server has in `folder` now. */
@@ -268,6 +273,8 @@ export function useThreadActions() {
     move,
     star: (rows: ReadonlyArray<ProjectThread>, on: boolean) => apply(rows, { is_starred: on }),
     markRead: (rows: ReadonlyArray<ProjectThread>, read: boolean) => apply(rows, { read }),
+    /** The app's own read mark, for a conversation that was opened. */
+    markOpened: (row: ProjectThread) => apply([row], { read: true }, () => true),
     deleteForever: async (rows: ReadonlyArray<ProjectThread>) => {
       const results = await run(
         rows,
