@@ -39,7 +39,8 @@ processes and the stack's servers, and ends the test at the step that waits once
 20 s or used 60 s of CPU in the whole test (`test/progress.ts`). Waiting for a CPU, the disk or swap
 counts as neither. So a spec sets no limits of its own. One that waits for a timer of the product
 names it at that wait: `productTimer("the webhook's first retry", 30_000, () => …)`. Playwright's own
-limit of 10 minutes is the last resort. `watch.e2e.js` runs the tests in `stalls/`, which hang and spin
+limit of 10 minutes is the last resort. The report names the step that was waiting (`pending.js`).
+`watch.e2e.js` runs the tests in `stalls/`, which hang and spin
 on purpose.
 
 `bun run e2e:browser` makes one `agent-browser` pass over login, 2FA enrolment,
