@@ -20,7 +20,7 @@ beforeEach(async () => {
   f = await fixture(false);
   await f.set("s3_keep_days", 30);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 function files(slug: string) {
   return join(projectDirectory(f.live.dataDir, slug), "inbox");

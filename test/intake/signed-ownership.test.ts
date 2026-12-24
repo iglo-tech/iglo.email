@@ -31,7 +31,7 @@ beforeEach(async () => {
   f = await fixture();
   f.s3.put("notice");
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 async function box(slug = "alpha") {
   const { data } = await readJson<{ data: Array<{ uuid: string }> }>(

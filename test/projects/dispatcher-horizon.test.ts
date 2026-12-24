@@ -118,13 +118,14 @@ async function stoppedAtHorizon() {
     });
   const open = (dataDir: string) =>
     watch.named("the start", () => openLifecycle(clock, { dataDir, cleanup: watch.cleanup }));
-  /** Reopens a data directory, lifts the rate and returns what recovery found. */
-  const reopen = async (dataDir: string) => {
+  /** Reopens a data directory, lifts the rate and returns what recovery found. `lifted` runs before time passes. */
+  const reopen = async (dataDir: string, lifted = async () => {}) => {
     const f = await open(dataDir);
     const call = await connect(f.port, f.admin);
     const found = await statuses(call);
     const instance = await instanceClient(`http://${PRIMARY}:${f.port}`, f.admin);
     await instance.put("messaging.max_send_rate", 0);
+    await lifted();
     // The loops look again after a second. Then the time stands still, so no message runs out of it.
     clock.advance(1000);
     return { f, call, found };
@@ -277,7 +278,11 @@ async function queuedForConnections() {
   const before = at.answer();
   await watch.named("the original's stop", () => at.f.close(true));
   at.hold();
-  const { f, call } = await at.reopen(at.crashed);
+  // The first messages start with the slots they had been granted. No other is older than these.
+  const since = clock.now().getTime();
+  const { f, call } = await at.reopen(at.crashed, () =>
+    at.until("the connections to be taken", () => at.sink.heldOpen() === CONNECTIONS),
+  );
   let underWay: Array<string> = [];
   // The slots granted before the rate was lifted belong to one or two projects, which ask for more
   // once these are answered. Any other has a whole batch under way.
@@ -286,7 +291,7 @@ async function queuedForConnections() {
     return at.sink.heldOpen() >= CONNECTIONS && underWay.length > BATCH;
   });
   expect(at.sink.open()).toBe(CONNECTIONS);
-  return { ...at, f, before, underWay };
+  return { ...at, f, call, before, underWay, since };
 }
 
 test("a stop sends what waits for a connection when the mail server answers in time", async () => {
@@ -325,6 +330,67 @@ test("a stop that runs out of time hands back what waits for a connection; only 
   const rest = all.filter((email) => !unknown.includes(email));
   expect(final("unknown")).toEqual(unknown);
   expect(final("sent")).toEqual(rest);
+  expect(receivedBy(sink.messages)).toEqual([...before, ...accepted, ...rest].sort());
+});
+
+/**
+ * The time a message has from its slot, waiting for a connection included (D49). The client's own
+ * shorter limits are off here, so only the product's deadline can end one.
+ */
+const DEADLINE_MS = 60_000;
+
+/** Many messages under way, the oldest of them for a millisecond less than it has. */
+async function almostOverdue() {
+  const at = await queuedForConnections();
+  clock.advance(at.since + DEADLINE_MS - 1 - clock.now().getTime());
+  await settle();
+  const now = await statuses(at.call);
+  // Not one has ended.
+  expect(at.underWay.filter((email) => !now("sending").includes(email))).toEqual([]);
+  expect(now("unknown")).toEqual(at.claimed);
+  expect([...now("failed"), ...now("sent")]).toEqual([]);
+  return at;
+}
+
+test("a message that waits just under 60 s for a connection is still sent", async () => {
+  const { sink, call, claimed, before, answer, until } = await almostOverdue();
+  answer();
+  let now = await statuses(call);
+  await until("the rest to be sent", async () => {
+    now = await statuses(call);
+    return now("queued").length + now("sending").length === 0;
+  });
+  expect(now("unknown")).toEqual(claimed);
+  expect(now("sent")).toEqual(all.filter((email) => !claimed.includes(email)));
+  expect(receivedBy(sink.messages)).toEqual([...before, ...now("sent")].sort());
+});
+
+test("at 60 s a message with a connection is unknown, one without has failed, and neither is sent again", async () => {
+  const { sink, call, claimed, before, underWay, answer, until } = await almostOverdue();
+  // The oldest has a connection. The youngest started a second later.
+  clock.advance(1);
+  await settle();
+  clock.advance(1000);
+  let now = await statuses(call);
+  await until("the deadline to end what was under way", async () => {
+    now = await statuses(call);
+    return underWay.every((email) => !now("sending").includes(email));
+  });
+  // What the ended connections had is accepted too late; what the new ones have, in time.
+  const accepted = answer().filter((email) => underWay.includes(email));
+  expect(accepted).toHaveLength(CONNECTIONS);
+  await until("the rest to be sent", async () => {
+    now = await statuses(call);
+    return now("queued").length + now("sending").length === 0;
+  });
+  const failed = now("failed");
+  expect(now("unknown")).toEqual([...claimed, ...accepted].sort());
+  expect(underWay.filter((email) => !accepted.includes(email) && !failed.includes(email))).toEqual(
+    [],
+  );
+  const ended = new Set([...claimed, ...accepted, ...failed]);
+  const rest = all.filter((email) => !ended.has(email));
+  expect(now("sent")).toEqual(rest);
   expect(receivedBy(sink.messages)).toEqual([...before, ...accepted, ...rest].sort());
 });
 

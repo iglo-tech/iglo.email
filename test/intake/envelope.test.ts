@@ -53,7 +53,7 @@ beforeEach(async () => {
   f = await fixture(false);
   await f.set("s3_keep_days", 30);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 for (const state of ["pending", "waiting", "missing", "unrouted", "kept", "delivered"] as const) {
   test("a signed envelope and verdict supersede the sweep while " + state, async () => {

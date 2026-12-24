@@ -75,7 +75,7 @@ beforeEach(async () => {
   f = await fixture();
   await f.set("s3_keep_days", 30);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 test("expiry follows the last delivery and current setting across restarts, listings and failed deletes", async () => {
   f.s3.put("old", message("old"), 2 * 1440);

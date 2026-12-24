@@ -25,7 +25,7 @@ let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture(false);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 const waiting = "/api/instance/inbox/waiting";
 const check = async () => (await f.call("POST", "/api/instance/inbox/check")).text();

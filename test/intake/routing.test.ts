@@ -9,7 +9,7 @@ let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture();
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 const unread = (slug: string) =>
   f.live.instance
