@@ -18,7 +18,9 @@ import { device } from "@/test/push/fixture";
 import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { instanceClient } from "@/test/settings/instance-client";
+import { watchTest } from "@/test/watch-test";
 
+// What hangs or spins is ended by a watch, in each test.
 setDefaultTimeout(LAST_RESORT_MS);
 const LONG = 12_500;
 const INBOX = "/api/instance/inbox/projects/main";
@@ -40,15 +42,20 @@ async function raw(port: number, message: string) {
 }
 
 test("the executable answers all who wait behind messages that take as long as they may", async () => {
+  const watch = watchTest();
   const build = await prepareExecutable();
   const dataDir = await mkdtemp(join(tmpdir(), "inbox-patience-"));
   const admin = await adminCredentials();
-  const server = await startInstance(build.executable, dataDir, admin);
+  const server = await watch.named("the start", () =>
+    startInstance(build.executable, dataDir, admin),
+  );
   try {
     const client = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
     await client.put("inbox.enabled", true);
     const call = async <T>(method: string, path: string, body?: unknown) =>
-      read<T>(await client.call(INBOX + path, method, body));
+      watch.named(`${method} ${path}`, async () =>
+        read<T>(await client.call(INBOX + path, method, body)),
+      );
     const { data: box } = await call<Mailbox>("POST", "/mailboxes", { address: TEAM });
     const { data: draft } = await call<Draft>("POST", "/drafts", draftOf(box));
     const html = hostileShapes(1_900_000).find(({ name }) => name === "many attributes")?.html;
@@ -73,14 +80,16 @@ test("the executable answers all who wait behind messages that take as long as t
     expect(quote.answer.data.html).toBe("<p>Hello</p>");
     expect(saved.answer.data.html).toBe("<p>Late</p>");
   } finally {
-    await server.stop();
+    await watch.named("the stop", () => server.stop());
     await rm(dataDir, { recursive: true, force: true });
     await build.cleanup();
+    watch.stop();
   }
 });
 
 test("a send whose mail server takes its time is answered with what became of it", async () => {
-  const f = await wired({ alone: true });
+  const watch = watchTest();
+  const f = await watch.named("the fixture", () => wired({ alone: true }));
   try {
     const box = await f.mailbox("main", TEAM);
     const { data: draft } = await f.draft("main", box);
@@ -105,17 +114,19 @@ test("a send whose mail server takes its time is answered with what became of it
     );
     await Bun.sleep(LONG + 500);
     f.sink.release();
-    const { answer, ms } = await sending;
+    const { answer, ms } = await watch.named("the send", () => sending);
     expect(ms).toBeGreaterThan(LONG);
     expect(answer).toStartWith("HTTP/1.1 200");
     expect(answer).toContain('"status":"sent"');
     expect(f.sink.messages).toHaveLength(1);
   } finally {
-    await f.close();
+    await watch.named("the close", () => f.close());
+    watch.stop();
   }
 });
 
 test("a device's test is answered however late the push service is", async () => {
+  const watch = watchTest();
   const f = await openLifecycle(new TestClock(), {
     pushTransport: {
       lookup: async () => ["93.184.216.34"],
@@ -130,12 +141,13 @@ test("a device's test is answered however late the push service is", async () =>
     const added = await read<{ uuid: string }>(
       await f.call("POST", "/api/instance/push/subscriptions", device("phone").subscription),
     );
-    const tested = await read(
-      await f.call("POST", `/api/instance/push/subscriptions/${added.data.uuid}/test`),
+    const tested = await watch.named("the device's test", async () =>
+      read(await f.call("POST", `/api/instance/push/subscriptions/${added.data.uuid}/test`)),
     );
     expect(tested.data).toEqual({ accepted: true, error: null });
   } finally {
-    await f.close();
+    await watch.named("the close", () => f.close());
+    watch.stop();
   }
 });
 

@@ -900,7 +900,7 @@ test.skipIf(process.platform !== "linux")(
     try {
       await expect(read).rejects.toMatchObject({ kind: "limit" });
     } finally {
-      await hungry.close();
+      await whileProgress(hungry.close(), { label: "the close" });
     }
   },
   LAST_RESORT_MS,

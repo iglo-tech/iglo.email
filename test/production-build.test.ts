@@ -262,7 +262,8 @@ test("a builder holds the lock while it lives, and a killed one releases it", as
   );
   try {
     const reader = held.stdout.getReader();
-    expect(new TextDecoder().decode((await reader.read()).value)).toContain("held");
+    const taken = await whileProgress(reader.read(), { label: "the lock's holder" });
+    expect(new TextDecoder().decode(taken.value)).toContain("held");
     let finished = false;
     const run = start(checkout, ["test/short"]).finally(() => {
       finished = true;

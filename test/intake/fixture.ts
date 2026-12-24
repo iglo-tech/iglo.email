@@ -8,10 +8,12 @@ import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
 import { envelope, network, TOPIC } from "@/test/bounces/ses-fixture";
 import type { Clocked } from "@/test/bounces/ses-fixture";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
+import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
 import { request } from "@/test/projects/fixture";
 import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
-import { untilProgress } from "@/test/progress";
+import { watchTest } from "@/test/watch-test";
+import type { TestWatch } from "@/test/watch-test";
 
 export const inbound = "/webhooks/service/ses/inbound";
 export const unrouted = "/api/instance/inbox/unrouted";
@@ -185,14 +187,58 @@ export async function fakeS3(clock: Clocked["clock"]) {
   };
 }
 
+/**
+ * An instance that takes in mail. A test that uses it needs no time limit: from here to the end of
+ * `close` it is watched, and one that hangs or spins fails with what it was waiting for.
+ */
 export async function fixture(enabled = true) {
-  const provisioned = new TestClock();
   const clock = new TestClock();
   clock.advance(3 * 1440 * minute);
   const s3 = await fakeS3(clock);
+  let running: NodeJS.Timeout | undefined;
+  const watch = watchTest({
+    // An operation that is only repeated is no progress.
+    progress: () => `${new Set(s3.calls).size} S3 operations, ${s3.objects.size} objects left`,
+    describe: () => s3.calls.slice(-20).join(", "),
+    // From here the time runs, so the product ends every parser that hangs, and the test closes.
+    onStall: () => {
+      running ??= setInterval(() => clock.advance(minute), 100);
+    },
+  });
+  const end = () => {
+    clearInterval(running);
+    watch.stop();
+  };
+  try {
+    return await watch.named("the fixture", () => open(clock, s3, watch, end, enabled));
+  } catch (error) {
+    s3.close();
+    end();
+    throw error;
+  }
+}
+
+async function open(
+  clock: TestClock,
+  s3: Awaited<ReturnType<typeof fakeS3>>,
+  watch: TestWatch,
+  end: () => void,
+  enabled: boolean,
+) {
+  const provisioned = new TestClock();
   const sns = network();
   const transports = { inboxEndpoint: s3.endpoint, snsFetch: sns.fetch };
-  let live = await openLifecycle(clock, { transports });
+  const start = async (options: { dataDir?: string } = {}): Promise<LifecycleFixture> => {
+    const f = await openLifecycle(clock, { ...options, transports });
+    return {
+      ...f,
+      call: (method, path, body) =>
+        watch.named(`${method} ${path}`, () => f.call(method, path, body)),
+      logs: () => watch.named("the logs", f.logs),
+      close: (keep) => watch.named("the stop", () => f.close(keep)),
+    };
+  };
+  let live = await start();
   const dataDir = live.dataDir;
   await createProject(live, { slug: "alpha", name: "Alpha", hostname: "alpha.example.com" });
   const project = (slug = "main", at = clock) => {
@@ -233,13 +279,14 @@ export async function fixture(enabled = true) {
     if (bad) {
       body.Signature = "bad";
     }
-    return (
-      await request(live.port, host, inbound, {
+    const response = await watch.named("a notification", () =>
+      request(live.port, host, inbound, {
         method: "POST",
         headers: { "x-amz-sns-message-type": fields.Type ?? "Notification" },
         body: JSON.stringify(body),
-      })
-    ).status;
+      }),
+    );
+    return response.status;
   };
   const notify = (
     id: string,
@@ -302,29 +349,12 @@ export async function fixture(enabled = true) {
   };
   const list = async () =>
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
-  let running: NodeJS.Timeout | undefined;
-  const wait = async (done: () => boolean | Promise<boolean>) => {
-    try {
-      await untilProgress(
-        () => {
-          // Releases the loops' zero-length sleeps; no child process runs out of time by it.
-          clock.advance(0);
-          return done();
-        },
-        {
-          label: "the intake",
-          // An operation that is only repeated is no progress.
-          progress: () =>
-            `${new Set(s3.calls).size} S3 operations, ${s3.objects.size} objects left`,
-          describe: () => s3.calls.slice(-20).join(", "),
-        },
-      );
-    } catch (error) {
-      // From here the time runs, so the product ends every parser that hangs, and the test closes.
-      running ??= setInterval(() => clock.advance(minute), 100);
-      throw error;
-    }
-  };
+  const wait = (done: () => boolean | Promise<boolean>) =>
+    watch.until("the intake", () => {
+      // Releases the loops' zero-length sleeps; no child process runs out of time by it.
+      clock.advance(0);
+      return done();
+    });
   const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);
   return {
     clock,
@@ -345,14 +375,14 @@ export async function fixture(enabled = true) {
       await live.close(true);
       expect(live.failures).toEqual([]);
       before?.();
-      live = await openLifecycle(clock, { dataDir, transports });
+      live = await watch.named("the start", () => start({ dataDir }));
     },
     async close() {
       s3.close();
       try {
         await live.close();
       } finally {
-        clearInterval(running);
+        end();
       }
       expect(live.failures).toEqual([]);
     },

@@ -7,7 +7,7 @@ import { fixture, team, other, unknown, minute, message } from "@/test/intake/fi
 import { LAST_RESORT_MS } from "@/test/progress";
 import { device } from "@/test/push/fixture";
 
-// What hangs or spins is ended, by name, by the fixture's wait.
+// What hangs or spins is ended by the fixture's watch.
 setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;

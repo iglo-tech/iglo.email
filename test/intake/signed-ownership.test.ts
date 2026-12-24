@@ -8,7 +8,7 @@ import { api, request, sessionHeaders } from "@/test/projects/fixture";
 import { deleteProject, projectSession } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
 
-// What hangs or spins is ended, by name, by the fixture's wait.
+// What hangs or spins is ended by the fixture's watch.
 setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;

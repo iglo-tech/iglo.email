@@ -239,10 +239,13 @@ describe("GET /api/subscribers", () => {
     "a raw query has a memory limit that stops the SQLite allocations",
     async () => {
       const before = childPids().length;
-      const patient = await queryFixture({ timeoutMs: NO_TIME_LIMIT_MS });
+      const patient = await whileProgress(queryFixture({ timeoutMs: NO_TIME_LIMIT_MS }), {
+        label: "the fixture",
+      });
       try {
         const reader = { email: "one@example.test", name: "One", status: "enabled" };
-        expect((await patient.json("/api/subscribers", "POST", reader)).status).toBe(200);
+        const added = patient.json("/api/subscribers", "POST", reader);
+        expect((await whileProgress(added, { label: "a new subscriber" })).status).toBe(200);
         // Memory: SQLite's allocations in the child are capped.
         const big = await whileProgress(
           patient.json(`/api/subscribers?query=${q(ENDLESS_MEMORY_SQL)}`),
@@ -254,7 +257,7 @@ describe("GET /api/subscribers", () => {
         });
         expect(childPids().length).toBe(before);
       } finally {
-        await patient.close();
+        await whileProgress(patient.close(), { label: "the close" });
       }
     },
     LAST_RESORT_MS,

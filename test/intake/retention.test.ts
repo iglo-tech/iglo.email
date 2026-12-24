@@ -15,7 +15,7 @@ import { device } from "@/test/push/fixture";
 import { createPushStore } from "@/push/store";
 import { writeTransaction } from "@/db/transaction";
 
-// What hangs or spins is ended, by name, by the fixture's wait.
+// What hangs or spins is ended by the fixture's watch.
 setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;

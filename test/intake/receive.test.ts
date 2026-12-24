@@ -17,7 +17,7 @@ import { request } from "@/test/projects/fixture";
 import { PRIMARY, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { placeRestoreHold, holdRecord, releaseRestoreHold } from "@/settings/hold";
 
-// What hangs or spins is ended, by name, by the fixture's wait.
+// What hangs or spins is ended by the fixture's watch.
 setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;

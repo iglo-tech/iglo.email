@@ -660,7 +660,7 @@ describe("the sql escape hatch", () => {
         // Before the close, which would end a child the limit left running.
         expect(childPids().length).toBe(before);
       } finally {
-        await runner.close();
+        await whileProgress(runner.close(), { label: "the close" });
       }
     },
     LAST_RESORT_MS,

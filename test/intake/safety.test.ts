@@ -18,7 +18,7 @@ import { defaults } from "@/settings/defaults";
 import { writeStoredValue } from "@/settings/stored";
 import { readJson } from "@/test/read-body";
 
-// What hangs or spins is ended, by name, by the fixture's wait.
+// What hangs or spins is ended by the fixture's watch.
 setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;

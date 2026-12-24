@@ -11,7 +11,7 @@ import { fixture, message } from "@/test/intake/fixture";
 import { LAST_RESORT_MS } from "@/test/progress";
 import { projectDirectory } from "@/projects/layout";
 
-// What hangs or spins is ended, by name, by the fixture's wait.
+// What hangs or spins is ended by the fixture's watch.
 setDefaultTimeout(LAST_RESORT_MS);
 
 const copy = (encoding: string, body: string) =>

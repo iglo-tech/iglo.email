@@ -9,11 +9,11 @@
 //
 // The mail server has two connections, and the rate is lifted after the restart: many more messages
 // are under way than it can take at once, and wait inside the product while no time passes.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LAST_RESORT_MS, untilProgress, whileProgress } from "@/test/progress";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
@@ -21,6 +21,15 @@ import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { instanceClient } from "@/test/settings/instance-client";
 import { startSink } from "@/test/tx/sink";
+import { watchTest } from "@/test/watch-test";
+import type { TestWatch } from "@/test/watch-test";
+
+// What hangs or spins is ended by the watch.
+setDefaultTimeout(LAST_RESORT_MS);
+let watch: TestWatch;
+beforeEach(() => {
+  watch = watchTest();
+});
 
 const ROWS = 15;
 const CONNECTIONS = 2;
@@ -34,11 +43,13 @@ const hosts = [PRIMARY, "p01.example.test", "p02.example.test"];
 async function connect(port: number, admin: Credentials) {
   const sessions = await Promise.all(hosts.map((host) => logIn(port, host, admin)));
   return async <T>(host: number, path: string, body?: unknown) => {
-    const response = await request(port, hosts[host]!, path, {
-      method: body === undefined ? "GET" : "POST",
-      headers: sessionHeaders(sessions[host]!),
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const response = await watch.named(`${path} on ${hosts[host]}`, () =>
+      request(port, hosts[host]!, path, {
+        method: body === undefined ? "GET" : "POST",
+        headers: sessionHeaders(sessions[host]!),
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
     expect(response.status, path).toBe(200);
     return (await readJson<{ data: T }>(response)).data;
   };
@@ -67,9 +78,10 @@ afterEach(async () => {
   const running = setInterval(() => clock.advance(60_000), 100);
   try {
     for (const close of cleanups.splice(0)) {
-      await close();
+      await watch.named("the cleanup", async () => close());
     }
   } finally {
+    watch.stop();
     clearInterval(running);
   }
 });
@@ -88,16 +100,13 @@ async function stoppedAtHorizon() {
   );
   const [stopped, crashed] = [join(root, "stopped"), join(root, "crashed")];
   const until = (label: string, done: () => boolean | Promise<boolean>) =>
-    untilProgress(
-      () => {
-        // The loops yield through the clock between two batches; no time passes.
-        clock.advance(0);
-        return done();
-      },
-      { label },
-    );
+    watch.until(label, () => {
+      // The loops yield through the clock between two batches; no time passes.
+      clock.advance(0);
+      return done();
+    });
   const open = async (dataDir: string) => {
-    const f = await openLifecycle(clock, { dataDir });
+    const f = await watch.named("the start", () => openLifecycle(clock, { dataDir }));
     cleanups.unshift(() => f.close(true));
     return f;
   };
@@ -120,7 +129,7 @@ async function stoppedAtHorizon() {
       now = await statuses(call);
       return now("queued").length + now("sending").length === 0;
     });
-    await whileProgress(f.close(true), { label: "the stop after the rest" });
+    await watch.named("the stop after the rest", () => f.close(true));
     return { found, final: now };
   };
   const f = await open(stopped);
@@ -187,71 +196,59 @@ const settle = () => Bun.sleep(250);
 const receivedBy = (messages: ReadonlyArray<{ to: Array<string> }>) =>
   messages.map((m) => m.to[0] ?? "").sort();
 
-test(
-  "a crash leaves the horizon's slots and the message in flight unknown, and nothing else",
-  async () => {
-    const { f, sink, claimed, answer, recover, crashed } = await stoppedAtHorizon();
-    expect(claimed).toHaveLength(HORIZON_SLOTS + 1);
-    const accepted = answer();
-    expect(accepted).toHaveLength(1);
-    expect(claimed).toContain(accepted[0]!);
-    // The copy is the crash. The original is out of the way before it sends more.
-    await whileProgress(f.close(true), { label: "the original's stop" });
-    expect(receivedBy(sink.messages)).toEqual(accepted);
-    const { found, final } = await recover(crashed);
-    expect(found("unknown")).toEqual(claimed);
-    expect(final("unknown")).toEqual(claimed);
-    const rest = all.filter((email) => !claimed.includes(email));
-    expect(final("sent")).toEqual(rest);
-    expect(receivedBy(sink.messages)).toEqual([...accepted, ...rest].sort());
-  },
-  LAST_RESORT_MS,
-);
+test("a crash leaves the horizon's slots and the message in flight unknown, and nothing else", async () => {
+  const { f, sink, claimed, answer, recover, crashed } = await stoppedAtHorizon();
+  expect(claimed).toHaveLength(HORIZON_SLOTS + 1);
+  const accepted = answer();
+  expect(accepted).toHaveLength(1);
+  expect(claimed).toContain(accepted[0]!);
+  // The copy is the crash. The original is out of the way before it sends more.
+  await watch.named("the original's stop", () => f.close(true));
+  expect(receivedBy(sink.messages)).toEqual(accepted);
+  const { found, final } = await recover(crashed);
+  expect(found("unknown")).toEqual(claimed);
+  expect(final("unknown")).toEqual(claimed);
+  const rest = all.filter((email) => !claimed.includes(email));
+  expect(final("sent")).toEqual(rest);
+  expect(receivedBy(sink.messages)).toEqual([...accepted, ...rest].sort());
+});
 
-test(
-  "an orderly stop hands the horizon's slots back and waits 5 s for the message in flight",
-  async () => {
-    const { f, sink, answer, recover, stopped } = await stoppedAtHorizon();
-    const closing = f.close(true);
-    clock.advance(4900);
-    await settle();
-    const accepted = answer();
-    await whileProgress(closing, { label: "the orderly stop" });
-    expect(f.failures).toEqual([]);
-    const { found, final } = await recover(stopped);
-    expect(found("unknown")).toEqual([]);
-    expect(found("sent")).toEqual(accepted);
-    expect(final("sent")).toEqual(all);
-    expect(receivedBy(sink.messages)).toEqual(all);
-  },
-  LAST_RESORT_MS,
-);
+test("an orderly stop hands the horizon's slots back and waits 5 s for the message in flight", async () => {
+  const { f, sink, answer, recover, stopped } = await stoppedAtHorizon();
+  const closing = f.close(true);
+  clock.advance(4900);
+  await settle();
+  const accepted = answer();
+  await watch.named("the orderly stop", () => closing);
+  expect(f.failures).toEqual([]);
+  const { found, final } = await recover(stopped);
+  expect(found("unknown")).toEqual([]);
+  expect(found("sent")).toEqual(accepted);
+  expect(final("sent")).toEqual(all);
+  expect(receivedBy(sink.messages)).toEqual(all);
+});
 
-test(
-  "a message accepted without an answer when an orderly stop cuts it is never sent again",
-  async () => {
-    const { f, sink, answer, recover, stopped } = await stoppedAtHorizon();
-    const closing = f.close(true);
-    clock.advance(4900);
-    await settle();
-    clock.advance(200);
-    await whileProgress(closing, { label: "the stop that cuts a message" });
-    const accepted = answer();
-    expect(accepted).toHaveLength(1);
-    const { found, final } = await recover(stopped);
-    expect(found("unknown")).toEqual(accepted);
-    expect(final("unknown")).toEqual(accepted);
-    expect(final("sent")).toEqual(all.filter((email) => email !== accepted[0]));
-    expect(receivedBy(sink.messages)).toEqual(all);
-  },
-  LAST_RESORT_MS,
-);
+test("a message accepted without an answer when an orderly stop cuts it is never sent again", async () => {
+  const { f, sink, answer, recover, stopped } = await stoppedAtHorizon();
+  const closing = f.close(true);
+  clock.advance(4900);
+  await settle();
+  clock.advance(200);
+  await watch.named("the stop that cuts a message", () => closing);
+  const accepted = answer();
+  expect(accepted).toHaveLength(1);
+  const { found, final } = await recover(stopped);
+  expect(found("unknown")).toEqual(accepted);
+  expect(final("unknown")).toEqual(accepted);
+  expect(final("sent")).toEqual(all.filter((email) => email !== accepted[0]));
+  expect(receivedBy(sink.messages)).toEqual(all);
+});
 
 /** After a crash, the rate lifted: many more messages under way than the two connections can take. */
 async function queuedForConnections() {
   const at = await stoppedAtHorizon();
   const before = at.answer();
-  await whileProgress(at.f.close(true), { label: "the original's stop" });
+  await watch.named("the original's stop", () => at.f.close(true));
   at.hold();
   const { f, call } = await at.reopen(at.crashed);
   let underWay: Array<string> = [];
@@ -265,49 +262,41 @@ async function queuedForConnections() {
   return { ...at, f, before, underWay };
 }
 
-test(
-  "a stop sends what waits for a connection when the mail server answers in time",
-  async () => {
-    const { f, sink, claimed, before, underWay, answer, recover, crashed } =
-      await queuedForConnections();
-    const closing = f.close(true);
-    await settle();
-    expect(answer()).toHaveLength(CONNECTIONS);
-    await whileProgress(closing, { label: "the stop that sends its queue" });
-    expect(f.failures).toEqual([]);
-    const sent = receivedBy(sink.messages.slice(before.length));
-    expect(underWay.filter((email) => !sent.includes(email))).toEqual([]);
-    const { found, final } = await recover(crashed);
-    expect(found("unknown")).toEqual(claimed);
-    expect(found("sent")).toEqual(sent);
-    const rest = all.filter((email) => !claimed.includes(email));
-    expect(final("unknown")).toEqual(claimed);
-    expect(final("sent")).toEqual(rest);
-    expect(receivedBy(sink.messages)).toEqual([...before, ...rest].sort());
-  },
-  LAST_RESORT_MS,
-);
+test("a stop sends what waits for a connection when the mail server answers in time", async () => {
+  const { f, sink, claimed, before, underWay, answer, recover, crashed } =
+    await queuedForConnections();
+  const closing = f.close(true);
+  await settle();
+  expect(answer()).toHaveLength(CONNECTIONS);
+  await watch.named("the stop that sends its queue", () => closing);
+  expect(f.failures).toEqual([]);
+  const sent = receivedBy(sink.messages.slice(before.length));
+  expect(underWay.filter((email) => !sent.includes(email))).toEqual([]);
+  const { found, final } = await recover(crashed);
+  expect(found("unknown")).toEqual(claimed);
+  expect(found("sent")).toEqual(sent);
+  const rest = all.filter((email) => !claimed.includes(email));
+  expect(final("unknown")).toEqual(claimed);
+  expect(final("sent")).toEqual(rest);
+  expect(receivedBy(sink.messages)).toEqual([...before, ...rest].sort());
+});
 
-test(
-  "a stop that runs out of time hands back what waits for a connection; only what has one is unknown",
-  async () => {
-    const { f, sink, claimed, before, answer, recover, crashed } = await queuedForConnections();
-    const closing = f.close(true);
-    clock.advance(4900);
-    await settle();
-    clock.advance(200);
-    await whileProgress(closing, { label: "the stop that cuts its queue" });
-    expect(f.failures).toEqual([]);
-    const accepted = answer();
-    expect(accepted).toHaveLength(CONNECTIONS);
-    const unknown = [...claimed, ...accepted].sort();
-    const { found, final } = await recover(crashed);
-    expect(found("unknown")).toEqual(unknown);
-    expect(found("sent")).toEqual([]);
-    const rest = all.filter((email) => !unknown.includes(email));
-    expect(final("unknown")).toEqual(unknown);
-    expect(final("sent")).toEqual(rest);
-    expect(receivedBy(sink.messages)).toEqual([...before, ...accepted, ...rest].sort());
-  },
-  LAST_RESORT_MS,
-);
+test("a stop that runs out of time hands back what waits for a connection; only what has one is unknown", async () => {
+  const { f, sink, claimed, before, answer, recover, crashed } = await queuedForConnections();
+  const closing = f.close(true);
+  clock.advance(4900);
+  await settle();
+  clock.advance(200);
+  await watch.named("the stop that cuts its queue", () => closing);
+  expect(f.failures).toEqual([]);
+  const accepted = answer();
+  expect(accepted).toHaveLength(CONNECTIONS);
+  const unknown = [...claimed, ...accepted].sort();
+  const { found, final } = await recover(crashed);
+  expect(found("unknown")).toEqual(unknown);
+  expect(found("sent")).toEqual([]);
+  const rest = all.filter((email) => !unknown.includes(email));
+  expect(final("unknown")).toEqual(unknown);
+  expect(final("sent")).toEqual(rest);
+  expect(receivedBy(sink.messages)).toEqual([...before, ...accepted, ...rest].sort());
+});
