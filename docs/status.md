@@ -125,7 +125,7 @@ Host disk/memory are constrained; no protected cache/worktree/export cleanup or 
 | B192h | [#317](https://github.com/iglo-tech/iglo.email/pull/317) | d97e295c | Mail files in backup, verify, restore and a deleted project's archive |
 | B192i | [#323](https://github.com/iglo-tech/iglo.email/pull/323), [#330](https://github.com/iglo-tech/iglo.email/pull/330), [#331](https://github.com/iglo-tech/iglo.email/pull/331) | 6cedc78b, f33cd763, 48d9a53a | Keeping delivered originals in S3 for a time and repairing mail from them (D211) |
 | B192 tests | [#325](https://github.com/iglo-tech/iglo.email/pull/325), [#328](https://github.com/iglo-tech/iglo.email/pull/328), [#333](https://github.com/iglo-tech/iglo.email/pull/333), [#336](https://github.com/iglo-tech/iglo.email/pull/336), [#340](https://github.com/iglo-tech/iglo.email/pull/340) | 872ad2a1, 09edf254, 089ea3d4, 35d2eef0, PENDING340 | Limits that hold on a busy host; the release gate's upgrade step takes over a populated install and its backup. #336 also makes the memory limit of the parser and the renderer count swap, and removes the causes of three random failures: the parser's memory watchdog, the signed-envelope races and the room for large bodies. #340 makes the memory limit of subscriber queries and reports count swap too |
-| D212 | [#338](https://github.com/iglo-tech/iglo.email/pull/338) | PENDING338 | A separate host with the registry login can publish the gated image from an archive |
+| D212 | [#338](https://github.com/iglo-tech/iglo.email/pull/338) | 7124ee79 | A separate host with the registry login can publish the gated image from an archive |
 | B120 | [#174](https://github.com/iglo-tech/iglo.email/pull/174) | 5597601 | Generated text/plain alternative on every HTML send without an explicit alt body (HTMLRewriter, linear: one cap of 1024 open elements, past it no text part); hidden content and preheader padding dropped; links `text <URL>`; conversion before the limiter; B37 tests made deterministic (D118; r1-r3 CHANGES, lead decision, two focused verifications; adopter PASS) |
 | B116 | [#175](https://github.com/iglo-tech/iglo.email/pull/175) | 51e5beb | Visible skip reasons: refused sequence starts named in `enrollments.skipped` (`subscriber_blocklisted`, `suppressed` for marketing), stored on the event and shown in the admin Events tab; campaign skips keep a reason (migration 25), `GET /api/campaigns/{id}/skipped` (D131; r1 APPROVE; adopter PASS 6/6; follow-ups into B127) |
 | B126 | [#176](https://github.com/iglo-tech/iglo.email/pull/176) | 148813c | Public copy and states: branded export and opt-in mail (subject, text part, no credit), wipe with in-page confirm and Keep my data, already-unsubscribed by membership (private lists), `app.site_url` with back links, error copy, name label; transactional links truthful under D126 (pending = double opt-in unconfirmed; export yes, wipe no: Cc/Bcc) (D123; r1 CHANGES, r2 APPROVE, r3 CHANGES, lead decision, focused APPROVE; adopter OK) |
@@ -361,9 +361,15 @@ Failures on record since v2.5.2 whose cause no change has removed ([runbook](chi
 - `test/production-build.test.ts`, "a template reference changed alone is rewritten by the next run". Explained: it reached its 120 s limit in the full run for #315, with three runs and two builds in it. #340 ends a run that uses almost no CPU time (under 300 ms in 60 s), so a rebuild that hangs is caught, and gives each test 15 minutes, which is a wider limit.
 - `test/subscribers/query.test.ts`, the memory limit of a raw query. Explained by one of two causes, and the log of the full run for #315 can't tell which; both reproduce its message. Either the query's memory went to swap, which the limit didn't count: fixed in the product by #340. Or the query didn't reach the memory limit within its 4 s: the test now allows 110 s, which is only a wider limit. Without a memory limit the test fails.
 
-**Browser specs on Watch.** The gate's one-core step can't run them. Before the tag, run these two on one core, ten times: `taskset -c 0 bun run e2e test/e2e/specs/inbox-write.e2e.js test/e2e/specs/inbox-document.e2e.js`. Like the step above, this clears nothing.
+**Browser specs on Watch.** The gate's one-core step can't run them. Before the tag, run these three tests ten times on one core, from a checkout of the release commit after `bun install --frozen-lockfile`. It must report 30 tests passed. Like the step above, this clears nothing.
+
+```sh
+taskset -c 0 node_modules/.bin/playwright test --config test/e2e/playwright.config.js --workers 1 --repeat-each 10 inbox-write inbox-document inbox-read -g "another sender's signature replaces an untouched one only|loads in its frame with the session, and cannot read it|an undo waits for the move it takes back"
+```
+
 - `inbox-write`, "another sender's signature replaces an untouched one only" ([#314](https://github.com/iglo-tech/iglo.email/pull/314#issuecomment-7972097703)). Explained, not replayed: the app is drawn for the first time only after the page counts as loaded, and that computing fell under the 5 s of the first check. With 7 s of drawing in steps of 0.1 s, this test fails with the old helper (2 of 2) and passes with the new one (2 of 2). One long block of drawing, or a processor slowed down 10 times, doesn't fail with the old helper either. Since #341 the specs go on when the page is idle and then apply the same 5 s. An app that never draws still fails.
 - The setup of `inbox-document` ([#321](https://github.com/iglo-tech/iglo.email/pull/321#issuecomment-7961483128)). Explained, not replayed, and which step was slow isn't known: the setup starts an instance and cleans 121 hostile messages, and had 30 s for all of it. That took 9 s alone and 24 s with four at once on one core (measured with 107 messages). #341 gives each step 30 s and names the one that stops. In total that is a wider limit.
+- `inbox-read`, "an undo waits for the move it takes back" (#314). A cause that fits, not a proven one, because the original run left no trace: the Undo notice closes after 8 s, and of four steps delayed by 9 s only the delay before the click on Undo failed. Since #341 the specs that press Undo keep that notice open, so its clock no longer decides the result. An undo that doesn't wait, and one that sends nothing, both fail the spec.
 
 **Not in the one-core step, because load doesn't matter:** the release tests' upgrade check failed once when the run crossed midnight UTC (#338): the analytics counts read 0 instead of 1. Explained: its fixture sets the end of the counted period to the next UTC midnight during setup, before the later events. Unchanged. Until it is fixed, don't run it around midnight UTC.
 
@@ -373,9 +379,9 @@ Failures on record since v2.5.2 whose cause no change has removed ([runbook](chi
   - `test/production-build.test.ts`, "a builder holds the lock while it lives…": the run had succeeded, but its 60 s included a whole build. A run now fails when it uses almost no CPU time (#340). A lock that is not taken when its holder dies is caught.
   - `test/ui/public.test.ts`, four of the ten: the start of the executable had 5 s without an answer. CPU use now counts as progress (#333). An executable that never serves and one that spins are both still caught. What remains: a start that gets no CPU at all for 15 s still fails.
   - `test/intake/repair-recovery.test.ts`, "expiry reports a failed recovery…" (also #329): it read the list before the cleanup committed and the summary after it. #331 made it wait for the list. Holding the answer to the S3 delete back by 400 ms, and the summary by 1.5 s, fails it without that wait (2 of 2) and passes with it (2 of 2).
-- **Two browser specs** (#341), which run in the gate's `e2e` step. For both, the recorded failure left too little to prove its cause:
-  - `inbox-read`, "an undo waits for the move it takes back" (#314). The cause fits, but isn't proven: the Undo notice closes after 8 s, and of four steps delayed by 9 s only the delay before the click on Undo failed. The specs that press Undo keep that notice open, so its clock no longer decides the result. An undo that doesn't wait, and one that sends nothing, both fail the spec.
-  - `inbox-certain`, "… with a full device in both" (#326). Two causes are removed, and which one it was isn't known. Shown: when the news of a removal reached the first tab late, the case "before the removal arrives" failed although the app was right; the spec now waits until that tab shows the removal. Fits: two 15 MB files went through the test's own process and used up the 30 s in 6 of 16 runs on two cores; as files on disk 16 of 16 passed.
+- `inbox-certain.e2e.js`, "… with a full device in both" (#326), which runs in the gate's `e2e` step. Both ways it can fail were reproduced with the old spec, and #341 removes them. The recorded failure can't be matched to one of the two.
+  - When the news of a removal reached the first tab late, the case "before the removal arrives" failed although the app was right. The spec now waits until that tab shows the removal.
+  - Two 15 MB files went through the test's own process and used up the 30 s in 6 of 16 runs on two cores. As files on disk, 16 of 16 passed.
 
 ### Inbox follow-ups (B192)
 
@@ -407,9 +413,14 @@ None of these is known to lose mail. They come from the acceptance comments and 
 - While the send of a deleted draft still runs, a new draft with the same id gets its 409. Nothing is sent, and repeating it works.
 - The API document says "gzipped" without "when smaller", and "with the instance session" also of the worker, the manifest and static files, which need none.
 
-**App** (#314, #326, #332, #334)
+**App** (#314, #326, #332, #334, #341)
 - If the server refuses both the first save and a removal with 403, the file stays at "Removing…". So does a file too big to attach that is removed offline after a change of project, until the connection returns.
-- When the app's script fails to load, the page stays blank. It should say so and offer a reload.
+- Moves without an answer (#341):
+  - While an Undo waits for a slow move, nothing on the screen says so, and the focus is on the page body.
+  - A slow move that the server carries out after its Undo takes the conversation away again without a word.
+  - After an unknown outcome neither Undo nor `z` is offered, and the notice doesn't say how to get the conversation back.
+  - "Delete forever" by keyboard with a lost answer leaves the focus on the page body.
+- When the app's script fails to load, the page stays blank until a reload. It should say so and offer one.
 - The lists under Undelivered mail show only the newest 100 messages without saying so. "Showing the newest 100 of N" would take about 15 lines.
 - Notes about files of a draft that is gone stay on the device.
 - After a too-big file's draft moves to another project, the button says "Choose again", not "Try again".

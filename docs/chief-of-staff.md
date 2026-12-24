@@ -22,7 +22,7 @@ Owner, 2026-11-24, amended by D204 (2026-12-03): the lead releases itself once t
 
 Use a new or empty work directory for the first draft run. To resume, reuse the directory marked by the publisher. A nonempty directory from an older publisher without a marker needs a fresh work directory.
 
-When only a separate registry host has GHCR write access (D212), use `bun run release:publish --archive --notes <file> --dir "${work:?}"` on the gated host. If any draft run fails, repeat it until it succeeds, transfer and verify that successful run’s image, and only then run `--publish`. Keep the printed index digest and archive SHA-256 there. Copy `${work:?}/image.tar` to an empty directory on the registry host. From that directory, set `sha` from the gated host's record and `version` to the version without the v. The command requires the GHCR login in `$HOME/.docker/config.json` itself. A credential helper on the host is unavailable inside the container. Stop on any error.
+When only a separate registry host has GHCR write access (D212), use `bun run release:publish --archive --notes <file> --dir "${work:?}"` on the gated host. If any draft run fails, repeat it until it succeeds, transfer and verify that successful run’s image, and only then run `--publish --archive`. Keep the printed index digest and archive SHA-256 on the gated host. Copy `${work:?}/image.tar` to an empty directory on the registry host. From that directory, set `sha` from the gated host's record and `version` to the version without the v. The command requires the GHCR login in `$HOME/.docker/config.json` itself. A credential helper on the host is unavailable inside the container. Stop on any error.
 
 ```sh
 printf '%s  image.tar\n' "$sha" | sha256sum --check --strict - &&
