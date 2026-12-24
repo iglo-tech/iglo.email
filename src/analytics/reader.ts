@@ -3,12 +3,13 @@
 // synchronous, and the pixel, redirect and send paths share the server's one thread, so at
 // a million rows an in-process read stalls them for seconds (docs/perf/M3.3-analytics.md).
 // Limits, cancellation and shutdown are recorded in docs/design/09-decisions.md D62.
-import { readFileSync, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
 import { join } from "node:path";
 import { createAnalyticsStore } from "@/analytics/store";
 import type { AnalyticsStore } from "@/analytics/store";
 import { ok } from "@/server/response";
 import { openReadOnly } from "@/subscribers/query-runner";
+import { memoryKiB } from "@/process-memory";
 
 /** The command line that makes the executable run the child instead of the server. */
 export const analyticsChildArgument = "__analytics-read";
@@ -98,7 +99,7 @@ export interface ReaderOptions {
   maxQueued?: number;
   /** How long a read waits for a free child before it is refused as busy. */
   admissionMs?: number;
-  /** Resident memory a child may use; as in the query runner, /proc is sampled. */
+  /** Memory a child may use, resident and swapped out; as in the query runner, /proc is sampled. */
   memoryBytes?: number;
   /** Bytes of one response, which the server holds whole so it can never send a partial one. */
   maxOutputBytes?: number;
@@ -250,13 +251,9 @@ export function createAnalyticsReader(options: ReaderOptions) {
     const pid = child.pid;
     const tooLarge = () => new ReaderError("limit", "analytics result too large");
     const watchdog = setInterval(() => {
-      try {
-        const found = /^VmRSS:\s*(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf-8"));
-        if (found && Number(found[1]) * 1024 > memoryBytes) {
-          stop(tooLarge());
-        }
-      } catch {
-        /* exited, or no /proc */
+      // Null: exited, or no /proc.
+      if ((memoryKiB(pid) ?? 0) * 1024 > memoryBytes) {
+        stop(tooLarge());
       }
     }, 20);
     try {

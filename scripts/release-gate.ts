@@ -39,6 +39,7 @@ import {
   versionAt,
   writeRecord,
 } from "@/../scripts/release-record";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 /** A gate step. `shell` runs in an export with bash; `task` is a TypeScript step. */
 export type GateStep = {
@@ -283,7 +284,7 @@ export function gateSteps(plan: Plan): Array<GateStep> {
     shell(
       "one-core",
       "B100 step 7: the slow-runner check on one core",
-      `taskset -c 0 bun test ${["test/sources/*.test.ts", ...oneCoreFiles, ...plan.oneCore].join(" ")} --rerun-each 10 --reporter=junit --reporter-outfile=${join(gate, "junit", "one-core.xml")}`,
+      `taskset -c 0 bun test ${["test/sources/*.test.ts", ...oneCoreFiles, ...plan.oneCore].join(" ")} --timeout=${TEST_TIMEOUT_MS} --rerun-each 10 --reporter=junit --reporter-outfile=${join(gate, "junit", "one-core.xml")}`,
     ),
     {
       name: "upgrade",

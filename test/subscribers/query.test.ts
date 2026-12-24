@@ -2,8 +2,12 @@
 // Reference: listmonk cmd/subscribers.go and queries/subscribers.sql at 6fcd95f.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ascending } from "@/test/order";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { openReadOnly } from "@/subscribers/query-runner";
+import { createQueryRunner, openReadOnly } from "@/subscribers/query-runner";
+import { hasSwap, swappedChild } from "@/test/swapped-memory";
 import { childPids } from "@/test/host-processes";
 import { queryFixture } from "@/test/subscribers/fixture";
 import type { QueryFixture } from "@/test/subscribers/fixture";
@@ -44,6 +48,8 @@ async function seed() {
 
 // The limit covers starting the child, which a loaded host (parallel test workers) can slow.
 const QUERY_TIMEOUT_MS = 4000;
+/** For a query that must reach its memory limit, however slow the host is. */
+const PATIENT_MS = 110_000;
 
 beforeAll(async () => {
   f = await queryFixture({ timeoutMs: QUERY_TIMEOUT_MS });
@@ -228,19 +234,59 @@ describe("GET /api/subscribers", () => {
     expect(childPids().length).toBe(before);
   });
 
-  // The memory cap reads the child's resident size from /proc, which only Linux has.
+  // The memory limit reads the child's use from /proc, which only Linux has. This query's time limit
+  // is long, so a slow host cannot reach it first.
   test.skipIf(process.platform !== "linux")(
     "a raw query has a memory limit that stops the SQLite allocations",
     async () => {
       const before = childPids().length;
-      // Memory: SQLite's allocations in the child are capped.
-      const big = await f.json(`/api/subscribers?query=${q("length(randomblob(1000000000)) > 0")}`);
-      expect(big.body).toEqual({
-        message: "Error fetching Subscribers: query exceeded the memory limit",
-        code: "internal_error",
-      });
-      expect(childPids().length).toBe(before);
+      const patient = await queryFixture({ timeoutMs: PATIENT_MS });
+      try {
+        const reader = { email: "one@example.test", name: "One", status: "enabled" };
+        expect((await patient.json("/api/subscribers", "POST", reader)).status).toBe(200);
+        // Memory: SQLite's allocations in the child are capped.
+        const query = q("length(randomblob(1000000000)) > 0");
+        const big = await patient.json(`/api/subscribers?query=${query}`);
+        expect(big.body).toEqual({
+          message: "Error fetching Subscribers: query exceeded the memory limit",
+          code: "internal_error",
+        });
+        expect(childPids().length).toBe(before);
+      } finally {
+        await patient.close();
+      }
     },
+    PATIENT_MS + 10_000,
+  );
+
+  test.skipIf(!hasSwap(1024))(
+    "memory moved to swap counts for the limit of a raw query",
+    async () => {
+      const directory = mkdtempSync(join(tmpdir(), "iglo-query-swap-"));
+      try {
+        const answers = await swappedChild(
+          directory,
+          { size: 192, limit: 128, output: "OK" },
+          async (command, memoryBytes) => {
+            const runner = createQueryRunner({
+              path: join(directory, "unused.db"),
+              timeoutMs: PATIENT_MS,
+              concurrency: 1,
+              memoryBytes,
+              command,
+            });
+            return runner.all([]).then(() => "finished", String);
+          },
+        );
+        expect(answers).toEqual({
+          unlimited: "finished",
+          limited: "Error: query exceeded the memory limit",
+        });
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    PATIENT_MS + 10_000,
   );
 
   test("requires subscriber read permission and sql_query for fragments", async () => {

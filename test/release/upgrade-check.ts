@@ -672,7 +672,8 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
   /** The views and clicks recorded for a mail: by its kind, by its reader, and on its SES message. */
   const recorded = async (title: string, email: string) => {
     const [kind] = title.split(" ");
-    const range = `from=${project.known.from}&to=${project.known.to}`;
+    // Up to the next midnight as of now: a time further ahead would be wrong.
+    const range = `from=${project.known.from}&to=${day(1)}`;
     const totals =
       kind === "Finished"
         ? await read<Totals>(`/api/campaigns/${project.finished}`)
@@ -1204,7 +1205,8 @@ async function fill(
     down: down.id,
     known: {
       from: day(-1),
-      to: day(1),
+      // The check goes on recording after this, also past midnight.
+      to: day(30),
       email: must(emails[0], "first reader"),
       externalId: `app-${emails[0]}`,
     },
