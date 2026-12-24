@@ -2,13 +2,17 @@
 import {
   composer,
   conversation,
+  countAnswers,
+  dropRequestLimits,
   expect,
   hold,
+  keepNotices,
   openInbox,
+  passUntil,
   PHONE,
   row,
+  stopClock,
   test,
-  keepNotices,
 } from "../inbox-helpers.js";
 
 const folderOf = async (server, thread) =>
@@ -170,7 +174,10 @@ test.describe("a message that hasn't loaded", () => {
   const MISSING = "This message may not have loaded.";
   const isDocument = /\/document(\?|$)/;
   test.use({ violations: "expected" });
-  test.beforeEach(({ page }) => page.clock.install());
+  test.beforeEach(async ({ page }) => {
+    await page.clock.install();
+    await dropRequestLimits(page);
+  });
 
   test("says so when the connection was lost, and is loaded again alone", async ({ page }) => {
     await page.setViewportSize(PHONE);
@@ -652,7 +659,7 @@ test.describe("with the app's own limit for a request", () => {
     await openInbox(page, "/acme/inbox");
     const move = await hold(page, "**/threads", (request) => request.method() === "PATCH");
     const lost = page.waitForEvent("requestfailed", (request) => request.method() === "PATCH");
-    await page.clock.pauseAt(Date.now() + 3_600_000);
+    await stopClock(page);
     await archive(page, "Issue 48");
     await move.isAsked;
     await page.clock.runFor(29_900);
@@ -669,19 +676,23 @@ test("the notice that nobody answered stays for 20 s, and can be closed before",
   page,
 }) => {
   await page.clock.install();
+  await dropRequestLimits(page);
+  const answers = await countAnswers(page);
   await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await stopClock(page);
   await loseAnswers(page, (request) => request.method() === "PATCH", false);
   await archive(page, "Issue 48");
   await expect(page.getByText(UNKNOWN)).toBeVisible();
   await page.clock.runFor(15_000);
   // Another lost answer starts the time again.
-  const lost = page.waitForEvent("requestfailed", (request) => request.method() === "PATCH");
+  const before = await answers();
   await archive(page, "New website for Fjord Hotel");
-  await lost;
-  await isIdle(page);
+  await expect.poll(answers).toBeGreaterThan(before);
   await page.clock.runFor(15_000);
   await expect(page.getByText(UNKNOWN)).toHaveCount(1);
   await page.clock.runFor(6000);
+  await page.clock.resume();
   await expect(page.getByText(UNKNOWN)).toHaveCount(0);
 
   await archive(page, "Issue 48");
@@ -697,7 +708,10 @@ test("the notice that nobody answered stays for 20 s, and can be closed before",
 
 test("a list that couldn't be read again is read with a later summary", async ({ page }) => {
   await page.clock.install();
+  await dropRequestLimits(page);
   await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await stopClock(page);
   await loseAnswers(page, (request) => folder(request) === "archive", true);
   let isRefused = true;
   await page.route("**/threads?*", (route) =>
@@ -709,8 +723,7 @@ test("a list that couldn't be read again is read with a later summary", async ({
   await page.clock.runFor(21_000);
   await expect(row(page, "Issue 48")).toBeVisible();
   isRefused = false;
-  await page.clock.runFor(21_000);
-  await expect(row(page, "Issue 48")).toHaveCount(0);
+  await passUntil(page, () => row(page, "Issue 48").count(), 0);
 });
 
 test("a lost move shows as soon as the connection is back", async ({ page, server }) => {
@@ -785,6 +798,7 @@ for (const isFresh of [true, false]) {
   const what = isFresh ? "after" : "without";
   test(`a refusal ${what} a newer summary leaves the unread count right`, async ({ page }) => {
     await page.clock.install();
+    await dropRequestLimits(page);
     await openInbox(page, "/acme/inbox");
     await expect(row(page, "Issue 48")).toBeVisible();
     const before = await unreadCounts(page);
@@ -820,7 +834,10 @@ test("a row that a refresh takes away is no longer selected, and the others are"
   page,
 }) => {
   await page.clock.install();
+  await dropRequestLimits(page);
   await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await stopClock(page);
   await loseAnswers(page, isArchive, true);
   let isRefused = true;
   await page.route("**/threads?*", (route) =>
@@ -833,8 +850,8 @@ test("a row that a refresh takes away is no longer selected, and the others are"
   }
   await expect(selection(page)).toContainText("2 selected");
   isRefused = false;
-  await page.clock.runFor(21_000);
-  await expect(row(page, "Issue 48")).toHaveCount(0);
+  await passUntil(page, () => row(page, "Issue 48").count(), 0);
+  await page.clock.resume();
   await expect(selection(page)).toContainText("1 selected");
   const sent = changes(page);
   await selection(page).getByRole("button", { name: "Move to trash" }).click();

@@ -58,8 +58,8 @@ export async function withStack(run: (stack: Stack) => Promise<number>): Promise
           errors: production.errors,
         }),
       undefined,
-      // The suite passed 20 minutes at about 330 specs (B6 review); 40 leaves room to grow.
-      2_400_000,
+      // However long it takes: test/e2e/run.ts ends a run that stands still.
+      Infinity,
     );
   } finally {
     await mailbox.close();

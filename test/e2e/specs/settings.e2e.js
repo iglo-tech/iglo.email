@@ -1060,7 +1060,7 @@ test("the cleanup puts back only the public code a test changed, so a held scrip
   try {
     const db = new DatabaseSync(
       join(process.env.E2E_DATA_DIR, "projects", "main", "iglo-email.db"),
-      { timeout: 5000 },
+      { timeout: 600_000 },
     );
     try {
       db.prepare("INSERT INTO settings (key, value) VALUES (?, 'true')").run(

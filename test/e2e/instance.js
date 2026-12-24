@@ -9,6 +9,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { watchProgress } from "../progress.ts";
 
 const stopped = (current) =>
   new Promise((resolve) => {
@@ -16,9 +17,12 @@ const stopped = (current) =>
       resolve(current.exitCode);
       return;
     }
-    const force = setTimeout(() => current.kill("SIGKILL"), 15_000);
+    const stopWatching = watchProgress({
+      label: "The instance's stop",
+      onStall: () => current.kill("SIGKILL"),
+    });
     current.once("exit", (code) => {
-      clearTimeout(force);
+      stopWatching();
       resolve(code);
     });
     current.kill("SIGTERM");
@@ -68,7 +72,7 @@ async function freePort() {
 
 /**
  * The executable serving `dataDir` on one port: `start` answers once /health is up, `stop` ends the
- * process with SIGTERM (SIGKILL after 15 s) and returns its exit code, and `start` after `stop`
+ * process with SIGTERM (SIGKILL if that hangs) and returns its exit code, and `start` after `stop`
  * serves the same origin again. `close` stops it and removes `directory`, whatever state it is in.
  */
 export async function startInstance(executable, dataDir, directory, environment = {}) {
@@ -108,7 +112,7 @@ export async function startInstance(executable, dataDir, directory, environment 
   const ready = async (current, base) => {
     while (current.exitCode === null) {
       try {
-        const response = await fetch(`${base}/health`, { signal: AbortSignal.timeout(500) });
+        const response = await fetch(`${base}/health`);
         if (response.status === 200) {
           // A server that already holds the port answers /health too; a process that lost the bind
           // exits a moment later, so a live process after a pause is the one that owns the port.

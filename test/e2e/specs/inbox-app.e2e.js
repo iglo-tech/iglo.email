@@ -4,6 +4,7 @@ import {
   broken,
   composer,
   conversation,
+  dropRequestLimits,
   expect,
   hold,
   oneFile,
@@ -12,6 +13,7 @@ import {
   row,
   saved,
   startMessage,
+  stopClock,
   test,
 } from "../inbox-helpers.js";
 
@@ -282,6 +284,7 @@ for (const delivered of [true, false]) {
 test("late mail that needs a decision shows up on the open page", async ({ page, server }) => {
   // By the clock: coming back to the window reads every list again anyway.
   await page.clock.install();
+  await dropRequestLimits(page);
   const look = () => page.clock.runFor(21_000);
   await server.mock("unrouted", []);
   await server.mock("waiting", [lateMail(1, "Retrying")]);
@@ -953,17 +956,20 @@ for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
   test(`signing out goes on when ${call} never answers`, async ({ page, context, server }) => {
     await allowPush(context);
     await page.clock.install();
+    await dropRequestLimits(page);
     await pushIsOn(page);
     expect(await devicesHere(page)).toBe(1);
     await hangs(page, call);
     const leave = page.getByRole("button", { name: /Sign out|Signing out/ });
     const question = page.getByRole("alertdialog");
+    await stopClock(page);
     await leave.click();
     await expect(leave).toHaveText("Signing out…");
     await page.clock.runFor(11_000);
     await expect(question).toContainText(
       "couldn't confirm that notifications are off on this device",
     );
+    await page.clock.resume();
     await question.getByRole("button", { name: "Cancel" }).click();
     await expect(question).toHaveCount(0);
     await expect(leave).toBeFocused();
@@ -1017,6 +1023,7 @@ for (const path of ["at the removal", "since a refresh"]) {
   }) => {
     await allowPush(context);
     await page.clock.install();
+    await dropRequestLimits(page);
     await pushIsOn(page);
     // What every push route answers while receiving is off.
     await page.route("**/api/instance/push/subscriptions**", (route) =>
@@ -1030,6 +1037,7 @@ for (const path of ["at the removal", "since a refresh"]) {
       await page.reload();
       expect((await refused).status()).toBe(404);
     }
+    await stopClock(page);
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.clock.runFor(11_000);
     await page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click();

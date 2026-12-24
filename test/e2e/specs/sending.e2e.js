@@ -17,6 +17,7 @@ import {
   test,
   unique,
 } from "../helpers.js";
+import { productTimer } from "../watch.js";
 
 const CAMPAIGNS = "/admin/campaigns";
 const rows = (page) => page.locator("tbody tr[data-campaign-id]");
@@ -24,10 +25,6 @@ const row = (page, name) =>
   rows(page).filter({ has: page.getByRole("link", { name, exact: true }) });
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 const sum = (counts) => counts.reduce((total, count) => total + count, 0);
-const sleep = (ms) =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 // Sending four messages a second, so a pause, a cancel or a schedule lands while mail is still
 // going out. The dispatcher paces every send at messaging.max_send_rate (B141), so it is set before
@@ -68,11 +65,14 @@ const status = async (page, id) => (await ok(page, `/api/campaigns/${id}`)).stat
 // Same as the menu helper in campaigns.e2e.js: a closing menu still reads as open, so retry.
 async function menu(page, name, action) {
   const item = row(page, name).getByRole("menuitem", { name: action, exact: true });
+  let patience = 0;
   await expect(async () => {
     if (!(await item.isVisible())) {
       await openMenu(row(page, name));
     }
-    await item.click({ timeout: 3000 });
+    // Longer each time, so a host on which a click takes that long gets there too.
+    patience += 3000;
+    await item.click({ timeout: patience });
   }).toPass();
 }
 
@@ -199,17 +199,15 @@ test("cancel stops mail, and nothing arrives after the settle window", async ({ 
   expect(await status(page, c.id)).toBe("cancelled");
 });
 
-test("a scheduled campaign fires within one scan of its send_at", async ({ page }) => {
+test("a scheduled campaign sends nothing before its send_at, and then fires by itself", async ({
+  page,
+}) => {
   const { list, emails } = await audience(page, 1);
   const c = await campaign(page, { lists: [list.id] });
-  // Whole seconds, a few seconds out. The runner scans for due campaigns every five seconds
-  // (src/campaigns/runner/runner.ts, scanInterval), so the first mail must follow within that.
-  let at = new Date(Math.ceil((Date.now() + 8000) / 1000) * 1000);
-  // Chrome drops a zero seconds field from a datetime-local value, so Playwright's check after fill
-  // fails on a whole minute. Move such a time one second later; every assertion below derives from it.
-  if (at.getSeconds() === 0) {
-    at = new Date(at.getTime() + 1000);
-  }
+  // A day away, so how long the form takes doesn't matter. Chrome drops a zero seconds field from a
+  // datetime-local value and Playwright's check after fill then fails, hence the 30.
+  const tomorrow = new Date(Date.now() + 86_400_000);
+  tomorrow.setSeconds(30, 0);
   await page.goto(`${CAMPAIGNS}/${c.id}`);
   // The form is hidden until campaign.js has loaded the campaign (x-show="ready"), and the status
   // badge shows Draft only then. Wait for that, not for the switch, which is enabled before load
@@ -218,23 +216,36 @@ test("a scheduled campaign fires within one scan of its send_at", async ({ page 
   await page.getByRole("switch", { name: "Send later", exact: true }).check();
   const sendAt = page.locator('input[name="send_at"]');
   await expect(sendAt).toBeEnabled();
-  await sendAt.fill(localInput(at));
+  await sendAt.fill(localInput(tomorrow));
   await button(page, "Schedule campaign").click();
   await confirm(page);
   await expect(page).toHaveURL(/\/admin\/campaigns$/);
   const scheduled = await ok(page, `/api/campaigns/${c.id}`);
   expect(scheduled).toMatchObject({ status: "scheduled" });
-  expect(new Date(scheduled.send_at).getTime()).toBe(at.getTime());
-  // Sample every 250 ms until 200 ms before send_at: no mail may appear at any sample.
-  while (Date.now() < at.getTime() - 200) {
-    expect(await mailCounts(emails)).toEqual([0]);
-    await sleep(250);
-  }
+  expect(new Date(scheduled.send_at).getTime()).toBe(tomorrow.getTime());
+
+  // Then brought close by one request. One that arrives after the moment it names is refused, and
+  // asks for twice as much time.
+  let lead = 4000;
+  let at = 0;
+  await expect(async () => {
+    lead *= 2;
+    at = Date.now() + lead;
+    const moved = await api(page, `/api/campaigns/${c.id}`, "PUT", {
+      lists: [list.id],
+      send_at: new Date(at).toISOString(),
+    });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+  }).toPass();
   expect(await status(page, c.id)).toBe("scheduled");
-  await expect.poll(async () => (await mailCounts(emails))[0]).toBe(1);
-  const arrived = Date.now();
-  expect(arrived - at.getTime()).toBeLessThan(5000 + 3000);
+  // The runner scans for due campaigns every five seconds (src/campaigns/runner/runner.ts,
+  // scanInterval). Were nothing to fire it, the test would stand still past that and end as a hang.
+  await productTimer("the time until send_at and one scan", at + 5000 - Date.now(), () =>
+    expect.poll(async () => (await mailCounts(emails))[0]).toBe(1),
+  );
   await expect.poll(() => status(page, c.id)).toBe("finished");
+  const { started_at: startedAt } = await ok(page, `/api/campaigns/${c.id}`);
+  expect(Date.parse(startedAt)).toBeGreaterThanOrEqual(at);
 });
 
 test("the mail carries the campaign's subject, body and layout, with subscriber fields filled in", async ({

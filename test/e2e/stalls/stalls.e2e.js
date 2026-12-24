@@ -3,9 +3,10 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { expect } from "@playwright/test";
-import { part, test } from "../watch.js";
+import { part, productTimer, test } from "../watch.js";
 
-test.use({ idleMs: 3000, cpuMs: 4000 });
+// Starting a browser takes CPU time too, which counts.
+test.use({ idleMs: 3000, cpuMs: 15_000 });
 
 const PAGE = "<!doctype html><title>Still</title><p>Here</p>";
 /** A server that takes every request and answers none. */
@@ -62,6 +63,32 @@ test("an endless loop in the server", async ({ page }) => {
   } finally {
     server.kill("SIGKILL");
   }
+});
+
+test("a page that spins while a product timer runs", async ({ page }) => {
+  await page.setContent(PAGE);
+  await page.evaluate(() => {
+    setTimeout(() => {
+      while (performance.now() < Infinity) {
+        document.title = "Busy";
+      }
+    });
+  });
+  // Longer than a test may take, so only the CPU time can end it.
+  await productTimer("a long timer", 3_600_000, async () => {
+    await expect(page.getByText("Never")).toBeVisible(); // stalls here
+  });
+});
+
+test("a hang after a product timer whose wait failed", async ({ page }) => {
+  await page.setContent(PAGE);
+  await productTimer("a long timer", 60_000, () => Promise.reject(new Error("No"))).catch(() => 0);
+  await expect(page.getByText("Never")).toBeVisible(); // stalls here
+});
+
+test("a product timer that takes longer than a test may be idle", async ({ page }) => {
+  await page.setContent(PAGE);
+  await productTimer("a timer of 5 s", 5000, () => page.waitForTimeout(5000));
 });
 
 test("a hang in the middle part", async ({ page }) => {

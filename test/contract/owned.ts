@@ -48,17 +48,17 @@ export async function withProduction<T>(
     dataDir: string,
   ) => Promise<T>,
   admin?: { user: string; password: string },
-  // The lifetime of the run. A bun test passes `lifetimeWithinTest`; scripts keep the default.
+  // The lifetime of the run, `Infinity` for a caller that ends it itself. A bun test passes
+  // `lifetimeWithinTest`; scripts keep the default.
   timeoutMs = 30_000,
   environment: Record<string, string> = {},
 ): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), "iglo-contract-production-"));
   // A run that outlives its lifetime is cancelled with an error that names the lifetime.
   const expiry = new AbortController();
-  const expire = setTimeout(
-    () => expiry.abort(new Error(`Compiled production run exceeded its ${timeoutMs} ms lifetime`)),
-    timeoutMs,
-  );
+  const outlived = () =>
+    expiry.abort(new Error(`Compiled production run exceeded its ${timeoutMs} ms lifetime`));
+  const expire = timeoutMs === Infinity ? undefined : setTimeout(outlived, timeoutMs);
   const lifetime = AbortSignal.any([signal, expiry.signal]);
   let child: GroupChild | undefined;
   let closed: Promise<number> | undefined;

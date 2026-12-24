@@ -94,7 +94,7 @@ export const test = base.extend({
     noteLostNetwork(context, reasons);
     await sayOnline(context);
     if (requestLimit === "off") {
-      await dropTimers(context, REQUEST_LIMITS);
+      await dropRequestLimits(context);
     }
     await use(context);
     await context.close();
@@ -141,6 +141,39 @@ const dropTimers = (target, delays) =>
 
 /** The app's limits for one request, and for one send. */
 const REQUEST_LIMITS = [30_000, 120_000];
+/** For a page or context a spec opens itself, and for a page after `page.clock.install`. */
+export const dropRequestLimits = (target) => dropTimers(target, REQUEST_LIMITS);
+
+/**
+ * From here the page's time passes only as the spec says (`page.clock.runFor`), not at the host's pace.
+ * Call `page.clock.install` before the page opens, and this once it has.
+ */
+export const stopClock = (page) => page.clock.pauseAt(Date.now() + 3_600_000);
+/**
+ * Lets a second pass on the page's clock before each look, until `look` gives `value`: what the app does
+ * at intervals comes after as many looks, however long an answer takes. A stopped clock also holds back
+ * the page's animations and redrawing, so waiting alone would show nothing.
+ */
+export const passUntil = (page, look, value) =>
+  expect
+    .poll(
+      async () => {
+        await page.clock.runFor(1000);
+        return look();
+      },
+      { intervals: [50] },
+    )
+    .toBe(value);
+
+/** Counts the requests whose answer, or whose loss, the page has been told of. Call it before the page opens. */
+export async function countAnswers(page) {
+  await page.addInitScript(() => {
+    window.testAnswers = 0;
+    const fetch = window.fetch.bind(window);
+    window.fetch = (...args) => fetch(...args).finally(() => (window.testAnswers += 1));
+  });
+  return () => page.evaluate(() => window.testAnswers);
+}
 
 /**
  * Undo notices stay until they are closed, so the spec's own pace doesn't decide whether their button
@@ -182,13 +215,16 @@ export const outbound = async (server, subject) =>
 export const quoted = (panel) => panel.getByRole("region", { name: "Quoted text" });
 export const saved = (panel) => expect(panel.getByTestId("save-state")).toHaveText("Draft saved");
 
-export async function startMessage(page, subject, to = "ida@fjord.example") {
+/** `beforeTyping` runs once the empty message is open. */
+export async function startMessage(page, subject, to = "ida@fjord.example", beforeTyping) {
   await openInbox(page, "/acme/inbox");
   await page.getByRole("button", { name: "Compose" }).click();
   const panel = composer(page);
+  const body = panel.getByRole("textbox", { name: "Message" });
+  await expect(body).toBeVisible();
+  await beforeTyping?.();
   await addRecipient(panel, "To", to);
   await panel.getByRole("textbox", { name: "Subject" }).fill(subject);
-  const body = panel.getByRole("textbox", { name: "Message" });
   await body.click();
   await page.keyboard.type("Hello Ida");
   return panel;

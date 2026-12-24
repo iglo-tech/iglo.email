@@ -5,6 +5,7 @@ import {
   addRecipient,
   broken,
   composer,
+  dropRequestLimits,
   expect,
   hold,
   oneFile,
@@ -16,6 +17,7 @@ import {
   saved,
   sayOnline,
   startMessage,
+  stopClock,
   test,
   withMethod,
 } from "../inbox-helpers.js";
@@ -78,6 +80,7 @@ async function elsewhere(browser, server, title) {
   const [{ uuid }] = await outbound(server, title);
   const context = await browser.newContext({ baseURL: server.origin, serviceWorkers: "block" });
   await sayOnline(context);
+  await dropRequestLimits(context);
   const page = await context.newPage();
   await openInbox(page, "/acme/drafts");
   await row(page, title).getByRole("link").click();
@@ -2237,7 +2240,7 @@ for (const [what, isOnline] of [
     await picker(panel).setInputFiles(big("film.zip", 26));
     await expect(files(panel)).toContainText("Too big");
     // Not at a later look at the server: no timer of the app fires from here.
-    await page.clock.pauseAt(Date.now() + 3_600_000);
+    await stopClock(page);
     await panel.getByRole("button", { name: "Remove film.zip" }).click();
     await expect(files(panel)).toHaveCount(0);
     await page.clock.resume();

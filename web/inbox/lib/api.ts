@@ -49,6 +49,9 @@ export class ApiError extends Error {
   }
 }
 
+/** No answer within our own limit, so asking again would only keep the reader waiting as long. */
+class TimeoutError extends ApiError {}
+
 export const isOffline = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 0;
 /** No answer of our own server, so the request may have been carried out. */
@@ -104,8 +107,9 @@ function failure(status: number, body: string): ApiError {
   );
 }
 
-const offline = () =>
-  new ApiError(0, "No connection to the server. Check your internet and try again.");
+const NO_CONNECTION = "No connection to the server. Check your internet and try again.";
+const offline = () => new ApiError(0, NO_CONNECTION);
+const unanswered = (error: unknown) => (error instanceof TimeoutError ? error : offline());
 
 /** An answer that breaks off, or isn't ours, says as little as none. */
 function dataOf<T>(body: string): T {
@@ -121,7 +125,7 @@ function dataOf<T>(body: string): T {
 async function send(url: string, options: RequestInit, timeout: number): Promise<Response> {
   const controller = new AbortController();
   const stop = () => controller.abort();
-  setTimeout(stop, timeout);
+  setTimeout(() => controller.abort(new TimeoutError(0, NO_CONNECTION)), timeout);
   options.signal?.addEventListener("abort", stop);
   if (options.signal?.aborted) {
     stop();
@@ -133,7 +137,7 @@ async function send(url: string, options: RequestInit, timeout: number): Promise
     if (options.signal?.aborted) {
       throw error;
     }
-    throw offline();
+    throw unanswered(error);
   }
   if (!response.ok) {
     throw failure(response.status, await response.text().catch(() => ""));
@@ -184,7 +188,7 @@ async function request<T>(
     return undefined as T;
   }
   const text = await response.text().catch((error: unknown) => {
-    throw options.signal?.aborted ? error : offline();
+    throw options.signal?.aborted ? error : unanswered(error);
   });
   return dataOf<T>(text);
 }
@@ -220,13 +224,16 @@ const get = <T>(url: string, signal?: AbortSignal) =>
 
 const READ_AGAIN_MS = [1000, 2000];
 
-/** Reads again after a lost connection, as often as the lists do. Only for what changes nothing. */
+/**
+ * Reads again when the connection was lost or the server had a problem, but not when it didn't answer
+ * in time. Only for what changes nothing.
+ */
 async function read<T>(url: string): Promise<T> {
   for (const wait of READ_AGAIN_MS) {
     try {
       return await get<T>(url);
     } catch (error) {
-      if (!isWorthRepeating(error)) {
+      if (error instanceof TimeoutError || !isWorthRepeating(error)) {
         throw error;
       }
     }

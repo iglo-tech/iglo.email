@@ -112,11 +112,11 @@ async function subjectsTo(address) {
 }
 
 // Waits until a mail with `subject` reached `address`. A send waits for the scheduler's next tick.
-async function arrived(address, subject, timeout) {
+async function arrived(address, subject) {
   await productTimer("the scheduler's tick", TICK_MS, () =>
     expect(async () => {
       expect(await subjectsTo(address)).toContain(subject);
-    }).toPass({ timeout }),
+    }).toPass(),
   );
 }
 
@@ -124,6 +124,22 @@ async function arrived(address, subject, timeout) {
 async function pastDueAndTwoTicks(dueAt) {
   const left = Math.max(0, Date.parse(dueAt) + 2 * TICK_MS - Date.now());
   await productTimer("a step's due time and two ticks", left, () => sleep(left));
+}
+
+const tomorrow = (tx) => ({ wait: "P1D", kind: "transactional", template_id: tx.id });
+/**
+ * Makes the step an enrollment of a paused sequence waits on due at once, and answers when that was.
+ * A step that falls due by itself would leave the pause before it only so much time.
+ */
+async function dueNow(page, seq, started) {
+  const [step] = seq.steps;
+  const steps = [{ ...step, wait: "PT0S" }];
+  await ok(page, `/api/sequences/${seq.id}`, "PUT", { ...seq, status: "paused", steps });
+  const moved = `/api/sequences/${seq.id}/steps/${step.id}/reschedule`;
+  expect(await ok(page, moved, "POST")).toEqual({ changed: 1 });
+  const { due_at: due } = await enrollment(page, started.id);
+  expect(Date.parse(due)).toBeLessThanOrEqual(Date.now());
+  return due;
 }
 
 test("re-entry: never stays out after a run, after_exit waits for the exit, always replaces", async ({
@@ -185,7 +201,7 @@ test("re-entry: never stays out after a run, after_exit waits for the exit, alwa
   expect(again.body.message).toBe(REENTRY_REFUSED);
 });
 
-test("a PT0S first step wakes the scheduler at once: the event's reader is mailed within one tick", async ({
+test("a PT0S first step wakes the scheduler at once: its mail doesn't wait for the tick", async ({
   page,
 }) => {
   const subject = unique("Instant subject");
@@ -195,12 +211,14 @@ test("a PT0S first step wakes the scheduler at once: the event's reader is maile
     trigger: { event: evt },
     steps: [{ wait: "PT0S", kind: "transactional", template_id: tx.id }],
   });
-  const email = `${unique("instant")}@example.com`;
-  const started = Date.now();
-  const rows = await fire(page, email, evt);
-  expect(rows.started).toHaveLength(1);
-  await arrived(email, subject, TICK_MS);
-  expect(Date.now() - started).toBeLessThan(TICK_MS + 5000);
+  // One after the other. Without the wake-up each mail waits for the next tick, 15 s after the one
+  // that sent the mail before. That is idle time, and no `productTimer` allows for it here: the test
+  // ends as a hang at the third at the latest, while a slow host only takes longer.
+  for (const place of ["first", "second", "third"]) {
+    const email = `${unique(place)}@example.com`;
+    expect((await fire(page, email, evt)).started).toHaveLength(1);
+    await expect.poll(() => subjectsTo(email)).toEqual([subject]);
+  }
 });
 
 test("a step's aggregates reach the mail: the sink gets the totals the subscriber's events add up to", async ({
@@ -240,7 +258,7 @@ test("a step's aggregates reach the mail: the sink gets the totals the subscribe
   const started = await fire(page, email, evt);
   expect(started.started).toHaveLength(1);
 
-  await arrived(email, subject, TICK_MS);
+  await arrived(email, subject);
   const [mail] = await mailFor(email);
   const body = mail.body.replaceAll(/=\r?\n/g, "");
   // Counted: 4 events; summed: 2 + 5 + 1 (the string adds nothing); distinct kinds: a, b, c.
@@ -276,21 +294,12 @@ test("a paused sequence sends nothing when a step falls due, and sends once it i
   const subject = unique("Paused subject");
   const tx = await template(page, subject);
   const evt = unique("evt");
-  // A wait long enough that the pause, a few API calls away, lands well before the step is due.
-  const seq = await sequence(page, {
-    trigger: { event: evt },
-    steps: [{ wait: "PT20S", kind: "transactional", template_id: tx.id }],
-  });
+  const seq = await sequence(page, { trigger: { event: evt }, steps: [tomorrow(tx)] });
   const who = await subscriber(page);
   const [started] = (await fire(page, who.email, evt)).started;
-  const due = (await enrollment(page, started.id)).due_at;
-  expect(due).toBeTruthy();
-
   await ok(page, `/api/sequences/${seq.id}/status`, "PUT", { status: "paused" });
-  // Had the pause come after the due time, the scheduler could have sent first; say so plainly.
-  expect(Date.parse(due) - Date.now(), "the pause landed before the step was due").toBeGreaterThan(
-    0,
-  );
+  const due = await dueNow(page, seq, started);
+
   await pastDueAndTwoTicks(due);
   expect(await subjectsTo(who.email)).toEqual([]);
   expect((await enrollment(page, started.id)).status).toBe("active");
@@ -306,13 +315,11 @@ test("archiving a sequence exits its running enrollments and refuses new ones; n
   const subject = unique("Archived subject");
   const tx = await template(page, subject);
   const evt = unique("evt");
-  const seq = await sequence(page, {
-    trigger: { event: evt },
-    steps: [{ wait: "PT5S", kind: "transactional", template_id: tx.id }],
-  });
+  const seq = await sequence(page, { trigger: { event: evt }, steps: [tomorrow(tx)] });
   const who = await subscriber(page);
   const [started] = (await fire(page, who.email, evt)).started;
-  const due = (await enrollment(page, started.id)).due_at;
+  await ok(page, `/api/sequences/${seq.id}/status`, "PUT", { status: "paused" });
+  const due = await dueNow(page, seq, started);
 
   await ok(page, `/api/sequences/${seq.id}/status`, "PUT", { status: "archived" });
   const exited = await enrollment(page, started.id);

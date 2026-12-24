@@ -9,6 +9,7 @@ import { root, withStacks } from "@/test/e2e/stack";
 import type { Stack } from "@/test/e2e/stack";
 import { admin } from "@/test/worked-example/harness";
 import { isLoopbackOnly, loopbackOnly, whyNoLoopbackOnly } from "@/test/loopback-only";
+import { whileProgress } from "@/test/progress";
 import { asBody } from "@/test/read-body";
 
 const results = resolve(root, "dist/e2e-results");
@@ -93,15 +94,18 @@ function serveMail(mailbox: Stack["mailbox"]) {
   });
 }
 
+/** The lines all runs have written. Each test writes one when it ends, so a run without any stands still. */
+let lines = 0;
 /** Copies a child's output line by line with a label, so parallel runs stay readable. */
 async function relay(stream: ReadableStream<Uint8Array>, label: string) {
   const decoder = new TextDecoder();
   let pending = "";
   for await (const chunk of stream) {
     pending += decoder.decode(chunk, { stream: true });
-    const lines = pending.split("\n");
-    pending = lines.pop() ?? "";
-    for (const line of lines) {
+    const whole = pending.split("\n");
+    pending = whole.pop() ?? "";
+    lines += whole.length;
+    for (const line of whole) {
       console.log(label ? `[${label}] ${line}` : line);
     }
   }
@@ -171,7 +175,12 @@ async function playwright(
     },
   );
   const [code] = await Promise.all([
-    child.exited,
+    whileProgress(child.exited, {
+      label: `The run of ${name}`,
+      progress: () => lines,
+      idleMs: 900_000,
+      cpuMs: 7_200_000,
+    }).finally(() => child.kill()),
     relay(child.stdout, label),
     relay(child.stderr, label),
   ]);

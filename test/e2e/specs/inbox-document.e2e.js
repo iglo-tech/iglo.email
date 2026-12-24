@@ -288,8 +288,8 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       expect(await (await page.request.get(url(uuid))).text()).toContain(HTML_PAGE);
       await page.goto("about:blank");
       const shown = await app(frame(uuid, "?images=1"));
+      await expect.poll(() => shown.outside).toContain("https://attacker.example/i.png");
       await settled(shown.page);
-      expect(shown.outside).toContain("https://attacker.example/i.png");
       expect(shown.outside.filter((item) => !item.endsWith(".png"))).toEqual([]);
       await context.close();
       await shown.context.close();

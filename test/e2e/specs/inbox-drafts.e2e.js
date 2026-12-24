@@ -4,6 +4,7 @@ import {
   addRecipient,
   broken,
   composer,
+  dropRequestLimits,
   expect,
   hold,
   oneFile,
@@ -14,6 +15,7 @@ import {
   row,
   saved,
   startMessage,
+  stopClock,
   test,
   withMethod,
 } from "../inbox-helpers.js";
@@ -73,45 +75,74 @@ test("a draft that doesn't open says so after three tries, and at once when it i
   expect(asked).toBe(4);
 });
 
+test.describe("a server that never answers", () => {
+  test.use({ requestLimit: "on" });
+
+  test("keeps a draft from opening for 30 s, once", async ({ page }) => {
+    await page.clock.install();
+    const panel = await startMessage(page, "Silent server");
+    await page.clock.runFor(1200);
+    await saved(panel);
+    await openInbox(page, "/acme/drafts");
+    await expect(row(page, "Silent server")).toBeVisible();
+    const reading = await hold(page, "**/drafts/*", withMethod("GET"));
+    let asked = 0;
+    page.on("request", (request) => {
+      asked += request.method() === "GET" && /\/drafts\/[^/]+$/.test(request.url()) ? 1 : 0;
+    });
+    await row(page, "Silent server").getByRole("link").click();
+    await reading.isAsked;
+    await stopClock(page);
+    await expect(page.getByText("The draft didn't open")).toBeVisible();
+    await page.clock.runFor(10_000);
+    expect(asked).toBe(1);
+    await expect(page.getByText("The draft didn't open")).toBeVisible();
+    reading.release();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Hello");
+  });
+});
+
 for (const [what, method, isStored] of [
   ["the first save is lost on its way", "POST", false],
   ["the answer to the first save is lost", "POST", true],
   ["a later save is lost on its way", "PUT", false],
   ["the answer to a later save is lost", "PUT", true],
 ]) {
-  test(`${what}: the app is back from "Offline" within 10 s, with one whole draft`, async ({
-    page,
-    server,
-  }) => {
-    await page.clock.install();
-    const panel = await startMessage(page, "Network changed");
-    const state = panel.getByTestId("save-state");
-    let lost = 0;
-    await page.route(/\/drafts(\/[^/]+)?$/, async (route) => {
-      if (route.request().method() !== method || lost > 0) {
-        return route.fallback();
+  for (const more of ["", " and the rest"]) {
+    const by = more ? "with what was typed since" : "with nothing typed since";
+    test(`${what}: the app saves again within 10 s, ${by}`, async ({ page, server }) => {
+      await page.clock.install();
+      await dropRequestLimits(page);
+      const panel = await startMessage(page, "Network changed", undefined, () => stopClock(page));
+      const state = panel.getByTestId("save-state");
+      if (method === "PUT") {
+        await page.clock.runFor(1200);
+        await saved(panel);
       }
-      lost += 1;
-      if (isStored) {
-        await route.fetch();
-      }
-      return route.abort("connectionreset");
-    });
-    if (method === "PUT") {
-      await page.clock.runFor(1200);
-      await saved(panel);
+      let lost = 0;
+      await page.route(/\/drafts(\/[^/]+)?$/, async (route) => {
+        if (route.request().method() !== method || lost > 0) {
+          return route.fallback();
+        }
+        lost += 1;
+        if (isStored) {
+          await route.fetch();
+        }
+        return route.abort("connectionreset");
+      });
       await page.keyboard.type(", more");
-    }
-    await page.clock.runFor(1200);
-    await expect(state).toHaveText("Offline. Kept on this device");
-    await page.keyboard.type(" and the rest");
-    await page.clock.runFor(10_000);
-    await expect(state).toHaveText("Draft saved");
-    const kept = await outbound(server, "Network changed");
-    const text = method === "PUT" ? "Hello Ida, more and the rest" : "Hello Ida and the rest";
-    expect(kept).toMatchObject([{ status: "draft", html: expect.stringContaining(text) }]);
-    expect(lost).toBe(1);
-  });
+      await page.clock.runFor(1200);
+      await expect(state).toHaveText("Offline. Kept on this device");
+      await page.keyboard.type(more);
+      await page.clock.runFor(10_000);
+      await expect(state).toHaveText("Draft saved");
+      expect(await outbound(server, "Network changed")).toMatchObject([
+        { status: "draft", html: expect.stringContaining(`Hello Ida, more${more}`) },
+      ]);
+      expect(lost).toBe(1);
+    });
+  }
 }
 
 test("a list that was still loading shows the draft saved meanwhile", async ({ page }) => {

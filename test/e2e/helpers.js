@@ -3,7 +3,8 @@
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { expect } from "@playwright/test";
-import { noteLostNetwork, test as base } from "./watch.js";
+import { watchProgress } from "../progress.ts";
+import { noteLostNetwork, pids, test as base } from "./watch.js";
 
 export { totp } from "./totp.ts";
 
@@ -389,21 +390,27 @@ export async function mailCounts(addresses) {
   );
 }
 
-// Counts per address once they have held still for `settle` ms of real time. Nothing is
-// signalled when a send finishes, so a quiet window is the only evidence that no more are coming.
+// Counts per address once they have held still while the servers were idle for `settle` ms. Nothing is
+// signalled when a send finishes, so a quiet window is the only evidence that no more are coming; time
+// in which a server still computes or waits for a CPU is not quiet.
 export async function settledMail(addresses, { settle = 1500 } = {}) {
   let counts = await mailCounts(addresses);
-  let stillSince = Date.now();
-  while (Date.now() - stillSince < settle) {
+  let isQuiet = false;
+  const stop = watchProgress({
+    label: "The mail",
+    pids,
+    progress: () => counts.join(),
+    idleMs: settle,
+    cpuMs: Infinity,
+    onStall: () => (isQuiet = true),
+  });
+  while (!isQuiet) {
     await new Promise((resolve) => {
-      setTimeout(resolve, 100);
+      setTimeout(resolve, 200);
     });
-    const next = await mailCounts(addresses);
-    if (next.some((count, i) => count !== counts[i])) {
-      counts = next;
-      stillSince = Date.now();
-    }
+    counts = await mailCounts(addresses);
   }
+  stop();
   return counts;
 }
 

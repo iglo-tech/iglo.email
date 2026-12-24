@@ -4,21 +4,23 @@ import { test as base } from "@playwright/test";
 import { watchProgress } from "../progress.ts";
 
 /** The servers of the stack, which test/e2e/run.ts has started; the others are ours. */
-const pids = () => (process.env.E2E_PIDS ?? "").split(",").filter(Boolean).map(Number);
+export const pids = () => (process.env.E2E_PIDS ?? "").split(",").filter(Boolean).map(Number);
 
 /** The timer each test waits for at this moment, if it is one of the product's. */
 const timers = new WeakMap();
 
 /**
- * Waits in `work` for a timer of the product that takes `ms`. Standing still is no hang until those are
- * over; from then on, and once `work` is done, the test may be idle as long as any other.
+ * Waits in `work` for a timer of the product that takes `ms`. Until those are over, standing still
+ * doesn't count as idle time. CPU time counts all the while, so a page that spins is still found.
  */
 export async function productTimer(name, ms, work) {
   const info = test.info();
   timers.set(info, { name, ms, until: performance.now() + ms });
-  const result = await work();
-  timers.delete(info);
-  return result;
+  try {
+    return await work();
+  } finally {
+    timers.delete(info);
+  }
 }
 
 /** How many parts each test has finished, and the one it is in. */
@@ -50,16 +52,14 @@ export const test = base.extend({
         idleMs,
         cpuMs,
         pids,
+        resting: () => (timers.get(info)?.until ?? 0) > performance.now(),
         progress: () => {
-          const timer = timers.get(info);
-          const left = timer ? Math.ceil(timer.until - performance.now()) : 0;
-          const waiting = left > 0 ? left : (timer?.name ?? "");
           const done = parts.get(info)?.done;
-          return done ? `${done} parts done${waiting && `, ${waiting}`}` : waiting;
+          return done ? `${done} parts done` : "";
         },
         describe: () =>
           [
-            timers.has(info) && `${timers.get(info).ms} ms were expected`,
+            timers.has(info) && `${timers.get(info).name}: ${timers.get(info).ms} ms were expected`,
             parts.get(info)?.name && `in ${parts.get(info).name}`,
           ]
             .filter(Boolean)
