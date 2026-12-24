@@ -5,7 +5,7 @@
 // Three projects run in this process on a test clock, and the sink keeps its answer back: at the cut
 // one send has started, exactly, however slow the host. A copy of the data directory made between
 // two turns of the event loop is what a crash at that moment leaves.
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,11 +53,32 @@ async function statuses(call: Call) {
       .sort();
 }
 
-async function scenario() {
+/** What is open, closed also when a wait gives up: then the clock runs, so what hangs is cut. */
+const cleanups: Array<() => Promise<void> | void> = [];
+const clock = new TestClock();
+afterEach(async () => {
+  const running = setInterval(() => clock.advance(60_000), 100);
+  try {
+    for (const close of cleanups.splice(0)) {
+      await close();
+    }
+  } finally {
+    clearInterval(running);
+  }
+});
+
+/**
+ * Three projects with due rows, stopped while one message is accepted and not answered and the
+ * horizon is claimed. `crash` copies the data directory at that moment; `accepted` gives the answer.
+ */
+async function stoppedAtHorizon() {
   let holding = true;
   const sink = await startSink({ hold: () => holding });
-  const clock = new TestClock();
   const root = mkdtempSync(join(tmpdir(), "iglo-horizon-"));
+  cleanups.unshift(
+    () => sink.close(),
+    () => rmSync(root, { recursive: true, force: true }),
+  );
   const [stopped, crashed] = [join(root, "stopped"), join(root, "crashed")];
   const until = (label: string, done: () => boolean | Promise<boolean>) =>
     untilProgress(
@@ -68,113 +89,141 @@ async function scenario() {
       },
       { label },
     );
-  const open = (dataDir: string) => openLifecycle(clock, { dataDir });
+  const open = async (dataDir: string) => {
+    const f = await openLifecycle(clock, { dataDir });
+    cleanups.unshift(() => f.close(true));
+    return f;
+  };
   /** Reopens a data directory, sends the rest unpaced and returns what recovery found. */
   const recover = async (dataDir: string) => {
     const f = await open(dataDir);
-    try {
-      const call = await connect(f.port, f.admin);
-      const found = await statuses(call);
-      const instance = await instanceClient(`http://${PRIMARY}:${f.port}`, f.admin);
-      await instance.put("messaging.max_send_rate", 0);
-      let now = found;
-      await until("the rest to be sent", async () => {
-        clock.advance(1000);
-        now = await statuses(call);
-        return now("queued").length + now("sending").length === 0;
-      });
-      return { found, final: now };
-    } finally {
-      await f.close(true);
-    }
-  };
-  try {
-    const f = await open(stopped);
-    const names = ["p01", "p02"];
-    for (const [i, slug] of names.entries()) {
-      await createProject(f, { slug, name: slug, hostname: hosts[i + 1]! });
-    }
-    const instance = await instanceClient(`http://${PRIMARY}:${f.port}`, f.admin);
-    await instance.useSink(sink.port);
-    await instance.put("messaging.max_send_rate", 1);
     const call = await connect(f.port, f.admin);
-    for (const p of hosts.keys()) {
-      const list = await call<{ id: number }>(p, "/api/lists", {
-        name: "news",
-        type: "public",
-        optin: "single",
-      });
-      const emails = Array.from({ length: ROWS }, (_, i) => `reader-${p}-${i}@example.test`);
-      for (const email of emails) {
-        await call(p, "/api/subscribers", {
-          email,
-          name: "Reader",
-          lists: [list.id],
-          preconfirm_subscriptions: true,
-        });
-      }
-      const templates = await call<Array<{ id: number; type: string }>>(p, "/api/templates");
-      await call(p, "/api/tx", {
-        subscriber_emails: emails,
-        template_id: templates.find((item) => item.type === "tx")?.id,
-        kind: "marketing",
-        list_id: list.id,
-        async: true,
+    const found = await statuses(call);
+    const instance = await instanceClient(`http://${PRIMARY}:${f.port}`, f.admin);
+    await instance.put("messaging.max_send_rate", 0);
+    // The loops look again after a second. Then the time stands still, so no message runs out of it.
+    clock.advance(1000);
+    let now = found;
+    await until("the rest to be sent", async () => {
+      now = await statuses(call);
+      return now("queued").length + now("sending").length === 0;
+    });
+    await whileProgress(f.close(true), { label: "the stop after the rest" });
+    return { found, final: now };
+  };
+  const f = await open(stopped);
+  const names = ["p01", "p02"];
+  for (const [i, slug] of names.entries()) {
+    await createProject(f, { slug, name: slug, hostname: hosts[i + 1]! });
+  }
+  const instance = await instanceClient(`http://${PRIMARY}:${f.port}`, f.admin);
+  await instance.useSink(sink.port);
+  await instance.put("messaging.max_send_rate", 1);
+  const call = await connect(f.port, f.admin);
+  for (const p of hosts.keys()) {
+    const list = await call<{ id: number }>(p, "/api/lists", {
+      name: "news",
+      type: "public",
+      optin: "single",
+    });
+    const emails = Array.from({ length: ROWS }, (_, i) => `reader-${p}-${i}@example.test`);
+    for (const email of emails) {
+      await call(p, "/api/subscribers", {
+        email,
+        name: "Reader",
+        lists: [list.id],
+        preconfirm_subscriptions: true,
       });
     }
-    const claimed = async () => (await statuses(call))("sending").length;
-    await until("the horizon to fill", async () => (await claimed()) >= HORIZON_SLOTS);
-    // The one second to the first start. Its slot is granted again.
-    clock.advance(1000);
-    await until(
-      "a message without its answer",
-      async () => sink.heldOpen() > 0 && (await claimed()) >= HORIZON_SLOTS + 1,
-    );
-    cpSync(stopped, crashed, { recursive: true });
-    // The orderly stop hands the two slots back and waits for the message in flight, just short of
-    // its 5 s: the answer comes in time, and the row says sent.
-    const closing = f.close(true);
-    clock.advance(4900);
-    await until("the stop to wait for the answer", async () => {
-      await Bun.sleep(250);
-      return true;
+    const templates = await call<Array<{ id: number; type: string }>>(p, "/api/templates");
+    await call(p, "/api/tx", {
+      subscriber_emails: emails,
+      template_id: templates.find((item) => item.type === "tx")?.id,
+      kind: "marketing",
+      list_id: list.id,
+      async: true,
     });
-    holding = false;
-    const [accepted] = sink.release().map((message) => message.to[0] ?? "");
-    await whileProgress(closing, { label: "the orderly stop" });
-    expect(f.failures).toEqual([]);
-
-    const all = hosts.flatMap((_, p) =>
-      Array.from({ length: ROWS }, (_unused, i) => `reader-${p}-${i}@example.test`),
-    );
-    const orderly = await recover(stopped);
-    expect(orderly.found("unknown")).toEqual([]);
-    expect(orderly.found("sent")).toEqual([accepted!]);
-    expect(orderly.final("sent")).toEqual(all);
-    expect(sink.messages.map((m) => m.to[0] ?? "").sort()).toEqual(all);
-
-    const received = sink.messages.length;
-    const crash = await recover(crashed);
-    const unknown = crash.found("unknown");
-    expect(unknown).toContain(accepted!);
-    expect(unknown).toHaveLength(HORIZON_SLOTS + 1);
-    expect(crash.final("unknown")).toEqual(unknown);
-    const rest = all.filter((email) => !unknown.includes(email));
-    expect(crash.final("sent")).toEqual(rest);
-    expect(
-      sink.messages
-        .slice(received)
-        .map((m) => m.to[0] ?? "")
-        .sort(),
-    ).toEqual(rest);
-  } finally {
-    await sink.close();
-    rmSync(root, { recursive: true, force: true });
   }
+  const claimed = async () => (await statuses(call))("sending").length;
+  await until("the horizon to fill", async () => (await claimed()) >= HORIZON_SLOTS);
+  // The one second to the first start. Its slot is granted again.
+  clock.advance(1000);
+  await until(
+    "a message without its answer",
+    async () => sink.heldOpen() > 0 && (await claimed()) >= HORIZON_SLOTS + 1,
+  );
+  cpSync(stopped, crashed, { recursive: true });
+  const answer = () => {
+    holding = false;
+    return sink.release().map((message) => message.to[0] ?? "");
+  };
+  return { f, sink, answer, recover, stopped, crashed };
 }
 
+const all = hosts.flatMap((_, p) =>
+  Array.from({ length: ROWS }, (_unused, i) => `reader-${p}-${i}@example.test`),
+);
+/** Turns of the event loop in which a stop that does not wait would show. */
+const settle = () => Bun.sleep(250);
+const receivedBy = (messages: ReadonlyArray<{ to: Array<string> }>) =>
+  messages.map((m) => m.to[0] ?? "").sort();
+
 test(
-  "a crash leaves the horizon's slots and the message in flight unknown, and an orderly stop none",
-  () => whileProgress(scenario(), { label: "the scenario", idleMs: 60_000, cpuMs: 300_000 }),
+  "a crash leaves the horizon's slots and the message in flight unknown, and nothing else",
+  async () => {
+    const { f, sink, answer, recover, crashed } = await stoppedAtHorizon();
+    const accepted = answer();
+    expect(accepted).toHaveLength(1);
+    // The copy is the crash. The original is out of the way before it sends more.
+    await whileProgress(f.close(true), { label: "the original's stop" });
+    expect(receivedBy(sink.messages)).toEqual(accepted);
+    const { found, final } = await recover(crashed);
+    const unknown = found("unknown");
+    expect(unknown).toContain(accepted[0]!);
+    expect(unknown).toHaveLength(HORIZON_SLOTS + 1);
+    expect(final("unknown")).toEqual(unknown);
+    const rest = all.filter((email) => !unknown.includes(email));
+    expect(final("sent")).toEqual(rest);
+    expect(receivedBy(sink.messages)).toEqual([...accepted, ...rest].sort());
+  },
+  LAST_RESORT_MS,
+);
+
+test(
+  "an orderly stop hands the horizon's slots back and waits 5 s for the message in flight",
+  async () => {
+    const { f, sink, answer, recover, stopped } = await stoppedAtHorizon();
+    const closing = f.close(true);
+    clock.advance(4900);
+    await settle();
+    const accepted = answer();
+    await whileProgress(closing, { label: "the orderly stop" });
+    expect(f.failures).toEqual([]);
+    const { found, final } = await recover(stopped);
+    expect(found("unknown")).toEqual([]);
+    expect(found("sent")).toEqual(accepted);
+    expect(final("sent")).toEqual(all);
+    expect(receivedBy(sink.messages)).toEqual(all);
+  },
+  LAST_RESORT_MS,
+);
+
+test(
+  "a message accepted without an answer when an orderly stop cuts it is never sent again",
+  async () => {
+    const { f, sink, answer, recover, stopped } = await stoppedAtHorizon();
+    const closing = f.close(true);
+    clock.advance(4900);
+    await settle();
+    clock.advance(200);
+    await whileProgress(closing, { label: "the stop that cuts a message" });
+    const accepted = answer();
+    expect(accepted).toHaveLength(1);
+    const { found, final } = await recover(stopped);
+    expect(found("unknown")).toEqual(accepted);
+    expect(final("unknown")).toEqual(accepted);
+    expect(final("sent")).toEqual(all.filter((email) => email !== accepted[0]));
+    expect(receivedBy(sink.messages)).toEqual(all);
+  },
   LAST_RESORT_MS,
 );
