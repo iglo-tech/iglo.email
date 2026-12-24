@@ -1,7 +1,7 @@
 // Memory in swap, for the tests of the memory limits of child processes.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { untilProgress, whileProgress } from "@/test/progress";
+import { childrenOf, untilProgress, whileProgress } from "@/test/progress";
 
 /** A field of a /proc file, in MiB. */
 const field = (text: string, name: string) =>
@@ -89,17 +89,30 @@ export async function swappedChild<T>(
       while (!existsSync(${JSON.stringify(go)})) await Bun.sleep(5);
       console.log(${JSON.stringify(options.output)});`;
     let ended = false;
+    const before = new Set(childrenOf(process.pid));
     const answer = run([process.execPath, "-e", code], limit * 1024 * 1024).finally(() => {
       ended = true;
     });
-    await untilProgress(() => ended || existsSync(taken), { label: `memory of the ${name} child` });
-    // The limited child is left as it is: only the limit ends it, and without one it hangs.
-    if (name === "free") {
-      writeFileSync(go, "");
+    try {
+      await untilProgress(() => ended || existsSync(taken), {
+        label: `memory of the ${name} child`,
+      });
+      // The limited child is left as it is: only the limit ends it, and without one it hangs.
+      if (name === "free") {
+        writeFileSync(go, "");
+      }
+      const result = await whileProgress(answer, { label: `the ${name} child` });
+      expectSwapped(peaks, options.limit);
+      return result;
+    } finally {
+      // A child that no limit ended is not left behind with its memory. `run` waits for its end.
+      if (!ended) {
+        for (const pid of childrenOf(process.pid).filter((child) => !before.has(child))) {
+          process.kill(pid, "SIGKILL");
+        }
+        await answer.catch(() => {});
+      }
     }
-    const result = await whileProgress(answer, { label: `the ${name} child` });
-    expectSwapped(peaks, options.limit);
-    return result;
   };
   return {
     unlimited: await held("free", 8 * options.size),

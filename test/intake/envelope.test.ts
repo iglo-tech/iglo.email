@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
@@ -13,7 +13,11 @@ import {
   unknown,
   shuffle,
 } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { readJson } from "@/test/read-body";
+
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const kept = "/api/instance/inbox/kept";
@@ -217,124 +221,120 @@ for (let seed = 1; seed <= 12; seed++) {
     ],
     Math.imul(seed, 2_654_435_761),
   );
-  test(
-    "intake safety seed " + seed + " — " + order.join(", "),
-    async () => {
-      const root = f.live.dataDir;
-      const instance = join(root, "instance-before");
-      const project = join(root, "project-before");
-      const both = seed % 2 === 0;
-      const rolledBack = seed % 3 === 0 ? "alpha" : "main";
-      const snapshot = f.project(rolledBack);
-      snapshot.db.run("VACUUM INTO ?", [project]);
-      snapshot.db.close();
-      const alpha = f.project("alpha");
-      placeRestoreHold(alpha.db, f.clock.now().toISOString());
-      alpha.db.close();
-      await f.set("enabled", true);
-      const db = f.instanceDb();
-      db.run("VACUUM INTO ?", [instance]);
-      db.close();
-      const put = () => f.s3.put("notice", original, 80);
-      const release = () => {
-        const store = f.project("alpha");
-        const hold = holdRecord(store.db);
-        if (hold && !hold.releasedAt) {
-          releaseRestoreHold(store.db, hold, f.clock.now().toISOString());
-        }
-        store.db.close();
-      };
-      let signed = false;
-      let allowed = new Set<string>();
-      const removals: Array<{ main: number; alpha: number; both: boolean }> = [];
-      f.s3.onDelete = () => {
-        removals.push({
-          main: copies("main").length,
-          alpha: copies("alpha").length,
-          both: !signed || both,
-        });
-      };
-      // Keep failed deletes retryable while injecting further restores.
-      f.s3.errors.set(remove, "AccessDenied");
-      if (seed % 4 !== 0) {
-        put();
-        f.clock.advance(6 * minute);
-        await f.wait(() => waiting("Retrying"));
-        expect(copies("main")).toHaveLength(1);
+  test("intake safety seed " + seed + " — " + order.join(", "), async () => {
+    const root = f.live.dataDir;
+    const instance = join(root, "instance-before");
+    const project = join(root, "project-before");
+    const both = seed % 2 === 0;
+    const rolledBack = seed % 3 === 0 ? "alpha" : "main";
+    const snapshot = f.project(rolledBack);
+    snapshot.db.run("VACUUM INTO ?", [project]);
+    snapshot.db.close();
+    const alpha = f.project("alpha");
+    placeRestoreHold(alpha.db, f.clock.now().toISOString());
+    alpha.db.close();
+    await f.set("enabled", true);
+    const db = f.instanceDb();
+    db.run("VACUUM INTO ?", [instance]);
+    db.close();
+    const put = () => f.s3.put("notice", original, 80);
+    const release = () => {
+      const store = f.project("alpha");
+      const hold = holdRecord(store.db);
+      if (hold && !hold.releasedAt) {
+        releaseRestoreHold(store.db, hold, f.clock.now().toISOString());
       }
-      const sign = async () => {
-        expect(await f.notify("notice", both ? [team, other] : [team], rejection)).toBe(200);
-        signed = true;
-        allowed = new Set(copies("alpha").map((m) => m.uuid));
-      };
-      const check = () => {
-        const main = copies("main");
-        const peer = copies("alpha");
-        expect(main.length).toBeLessThanOrEqual(1);
-        expect(peer.length).toBeLessThanOrEqual(1);
-        if (signed && !both) {
-          expect(peer.every((m) => allowed.has(m.uuid))).toBe(true);
-        }
-      };
-      for (const action of order) {
-        switch (action) {
-          case "notice":
-            await sign();
-            break;
-          case "sweep":
-            f.clock.advance(80 * minute);
-            break;
-          case "missing":
-            f.s3.objects.delete(prefix + "notice");
-            break;
-          case "return":
-            put();
-            break;
-          case "release":
-            await f.restart(release);
-            break;
-          case "restart":
-            await f.restart();
-            break;
-          case "restore instance":
-            await f.restart(() => {
-              copyFileSync(instance, join(root, INSTANCE_DATABASE));
-              signed = false;
-            });
-            break;
-          case "restore project":
-            await f.restart(() =>
-              copyFileSync(project, join(projectDirectory(root, rolledBack), PROJECT_DATABASE)),
-            );
-            break;
-          case "repair":
-            expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
-            break;
-          case "expiry":
-            await f.set("s3_keep_days", 0);
-            break;
-        }
-        await keptCount();
-        check();
-      }
+      store.db.close();
+    };
+    let signed = false;
+    let allowed = new Set<string>();
+    const removals: Array<{ main: number; alpha: number; both: boolean }> = [];
+    f.s3.onDelete = () => {
+      removals.push({
+        main: copies("main").length,
+        alpha: copies("alpha").length,
+        both: !signed || both,
+      });
+    };
+    // Keep failed deletes retryable while injecting further restores.
+    f.s3.errors.set(remove, "AccessDenied");
+    if (seed % 4 !== 0) {
       put();
-      if (!signed) {
-        await sign();
+      f.clock.advance(6 * minute);
+      await f.wait(() => waiting("Retrying"));
+      expect(copies("main")).toHaveLength(1);
+    }
+    const sign = async () => {
+      expect(await f.notify("notice", both ? [team, other] : [team], rejection)).toBe(200);
+      signed = true;
+      allowed = new Set(copies("alpha").map((m) => m.uuid));
+    };
+    const check = () => {
+      const main = copies("main");
+      const peer = copies("alpha");
+      expect(main.length).toBeLessThanOrEqual(1);
+      expect(peer.length).toBeLessThanOrEqual(1);
+      if (signed && !both) {
+        expect(peer.every((m) => allowed.has(m.uuid))).toBe(true);
       }
-      await f.restart(release);
-      f.s3.errors.clear();
-      await f.set("s3_keep_days", 0);
-      f.clock.advance(80 * minute);
-      await f.wait(() => !f.s3.has("notice"));
+    };
+    for (const action of order) {
+      switch (action) {
+        case "notice":
+          await sign();
+          break;
+        case "sweep":
+          f.clock.advance(80 * minute);
+          break;
+        case "missing":
+          f.s3.objects.delete(prefix + "notice");
+          break;
+        case "return":
+          put();
+          break;
+        case "release":
+          await f.restart(release);
+          break;
+        case "restart":
+          await f.restart();
+          break;
+        case "restore instance":
+          await f.restart(() => {
+            copyFileSync(instance, join(root, INSTANCE_DATABASE));
+            signed = false;
+          });
+          break;
+        case "restore project":
+          await f.restart(() =>
+            copyFileSync(project, join(projectDirectory(root, rolledBack), PROJECT_DATABASE)),
+          );
+          break;
+        case "repair":
+          expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+          break;
+        case "expiry":
+          await f.set("s3_keep_days", 0);
+          break;
+      }
+      await keptCount();
       check();
-      expect(removals.length).toBeGreaterThan(0);
-      for (const attempt of removals) {
-        expect(attempt.main).toBe(1);
-        if (attempt.both) {
-          expect(attempt.alpha).toBe(1);
-        }
+    }
+    put();
+    if (!signed) {
+      await sign();
+    }
+    await f.restart(release);
+    f.s3.errors.clear();
+    await f.set("s3_keep_days", 0);
+    f.clock.advance(80 * minute);
+    await f.wait(() => !f.s3.has("notice"));
+    check();
+    expect(removals.length).toBeGreaterThan(0);
+    for (const attempt of removals) {
+      expect(attempt.main).toBe(1);
+      if (attempt.both) {
+        expect(attempt.alpha).toBe(1);
       }
-    },
-    30_000,
-  );
+    }
+  });
 }

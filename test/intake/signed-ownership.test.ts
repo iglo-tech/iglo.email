@@ -1,11 +1,15 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import type { WaitingMessage } from "@/inbox/types";
 import { placeRestoreHold } from "@/settings/hold";
 import { fixture, message, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { api, request, sessionHeaders } from "@/test/projects/fixture";
 import { deleteProject, projectSession } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
+
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const alias = "alias@example.com";

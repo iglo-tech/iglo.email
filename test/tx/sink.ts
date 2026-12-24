@@ -32,15 +32,9 @@ export async function startSink(
   const messages: Array<Captured> = [];
   const sockets = new Set<Socket>();
   const held: Array<{ message: Captured; socket: Socket }> = [];
-  let cutShort = 0;
   const server = createServer((socket) => {
     sockets.add(socket);
-    // Between two messages, or after QUIT: nothing is lost when the connection ends here.
-    let idle = false;
-    socket.on("close", () => {
-      sockets.delete(socket);
-      cutShort += idle ? 0 : 1;
-    });
+    socket.on("close", () => sockets.delete(socket));
     socket.setEncoding("latin1");
     let buffer = "";
     let data: Array<string> | null = null;
@@ -52,7 +46,6 @@ export async function startSink(
         setTimeout(() => socket.resume(), options.pauseMs);
       }
       buffer += chunk;
-      idle = false;
       let at: number;
       while ((at = buffer.indexOf("\r\n")) >= 0) {
         const line = buffer.slice(0, at);
@@ -71,7 +64,6 @@ export async function startSink(
                 socket.destroy();
               } else {
                 socket.write(`${reply}\r\n`);
-                idle = true;
               }
             }
             current = { from: "", to: [], data: "" };
@@ -103,10 +95,11 @@ export async function startSink(
         } else if (verb === "DATA") {
           data = [];
           socket.write("354 go\r\n");
-        } else if (verb === "RSET" || verb === "NOOP") {
+        } else if (verb === "RSET") {
+          socket.write("250 ok\r\n");
+        } else if (verb === "NOOP") {
           socket.write("250 ok\r\n");
         } else if (verb === "QUIT") {
-          idle = true;
           socket.end("221 bye\r\n");
         } else {
           socket.write("502 unsupported\r\n");
@@ -127,8 +120,6 @@ export async function startSink(
     messages,
     /** Connections still open. */
     open: () => sockets.size,
-    /** Connections that ended in the middle of a message, or before the first one. */
-    cutShort: () => cutShort,
     /** Held messages whose connection is still open: none was cut. */
     heldOpen: () => held.filter((entry) => sockets.has(entry.socket)).length,
     /**

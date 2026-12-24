@@ -23,7 +23,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LAST_RESORT_MS, processTree, whileProgress } from "@/test/progress";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
 
 const repository = resolve(import.meta.dir, "..");
 /**
@@ -136,6 +136,8 @@ function start(checkout: string, args: ReadonlyArray<string>) {
     env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
     stdout: "pipe",
     stderr: "pipe",
+    // A group of its own: what the run leaves behind is reached by it, also once the run has ended.
+    detached: true,
   });
   return (async () => {
     let output = "";
@@ -146,19 +148,22 @@ function start(checkout: string, args: ReadonlyArray<string>) {
       }
     };
     const ended = Promise.all([child.exited, read(child.stdout), read(child.stderr)]);
-    const failure = await whileProgress(ended, {
-      label: "The run",
-      progress: () => output.length,
-      cpuMs: BUILD_CPU_MS,
-    }).then(() => "", String);
-    if (failure) {
-      Bun.spawnSync(["kill", "-KILL", ...processTree(child.pid).map(String)], { stderr: "ignore" });
+    try {
+      await whileProgress(ended, {
+        label: "The run",
+        // A line that is only repeated is no progress.
+        progress: () => new Set(output.split("\n")).size,
+        cpuMs: BUILD_CPU_MS,
+      });
+    } catch (error) {
+      // The group exists as long as one of its processes holds the output open.
+      process.kill(-child.pid, "SIGKILL");
       await ended;
+      throw new Error(`${String(error)}\n${output}`, { cause: error });
     }
-    const code = await child.exited;
     return {
-      code,
-      output: [output, failure].join("\n"),
+      code: await child.exited,
+      output,
       builds: new Set(output.match(/BUILD \d+:\d+/g)),
     };
   })();
@@ -257,7 +262,8 @@ test("a builder holds the lock while it lives, and a killed one releases it", as
   );
   try {
     const reader = held.stdout.getReader();
-    expect(new TextDecoder().decode((await reader.read()).value)).toContain("held");
+    const taken = await whileProgress(reader.read(), { label: "the lock's holder" });
+    expect(new TextDecoder().decode(taken.value)).toContain("held");
     let finished = false;
     const run = start(checkout, ["test/short"]).finally(() => {
       finished = true;
@@ -302,6 +308,7 @@ test("a template reference changed alone is rewritten by the next run", async ()
   expect(second.builds).not.toEqual(first.builds);
   // Up to date again: a third run builds nothing.
   const third = await start(checkout, ["test/short"]);
+  expect({ code: third.code, output: third.output }).toMatchObject({ code: 0 });
   expect(third.builds).toEqual(second.builds);
 });
 
@@ -336,7 +343,10 @@ test("release:package lists the licenses the build embedded, not files earlier b
     [process.execPath, "scripts/release.ts", "package", "dist/iglo.email", "dist/release"],
     { cwd: checkout, env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe" },
   );
-  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  const [code, stderr] = await whileProgress(
+    Promise.all([child.exited, new Response(child.stderr).text()]),
+    { label: "release:package" },
+  ).finally(() => child.kill("SIGKILL"));
   expect(code, stderr).toBe(0);
   const notices = readFileSync(join(checkout, "dist/release/THIRD-PARTY-NOTICES.txt"), "utf-8");
   expect(notices).not.toContain("left-behind@0.0.1");

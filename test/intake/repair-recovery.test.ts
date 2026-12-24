@@ -1,10 +1,14 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
 import { fixture, minute, message, team, unknown, unrouted } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { readJson } from "@/test/read-body";
+
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const kept = "/api/instance/inbox/kept";
@@ -107,29 +111,25 @@ function watchDelete(slug: string) {
 }
 
 for (const path of ["expiry", "zero retention", "discard", "startup sweep"]) {
-  test(
-    path + " cannot delete a failed repair with a replay key but no raw file",
-    async () => {
-      await start(path === "expiry" || path === "zero retention");
-      await removeRaw();
-      await failRepair("main");
-      const check = watchDelete("main");
-      if (path === "expiry") {
-        f.clock.advance(expiry);
-      } else if (path === "zero retention") {
-        await f.set("s3_keep_days", 0);
-      } else if (path === "discard") {
-        expect(await f.notify("notice", [team, unknown])).toBe(200);
-        await f.wait(async () => (await f.list()).length === 1);
-        expect((await f.call("DELETE", unrouted + "/" + (await f.list())[0]!.id)).status).toBe(204);
-      } else {
-        await f.restart(() => f.clock.advance(expiry));
-        await f.wait(() => f.s3.calls.includes("list"));
-      }
-      await check();
-    },
-    30_000,
-  );
+  test(path + " cannot delete a failed repair with a replay key but no raw file", async () => {
+    await start(path === "expiry" || path === "zero retention");
+    await removeRaw();
+    await failRepair("main");
+    const check = watchDelete("main");
+    if (path === "expiry") {
+      f.clock.advance(expiry);
+    } else if (path === "zero retention") {
+      await f.set("s3_keep_days", 0);
+    } else if (path === "discard") {
+      expect(await f.notify("notice", [team, unknown])).toBe(200);
+      await f.wait(async () => (await f.list()).length === 1);
+      expect((await f.call("DELETE", unrouted + "/" + (await f.list())[0]!.id)).status).toBe(204);
+    } else {
+      await f.restart(() => f.clock.advance(expiry));
+      await f.wait(() => f.s3.calls.includes("list"));
+    }
+    await check();
+  });
 }
 
 const boxes = (slug: string) => "/api/instance/inbox/projects/" + slug + "/mailboxes";
@@ -435,7 +435,6 @@ for (const days of [30, 0]) {
       await check();
       expect(copyCount("main")).toBe(days ? 1 : 0);
     },
-    30_000,
   );
 }
 

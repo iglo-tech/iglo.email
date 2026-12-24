@@ -16,6 +16,7 @@ import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { asBody, readJson } from "@/test/read-body";
 import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { closing } from "@/test/watch-test";
 import { hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { waitWall } from "@/test/wait";
 
@@ -897,11 +898,12 @@ test.skipIf(process.platform !== "linux")(
       timeoutMs: NO_TIME_LIMIT_MS,
     });
     const read = whileProgress(hungry.read("dashboardCounts", []), { label: "the memory limit" });
-    try {
-      await expect(read).rejects.toMatchObject({ kind: "limit" });
-    } finally {
-      await hungry.close();
-    }
+    await closing(
+      async () => {
+        await expect(read).rejects.toMatchObject({ kind: "limit" });
+      },
+      () => whileProgress(hungry.close(), { label: "the close" }),
+    );
   },
   LAST_RESORT_MS,
 );

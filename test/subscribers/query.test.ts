@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createQueryRunner, openReadOnly } from "@/subscribers/query-runner";
 import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { closing } from "@/test/watch-test";
 import { ENDLESS_MEMORY_SQL, hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { childPids } from "@/test/host-processes";
 import { queryFixture } from "@/test/subscribers/fixture";
@@ -239,23 +240,27 @@ describe("GET /api/subscribers", () => {
     "a raw query has a memory limit that stops the SQLite allocations",
     async () => {
       const before = childPids().length;
-      const patient = await queryFixture({ timeoutMs: NO_TIME_LIMIT_MS });
-      try {
-        const reader = { email: "one@example.test", name: "One", status: "enabled" };
-        expect((await patient.json("/api/subscribers", "POST", reader)).status).toBe(200);
-        // Memory: SQLite's allocations in the child are capped.
-        const big = await whileProgress(
-          patient.json(`/api/subscribers?query=${q(ENDLESS_MEMORY_SQL)}`),
-          { label: "the memory limit" },
-        );
-        expect(big.body).toEqual({
-          message: "Error fetching Subscribers: query exceeded the memory limit",
-          code: "internal_error",
-        });
-        expect(childPids().length).toBe(before);
-      } finally {
-        await patient.close();
-      }
+      const patient = await whileProgress(queryFixture({ timeoutMs: NO_TIME_LIMIT_MS }), {
+        label: "the fixture",
+      });
+      await closing(
+        async () => {
+          const reader = { email: "one@example.test", name: "One", status: "enabled" };
+          const added = patient.json("/api/subscribers", "POST", reader);
+          expect((await whileProgress(added, { label: "a new subscriber" })).status).toBe(200);
+          // Memory: SQLite's allocations in the child are capped.
+          const big = await whileProgress(
+            patient.json(`/api/subscribers?query=${q(ENDLESS_MEMORY_SQL)}`),
+            { label: "the memory limit" },
+          );
+          expect(big.body).toEqual({
+            message: "Error fetching Subscribers: query exceeded the memory limit",
+            code: "internal_error",
+          });
+          expect(childPids().length).toBe(before);
+        },
+        () => whileProgress(patient.close(), { label: "the close" }),
+      );
     },
     LAST_RESORT_MS,
   );

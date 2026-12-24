@@ -1,6 +1,11 @@
 // The shared wait on processes that hang, spin and only wait for their turn.
-import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { childrenOf, untilProgress, watchProgress, whileProgress } from "@/test/progress";
+
+// Nothing else ends a test of the watch itself when it never tells.
+setDefaultTimeout(600_000);
 
 const children: Array<Bun.Subprocess> = [];
 afterEach(async () => {
@@ -153,4 +158,88 @@ test("a watch tells a stall once, and nothing after it is stopped", async () => 
   await Bun.sleep(600);
   expect(told).toEqual([expect.stringContaining("left: hangs")]);
   expect(left().idle).toBeGreaterThanOrEqual(300);
+});
+
+/** Code for a shell's child that computes for `ms` of CPU time. */
+const burn = (ms: number) =>
+  `${process.execPath} -e "const used = () => { const { user, system } = process.cpuUsage(); return user + system; }; while (used() < ${ms * 1000}) {}"`;
+
+test("a process that joins the watch is not charged with what it used before", async () => {
+  // Left to init, so it is not below this process: it computes, says so, and sleeps.
+  const shell = start("sh", "-c", `(${burn(1000)}; echo done; exec sleep 30) & echo $!`);
+  const reader = shell.stdout.getReader();
+  let said = "";
+  while (!said.includes("done")) {
+    said += new TextDecoder().decode((await reader.read()).value);
+  }
+  const pid = Number(said.split("\n")[0]);
+  let watched: Array<number> = [];
+  const told: Array<string> = [];
+  const stop = watchProgress({
+    label: "joined",
+    cpuMs: 700,
+    sampleMs: 50,
+    pids: () => watched,
+    onStall: (message) => told.push(message),
+  });
+  try {
+    await Bun.sleep(200);
+    watched = [pid];
+    await Bun.sleep(500);
+    expect(told).toEqual([]);
+  } finally {
+    stop();
+    process.kill(pid);
+  }
+});
+
+test("the CPU time of a child counts once, also after it has ended", async () => {
+  let failure = "";
+  const stop = watchProgress({ label: "once", onStall: (message) => (failure = message) });
+  await start("sh", "-c", `${burn(1500)}; ${burn(1500)}`).exited;
+  await Bun.sleep(600);
+  const { cpu } = stop();
+  expect(failure).toBe("");
+  // Twice would be 6 s. Starting and watching add a little to the 3 s.
+  expect(cpu).toBeGreaterThan(2500);
+  expect(cpu).toBeLessThan(5000);
+});
+
+test("a hang beside a process that keeps reading a page from the disk is told, only later", async () => {
+  // On a disk: the page of a file in memory has nowhere to go without swap.
+  const directory = mkdtempSync("/var/tmp/iglo-paging-");
+  const file = join(directory, "page");
+  writeFileSync(file, new Uint8Array(4096));
+  const pager = start(
+    process.execPath,
+    "-e",
+    `const libc = require("bun:ffi").dlopen("libc.so.6", {
+      mmap: { args: ["u64", "u64", "i32", "i32", "i32", "i64"], returns: "ptr" },
+      madvise: { args: ["ptr", "u64", "i32"], returns: "i32" },
+      fsync: { args: ["i32"], returns: "i32" },
+    }).symbols;
+    const fd = require("node:fs").openSync(${JSON.stringify(file)}, "r+");
+    libc.fsync(fd);
+    const [READ, PRIVATE, MADV_PAGEOUT] = [1, 2, 21];
+    const at = libc.mmap(0, 4096, READ, PRIVATE, fd, 0);
+    setInterval(() => {
+      require("bun:ffi").read.u8(at, 0);
+      libc.madvise(at, 4096, MADV_PAGEOUT);
+    }, 20);`,
+  );
+  const faults = () =>
+    Number(readFileSync(`/proc/${pager.pid}/stat`, "utf-8").split(") ")[1]?.split(" ")[9]);
+  try {
+    const started = faults();
+    await untilProgress(() => faults() >= started + 20, { label: "pages read", progress: faults });
+    const [from, at] = [faults(), performance.now()];
+    const hung = whileProgress(new Promise(() => {}), { label: "beside", idleMs: 1000 });
+    expect(await failureOf(hung)).toContain("beside: hangs");
+    expect(faults()).toBeGreaterThan(from + 20);
+    // Not only once 1 s of looks happened to fall between two reads: that takes thousands of them.
+    expect(faults()).toBeLessThan(from + 1000);
+    expect(performance.now() - at).toBeGreaterThan(3000);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

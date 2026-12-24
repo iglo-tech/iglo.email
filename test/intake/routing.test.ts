@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import { fixture, message, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
 import { LAST_RESORT_MS } from "@/test/progress";
 
-// What hangs or spins is ended by the fixture's wait.
+// What hangs or spins is ended by the fixture's watch.
 setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
@@ -275,61 +275,57 @@ function received(address: string) {
 }
 
 for (const source of ["sns", "trace", "visible", "trace and visible"]) {
-  test(
-    source + " routes each quoted recipient to one project",
-    async () => {
-      const cases = [
-        ["plain", '"help"', "alpha"],
-        ["tag", '"help+tag"', "alpha"],
-        ["escape", String.raw`"he\lp"`, "alpha"],
-        ["space", '" help"', "main"],
-        ["empty", '""', "main"],
-        ["at", '"a@b"', "main"],
-        ["special", '"help+tag@outside.example"', "main"],
-      ] as const;
-      for (const [id, local] of cases) {
-        const address = local + "@example.com";
-        const trace = source.startsWith("trace") ? received(address) : "";
-        const to = source.endsWith("visible") ? address : "undisclosed-recipients:;";
-        f.s3.put(
-          id,
-          message(id, trace).replace("Team <" + team + ">", to),
-          source === "sns" ? 0 : 80,
-        );
-        if (source === "sns") {
-          expect(await f.notify(id, [address])).toBe(200);
-        }
+  test(source + " routes each quoted recipient to one project", async () => {
+    const cases = [
+      ["plain", '"help"', "alpha"],
+      ["tag", '"help+tag"', "alpha"],
+      ["escape", String.raw`"he\lp"`, "alpha"],
+      ["space", '" help"', "main"],
+      ["empty", '""', "main"],
+      ["at", '"a@b"', "main"],
+      ["special", '"help+tag@outside.example"', "main"],
+    ] as const;
+    for (const [id, local] of cases) {
+      const address = local + "@example.com";
+      const trace = source.startsWith("trace") ? received(address) : "";
+      const to = source.endsWith("visible") ? address : "undisclosed-recipients:;";
+      f.s3.put(
+        id,
+        message(id, trace).replace("Team <" + team + ">", to),
+        source === "sns" ? 0 : 80,
+      );
+      if (source === "sns") {
+        expect(await f.notify(id, [address])).toBe(200);
       }
-      if (source !== "sns") {
-        await f.restart();
-      }
-      let remaining = f.s3.objects.size;
-      while (remaining > 0) {
-        await f.wait(() => f.s3.objects.size < remaining);
-        remaining = f.s3.objects.size;
-      }
-      for (const slug of ["main", "alpha"]) {
-        const store = f.project(slug);
-        try {
-          const delivered = store
-            .unread(cases.length)
-            .threads.flatMap((thread) =>
-              store.thread(thread.uuid)!.messages.map((m) => [m.subject, m.delivered_to]),
-            );
-          const expected = cases.flatMap(([id, local, owner]) =>
-            owner === slug
-              ? [["Private " + id, owner === "alpha" ? other : local + "@example.com"]]
-              : [],
+    }
+    if (source !== "sns") {
+      await f.restart();
+    }
+    let remaining = f.s3.objects.size;
+    while (remaining > 0) {
+      await f.wait(() => f.s3.objects.size < remaining);
+      remaining = f.s3.objects.size;
+    }
+    for (const slug of ["main", "alpha"]) {
+      const store = f.project(slug);
+      try {
+        const delivered = store
+          .unread(cases.length)
+          .threads.flatMap((thread) =>
+            store.thread(thread.uuid)!.messages.map((m) => [m.subject, m.delivered_to]),
           );
-          expect(delivered).toHaveLength(expected.length);
-          expect(delivered).toEqual(expect.arrayContaining(expected));
-        } finally {
-          store.db.close();
-        }
+        const expected = cases.flatMap(([id, local, owner]) =>
+          owner === slug
+            ? [["Private " + id, owner === "alpha" ? other : local + "@example.com"]]
+            : [],
+        );
+        expect(delivered).toHaveLength(expected.length);
+        expect(delivered).toEqual(expect.arrayContaining(expected));
+      } finally {
+        store.db.close();
       }
-    },
-    30_000,
-  );
+    }
+  });
 }
 
 test("a late receipt cannot reroute a served alias to another project's catch-all", async () => {
@@ -453,42 +449,38 @@ test("a Received token with repeated at signs is not an envelope address", async
 });
 
 for (const source of ["sns", "sweep"]) {
-  test(
-    source + " commits 5000 catch-all recipients in one mailbox write",
-    async () => {
-      await f.set("enabled", false);
-      const db = f.instanceDb();
-      db.exec(`CREATE TABLE receipt_writes(id INTEGER);
+  test(source + " commits 5000 catch-all recipients in one mailbox write", async () => {
+    await f.set("enabled", false);
+    const db = f.instanceDb();
+    db.exec(`CREATE TABLE receipt_writes(id INTEGER);
       CREATE TRIGGER count_writes AFTER UPDATE OF recipients_json ON inbox_intake
       WHEN NEW.state IN ('pending','delivered')
       BEGIN
         INSERT INTO receipt_writes VALUES(NEW.id);
         SELECT CASE WHEN (SELECT count(*) FROM receipt_writes) > 2 THEN RAISE(ABORT,'excess writes') END;
       END`);
-      const writes = () =>
-        db.query<{ n: bigint }, []>("SELECT count(*) n FROM receipt_writes").get()?.n;
-      try {
-        const addresses = Array.from({ length: 5000 }, (_, i) => "z" + i + "@example.com");
-        f.s3.put(
-          source,
-          message(source, received(team)).replace("Team <" + team + ">", addresses.join(",\r\n ")),
-          source === "sns" ? 0 : 80,
-        );
-        await f.set("enabled", true);
-        if (source === "sns") {
-          expect(await f.notify(source, addresses)).toBe(200);
-        }
-        await f.wait(() => !f.s3.has(source) || writes() === 2n);
-        expect(writes()).toBe(1n);
-        expect(f.s3.has(source)).toBe(false);
-        expect(unread("main")).toBe(1);
-        expect(unread("alpha")).toBe(0);
-      } finally {
-        db.close();
+    const writes = () =>
+      db.query<{ n: bigint }, []>("SELECT count(*) n FROM receipt_writes").get()?.n;
+    try {
+      const addresses = Array.from({ length: 5000 }, (_, i) => "z" + i + "@example.com");
+      f.s3.put(
+        source,
+        message(source, received(team)).replace("Team <" + team + ">", addresses.join(",\r\n ")),
+        source === "sns" ? 0 : 80,
+      );
+      await f.set("enabled", true);
+      if (source === "sns") {
+        expect(await f.notify(source, addresses)).toBe(200);
       }
-    },
-    30_000,
-  );
+      await f.wait(() => !f.s3.has(source) || writes() === 2n);
+      expect(writes()).toBe(1n);
+      expect(f.s3.has(source)).toBe(false);
+      expect(unread("main")).toBe(1);
+      expect(unread("alpha")).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
 }
 
 test("a real parser limit keeps the swept object until the signed envelope arrives", async () => {

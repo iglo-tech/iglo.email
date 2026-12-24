@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   fixture,
   inbound,
@@ -10,12 +10,16 @@ import {
   unknown,
   unrouted,
 } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import type { WaitingMessage } from "@/inbox/types";
 import { defaults } from "@/settings/defaults";
 import { writeStoredValue } from "@/settings/stored";
 import { readJson } from "@/test/read-body";
+
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
@@ -463,4 +467,4 @@ test("one refusal per reason per hour preserves an earlier warning through 5200 
   f.clock.advance(minute);
   expect(await post("{}")).toBe(400);
   expect((await f.live.logs()).split("raw message delivery")).toHaveLength(3);
-}, 30_000);
+});
