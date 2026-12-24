@@ -15,7 +15,7 @@
 // and a queue for few connections are in dispatcher-horizon.test.ts, on a test clock: here a send
 // starts every second, however late this process gets to look.
 //
-// B183: the first start of 20 projects, their lists and their subscribers are set up once, in an
+// B183: the starts of 20 projects, their lists and their subscribers are set up once, in an
 // install that holds its sending and is stopped with its rows queued; each test starts a copy of it
 // without the hold, and with the sessions it was set up with, so a test pays for its own sends,
 // stop and restart only.
@@ -42,6 +42,7 @@ import {
 import type { Credentials, Session } from "@/test/projects/fixture";
 import { must } from "@/invariant";
 import { PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
+import { IDLE_SECONDS } from "@/server/server";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
 import { childCpuMs } from "@/test/cpu-time";
 import { LAST_RESORT_MS, untilProgress, whileProgress } from "@/test/progress";
@@ -84,10 +85,26 @@ let smtp: Array<Record<string, unknown>>;
 /** The requests not answered yet, by name, and how many have been. */
 const asking = new Set<string>();
 let answers = 0;
+/**
+ * The server closes a connection that stays silent for 10 s, so a request this process had no CPU to
+ * send fails. It is asked again then, and each `ask` can be: a repeated one changes nothing.
+ */
 async function answered<T>(what: string, ask: () => Promise<T>): Promise<T> {
   asking.add(what);
   try {
-    return await ask();
+    let result: { value: T } | undefined;
+    while (!result) {
+      const asked = performance.now();
+      try {
+        result = { value: await ask() };
+      } catch (error) {
+        const isCut = error instanceof Error && "code" in error && error.code === "ECONNRESET";
+        if (!isCut || performance.now() - asked < IDLE_SECONDS * 1000) {
+          throw error;
+        }
+      }
+    }
+    return result.value;
   } catch (error) {
     throw new Error(`${what}: ${String(error)}`, { cause: error });
   } finally {
@@ -114,7 +131,8 @@ async function start(dataDir: string) {
     const answer = async () => {
       const port = await outputOf(child).port;
       named = `port ${port}, no answer yet`;
-      return { port, health: await fetch(`http://127.0.0.1:${port}/health`) };
+      const health = await answered("health", () => fetch(`http://127.0.0.1:${port}/health`));
+      return { port, health };
     };
     const { port, health } = await whileProgress(answer(), {
       label: "the start",
@@ -150,6 +168,17 @@ function stop(running: Running) {
 const emails = (p: number) =>
   Array.from({ length: ROWS }, (_, i) => `crash-${p}-${i}@example.test`);
 
+/** A step of the setup on the template, which then stops cleanly: its databases are whole on disk. */
+async function whileRunning(work: (port: number) => Promise<void>) {
+  const running = await start(template);
+  try {
+    await step("the setup", work(running.port));
+    expect(await stop(running)).toBe(0);
+  } finally {
+    running.child.kill("SIGKILL");
+  }
+}
+
 beforeAll(async () => {
   admin = await adminCredentials();
   prepared = await prepareExecutable();
@@ -164,24 +193,22 @@ beforeAll(async () => {
       primary: i === 0,
     })),
   );
-  const first = await start(template);
-  try {
-    await step("the setup", setUp(first.port));
-    // Copied only once it has stopped cleanly: its database is whole on disk.
-    expect(await stop(first)).toBe(0);
-    inEveryProject(template, (db) =>
-      releaseRestoreHold(db, must(holdRecord(db), "a hold"), new Date().toISOString()),
-    );
-  } finally {
-    first.child.kill("SIGKILL");
-  }
+  await whileRunning(setUp);
+  // The queue is there before anything is sent: on a slow disk, writing it would keep the product
+  // from a conversation for longer than the 60 s a message has. The hold is placed and released with
+  // the product stopped, which waits only 5 s for a database that another process is writing.
+  inEveryProject(template, (db) => placeRestoreHold(db, new Date().toISOString()));
+  await whileRunning(queueMarketing);
+  inEveryProject(template, (db) =>
+    releaseRestoreHold(db, must(holdRecord(db), "a hold"), new Date().toISOString()),
+  );
 }, LAST_RESORT_MS);
 afterAll(async () => {
   await sink?.close();
   await prepared?.cleanup();
 });
 
-/** The sink, the rate, and in each project a session, its readers and a due message to each. */
+/** The sink, the rate, and in each project a session and its readers. */
 async function setUp(port: number) {
   const instance = await answered("instance login", () =>
     instanceClient(`http://127.0.0.1:${port}`, admin),
@@ -198,10 +225,6 @@ async function setUp(port: number) {
     sessions.set(host, await answered(`login on ${host}`, () => logIn(port, host, admin)));
   }
   await addReaders(port);
-  // The queue is there before anything is sent: on a slow disk, writing it would keep the product
-  // from a conversation for longer than the 60 s a message has.
-  inEveryProject(template, (db) => placeRestoreHold(db, new Date().toISOString()));
-  await queueMarketing(port);
 }
 
 /** Runs `work` on each project's database in `dataDir`. */
@@ -235,14 +258,21 @@ const set = (port: number, key: string, value: unknown) =>
   });
 
 /** The data a project call under an admin session on its host answers. */
-async function call<T>(port: number, host: string, path: string, body?: unknown) {
+async function call<T>(
+  port: number,
+  host: string,
+  path: string,
+  body?: unknown,
+  /** Answered when an earlier try got through: what it asked for is there. */
+  existing = 200,
+) {
   return answered(`${path} on ${host}`, async () => {
     const response = await request(port, host, path, {
       method: body === undefined ? "GET" : "POST",
       headers: sessionHeaders(must(sessions.get(host), `session on ${host}`)),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    if (response.status !== 200) {
+    if (response.status !== 200 && response.status !== existing) {
       throw new Error(`${response.status} ${await response.text()}`);
     }
     return (await readJson<{ data: T }>(response)).data;
@@ -262,21 +292,24 @@ async function addReaders(port: number) {
       const all = emails(p);
       for (let start = 0; start < ROWS; start += 10) {
         await Promise.all(
-          all.slice(start, start + 10).map(async (email) =>
-            call(port, host, "/api/subscribers", {
-              email,
-              name: "Reader",
-              lists: [list.id],
-              preconfirm_subscriptions: true,
-            }),
-          ),
+          all
+            .slice(start, start + 10)
+            .map(async (email) =>
+              call(
+                port,
+                host,
+                "/api/subscribers",
+                { email, name: "Reader", lists: [list.id], preconfirm_subscriptions: true },
+                409,
+              ),
+            ),
         );
       }
     }),
   );
 }
 
-/** In each project, an async marketing call to each of its readers. */
+/** In each project a due message to each of its readers: an async marketing call. */
 async function queueMarketing(port: number) {
   await Promise.all(
     hosts.map(async (host, p) => {
@@ -293,6 +326,7 @@ async function queueMarketing(port: number) {
           kind: "marketing",
           list_id: lists.get(host),
           async: true,
+          idempotency_key: email,
         });
       }
     }),
