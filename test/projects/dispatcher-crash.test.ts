@@ -85,8 +85,9 @@ const step = <T>(label: string, work: Promise<T>) =>
 async function start(dataDir: string) {
   const child = spawnInstance(prepared.executable, dataDir, admin);
   try {
-    // A start shows nothing until it is done, so its work is the progress: 5 s of CPU time at most.
-    const progress = () => Math.min(20, Math.floor(childCpuMs(child.pid) / 250));
+    // A start shows nothing until it is done, so its work is the progress, up to 60 s of CPU time:
+    // one that spins is found after that, and one that hangs uses too little to count.
+    const progress = () => Math.min(240, Math.floor(childCpuMs(child.pid) / 250));
     const port = await whileProgress(outputOf(child).port, {
       label: "the start names its port",
       progress,
