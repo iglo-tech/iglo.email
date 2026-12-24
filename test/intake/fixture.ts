@@ -65,7 +65,8 @@ export async function fakeS3(clock: Clocked["clock"]) {
     }
     const list = url.searchParams.has("list-type");
     const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
-    const op = list ? "list" : req.method + " " + key;
+    const page = "list " + url.searchParams.get("continuation-token");
+    const op = list ? (errors.has(page) ? page : "list") : req.method + " " + key;
     calls.push(op);
     if (req.method === "DELETE") {
       onDelete?.();
@@ -244,6 +245,9 @@ export async function fixture(enabled = true) {
     id: string,
     recipients = [team],
     extra: {
+      timestamp?: string | null;
+      mailTimestamp?: string | null;
+      snsTimestamp?: string;
       spamVerdict?: { status: string };
       virusVerdict?: { status: string };
       dmarcVerdict?: { status: string };
@@ -258,27 +262,30 @@ export async function fixture(enabled = true) {
     topic = TOPIC,
     bad = false,
     host = PRIMARY,
-  ) =>
-    post(
+  ) => {
+    const now = clock.now().toISOString();
+    const { mailTimestamp = now, timestamp = now, snsTimestamp = now, ...receipt } = extra;
+    return post(
       {
         TopicArn: topic,
+        Timestamp: snsTimestamp,
         Message: JSON.stringify({
           notificationType: "Received",
           mail: {
-            timestamp: clock.now().toISOString(),
+            timestamp: mailTimestamp ?? undefined,
             messageId: id,
             source: "sender@example.net",
             destination: recipients,
           },
           receipt: {
-            timestamp: clock.now().toISOString(),
+            timestamp: timestamp ?? undefined,
             recipients,
             spamVerdict: { status: "PASS" },
             virusVerdict: { status: "PASS" },
             spfVerdict: { status: "PASS" },
             dkimVerdict: { status: "PASS" },
             dmarcVerdict: { status: "GRAY" },
-            ...extra,
+            ...receipt,
             action: {
               type: "S3",
               topicArn: topic,
@@ -292,6 +299,7 @@ export async function fixture(enabled = true) {
       bad,
       host,
     );
+  };
   const list = async () =>
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
   const wait = (done: () => boolean | Promise<boolean>) =>

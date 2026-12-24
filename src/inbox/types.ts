@@ -375,7 +375,7 @@ export interface ProjectThread extends ThreadSummary {
  * until a mailbox takes the address and someone retries. Adding the address doesn't release it.
  */
 export const ADDRESS_MOVED =
-  "Address ownership changed after this message arrived. Check the recipients before retrying.";
+  "Address ownership may have changed since this message arrived. Check the recipients before retrying.";
 
 export interface UnroutedMessage {
   readonly id: number;
@@ -391,8 +391,11 @@ export interface UnroutedMessage {
 export interface WaitingMessage {
   readonly id: number;
   readonly ses_id: string;
+  readonly recipients: ReadonlyArray<string>;
   readonly received_at: string;
   readonly reason: string;
+  /** POST …/unrouted/:id retries a failed repair of a retained original. */
+  readonly retry_repair: boolean;
   /** True only when dismissal explicitly discards a headerless object from S3. */
   readonly delete_from_s3: boolean;
   readonly dismiss_label: "Delete original from S3" | "Dismiss";
