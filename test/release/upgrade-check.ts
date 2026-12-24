@@ -768,7 +768,10 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
   equal(await membership(joins, project.club), "confirmed", "after the old opt-in link");
 }
 
-/** The reader of a finished campaign's mail opens it and follows its link, so analytics have rows. */
+/**
+ * A reader of a finished campaign's mail opens it and follows its link, so analytics have rows. Not the
+ * one who opens it after the upgrade: the chart of links counts a reader once.
+ */
 async function reads(
   server: Server,
   host: string,
@@ -776,7 +779,8 @@ async function reads(
   slug: string,
   names: Map<string, string>,
 ) {
-  const { html = "" } = await parseMail(mailOf(sink, `Finished ${slug}`).data);
+  const mail = mailOf(sink, `Finished ${slug}`, must(readers(slug)[0], "a reader"));
+  const { html = "" } = await parseMail(mail.data);
   const pixel = must(/\/campaign\/\S+\/px\.png/.exec(html)?.[0], "tracking pixel");
   const link = must(/\/link\/([^/\s]+)\/[^"\s]+/.exec(html), "tracked link");
   names.set(must(link[1], "link uuid"), uuidOf(`the link of ${slug}`));

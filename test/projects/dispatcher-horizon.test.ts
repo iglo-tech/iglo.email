@@ -12,17 +12,17 @@
 import { Database } from "bun:sqlite";
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
-import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LAST_RESORT_MS } from "@/test/progress";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
-import { asBody, readJson } from "@/test/read-body";
+import { readJson } from "@/test/read-body";
 import { PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import { TestClock } from "@/test/server/fixture";
 import { instanceClient } from "@/test/settings/instance-client";
+import { PATIENT, withoutSocketLimits } from "@/test/tx/patient";
 import { startSink } from "@/test/tx/sink";
 import { watchEachTest } from "@/test/watch-test";
 
@@ -79,26 +79,6 @@ const watch = watchEachTest({
 });
 
 /**
- * Takes the SMTP client's own limits, which run on real time, from its connections to `port`: a
- * socket silent for 30 s. `useSink` below gives the wait for a greeting its longest, 5 min.
- */
-function withoutSocketLimits(port: number) {
-  type Connect = (...args: Array<unknown>) => Socket;
-  const real = asBody<Connect>(Socket.prototype.connect);
-  const patient: Connect = function patient(this: Socket, ...args) {
-    const list = asBody<Array<unknown>>(Array.isArray(args[0]) ? args[0] : args);
-    if (asBody<{ port?: number }>(list[0]).port === port) {
-      this.setTimeout = () => this;
-    }
-    return real.apply(this, args);
-  };
-  Socket.prototype.connect = asBody(patient);
-  watch.cleanup("the sockets", () => {
-    Socket.prototype.connect = asBody(real);
-  });
-}
-
-/**
  * Three projects with due rows, stopped while one message is accepted and not answered and the
  * horizon is claimed. `crash` copies the data directory at that moment; `accepted` gives the answer.
  */
@@ -108,7 +88,7 @@ async function stoppedAtHorizon() {
   watch.cleanup("the data", () => rmSync(root, { recursive: true, force: true }));
   const sink = await startSink({ hold: () => holding });
   watch.cleanup("the mail server", () => sink.close());
-  withoutSocketLimits(sink.port);
+  watch.cleanup("the sockets", withoutSocketLimits(sink.port));
   const [stopped, crashed] = [join(root, "stopped"), join(root, "crashed")];
   const until = (label: string, done: () => boolean | Promise<boolean>) =>
     watch.until(label, () => {
@@ -157,11 +137,7 @@ async function stoppedAtHorizon() {
     await createProject(f, { slug, name: slug, hostname: hosts[i + 1]! });
   }
   const instance = await instanceClient(`http://${PRIMARY}:${f.port}`, f.admin);
-  await instance.useSink(sink.port, {
-    max_conns: CONNECTIONS,
-    wait_timeout: "5m",
-    idle_timeout: "5m",
-  });
+  await instance.useSink(sink.port, { max_conns: CONNECTIONS, ...PATIENT });
   await instance.put("messaging.max_send_rate", 1);
   const call = await connect(f.port, f.admin);
   for (const p of hosts.keys()) {

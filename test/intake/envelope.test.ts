@@ -326,6 +326,13 @@ for (let seed = 1; seed <= 12; seed++) {
     await f.restart(release);
     f.s3.errors.clear();
     await f.set("s3_keep_days", 0);
+    // The product may have looked while the original and a restored mailbox's copy were both gone.
+    // It gives up then and says what to do. The original is back, so that is all that is left.
+    if (
+      await waiting("Restore the original under the same key, then choose Repair mail from S3.")
+    ) {
+      expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+    }
     f.clock.advance(80 * minute);
     await f.wait(() => !f.s3.has("notice"));
     check();
