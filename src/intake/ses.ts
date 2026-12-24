@@ -68,12 +68,12 @@ export function createRefusalLog(clock: Clock, attention: (line: string) => void
 
 function sesTime(value: unknown) {
   if (typeof value !== "string") {
-    return Infinity;
+    return null;
   }
   try {
-    return Temporal.Instant.from(value).epochMilliseconds;
+    return Temporal.Instant.from(value);
   } catch {
-    return Infinity;
+    return null;
   }
 }
 
@@ -166,14 +166,20 @@ export async function notification(
     verdicts.policy = policy;
   }
   // Only mail.timestamp establishes arrival. Action and publication times bound the displayed date.
-  const sent = Date.parse(message.Timestamp ?? "");
+  const sent = sesTime(message.Timestamp);
   const arrived = sesTime(mail.timestamp);
   return {
     id,
     bucket,
     key,
-    received: new Date(Math.min(arrived, sesTime(receipt.timestamp), sent)),
-    unknownReceipt: arrived > sent,
+    received: new Date(
+      Math.min(
+        arrived?.epochMilliseconds ?? Infinity,
+        sesTime(receipt.timestamp)?.epochMilliseconds ?? Infinity,
+        sent?.epochMilliseconds ?? Date.parse(message.Timestamp ?? ""),
+      ),
+    ),
+    unknownReceipt: !arrived || !sent || Temporal.Instant.compare(arrived, sent) > 0,
     recipients: [...new Set(recipients.map(routingAddress))],
     encrypted: Boolean(action.kmsKeyArn),
     verdicts,

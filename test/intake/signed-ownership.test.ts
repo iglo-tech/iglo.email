@@ -112,6 +112,29 @@ for (const [description, times] of [
   });
 }
 
+for (const [description, micros] of [
+  ["equal to SNS publication delivers automatically", 123],
+  ["one microsecond after SNS publication needs review", 124],
+] as const) {
+  test("a signed receipt " + description, async () => {
+    f.clock.advance(1000);
+    await releaseAlias();
+    await assign(alias);
+    f.clock.advance(1000);
+    const time = f.clock.now().toISOString().slice(0, -1);
+    const times = { snsTimestamp: time + "123Z", mailTimestamp: time + micros + "Z" };
+    expect(await f.notify("notice", [alias], times)).toBe(200);
+    if (micros === 124) {
+      await review(alias);
+      expect(copies("main")).toBe(0);
+    } else {
+      await f.wait(async () => !f.s3.has("notice") || (await f.list()).length > 0);
+      expect(copies("main")).toBe(1);
+      expect(await f.list()).toEqual([]);
+    }
+  });
+}
+
 test("the signed SNS time bounds the receipt time even if handling is delayed", async () => {
   f.clock.advance(1000);
   await releaseAlias();
