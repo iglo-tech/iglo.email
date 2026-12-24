@@ -66,38 +66,88 @@ const busy = (pid: number) =>
       /^[RD]/.test(fields(text(`/proc/${pid}/task/${thread}/stat`))[0] ?? ""),
   );
 
-/** The CPU time of `pid` and of the children it has waited for, in ms: Linux counts 10 ms ticks. */
-const cpuOf = (pid: number) =>
-  fields(text(`/proc/${pid}/stat`))
-    .slice(11, 15)
-    .reduce((sum, ticks) => sum + Number(ticks) * 10, 0);
+/** Linux counts CPU time, and the moment a process started, in ticks of 10 ms. */
+const TICK_MS = 10;
+
+/** What `pid` has used so far, or undefined when it is gone. */
+function usageOf(pid: number) {
+  const stat = fields(text(`/proc/${pid}/stat`));
+  if (stat.length < 20) {
+    return undefined;
+  }
+  const at = (index: number) => Number(stat[index]);
+  return {
+    pid,
+    /** The start tells a process from an earlier one with the same pid. */
+    started: at(19) * TICK_MS,
+    own: (at(11) + at(12)) * TICK_MS,
+    /** The CPU time of the children it has waited for, and of theirs. */
+    children: (at(13) + at(14)) * TICK_MS,
+    /** Pages it had to wait for: from a file, or swapped out. */
+    faults: at(9),
+  };
+}
+type Usage = NonNullable<ReturnType<typeof usageOf>>;
 
 /** The time this process's main thread has computed or waited for a CPU, in ms. */
 function ownMs(): number {
   const [ran, waited] = text(`/proc/${process.pid}/task/${process.pid}/schedstat`).split(" ");
   return (Number(ran) + Number(waited)) / 1e6;
 }
+/** Time since the host started, in ms: the clock of `Usage.started`. */
+const hostMs = () => Number(text("/proc/uptime").split(" ")[0]) * 1000;
 
 /** Counts the idle and the CPU time of the watched processes from one `sample` to the next. */
 function createMeter(pids: () => ReadonlyArray<number>, sampleMs: number) {
+  /** The last look at every process seen, by pid and start. */
+  const seen = new Map<string, Usage>();
+  /** When each root started: a pid that names a later process is no longer watched. */
+  const roots = new Map<number, number>();
+  const key = (usage: Usage) => `${usage.pid} ${usage.started}`;
+  const watched = (pid: number) => {
+    const started = usageOf(pid)?.started;
+    if (started === undefined) {
+      return false;
+    }
+    if (!roots.has(pid)) {
+      roots.set(pid, started);
+    }
+    return roots.get(pid) === started;
+  };
   const read = () => {
-    const all = [...new Set([process.pid, ...pids()].flatMap(processTree))];
+    const at = { at: performance.now(), host: hostMs(), own: ownMs() };
+    const all = [...new Set([process.pid, ...pids()].filter(watched).flatMap(processTree))];
     return {
-      at: performance.now(),
-      own: ownMs(),
-      cpu: all.reduce((sum, pid) => sum + cpuOf(pid), 0),
+      ...at,
       busy: all.some(busy),
+      processes: all.flatMap((pid) => usageOf(pid) ?? []),
     };
   };
   let last = read();
+  last.processes.forEach((usage) => seen.set(key(usage), usage));
   return () => {
     const now = read();
+    let [own, children, faults] = [0, 0, 0];
+    for (const usage of now.processes) {
+      // One that is older than the last look and new here has joined: what it used before is not
+      // charged. The host's clock and the start are rounded down to a tick.
+      const born = usage.started >= last.host - 2 * TICK_MS;
+      const before = seen.get(key(usage)) ?? (born ? { own: 0, children: 0, faults: 0 } : usage);
+      own += usage.own - before.own;
+      children += usage.children - before.children;
+      faults += usage.faults - before.faults;
+    }
+    // Its parent takes over the time of a child that ended; the part seen here is charged already.
+    const present = new Set(now.processes.map(key));
+    const ended = last.processes
+      .filter((usage) => !present.has(key(usage)))
+      .reduce((sum, usage) => sum + usage.own + usage.children, 0);
+    now.processes.forEach((usage) => seen.set(key(usage), usage));
     // A timer that comes late was held up by this process's own work or its own disk.
     const elapsed = Math.min(now.at - last.at, sampleMs);
-    const idle = now.busy ? 0 : Math.max(0, elapsed - (now.own - last.own));
-    const cpu = Math.max(0, now.cpu - last.cpu);
+    const idle = now.busy || faults > 0 ? 0 : Math.max(0, elapsed - (now.own - last.own));
     last = now;
-    return { idle, cpu };
+    return { idle, cpu: own + Math.max(0, children - ended) };
   };
 }
 

@@ -657,10 +657,11 @@ describe("the sql escape hatch", () => {
           ok: false,
           error: { kind: "memory", message: "query exceeded the memory limit" },
         });
+        // Before the close, which would end a child the limit left running.
+        expect(childPids().length).toBe(before);
       } finally {
         await runner.close();
       }
-      expect(childPids().length).toBe(before);
     },
     LAST_RESORT_MS,
   );

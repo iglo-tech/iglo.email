@@ -1,16 +1,19 @@
 // B141 (14-projects sections 7, 14 invariant 3, and 15, D155): at-most-once survives the dispatcher.
-// The compiled executable with 20 projects, each with 10 due marketing rows, sends at rate 1/s. The
-// process is stopped mid-wait, by SIGKILL or SIGTERM, and started again. Marketing rows are claimed
-// only against granted slots within the 2 s horizon, so a crash leaves `unknown` at most those two
-// slots plus the message in SMTP flight, and an orderly stop leaves none that never started. After
-// the restart the rate is lifted, and every other row is sent, once.
+// The compiled executable with 20 projects, each with 30 due marketing rows, sends at rate 1/s. The
+// process is stopped mid-wait, by SIGKILL or SIGTERM, and started again. A message the mail server
+// accepted before the kill is never sent again, an orderly stop leaves no row unknown that never
+// started, and after the restart, with the rate lifted, every other row is sent, once.
+//
+// How many rows a stop may leave unknown is in dispatcher-horizon.test.ts, on a test clock: here a
+// send starts every second, however late this process gets to stop the other one.
 //
 // B183: the first start of 20 projects, their lists and their subscribers are set up once, in an
 // install that is stopped before any marketing row exists; each test starts a copy of it, with the
 // sessions it was set up with, so a test pays for its own sends, stop and restart only.
 //
 // No wait here has a time limit (test/progress.ts). What a slow host can still change is what the
-// product itself cuts off: an SMTP conversation it gives up on is `unknown`, and the sink counts it.
+// product itself cuts off: an SMTP conversation it gives up on is `unknown`. Each row has a sender
+// of its own, so the sink names the rows whose conversations were cut, and only those are excused.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
@@ -32,12 +35,8 @@ import { instanceClient } from "@/test/settings/instance-client";
 import { startSink } from "@/test/tx/sink";
 
 const PROJECTS = 20;
-const ROWS = 10;
+const ROWS = 30;
 const RATE = 1;
-/** After the restart: few enough messages at once that none waits long for one of the connections. */
-const LIFTED_RATE = 20;
-/** Granted, claimed and not started at most: the horizon's slots at RATE. */
-const HORIZON_SLOTS = 2 * RATE;
 const hosts = Array.from({ length: PROJECTS }, (_, i) =>
   i === 0 ? "127.0.0.1" : `p${String(i).padStart(2, "0")}.example.test`,
 );
@@ -108,6 +107,9 @@ async function stop({ child }: Running, signal: "SIGKILL" | "SIGTERM" = "SIGTERM
 /** Each project's readers. */
 const emails = (p: number) =>
   Array.from({ length: ROWS }, (_, i) => `crash-${p}-${i}@example.test`);
+/** The sender of the message to a reader, and back. */
+const senderOf = (email: string) => email.replace("@", "@from.");
+const readerOf = (sender: string) => sender.replace("@from.", "@");
 
 beforeAll(async () => {
   admin = await adminCredentials();
@@ -217,7 +219,7 @@ async function addReaders(port: number) {
   );
 }
 
-/** In each project, one async marketing call to all its readers. */
+/** In each project, an async marketing call to each of its readers. */
 async function queueMarketing(port: number) {
   await Promise.all(
     hosts.map(async (host, p) => {
@@ -227,13 +229,16 @@ async function queueMarketing(port: number) {
         "/api/templates",
       );
       const template = templates.find((item) => item.type === "tx");
-      await call(port, host, "/api/tx", {
-        subscriber_emails: emails(p),
-        template_id: template?.id,
-        kind: "marketing",
-        list_id: lists.get(host),
-        async: true,
-      });
+      for (const email of emails(p)) {
+        await call(port, host, "/api/tx", {
+          subscriber_emails: [email],
+          from_email: senderOf(email),
+          template_id: template?.id,
+          kind: "marketing",
+          list_id: lists.get(host),
+          async: true,
+        });
+      }
     }),
   );
 }
@@ -256,8 +261,11 @@ const drained = () => untilProgress(() => sink.open() === 0, { label: "the sink 
 async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   const dataDir = join(prepared.directory, `data-${tag}`);
   await cp(template, dataDir, { recursive: true });
-  const [before, cutBefore] = [sink.messages.length, sink.cutShort()];
+  // What a failed test before this one held back is not this one's.
+  sink.release();
+  const [before, cutBefore] = [sink.messages.length, sink.cut.length];
   const messages = () => sink.messages.length;
+  const cutSince = (count: number) => sink.cut.slice(count).map(readerOf);
   const first = await start(dataDir);
   try {
     await step("the marketing calls", queueMarketing(first.port));
@@ -283,18 +291,17 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     first.child.kill("SIGKILL");
   }
   await drained();
-  const unanswered = sink.release().map((message) => message.to[0]);
+  const unanswered = sink.release().map((message) => message.to[0] ?? "");
   const receivedBefore = new Set(sink.messages.slice(before).map((m) => m.to[0]));
-  const cut = sink.cutShort() - cutBefore;
+  const cut = cutSince(cutBefore);
 
   // Started again: recovery settles every row that was claimed when the process stopped.
   const second = await start(dataDir);
   try {
     const recovered = await step("the rows after the restart", rows(second.port));
-    const unknown = recovered.filter((row) => row.status === "unknown");
-    // Unknown and never received: claimed, and not started, when the process stopped.
-    const neverStarted = unknown.filter((row) => !receivedBefore.has(row.to_email));
-    await step("the lifted rate", setRate(second.port, LIFTED_RATE));
+    const unknown = recovered.filter((row) => row.status === "unknown").map((row) => row.to_email);
+    const cutsSoFar = sink.cut.length;
+    await step("the lifted rate", setRate(second.port, 0));
     let final = recovered;
     await untilProgress(
       async () => {
@@ -305,45 +312,46 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     );
     expect(await stop(second)).toBe(0);
     await drained();
-    const sent = final.filter((row) => row.status === "sent").map((row) => row.to_email);
-    const received = sink.messages.slice(before).map((m) => m.to[0]);
-    const cutLater = sink.cutShort() - cutBefore - cut;
-    return { unknown, neverStarted, unanswered, cut, cutLater, sent, final, received };
+    return {
+      unanswered,
+      cut,
+      unknown,
+      /** Unknown and never received. */
+      lost: unknown.filter((email) => !receivedBefore.has(email)),
+      cutLater: cutSince(cutsSoFar),
+      final,
+      received: sink.messages.slice(before).map((m) => m.to[0] ?? ""),
+    };
   } finally {
     second.child.kill("SIGKILL");
   }
 }
 
 type Result = Awaited<ReturnType<typeof stopMidWait>>;
-/** Every row is sent once, but those the stop left unknown and those whose conversation was cut. */
-function expectSentOnce({ sent, final, received, unknown, cutLater }: Result) {
-  expect(final.length).toBe(PROJECTS * ROWS);
-  const left = final.filter((row) => row.status !== "sent");
-  expect(left.filter((row) => row.status !== "unknown")).toEqual([]);
-  expect(left.length).toBeGreaterThanOrEqual(unknown.length);
-  expect(left.length).toBeLessThanOrEqual(unknown.length + cutLater);
-  const times = new Map<string | undefined, number>();
+/** The rows recovery left unknown stay so, and every other row is sent; none is received twice. */
+function expectSentOnce({ unknown, cutLater, final, received }: Result) {
+  expect(final.map((row) => row.to_email).sort()).toEqual(
+    hosts.flatMap((_, p) => emails(p)).sort(),
+  );
+  const status = new Map(final.map((row) => [row.to_email, row.status]));
+  expect(unknown.filter((email) => status.get(email) !== "unknown")).toEqual([]);
+  const excused = new Set([...unknown, ...cutLater]);
+  expect(final.filter((row) => row.status !== "sent" && !excused.has(row.to_email))).toEqual([]);
+  const times = new Map<string, number>();
   for (const email of received) {
     times.set(email, (times.get(email) ?? 0) + 1);
   }
-  expect(sent.filter((email) => times.get(email) !== 1)).toEqual([]);
-  // At most once also for the others.
   expect([...times].filter(([, count]) => count > 1)).toEqual([]);
+  expect(final.filter((row) => row.status === "sent" && !times.has(row.to_email))).toEqual([]);
 }
 
 test(
-  "SIGKILL mid-wait leaves unknown at most the horizon's slots plus SMTP flight; the rest is sent once",
+  "SIGKILL mid-wait: a message accepted before it is never sent again; the rest is sent once",
   async () => {
     const result = await stopMidWait("SIGKILL", "kill");
-    // A message that was accepted before the kill is never sent again: its row says unknown.
     expect(result.unanswered.length).toBeGreaterThan(0);
-    const unknown = new Set(result.unknown.map((row) => row.to_email));
-    expect(result.unanswered.filter((email) => !unknown.has(email ?? ""))).toEqual([]);
-    expect(result.neverStarted.length).toBeLessThanOrEqual(
-      HORIZON_SLOTS + result.cut - result.unanswered.length,
-    );
-    // The kill cuts at most the pool's two connections; any other was cut before it.
-    expect(result.unknown.length).toBeLessThanOrEqual(HORIZON_SLOTS + Math.max(2, result.cut));
+    // Its row says unknown.
+    expect(result.unanswered.filter((email) => !result.unknown.includes(email))).toEqual([]);
     expectSentOnce(result);
   },
   LAST_RESORT_MS,
@@ -354,7 +362,7 @@ test(
   async () => {
     const result = await stopMidWait("SIGTERM", "term");
     // One whose conversation the product cut at its own limit had started.
-    expect(result.neverStarted.length).toBeLessThanOrEqual(result.cut);
+    expect(result.lost.filter((email) => !result.cut.includes(email))).toEqual([]);
     expectSentOnce(result);
   },
   LAST_RESORT_MS,

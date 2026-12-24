@@ -31,15 +31,17 @@ export async function startSink(
 ) {
   const messages: Array<Captured> = [];
   const sockets = new Set<Socket>();
-  const held: Array<{ message: Captured; socket: Socket }> = [];
-  let cutShort = 0;
+  const held: Array<{ message: Captured; socket: Socket; answered: () => void }> = [];
+  const cut: Array<string> = [];
   const server = createServer((socket) => {
     sockets.add(socket);
-    // Between two messages, or after QUIT: nothing is lost when the connection ends here.
-    let idle = false;
+    // The sender of a message from its MAIL command to the final reply.
+    let talking: string | undefined;
     socket.on("close", () => {
       sockets.delete(socket);
-      cutShort += idle ? 0 : 1;
+      if (talking !== undefined) {
+        cut.push(talking);
+      }
     });
     socket.setEncoding("latin1");
     let buffer = "";
@@ -52,7 +54,6 @@ export async function startSink(
         setTimeout(() => socket.resume(), options.pauseMs);
       }
       buffer += chunk;
-      idle = false;
       let at: number;
       while ((at = buffer.indexOf("\r\n")) >= 0) {
         const line = buffer.slice(0, at);
@@ -63,7 +64,7 @@ export async function startSink(
             current.at = options.clock ? options.clock.now().getTime() : Date.now();
             data = null;
             if (options.hold?.(current.to)) {
-              held.push({ message: current, socket });
+              held.push({ message: current, socket, answered: () => (talking = undefined) });
             } else {
               messages.push(current);
               const reply = options.reply ? options.reply(current) : "250 queued";
@@ -71,7 +72,7 @@ export async function startSink(
                 socket.destroy();
               } else {
                 socket.write(`${reply}\r\n`);
-                idle = true;
+                talking = undefined;
               }
             }
             current = { from: "", to: [], data: "" };
@@ -90,6 +91,7 @@ export async function startSink(
           socket.write("250 sink.test\r\n");
         } else if (verb === "MAIL") {
           current.from = /<([^>]*)>/.exec(line)?.[1] ?? "";
+          talking = current.from;
           socket.write("250 ok\r\n");
         } else if (verb === "RCPT") {
           const to = /<([^>]*)>/.exec(line)?.[1] ?? "";
@@ -103,10 +105,13 @@ export async function startSink(
         } else if (verb === "DATA") {
           data = [];
           socket.write("354 go\r\n");
-        } else if (verb === "RSET" || verb === "NOOP") {
+        } else if (verb === "RSET") {
+          talking = undefined;
+          socket.write("250 ok\r\n");
+        } else if (verb === "NOOP") {
           socket.write("250 ok\r\n");
         } else if (verb === "QUIT") {
-          idle = true;
+          talking = undefined;
           socket.end("221 bye\r\n");
         } else {
           socket.write("502 unsupported\r\n");
@@ -127,8 +132,11 @@ export async function startSink(
     messages,
     /** Connections still open. */
     open: () => sockets.size,
-    /** Connections that ended in the middle of a message, or before the first one. */
-    cutShort: () => cutShort,
+    /**
+     * The sender of every message whose connection ended after its MAIL command and before its final
+     * reply. A connection that never named one is not here.
+     */
+    cut,
     /** Held messages whose connection is still open: none was cut. */
     heldOpen: () => held.filter((entry) => sockets.has(entry.socket)).length,
     /**
@@ -136,8 +144,9 @@ export async function startSink(
      * that is gone by then never learns of it.
      */
     release() {
-      return held.splice(0).map(({ message, socket }) => {
+      return held.splice(0).map(({ message, socket, answered }) => {
         messages.push(message);
+        answered();
         socket.write("250 queued\r\n");
         return message;
       });

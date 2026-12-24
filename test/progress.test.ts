@@ -154,3 +154,48 @@ test("a watch tells a stall once, and nothing after it is stopped", async () => 
   expect(told).toEqual([expect.stringContaining("left: hangs")]);
   expect(left().idle).toBeGreaterThanOrEqual(300);
 });
+
+/** Code for a shell's child that computes for `ms` of CPU time. */
+const burn = (ms: number) =>
+  `${process.execPath} -e "const used = () => { const { user, system } = process.cpuUsage(); return user + system; }; while (used() < ${ms * 1000}) {}"`;
+
+test("a process that joins the watch is not charged with what it used before", async () => {
+  // Left to init, so it is not below this process: it computes, says so, and sleeps.
+  const shell = start("sh", "-c", `(${burn(1000)}; echo done; exec sleep 30) & echo $!`);
+  const reader = shell.stdout.getReader();
+  let said = "";
+  while (!said.includes("done")) {
+    said += new TextDecoder().decode((await reader.read()).value);
+  }
+  const pid = Number(said.split("\n")[0]);
+  let watched: Array<number> = [];
+  const told: Array<string> = [];
+  const stop = watchProgress({
+    label: "joined",
+    cpuMs: 700,
+    sampleMs: 50,
+    pids: () => watched,
+    onStall: (message) => told.push(message),
+  });
+  try {
+    await Bun.sleep(200);
+    watched = [pid];
+    await Bun.sleep(500);
+    expect(told).toEqual([]);
+  } finally {
+    stop();
+    process.kill(pid);
+  }
+});
+
+test("the CPU time of a child counts once, also after it has ended", async () => {
+  let failure = "";
+  const stop = watchProgress({ label: "once", onStall: (message) => (failure = message) });
+  await start("sh", "-c", `${burn(1500)}; ${burn(1500)}`).exited;
+  await Bun.sleep(600);
+  const { cpu } = stop();
+  expect(failure).toBe("");
+  // Twice would be 6 s. Starting and watching add a little to the 3 s.
+  expect(cpu).toBeGreaterThan(2500);
+  expect(cpu).toBeLessThan(5000);
+});
