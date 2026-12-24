@@ -236,6 +236,8 @@ test("a hang beside a process that keeps reading a page from the disk is told, o
     const hung = whileProgress(new Promise(() => {}), { label: "beside", idleMs: 1000 });
     expect(await failureOf(hung)).toContain("beside: hangs");
     expect(faults()).toBeGreaterThan(from + 20);
+    // Not only once 1 s of looks happened to fall between two reads: that takes thousands of them.
+    expect(faults()).toBeLessThan(from + 1000);
     expect(performance.now() - at).toBeGreaterThan(3000);
   } finally {
     rmSync(directory, { recursive: true, force: true });

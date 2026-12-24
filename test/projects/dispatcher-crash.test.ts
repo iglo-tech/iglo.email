@@ -15,8 +15,9 @@
 // starts every second, however late this process gets to look.
 //
 // B183: the first start of 20 projects, their lists and their subscribers are set up once, in an
-// install that is stopped before any marketing row exists; each test starts a copy of it, with the
-// sessions it was set up with, so a test pays for its own sends, stop and restart only.
+// install that holds its sending and is stopped with its rows queued; each test starts a copy of it
+// without the hold, and with the sessions it was set up with, so a test pays for its own sends,
+// stop and restart only.
 //
 // No wait here has a time limit (test/progress.ts). After the restart a slow host can still make the
 // product give up on a conversation, which is `unknown` too. Each row has a sender of its own, so the
@@ -37,6 +38,7 @@ import {
 import type { Credentials, Session } from "@/test/projects/fixture";
 import { must } from "@/invariant";
 import { PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
+import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
 import { childCpuMs } from "@/test/cpu-time";
 import { LAST_RESORT_MS, untilProgress, whileProgress } from "@/test/progress";
 import { asBody, readJson } from "@/test/read-body";
@@ -164,6 +166,9 @@ beforeAll(async () => {
     await step("the setup", setUp(first.port));
     // Copied only once it has stopped cleanly: its database is whole on disk.
     expect(await stop(first)).toBe(0);
+    inEveryProject(template, (db) =>
+      releaseRestoreHold(db, must(holdRecord(db), "a hold"), new Date().toISOString()),
+    );
   } finally {
     first.child.kill("SIGKILL");
   }
@@ -173,7 +178,7 @@ afterAll(async () => {
   await prepared?.cleanup();
 });
 
-/** The sink, the rate, and in each project a session and its readers. */
+/** The sink, the rate, and in each project a session, its readers and a due message to each. */
 async function setUp(port: number) {
   const instance = await answered("instance login", () =>
     instanceClient(`http://127.0.0.1:${port}`, admin),
@@ -190,6 +195,23 @@ async function setUp(port: number) {
     sessions.set(host, await answered(`login on ${host}`, () => logIn(port, host, admin)));
   }
   await addReaders(port);
+  // The queue is there before anything is sent: on a slow disk, writing it would keep the product
+  // from a conversation for longer than the 60 s a message has.
+  inEveryProject(template, (db) => placeRestoreHold(db, new Date().toISOString()));
+  await queueMarketing(port);
+}
+
+/** Runs `work` on each project's database in `dataDir`. */
+function inEveryProject<T>(dataDir: string, work: (db: Database) => T): Array<T> {
+  return slugs.map((slug) => {
+    const db = new Database(join(projectDirectory(dataDir, slug), PROJECT_DATABASE));
+    try {
+      db.run("PRAGMA busy_timeout = 60000");
+      return work(db);
+    } finally {
+      db.close();
+    }
+  });
 }
 
 /** Sets an instance setting with the session of the setup. */
@@ -294,18 +316,12 @@ async function rows(port: number) {
 async function stoppedWith(dataDir: string, status: string) {
   const copy = `${dataDir}-read`;
   await cp(dataDir, copy, { recursive: true });
-  return slugs
-    .flatMap((slug) => {
-      const db = new Database(join(projectDirectory(copy, slug), PROJECT_DATABASE));
-      try {
-        return db
-          .query<{ to_email: string }, [string]>("SELECT to_email FROM sends WHERE status = ?")
-          .all(status)
-          .map((row) => row.to_email);
-      } finally {
-        db.close();
-      }
-    })
+  return inEveryProject(copy, (db) =>
+    db
+      .query<{ to_email: string }, [string]>("SELECT to_email FROM sends WHERE status = ?")
+      .all(status),
+  )
+    .flatMap((found) => found.map((row) => row.to_email))
     .sort();
 }
 
@@ -319,18 +335,18 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
   sink.release();
   const before = sink.messages.length;
   const messages = () => sink.messages.length;
-  const first = await start(dataDir);
+  let first: Running | undefined;
   let signalled = false;
   try {
-    await step("the marketing calls", queueMarketing(first.port));
     // Stopped mid-wait: some messages are out, one is accepted, and its row does not say so yet.
     hold = () => {
-      if (!signalled && messages() >= before + ANSWERED) {
+      if (first && !signalled && messages() >= before + ANSWERED) {
         signalled = true;
         first.child.kill(signal);
       }
       return signalled;
     };
+    first = await start(dataDir);
     await untilProgress(() => signalled, { label: "a message to hold", progress: messages });
     const code = await exitOf(first, signal);
     if (signal === "SIGTERM") {
@@ -338,7 +354,7 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
     }
   } finally {
     hold = () => false;
-    first.child.kill("SIGKILL");
+    first?.child.kill("SIGKILL");
   }
   await drained();
   const unanswered = sink.release().map((message) => message.to[0] ?? "");
