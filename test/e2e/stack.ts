@@ -1,7 +1,7 @@
 // What the adapted specs and the agent-browser check run against: dist/iglo.email on a generated
 // data directory, the loopback SMTP sink, and a second instance that never gets an administrator.
 import { resolve } from "node:path";
-import { childrenOf } from "@/test/cpu-time";
+import { childrenOf } from "@/test/progress";
 import { withProduction } from "@/test/contract/owned";
 import { apiClient, startMailbox, startProduction } from "@/test/worked-example/harness";
 import type { Mailbox } from "@/test/worked-example/harness";
