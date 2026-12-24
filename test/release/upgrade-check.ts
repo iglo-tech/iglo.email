@@ -1204,7 +1204,8 @@ async function fill(
     down: down.id,
     known: {
       from: day(-1),
-      to: day(1),
+      // The check goes on recording after this, also past midnight.
+      to: day(30),
       email: must(emails[0], "first reader"),
       externalId: `app-${emails[0]}`,
     },

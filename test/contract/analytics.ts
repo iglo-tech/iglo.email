@@ -57,6 +57,16 @@ function truncated(at: Date, interval: string): string {
   return new Date(value).toISOString().replace(".000Z", "Z");
 }
 
+/** What a dashboard chart counts in all; each row must be of a day from `since` to today. */
+function charted(rows: Array<{ count: number; date: string }>, since: Date): number {
+  const [first, last] = [since, new Date()].map((at) => at.toISOString().slice(0, 10));
+  for (const row of rows) {
+    same(Object.keys(row), ["count", "date"], "charts-keys");
+    check(row.date >= first! && row.date <= last!, `charts-date-${row.date}`);
+  }
+  return rows.reduce((sum, row) => sum + row.count, 0);
+}
+
 const check = (condition: unknown, label: string) => {
   if (!condition) {
     throw new Error(`FAIL analytics-${label}`);
@@ -430,8 +440,9 @@ export async function runAnalyticsContract(target: {
     const defaulted = asBody<Array<CountRow>>(
       (await analytics("campaigns", "views", ids)).body.data,
     );
+    const days = new Set([truncated(startedAt, "day"), truncated(finishedAt, "day")]);
     check(
-      defaulted.every((row) => row.timestamp === truncated(finishedAt, "day")),
+      defaulted.every((row) => days.has(row.timestamp)),
       "interval-default-day",
     );
 
@@ -724,10 +735,9 @@ export async function runAnalyticsContract(target: {
     check((await call("/api/dashboard/counts", "GET", undefined, nobody)).status === 200, "open");
 
     // Charts count by date and include the current day.
-    const today = finishedAt.toISOString().slice(0, 10);
     const chartData = await charts();
-    same(chartData.campaign_views, [{ count: 5, date: today }], "charts-views");
-    same(chartData.link_clicks, [{ count: 4, date: today }], "charts-clicks");
+    same(charted(chartData.campaign_views, startedAt), 5, "charts-views");
+    same(charted(chartData.link_clicks, startedAt), 4, "charts-clicks");
 
     // Individual tracking on: rows name subscribers, and unique counts become available.
     await setting("privacy.individual_tracking", true);
@@ -814,7 +824,7 @@ export async function runAnalyticsContract(target: {
       await fetch(local(tracked!), { redirect: "manual" });
 
       // They stay out of the campaign routes and charts.
-      same((await charts()).campaign_views, [{ count: 8, date: today }], "sends-not-in-charts");
+      same(charted((await charts()).campaign_views, startedAt), 8, "sends-not-in-charts");
       const sendPath = `/api/sends/analytics?${wide}`;
       check((await call(sendPath, "GET", undefined, "")).status === 403, "sends-anon");
       check((await call(sendPath, "GET", undefined, scoped)).status === 403, "sends-permission");
