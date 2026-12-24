@@ -172,8 +172,8 @@ export async function wired(
           password: "",
           tls_type: "none",
           email_headers: [{ "X-SES-CONFIGURATION-SET": "events" }],
-          // For the greeting, in real time too.
-          wait_timeout: "10m",
+          // For the greeting, in real time too. The longest there is: past it the default of 5 s applies.
+          wait_timeout: "5m",
         },
       ],
       "bounce.enabled": true,

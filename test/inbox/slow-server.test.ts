@@ -190,9 +190,18 @@ test("4: behind a campaign on a slow server it fails after 60 s, though the serv
 });
 
 test("4: at a low send rate it goes before the campaign that waits", async () => {
-  const { f, send, campaign } = await slow({ max_conns: 10 }, { "messaging.max_send_rate": 1 });
+  const { f, call, send, campaign } = await slow(
+    { max_conns: 10 },
+    { "messaging.max_send_rate": 1 },
+  );
   try {
     await campaign(20);
+    // The first start comes a second after the campaign asks for it. Moved before that, the clock
+    // would stand still short of it.
+    await until(async () => {
+      const { results } = await call<{ results: Array<{ status: string }> }>("GET", "/api/sends");
+      return results.some(({ status }) => status === "sending");
+    });
     let result: Message | undefined;
     const second = async () => {
       const before = f.sink.messages.length;
