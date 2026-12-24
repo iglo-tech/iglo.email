@@ -116,6 +116,13 @@ async function stoppedAtHorizon() {
       clock.advance(0);
       return done();
     });
+  const answer = () => {
+    holding = false;
+    return sink.release().map((message) => message.to[0] ?? "");
+  };
+  const hold = () => {
+    holding = true;
+  };
   const open = (dataDir: string) =>
     watch.named("the start", () => openLifecycle(clock, { dataDir, cleanup: watch.cleanup }));
   /** Reopens a data directory, lifts the rate and returns what recovery found. `lifted` runs before time passes. */
@@ -132,7 +139,10 @@ async function stoppedAtHorizon() {
   };
   /** Reopens a data directory, sends the rest and returns what recovery found and how it ended. */
   const recover = async (dataDir: string) => {
+    // Sending starts with the product. No answer comes before what recovery found has been read.
+    hold();
     const { f, call, found } = await reopen(dataDir);
+    answer();
     let now = found;
     await until("the rest to be sent", async () => {
       now = await statuses(call);
@@ -191,13 +201,6 @@ async function stoppedAtHorizon() {
   // No row was claimed or settled between that look and the copy: the slots are taken, and no time
   // has passed.
   expect((await statuses(call))("sending")).toEqual(claimed);
-  const answer = () => {
-    holding = false;
-    return sink.release().map((message) => message.to[0] ?? "");
-  };
-  const hold = () => {
-    holding = true;
-  };
   return { f, sink, claimed, answer, hold, until, reopen, recover, stopped, crashed };
 }
 
