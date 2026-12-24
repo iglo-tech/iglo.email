@@ -211,8 +211,32 @@ async function saveText<T>(method: "POST" | "PUT", url: string, body: RequestBod
   return request<T>(method, url, body);
 }
 
+/** A refusal stays a refusal; only a lost connection or a busy server is worth another try. */
+export const isWorthRepeating = (error: unknown): boolean =>
+  !(error instanceof ApiError && error.status >= 400 && error.status < 500);
+
 const get = <T>(url: string, signal?: AbortSignal) =>
   request<T>("GET", url, undefined, signal ? { signal } : {});
+
+const READ_AGAIN_MS = [1000, 2000];
+
+/** Reads again after a lost connection, as often as the lists do. Only for what changes nothing. */
+async function read<T>(url: string): Promise<T> {
+  for (const wait of READ_AGAIN_MS) {
+    try {
+      return await get<T>(url);
+    } catch (error) {
+      if (!isWorthRepeating(error)) {
+        throw error;
+      }
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, wait);
+    });
+  }
+  return get<T>(url);
+}
+
 const project = (slug: string) => `/api/instance/inbox/projects/${encodeURIComponent(slug)}`;
 
 function query(values: Record<string, string | number | undefined>): string {
@@ -302,6 +326,8 @@ export const api = {
     request<Draft>("POST", `${project(slug)}/messages/${message}/resend`),
 
   draft: (slug: string, uuid: string) => get<Draft>(`${project(slug)}/drafts/${uuid}`),
+  /** The draft as `draft` has it, for an editor that has nothing to show without it. */
+  openDraft: (slug: string, uuid: string) => read<Draft>(`${project(slug)}/drafts/${uuid}`),
   createDraft: (slug: string, input: DraftCreate) =>
     saveText<Draft>("POST", `${project(slug)}/drafts`, input),
   updateDraft: (slug: string, uuid: string, input: DraftUpdate) =>

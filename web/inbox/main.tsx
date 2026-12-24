@@ -6,16 +6,14 @@ import { must } from "@/invariant";
 import "@/web/inbox/app.css";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { Shell } from "@/web/inbox/components/Shell";
-import { ApiError, onSignedOut } from "@/web/inbox/lib/api";
+import { isWorthRepeating, onSignedOut } from "@/web/inbox/lib/api";
 import { dropPush } from "@/web/inbox/lib/push";
 import { useUI } from "@/web/inbox/state/ui";
 
 const client = new QueryClient({
   defaultOptions: {
     queries: {
-      // A refusal stays a refusal; only a lost connection or a busy server is worth another try.
-      retry: (count, error) =>
-        count < 2 && !(error instanceof ApiError && error.status >= 400 && error.status < 500),
+      retry: (count, error) => count < 2 && isWorthRepeating(error),
       // Asked even when the browser says it's offline, which it can be wrong about.
       networkMode: "always",
       gcTime: 30 * 60_000,

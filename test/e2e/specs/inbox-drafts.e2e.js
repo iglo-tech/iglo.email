@@ -33,6 +33,86 @@ test("a draft survives a reload and waits in Drafts", async ({ page }) => {
   await expect(row(page, "Half written")).toHaveCount(0);
 });
 
+test("a draft opens although the connection was lost while it was read", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "On the train");
+  await saved(panel);
+  const asked = [];
+  await page.route("**/drafts/*", (route) => {
+    asked.push(route.request().method());
+    return asked.length < 3 ? route.abort("connectionreset") : route.fallback();
+  });
+  await page.reload();
+  await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await expect(panel.getByTestId("save-state")).toHaveText("Draft saved");
+  // Reading is all it repeats.
+  expect(asked).toEqual(["GET", "GET", "GET"]);
+  expect(await outbound(server, "On the train")).toMatchObject([{ status: "draft" }]);
+});
+
+test("a draft that doesn't open says so after three tries, and at once when it is refused", async ({
+  page,
+}) => {
+  const panel = await startMessage(page, "No way in");
+  await saved(panel);
+  let asked = 0;
+  let status = 0;
+  await page.route("**/drafts/*", (route) => {
+    asked += 1;
+    return status ? route.fulfill({ status, json: { message: "Not yours" } }) : route.abort();
+  });
+  await page.reload();
+  await expect(page.getByText("The draft didn't open")).toBeVisible();
+  expect(asked).toBe(3);
+  status = 403;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Not yours")).toBeVisible();
+  expect(asked).toBe(4);
+});
+
+for (const [what, method, isStored] of [
+  ["the first save is lost on its way", "POST", false],
+  ["the answer to the first save is lost", "POST", true],
+  ["a later save is lost on its way", "PUT", false],
+  ["the answer to a later save is lost", "PUT", true],
+]) {
+  test(`${what}: the app is back from "Offline" within 10 s, with one whole draft`, async ({
+    page,
+    server,
+  }) => {
+    await page.clock.install();
+    const panel = await startMessage(page, "Network changed");
+    const state = panel.getByTestId("save-state");
+    let lost = 0;
+    await page.route(/\/drafts(\/[^/]+)?$/, async (route) => {
+      if (route.request().method() !== method || lost > 0) {
+        return route.fallback();
+      }
+      lost += 1;
+      if (isStored) {
+        await route.fetch();
+      }
+      return route.abort("connectionreset");
+    });
+    if (method === "PUT") {
+      await page.clock.runFor(1200);
+      await saved(panel);
+      await page.keyboard.type(", more");
+    }
+    await page.clock.runFor(1200);
+    await expect(state).toHaveText("Offline. Kept on this device");
+    await page.keyboard.type(" and the rest");
+    await page.clock.runFor(10_000);
+    await expect(state).toHaveText("Draft saved");
+    const kept = await outbound(server, "Network changed");
+    const text = method === "PUT" ? "Hello Ida, more and the rest" : "Hello Ida and the rest";
+    expect(kept).toMatchObject([{ status: "draft", html: expect.stringContaining(text) }]);
+    expect(lost).toBe(1);
+  });
+}
+
 test("a list that was still loading shows the draft saved meanwhile", async ({ page }) => {
   const { promise: isListRead, resolve: listRead } = Promise.withResolvers();
   const { promise: isSaved, resolve: draftSaved } = Promise.withResolvers();
