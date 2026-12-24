@@ -374,7 +374,8 @@ None of these is known to lose mail. They come from the acceptance comments and 
 **Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check. Also not tried: a project hold that comes from restoring a backup, with late mail in the app, and the hour-long retry intervals in real time.
 
 **Receiving and repair** (#316, #319, #323, #330, #331, #332, #334)
-- A failed manual retry of held mail needs another decision. Binding the approval to the mailbox would avoid that.
+- When the server stops between storing a copy and recording that, and the address changes owner before the next start, the former owner keeps the copy but may get no notification for it. The new owner gets one only after a decision.
+- A failed manual retry of held mail needs another decision. Keeping the approval until the delivery succeeds would avoid that.
 - "Retrying" doesn't say whether S3 refuses access or a project is on hold, and mail for a moved address doesn't say which project or mailbox will get it. Both need an API change.
 - While the whole instance is on restore hold, late mail says "The server keeps trying", but retries resume only when receiving is active again.
 - The repair result counts unchanged mail as skipped without a reason, and doesn't say that work waits for its next attempt after a restart.

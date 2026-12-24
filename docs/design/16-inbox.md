@@ -162,7 +162,7 @@ S3 is the durable queue and SNS only the bell. A **sweep** lists the bucket pref
 | S3 fetch, delivery or a project fails | Retried with backoff from 1 minute to 1 hour, without end while the object exists; an attention line after the 5th attempt. The overview shows how many messages wait. |
 | Crash after the project commit, before the instance one | Replay queues the push. The `dedupe_key` makes delivery a no-op only if the same mailbox still owns the address. If ownership changes before replay, the new owner can also receive a copy. |
 | Disk full or a database error | The transaction rolls back, staged files are removed, the row is retried, the object stays. |
-| Unknown recipient | `unrouted`: the object is kept, the overview lists it (sender, recipient, subject), and an attention line is logged. Adding the address or a catch-all delivers it at once, unless the address had another owner since the mail arrived: then it waits for a retry by hand (B192i, below). "Discard" deletes it. |
+| Unknown recipient | `unrouted`: the object is kept, the overview lists it (sender, recipient, subject), and an attention line is logged. Adding the address or a catch-all delivers it at once; "Discard" deletes it. |
 | Unparseable or oversized parts | Stored with what could be read; the raw source is always downloadable. A parser error is never a reason to drop or loop. |
 | Object gone before delivery | `failed`, with an attention line naming the SES id. |
 | Bucket lifecycle rule | Allow 60 days from creation for 30 days of retention after delivery. Waiting mail and failed listings generate repeated warnings after seven days. |
@@ -207,7 +207,7 @@ For the first few weeks set **Days to keep delivered mail in S3** to 30. Then se
 
 The final project delivery and its push record leave the intake row in `kept` with its envelope, served addresses, copy UUIDs, verdicts and source digest. The instance summary and Projects page count these originals separately. The sweep skips known keys. A signed receipt arriving after a sweep can still add a missed Bcc recipient before deletion is claimed. Even when it adds nobody, the signed envelope and verdicts replace the sweep evidence without extending retention. Restoring an instance database from before receipt loses the signed envelope. The sweep processes originals without rows again. In each mailbox it accepts either replay key for the same raw SHA-256, including a signed rejection whose policy the sweep cannot see. A separate signed delivery still follows section 3.
 
-Intake keeps the time it first recorded an object, whether a signed notice or the sweep did so. Every routing attempt checks ownership history, including retries and repair. Each project records the address digest, current assignment time and last release time. Reassignment preserves the release time. These records survive mailbox deletion. On project removal the instance keeps the digests. Editing a display name leaves ownership unchanged.
+For objects first discovered by the sweep, intake keeps the discovery time even after a signed receipt arrives. Every routing attempt checks ownership history, including retries and repair. Each project records the address digest, current assignment time and last release time. Reassignment preserves the release time. These records survive mailbox deletion. On project removal the instance keeps the digests. Editing a display name leaves ownership unchanged.
 
 An address with a previous owner since S3 arrival stays in `unrouted` with its address and a reason, even while no mailbox takes it. This includes visible recipients, tagged bases and applicable catch-alls. Intake also holds an address first assigned between S3 arrival and discovery. Other recipients can receive their copies. An operator can retry for the current owner or discard. Retrying while the address is still unowned leaves the warning in place. If a manual retry fails to read the original or commit the copy, the next automatic attempt can return it to the list for another decision. A genuinely new address added to receive waiting mail with no prior owner still works automatically.
 
@@ -229,6 +229,8 @@ A daily warning after seven days includes pending, unrouted, failed and overdue 
 
 #### Routing and backup restore limits
 
+- If a delayed signed notice is the first record of an object, the current owner receives the mail, even when the address changed after receipt.
+- A signed delivery still pending in a restored `instance.db` follows the current owner for each outstanding address. If an address moved after the backup, another project can receive a copy.
 - A project snapshot from before a mailbox existed looks like a deleted mailbox. Recreating its address creates a new mailbox and does not restore the old copy.
 - A project snapshot from before a permanent deletion loses that deletion record. Mail deleted after the backup can return from S3.
 - If a restored `instance.db` predates the repair that first delivered to a Cc recipient and that recipient’s file is also lost, expiry can remove the S3 original without knowing about the copy. Run repair before expiry to rediscover the recipient.

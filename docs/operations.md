@@ -2012,7 +2012,7 @@ Notifications page says so: allow it in the settings of the phone or browser fir
 warnings appear only when something needs you. You act on both in the app, under **Settings > Undelivered mail**:
 
 - **"… late and not delivered yet"**: messages that were not delivered within 10 minutes or failed once.
-  The page gives the reason for each one. After a failed delivery iglo.email keeps trying, after 1 minute at first
+  The page gives the reason for each one and, where it is known, the addresses that still wait. After a failed delivery iglo.email keeps trying, after 1 minute at first
   and later every hour: read the instance Logs and fix the cause below. Messages that are encrypted, have no mail
   header or are gone from the bucket count too, and those are not tried again. They keep the warning on until you
   dismiss them. **Dismiss** leaves the original in S3. For something that is not mail the button says **Delete
@@ -2024,7 +2024,8 @@ warnings appear only when something needs you. You act on both in the app, under
   for example from one project to another. The page gives this reason too. The same happens when a notice was lost and you added the mailbox after the
   message arrived. iglo.email does not guess who may read it, so such a message always waits for you, also when a
   mailbox takes the address. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
-  the address, or add it there. Then press **Try again**.
+  the address, or add it there. Then press **Try again**. A late message whose address changed hands has the same button.
+  If the attempt fails, it needs your decision again.
 
   **Delete** removes a message for good, from S3 too. What you leave there is deleted by the 60-day lifecycle rule.
 
@@ -2115,8 +2116,8 @@ What this cannot do:
 - **Mail you deleted for good after the backup can come back,** because the backup does not know that you deleted it.
 - A mailbox you added after the backup is gone. If you restored only the project and add the mailbox again, it is a
   new one: mail that was already delivered to the first one is not put into it.
-- If an address moved to another project after the backup, check both projects, and
-  **Settings > Undelivered mail** for mail that waits for your decision.
+- If an address moved to another project after the backup, the restored databases may not know it. Check who has each
+  address before you release the hold: waiting mail then goes there without asking you.
 - If the backups are older than a message and your address was only in its Bcc, iglo.email cannot tell that the
   message was for you.
 
@@ -2127,7 +2128,8 @@ hold, and neither does an `instance.db` beside a single restored project.
 
 #### Messages and what to do
 
-**Check connection** answers:
+**Check connection** also says up to when all mail in S3 has been found, and how many messages are outstanding. You need
+that for [turning the inbox off](#messages-and-what-to-do). About the connection it answers:
 
 | Answer | What to do |
 |---|---|
@@ -2231,8 +2233,11 @@ A refusal that says mail to an address bounced earlier, or that it reported spam
 2. Leave the receipt rule, the bucket, the topic and the settings on **for two more weeks**, and until nothing new has
    come this way for a week and **Settings > Undelivered mail** is empty.
 3. Disable the receipt rule, and note the time. SES then refuses mail that still comes, so its sender finds out.
-4. In the instance settings, **Inbox** tab, press **Check connection** from time to time. Go on only when the time up to
-   which all mail in S3 has been found is **later than the time you noted**, and no message is outstanding.
+4. In the instance settings, **Inbox** tab, press **Check connection**. Repeat it every few minutes until it says both:
+   - "All mail that arrived before … UTC has been found in S3.", with a time **later than the one you noted**. The time is in
+     UTC, so convert yours first. It is always more than an hour behind. "No complete scan of S3 yet since the start or
+     the last settings change." means: wait.
+   - "0 outstanding in addition to the messages under Undelivered mail."
 5. Check that **Settings > Undelivered mail** is empty.
 6. If originals are kept in S3 and you want them gone now, set the days to keep to `0` and wait until the Projects page no
    longer counts any. Otherwise the lifecycle rule deletes them.
