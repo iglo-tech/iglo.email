@@ -1172,6 +1172,9 @@ the message.
 Transactional and sequence mail that waits too long ends as `failed` too, but you find it on the project's **Send log** page (`/admin/sends`) with
 the status "failed". `POST /api/sends/<id>/resend` sends one again within 30 days.
 
+An email written in the inbox can end the same way. Its conversation says "Not sent", or "Maybe not sent" for an `unknown` one, which
+may have been delivered. For a message that only waited, the reason shown is "The mail server could not be reached.", although the server was only too slow.
+
 ## Amazon SES bounces
 
 Sending through SES is ordinary SMTP (see [Sending with Amazon SES](#sending-with-amazon-ses)). SES
