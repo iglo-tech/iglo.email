@@ -22,6 +22,14 @@ const test = base.extend({
       await context.addCookies(
         cookies.map(([name, value]) => ({ name, value, url: server.origin })),
       );
+      await context.addInitScript(() => {
+        const fetch = window.fetch.bind(window);
+        window.readMarks = 0;
+        window.fetch = (url, options) => {
+          window.readMarks += Number(options?.method === "PATCH");
+          return fetch(url, options);
+        };
+      });
       return context.newPage();
     });
   },
@@ -246,6 +254,24 @@ const drawn = (page) =>
       }),
   );
 
+/** How many read marks the page has begun to send since it was loaded, whether they arrived or not. */
+const readMarks = (page) => page.evaluate(() => window.readMarks);
+/** The page had its chance to send a read mark and didn't, and the server still counts one unread. */
+async function staysUnread(page, server, marks) {
+  await drawn(page);
+  expect(await readMarks(page), "read marks sent too early").toBe(marks);
+  expect(await server.mock("unread")).toBe(1);
+}
+/** Brings the outcome on the screen. Only that may send the read mark. */
+async function readOnceShown(server, outcome, marks) {
+  const before = await outcome.evaluate((element) => {
+    const sent = window.readMarks;
+    element.scrollIntoView({ block: "center" });
+    return sent;
+  });
+  expect(before, "read marks sent before the outcome was on the screen").toBe(marks);
+  await expect.poll(() => server.mock("unread")).toBe(0);
+}
 /** How much of an element is below the top edge of the conversation: 0 and less is out of sight. */
 const pixelsShown = (locator) =>
   locator.evaluate((element) => {
@@ -288,24 +314,15 @@ test("a conversation stays unread until the notice in it has been on the screen"
     LONG,
     PHONE,
   );
-  const marked = [];
-  page.on("request", (request) => {
-    if (request.method() === "PATCH") {
-      marked.push(request.postData());
-    }
-  });
   await toTheEnd(shown);
+  const marks = await readMarks(page);
   await server.mock("release");
   await expect.poll(status).toEqual(["sent"]);
   const notice = shown.getByText(REFUSED);
   await expect(notice).toBeAttached();
-  await drawn(page);
+  await staysUnread(page, server, marks);
   expect(await pixelsShown(notice)).toBeLessThanOrEqual(0);
-  expect(marked).toEqual([]);
-  expect(await server.mock("unread")).toBe(1);
-
-  await notice.scrollIntoViewIfNeeded();
-  await expect.poll(() => server.mock("unread")).toBe(0);
+  await readOnceShown(server, notice, marks);
 });
 
 test("a collapsed reply that may have been sent doesn't claim it wasn't", async ({
@@ -353,6 +370,7 @@ test("a read mark that arrives late leaves a refusal unread that came meanwhile"
     text: "And another",
   });
   await expect.poll(() => held.length).toBe(1);
+  const marks = await readMarks(page);
   await server.mock("release");
   await expect.poll(status).toEqual(["sent"]);
   const notice = shown.getByText(REFUSED);
@@ -361,11 +379,10 @@ test("a read mark that arrives late leaves a refusal unread that came meanwhile"
   const answered = page.waitForResponse((response) => response.request().method() === "PATCH");
   await held[0].continue();
   expect(await (await answered).json()).toEqual({ data: { changed: 1 } });
-  expect(await server.mock("unread")).toBe(1);
+  await staysUnread(page, server, marks);
 
   await page.unroute("**/threads");
-  await notice.scrollIntoViewIfNeeded();
-  await expect.poll(() => server.mock("unread")).toBe(0);
+  await readOnceShown(server, notice, marks);
 });
 
 for (const [what, part] of [
@@ -383,6 +400,7 @@ for (const [what, part] of [
       PHONE,
     );
     await toTheEnd(shown);
+    const marks = await readMarks(page);
     await server.mock("pass", { seconds: 61 });
     await expect.poll(status).toEqual(["unknown"]);
     const title = shown.getByText("We don't know if this message was sent");
@@ -393,11 +411,8 @@ for (const [what, part] of [
     await leave(element, pixels);
     expect(Math.abs((await pixelsShown(element)) - pixels)).toBeLessThan(2);
     expect(await pixelsShown(title)).toBeLessThan(height * 0.6);
-    await drawn(page);
-    expect(await server.mock("unread")).toBe(1);
-
-    await title.scrollIntoViewIfNeeded();
-    await expect.poll(() => server.mock("unread")).toBe(0);
+    await staysUnread(page, server, marks);
+    await readOnceShown(server, title, marks);
   });
 }
 
@@ -415,6 +430,7 @@ test("mail that arrives under the editor on a phone stays unread until the edito
   await expect.poll(() => server.mock("unread")).toBe(0);
   await shown.getByRole("button", { name: "Reply", exact: true }).last().click();
   await expect(composer(page, "Reply").getByRole("textbox", { name: "Message" })).toBeFocused();
+  const marks = await readMarks(page);
   await server.mock("deliver", {
     slug: "main",
     id: "more@example.net",
@@ -423,9 +439,13 @@ test("mail that arrives under the editor on a phone stays unread until the edito
     text: "One more thing",
   });
   await expect(page.locator("article[data-message]")).toHaveCount(2);
-  await drawn(page);
-  expect(await server.mock("unread")).toBe(1);
-  await page.goBack();
+  await staysUnread(page, server, marks);
+  const before = await page.evaluate(() => {
+    const sent = window.readMarks;
+    history.back();
+    return sent;
+  });
+  expect(before, "read marks sent under the editor").toBe(marks);
   await expect(shown.getByRole("article")).toHaveCount(2);
   await expect.poll(() => server.mock("unread")).toBe(0);
 });
@@ -466,6 +486,7 @@ test("a notice that comes while the tab is hidden counts once the tab is looked 
   await expect.poll(() => asked.length).toBe(1);
   await server.mock("release");
   await expect.poll(status).toEqual(["sent"]);
+  const marks = await readMarks(page);
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -473,11 +494,13 @@ test("a notice that comes while the tab is hidden counts once the tab is looked 
   await asked[0].continue();
   await page.unroute("**/threads/*");
   await expect(shown.getByText(REFUSED)).toBeInViewport();
-  await drawn(page);
-  expect(await server.mock("unread")).toBe(1);
-  await page.evaluate(() => {
+  await staysUnread(page, server, marks);
+  const before = await page.evaluate(() => {
+    const sent = window.readMarks;
     delete document.visibilityState;
     document.dispatchEvent(new Event("visibilitychange"));
+    return sent;
   });
+  expect(before, "read marks sent while the tab was hidden").toBe(marks);
   await expect.poll(() => server.mock("unread")).toBe(0);
 });
