@@ -157,6 +157,165 @@ test("only the message's own frame sets its height", async ({ page }) => {
   expect(await height()).toBe(before);
 });
 
+const words = (page) => page.frameLocator("iframe").getByText("Five papers").first();
+const again = (page) => page.getByRole("button", { name: "Try again" });
+/** Whether the focus is on the message, and not lost to the page. */
+const isAtMessage = (page) =>
+  page.evaluate(
+    () =>
+      document.activeElement.contains(document.querySelector("iframe")) &&
+      document.activeElement !== document.body,
+  );
+test.describe("a message that hasn't loaded", () => {
+  const MISSING = "This message may not have loaded.";
+  const isDocument = /\/document(\?|$)/;
+  test.use({ violations: "expected" });
+  test.beforeEach(({ page }) => page.clock.install());
+
+  test("says so when the connection was lost, and is loaded again alone", async ({ page }) => {
+    await page.setViewportSize(PHONE);
+    let isLost = false;
+    const asked = [];
+    await page.route(isDocument, (route) => {
+      asked.push(new URL(route.request().url()).search);
+      return isLost ? route.abort("connectionreset") : route.fallback();
+    });
+    await page.route(/^https:\/\/(images|track)\.example\.com/, (route) => route.abort());
+    await openInbox(page, "/acme/t/acme-newsletter");
+    await expect(words(page)).toBeVisible();
+    isLost = true;
+    await page.getByRole("button", { name: "Show images" }).click();
+    await expect.poll(() => asked).toHaveLength(2);
+    await expect(page.getByText(MISSING)).toHaveCount(0);
+    // What a screen reader is told: every text that comes into the notice's place.
+    await page.evaluate((text) => {
+      window.said = 0;
+      const look = (records) => {
+        window.said += records.filter(
+          ({ target, addedNodes }) =>
+            target.closest?.('[role="status"]') &&
+            [...addedNodes].some((node) => node.textContent.includes(text)),
+        ).length;
+      };
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true });
+    }, MISSING);
+    await page.clock.runFor(8000);
+    const notice = page.getByRole("status").filter({ hasText: MISSING });
+    await expect(notice).toBeVisible();
+    await page.clock.runFor(30_000);
+    expect(await page.evaluate(() => window.said)).toBe(1);
+    const sizes = await page.evaluate(() => [document.body.scrollWidth, window.innerWidth]);
+    expect(sizes[0]).toBeLessThanOrEqual(sizes[1]);
+    await expect(again(page)).toBeInViewport({ ratio: 1 });
+
+    isLost = false;
+    const requests = [];
+    page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+    await again(page).click();
+    await expect(words(page)).toBeVisible();
+    await expect(notice).toHaveCount(0);
+    expect(asked).toEqual(["", "?images=1", "?images=1"]);
+    expect(requests.filter((path) => path.includes("/messages/"))).toHaveLength(1);
+    await expect(page.getByRole("button", { name: "Show images" })).toHaveCount(0);
+  });
+
+  test("says so when the server never answers, and takes it back when it does", async ({
+    page,
+  }) => {
+    const slow = await hold(page, isDocument);
+    await openInbox(page, "/acme/t/acme-newsletter");
+    await slow.isAsked;
+    await page.clock.runFor(8000);
+    await again(page).focus();
+    slow.release();
+    await expect(words(page)).toBeVisible();
+    await expect(page.getByText(MISSING)).toHaveCount(0);
+    // The button went with the notice, and the keyboard stays at the message.
+    expect(await isAtMessage(page)).toBe(true);
+  });
+
+  test("a late message leaves the keyboard where it is", async ({ page }) => {
+    const slow = await hold(page, isDocument);
+    await openInbox(page, "/acme/t/acme-newsletter");
+    await slow.isAsked;
+    await page.clock.runFor(8000);
+    await expect(again(page)).toBeVisible();
+    const archive = conversation(page).getByRole("button", { name: "Archive" });
+    await archive.focus();
+    slow.release();
+    await expect(page.getByText(MISSING)).toHaveCount(0);
+    await expect(archive).toBeFocused();
+  });
+
+  test("trying again keeps the place and the keyboard, and can fail again", async ({ page }) => {
+    const slow = await hold(page, isDocument);
+    await page.setViewportSize({ width: 900, height: 420 });
+    await openInbox(page, "/acme/t/acme-redesign");
+    await slow.isAsked;
+    await page.clock.runFor(8000);
+    await again(page).scrollIntoViewIfNeeded();
+    const top = () =>
+      conversation(page)
+        .locator("iframe")
+        .evaluate((frame) => Math.round(frame.parentElement.getBoundingClientRect().top));
+    const before = await top();
+    await again(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText(MISSING)).toHaveCount(0);
+    expect(await top()).toBe(before);
+    expect(await isAtMessage(page)).toBe(true);
+    await page.clock.runFor(8000);
+    await expect(page.getByText(MISSING)).toBeVisible();
+    expect(await top()).toBe(before);
+    slow.release();
+  });
+
+  test("can be read when its script is blocked by a second policy", async ({ page }) => {
+    await page.route(isDocument, async (route) => {
+      const response = await route.fetch();
+      const headers = response.headers();
+      const policy = `${headers["content-security-policy"]}, script-src 'self'`;
+      await route.fulfill({ response, headers: { ...headers, "content-security-policy": policy } });
+    });
+    await openInbox(page, "/acme/t/acme-newsletter");
+    const frame = conversation(page).locator("iframe");
+    for (const _try of ["first", "again"]) {
+      await expect(frame).toBeHidden();
+      await page.clock.runFor(8000);
+      await expect(page.getByText(MISSING)).toBeVisible();
+      await expect(words(page)).toBeVisible();
+      expect((await frame.boundingBox()).height).toBe(480);
+      const last = page.frameLocator("iframe").locator("body > :not(script)").last();
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport();
+      await again(page).click();
+    }
+  });
+
+  test("isn't said of a short message, nor of one whose images don't come", async ({
+    page,
+    server,
+  }) => {
+    await page.route(/^https:\/\/(images|track)\.example\.com/, () => undefined);
+    await openInbox(page, "/acme/t/acme-newsletter");
+    await page.getByRole("button", { name: "Show images" }).click();
+    await expect(words(page)).toBeVisible();
+    await page.clock.runFor(20_000);
+    await expect(page.getByText(MISSING)).toHaveCount(0);
+    await server.mock("deliver", {
+      slug: "acme",
+      from: { name: "Ida Berg", address: "ida@fjord.example" },
+      subject: "Short",
+      text: "Ok",
+    });
+    await openInbox(page, "/acme/inbox");
+    await row(page, "Short").getByRole("link").click();
+    await expect(page.frameLocator("iframe").getByText("Ok")).toBeVisible();
+    await page.clock.runFor(20_000);
+    await expect(page.getByText(MISSING)).toHaveCount(0);
+  });
+});
+
 const folder = (request) => request.method() === "PATCH" && request.postDataJSON().folder;
 
 test("an undo waits for the move it takes back", async ({ page, server }) => {
