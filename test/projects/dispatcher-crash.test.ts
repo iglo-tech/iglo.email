@@ -54,6 +54,8 @@ const RATE = 1;
  * product, where it ends as `failed` after 60 s, so a slow sink only takes longer.
  */
 const CONNECTIONS = 200;
+/** Idle time in a wait for a send: the product gives a silent mail server 60 s before it gives up. */
+const SEND_IDLE_MS = 80_000;
 /** Answered before the sink holds one: few, as the held one has 60 s from its slot. */
 const ANSWERED = 1;
 const hosts = Array.from({ length: PROJECTS }, (_, i) =>
@@ -347,7 +349,11 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
       return signalled;
     };
     first = await start(dataDir);
-    await untilProgress(() => signalled, { label: "a message to hold", progress: messages });
+    await untilProgress(() => signalled, {
+      label: "a message to hold",
+      progress: messages,
+      idleMs: SEND_IDLE_MS,
+    });
     const code = await exitOf(first, signal);
     if (signal === "SIGTERM") {
       expect(code).toBe(0);
@@ -387,7 +393,7 @@ async function stopMidWait(signal: "SIGKILL" | "SIGTERM", tag: string) {
         final = await rows(second.port);
         return final.every((row) => !["queued", "sending"].includes(row.status));
       },
-      { label: "every other row to be sent", progress: messages },
+      { label: "every other row to be sent", progress: messages, idleMs: SEND_IDLE_MS },
     );
     expect(await stop(second)).toBe(0);
     await drained();
