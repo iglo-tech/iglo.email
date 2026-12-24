@@ -2017,18 +2017,18 @@ warnings appear only when something needs you. You act on both in the app, under
   The page gives the reason for each one and, where it is known, the addresses that still wait. After a failed delivery iglo.email keeps trying, after 1 minute at first
   and later every hour: read the instance Logs and fix the cause below. Messages that are encrypted, have no mail
   header or are gone from the bucket count too, and those are not tried again. They keep the warning on until you
-  dismiss them. **Dismiss** leaves the original in S3. For something that is not mail the button says **Delete
+  dismiss them. A failed repair of a message whose original is kept in S3 isn't tried again by itself either, until its
+  days to keep are over: fix the reason it gives, then press **Try again**. **Dismiss** leaves the original in S3. For something that is not mail the button says **Delete
   original from S3**, and does that.
 - **"… waiting for you to decide where it goes"**: usually no mailbox takes the address. **Add this address**
   delivers the message, and anything else waiting for that address, by itself.
 
   If the page offers **Try again** but not **Add this address**, the address changed hands after the message arrived,
   for example from one project to another. The page gives this reason too. The same happens when a notice was lost and you added the mailbox after the
-  message arrived. iglo.email does not guess who may read it, so such a message always waits for you, also when a
+  message arrived, or when a notice has no usable arrival time and the address ever changed hands. iglo.email does not guess who may read it, so such a message always waits for you, also when a
   mailbox takes the address. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
   the address, or add it there. Then press **Try again**. A late message whose address changed hands has the same button.
-  If the attempt fails, it needs your decision again. A message whose original is kept in S3 and whose repair failed is
-  also listed as late, with **Try again**: fix the reason it gives first.
+  If the attempt fails, it needs your decision again.
 
   **Delete** removes a message for good, from S3 too. What you leave there is deleted by the 60-day lifecycle rule.
 
@@ -2144,8 +2144,8 @@ hold, and neither does an `instance.db` beside a single restored project.
 
 #### Messages and what to do
 
-**Check connection** also says up to when all mail in S3 has been found, and how many messages are outstanding. You need
-that for [turning the inbox off](#messages-and-what-to-do). About the connection it answers:
+**Check connection** answers about the connection first, then about the scan of S3 and what is outstanding. You need the
+last three for [turning the inbox off](#messages-and-what-to-do):
 
 | Answer | What to do |
 |---|---|
@@ -2161,6 +2161,9 @@ that for [turning the inbox off](#messages-and-what-to-do). About the connection
 | Allow s3:GetObject to read mail under this prefix. | The same, for the second statement |
 | Could not reach S3. Check the region (for example eu-west-1) and network connection. / S3 did not respond in time. | Check outbound HTTPS and DNS on the server |
 | Save the S3 bucket name first, for example example-mail. (or the region, or the key ID and secret) | Fill in the field and save before you check |
+| All originals written to S3 before … UTC have been found. | Nothing. The time is always more than an hour behind. It says that the mail was found, not that it was delivered |
+| No complete scan of S3 yet since the start or the last settings change. | Wait a few minutes and press it again. If it stays, look for `Could not sweep the S3 inbox` in the Logs |
+| … outstanding in addition to the messages under Undelivered mail. | Nothing: this work is in progress. If the number does not go down, read the Logs |
 
 **The instance Logs page** (`/admin/instance/logs`) and stderr. `<id>` is the message's SES ID, which is also its
 object's name in the bucket:
@@ -2172,8 +2175,8 @@ object's name in the bucket:
 | `SES <id> was interrupted. Retrying after backoff.` | The server stopped while it handled the message. Nothing, unless it repeats |
 | `… waited over seven days. SES IDs: <id>, …` | Act now: the lifecycle rule deletes it at 60 days. The line names up to three |
 | `SES <id> could not be deleted from S3. Check s3:DeleteObject. Retrying.` or `SES <id> is overdue for removal from S3. …` | The mail is delivered. Compare the IAM policy with step 3 |
-| `SES <id> repair failed. …` | The rest of the line says why. Release a held project, free disk space or press Check connection, then repair again |
-| `SES <id> stays in S3. Could not restore a missing copy. …`, `SES <id> stays in S3. Could not read the mailbox file. …` or `SES <id> Mailbox repair failed. …` | The same. The line says whether iglo.email tries again by itself or you have to press **Repair mail from S3**. Lower neither the days to keep nor the 60 days until it works |
+| `SES <id> repair failed. …` | The rest of the line says why. Release a held project, free disk space or press Check connection. Then press **Try again** at the message under Undelivered mail, or **Repair mail from S3** for all |
+| `SES <id> stays in S3. Could not restore a missing copy. …`, `SES <id> stays in S3. Could not read the mailbox file. …` or `SES <id> Mailbox repair failed. …` | The same. The line says whether iglo.email tries again by itself or you have to press **Try again** at the message or **Repair mail from S3**. Lower neither the days to keep nor the 60 days until it works |
 | `SES <id> repair failed. The original is missing from S3 …` | The original is gone. Copy the project's missing mail file from a [backup](#backups), or dismiss the warning |
 | `No complete S3 inbox listing for seven days or more. …` | Act now: mail that iglo.email has not seen may be deleted by the lifecycle rule. Press Check connection |
 | `SES <id> is encrypted. …` or `SES <id> stays in S3. Leave Message encryption off …` | Turn Message encryption off in the receipt rule, then ask the sender to send it again |
