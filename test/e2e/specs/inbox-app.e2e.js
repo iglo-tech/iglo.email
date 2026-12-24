@@ -376,7 +376,7 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   await expect(page.getByRole("alert")).toContainText("cancel it below");
   await expect(password).toHaveValue("");
   // The folders that are left out don't count.
-  await expect(page.getByText(/ of (420|180|1,310)$/)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/ of (420|180|1,310)$/)).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
   await expect(page.getByText("You can close this page")).toHaveCount(0);
@@ -408,8 +408,8 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
     port: 1993,
     include: ["drafts"],
   });
-  await expect(page.getByText("3 messages left out")).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText("Finished", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("3 messages left out")).toBeVisible();
+  await expect(page.getByText("Finished", { exact: true })).toBeVisible();
 
   // A port written with the server's name is the one that counts.
   await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:70000");
@@ -470,9 +470,7 @@ test.describe("on a phone", () => {
 
     // Someone reading elsewhere stays there when it ends.
     await page.getByRole("textbox", { name: "Email address there" }).scrollIntoViewIfNeeded();
-    await expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1, {
-      timeout: 15_000,
-    });
+    await expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1);
     await expect(page.getByRole("textbox", { name: "Email address there" })).toBeInViewport();
   });
 });
@@ -494,9 +492,9 @@ test.describe("without the service worker", () => {
     await page.getByRole("button", { name: "Start import" }).click();
     const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
     await expect(card).toHaveCount(1);
-    await expect(card).toContainText("It may still be running.", { timeout: 15_000 });
+    await expect(card).toContainText("It may still be running.");
     await page.unroute(jobs);
-    await expect(card).toContainText("Finished", { timeout: 20_000 });
+    await expect(card).toContainText("Finished");
     await expect(card).toHaveCount(1);
   });
 
@@ -533,7 +531,7 @@ test.describe("without the service worker", () => {
     await expect(
       page.getByRole("status").filter({ hasText: /Signing in there|Importing/ }),
     ).toHaveCount(1);
-    await expect(card).toContainText("Finished", { timeout: 20_000 });
+    await expect(card).toContainText("Finished");
     await expect(problem).toHaveCount(0);
   });
 
@@ -683,7 +681,7 @@ test.describe("without the service worker", () => {
     await expect(card.getByRole("button", { name: "Cancel" })).toHaveCount(0);
     // Once the server answers again, the card says how it really is.
     await page.unroute(jobs);
-    await expect(card).toContainText("Finished", { timeout: 15_000 });
+    await expect(card).toContainText("Finished");
   });
 });
 

@@ -9,6 +9,7 @@ import {
   openInbox,
   row,
   saved,
+  sayOnline,
   test as base,
   keepNotices,
 } from "../inbox-helpers.js";
@@ -223,6 +224,7 @@ test("an edit on another device is a question, not a loss", async ({
     serviceWorkers: "block",
     storageState: { cookies: await page.context().cookies(), origins: [] },
   });
+  await sayOnline(context);
   const phone = await context.newPage();
   await openInbox(phone, "/main/drafts");
   await row(phone, "Hours").getByRole("link").click();

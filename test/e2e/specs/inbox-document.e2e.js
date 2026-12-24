@@ -3,10 +3,12 @@
 // runs it in other engines too, where Playwright has them installed.
 import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { test, expect, chromium, firefox, webkit } from "@playwright/test";
+import { expect, chromium, firefox, webkit } from "@playwright/test";
 import { promisify } from "node:util";
 import { selfClosed } from "../../inbox/hostile-markup.js";
+import { whileProgress } from "../../progress.ts";
 import { audit, corpus } from "../hostile-html.js";
+import { test } from "../watch.js";
 
 const engines = { chromium, firefox, webkit };
 const root = new URL("../../..", import.meta.url).pathname;
@@ -61,21 +63,13 @@ const newsletter = `<body style="height:100%!important;margin:0"><style>html,bod
 
 /** The page a sanitized message has. Its text alone, whatever the reason, comes in the reader's colors. */
 const HTML_PAGE = ":root{color-scheme:light}";
-/** Waits for one step of the setup, and says which one it was if that stops. */
-async function step(what, work) {
-  const { promise, reject } = Promise.withResolvers();
-  const late = () => reject(new Error(`The setup stopped: ${what} took more than 30 s`));
-  const timer = setTimeout(late, 30_000);
-  const result = await Promise.race([work, promise]);
-  clearTimeout(timer);
-  return result;
-}
+/** Waits for one step of the setup, and says which one it was if that hangs or spins. */
+const step = (what, work) => whileProgress(work, { label: `The setup stopped: ${what}` });
 const settled = (page) => page.waitForTimeout(400);
 const height = (page) => page.evaluate(() => window.heights.at(-1));
 
 for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
   test.describe(`the message document in ${name}`, () => {
-    test.setTimeout(120_000);
     let server, lines, origin, cookie, browser, hostileUuids;
     const next = async () => (await lines.next()).value;
     const store = async (...messages) => {
@@ -86,9 +80,7 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       `${origin}/api/instance/inbox/projects/main/messages/${uuid}/document${query}`;
 
     test.beforeAll(async () => {
-      // A whole instance starts here and cleans every hostile message. Each step has its own limit
-      // and says which one stopped.
-      test.setTimeout(0);
+      // A whole instance starts here and cleans every hostile message, before any test is watched.
       server = spawn("bun", ["test/inbox/document-server.ts"], {
         cwd: root,
         stdio: ["pipe", "pipe", "inherit"],

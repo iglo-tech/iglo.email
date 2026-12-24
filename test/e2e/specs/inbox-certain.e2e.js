@@ -14,6 +14,7 @@ import {
   quoted,
   row,
   saved,
+  sayOnline,
   startMessage,
   test,
   withMethod,
@@ -76,6 +77,7 @@ async function reloadAsks(page) {
 async function elsewhere(browser, server, title) {
   const [{ uuid }] = await outbound(server, title);
   const context = await browser.newContext({ baseURL: server.origin, serviceWorkers: "block" });
+  await sayOnline(context);
   const page = await context.newPage();
   await openInbox(page, "/acme/drafts");
   await row(page, title).getByRole("link").click();
@@ -2132,7 +2134,7 @@ for (const [what, asked, block, allow] of [
     await allow(page);
     await tryAgain(page);
     await saved(panel);
-    await expect(files(panel)).toHaveCount(0, { timeout: 15_000 });
+    await expect(files(panel)).toHaveCount(0);
     expect(new Set(removed).size).toBe(asked);
     await send(panel);
     await expect(page.getByText("Message sent")).toBeVisible();
@@ -2234,8 +2236,11 @@ for (const [what, isOnline] of [
     const removed = removals(context);
     await picker(panel).setInputFiles(big("film.zip", 26));
     await expect(files(panel)).toContainText("Too big");
+    // Not at a later look at the server: no timer of the app fires from here.
+    await page.clock.pauseAt(Date.now() + 3_600_000);
     await panel.getByRole("button", { name: "Remove film.zip" }).click();
-    await expect(files(panel)).toHaveCount(0, { timeout: 1000 });
+    await expect(files(panel)).toHaveCount(0);
+    await page.clock.resume();
     expect(await missingKeys(page)).toEqual([]);
     await context.setOffline(false);
     await tryAgain(page);

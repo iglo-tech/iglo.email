@@ -65,7 +65,7 @@ async function menu(page, name, action) {
       await openMenu(row(page, name));
     }
     await item.click({ timeout: 3000 });
-  }).toPass({ timeout: 20_000 });
+  }).toPass();
 }
 
 async function switchFormat(page, format, accept = true) {
@@ -583,9 +583,7 @@ test("uploads an attachment, persists it and delivers it when starting from the 
   await expect(page).toHaveURL(/\/admin\/campaigns$/);
   const [mail] = await mailFor(emails[0]);
   expect(mail.body).toContain(filename);
-  await expect
-    .poll(async () => (await campaign(page, c.id)).status, { timeout: 20_000 })
-    .toBe("finished");
+  await expect.poll(async () => (await campaign(page, c.id)).status).toBe("finished");
   await page.goto(`${CAMPAIGNS}?query=${c.name}`);
   await expect(row(page, c.name)).toContainText("Finished");
   await page.goto(`${CAMPAIGNS}/${c.id}`);

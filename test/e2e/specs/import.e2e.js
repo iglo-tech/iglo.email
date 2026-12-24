@@ -104,7 +104,6 @@ test("fails on a wrong delimiter", async ({ page }) => {
 });
 
 test("a list link preselects the list, and stop ends a running import", async ({ page }) => {
-  test.setTimeout(60_000);
   const list = await makeList(page);
   await page.goto(`${IMPORT}?list_id=${list.id}`);
   await expect(page.locator("ot-taginput .badge")).toContainText(list.name);
@@ -113,7 +112,7 @@ test("a list link preselects the list, and stop ends a running import", async ({
   await page.getByTestId("btn-upload").click();
   await page.getByTestId("btn-stop").click();
   // Stopping ends "finished", as upstream: the log says it was asked to stop.
-  await expect(page.locator(".status .title").first()).toHaveText("finished", { timeout: 40_000 });
+  await expect(page.locator(".status .title").first()).toHaveText("finished");
   await expect(page.getByTestId("import-logs")).toContainText("stop request received");
   await expect(page.getByTestId("stopped-hint")).toContainText("stopped before the end");
   await finishImport(page);
@@ -273,7 +272,7 @@ test("polling gives up after repeated failures and keeps the last status", async
     failed += 1;
     return route.fulfill({ status: 500, json: { message: "the server is unwell" } });
   });
-  await expect(page.getByTestId("error")).toContainText("Stopped watching", { timeout: 15_000 });
+  await expect(page.getByTestId("error")).toContainText("Stopped watching");
   await expect(page.getByTestId("error")).toContainText("the server is unwell");
   await expect(page.locator(".status .title").first()).toContainText("importing");
   const polls = failed;

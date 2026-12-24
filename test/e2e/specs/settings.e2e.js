@@ -622,7 +622,7 @@ test("repair mail from S3 reports progress, failures, no work and a restore hold
   await expect(result).toContainText("3 waiting");
   await expect(button).toBeDisabled();
   offline = true;
-  await expect(result).toContainText("Trying again", { timeout: 10_000 });
+  await expect(result).toContainText("Trying again");
   await expect(result).toContainText("3 waiting");
   await expect(button).toBeDisabled();
   Object.assign(progress, {
@@ -635,7 +635,6 @@ test("repair mail from S3 reports progress, failures, no work and a restore hold
   offline = false;
   await expect(result).toContainText(
     "1 repaired, 0 waiting, 1 failed, 1 skipped. Restore the original under the same key.",
-    { timeout: 10_000 },
   );
   await expect(result).toContainText("Repair finished");
   await expect(result).toContainText("Logs");

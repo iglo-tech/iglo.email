@@ -19,7 +19,6 @@ import {
 } from "../helpers.js";
 
 const CAMPAIGNS = "/admin/campaigns";
-const FINISH = { timeout: 30_000 };
 const rows = (page) => page.locator("tbody tr[data-campaign-id]");
 const row = (page, name) =>
   rows(page).filter({ has: page.getByRole("link", { name, exact: true }) });
@@ -74,7 +73,7 @@ async function menu(page, name, action) {
       await openMenu(row(page, name));
     }
     await item.click({ timeout: 3000 });
-  }).toPass({ timeout: 20_000 });
+  }).toPass();
 }
 
 // A listing action (start, pause, resume, cancel) changes the status over the API and then
@@ -108,7 +107,7 @@ test("a campaign started from its page sends one mail to each subscriber, and th
   await button(page, "Start campaign").click();
   await confirm(page);
   await expect(page).toHaveURL(/\/admin\/campaigns$/);
-  await expect.poll(() => status(page, c.id), FINISH).toBe("finished");
+  await expect.poll(() => status(page, c.id)).toBe("finished");
   expect(await settledMail(emails)).toEqual([1, 1, 1]);
   await page.goto(`${CAMPAIGNS}?query=${c.name}`);
   await expect(row(page, c.name)).toContainText("Finished");
@@ -132,7 +131,7 @@ test("a subscriber on two of the campaign's lists receives one mail", async ({ p
   });
   const c = await campaign(page, { lists: [first.id, second.id] });
   await startFromListing(page, c);
-  await expect.poll(() => status(page, c.id), FINISH).toBe("finished");
+  await expect.poll(() => status(page, c.id)).toBe("finished");
   expect(await settledMail([both, onlyFirst])).toEqual([1, 1]);
 });
 
@@ -164,18 +163,17 @@ test("unsubscribed from the list and blocklisted subscribers receive nothing", a
   });
   const c = await campaign(page, { lists: [list.id] });
   await startFromListing(page, c);
-  await expect.poll(() => status(page, c.id), FINISH).toBe("finished");
+  await expect.poll(() => status(page, c.id)).toBe("finished");
   expect(await settledMail([reader, left, blocked])).toEqual([1, 0, 0]);
 });
 
 test("pause stops mail within the settle window, and resume delivers the rest once each", async ({
   page,
 }) => {
-  test.setTimeout(60_000);
   const { list, emails } = await audience(page, 40);
   const c = await campaign(page, { lists: [list.id] });
   await startFromListing(page, c);
-  await expect.poll(async () => sum(await mailCounts(emails)), FINISH).toBeGreaterThanOrEqual(2);
+  await expect.poll(async () => sum(await mailCounts(emails))).toBeGreaterThanOrEqual(2);
   await menu(page, c.name, "Pause");
   await confirmAndReload(page);
   await expect(row(page, c.name)).toHaveClass(/status-paused/);
@@ -183,16 +181,15 @@ test("pause stops mail within the settle window, and resume delivers the rest on
   expect(sum(paused)).toBeLessThan(40);
   await menu(page, c.name, "Send");
   await confirmAndReload(page);
-  await expect.poll(() => status(page, c.id), FINISH).toBe("finished");
+  await expect.poll(() => status(page, c.id)).toBe("finished");
   expect(await settledMail(emails)).toEqual(emails.map(() => 1));
 });
 
 test("cancel stops mail, and nothing arrives after the settle window", async ({ page }) => {
-  test.setTimeout(60_000);
   const { list, emails } = await audience(page, 40);
   const c = await campaign(page, { lists: [list.id] });
   await startFromListing(page, c);
-  await expect.poll(async () => sum(await mailCounts(emails)), FINISH).toBeGreaterThanOrEqual(2);
+  await expect.poll(async () => sum(await mailCounts(emails))).toBeGreaterThanOrEqual(2);
   await menu(page, c.name, "Cancel");
   await confirmAndReload(page);
   await expect(row(page, c.name)).toHaveClass(/status-cancelled/);
@@ -203,7 +200,6 @@ test("cancel stops mail, and nothing arrives after the settle window", async ({ 
 });
 
 test("a scheduled campaign fires within one scan of its send_at", async ({ page }) => {
-  test.setTimeout(60_000);
   const { list, emails } = await audience(page, 1);
   const c = await campaign(page, { lists: [list.id] });
   // Whole seconds, a few seconds out. The runner scans for due campaigns every five seconds
@@ -235,10 +231,10 @@ test("a scheduled campaign fires within one scan of its send_at", async ({ page 
     await sleep(250);
   }
   expect(await status(page, c.id)).toBe("scheduled");
-  await expect.poll(async () => (await mailCounts(emails))[0], FINISH).toBe(1);
+  await expect.poll(async () => (await mailCounts(emails))[0]).toBe(1);
   const arrived = Date.now();
   expect(arrived - at.getTime()).toBeLessThan(5000 + 3000);
-  await expect.poll(() => status(page, c.id), FINISH).toBe("finished");
+  await expect.poll(() => status(page, c.id)).toBe("finished");
 });
 
 test("the mail carries the campaign's subject, body and layout, with subscriber fields filled in", async ({

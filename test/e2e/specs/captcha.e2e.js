@@ -63,7 +63,7 @@ test("the widget solves the challenge, the form subscribes, and a replay is refu
   const challenge = page.waitForResponse((r) => r.url().endsWith("/api/public/captcha/altcha"));
   await widget.getByRole("checkbox").check();
   expect((await challenge).status()).toBe(200);
-  await expect(widget).toHaveAttribute("data-state", "verified", { timeout: 60_000 });
+  await expect(widget).toHaveAttribute("data-state", "verified");
   await expect(widget.getByText("Verified")).toBeVisible();
   const payload = await widget.locator('input[name="altcha"]').inputValue();
   const solved = JSON.parse(Buffer.from(payload, "base64").toString("utf-8"));
@@ -95,7 +95,6 @@ test("submitting before ticking the box solves first, then submits", async ({ pa
   await fillForm(page, list, email);
   const posted = page.waitForResponse(
     (r) => new URL(r.url()).pathname === SUB_FORM && r.request().method() === "POST",
-    { timeout: 60_000 },
   );
   await page.locator("button[type=submit]").click();
   const response = await posted;
@@ -183,7 +182,7 @@ test("a snippet pasted on a trusted site loads the widget, solves and subscribes
       await visitor.locator("input[name=email]").fill(email);
       const widget = visitor.locator("altcha-widget");
       await widget.getByRole("checkbox").check();
-      await expect(widget).toHaveAttribute("data-state", "verified", { timeout: 60_000 });
+      await expect(widget).toHaveAttribute("data-state", "verified");
       await Promise.all([
         visitor.waitForURL(`${ORIGIN}/subscription/form`),
         visitor.locator("input[type=submit]").click(),

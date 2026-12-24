@@ -3,29 +3,41 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { test as base, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { noteLostNetwork, test as base } from "./watch.js";
 
 const root = new URL("../..", import.meta.url).pathname;
 
 export const PHONE = { width: 390, height: 844 };
 
 /**
- * A page is loaded before React has drawn it for the first time, which is all computing. A spec goes
- * on after that, so its limits are for an app that doesn't draw itself, not for a slow machine.
+ * Says whether the browser is online as a spec wants it. With nothing but loopback, as in run.ts's
+ * network, Chromium says offline for good although it reaches the server, and has no switch for it.
+ * Requests are let through or not by `setOffline` itself.
  */
-function waitUntilDrawn(page) {
-  for (const name of ["goto", "reload"]) {
-    const open = page[name].bind(page);
-    page[name] = async (...args) => {
-      const response = await open(...args);
-      await page.evaluate(async () => {
-        const { promise, resolve } = Promise.withResolvers();
-        requestIdleCallback(resolve);
-        await promise;
-      });
-      return response;
+export async function sayOnline(context) {
+  await context.addInitScript(() => {
+    let isOnline = true;
+    Object.defineProperty(Navigator.prototype, "onLine", { get: () => isOnline });
+    for (const name of ["online", "offline"]) {
+      window.addEventListener(name, (event) => event.isTrusted && event.stopImmediatePropagation());
+    }
+    window.sayOnline = (next) => {
+      if (next !== isOnline) {
+        isOnline = next;
+        window.dispatchEvent(new Event(next ? "online" : "offline"));
+      }
     };
-  }
+  });
+  const setOffline = context.setOffline.bind(context);
+  context.setOffline = async (isOffline) => {
+    await setOffline(isOffline);
+    // For the pages opened from now on, and for those that are open.
+    await context.addInitScript((next) => window.sayOnline(next), !isOffline);
+    await Promise.all(
+      context.pages().map((page) => page.evaluate((next) => window.sayOnline(next), !isOffline)),
+    );
+  };
 }
 
 export const test = base.extend({
@@ -65,13 +77,17 @@ export const test = base.extend({
   serviceWorkers: ["block", { option: true }],
   /** Off, a request may be held as long as a spec likes. "on" is for the spec about the limit. */
   requestLimit: ["off", { option: true }],
-  context: async ({ browser, server, contextOptions, serviceWorkers, requestLimit }, use) => {
+  context: async (
+    { browser, server, contextOptions, serviceWorkers, requestLimit, reasons },
+    use,
+  ) => {
     const context = await browser.newContext({
       ...contextOptions,
       serviceWorkers,
       baseURL: server.origin,
     });
-    context.on("page", waitUntilDrawn);
+    noteLostNetwork(context, reasons);
+    await sayOnline(context);
     if (requestLimit === "off") {
       await dropTimers(context, REQUEST_LIMITS);
     }

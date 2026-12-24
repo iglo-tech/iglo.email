@@ -2,7 +2,8 @@
 // no resetDB; each spec makes its own uniquely named data through the public API.
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { test as base, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { noteLostNetwork, test as base } from "./watch.js";
 
 export { totp } from "./totp.ts";
 
@@ -23,7 +24,8 @@ export const unique = (prefix) => `${prefix}-${randomBytes(4).toString("hex")}`;
 // own policy refuses there is not counted.
 export const test = base.extend({
   violations: ["none", { option: true }],
-  page: async ({ page, violations }, use) => {
+  page: async ({ page, violations, reasons }, use) => {
+    noteLostNetwork(page.context(), reasons);
     const peer = `203.0.113.${1 + (randomBytes(1)[0] % 254)}`;
     await page.setExtraHTTPHeaders({ "X-Forwarded-For": peer });
     peers.set(page, peer);
@@ -373,7 +375,7 @@ export async function mailFor(address, count = 1) {
     const response = await fetch(`${process.env.E2E_MAIL}?to=${encodeURIComponent(address)}`);
     mails = await response.json();
     expect(mails.length).toBeGreaterThanOrEqual(count);
-  }).toPass({ timeout: 15_000 });
+  }).toPass();
   return mails;
 }
 
@@ -389,15 +391,10 @@ export async function mailCounts(addresses) {
 
 // Counts per address once they have held still for `settle` ms of real time. Nothing is
 // signalled when a send finishes, so a quiet window is the only evidence that no more are coming.
-// Bounded by `timeout`, which fails the test rather than waiting for a count that keeps moving.
-export async function settledMail(addresses, { settle = 1500, timeout = 30_000 } = {}) {
-  const deadline = Date.now() + timeout;
+export async function settledMail(addresses, { settle = 1500 } = {}) {
   let counts = await mailCounts(addresses);
   let stillSince = Date.now();
   while (Date.now() - stillSince < settle) {
-    if (Date.now() > deadline) {
-      throw new Error(`mail counts kept changing for ${timeout} ms: ${counts.join(", ")}`);
-    }
     await new Promise((resolve) => {
       setTimeout(resolve, 100);
     });
@@ -486,6 +483,6 @@ export async function mailAbout(address, subject) {
   await expect(async () => {
     found = (await mailFor(address)).find((mail) => mail.subject === subject);
     expect(found, `a mail with the subject "${subject}"`).toBeTruthy();
-  }).toPass({ timeout: 15_000 });
+  }).toPass();
   return found;
 }

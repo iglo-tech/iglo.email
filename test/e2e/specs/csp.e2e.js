@@ -50,7 +50,6 @@ function directives() {
 }
 
 test("every screen works under the policy", async ({ page }) => {
-  test.setTimeout(120_000);
   await signIn(page);
   const list = await ok(page, "/api/lists", "POST", {
     name: unique("Policy"),

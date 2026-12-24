@@ -3,16 +3,17 @@
 // so every wait for a send is bounded by a tick and every "nothing is sent" check waits past a due
 // time and two ticks. Each test makes its own uniquely named sequences, templates and subscribers,
 // and asserts on the sink, the API or the explorer. `sequences.e2e.js` covers the screens.
+import { setTimeout as sleep } from "node:timers/promises";
 import { expect } from "@playwright/test";
 import { ascending } from "../../order.ts";
 import { startSink } from "../../tx/sink.ts";
 import { api, mailFor, ok, requestAdmin, signIn, test, unique } from "../helpers.js";
+import { productTimer } from "../watch.js";
 
 const sequenceIDs = (rows) => rows.map((row) => row.sequence_id);
 
 // The scheduler's tick (src/scheduler/scheduler.ts, SCHEDULER_INTERVAL_MS).
 const TICK_MS = 15_000;
-const FINISH = { timeout: 60_000 };
 // The 409 messages a refused enrollment carries (src/sequences/routes.ts).
 const REENTRY_REFUSED = "The sequence's reentry rule does not allow this enrollment.";
 const NOT_ACTIVE = "The sequence is not active.";
@@ -111,24 +112,23 @@ async function subjectsTo(address) {
 }
 
 // Waits until a mail with `subject` reached `address`. A send waits for the scheduler's next tick.
-async function arrived(address, subject, timeout = 30_000) {
-  await expect(async () => {
-    expect(await subjectsTo(address)).toContain(subject);
-  }).toPass({ timeout });
+async function arrived(address, subject, timeout) {
+  await productTimer("the scheduler's tick", TICK_MS, () =>
+    expect(async () => {
+      expect(await subjectsTo(address)).toContain(subject);
+    }).toPass({ timeout }),
+  );
 }
 
 // Waits past a due time and two scheduler ticks after it, so the scheduler has run twice since.
 async function pastDueAndTwoTicks(dueAt) {
-  const until = Date.parse(dueAt) + 2 * TICK_MS;
-  await new Promise((resolve) => {
-    setTimeout(resolve, Math.max(0, until - Date.now()));
-  });
+  const left = Math.max(0, Date.parse(dueAt) + 2 * TICK_MS - Date.now());
+  await productTimer("a step's due time and two ticks", left, () => sleep(left));
 }
 
 test("re-entry: never stays out after a run, after_exit waits for the exit, always replaces", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const tx = await template(page);
   const evt = unique("evt");
   const stop = unique("stop");
@@ -206,7 +206,6 @@ test("a PT0S first step wakes the scheduler at once: the event's reader is maile
 test("a step's aggregates reach the mail: the sink gets the totals the subscriber's events add up to", async ({
   page,
 }) => {
-  test.setTimeout(60_000);
   const subject = unique("Aggregate subject");
   const tx = await ok(page, "/api/templates", "POST", {
     name: unique("lifecycle-aggregates"),
@@ -251,7 +250,6 @@ test("a step's aggregates reach the mail: the sink gets the totals the subscribe
 test("a trigger with a where clause enrolls only the events whose data matches", async ({
   page,
 }) => {
-  test.setTimeout(60_000);
   const subject = unique("Pro subject");
   const tx = await template(page, subject);
   const evt = unique("evt");
@@ -275,7 +273,6 @@ test("a trigger with a where clause enrolls only the events whose data matches",
 test("a paused sequence sends nothing when a step falls due, and sends once it is active again", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const subject = unique("Paused subject");
   const tx = await template(page, subject);
   const evt = unique("evt");
@@ -306,7 +303,6 @@ test("a paused sequence sends nothing when a step falls due, and sends once it i
 test("archiving a sequence exits its running enrollments and refuses new ones; nothing more sends", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const subject = unique("Archived subject");
   const tx = await template(page, subject);
   const evt = unique("evt");
@@ -338,7 +334,6 @@ test("archiving a sequence exits its running enrollments and refuses new ones; n
 test("a step whose condition is false is skipped when on_false is skip, and the next step sends", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const first = await template(page, unique("First"));
   const skipped = await template(page, unique("Skipped"));
   const last = await template(page, unique("Last"));
@@ -360,9 +355,7 @@ test("a step whose condition is false is skipped when on_false is skip, and the 
   const who = await subscriber(page, { attribs: { tier: "silver" } });
   const [started] = (await fire(page, who.email, evt)).started;
 
-  await expect
-    .poll(async () => (await enrollment(page, started.id)).status, FINISH)
-    .toBe("completed");
+  await expect.poll(async () => (await enrollment(page, started.id)).status).toBe("completed");
   // `completed` is committed before the last mail is handed to the outbox, so wait for both mails.
   await arrived(who.email, first.subject);
   await arrived(who.email, last.subject);
@@ -374,7 +367,6 @@ test("a step whose condition is false is skipped when on_false is skip, and the 
 test("a step whose condition is false exits the enrollment when on_false is exit, and nothing after it sends", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const first = await template(page, unique("First"));
   const gated = await template(page, unique("Gated"));
   const last = await template(page, unique("Last"));
@@ -396,7 +388,7 @@ test("a step whose condition is false exits the enrollment when on_false is exit
   const who = await subscriber(page, { attribs: { tier: "silver" } });
   const [started] = (await fire(page, who.email, evt)).started;
 
-  await expect.poll(async () => (await enrollment(page, started.id)).status, FINISH).toBe("exited");
+  await expect.poll(async () => (await enrollment(page, started.id)).status).toBe("exited");
   expect(await enrollment(page, started.id)).toMatchObject({ exit_reason: "condition" });
   // Exited before the last step was ever due: its mail never comes, now or later. The first mail
   // was handed over a tick earlier, so wait for its arrival before the exact check.
@@ -407,7 +399,6 @@ test("a step whose condition is false exits the enrollment when on_false is exit
 test("a changed wait applied through the reschedule endpoint moves a waiting enrollment, which then sends", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const subject = unique("Rescheduled subject");
   const tx = await template(page, subject);
   const seq = await sequence(page, {
@@ -442,11 +433,10 @@ test("a changed wait applied through the reschedule endpoint moves a waiting enr
   // A manual enrollment's step counts from its creation (rescheduleBatch). Both times come from the
   // API, so the due time must sit exactly one new wait after the anchor.
   expect(Date.parse(after.due_at) - Date.parse(after.created_at)).toBe(20_000);
-  await arrived(who.email, subject, 60_000);
+  await arrived(who.email, subject);
 });
 
 test("the timeline shows a sent step, a skipped step and a failed step", async ({ page }) => {
-  test.setTimeout(120_000);
   // The stack's own sink takes every message, so a refusal needs a sink of this file's own, which
   // refuses one recipient with a 550: a proven rejection, as operations.e2e.js does for its pause.
   const sink = await startSink({ reject: (to) => to.startsWith("refused-") });
@@ -494,13 +484,13 @@ test("the timeline shows a sent step, a skipped step and a failed step", async (
       .map((entry) => [entry.decision, entry.reason ?? null]);
   // A send is recorded as `sending` before it ends, so the poll waits for the final decisions.
   await expect
-    .poll(() => stepEntries(sent.body.data.id), FINISH)
+    .poll(() => stepEntries(sent.body.data.id))
     .toEqual([
       ["sent", null],
       ["skipped", "frequency_cap"],
       ["sent", null],
     ]);
-  await expect.poll(() => stepEntries(failed.body.data.id), FINISH).toEqual([["failed", null]]);
+  await expect.poll(() => stepEntries(failed.body.data.id)).toEqual([["failed", null]]);
 
   // The page shows the same three step entries, and the refused one as failed.
   await page.goto(`/admin/sequences/enrollments/${sent.body.data.id}`);

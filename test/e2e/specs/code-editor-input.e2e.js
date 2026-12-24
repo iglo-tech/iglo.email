@@ -56,18 +56,16 @@ async function enter(page, editor, text, how) {
   await page.keyboard.press("ControlOrMeta+v");
 }
 
-// Clicks save and resolves with the PUT the page sent, or null when it sent none (a save that threw
-// before the request, the failure this spec is about). Errors are checked by the caller first.
+// Clicks save and resolves with the PUT the page sent. A save that threw before the request, the
+// failure this spec is about, sends none: the test then stops here.
 // Sequence and template saves reload the screen once the PUT succeeds (`reloads`). The reload is armed
 // before the click and awaited here, so the stored value is never read while the page is navigating.
 // Campaign saves only show a toast and do not reload.
 async function save(page, button, path, { reloads = false } = {}) {
-  const sent = page
-    .waitForResponse((r) => r.request().method() === "PUT" && r.url().includes(path), {
-      timeout: 10_000,
-    })
-    .catch(() => null);
-  const loaded = reloads ? page.waitForEvent("load", { timeout: 10_000 }).catch(() => null) : null;
+  const sent = page.waitForResponse(
+    (r) => r.request().method() === "PUT" && r.url().includes(path),
+  );
+  const loaded = reloads ? page.waitForEvent("load") : null;
   await button.click();
   const put = await sent;
   if (loaded && put?.ok()) {

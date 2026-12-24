@@ -27,7 +27,6 @@ import { releaseHold, restoredInstance, stopOwnedInstances } from "../instance.j
 
 // The compiled executable the run built (`bun run e2e` builds it first).
 const EXECUTABLE = fileURLToPath(new URL("../../../dist/iglo.email", import.meta.url));
-const FINISH = { timeout: 30_000 };
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const UNSUBSCRIBE = new RegExp(`/(subscription/${UUID}|m/${UUID}/unsubscribe)/${UUID}$`, "i");
 const IMPORT_SUBJECT = "Finished: subscribers.csv import";
@@ -112,7 +111,7 @@ async function campaign(page, lists, overrides = {}) {
 // Starts a campaign and waits until the runner has finished it.
 async function sendToEnd(page, item) {
   await ok(page, `/api/campaigns/${item.id}/status`, "PUT", { status: "running" });
-  await expect.poll(() => statusOf(page, item.id), FINISH).toBe("finished");
+  await expect.poll(() => statusOf(page, item.id)).toBe("finished");
 }
 
 // The admin mail with this subject that the sink holds for an address, waited for. Admin mail is
@@ -123,7 +122,7 @@ async function noticeFor(to, subject) {
     const response = await fetch(`${process.env.E2E_MAIL}?to=${encodeURIComponent(to)}`);
     found = (await response.json()).find((mail) => mail.subject === subject);
     expect(found, `"${subject}" for ${to}`).toBeTruthy();
-  }).toPass({ timeout: 30_000 });
+  }).toPass();
   return found;
 }
 
@@ -136,7 +135,7 @@ async function sinkMail(sink, to, subject) {
         message.to.includes(to) && message.data.split(/\r?\n/).includes(`Subject: ${subject}`),
     );
     expect(found, `"${subject}" for ${to}`).toBeTruthy();
-  }).toPass({ timeout: 30_000 });
+  }).toPass();
   return found;
 }
 
@@ -269,7 +268,6 @@ test("the admin notification list refuses a bad entry on save, and saves a list 
 test("a campaign that finishes and one that is cancelled each mail the admin list", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const notify = address("admin");
   await change(page, "app.notify_emails", [notify]);
   // One message every half second, so a pause and a cancel land while the second campaign runs.
@@ -292,7 +290,6 @@ test("a campaign that finishes and one that is cancelled each mail the admin lis
 });
 
 test("a campaign that the error threshold pauses mails the admin list", async ({ page }) => {
-  test.setTimeout(120_000);
   const notify = address("admin");
   // The stack's own sink takes every message, so the trigger needs a sink of this file's own, which
   // refuses one recipient with a 550: a proven rejection. With the threshold at one, that pauses the
@@ -314,13 +311,12 @@ test("a campaign that the error threshold pauses mails the admin list", async ({
   });
   const paused = await campaign(page, [list.id]);
   await ok(page, `/api/campaigns/${paused.id}/status`, "PUT", { status: "running" });
-  await expect.poll(() => statusOf(page, paused.id), FINISH).toBe("paused");
+  await expect.poll(() => statusOf(page, paused.id)).toBe("paused");
   const notice = await sinkMail(sink, notify, `Paused: ${paused.name}`);
   expect(notice.data).toContain("Too many errors");
 });
 
 test("an import that finishes and one that fails each mail the admin list", async ({ page }) => {
-  test.setTimeout(120_000);
   const notify = address("admin");
   await change(page, "app.notify_emails", [notify]);
   const list = await makeList(page);
@@ -333,7 +329,7 @@ test("an import that finishes and one that fails each mail the admin list", asyn
   expect(await startImport(page, { lists: [list.id], delim: ",", text: rows.join("\n") })).toBe(
     200,
   );
-  await expect.poll(() => importStatus(page), FINISH).toBe("finished");
+  await expect.poll(() => importStatus(page)).toBe("finished");
   await noticeFor(notify, IMPORT_SUBJECT);
 
   // A wrong delimiter leaves the header without an email column: the import ends failed.
@@ -341,7 +337,7 @@ test("an import that finishes and one that fails each mail the admin list", asyn
   expect(await startImport(page, { lists: [list.id], delim: "|", text: rows.join("\n") })).toBe(
     200,
   );
-  await expect.poll(() => importStatus(page), FINISH).toBe("failed");
+  await expect.poll(() => importStatus(page)).toBe("failed");
   await noticeFor(notify, IMPORT_FAILED);
 });
 
@@ -358,7 +354,6 @@ test("a restored snapshot sends nothing until an operator releases it", async ({
   page,
   browser,
 }) => {
-  test.setTimeout(240_000);
   const list = await makeList(page);
   // The first reader unsubscribes on the restored instance; the second stays, and is who a send
   // after release must reach.
@@ -449,7 +444,7 @@ test("a restored snapshot sends nothing until an operator releases it", async ({
 
     // A campaign started now sends to the reader who stayed, and not to the one who left.
     await sendToEnd(held, pending);
-    await expect.poll(() => mailCounts(addresses), FINISH).toEqual([1, 2]);
+    await expect.poll(() => mailCounts(addresses)).toEqual([1, 2]);
     expect(await settledMail(addresses)).toEqual([1, 2]);
   } finally {
     await context.close();
@@ -472,7 +467,6 @@ function attachedJSON(mail, name) {
 test("the privacy page e-mails a person's data and wipes it, after which no campaign reaches them", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   // A public list: the export names a private list "Private list" (src/subscribers/store.ts, and
   // the OpenAPI schema), so only a public one shows its name in the data a person receives.
   const list = await ok(page, "/api/lists", "POST", {

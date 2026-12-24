@@ -58,6 +58,7 @@ const weights: Record<string, number> = {
   "forms.e2e.js": 23,
   "captcha.e2e.js": 17,
   "reset.e2e.js": 16,
+  "watch.e2e.js": 15,
   "login.e2e.js": 14,
   "dashboard.e2e.js": 12,
   "hostile.e2e.js": 12,

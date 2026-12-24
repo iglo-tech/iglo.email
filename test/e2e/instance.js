@@ -106,11 +106,7 @@ export async function startInstance(executable, dataDir, directory, environment 
   };
 
   const ready = async (current, base) => {
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      if (current.exitCode !== null) {
-        throw new Error(`the instance exited: ${errors}`);
-      }
+    while (current.exitCode === null) {
       try {
         const response = await fetch(`${base}/health`, { signal: AbortSignal.timeout(500) });
         if (response.status === 200) {

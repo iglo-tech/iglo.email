@@ -1012,7 +1012,7 @@ test("a busy server is asked again, and a refused text stays on the device", asy
   await page.keyboard.type("Busy ");
   await expect(panel.getByTestId("save-state")).toHaveText("Couldn't save. Trying again…");
   await answerWith(429, 0);
-  await expect(panel.getByTestId("save-state")).toHaveText("Draft saved", { timeout: 15_000 });
+  await expect(panel.getByTestId("save-state")).toHaveText("Draft saved");
   expect((await outbound(server, "Hard to clean"))[0].html).toContain("Busy");
 
   await answerWith(422, 99);

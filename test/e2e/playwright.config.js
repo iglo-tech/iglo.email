@@ -10,6 +10,9 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: true,
   retries: 0,
+  // Neither decides a test: test/e2e/watch.js ends one that hangs or spins. This is the last resort.
+  timeout: 600_000,
+  expect: { timeout: 0 },
   reporter: "list",
   use: {
     baseURL: process.env.E2E_ORIGIN,

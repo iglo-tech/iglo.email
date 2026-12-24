@@ -984,7 +984,7 @@ test("new mail shows up when the app looks again", async ({ page, server }) => {
 test("a list that can't load says so and tries again", async ({ page, server }) => {
   await server.mock("fail", { path: "/threads", status: 500, times: 20 });
   await openInbox(page, "/acme/inbox");
-  await expect(page.getByText("Your mail didn't load")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Your mail didn't load")).toBeVisible();
   await server.mock("fail", { path: "/threads", status: 500, times: 0 });
   await page.getByRole("alert").getByRole("button", { name: "Try again" }).click();
   await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
