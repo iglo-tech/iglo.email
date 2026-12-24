@@ -1122,9 +1122,12 @@ only: SES then refuses mail itself.
 ### Messages that wait too long for a connection
 
 A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server. A campaign
-message that is still waiting then ends as `failed`. **It never reached the mail server and is not sent again.** A message that
-has a connection but gets no answer in that time ends as `unknown`. **It also ends everything else at that SMTP server at once,**
+message that is still waiting then ends as `failed`. **It never reached the mail server and is not sent again.** A message
+whose 60 seconds run out while it is being sent ends as `unknown`. **It also ends everything else at that SMTP server at once,**
 even with time left: messages being sent on the other connections as `unknown`, and waiting ones as `failed`.
+
+A mail server that goes completely silent is cut after 30 seconds. That ends only the message on that connection, as `unknown`; the
+next one goes out over a new connection.
 
 **When it happens:** the mail server is slow, and the send rate is high or there are few connections. Measured with 150 readers and
 a server that took 1.5 seconds per message: at 100 a second over 2 connections, 128 were sent, 20 failed and 2 ended
@@ -1173,7 +1176,8 @@ Transactional and sequence mail that waits too long ends as `failed` too, but yo
 the status "failed". `POST /api/sends/<id>/resend` sends one again within 30 days.
 
 An email written in the inbox can end the same way. Its conversation says "Not sent", or "Maybe not sent" for an `unknown` one, which
-may have been delivered. For a message that only waited, the reason shown is "The mail server could not be reached.", although the server was only too slow.
+may have been delivered, and it comes to the Inbox as unread, so you see it also after closing the app. If only some recipients were
+refused, it says "Not sent to everyone". There is no push notification for these. For a message that only waited, the reason shown is "The mail server could not be reached.", although the server was only too slow.
 
 ## Amazon SES bounces
 
