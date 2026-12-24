@@ -682,6 +682,17 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
               `/api/sends/analytics?${range}&group_by=${kind === "Offer" ? "step" : "template"}`,
             )
           ).find((row) => row.sequence_name === kind || row.template_name === title);
+    // A campaign's own totals take no range, so its charts tell whether the time is right.
+    const charts = kind === "Finished" ? ["views", "links"] : [];
+    const charted = await Promise.all(
+      charts.map(async (type) =>
+        (
+          await read<Array<{ count: number }>>(
+            `/api/campaigns/analytics/${type}?${range}&id=${project.finished}`,
+          )
+        ).reduce((sum, row) => sum + row.count, 0),
+      ),
+    );
     const { id } = await subscriber(email);
     const activity = await read<{
       campaign_views: Array<{ view_count: number }>;
@@ -701,6 +712,7 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
       activity.link_clicks.reduce((sum, row) => sum + row.click_count, 0),
       message.opens,
       message.clicks,
+      ...charted,
     ];
   };
   const membership = async (email: string, list: number) =>
@@ -715,7 +727,7 @@ async function opensOldMail(server: Server, sink: Sink, project: Filled) {
     deepStrictEqual(
       await recorded(title, email),
       before.map((count) => count + 1),
-      `what the old pixel and link of "${title}" recorded: views and clicks in all, of the reader, of the SES message`,
+      `what the old pixel and link of "${title}" recorded: views and clicks in all, of the reader, of the SES message, in the charts of a campaign`,
     );
     return mail;
   };
