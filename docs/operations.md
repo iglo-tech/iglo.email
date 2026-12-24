@@ -1379,8 +1379,9 @@ can approve it line by line before anyone starts. "Only if" lines do not apply t
 of lines 31 and 32 you have done. Some senders still use SES then, and without the earlier lines their mail would
 bounce or be deleted. [Roll back](#7-move-the-real-domain) says when you may undo them too.
 
-Undo from the last line you did to the first, and only the lines you want to be rid of. The one exception: line 14 goes
-after line 13. **Never restore a backup to
+Undo from the last line you did to the first, and only the lines you want to be rid of. The one exception: **lines 8 to 14
+stay as they are after you undo line 16, until all of [Turning it off](#messages-and-what-to-do), points 4 and 5, is true.**
+SES can store a message for up to 36 hours after it accepted it. Then undo line 13 first. **Never restore a backup to
 undo a move:** that erases everything that happened since, in every project.
 
 | # | Where | Change | Purpose | Way back |
@@ -1394,11 +1395,11 @@ undo a move:** that erases everything that happened since, in every project.
 | 7 | AWS | Only if the account is in the SES sandbox in the region you send from: ask for production access (step 1) | Answers can go to anyone | None needed |
 | 8 | AWS | Create the private bucket `example-inbound-mail` (step 3) | Holds each message until it is stored here | Once line 13 is undone and you need no original from it: empty and delete it |
 | 9 | AWS | Lifecycle rule: delete objects under `inbound/` after 60 days (step 3) | Nothing stays forever | Delete the rule |
-| 10 | AWS | Bucket policy: only your receipt rule may write, only under `inbound/` (step 3) | SES can store mail | Remove the policy |
-| 11 | AWS | Create the SNS topic `iglo-email-inbox`; its policy lets only your receipt rule publish (step 3) | Tells iglo.email about new mail | Delete the topic |
-| 12 | AWS | Create the IAM user `iglo-email-inbox` with one access key. It may list the bucket, and read and delete under `inbound/` (step 3) | iglo.email fetches mail and cleans up | Deactivate the key, then delete the user |
-| 13 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | Disable your receipt rule (line 16), then wait as [Turning it off](#messages-and-what-to-do) says, points 4 and 5. Then turn `inbox.enabled` off. That also closes the app; its mail stays stored |
-| 14 | AWS | HTTPS subscription of the topic to `https://news.example.com/webhooks/service/ses/inbound`, with its own retry policy (step 5) | Delivers the notices, and retries for about an hour | Only after line 13 is undone: delete the subscription |
+| 10 | AWS | Bucket policy: only your receipt rule may write, only under `inbound/` (step 3) | SES can store mail | Once line 13 is undone: remove the policy |
+| 11 | AWS | Create the SNS topic `iglo-email-inbox`; its policy lets only your receipt rule publish (step 3) | Tells iglo.email about new mail | Once line 13 is undone: delete the topic |
+| 12 | AWS | Create the IAM user `iglo-email-inbox` with one access key. It may list the bucket, and read and delete under `inbound/` (step 3) | iglo.email fetches mail and cleans up | Once line 13 is undone: deactivate the key, then delete the user |
+| 13 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | After line 16 and the wait above this table: turn `inbox.enabled` off. That also closes the app; its mail stays stored |
+| 14 | AWS | HTTPS subscription of the topic to `https://news.example.com/webhooks/service/ses/inbound`, with its own retry policy (step 5) | Delivers the notices, and retries for about an hour | Once line 13 is undone: delete the subscription |
 | 15 | AWS | Only if an older rule matches your two domains, or an IP filter is in the way: its owner narrows it (step 5) | It could bounce or stop your mail | Put back the conditions and filters you wrote down |
 | 16 | AWS | Create the receipt rule `iglo-email-inbox` for `trial.example.com` in the active rule set. Only if no set is active: create `inbound-mail` and activate it (step 5) | SES accepts the trial's mail | Disable **your** rule. Never deactivate a set that has other rules |
 | 17 | DNS | Add `trial.example.com MX 10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 6) | A trial without risk to the real domain | Remove the record |
@@ -1950,7 +1951,8 @@ Then put the old MX records back, with TTL 300, and change nothing else. Mail re
 but some servers keep the new MX longer. So leave the receipt rule, the
 bucket, the topic and the settings on **for two more weeks**, and until nothing new has come this way for a week and
 **Settings > Undelivered mail** is empty. Only then undo other lines of [the list](#every-change-in-order), if you
-want to. You never need a backup for this: the release and the data stay as they are.
+want to: the receipt rule first, and what it needs only after the two days that [Turning it off](#messages-and-what-to-do)
+asks for. You never need a backup for this: the release and the data stay as they are.
 
 **Mail that arrived here is not copied back to the old host.** It stays here, so forward what you need before you turn
 anything off. The same goes for answers you sent from the app: they are not in the old host's Sent folder.
@@ -2035,6 +2037,19 @@ A third line, "… delivered originals kept in S3.", is only a count. It needs n
 in the bucket for messages older than 70 minutes that it does not know. So after a long outage mail comes
 in by itself, up to about 75 minutes late. Such a message has lost its delivery envelope: if one of your
 addresses was only in Bcc, that mailbox may not get its copy.
+
+**SES could not store a message.** iglo.email cannot see this: it knows only what reached S3 or came as a notice. In
+CloudWatch, in the receiving region, under Metrics > All metrics > SES, look at the metrics of your receipt rule and of
+its rule set:
+
+- `PublishFailure`: an attempt failed, for example because the bucket's or the topic's policy was changed. SES may try again.
+  Compare both policies with step 3 and correct them at once.
+- `PublishExpired`: **SES has given up**, after 36 hours or because of an error that it does not repeat. The message may be
+  in neither S3 nor iglo.email. The metric does not name the message or its sender. Ask the people whose mail you expected
+  from that time to send it again.
+
+This is the only sign that such a message is lost, so set a CloudWatch alarm that writes to you when `PublishExpired` of the
+rule set is above 0. The metrics appear only after the first mail that matches a rule.
 
 **Spam.** A message that fails SES's spam check, or fails DMARC where the sender's domain asks for
 quarantine or rejection, goes to Spam without a notification. Look there now and then: spam and trash are
@@ -2233,25 +2248,30 @@ A refusal that says mail to an address bounced earlier, or that it reported spam
 2. Leave the receipt rule, the bucket, the topic and the settings on **for two more weeks**, and until nothing new has
    come this way for a week and **Settings > Undelivered mail** is empty.
 3. Disable the receipt rule, and note the time. SES then refuses mail that still comes, so its sender finds out.
-4. In the instance settings, **Inbox** tab, press **Check connection**. Repeat it every few minutes until it says both:
-   - "All mail that arrived before … UTC has been found in S3.", with a time **later than the one you noted**. The time is in
-     UTC, so convert yours first. It is always more than an hour behind. "No complete scan of S3 yet since the start or
-     the last settings change." means: wait.
-   - "0 outstanding in addition to the messages under Undelivered mail."
-5. Check that **Settings > Undelivered mail** is empty.
+4. **Leave the bucket, its policy, the topic, the subscription and the access key as they are for two full days.** SES
+   finishes what it accepted before, and tries for up to 36 hours to store a message.
+5. Then check all of this:
+   - In the instance settings, **Inbox** tab, **Check connection** says "All originals written to S3 before … UTC have been
+     found.", with a time **later than the end of the two days**. The time is in UTC, so convert yours first. It is always
+     more than an hour behind. "No complete scan of S3 yet since the start or the last settings change." means: wait.
+   - It also says "0 outstanding in addition to the messages under Undelivered mail."
+   - **Settings > Undelivered mail** is empty.
+   - In CloudWatch, in the receiving region, under Metrics > All metrics > SES, neither **Receipt Rule Metrics** for your
+     rule nor **Receipt Rule Set Metrics** for its set show `PublishFailure` or `PublishExpired` since you noted the time.
+     If one does, read [SES could not store a message](#10-every-day), and start the two days again after the last one.
 6. If originals are kept in S3 and you want them gone now, set the days to keep to `0` and wait until the Projects page no
    longer counts any. Otherwise the lifecycle rule deletes them.
 7. Turn off `inbox.enabled`.
-8. Only now delete the topic's subscription, if you want to.
+8. Only now delete the subscription, the topic, the access key, the bucket or its policy, if you want to.
 
-**If you turn the setting off sooner, you can lose mail without a warning.** What still waits, and what SES goes on
-accepting until the rule is disabled, stays in the bucket. Nobody fetches it, and the app and the Projects page no longer
+**If you turn the setting off sooner, you can lose mail without a warning.** What still waits, and what SES still
+stores there, stays in the bucket. Nobody fetches it, and the app and the Projects page no longer
 show it. The lifecycle rule deletes it 60 days after it arrived. Until then, turning the setting on again brings it in.
 
 While the setting is off, the app and the
 inbox API answer `404` (only **Check connection** in the instance settings still works), a running import stops and notifications not sent yet are dropped. Stored mail stays on the disk and in backups, and is there again
 when you turn the setting on. Do not change the bucket or the prefix while messages wait or are kept: they are fetched and deleted only with
-the settings they arrived under.
+the settings they arrived under. After a change of the rule, SES can still store mail in the old place for 36 hours.
 
 ### API access to the inbox
 
