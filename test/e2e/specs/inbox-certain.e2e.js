@@ -1,5 +1,6 @@
 // What the inbox app may claim about a draft: sent, not sent or unknown, saved or not, deleted or not
 // (docs/design/16-inbox.md, section 11).
+import { truncateSync, writeFileSync } from "node:fs";
 import {
   addRecipient,
   broken,
@@ -2206,11 +2207,13 @@ test("an answer to a removal that comes after the send leaves nothing on this de
 });
 
 const MEGABYTE = 1024 * 1024;
-const big = (name, size) => ({
-  name,
-  mimeType: "application/zip",
-  buffer: Buffer.alloc(size * MEGABYTE),
-});
+/** On disk: the bytes of a file given in place all go through the test's own process. */
+const big = (name, size) => {
+  const path = test.info().outputPath(name);
+  writeFileSync(path, "");
+  truncateSync(path, size * MEGABYTE);
+  return path;
+};
 const missingKeys = (page) =>
   page.evaluate(() =>
     Object.keys(localStorage).filter((name) => name.startsWith("iglo-inbox-missing/")),
@@ -2311,10 +2314,12 @@ const orders = {
     expect((await answer).status()).toBe(204);
     retry.release();
   },
-  "before the removal arrives": async ({ remove, tab, retry }) => {
+  "before the removal arrives": async ({ remove, panel, tab, retry }) => {
     const removal = await hold(tab, "**/attachments/*", withMethod("DELETE"));
     await remove();
     await removal.isAsked;
+    // Until this tab has heard of it, the message may rightly go out with the file.
+    await expect(files(panel)).toContainText("Removing…");
     retry.release();
     return removal;
   },
@@ -2365,7 +2370,7 @@ for (const [where, full] of Object.entries(devices)) {
       const removed = removals(context);
       const { retry, id } = await start();
       const remove = () => there.getByRole("button", { name: "Remove two.zip" }).click();
-      const held = await end({ remove, tab, retry });
+      const held = await end({ remove, panel, tab, retry });
       await expect(state(panel)).toHaveText("Not sent");
       await expect(files(panel)).toHaveCount(0);
       held?.release();

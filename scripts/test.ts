@@ -20,6 +20,8 @@ import { join, resolve } from "node:path";
 const repository = resolve(import.meta.dir, "..");
 const minShmBytes = 4 * 1024 ** 3;
 const prefix = "iglo-email-test-";
+/** The limit of a test that sets none, in ms. */
+export const TEST_TIMEOUT_MS = 30_000;
 
 export function workerCount(env: Record<string, string | undefined>, threads: number): number {
   const override = Number(env.IGLO_TEST_PARALLEL);
@@ -109,7 +111,7 @@ if (import.meta.main) {
       process.execPath,
       "test",
       `--parallel=${workers}`,
-      "--timeout=30000",
+      `--timeout=${TEST_TIMEOUT_MS}`,
       "--timings=test/timings.json",
       ...process.argv.slice(2),
     ],

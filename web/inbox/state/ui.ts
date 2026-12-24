@@ -21,8 +21,13 @@ interface UIState {
   readonly hasNewRelease: boolean;
   /** Notifications stopped here without being turned off here, and nobody dismissed that yet. */
   readonly hasPushEnded: boolean;
-  /** Threads ticked in the list, by `rowKey`. */
-  readonly selected: ReadonlyMap<string, ProjectThread>;
+  /** Threads ticked in the list, by `rowKey`. Some may have left it: act on `useTriage().selected`. */
+  readonly ticked: ReadonlySet<string>;
+  /**
+   * Threads deleted for good here, by `rowKey`, which nothing may show again. "unsure": the server
+   * didn't answer, so it has to be asked first.
+   */
+  readonly deleted: ReadonlyMap<string, "yes" | "unsure">;
   /** Takes back the last move, for the `z` key. */
   readonly undo: (() => void) | null;
   /** The row, by `rowKey`, that takes the focus once an undo has put it back. */
@@ -35,6 +40,7 @@ interface UIState {
   setPushEnded: (ended: boolean) => void;
   toggleSelected: (rows: ReadonlyArray<ProjectThread>, on?: boolean) => void;
   clearSelected: () => void;
+  setDeleted: (rows: ReadonlyArray<ProjectThread>, deleted: "yes" | "unsure" | "no") => void;
   setUndo: (undo: (() => void) | null) => void;
   setReturning: (key: string | null) => void;
 }
@@ -46,7 +52,8 @@ export const useUI = create<UIState>((set) => ({
   signOut: "no",
   hasNewRelease: false,
   hasPushEnded: pushHasEnded(),
-  selected: new Map(),
+  ticked: new Set(),
+  deleted: new Map(),
   undo: null,
   returning: null,
   setSidebar: (isSidebarOpen) => set({ isSidebarOpen }),
@@ -59,19 +66,31 @@ export const useUI = create<UIState>((set) => ({
     set({ hasPushEnded });
   },
   toggleSelected: (rows, on) =>
-    set(({ selected }) => {
-      const next = new Map(selected);
+    set(({ ticked }) => {
+      const next = new Set(ticked);
       for (const row of rows) {
         const key = rowKey(row);
         if (on ?? !next.has(key)) {
-          next.set(key, row);
+          next.add(key);
         } else {
           next.delete(key);
         }
       }
-      return { selected: next };
+      return { ticked: next };
     }),
-  clearSelected: () => set(({ selected }) => (selected.size > 0 ? { selected: new Map() } : {})),
+  clearSelected: () => set(({ ticked }) => (ticked.size > 0 ? { ticked: new Set() } : {})),
+  setDeleted: (rows, state) =>
+    set(({ deleted }) => {
+      const next = new Map(deleted);
+      for (const row of rows) {
+        if (state === "no") {
+          next.delete(rowKey(row));
+        } else {
+          next.set(rowKey(row), state);
+        }
+      }
+      return { deleted: next };
+    }),
   setUndo: (undo) => set({ undo }),
   setReturning: (returning) => set({ returning }),
 }));

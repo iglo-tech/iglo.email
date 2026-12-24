@@ -6,7 +6,7 @@
 // - A second run in the same checkout neither rebuilds an up-to-date build nor, when an input has
 //   changed, removes a file a run in progress reads (council round 1 on #233): a run that rebuilt
 //   `dist/assets` in place failed the other run's files with "Cannot find module".
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   closeSync,
   cpSync,
@@ -23,8 +23,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { processTree, treeCpuMs } from "@/test/cpu-time";
 
 const repository = resolve(import.meta.dir, "..");
+/**
+ * A run that uses less than WORK_MS of CPU time in STALL_MS stands still: it hangs, or it waits for
+ * something that does not come. Looking at the lock 20 times a second costs less than that. How long
+ * a run that works takes is the host's business, so the tests' own limit only ends what this misses.
+ */
+const [STALL_MS, WORK_MS] = [60_000, 300];
+setDefaultTimeout(900_000);
 
 // Reads an embedded asset through the generated manifest (as the admin pages do), asks for the
 // executable, and prints the change times of both, which a rebuild would move.
@@ -130,13 +138,25 @@ function start(checkout: string, args: ReadonlyArray<string>) {
     stdout: "pipe",
     stderr: "pipe",
   });
+  let stalled = "";
+  let mark = { cpu: 0, at: performance.now() };
+  const watch = setInterval(() => {
+    const cpu = treeCpuMs(child.pid);
+    // Less than before: a process has ended, which is progress too.
+    if (Math.abs(cpu - mark.cpu) >= WORK_MS) {
+      mark = { cpu, at: performance.now() };
+    } else if (performance.now() - mark.at > STALL_MS) {
+      stalled = `The run stood still: ${cpu - mark.cpu} ms of CPU time in ${STALL_MS} ms`;
+      Bun.spawnSync(["kill", "-KILL", ...processTree(child.pid).map(String)], { stderr: "ignore" });
+    }
+  }, 1000);
   return (async () => {
     const [code, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
-    ]);
-    const output = `${stdout}\n${stderr}`;
+    ]).finally(() => clearInterval(watch));
+    const output = [stdout, stderr, stalled].join("\n");
     return { code, output, builds: new Set(output.match(/BUILD \d+:\d+/g)) };
   })();
 }
@@ -151,7 +171,7 @@ test("a bare parallel run on a checkout with no build prepares it once", async (
   // One build for the whole run: every file of both workers sees the same files.
   expect(run.builds.size).toBe(1);
   expect(run.output).toContain(`${files.length} pass`);
-}, 120_000);
+});
 
 test("a serial filter run on a checkout with no build prepares it", async () => {
   const checkout = cleanCheckout();
@@ -163,7 +183,7 @@ test("a serial filter run on a checkout with no build prepares it", async () => 
   expect({ code: run.code, output: run.output }).toMatchObject({ code: 0 });
   expect(run.builds.size).toBe(1);
   expect(run.output).toContain(`${files.length} pass`);
-}, 120_000);
+});
 
 /**
  * Starts a long parallel run, and once its first file is reading the assets, makes `changes`
@@ -176,9 +196,11 @@ async function secondRunBeside(changes: (checkout: string) => void) {
   // The checkout is built, as by an earlier run.
   const first = await start(checkout, ["test/short"]);
   expect({ code: first.code, output: first.output }).toMatchObject({ code: 0 });
-  const running = start(checkout, ["--parallel=2", "test/long"]);
-  const deadline = Date.now() + 60_000;
-  while (!existsSync(join(checkout, "started")) && Date.now() < deadline) {
+  let ended = false;
+  const running = start(checkout, ["--parallel=2", "test/long"]).finally(() => {
+    ended = true;
+  });
+  while (!existsSync(join(checkout, "started")) && !ended) {
     await Bun.sleep(20);
   }
   changes(checkout);
@@ -201,7 +223,7 @@ test("a second run in the same checkout neither rebuilds nor disturbs a run in p
   // Every run sees the build the first one made.
   const builds = new Set([first, ...seconds].flatMap((run) => [...run.builds]));
   expect(builds.size).toBe(1);
-}, 180_000);
+});
 
 /** A checkout built by one short run, with its probe. */
 async function builtCheckout() {
@@ -221,7 +243,7 @@ console.log("held");
 setInterval(() => {}, 1000);
 `;
 
-test("a builder holds the lock while it lives, and a killed one releases it at once", async () => {
+test("a builder holds the lock while it lives, and a killed one releases it", async () => {
   const checkout = cleanCheckout();
   writeFiles(checkout, "test/short", ["a"], probe);
   mkdirSync(join(checkout, "dist/.test-build"), { recursive: true });
@@ -241,19 +263,17 @@ test("a builder holds the lock while it lives, and a killed one releases it at o
     await Bun.sleep(3000);
     expect(finished).toBe(false);
     expect(existsSync(join(checkout, "dist/iglo.email"))).toBe(false);
-    // Killed with no chance to clean up, as a builder can be: the run goes on without waiting for
-    // any owner check or age.
+    // Killed with no chance to clean up, as a builder can be: the run goes on. One that waited for an
+    // owner check or an age would stand still.
     held.kill("SIGKILL");
     await held.exited;
-    const killedAt = Date.now();
     const result = await run;
     expect({ code: result.code, output: result.output }).toMatchObject({ code: 0 });
     expect(result.builds.size).toBe(1);
-    expect(Date.now() - killedAt).toBeLessThan(60_000);
   } finally {
     held.kill("SIGKILL");
   }
-}, 120_000);
+});
 
 test("a lock directory left by a builder whose PID now names a live process does not hold a run", async () => {
   // The layout before D178: a lock directory and its owner's PID. A PID reused by a live process
@@ -266,7 +286,7 @@ test("a lock directory left by a builder whose PID now names a live process does
   const run = await start(checkout, ["test/short"]);
   expect({ code: run.code, output: run.output }).toMatchObject({ code: 0 });
   expect(run.builds.size).toBe(1);
-}, 90_000);
+});
 
 test("a template reference changed alone is rewritten by the next run", async () => {
   const { checkout, first } = await builtCheckout();
@@ -280,7 +300,7 @@ test("a template reference changed alone is rewritten by the next run", async ()
   // Up to date again: a third run builds nothing.
   const third = await start(checkout, ["test/short"]);
   expect(third.builds).toEqual(second.builds);
-}, 120_000);
+});
 
 test("an executable written in place at the same size is not taken for the recorded build", async () => {
   // As a `bun run build` from other sources would leave it after the sources were reverted: the
@@ -300,7 +320,7 @@ test("an executable written in place at the same size is not taken for the recor
   const second = await start(checkout, ["test/short"]);
   expect({ code: second.code, output: second.output }).toMatchObject({ code: 0 });
   expect(marked()).not.toBe("stale build");
-}, 120_000);
+});
 
 test("release:package lists the licenses the build embedded, not files earlier builds left", async () => {
   // A test build keeps old asset files (D168): after a dependency bump the old license stays.
@@ -327,7 +347,7 @@ test("release:package lists the licenses the build embedded, not files earlier b
   for (const name of named) {
     expect(notices).toContain(`----- ${name} -----`);
   }
-}, 120_000);
+});
 
 test("a second run after an input changed rebuilds once, beside a run in progress", async () => {
   const { first, seconds } = await secondRunBeside((checkout) => {
@@ -341,4 +361,4 @@ test("a second run after an input changed rebuilds once, beside a run in progres
   const later = new Set(seconds.flatMap((run) => [...run.builds]));
   expect(later.size).toBe(1);
   expect(later).not.toContain([...first.builds][0]);
-}, 180_000);
+});

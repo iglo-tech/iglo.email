@@ -15,7 +15,7 @@ export interface Page {
   readonly failed: ReadonlyArray<string>;
 }
 
-const newestFirst = (a: ProjectThread, b: ProjectThread) =>
+export const newestFirst = (a: ProjectThread, b: ProjectThread) =>
   b.last_message_at.localeCompare(a.last_message_at);
 
 /** One page of the projects' lists merged by date: a row is shown once nothing newer can follow. */

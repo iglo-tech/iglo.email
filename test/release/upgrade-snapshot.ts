@@ -29,7 +29,7 @@ const WINDOW = new Set([...TIMES, "from", "to"]);
 
 /** What the caller stored, for the parameters no collection names. */
 export interface Known {
-  /** Days around everything stored, as YYYY-MM-DD. */
+  /** Days around everything stored before and during the check, as YYYY-MM-DD; at most 400. */
   readonly from: string;
   readonly to: string;
   readonly email: string;

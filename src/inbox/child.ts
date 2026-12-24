@@ -1,10 +1,10 @@
 // Work on a stranger's bytes happens in a process of its own: one that takes too long or too much
 // memory is killed, and the server only ever waits for it.
 import { dlopen, FFIType } from "bun:ffi";
-import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import type { Clock } from "@/clock";
+import { memoryKiB } from "@/process-memory";
 
 type Child = Pick<Bun.PipedSubprocess, "pid" | "exitCode" | "exited" | "stdout" | "kill">;
 export type ChildCommand = Array<string> | ((input: Uint8Array) => Child);
@@ -43,22 +43,6 @@ async function upTo(source: AsyncIterable<Uint8Array>, most: number) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, size);
-}
-
-/**
- * The memory a process holds, native allocations included: resident and swapped out, since under
- * memory pressure the kernel moves pages to swap and the resident part alone stays small. A kernel
- * without swap support names no VmSwap. Null when the process cannot be read.
- */
-function memoryKiB(pid: number) {
-  try {
-    const status = readFileSync(`/proc/${pid}/status`, "utf-8");
-    const resident = /^VmRSS:\s*(\d+)/m.exec(status);
-    const swapped = /^VmSwap:\s*(\d+)/m.exec(status);
-    return resident ? Number(resident[1]) + Number(swapped?.[1] ?? 0) : null;
-  } catch {
-    return null;
-  }
 }
 
 /** What the child wrote for `input`; null when it failed, ran out of time or grew too large. */
