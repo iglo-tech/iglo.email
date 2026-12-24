@@ -240,6 +240,7 @@ for (let seed = 1; seed <= 12; seed++) {
     /** The original is gone while a mailbox that should have a copy has none: at the last check. */
     let bothGone = false;
     let gaveUp = false;
+    let isDone = false;
     const put = () => f.s3.put("notice", original, 80);
     const release = () => {
       const store = f.project("alpha");
@@ -263,6 +264,7 @@ for (let seed = 1; seed <= 12; seed++) {
     f.s3.errors.set(remove, "AccessDenied");
     if (seed % 4 !== 0) {
       put();
+      await f.settled();
       f.clock.advance(6 * minute);
       await f.wait(() => waiting("Retrying"));
       expect(copies("main")).toHaveLength(1);
@@ -272,17 +274,10 @@ for (let seed = 1; seed <= 12; seed++) {
       signed = true;
       allowed = new Set(copies("alpha").map((m) => m.uuid));
     };
-    const hasGivenUp = () => {
+    const intakeHas = (condition: string) => {
       const store = f.instanceDb();
       try {
-        return (
-          store
-            .query(
-              `SELECT 1 FROM inbox_intake WHERE state='failed'
-               AND error LIKE 'The original is missing from S3 and a mailbox copy%'`,
-            )
-            .get() !== null
-        );
+        return store.query(`SELECT 1 FROM inbox_intake WHERE ${condition}`).get() !== null;
       } finally {
         store.close();
       }
@@ -293,12 +288,22 @@ for (let seed = 1; seed <= 12; seed++) {
       // Only an action changes what is gone, so what the product found when it gave up is what was
       // gone at this check or the last.
       const before = bothGone;
-      bothGone = !f.s3.has("notice") && (!main.length || ((!signed || both) && !peer.length));
-      const gives = hasGivenUp();
+      const lacksCopy = !main.length || ((!signed || both) && !peer.length);
+      bothGone = !f.s3.has("notice") && lacksCopy;
+      const gives = intakeHas(
+        "state='failed' AND error LIKE 'The original is missing from S3 and a mailbox copy%'",
+      );
       if (gives && !gaveUp) {
         expect(before || bothGone).toBe(true);
       }
       gaveUp = gives;
+      // Only a restore takes a copy away, and it checks before and after with the product stopped. So
+      // a message that is done since the last check has every copy now.
+      const finished = intakeHas("state='done'");
+      if (finished && !isDone) {
+        expect(lacksCopy).toBe(false);
+      }
+      isDone = finished;
       expect(main.length).toBeLessThanOrEqual(1);
       expect(peer.length).toBeLessThanOrEqual(1);
       if (signed && !both) {
@@ -311,6 +316,7 @@ for (let seed = 1; seed <= 12; seed++) {
           await sign();
           break;
         case "sweep":
+          await f.settled();
           f.clock.advance(80 * minute);
           break;
         case "missing":
@@ -327,16 +333,23 @@ for (let seed = 1; seed <= 12; seed++) {
           break;
         case "restore instance":
           await f.restart(() => {
+            check();
             copyFileSync(instance, join(root, INSTANCE_DATABASE));
             signed = false;
+            check();
           });
           break;
         case "restore project":
-          await f.restart(() =>
-            copyFileSync(project, join(projectDirectory(root, rolledBack), PROJECT_DATABASE)),
-          );
+          await f.restart(() => {
+            check();
+            copyFileSync(project, join(projectDirectory(root, rolledBack), PROJECT_DATABASE));
+            check();
+          });
           break;
         case "repair":
+          // It would clear a wrong end that no check has seen.
+          await f.settled();
+          check();
           expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
           break;
         case "expiry":
@@ -355,6 +368,7 @@ for (let seed = 1; seed <= 12; seed++) {
     await f.set("s3_keep_days", 0);
     // The product may have given up while the original and a mailbox's copy were both gone, and says
     // what to do. The original is back, so that is all that is left.
+    await f.settled();
     check();
     if (gaveUp) {
       expect(
@@ -362,7 +376,11 @@ for (let seed = 1; seed <= 12; seed++) {
       ).toBe(true);
       expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
     }
-    f.clock.advance(80 * minute);
+    await f.settled();
+    check();
+    // When the product had found the original gone and every copy there, it was done with it. It
+    // takes the one that came back for a new object only once it has forgotten that, after 90 days.
+    f.clock.advance(isDone ? 91 * day : 80 * minute);
     await f.wait(() => !f.s3.has("notice"));
     check();
     expect(removals.length).toBeGreaterThan(0);
