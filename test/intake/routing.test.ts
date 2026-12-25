@@ -1,11 +1,15 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { fixture, message, minute, other, team, unknown } from "@/test/intake/fixture";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { fixture, message, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
+
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture();
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 const unread = (slug: string) =>
   f.live.instance
@@ -34,19 +38,27 @@ test("a new alias at startup does not resurrect a copy deleted from the mailbox 
   expect(await f.list()).toEqual([]);
 });
 
+const digest = (address: string) => Bun.SHA256.hash(address, "hex");
+
 test("a mailbox saved between the first lookup and the unrouted commit gets its copy", async () => {
+  // The mailbox gets its address as main commits the first copy, which is after that lookup.
+  const saved = "saved@example.org";
+  const main = f.project();
+  main.saveMailbox({ address: saved });
+  main.db.exec(`CREATE TRIGGER save_mailbox AFTER INSERT ON inbox_messages BEGIN
+    UPDATE inbox_mailboxes SET address='${unknown}' WHERE address='${saved}';
+    UPDATE inbox_addresses SET address='${unknown}' WHERE address='${saved}';
+    UPDATE inbox_address_changes SET digest='${digest(unknown)}' WHERE digest='${digest(saved)}';
+  END`);
+  main.db.close();
   f.s3.put("race");
   expect(await f.notify("race", [unknown, team, other])).toBe(200);
-  await f.wait(() => unread("main") === 1);
-  const main = f.project();
-  main.saveMailbox({ address: unknown });
-  main.db.close();
   await f.wait(() => !f.s3.has("race"));
   expect(unread("main")).toBe(2);
   expect(unread("alpha")).toBe(1);
 });
 
-test("an alias moving to another project during a grouped delivery gets one copy there", async () => {
+test("an alias moving to another project during a grouped delivery needs approval for its copy", async () => {
   const alpha = f.project("alpha");
   const main = f.project();
   const db = f.instanceDb();
@@ -54,6 +66,8 @@ test("an alias moving to another project during a grouped delivery gets one copy
     // Drop the second recipient onto main's catch-all as alpha commits its copy.
     alpha.db.exec(`CREATE TRIGGER release_alias AFTER INSERT ON inbox_messages BEGIN
       DELETE FROM inbox_addresses WHERE address='alias@example.com';
+      UPDATE inbox_address_changes SET assigned_at=NULL,released_at='${f.clock.now().toISOString()}'
+      WHERE digest='${Bun.SHA256.hash("alias@example.com", "hex")}';
     END`);
     db.exec(`CREATE TABLE receipt_writes(id INTEGER);
       CREATE TRIGGER count_writes AFTER UPDATE OF recipients_json ON inbox_intake
@@ -61,7 +75,13 @@ test("an alias moving to another project during a grouped delivery gets one copy
       BEGIN INSERT INTO receipt_writes VALUES(NEW.id); END`);
     f.s3.put("transfer");
     expect(await f.notify("transfer", [other, "alias@example.com"])).toBe(200);
-    await f.wait(() => !f.s3.has("transfer"));
+    await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("transfer"));
+    const [row] = await f.list();
+    expect(row?.reason).toContain("ownership may have changed");
+    expect(main.unread(0).unread).toBe(0);
+    expect(await (await f.call("POST", unrouted + "/" + row!.id)).json()).toEqual({
+      data: { delivered: true },
+    });
     for (const [store, address] of [
       [alpha, other],
       [main, "alias@example.com"],
@@ -163,11 +183,7 @@ test("quoted senders, comments and ambiguous results cannot supply a passing ver
     80,
   );
   await f.restart();
-  let remaining = f.s3.objects.size;
-  while (remaining > 0) {
-    await f.wait(() => f.s3.objects.size < remaining);
-    remaining = f.s3.objects.size;
-  }
+  await f.wait(() => f.s3.objects.size === 0);
   const main = f.project();
   expect(main.threads({ view: "spam" }).threads.map((t) => t.subject)).toEqual(["Private spoof"]);
   expect(
@@ -267,61 +283,57 @@ function received(address: string) {
 }
 
 for (const source of ["sns", "trace", "visible", "trace and visible"]) {
-  test(
-    source + " routes each quoted recipient to one project",
-    async () => {
-      const cases = [
-        ["plain", '"help"', "alpha"],
-        ["tag", '"help+tag"', "alpha"],
-        ["escape", String.raw`"he\lp"`, "alpha"],
-        ["space", '" help"', "main"],
-        ["empty", '""', "main"],
-        ["at", '"a@b"', "main"],
-        ["special", '"help+tag@outside.example"', "main"],
-      ] as const;
-      for (const [id, local] of cases) {
-        const address = local + "@example.com";
-        const trace = source.startsWith("trace") ? received(address) : "";
-        const to = source.endsWith("visible") ? address : "undisclosed-recipients:;";
-        f.s3.put(
-          id,
-          message(id, trace).replace("Team <" + team + ">", to),
-          source === "sns" ? 0 : 80,
-        );
-        if (source === "sns") {
-          expect(await f.notify(id, [address])).toBe(200);
-        }
+  test(source + " routes each quoted recipient to one project", async () => {
+    const cases = [
+      ["plain", '"help"', "alpha"],
+      ["tag", '"help+tag"', "alpha"],
+      ["escape", String.raw`"he\lp"`, "alpha"],
+      ["space", '" help"', "main"],
+      ["empty", '""', "main"],
+      ["at", '"a@b"', "main"],
+      ["special", '"help+tag@outside.example"', "main"],
+    ] as const;
+    for (const [id, local] of cases) {
+      const address = local + "@example.com";
+      const trace = source.startsWith("trace") ? received(address) : "";
+      const to = source.endsWith("visible") ? address : "undisclosed-recipients:;";
+      f.s3.put(
+        id,
+        message(id, trace).replace("Team <" + team + ">", to),
+        source === "sns" ? 0 : 80,
+      );
+      if (source === "sns") {
+        expect(await f.notify(id, [address])).toBe(200);
       }
-      if (source !== "sns") {
-        await f.restart();
-      }
-      let remaining = f.s3.objects.size;
-      while (remaining > 0) {
-        await f.wait(() => f.s3.objects.size < remaining);
-        remaining = f.s3.objects.size;
-      }
-      for (const slug of ["main", "alpha"]) {
-        const store = f.project(slug);
-        try {
-          const delivered = store
-            .unread(cases.length)
-            .threads.flatMap((thread) =>
-              store.thread(thread.uuid)!.messages.map((m) => [m.subject, m.delivered_to]),
-            );
-          const expected = cases.flatMap(([id, local, owner]) =>
-            owner === slug
-              ? [["Private " + id, owner === "alpha" ? other : local + "@example.com"]]
-              : [],
+    }
+    if (source !== "sns") {
+      await f.restart();
+    }
+    let remaining = f.s3.objects.size;
+    while (remaining > 0) {
+      await f.wait(() => f.s3.objects.size < remaining);
+      remaining = f.s3.objects.size;
+    }
+    for (const slug of ["main", "alpha"]) {
+      const store = f.project(slug);
+      try {
+        const delivered = store
+          .unread(cases.length)
+          .threads.flatMap((thread) =>
+            store.thread(thread.uuid)!.messages.map((m) => [m.subject, m.delivered_to]),
           );
-          expect(delivered).toHaveLength(expected.length);
-          expect(delivered).toEqual(expect.arrayContaining(expected));
-        } finally {
-          store.db.close();
-        }
+        const expected = cases.flatMap(([id, local, owner]) =>
+          owner === slug
+            ? [["Private " + id, owner === "alpha" ? other : local + "@example.com"]]
+            : [],
+        );
+        expect(delivered).toHaveLength(expected.length);
+        expect(delivered).toEqual(expect.arrayContaining(expected));
+      } finally {
+        store.db.close();
       }
-    },
-    30_000,
-  );
+    }
+  });
 }
 
 test("a late receipt cannot reroute a served alias to another project's catch-all", async () => {
@@ -445,42 +457,38 @@ test("a Received token with repeated at signs is not an envelope address", async
 });
 
 for (const source of ["sns", "sweep"]) {
-  test(
-    source + " commits 5000 catch-all recipients in one mailbox write",
-    async () => {
-      await f.set("enabled", false);
-      const db = f.instanceDb();
-      db.exec(`CREATE TABLE receipt_writes(id INTEGER);
+  test(source + " commits 5000 catch-all recipients in one mailbox write", async () => {
+    await f.set("enabled", false);
+    const db = f.instanceDb();
+    db.exec(`CREATE TABLE receipt_writes(id INTEGER);
       CREATE TRIGGER count_writes AFTER UPDATE OF recipients_json ON inbox_intake
       WHEN NEW.state IN ('pending','delivered')
       BEGIN
         INSERT INTO receipt_writes VALUES(NEW.id);
         SELECT CASE WHEN (SELECT count(*) FROM receipt_writes) > 2 THEN RAISE(ABORT,'excess writes') END;
       END`);
-      const writes = () =>
-        db.query<{ n: bigint }, []>("SELECT count(*) n FROM receipt_writes").get()?.n;
-      try {
-        const addresses = Array.from({ length: 5000 }, (_, i) => "z" + i + "@example.com");
-        f.s3.put(
-          source,
-          message(source, received(team)).replace("Team <" + team + ">", addresses.join(",\r\n ")),
-          source === "sns" ? 0 : 80,
-        );
-        await f.set("enabled", true);
-        if (source === "sns") {
-          expect(await f.notify(source, addresses)).toBe(200);
-        }
-        await f.wait(() => !f.s3.has(source) || writes() === 2n);
-        expect(writes()).toBe(1n);
-        expect(f.s3.has(source)).toBe(false);
-        expect(unread("main")).toBe(1);
-        expect(unread("alpha")).toBe(0);
-      } finally {
-        db.close();
+    const writes = () =>
+      db.query<{ n: bigint }, []>("SELECT count(*) n FROM receipt_writes").get()?.n;
+    try {
+      const addresses = Array.from({ length: 5000 }, (_, i) => "z" + i + "@example.com");
+      f.s3.put(
+        source,
+        message(source, received(team)).replace("Team <" + team + ">", addresses.join(",\r\n ")),
+        source === "sns" ? 0 : 80,
+      );
+      await f.set("enabled", true);
+      if (source === "sns") {
+        expect(await f.notify(source, addresses)).toBe(200);
       }
-    },
-    30_000,
-  );
+      await f.wait(() => !f.s3.has(source) || writes() === 2n);
+      expect(writes()).toBe(1n);
+      expect(f.s3.has(source)).toBe(false);
+      expect(unread("main")).toBe(1);
+      expect(unread("alpha")).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
 }
 
 test("a real parser limit keeps the swept object until the signed envelope arrives", async () => {
@@ -499,4 +507,4 @@ test("a real parser limit keeps the swept object until the signed envelope arriv
   await f.wait(() => !f.s3.has("incomplete"));
   expect(unread("main")).toBe(1);
   expect(unread("alpha")).toBe(1);
-}, 30_000);
+});

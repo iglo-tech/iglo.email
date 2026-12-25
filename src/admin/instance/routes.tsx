@@ -431,7 +431,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         i18n.Ts("globals.messages.invalidFields", "name", "password"),
       );
     }
-    const result = await auth.login(username, password);
+    const result = await auth.login(username, password, (error) => context.app.logger.error(error));
     if (!result) {
       return loginPage(context, next, i18n.T("users.invalidLogin"));
     }
@@ -777,8 +777,9 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
   router.route(
     "POST",
     "/api/instance/logout",
-    api((_context, session) => {
-      auth.endSession(session.id);
+    api(async (context, session) => {
+      const device = text(await jsonObject(context.request), "push_subscription");
+      auth.endSession(session.id, device);
       const response = ok(true);
       for (const value of auth.clearCookies()) {
         response.headers.append("Set-Cookie", value);

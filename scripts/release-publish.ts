@@ -7,25 +7,38 @@
 //                                            digest; refuses, publishing nothing, when :<version>
 //                                            names another image by then
 //
+// Add --archive to both commands to delegate registry writes (D212). The draft writes image.tar
+// in the work directory and records its SHA-256 and index digest. After a digest-preserving copy
+// to :<version>, --publish reads the public image and prints the command to move :latest.
+//
 // It refuses unless a passing release gate record exists for HEAD's tree and package.json's
 // version, made with the Bun version that is running now (the executables it builds are then the
 // gated toolchain's), unless HEAD is on the remote's main, and unless the tag v<version> is absent
 // or already points at HEAD. Before anything public it checks the gh login and its write access to
-// the repository and logs in to GHCR, so a credential failure leaves no tag, release or image.
+// the repository and, unless --archive is set, logs in to GHCR before creating a tag.
 // Each stage looks at what an earlier run left (the packaged files and their export, the tag, the
 // draft) and resumes from there. A stage that fails stops the run; the release stays a draft, and
 // :latest stays where it was, until `--publish`.
 //
 // Options: --notes <file> (the draft's body; needed when the draft does not exist yet),
 // --remote <url> (default git@github.com:iglo-tech/iglo.email.git), --dir <work directory>
-// (default ~/iglo-release-publish/v<version>-<short commit>).
+// (default ~/iglo-release-publish/v<version>-<short commit>). Use a new or empty directory
+// for the first run. Resume only in a directory this publisher marked.
 //
 // The image push (and --publish's :latest) needs a GHCR credential with write:packages: GHCR_TOKEN,
 // a docker credential for ghcr.io, or a gh token with that scope. The run refuses before any stage
 // when there is none, or when it cannot log in to ghcr.io with it.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   isTrueAt,
   missingRecord,
@@ -97,27 +110,33 @@ function manifestDigest(output: string): string | undefined {
 }
 
 /**
- * Where the draft run records the digest it pushed as :<version> of `commit` (B184): next to the
+ * Where the draft run records the digest it built for :<version> of `commit` (B184): next to the
  * gate records, so --publish moves :latest only to the image the lead verified.
  */
-function pushedPath(records: string, version: string, commit: string): string {
+function imagePath(records: string, version: string, commit: string): string {
   return join(records, "iglo-release", `image-v${version}-${commit}.json`);
 }
 
-/** Records the pushed digest, by rename so --publish never reads half of one. */
-function recordPushed(records: string, version: string, commit: string, digest: string): void {
-  const path = pushedPath(records, version, commit);
+/** Records the image digest, by rename so --publish never reads half of one. */
+function recordImage(
+  records: string,
+  version: string,
+  commit: string,
+  digest: string,
+  archiveSha256?: string,
+): void {
+  const path = imagePath(records, version, commit);
   mkdirSync(join(records, "iglo-release"), { recursive: true });
   writeFileSync(
     `${path}.partial`,
-    `${JSON.stringify({ image, version, commit, digest }, null, 2)}\n`,
+    `${JSON.stringify({ image, version, commit, digest, archiveSha256 }, null, 2)}\n`,
   );
   renameSync(`${path}.partial`, path);
 }
 
 /** The digest the draft run recorded for :<version> of `commit`, or undefined. */
-function recordedPushed(records: string, version: string, commit: string): string | undefined {
-  const path = pushedPath(records, version, commit);
+function recordedDigest(records: string, version: string, commit: string): string | undefined {
+  const path = imagePath(records, version, commit);
   if (!existsSync(path)) {
     return undefined;
   }
@@ -133,15 +152,15 @@ function recordedPushed(records: string, version: string, commit: string): strin
   }
 }
 
-type Options = { notes?: string; publish: boolean; remote: string; dir?: string };
+type Options = { archive: boolean; notes?: string; publish: boolean; remote: string; dir?: string };
 
 function parse(args: Array<string>): Options {
-  const options: Options = { publish: false, remote: defaultRemote };
+  const options: Options = { archive: false, publish: false, remote: defaultRemote };
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
     const value = () => {
       const next = args[index + 1];
-      if (next === undefined || next.startsWith("--")) {
+      if (next === undefined || !next.trim() || next.startsWith("--")) {
         throw new Refusal(`${flag} needs a value`);
       }
       index += 1;
@@ -149,6 +168,8 @@ function parse(args: Array<string>): Options {
     };
     if (flag === "--publish") {
       options.publish = true;
+    } else if (flag === "--archive") {
+      options.archive = true;
     } else if (flag === "--notes") {
       options.notes = value();
     } else if (flag === "--remote") {
@@ -158,6 +179,9 @@ function parse(args: Array<string>): Options {
     } else {
       throw new Refusal(`Unknown option ${flag}`);
     }
+  }
+  if (options.publish && (options.notes !== undefined || options.dir !== undefined)) {
+    throw new Refusal("--publish cannot be combined with --notes or --dir");
   }
   return options;
 }
@@ -184,6 +208,32 @@ export async function publish(args: Array<string>, context: PublishContext): Pro
     for (const cleanup of cleanups) {
       await cleanup();
     }
+  }
+}
+
+function prepareWorkDirectory(cwd: string, requested: string): string {
+  // Preserve the order in which the filesystem follows symlinks and processes "..".
+  const path = isAbsolute(requested) ? requested : `${cwd}/${requested}`;
+  mkdirSync(path, { recursive: true });
+  const work = realpathSync.native(path);
+  checkWorkDirectory(work, "prepare");
+  return work;
+}
+
+function checkWorkDirectory(work: string, stage: "prepare" | "cleanup"): void {
+  const marker = ".iglo-email-release-publish";
+  const file = join(work, marker);
+  const contents = `iglo.email release:publish v1\n${work}\n`;
+  const entries = readdirSync(work, { withFileTypes: true });
+  if (stage === "prepare" && entries.length === 0) {
+    writeFileSync(file, contents, { flag: "wx" });
+  } else if (
+    !entries.some((entry) => entry.name === marker && entry.isFile()) ||
+    readFileSync(file, "utf-8") !== contents
+  ) {
+    throw new Refusal(
+      `--dir ${work} has no valid release:publish marker. Choose a new or empty directory with --dir.`,
+    );
   }
 }
 
@@ -300,18 +350,34 @@ async function release(
   const draft = parsedView === undefined ? undefined : { isDraft: isTrueAt(parsedView, "isDraft") };
   const isDraft = draft?.isDraft === true;
 
+  const registryAccess = async () => {
+    if (options.archive) {
+      return undefined;
+    }
+    const registry = await registryCredential(context, must);
+    cleanups.push(registry.logout);
+    return registry;
+  };
+
   if (options.publish) {
     if (!remoteTag) {
       throw new Refusal(
-        `tag ${tag} is not on ${options.remote}: run release:publish without --publish first`,
+        `tag ${tag} is not on ${options.remote}: ${options.archive ? "the draft run may not have happened yet. Check the remote tag before retrying" : "run release:publish without --publish first"}`,
       );
     }
     if (draft === undefined) {
       throw new Refusal(`there is no release ${tag} to publish`);
     }
-    const registry = await registryCredential(context, must);
-    cleanups.push(registry.logout);
-    const digest = await registry.run([
+    const pushed = recordedDigest(records, version, commit);
+    const missingDigest = () =>
+      new Refusal(
+        `no recorded digest for ${image}:${version} of ${commit} (${imagePath(records, version, commit)}): run release:publish${options.archive ? " --archive" : ""} without --publish first`,
+      );
+    if (options.archive && pushed === undefined) {
+      throw missingDigest();
+    }
+    const registry = await registryAccess();
+    const inspect = [
       "docker",
       "buildx",
       "imagetools",
@@ -319,13 +385,22 @@ async function release(
       `${image}:${version}`,
       "--format",
       "{{json .Manifest.Digest}}",
-    ]);
+    ];
+    const digest = registry ? await registry.run(inspect) : await runner(inspect, { cwd });
     if (digest.code !== 0) {
+      if (options.archive) {
+        const advice = /(?:not found|manifest unknown)\s*$/i.test(digest.stderr)
+          ? "copy the recorded archive to GHCR before retrying"
+          : "check network and registry access, then retry the read";
+        throw new Refusal(
+          `${image}:${version} cannot be read: ${advice} (${digest.stderr.trim()})`,
+        );
+      }
       throw new Refusal(
         `${image}:${version} cannot be read: run release:publish without --publish first (${digest.stderr.trim()})`,
       );
     }
-    // :latest moves to the digest the draft run pushed and the lead verified, recorded beside the
+    // :latest moves to the digest the draft run recorded and the lead verified, recorded beside the
     // gate record; if :<version> names anything else now, nothing is published (B181, B184).
     const verified = manifestDigest(digest.stdout);
     if (verified === undefined) {
@@ -333,13 +408,15 @@ async function release(
         `${image}:${version} has no readable digest: imagetools printed ${JSON.stringify(digest.stdout.trim())}`,
       );
     }
-    const pushed = recordedPushed(records, version, commit);
     if (pushed === undefined) {
-      throw new Refusal(
-        `no recorded digest for ${image}:${version} of ${commit} (${pushedPath(records, version, commit)}): run release:publish without --publish first`,
-      );
+      throw missingDigest();
     }
     if (pushed !== verified) {
+      if (options.archive) {
+        throw new Refusal(
+          `${image}:${version} is now ${verified}, expected ${pushed}. Check the recorded archive and its copy on GHCR before retrying.`,
+        );
+      }
       throw new Refusal(
         `${image}:${version} is now ${verified}, not ${pushed}, the image the draft run pushed and the lead verified: run release:publish without --publish again and verify the new image`,
       );
@@ -357,7 +434,7 @@ async function release(
     // GitHub's latest (a resumed --publish of an older release leaves it alone).
     const latest = await must(["gh", "release", "view", "--json", "tagName", "--jq", ".tagName"]);
     if (!prerelease && latest === tag) {
-      await registry.must([
+      const move = [
         "docker",
         "buildx",
         "imagetools",
@@ -365,7 +442,12 @@ async function release(
         "--tag",
         `${image}:latest`,
         `${image}@${verified}`,
-      ]);
+      ];
+      if (!registry) {
+        log(`Run on the registry host: ${move.join(" ")}`);
+        return;
+      }
+      await registry.must(move);
       log(`image: ${image}:latest is now ${image}:${version} ${verified}`);
     } else {
       log(
@@ -385,12 +467,11 @@ async function release(
   if (notes !== undefined && !existsSync(notes)) {
     throw new Refusal(`notes file ${notes} does not exist`);
   }
-  const registry = await registryCredential(context, must);
-  cleanups.push(registry.logout);
-
-  const work = resolve(
+  const work = prepareWorkDirectory(
+    cwd,
     options.dir ?? join(context.home, "iglo-release-publish", `${tag}-${commit.slice(0, 12)}`),
   );
+  const registry = await registryAccess();
   const source = join(work, "src");
   const out = join(work, "release");
 
@@ -407,6 +488,7 @@ async function release(
     log(`build: ${out} already holds the packaged files of ${commit}`);
   } else {
     log(`build: exporting ${commit} to ${source}`);
+    checkWorkDirectory(work, "cleanup");
     await must(["rm", "-rf", source, out]);
     await must(["mkdir", "-p", source]);
     await must([
@@ -514,8 +596,10 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
     { cwd: source },
   );
   // Only :<version>; --publish moves :latest once the lead has verified this image.
-  const tags = [`${image}:${version}`];
-  const env = registry.env;
+  const name = `${image}:${version}`;
+  const env = registry?.env ?? {};
+  const archive = join(work, "image.tar");
+  const metadata = join(work, "image-metadata.json");
   const builder = "iglo-release";
   if ((await runner(["docker", "buildx", "inspect", builder], { cwd, env })).code !== 0) {
     await must(["docker", "buildx", "create", "--name", builder, "--driver", "docker-container"], {
@@ -532,9 +616,12 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
         builder,
         "--platform",
         "linux/amd64,linux/arm64",
-        "--push",
         "--provenance=false",
-        ...tags.flatMap((name) => ["-t", name]),
+        ...(options.archive
+          ? ["--output", "type=oci,dest=../image.tar", "--metadata-file", metadata]
+          : ["--push"]),
+        "-t",
+        name,
         "--build-arg",
         `VERSION=${version}`,
         "--build-arg",
@@ -543,7 +630,18 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
       ],
       { cwd: source, env },
     );
-    for (const name of tags) {
+    if (options.archive) {
+      const info: unknown = JSON.parse(readFileSync(metadata, "utf-8"));
+      const digest = text(info, "containerimage.digest");
+      const checksum = await must(["sha256sum", "image.tar"], { cwd: work });
+      if (!/^sha256:[0-9a-f]{64}$/.test(digest) || !/^[0-9a-f]{64} {2}image\.tar$/.test(checksum)) {
+        throw new Error("Missing or invalid image digest or archive checksum");
+      }
+      recordImage(records, version, commit, digest, checksum.slice(0, 64));
+      log(`image: ${name} ${digest}`);
+      log(`Archive ${archive}, verify on the registry host before copying to ${name}:
+${checksum}`);
+    } else {
       const printed = await must(
         [
           "docker",
@@ -561,7 +659,7 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
         throw new Error(`${name} has no readable digest: imagetools printed ${printed}`);
       }
       // The digest --publish requires before it publishes and moves :latest (B184).
-      recordPushed(records, version, commit, digest);
+      recordImage(records, version, commit, digest);
       log(`image: ${name} ${digest}`);
     }
   } finally {
@@ -569,7 +667,7 @@ install -D -m 0755 "$1/iglo.email-linux-arm64" dist/docker/arm64/iglo.email`,
   }
   log(`draft: ${await must(["gh", "release", "view", tag, "--json", "url", "--jq", ".url"])}`);
   log(
-    `Verify the draft (checksums, --version, an anonymous pull and run), then: bun run release:publish --publish`,
+    `Verify the draft (checksums, --version, an anonymous pull and run), then: bun run release:publish --publish${options.archive ? " --archive" : ""}`,
   );
 }
 

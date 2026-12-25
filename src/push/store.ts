@@ -45,6 +45,14 @@ export function removeDevices(db: Database) {
   db.run("DELETE FROM push_subscriptions");
 }
 
+/** Forgets one device, with what waits for it. Runs in the caller's transaction. */
+export function removeDevice(db: Database, uuid: string) {
+  if (!db.inTransaction) {
+    throw new Error("Removing a device requires a transaction");
+  }
+  db.run("DELETE FROM push_subscriptions WHERE uuid=?", [uuid]);
+}
+
 export interface PushTarget {
   readonly id: bigint;
   /** 1 when the subscription was made with the server's present key. */

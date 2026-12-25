@@ -8,6 +8,8 @@ interface ConfirmDialogProps {
   readonly children: ReactNode;
   readonly confirm: string;
   readonly isDestructive?: boolean;
+  /** Once confirmed it can't be called off, so it stays open until it is over. */
+  readonly isFinal?: boolean;
   readonly onConfirm: () => Promise<void> | void;
   readonly onClose: () => void;
 }
@@ -18,10 +20,12 @@ export function ConfirmDialog({
   children,
   confirm,
   isDestructive = false,
+  isFinal = false,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
   const [isBusy, setBusy] = useState(false);
+  const isHeld = isFinal && isBusy;
   const run = async () => {
     setBusy(true);
     await onConfirm();
@@ -33,7 +37,7 @@ export function ConfirmDialog({
       role="alertdialog"
       open={isOpen}
       onOpenChange={(open) => {
-        if (!open) {
+        if (!open && !isHeld) {
           onClose();
         }
       }}
@@ -45,7 +49,7 @@ export function ConfirmDialog({
           render={<div>{children}</div>}
         />
         <div className="flex justify-end gap-2">
-          <Button variant="secondary" className="max-md:h-11" onClick={onClose}>
+          <Button variant="secondary" className="max-md:h-11" disabled={isHeld} onClick={onClose}>
             Cancel
           </Button>
           <Button

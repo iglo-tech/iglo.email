@@ -5,21 +5,43 @@ import { spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
 import { listensOn, restartOnPort, startOnFreePort, stderrDrained } from "@/test/serve-port";
 import { asBody } from "@/test/read-body";
-import { untilState } from "@/test/wait";
+import { untilProgress, watchProgress } from "@/test/progress";
+import type { ProgressOptions } from "@/test/progress";
 
-async function stop(child: GroupChild, closed: Promise<number>): Promise<number> {
+/** Watches this server alone: what else its test runs at the same time says nothing about it. */
+const only = ({ pid }: GroupChild) => ({
+  pids: () => (pid === undefined ? [] : [pid]),
+  isOnlyPids: true,
+});
+
+type Limits = Pick<ProgressOptions, "idleMs" | "cpuMs">;
+
+/** Stops a server and answers its exit code. One that hangs or spins is killed, and `stall` says so. */
+export async function stop(child: GroupChild, closed: Promise<number>, limits: Limits = {}) {
+  let stall = "";
   if (child.exitCode === null && child.signalCode === null) {
     stopGroup(child);
   }
-  const force = setTimeout(() => stopGroup(child, "SIGKILL"), 8000);
+  // A stop that hangs or spins is ended; one that waits for a CPU or the disk only takes longer.
+  const settled = watchProgress({
+    label: "Compiled production process stop",
+    ...only(child),
+    idleMs: 8000,
+    cpuMs: 8000,
+    ...limits,
+    onStall: (message) => {
+      stall = message;
+      stopGroup(child, "SIGKILL");
+    },
+  });
   try {
-    return await closed;
+    return { code: await closed, stall };
   } finally {
-    clearTimeout(force);
+    settled();
   }
 }
 
-/** The 8 s grace `stop` gives a child before SIGKILL, and 1 s more. */
+/** The 8 s a child may hang in `stop` before SIGKILL, and 1 s more. */
 const stopBudgetMs = 9000;
 
 /**
@@ -32,6 +54,56 @@ export function lifetimeWithinTest(testStart: number, testTimeoutMs = 30_000): n
   return Math.max(1, testStart + testTimeoutMs - stopBudgetMs - Date.now());
 }
 
+/**
+ * Resolves once this very process answers that it is healthy. However slow the host, a start may only
+ * be idle and compute for so long in all: no answer but the healthy one starts either count anew.
+ */
+export async function untilHealthy(
+  child: GroupChild,
+  port: number,
+  signal: AbortSignal,
+  errors: () => string,
+  limits: Limits = {},
+): Promise<void> {
+  let observed = "starting";
+  let answer = "no answer yet";
+  await untilProgress(
+    async () => {
+      signal.throwIfAborted();
+      if (child.exitCode !== null || child.signalCode !== null) {
+        await stderrDrained(child);
+        throw new Error(`Compiled production process exited before readiness: ${errors()}`);
+      }
+      // Only this process is asked, so an answer may take as long as it likes: should the process
+      // end, so does the request.
+      if (child.pid === undefined || !listensOn(child.pid, port)) {
+        observed = "not listening";
+        return false;
+      }
+      try {
+        observed = `listening, ${answer}`;
+        const response = await fetch(`http://127.0.0.1:${port}/health`, {
+          headers: { Connection: "close" },
+          signal,
+        });
+        answer = `status ${response.status}`;
+        observed = `listening, ${answer}`;
+        return response.status === 200 && (await response.text()) === '{"data":true}\n';
+      } catch {
+        signal.throwIfAborted();
+        observed = "no answer";
+        return false;
+      }
+    },
+    {
+      label: "Compiled production process readiness",
+      describe: () => observed,
+      ...only(child),
+      ...limits,
+    },
+  );
+}
+
 export async function withProduction<T>(
   executable: string,
   signal: AbortSignal,
@@ -42,17 +114,17 @@ export async function withProduction<T>(
     dataDir: string,
   ) => Promise<T>,
   admin?: { user: string; password: string },
-  // The lifetime of the run. A bun test passes `lifetimeWithinTest`; scripts keep the default.
+  // The lifetime of the run, `Infinity` for a caller that ends it itself. A bun test passes
+  // `lifetimeWithinTest`; scripts keep the default.
   timeoutMs = 30_000,
   environment: Record<string, string> = {},
 ): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), "iglo-contract-production-"));
   // A run that outlives its lifetime is cancelled with an error that names the lifetime.
   const expiry = new AbortController();
-  const expire = setTimeout(
-    () => expiry.abort(new Error(`Compiled production run exceeded its ${timeoutMs} ms lifetime`)),
-    timeoutMs,
-  );
+  const outlived = () =>
+    expiry.abort(new Error(`Compiled production run exceeded its ${timeoutMs} ms lifetime`));
+  const expire = timeoutMs === Infinity ? undefined : setTimeout(outlived, timeoutMs);
   const lifetime = AbortSignal.any([signal, expiry.signal]);
   let child: GroupChild | undefined;
   let closed: Promise<number> | undefined;
@@ -102,44 +174,7 @@ export async function withProduction<T>(
       });
       // Attach a rejection handler immediately, even if readiness fails first.
       void closed.catch(() => {});
-      // Readiness is the health answer from this very process. The wait fails by name when what it
-      // last saw stops changing for 5 s (the readiness budget), and says what that was.
-      let observed = "starting";
-      const running = child;
-      await untilState(
-        async () => {
-          lifetime.throwIfAborted();
-          if (running.exitCode !== null || running.signalCode !== null) {
-            await stderrDrained(running);
-            throw new Error(`Compiled production process exited before readiness: ${errors}`);
-          }
-          try {
-            const response = await fetch(`${origin}/health`, {
-              headers: { Connection: "close" },
-              signal: AbortSignal.any([lifetime, AbortSignal.timeout(500)]),
-            });
-            const listening = running.pid !== undefined && listensOn(running.pid, listenPort);
-            observed = `status ${response.status}, ${listening ? "listening" : "not listening"}`;
-            if (
-              response.status === 200 &&
-              (await response.text()) === '{"data":true}\n' &&
-              listening
-            ) {
-              return true;
-            }
-          } catch {
-            lifetime.throwIfAborted();
-            observed = "no answer";
-          }
-          return false;
-        },
-        {
-          label: "Compiled production process readiness",
-          progress: () => observed,
-          stallMs: 5000,
-          intervalMs: 25,
-        },
-      );
+      await untilHealthy(child, listenPort, lifetime, () => errors);
     };
     // A start that fails leaves no process running: the child it spawned is stopped first.
     const launch = async (listenPort: number) => {
@@ -147,14 +182,17 @@ export async function withProduction<T>(
         await start(listenPort);
       } catch (error) {
         if (child && closed) {
-          await stop(child, closed).catch(() => 0);
+          await stop(child, closed).catch(() => undefined);
         }
         throw error;
       }
     };
     const restart = async () => {
-      if (!child || !closed || (await stop(child, closed)) !== 0) {
-        throw new Error("Compiled production restart shutdown failed");
+      const stopped = child && closed && (await stop(child, closed));
+      if (stopped?.code !== 0) {
+        throw new Error(
+          `Compiled production restart shutdown failed${stopped?.stall ? `: ${stopped.stall}` : ""}`,
+        );
       }
       await restartOnPort(port, launch);
     };
@@ -184,9 +222,11 @@ export async function withProduction<T>(
   } finally {
     try {
       if (child && closed) {
-        const code = await stop(child, closed);
+        const { code, stall } = await stop(child, closed);
         if (completed && code !== 0) {
-          shutdownFailure = new Error(`Compiled production process shutdown failed (exit ${code})`);
+          shutdownFailure = new Error(
+            `Compiled production process shutdown failed (exit ${code})${stall ? `: ${stall}` : ""}`,
+          );
         }
       }
     } finally {

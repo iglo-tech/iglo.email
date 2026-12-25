@@ -27,6 +27,8 @@ export async function startSink(
     reply?: ((message: Captured) => string | null) | undefined;
     /** Answers a command itself, `CONN` for the greeting; undefined leaves the usual answer. */
     answer?: ((verb: string) => string | undefined) | undefined;
+    /** Leaves a command without any answer, given the recipients so far. */
+    ignore?: ((verb: string, to: Array<string>) => boolean) | undefined;
   } = {},
 ) {
   const messages: Array<Captured> = [];
@@ -74,6 +76,9 @@ export async function startSink(
         }
         const verb = line.slice(0, 4).toUpperCase();
         const answer = options.answer?.(verb);
+        if (options.ignore?.(verb, current.to)) {
+          continue;
+        }
         if (answer) {
           socket.write(`${answer}\r\n`);
         } else if (verb === "EHLO") {
@@ -95,7 +100,9 @@ export async function startSink(
         } else if (verb === "DATA") {
           data = [];
           socket.write("354 go\r\n");
-        } else if (verb === "RSET" || verb === "NOOP") {
+        } else if (verb === "RSET") {
+          socket.write("250 ok\r\n");
+        } else if (verb === "NOOP") {
           socket.write("250 ok\r\n");
         } else if (verb === "QUIT") {
           socket.end("221 bye\r\n");
@@ -116,14 +123,20 @@ export async function startSink(
   return {
     port: address.port,
     messages,
+    /** Connections still open. */
+    open: () => sockets.size,
     /** Held messages whose connection is still open: none was cut. */
     heldOpen: () => held.filter((entry) => sockets.has(entry.socket)).length,
-    /** Answers every held message: it is accepted now and joins `messages`. */
-    release() {
-      for (const { message, socket } of held.splice(0)) {
+    /**
+     * Answers every held message, or the first `count`: it is accepted now, joins `messages` and is
+     * returned. A sender that is gone by then never learns of it.
+     */
+    release(count = held.length) {
+      return held.splice(0, count).map(({ message, socket }) => {
         messages.push(message);
         socket.write("250 queued\r\n");
-      }
+        return message;
+      });
     },
     async close() {
       for (const socket of sockets) {

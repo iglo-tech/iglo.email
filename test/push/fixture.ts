@@ -26,7 +26,7 @@ import { asBody } from "@/test/read-body";
 export const PUSH_HOST = "push.example.net";
 /** Resolves to a private address. */
 export const PRIVATE_HOST = "intranet.example.net";
-const PUBLIC_ADDRESS = "93.184.216.34";
+export const PUBLIC_ADDRESS = "93.184.216.34";
 
 export interface Received {
   readonly path: string;
@@ -60,18 +60,30 @@ export function pushService() {
   const received: Array<Received> = [];
   const answers = new Map<string, Answer>();
   const connected: Array<{ address: string; host: string | null }> = [];
+  /** Requests on their way: not yet here, or answered and not yet back. One held here is not. */
+  const moving = new Set<string>();
+  let sent = 0;
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     idleTimeout: 0,
     async fetch(request) {
-      const { pathname } = new URL(request.url);
+      const { pathname, search } = new URL(request.url);
       received.push({
         path: pathname,
         headers: request.headers,
         body: Buffer.from(await request.arrayBuffer()),
       });
-      return (answers.get(pathname) ?? answer(201))();
+      const response = (answers.get(pathname) ?? answer(201))();
+      if (!("then" in response)) {
+        return response;
+      }
+      moving.delete(search);
+      const held = await response;
+      if (!request.signal.aborted) {
+        moving.add(search);
+      }
+      return held;
     },
   });
   let resolved = Promise.resolve();
@@ -85,11 +97,26 @@ export function pushService() {
     },
     fetch: asBody<typeof fetch>(async (input: URL, init: RequestInit) => {
       connected.push({ address: input.hostname, host: new Headers(init.headers).get("host") });
-      return fetch(`http://127.0.0.1:${server.port}${input.pathname}`, init);
+      const id = `?${sent++}`;
+      moving.add(id);
+      try {
+        return await fetch(`http://127.0.0.1:${server.port}${input.pathname}${id}`, init);
+      } finally {
+        moving.delete(id);
+      }
     }),
   };
   return {
     transport,
+    /**
+     * Resolves once no request is on its way. The sender's timeout runs on the test's clock, so a
+     * clock moved meanwhile would end a request that is only slow in real time and send it again.
+     */
+    async still() {
+      while (moving.size) {
+        await Bun.sleep(5);
+      }
+    },
     /** Name lookups under way. */
     lookups,
     /** Lookups started from now on wait until the returned function is called. */
@@ -246,9 +273,11 @@ async function open(
       if (performance.now() - started > 25_000) {
         throw new Error("The expected state was not reached");
       }
+      await service.still();
       clock.advance(step);
       await Bun.sleep(20);
     }
+    await service.still();
   }
   async function stop() {
     let stopped = false;
@@ -290,8 +319,10 @@ async function open(
       }
     },
     async pass(milliseconds = 1000) {
+      await service.still();
       clock.advance(milliseconds);
       await Bun.sleep(150);
+      await service.still();
     },
     async restart(between) {
       await stop();

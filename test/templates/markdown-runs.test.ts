@@ -7,6 +7,7 @@ import { createRealClock } from "@/clock";
 import { createTranslation } from "@/i18n/i18n";
 import { createRenderer } from "@/templates/renderer";
 import { asBody } from "@/test/read-body";
+import { cpuMs } from "@/test/cpu-time";
 
 const renderer = () => createRenderer(createRealClock(), createTranslation());
 const LIMIT = 64 * 1024;
@@ -49,7 +50,7 @@ const cases = markers.flatMap(([markerName, marker]) =>
 );
 
 test.each(cases)("$name answers within a second", async ({ source }) => {
-  const started = performance.now();
+  const started = process.cpuUsage();
   let outcome = "rendered";
   try {
     await renderer().render({ body: source, data: "{}", mode: "markdown" });
@@ -61,5 +62,5 @@ test.each(cases)("$name answers within a second", async ({ source }) => {
       outcome,
     );
   }
-  expect(performance.now() - started, outcome).toBeLessThan(1000);
+  expect(cpuMs(started), outcome).toBeLessThan(1000);
 });

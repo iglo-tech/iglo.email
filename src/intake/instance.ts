@@ -60,7 +60,10 @@ export function createIntake({
       throw new HttpError(404);
     }
     if (held()) {
-      throw new HttpError(503, "Receiving mail is on hold.");
+      throw new HttpError(
+        503,
+        "Receiving mail is on hold. Release the instance restore hold before trying again.",
+      );
     }
     return settings.read();
   };
@@ -81,7 +84,7 @@ export function createIntake({
     "POST",
     "/webhooks/service/ses/inbound",
     async ({ request }) => {
-      const notice = await notification(request, sns, current, () => app.clock.now(), refused);
+      const notice = await notification(request, sns, current, refused);
       if (notice) {
         try {
           writeTransaction(app.db, () => store.insert(notice, "sns"));
@@ -103,7 +106,7 @@ export function createIntake({
   router.route("GET", path, ({ request, url }) => {
     auth.authorize(request);
     const before = url.searchParams.get("before");
-    return ok(store.list(before === null ? 0 : messageId(before)));
+    return ok(store.list(before === null ? 0 : messageId(before), loops.outstandingReview));
   });
   router.route("POST", path + "/:id", async ({ request, params }) => {
     auth.authorize(request);
@@ -121,6 +124,10 @@ export function createIntake({
     return new Response(null, { status: 204 });
   });
   const kept = "/api/instance/inbox/kept";
+  router.route("GET", kept + "/progress", ({ request }) => {
+    auth.authorize(request);
+    return ok({ ...store.repairProgress(), held: held() });
+  });
   router.route("GET", kept, ({ request, url }) => {
     auth.authorize(request);
     const before = url.searchParams.get("before");
@@ -130,21 +137,21 @@ export function createIntake({
     router.route("POST", path, ({ request, params }) => {
       auth.authorize(request);
       current();
-      const queued = store.queueRepair(
+      const result = store.queueRepair(
         params.id === undefined ? undefined : BigInt(messageId(params.id)),
       );
-      if (!queued && params.id) {
+      if (!result.queued && !result.already_queued && params.id) {
         throw new HttpError(409, "This original is no longer kept or is busy.");
       }
       loops.wake();
-      return ok({ queued, note: "Permanently deleted copies are not restored." }, 202);
+      return ok({ ...result, note: "Permanently deleted copies are not restored." }, 202);
     });
   }
   const waiting = "/api/instance/inbox/waiting";
   router.route("GET", waiting, ({ request, url }) => {
     auth.authorize(request);
     const before = url.searchParams.get("before");
-    return ok(store.waiting(before === null ? 0 : messageId(before)));
+    return ok(store.waiting(before === null ? 0 : messageId(before), loops.outstandingReview));
   });
   router.route("DELETE", waiting + "/:id", ({ request, params }) => {
     auth.authorize(request);
@@ -177,7 +184,19 @@ export function createIntake({
     }
     const { cancel, result } = checking;
     const message = await result;
-    return ok(cancel.signal.aborted ? "Inbox settings changed. Check again." : message);
+    if (cancel.signal.aborted) {
+      return ok("Inbox settings changed. Check again.");
+    }
+    const { scannedBefore, outstanding } = store.scanStatus(
+      Number(settings.read()["inbox.s3_keep_days"]),
+    );
+    const scan =
+      scannedBefore === null
+        ? "No complete scan of S3 yet since the start or the last settings change."
+        : `All originals written to S3 before ${new Date(scannedBefore).toISOString().slice(0, 16).replace("T", " ")} UTC have been found.`;
+    return ok(
+      `${message} ${scan} ${outstanding} outstanding in addition to the messages under Undelivered mail.`,
+    );
   });
   let started = false;
   let fail: ((error: unknown) => void) | undefined;
@@ -193,6 +212,13 @@ export function createIntake({
     }
   }
   const unsubscribe = settings.subscribe((next, previous) => {
+    if (
+      next["inbox.enabled"] !== previous["inbox.enabled"] ||
+      next["inbox.s3_bucket"] !== previous["inbox.s3_bucket"] ||
+      next["inbox.s3_prefix"] !== previous["inbox.s3_prefix"]
+    ) {
+      store.resetScan();
+    }
     if (
       Object.keys(next).some(
         (key) =>

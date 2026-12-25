@@ -3,6 +3,9 @@
 import type { Attachment } from "@/inbox/types";
 import { fileSize } from "@/web/inbox/lib/format";
 
+/** The reason a file isn't attached, which the notices tell from the others. */
+export const TOO_BIG = "Too big: attachments can be 25 MB together";
+
 export interface NamedFile {
   readonly id: string;
   readonly name: string;

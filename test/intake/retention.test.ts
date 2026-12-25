@@ -1,16 +1,22 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { copyFileSync, readdirSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { projectDirectory, INSTANCE_DATABASE, PROJECT_DATABASE } from "@/projects/layout";
+import type { WaitingMessage } from "@/inbox/types";
 import { placeRestoreHold } from "@/settings/hold";
 import { fixture, minute, message, other, team, unknown, unrouted } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { PRIMARY, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { request } from "@/test/projects/fixture";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
-import { readJson } from "@/test/read-body";
+import { asBody, readJson } from "@/test/read-body";
 import { device } from "@/test/push/fixture";
 import { createPushStore } from "@/push/store";
 import { writeTransaction } from "@/db/transaction";
+
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const kept = "/api/instance/inbox/kept";
@@ -69,7 +75,7 @@ beforeEach(async () => {
   f = await fixture();
   await f.set("s3_keep_days", 30);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 test("expiry follows the last delivery and current setting across restarts, listings and failed deletes", async () => {
   f.s3.put("old", message("old"), 2 * 1440);
@@ -316,6 +322,7 @@ test("restoring older instance and project snapshots recovers newer mail without
 });
 
 test("restore hold and disabled receiving prevent repair, sweeping and expiry", async () => {
+  expect((await request(f.live.port, PRIMARY, kept + "/progress")).status).toBe(401);
   f.s3.put("hold");
   expect(await f.notify("hold")).toBe(200);
   await count(1);
@@ -330,7 +337,12 @@ test("restore hold and disabled receiving prevent repair, sweeping and expiry", 
   await f.set("s3_keep_days", 0);
   f.s3.calls.length = 0;
   f.clock.advance(10 * minute);
-  expect((await f.call("POST", all)).status).toBe(503);
+  const refused = await f.call("POST", all);
+  expect(refused.status).toBe(503);
+  expect(await refused.text()).toContain("Release the instance restore hold");
+  expect(await (await f.call("GET", kept + "/progress")).json()).toMatchObject({
+    data: { held: true },
+  });
   expect(f.s3.calls).toEqual([]);
   expect(f.s3.has("hold")).toBe(true);
 });
@@ -464,27 +476,49 @@ test("repair survives a restart and gives newly arrived mail priority", async ()
   await f.wait(async () => (await f.live.logs()).includes("SES busy could not be deleted"));
 });
 
+/** Holds every flush to disk that starts once `dir` has a file, until `release` is called. */
+async function holdWrites(dir: string) {
+  const file = await open(import.meta.path);
+  const handle = asBody<typeof file>(Object.getPrototypeOf(file));
+  await file.close();
+  const { sync } = handle;
+  const released = Promise.withResolvers<void>();
+  let held = 0;
+  const spy = spyOn(handle, "sync").mockImplementation(async function (this: typeof file) {
+    if (readdirSync(dir).length > 0) {
+      held++;
+      await released.promise;
+    }
+    return sync.call(this);
+  });
+  return {
+    held: () => held,
+    release() {
+      spy.mockRestore();
+      released.resolve();
+    },
+  };
+}
+
 for (const during of ["before repair", "during fetch", "during file writes"]) {
   test(
     "a signed envelope arriving " + during + " prevents a swept Cc copy outside the envelope",
     async () => {
-      const parts = Array.from(
-        { length: 128 },
-        (_, i) =>
-          "--part\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=sample" +
-          i +
-          ".txt\r\n\r\nexample\r\n",
-      ).join("");
       const raw = message(
         "private",
         "Cc: new@example.org\r\nContent-Type: multipart/mixed; boundary=part\r\n",
-      ).replace("Body", parts + "--part--");
+      ).replace(
+        "Body",
+        "--part\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=sample.txt\r\n\r\nexample\r\n--part--",
+      );
       f.s3.put("private", raw, 80);
       f.clock.advance(6 * minute);
       await count(1);
       const original = (await list())[0]!;
       const alpha = f.project("alpha");
       const main = f.project();
+      const dir = join(projectDirectory(f.live.dataDir, "alpha"), "inbox");
+      const writes = during === "during file writes" ? await holdWrites(dir) : undefined;
       try {
         alpha.saveMailbox({ address: unknown });
         const op = "GET inbound/private";
@@ -511,10 +545,10 @@ for (const during of ["before repair", "during fetch", "during file writes"]) {
           await notice();
           f.s3.release(op);
         }
-        const dir = join(projectDirectory(f.live.dataDir, "alpha"), "inbox");
-        if (during === "during file writes") {
-          await f.wait(() => readdirSync(dir).length > 0);
+        if (writes) {
+          await f.wait(() => writes.held() > 0);
           await notice();
+          writes.release();
         }
         if (during === "during fetch") {
           await f.wait(async () => (await f.list()).length === 1);
@@ -543,11 +577,11 @@ for (const during of ["before repair", "during fetch", "during file writes"]) {
         expect(main.thread(thread.uuid)?.messages[0]?.has_virus).toBe(true);
         expect((await list())[0]?.ingested_at).toBe(original.ingested_at);
       } finally {
+        writes?.release();
         main.db.close();
         alpha.db.close();
       }
     },
-    30_000,
   );
 }
 
@@ -612,26 +646,24 @@ test("late signed Bcc cannot deliver a substituted object", async () => {
   f.clock.advance(6 * minute);
   await count(1);
   f.s3.put("replaced", message("different"));
+  const alpha = f.live.instance.inboxes().find((p) => p.slug === "alpha")!;
   expect(await f.notify("replaced", [team, other])).toBe(200);
-  await f.wait(async () =>
-    (await (await f.call("GET", "/api/instance/inbox/waiting")).text()).includes("replaced"),
-  );
-  expect(
-    f.live.instance
-      .inboxes()
-      .find((p) => p.slug === "alpha")!
-      .unread(0).unread,
-  ).toBe(0);
+  // The swept message is already old enough for Late mail before the second read.
+  await f.wait(async () => {
+    const { data } = await readJson<{ data: Array<WaitingMessage> }>(
+      await f.call("GET", "/api/instance/inbox/waiting"),
+    );
+    return (
+      alpha.unread(0).unread > 0 ||
+      data.some((m) => m.ses_id === "replaced" && m.reason === "Retrying")
+    );
+  });
+  expect(alpha.unread(0).unread).toBe(0);
   expect(f.s3.has("replaced")).toBe(true);
   f.s3.put("replaced", message("replaced"));
   f.clock.advance(2 * minute);
   await count(1);
-  expect(
-    f.live.instance
-      .inboxes()
-      .find((p) => p.slug === "alpha")!
-      .unread(0).unread,
-  ).toBe(1);
+  expect(alpha.unread(0).unread).toBe(1);
 });
 
 for (const manual of [true, false]) {
@@ -713,6 +745,9 @@ test("permanent deletion survives restoring an earlier instance database and a n
   await count(1);
   expect(await repair()).toMatchObject({ repaired: 0, delivered: 0, skipped: 1, failed: 0 });
   expect((await list())[0]?.repair?.reasons).toContain("Permanently deleted copy.");
+  expect(await (await f.call("GET", kept + "/progress")).json()).toMatchObject({
+    data: { skipped: 1, repaired: 0, waiting: 0, failed: 0, reasons: [] },
+  });
   await f.set("s3_keep_days", 0);
   await f.wait(() => !f.s3.has("deleted"));
   expect(f.live.instance.inboxes().every((p) => !p.unread(0).unread)).toBe(true);

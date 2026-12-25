@@ -2,6 +2,7 @@ import type { RoutedInbox } from "@/inbox/project";
 import type { Verdicts } from "@/inbox/deliver";
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
+import { ADDRESS_MOVED } from "@/inbox/types";
 import type { Address, PushPayload, UnroutedMessage, WaitingMessage } from "@/inbox/types";
 import { encryptionHint, noHeaders } from "@/intake/adapter";
 import type { Notice, UnsafeObjectError } from "@/intake/adapter";
@@ -18,6 +19,7 @@ export interface Row {
   verdicts_json: string;
   state: "pending" | "unrouted" | "delivered" | "kept" | "failed";
   discarded: bigint;
+  created_at: string;
   updated_at: string;
   error: string;
   repair: string;
@@ -30,6 +32,7 @@ export interface Row {
 }
 interface Routing {
   sweptAt: string | null;
+  unknownReceipt: boolean;
   scanPending: boolean;
   review: Array<string>;
   remaining: Array<string>;
@@ -43,6 +46,7 @@ interface Routing {
   }>;
   hash: string | undefined;
 }
+type Review = (row: Row, route: Routing) => Set<string>;
 
 function strings(value: unknown): value is Array<string> {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -81,6 +85,7 @@ export function routing(row: Row): Routing {
   }
   return {
     sweptAt: value.sweptAt,
+    unknownReceipt: "unknownReceipt" in value && value.unknownReceipt === true,
     scanPending: "scanPending" in value && value.scanPending === true,
     review: "review" in value && strings(value.review) ? value.review : [],
     copies: value.copies,
@@ -89,7 +94,8 @@ export function routing(row: Row): Routing {
     remaining: value.remaining,
   };
 }
-function signedEnvelope(route: Routing, addresses: Array<string>) {
+function signedEnvelope(route: Routing, addresses: Array<string>, unknownReceipt = false) {
+  route.unknownReceipt ||= unknownReceipt;
   const served = new Set(route.copies.flatMap((copy) => copy.served));
   route.remaining = addresses.filter((address) => !served.has(address));
   route.envelope = addresses;
@@ -146,16 +152,31 @@ function failedRepairReasons(repair: string) {
 
 const missingOriginal = "The original is missing from S3 and a mailbox copy could not be verified.";
 
-function waitingReason(error: string, repair: string) {
+function waitingReason(error: string, repair: string, row?: Pick<Row, "discarded" | "state">) {
   switch (error) {
+    case missingOriginal:
+      if (row?.discarded) {
+        return missingOriginal + " Restore the mailbox file from a backup.";
+      }
+      return (
+        missingOriginal +
+        " Restore the original under the same key, then choose Repair mail from S3."
+      );
     case "encrypted":
       return encryptionHint;
     case "headerless":
       return noHeaders;
     case "repair": {
+      if (repair === "queued") {
+        return "Mailbox repair is queued.";
+      }
       const details =
         failedRepairReasons(repair)?.join(" ") || "Check project holds, storage and S3 access.";
-      return `Mailbox repair failed. ${details} Retrying.`;
+      const action =
+        row?.discarded || row?.state === "delivered"
+          ? "Recovery will retry automatically."
+          : "After fixing the problem, choose Try again or Repair mail from S3.";
+      return `Mailbox repair failed. ${details} ${action}`;
     }
     default:
       return error || "Waiting for delivery";
@@ -167,6 +188,7 @@ export function intakeStore(
   attention: (line: string) => void,
 ) {
   const at = () => clock.now().toISOString();
+  let scannedBefore: number | null = null;
   let nextReminder = 0;
   // A draining project has already left routing but can still be registered.
   const retiring = new Map<string, Array<{ digest: string; changed: string }>>();
@@ -237,13 +259,16 @@ export function intakeStore(
       });
       retiring.delete(slug);
     },
-    retiredSince(since: string) {
-      const digests = db
-        .query<{ digest: string }, [string]>(
-          "SELECT digest FROM inbox_retired_addresses WHERE changed_at>=?",
-        )
-        .all(since)
-        .map((row) => row.digest);
+    retiredSince(since: string, keys?: Array<string>) {
+      const query = "SELECT digest FROM inbox_retired_addresses WHERE changed_at>=?";
+      const rows = keys
+        ? db
+            .query<{ digest: string }, [string, string]>(
+              query + " AND digest IN (SELECT value FROM json_each(?))",
+            )
+            .all(since, JSON.stringify(keys))
+        : db.query<{ digest: string }, [string]>(query).all(since);
+      const digests = rows.map((row) => row.digest);
       for (const pending of retiring.values()) {
         for (const { digest, changed } of pending) {
           if (changed >= since) {
@@ -274,6 +299,7 @@ export function intakeStore(
           notice.key,
           JSON.stringify({
             sweptAt: source === "sweep" ? now : null,
+            unknownReceipt: notice.unknownReceipt,
             remaining: notice.recipients,
             envelope: notice.recipients,
             copies: [],
@@ -300,15 +326,16 @@ export function intakeStore(
           .get(notice.id, notice.bucket, notice.key);
         if (swept) {
           const route = routing(swept);
-          signedEnvelope(route, notice.recipients);
+          signedEnvelope(route, notice.recipients, notice.unknownReceipt);
           const finished = swept.state === "kept" || swept.state === "delivered";
           const resume = swept.state !== "failed" && (!finished || route.remaining.length > 0);
           db.run(
-            `UPDATE inbox_intake SET source='sns',recipients_json=?,verdicts_json=?,
+            `UPDATE inbox_intake SET source='sns',recipients_json=?,verdicts_json=?,received_at=min(received_at,?),
              state=?,next_attempt_at=?,lease_until=NULL WHERE id=?`,
             [
               JSON.stringify(route),
               JSON.stringify(notice.verdicts),
+              notice.received.toISOString(),
               resume ? "pending" : swept.state,
               now,
               swept.id,
@@ -380,6 +407,12 @@ export function intakeStore(
         [new Date(clock.now().getTime() + minute).toISOString(), id, at()],
       );
     },
+    forRetry(id: bigint) {
+      return db
+        .query<Row, [bigint, string]>(`SELECT * FROM inbox_intake WHERE id=? AND
+        (state='unrouted' OR (state='pending' AND ${waiting}) OR (${keptFailure} AND repair!='queued'))`)
+        .get(id, cutoff());
+    },
     claim(id: bigint, manual: boolean) {
       const now = clock.now();
       return db
@@ -387,7 +420,8 @@ export function intakeStore(
           Row,
           [string, string, bigint, string]
         >(`UPDATE inbox_intake SET lease_until=?,next_attempt_at=?,attempts=attempts+1
-        WHERE id=? AND (lease_until IS NULL OR lease_until<=?) AND ${manual ? "state='unrouted'" : "state IN ('pending','unrouted','delivered','kept')"} RETURNING *`)
+        ${manual ? ",repair=CASE WHEN state='kept' THEN 'queued' ELSE repair END" : ""}
+        WHERE id=? AND (lease_until IS NULL OR lease_until<=?) AND ${manual ? "state IN ('pending','unrouted','kept')" : "state IN ('pending','unrouted','delivered','kept')"} RETURNING *`)
         .get(
           new Date(now.getTime() + 2 * minute).toISOString(),
           now.toISOString(),
@@ -418,7 +452,7 @@ export function intakeStore(
             return false;
           }
           const signed = routing(merged);
-          signedEnvelope(route, signed.envelope);
+          signedEnvelope(route, signed.envelope, signed.unknownReceipt);
         }
         const kept = (keep || row.repair === "queued") && !route.remaining.length;
         // Releasing the held recipients can leave an earlier mailbox repair unfinished.
@@ -506,7 +540,7 @@ export function intakeStore(
         "UPDATE inbox_intake SET state='failed',lease_until=NULL,repair='',error=? WHERE id=?",
         [missingOriginal, row.id],
       );
-      attention(`SES ${row.ses_id} repair failed. ${missingOriginal}`);
+      attention(`SES ${row.ses_id} repair failed. ${waitingReason(missingOriginal, "", row)}`);
     },
     finished(row: Row, days: number) {
       const current = db
@@ -542,6 +576,10 @@ export function intakeStore(
       );
     },
     recover() {
+      // Older explicit repairs recorded failure only in the report, outside the waiting index.
+      db.run(`UPDATE inbox_intake SET error='repair' WHERE state='kept' AND error!='repair'
+        AND repair!='queued' AND (json_extract(nullif(repair,''),'$.status')='failed'
+          OR json_array_length(recipients_json,'$.remaining')>0)`);
       // The data-directory lock excludes a live claimant. An unfinished attempt may have
       // crashed the parser, so give other mail a turn even after a long outage.
       const interrupted = db
@@ -555,19 +593,37 @@ export function intakeStore(
     addressesChanged() {
       db.run("UPDATE inbox_intake SET next_attempt_at=? WHERE state='unrouted'", [at()]);
     },
-    waiting(before: number): Array<WaitingMessage> {
+    waiting(before: number, review: Review): Array<WaitingMessage> {
       return db
         .query<Row, [string, number, number]>(`SELECT * FROM inbox_intake WHERE ${waiting}
         AND (?=0 OR id<?) ORDER BY id DESC LIMIT 100`)
         .all(cutoff(), before, before)
-        .map((row) => ({
-          id: Number(row.id),
-          ses_id: row.ses_id,
-          received_at: row.received_at,
-          reason: waitingReason(row.error, row.repair),
-          delete_from_s3: row.error === "headerless",
-          dismiss_label: row.error === "headerless" ? "Delete original from S3" : "Dismiss",
-        }));
+        .map((row) => {
+          const route = row.recipients_json === "[]" ? null : routing(row);
+          const repair = row.state === "kept" && row.repair !== "queued";
+          const retry = (row.state === "pending" || repair) && route && review(row, route).size > 0;
+          const recipients = new Set(route?.remaining);
+          if (repair && route) {
+            for (const copy of route.copies) {
+              if (copy.repairFailed) {
+                for (const address of copy.served) {
+                  recipients.add(address);
+                }
+              }
+            }
+          }
+          const reason = waitingReason(row.error, row.repair, row);
+          return {
+            id: Number(row.id),
+            ses_id: row.ses_id,
+            recipients: [...recipients],
+            retry_repair: repair,
+            received_at: row.received_at,
+            reason: retry ? ADDRESS_MOVED + " " + reason : reason,
+            delete_from_s3: row.error === "headerless",
+            dismiss_label: row.error === "headerless" ? "Delete original from S3" : "Dismiss",
+          };
+        });
     },
     dismiss(id: bigint) {
       // Only a confirmed non-mail object can be discarded here. Never delete
@@ -580,14 +636,15 @@ export function intakeStore(
         ["headerless", "headerless", at(), at(), id, cutoff()],
       ).changes;
     },
-    list(before: number): Array<UnroutedMessage> {
+    list(before: number, review: Review): Array<UnroutedMessage> {
       return db
         .query<Row, [number, number]>(`SELECT * FROM inbox_intake WHERE state='unrouted' AND
         (?=0 OR (received_at,id)<(SELECT received_at,id FROM inbox_intake WHERE id=?))
         ORDER BY received_at DESC,id DESC LIMIT 100`)
         .all(before, before)
         .map((row) => {
-          const { remaining, review, copies } = routing(row);
+          const route = routing(row);
+          const { remaining, copies } = route;
           const item = {
             id: Number(row.id),
             from: { name: row.from_name, address: row.from_address },
@@ -596,10 +653,8 @@ export function intakeStore(
             received_at: row.received_at,
           };
           const reasons = [];
-          if (review.length) {
-            reasons.push(
-              "Address ownership changed after this message arrived. Check the recipients before retrying.",
-            );
+          if (review(row, route).size) {
+            reasons.push(ADDRESS_MOVED);
           }
           const failures = failedRepairReasons(row.repair);
           if (failures) {
@@ -667,7 +722,7 @@ export function intakeStore(
       return writeTransaction(db, () => {
         const kept = db.run(
           `UPDATE inbox_intake SET repair='queued',next_attempt_at=?
-           WHERE state='kept' AND lease_until IS NULL${filter}`,
+           WHERE state='kept' AND repair!='queued' AND lease_until IS NULL${filter}`,
           [now, ...ids],
         );
         const missing = db.run(
@@ -675,23 +730,75 @@ export function intakeStore(
            WHERE state='failed' AND error=? AND discarded=0 AND lease_until IS NULL${filter}`,
           [now, missingOriginal, ...ids],
         );
-        return kept.changes + missing.changes;
+        const queued = kept.changes + missing.changes;
+        if (id !== undefined) {
+          const waiting =
+            !queued &&
+            db
+              .query(
+                "SELECT 1 FROM inbox_intake WHERE id=? AND state='kept' AND repair='queued' AND lease_until IS NULL",
+              )
+              .get(id);
+          return { queued, already_queued: waiting ? 1 : 0 };
+        }
+        // The inbox_repair_finished trigger records each first terminal outcome from the repair JSON.
+        db.run("DELETE FROM inbox_repair_report");
+        const total = db.run(
+          "INSERT INTO inbox_repair_report(id,started_at) SELECT id,? FROM inbox_intake WHERE state IN ('kept','pending') AND repair='queued'",
+          [now],
+        ).changes;
+        return { queued, already_queued: total - queued };
       });
+    },
+    repairProgress() {
+      const progress = { waiting: 0, repaired: 0, skipped: 0, failed: 0 };
+      let startedAt: string | null = null;
+      const reasons = new Set<string>();
+      const rows = db
+        .query<
+          {
+            outcome: keyof typeof progress | "unrouted";
+            detail: string;
+            started_at: string;
+            n: bigint;
+          },
+          []
+        >(
+          "SELECT outcome,detail,min(started_at) started_at,count(*) n FROM inbox_repair_report GROUP BY outcome,detail",
+        )
+        .iterate();
+      for (const { outcome, detail, n, started_at } of rows) {
+        startedAt = started_at;
+        const unrouted = outcome === "unrouted";
+        progress[unrouted ? "failed" : outcome] += Number(n);
+        if (unrouted) {
+          reasons.add("Review the recipients under Undelivered mail.");
+        }
+        if ((unrouted || outcome === "failed") && detail) {
+          if (detail.startsWith("[")) {
+            const messages: unknown = JSON.parse(detail);
+            if (strings(messages)) {
+              for (const reason of messages) {
+                reasons.add(reason);
+              }
+            }
+          } else {
+            reasons.add(waitingReason(detail, ""));
+          }
+        }
+      }
+      return { ...progress, started_at: startedAt, reasons: [...reasons] };
     },
     finishRepair(row: Row, result: RepairReport) {
       const changed = db.run(
         `UPDATE inbox_intake SET repair=?,lease_until=NULL,attempts=0,error=?
         WHERE id=? AND source=? AND state='kept' AND repair='queued'`,
-        [
-          repairResult(result),
-          result.failed && row.error === "repair" ? "repair" : "",
-          row.id,
-          row.source,
-        ],
+        [repairResult(result), result.failed ? "repair" : "", row.id, row.source],
       ).changes;
       if (changed && result.failed) {
         attention(`SES ${row.ses_id} repair failed. ${result.reasons.join(" ")}`);
       }
+      return changed > 0 && !result.failed;
     },
     recovered(row: Row, result: RepairReport) {
       if (row.state === "kept" && failedRepairReasons(row.repair)) {
@@ -710,8 +817,23 @@ export function intakeStore(
       }
       row.recipients_json = recipients;
     },
-    swept() {
+    swept(before: number) {
       db.run("DELETE FROM inbox_sweep_failure");
+      scannedBefore = before;
+    },
+    resetScan() {
+      scannedBefore = null;
+    },
+    scanStatus(days: number) {
+      const expiry = new Date(Math.max(0, clock.now().getTime() - days * day)).toISOString();
+      const outstanding = db
+        .query<{ n: bigint }, [string, string]>(`
+        SELECT count(*) n FROM inbox_intake
+        WHERE (state IN ('pending','delivered') OR
+          (state='kept' AND (repair='queued' OR lease_until IS NOT NULL OR error<>'' OR updated_at<=?)))
+        AND NOT ${waiting}`)
+        .get(expiry, cutoff());
+      return { scannedBefore, outstanding: Number(outstanding?.n ?? 0) };
     },
     sweepFailed() {
       const now = clock.now().getTime();

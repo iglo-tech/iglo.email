@@ -15,6 +15,7 @@ import type { InstanceSession } from "@/test/projects/admin-fixture";
 import { adminCredentials, logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import type { Credentials, Session } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
+import type { Cleanup } from "@/test/watch-test";
 
 export const PRIMARY = "127.0.0.1";
 
@@ -45,26 +46,51 @@ export async function openLifecycle(
     before?: (dataDir: string) => void;
     snsFetch?: SnsFetch;
     pushTransport?: InstanceConfig["pushTransport"];
+    /** Puts the port in the instance's root URL, as a browser needs it: it sends an Origin. */
+    forBrowser?: boolean;
+    /** Takes what closes each part as soon as it is there, also when the rest never opens. */
+    cleanup?: Cleanup;
   } = {},
 ): Promise<LifecycleFixture> {
   const admin = await adminCredentials();
   const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "iglo-email-b149a-")));
+  if (options.dataDir === undefined) {
+    options.cleanup?.("the data", () => rm(dataDir, { recursive: true, force: true }));
+  }
   options.before?.(dataDir);
+  const opened: { instance?: LifecycleFixture["instance"] } = {};
+  const server = serveRouted({ host: PRIMARY, port: 0 }, async (incoming, peer) =>
+    opened.instance
+      ? opened.instance.dispatch(incoming, peer)
+      : new Response(null, { status: 503 }),
+  );
+  options.cleanup?.("the server", () => server.stop(true));
   const instance = await openInstance(
     {
       ...options.transports,
       dataDir,
-      rootUrl: `http://${PRIMARY}`,
+      rootUrl: `http://${PRIMARY}${options.forBrowser ? `:${server.port}` : ""}`,
       listen: { host: PRIMARY, port: 0 },
       seed: { admin: { user: admin.user, password: admin.password } },
       ...(options.snsFetch ? { snsFetch: options.snsFetch } : undefined),
       ...(options.pushTransport ? { pushTransport: options.pushTransport } : {}),
     },
     clock,
-  );
-  const server = serveRouted({ host: PRIMARY, port: 0 }, (incoming, peer) =>
-    instance.dispatch(incoming, peer),
-  );
+  ).catch(async (error: unknown) => {
+    await server.stop(true);
+    throw error;
+  });
+  opened.instance = instance;
+  let closed = false;
+  const stop = async () => {
+    if (!closed) {
+      closed = true;
+      await Promise.allSettled(instance.stop());
+      await server.stop(true);
+      await instance.close();
+    }
+  };
+  options.cleanup?.("the stop", stop);
   const failures: Array<unknown> = [];
   instance.attach(server);
   instance.start((failure) => failures.push(failure ?? new Error("a loop failed")));
@@ -72,7 +98,6 @@ export async function openLifecycle(
   const operator = (await instanceLogin(port, PRIMARY, admin)).session!;
   const call = (method: string, path: string, body?: unknown) =>
     instanceCall(port, PRIMARY, operator, method, path, body);
-  let closed = false;
   return {
     admin,
     dataDir,
@@ -83,12 +108,7 @@ export async function openLifecycle(
     call,
     logs: async () => (await call("GET", "/admin/instance/logs")).text(),
     async close(keep = false) {
-      if (!closed) {
-        closed = true;
-        await Promise.allSettled(instance.stop());
-        await server.stop(true);
-        await instance.close();
-      }
+      await stop();
       if (!keep) {
         await rm(dataDir, { recursive: true, force: true });
       }

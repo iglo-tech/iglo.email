@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,6 +8,11 @@ import { adminLogin, lifetimeWithinTest, withProduction } from "@/test/contract/
 import { rawRequest } from "@/test/server/raw-request";
 import { totp } from "@/test/e2e/totp";
 import { readJson } from "@/test/read-body";
+
+/** A start takes seconds on a busy host; one that stands still fails by name well before this. */
+const LIMIT_MS = 90_000;
+setDefaultTimeout(LIMIT_MS);
+const ANSWER_MS = 20_000;
 
 let directory = "";
 let executable = "";
@@ -22,7 +27,15 @@ beforeAll(async () => {
   if (code !== 0) {
     throw new Error(`Production build failed: ${error}`);
   }
-}, 30_000);
+}, 90_000);
+/** A request that names itself when it fails or gets no answer. */
+async function ask(url: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(ANSWER_MS) }).catch((error: unknown) => {
+    throw new Error(`${init.method ?? "GET"} ${new URL(url).pathname}: ${String(error)}`, {
+      cause: error,
+    });
+  });
+}
 afterAll(async () => {
   if (directory) {
     await rm(directory, { recursive: true, force: true });
@@ -35,7 +48,7 @@ test("compiled executable includes the vendored editor theme MIT notice", async 
     executable,
     new AbortController().signal,
     async (origin) => {
-      const response = await fetch(
+      const response = await ask(
         `${origin}/admin/static/licenses/fsegurai-codemirror-themes-MIT.txt`,
       );
       expect(response.status).toBe(200);
@@ -49,9 +62,9 @@ test("compiled executable includes the vendored editor theme MIT notice", async 
       expect(notice).toContain('THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND');
     },
     undefined,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});
 
 test.each([
   "/public/static/%73tyle.css",
@@ -66,7 +79,7 @@ test.each([
       executable,
       new AbortController().signal,
       async (origin) => {
-        const response = await fetch(origin + path);
+        const response = await ask(origin + path);
         expect(response.status).toBe(200);
         expect(response.headers.get("content-type")).toBe(
           path.endsWith("woff2") ? "font/woff2" : "text/css; charset=utf-8",
@@ -76,15 +89,15 @@ test.each([
         } else {
           expect(await response.text()).toContain("box-sizing");
         }
-        const head = await fetch(origin + path, { method: "HEAD" });
+        const head = await ask(origin + path, { method: "HEAD" });
         expect(head.status).toBe(200);
         expect(await head.text()).toBe("");
       },
       undefined,
-      lifetimeWithinTest(started),
+      lifetimeWithinTest(started, LIMIT_MS),
     );
   },
-  30_000,
+  LIMIT_MS,
 );
 
 test.each(["OPTIONS", "POST", "HEAD"])(
@@ -96,7 +109,8 @@ test.each(["OPTIONS", "POST", "HEAD"])(
       new AbortController().signal,
       async (origin) => {
         for (const path of ["/public/static/style.css", "/admin/static/oat.min.css"]) {
-          const response = await fetch(origin + path, { method });
+          const headers = { "accept-encoding": "identity" };
+          const response = await ask(origin + path, { method, headers });
           if (method === "OPTIONS") {
             expect(response.status).toBe(204);
             expect(response.headers.get("allow")).toBe("OPTIONS, GET, HEAD");
@@ -105,7 +119,7 @@ test.each(["OPTIONS", "POST", "HEAD"])(
             expect(response.status).toBe(405);
             expect(response.headers.get("allow")).toBe("OPTIONS, GET, HEAD");
           } else {
-            const get = await fetch(origin + path);
+            const get = await ask(origin + path, { headers });
             const body = await get.arrayBuffer();
             expect(response.status).toBe(200);
             expect(response.headers.get("content-type")).toBe(get.headers.get("content-type"));
@@ -116,10 +130,10 @@ test.each(["OPTIONS", "POST", "HEAD"])(
         }
       },
       undefined,
-      lifetimeWithinTest(started),
+      lifetimeWithinTest(started, LIMIT_MS),
     );
   },
-  30_000,
+  LIMIT_MS,
 );
 
 test("compiled production serves the public message page and asset boundaries", async () => {
@@ -185,9 +199,9 @@ test("compiled production serves the public message page and asset boundaries", 
       expect(traversal.body).toContain("<h2>Page not found</h2>");
     },
     undefined,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});
 
 // Request-local translations are escaped in the heading (B126: the heading is `public.pageNotFound`).
 test("public fallback uses and escapes the injected translation instance", async () => {
@@ -196,9 +210,7 @@ test("public fallback uses and escapes the injected translation instance", async
   });
   const fixture = startFixture({ i18n });
   try {
-    const response = await fetch(`${fixture.origin}/missing`, {
-      signal: AbortSignal.timeout(2000),
-    });
+    const response = await ask(`${fixture.origin}/missing`);
     const body = await response.text();
     expect(response.status).toBe(404);
     expect(body).toContain("<h2>&lt;script&gt;&amp;&quot;</h2>");
@@ -217,12 +229,12 @@ test("admin and API paths keep their own answers; only other paths get the publi
     executable,
     new AbortController().signal,
     async (origin) => {
-      const anonymous = await fetch(`${origin}/admin/no-such-view`, { redirect: "manual" });
+      const anonymous = await ask(`${origin}/admin/no-such-view`, { redirect: "manual" });
       expect(anonymous.status).toBe(307);
       expect(anonymous.headers.get("location")).toMatch(/^\/admin\/login\?next=/);
 
       const { cookie } = await adminLogin(origin, admin);
-      const signedIn = await fetch(`${origin}/admin/no-such-view`, { headers: { Cookie: cookie } });
+      const signedIn = await ask(`${origin}/admin/no-such-view`, { headers: { Cookie: cookie } });
       const adminBody = await signedIn.text();
       expect(signedIn.status).toBe(404);
       expect(signedIn.headers.get("content-type")).toBe("text/html; charset=UTF-8");
@@ -231,21 +243,21 @@ test("admin and API paths keep their own answers; only other paths get the publi
       expect(adminBody).toContain("404 page not found");
       expect(adminBody).toContain("/admin/static/oat.min.css");
 
-      const api = await fetch(`${origin}/api/no-such`);
+      const api = await ask(`${origin}/api/no-such`);
       expect(api.status).toBe(404);
       expect(api.headers.get("content-type")).toBe("application/json");
       expect(await api.text()).toContain("404 unknown endpoint");
 
-      const publicPage = await fetch(`${origin}/no-such`);
+      const publicPage = await ask(`${origin}/no-such`);
       const html = await publicPage.text();
       expect(publicPage.status).toBe(404);
       expect(html).toContain("<title>Page not found - Mailing list</title>");
       expect(html).toMatch(/href="\/public\/custom\.css\?v=[a-f0-9]{10}"/);
     },
     admin,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});
 
 // B121 review (lead decision): sign-in, two-factor, password reset and the archive preview are
 // branded like the public pages. The sign-in page shows the site's logo.
@@ -257,14 +269,14 @@ test("the sign-in, forgot-password and reset pages show the site's logo", async 
     new AbortController().signal,
     async (origin) => {
       const { cookie, token } = await adminLogin(origin, admin);
-      const set = await fetch(`${origin}/api/settings/app.logo_url`, {
+      const set = await ask(`${origin}/api/settings/app.logo_url`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", Cookie: cookie, "X-CSRF-Token": token },
         body: JSON.stringify(logo),
       });
       expect(set.status).toBe(200);
       for (const path of ["/admin/login", "/admin/forgot", "/admin/reset"]) {
-        const html = await (await fetch(`${origin}${path}`)).text();
+        const html = await (await ask(`${origin}${path}`)).text();
         expect(html).toContain(`src="${logo}"`);
         // D201: an authentication page loads no custom asset.
         expect(html).not.toContain("/public/custom.");
@@ -272,9 +284,9 @@ test("the sign-in, forgot-password and reset pages show the site's logo", async 
       }
     },
     admin,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});
 
 // B118f (B118b and B121 r2 gaps): the two-factor and archive-preview error pages are branded like
 // the public pages, not the admin shell (09-decisions, B121 review: operator pages take the site
@@ -291,15 +303,15 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       const { cookie, token } = await adminLogin(origin, admin);
       const signed = { "Content-Type": "application/json", Cookie: cookie, "X-CSRF-Token": token };
       const profile = await readJson<{ data: { id: number } }>(
-        await fetch(`${origin}/api/profile`, { headers: { Cookie: cookie } }),
+        await ask(`${origin}/api/profile`, { headers: { Cookie: cookie } }),
       );
-      const set = await fetch(`${origin}/api/settings/app.logo_url`, {
+      const set = await ask(`${origin}/api/settings/app.logo_url`, {
         method: "PUT",
         headers: signed,
         body: JSON.stringify(logo),
       });
       expect(set.status).toBe(200);
-      const enable = await fetch(`${origin}/api/users/${profile.data.id}/twofa`, {
+      const enable = await ask(`${origin}/api/users/${profile.data.id}/twofa`, {
         method: "PUT",
         headers: signed,
         // D201: the admin's copy enrols with its current password.
@@ -308,14 +320,14 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(enable.status).toBe(200);
 
       // A fresh sign-in with the right password waits on the second factor.
-      const form = await fetch(`${origin}/admin/login`);
+      const form = await ask(`${origin}/admin/login`);
       const formNonce = /name="nonce"\s+value="([^"]+)"/.exec(await form.text())?.[1] ?? "";
       const formCookie =
         form.headers
           .getSetCookie()
           .find((item) => item.startsWith("nonce="))
           ?.split(";", 1)[0] ?? "";
-      const challenge = await fetch(`${origin}/admin/login`, {
+      const challenge = await ask(`${origin}/admin/login`, {
         method: "POST",
         redirect: "manual",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: formCookie },
@@ -330,7 +342,7 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       const location = challenge.headers.get("location") ?? "";
       expect(location).toStartWith("/admin/login/twofa?");
 
-      const twofa = await fetch(`${origin}${location}`);
+      const twofa = await ask(`${origin}${location}`);
       const twofaHtml = await twofa.text();
       expect(twofa.status).toBe(200);
       expect(twofaHtml).toContain(`src="${logo}"`);
@@ -349,7 +361,7 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
           .getSetCookie()
           .find((item) => item.startsWith("nonce="))
           ?.split(";", 1)[0] ?? "";
-      const rejected = await fetch(`${origin}/admin/login/twofa`, {
+      const rejected = await ask(`${origin}/admin/login/twofa`, {
         method: "POST",
         redirect: "manual",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: twofaCookie },
@@ -367,14 +379,14 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(rejectedHtml).not.toContain("/admin/static/oat.min.css");
 
       // The signed-in session's archive preview: broken `archive_meta` is the public error page.
-      const list = await fetch(`${origin}/api/lists`, {
+      const list = await ask(`${origin}/api/lists`, {
         method: "POST",
         headers: signed,
         body: JSON.stringify({ name: "Branding", type: "public", optin: "single" }),
       });
       expect(list.status).toBe(200);
       const listID = (await readJson<{ data: { id: number } }>(list)).data.id;
-      const created = await fetch(`${origin}/api/campaigns`, {
+      const created = await ask(`${origin}/api/campaigns`, {
         method: "POST",
         headers: signed,
         body: JSON.stringify({
@@ -390,7 +402,7 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       });
       expect(created.status).toBe(200);
       const campaign = (await readJson<{ data: { id: number } }>(created)).data;
-      const preview = await fetch(`${origin}/api/campaigns/${campaign.id}/preview/archive`, {
+      const preview = await ask(`${origin}/api/campaigns/${campaign.id}/preview/archive`, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -407,6 +419,6 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(previewHtml).not.toContain("/admin/static/oat.min.css");
     },
     admin,
-    lifetimeWithinTest(started),
+    lifetimeWithinTest(started, LIMIT_MS),
   );
-}, 30_000);
+});

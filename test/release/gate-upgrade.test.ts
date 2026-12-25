@@ -80,7 +80,17 @@ test("the upgrade step names the repository to gh, so it needs no checkout or GH
   const env: Record<string, string> = { ...repo.env, PATH: `${gh.bin}:${repo.env.PATH}` };
   delete env.GH_REPO;
   const child = Bun.spawn(
-    ["bun", join(repo.work, script), "--only", "upgrade", "--dir", gate, "--previous", "v0.0.1"],
+    [
+      "bun",
+      "--no-install",
+      join(repo.work, script),
+      "--only",
+      "upgrade",
+      "--dir",
+      gate,
+      "--previous",
+      "v0.0.1",
+    ],
     { cwd: repo.work, env, stdout: "pipe", stderr: "pipe" },
   );
   const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);

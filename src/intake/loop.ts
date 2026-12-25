@@ -148,42 +148,94 @@ export function intakeLoops(options: {
     });
   }
 
-  function ownershipReview(since: string, discovered: string, single?: string) {
-    const digests = single ? routingKeys(single) : undefined;
-    const released = new Set(store.retiredSince(since));
-    const assigned = new Map<string, string>();
+  function ownershipReview(
+    row: Row,
+    route: ReturnType<typeof routing>,
+    addresses: Array<string>,
+    visible: Array<string> = [],
+  ) {
+    const discovered = route.sweptAt ?? row.created_at;
+    const since = route.unknownReceipt
+      ? ""
+      : row.received_at < discovered
+        ? row.received_at
+        : discovered;
+    const single =
+      addresses.length + visible.length === 1 ? (addresses[0] ?? visible[0]) : undefined;
+    const keys = single ? routingKeys(single) : undefined;
+    // Only the initial visible header list can be as large as the original.
+    const digests =
+      keys ?? (visible.length ? undefined : [...new Set(addresses.flatMap(routingKeys))]);
+    const released = new Set(store.retiredSince(since, digests));
+    const previous = route.unknownReceipt
+      ? new Map<string, { project: string; at: string }>()
+      : null;
+    const assigned = new Map<string, { start: string; project: string }>();
     for (const project of projects()) {
       for (const { digest, assigned_at, released_at } of project.routingHistory(since, digests)) {
         if (released_at && released_at >= since) {
-          released.add(digest);
+          if (previous && !previous.has(digest)) {
+            previous.set(digest, { project: project.slug, at: released_at });
+          } else {
+            released.add(digest);
+          }
         }
         if (assigned_at) {
-          assigned.set(digest, assigned_at);
+          assigned.set(digest, { start: assigned_at, project: project.slug });
         }
       }
     }
     return (address: string) => {
-      let first: string | undefined;
-      for (const digest of digests ?? routingKeys(address)) {
+      let first;
+      const path = keys ?? routingKeys(address);
+      for (const digest of path) {
         if (released.has(digest)) {
           return true;
         }
-        const start = assigned.get(digest);
-        if (!start) {
+        const owner = assigned.get(digest);
+        const prior = previous?.get(digest);
+        if (prior) {
+          // Removing a more specific address can leave the same project in continuous control.
+          const fallback = assigned.get(path.at(-1) ?? "");
+          const current = path.map((key) => assigned.get(key)).find(Boolean);
+          if (
+            fallback?.project !== prior.project ||
+            fallback.start >= prior.at ||
+            current?.project !== prior.project
+          ) {
+            return true;
+          }
+        }
+        if (!owner) {
           continue;
         }
         // A continuously owned exact address masks the base and catch-all. A newly
         // assigned address may have displaced a fallback that owned it earlier.
-        if (start < since) {
-          return first !== undefined;
+        if (owner.start < since) {
+          return !!first && first.project !== owner.project;
         }
-        if (start < discovered || (first && start < first)) {
-          return true;
+        if (!first || owner.start < first.start) {
+          if (first && first.project !== owner.project) {
+            return true;
+          }
+          first = owner;
         }
-        first ??= start;
       }
-      return false;
+      return !route.unknownReceipt && !!first && first.start < discovered;
     };
+  }
+
+  function outstandingReview(row: Row, route: ReturnType<typeof routing>) {
+    const review = new Set(route.review);
+    if (review.size < route.remaining.length) {
+      const changed = ownershipReview(row, route, route.remaining);
+      for (const address of route.remaining) {
+        if (changed(address)) {
+          review.add(address);
+        }
+      }
+    }
+    return review;
   }
 
   async function groupRecipients(
@@ -191,7 +243,7 @@ export function intakeLoops(options: {
     envelope: Array<string>,
     visible: Array<string>,
     review: Set<string>,
-    approved: Set<string>,
+    approved: Map<string, string>,
     changed: ReturnType<typeof ownershipReview> | null,
   ) {
     const find = lookup(projects(), envelope.length + visible.length);
@@ -211,7 +263,7 @@ export function intakeLoops(options: {
       if (changed?.(address)) {
         review.add(address);
       }
-      if (target && approved.has(address)) {
+      if (target && approved.get(address) === target.mailbox) {
         review.delete(address);
       }
       if (review.has(address)) {
@@ -237,7 +289,7 @@ export function intakeLoops(options: {
     raw: Uint8Array,
     checks: RawChecks,
     repair?: Repair,
-    manual = false,
+    approved = new Map<string, string>(),
   ) {
     const version = configuration;
     const check = () => {
@@ -273,19 +325,14 @@ export function intakeLoops(options: {
       }
     }
     const required = route.remaining.filter((address) => !served.has(address));
-    const { sweptAt } = route;
     const review = new Set(route.review);
-    const approved = new Set(manual ? route.review : []);
-    const single = required.length + visible.length === 1 ? (required[0] ?? visible[0]) : undefined;
     const { groups, remaining } = await groupRecipients(
       check,
       required,
       visible,
       review,
       approved,
-      sweptAt && (required.length || visible.length)
-        ? ownershipReview(row.received_at, sweptAt, single)
-        : null,
+      required.length || visible.length ? ownershipReview(row, route, required, visible) : null,
     );
     route.review = [...review];
     route.remaining = remaining;
@@ -353,9 +400,8 @@ export function intakeLoops(options: {
               check();
               if (
                 group &&
-                sweptAt &&
-                !approved.has(group.first) &&
-                ownershipReview(row.received_at, sweptAt, group.first)(group.first)
+                approved.get(group.first) !== mailbox &&
+                ownershipReview(row, route, [group.first])(group.first)
               ) {
                 throw new Error("Address ownership changed");
               }
@@ -400,7 +446,7 @@ export function intakeLoops(options: {
           failure ||= "Retrying";
           repair?.record(
             "failed",
-            "Could not commit the mailbox copy. Check project holds and storage.",
+            "Could not commit the mailbox copy. Check storage and release any project restore hold.",
           );
         }
         continue;
@@ -516,7 +562,13 @@ export function intakeLoops(options: {
         }
         throw new Error("Project unavailable");
       }
-      const state = project.copyState(checks, copy.mailbox, route.hash, copy.message);
+      const state = project.copyState(
+        checks,
+        copy.mailbox,
+        route.hash,
+        copy.message,
+        originalMissing,
+      );
       if (!originalMissing && state.kind === "present" && copy.repairFailed) {
         return true;
       }
@@ -558,7 +610,7 @@ export function intakeLoops(options: {
     }
   }
 
-  async function repairCopies(row: Row, checks: RawChecks) {
+  async function repairCopies(row: Row, checks: RawChecks, approved?: Map<string, string>) {
     const report = new Repair();
     const version = configuration;
     const route = routing(row);
@@ -594,8 +646,9 @@ export function intakeLoops(options: {
       if (!raw) {
         missing = true;
       } else if (active() && configuration === version && store.current(row)) {
-        reason = "The original changed or its delivery record is incomplete.";
-        if (!(await deliver(row, raw, checks, report))) {
+        reason =
+          "The original changed or its delivery record is incomplete. Check the S3 key and restore the original bytes.";
+        if (!(await deliver(row, raw, checks, report, approved))) {
           report.record("failed", "Could not read the original recipients.");
         }
       }
@@ -612,24 +665,21 @@ export function intakeLoops(options: {
     return report;
   }
 
-  async function process(row: Row, manual: boolean) {
+  async function process(row: Row, approved?: Map<string, string>) {
     const version = configuration;
     const checks = new RawChecks();
     let delivered = row.state === "delivered" || row.state === "kept";
     try {
       if (row.state === "kept" && row.repair === "queued") {
-        const result = await repairCopies(row, checks);
-        if (result && store.current(row)) {
-          store.finishRepair(row, result);
-        }
-        return true;
+        const result = await repairCopies(row, checks, approved);
+        return !!result && store.current(row) && store.finishRepair(row, result);
       }
       if (row.state === "unrouted") {
         const { remaining, review } = routing(row);
-        const blocked = new Set(manual ? [] : review);
+        const blocked = new Set(approved ? [] : review);
         if (remaining.filter((a) => !blocked.has(a)).some(lookup(projects(), remaining.length))) {
           store.matched(row);
-        } else if (!manual && remaining.length) {
+        } else if (!approved && remaining.length) {
           store.park(row);
           return false;
         }
@@ -643,7 +693,7 @@ export function intakeLoops(options: {
           store.missing(row);
           return false;
         }
-        const result = await deliver(row, raw, checks, undefined, manual);
+        const result = await deliver(row, raw, checks, undefined, approved);
         if (result === null) {
           if (store.current(row)) {
             store.matched(row);
@@ -685,7 +735,7 @@ export function intakeLoops(options: {
           report.record("failed", "Could not verify the stored mailbox copy.");
         }
         if (report.failed) {
-          if (finished.error !== "repair") {
+          if (finished.error !== "repair" || finished.attempts === 1n) {
             attention(
               `SES ${row.ses_id} stays in S3. Could not restore a missing copy. ${report.reasons.join(" ")}`,
             );
@@ -735,11 +785,30 @@ export function intakeLoops(options: {
     if (running) {
       throw new HttpError(409, "An inbound message is being processed. Try again shortly.");
     }
+    let approved;
+    if (manual) {
+      const pending = store.forRetry(id);
+      if (!pending) {
+        throw new HttpError(409, "The message is no longer waiting or is being processed.");
+      }
+      const review = outstandingReview(pending, routing(pending));
+      if (pending.state === "pending" && !review.size) {
+        throw new HttpError(409, "This message is already retrying automatically.");
+      }
+      approved = new Map<string, string>();
+      const find = lookup(projects(), review.size);
+      for (const address of review) {
+        const target = find(address);
+        if (target) {
+          approved.set(address, target.mailbox);
+        }
+      }
+    }
     const row = store.claim(id, manual);
     if (!row) {
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
     }
-    running = process(row, manual).finally(() => {
+    running = process(row, approved).finally(() => {
       running = undefined;
       delivery.wake();
     });
@@ -782,6 +851,7 @@ export function intakeLoops(options: {
     },
     async process(now: number) {
       try {
+        const cutoff = now - 70 * minute;
         store.maintain(keepDays());
         const current = settings();
         const bucket = String(current["inbox.s3_bucket"]);
@@ -800,7 +870,7 @@ export function intakeLoops(options: {
           writeTransaction(db, () => {
             for (const { key, modified } of page.objects) {
               const id = objectId(key, prefix);
-              if (id && modified.getTime() < now - 70 * minute) {
+              if (id && modified.getTime() < cutoff) {
                 store.insert(
                   { id, key, bucket, received: modified, recipients: [], verdicts: {} },
                   "sweep",
@@ -812,7 +882,7 @@ export function intakeLoops(options: {
           token = page.next;
         } while (token && active());
         if (!token && active() && current === settings()) {
-          store.swept();
+          store.swept(cutoff);
         }
       } catch {
         if (active()) {
@@ -833,6 +903,7 @@ export function intakeLoops(options: {
       delivery.wake();
     },
     retry: (id: bigint) => run(id, true),
+    outstandingReview,
     discard(id: bigint) {
       const discarded = store.discard(id, (addresses) =>
         addresses.some(lookup(projects(), addresses.length)),

@@ -26,6 +26,7 @@ import { hasNewRelease } from "@/web/inbox/lib/release";
 import { useCompose } from "@/web/inbox/state/compose";
 import { hasUnsavedWork, saveLeftovers } from "@/web/inbox/state/draft";
 import { useEnableNotifications } from "@/web/inbox/state/notifications";
+import { focusShown, isFocusLost } from "@/web/inbox/state/focus";
 import { focusRow, useShortcuts } from "@/web/inbox/state/shortcuts";
 import { useIsStorageWorking } from "@/web/inbox/state/storage";
 import { useUI } from "@/web/inbox/state/ui";
@@ -158,12 +159,22 @@ function useLeftovers(): void {
 function useUnloadWarning(): void {
   useEffect(() => {
     const ask = (event: BeforeUnloadEvent) => {
-      if (hasUnsavedWork()) {
+      if (hasUnsavedWork() && useUI.getState().signOut !== "done") {
         event.preventDefault();
       }
     };
+    // The browser can bring this page back as it was left.
+    const comeBack = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        useUI.getState().setSignOut("no");
+      }
+    };
     window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
+    window.addEventListener("pageshow", comeBack);
+    return () => {
+      window.removeEventListener("beforeunload", ask);
+      window.removeEventListener("pageshow", comeBack);
+    };
   }, []);
 }
 
@@ -303,6 +314,31 @@ function MailScreen() {
     }
   }, [thread]);
 
+  const isWriting = compose !== null;
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!isWriting) {
+      return undefined;
+    }
+    opener.current = isFocusLost() ? null : document.querySelector<HTMLElement>(":focus");
+    return () => {
+      const from = opener.current;
+      opener.current = null;
+      // After the page without the composer is there, which the effect of a new conversation follows.
+      queueMicrotask(() => {
+        if (!isFocusLost()) {
+          return;
+        }
+        if (from?.isConnected) {
+          from.focus({ preventScroll: true });
+        }
+        if (isFocusLost() && !focusShown("[data-answers]")) {
+          focusShown("[data-list-title]");
+        }
+      });
+    };
+  }, [isWriting]);
+
   let panel: ReactNode = null;
   if (thread) {
     panel = <ThreadPanel thread={thread} />;
@@ -358,7 +394,7 @@ export function Shell() {
   const client = useQueryClient();
   const { pathname } = useLocation();
   const summary = useSummary();
-  useFreshness(summary.data);
+  useFreshness(summary.data, summary.dataUpdatedAt);
   useKeyboardAwareViewport();
   useShortcuts();
   usePreloadedComposer();
@@ -367,6 +403,7 @@ export function Shell() {
   useLeftovers();
   useUnloadWarning();
   const isSettings = pathname.startsWith("/_/");
+  const isSigningOut = useUI((state) => state.signOut !== "no");
 
   const unread = summary.data?.unread;
   useEffect(() => {
@@ -388,7 +425,13 @@ export function Shell() {
   }, [client]);
 
   return (
-    <div className="app-viewport flex flex-col bg-kumo-base text-kumo-default">
+    <div
+      inert={isSigningOut}
+      className={cn(
+        "app-viewport flex flex-col bg-kumo-base text-kumo-default",
+        isSigningOut && "opacity-60",
+      )}
+    >
       <ReleaseBanner />
       <Banners />
       <StorageNotice />

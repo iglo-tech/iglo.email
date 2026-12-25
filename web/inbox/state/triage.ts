@@ -27,8 +27,14 @@ export function useTriage() {
   const place = usePlace();
   const rows = useListRows();
   const actions = useThreadActions();
-  const clearSelected = useUI((state) => state.clearSelected);
+  const { ticked, clearSelected } = useUI();
   const isPhone = useIsPhone();
+  // Only what is on screen now: a refresh or an undo can take a ticked row away.
+  const selected = [
+    ...new Map(
+      rows.flatMap((row) => (ticked.has(rowKey(row)) ? [[rowKey(row), row] as const] : [])),
+    ).values(),
+  ];
   const open = place.thread;
   const openIndex = open
     ? rows.findIndex((row) => row.project === open.slug && row.uuid === open.uuid)
@@ -59,6 +65,7 @@ export function useTriage() {
 
   return {
     rows,
+    selected,
     openIndex,
     openRow,
     move: (moving: ReadonlyArray<ProjectThread>, folder: Folder) => {

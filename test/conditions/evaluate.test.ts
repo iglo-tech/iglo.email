@@ -3,6 +3,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { compile } from "@/conditions/compile";
 import { createConditionEvaluator } from "@/conditions/evaluate";
+import { createQueryRunner } from "@/subscribers/query-runner";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { closing } from "@/test/watch-test";
+import { ENDLESS_MEMORY_SQL, NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 import type { ConditionContext } from "@/conditions/types";
 import { validate } from "@/conditions/validate";
 import { childPids } from "@/test/host-processes";
@@ -635,17 +639,33 @@ describe("the sql escape hatch", () => {
     expect(childPids().length).toBe(before);
   });
 
-  // The memory cap reads the child's resident size from /proc, which only Linux has.
+  // The memory limit reads the child's use from /proc, which only Linux has. Nothing else ends this
+  // query, so the result does not depend on how fast it fills its memory.
   test.skipIf(process.platform !== "linux")(
     "the memory limit is a safe error and leaves no child running",
     async () => {
       const before = childPids().length;
-      expect(await failure({ sql: "length(randomblob(1000000000)) > 0" }, context(rich))).toEqual({
-        kind: "memory",
-        message: "query exceeded the memory limit",
+      const runner = createQueryRunner({
+        path: f.db.filename,
+        timeoutMs: NO_TIME_LIMIT_MS,
+        concurrency: 1,
+        memoryBytes: 128 * 1024 * 1024,
       });
-      expect(childPids().length).toBe(before);
+      const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
+      await closing(
+        async () => {
+          const work = evaluator.evaluate({ sql: ENDLESS_MEMORY_SQL }, context(rich));
+          expect(await whileProgress(work, { label: "the memory limit" })).toEqual({
+            ok: false,
+            error: { kind: "memory", message: "query exceeded the memory limit" },
+          });
+          // Before the close, which would end a child the limit left running.
+          expect(childPids().length).toBe(before);
+        },
+        () => whileProgress(runner.close(), { label: "the close" }),
+      );
     },
+    LAST_RESORT_MS,
   );
 
   test("busy slots are a safe error", async () => {

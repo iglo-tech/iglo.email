@@ -16,6 +16,7 @@ import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import type { Captured } from "@/test/tx/sink";
+import type { Cleanup } from "@/test/watch-test";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import type {
   Draft,
@@ -62,6 +63,7 @@ export async function read<T>(response: Response): Promise<Answer<T>> {
  * open fixture has, and any other address fails, also when no fixture is open.
  */
 let sesPort: number | undefined;
+let keepsSocketLimit = false;
 type Connect = (...args: Array<unknown>) => Socket;
 const real: Connect = asBody(Socket.prototype.connect);
 const guarded: Connect = function guarded(this: Socket, ...args) {
@@ -69,6 +71,10 @@ const guarded: Connect = function guarded(this: Socket, ...args) {
   const target = asBody<{ host?: string; port?: number }>(list[0]);
   if (target.host === SES_HOST && sesPort) {
     list[0] = { ...target, host: "127.0.0.1", port: sesPort };
+    if (!keepsSocketLimit) {
+      // The SMTP client drops a silent connection after 30 s of real time. Here only the clock ends one.
+      this.setTimeout = () => this;
+    }
   } else if (!["127.0.0.1", "::1", "localhost"].includes(target.host ?? "")) {
     process.nextTick(() => this.destroy(new Error(`Tests never connect to ${target.host}`)));
     return this;
@@ -84,13 +90,24 @@ const hosts: Record<Slug, string> = { main: PRIMARY, other: OTHER };
 export interface Endpoint {
   reply?: (message: Captured) => string | null;
   reject?: (to: string) => boolean | string;
-  hold?: () => boolean;
+  hold?: (to: Array<string>) => boolean;
+  ignore?: (verb: string, to: Array<string>) => boolean;
   answer?: (verb: string) => string | undefined;
 }
 
-/** `alone` leaves the instance with its first project, as most have it. */
+/**
+ * `alone` leaves the instance with its first project, as most have it. `socketLimit` keeps the SMTP
+ * client's own limit on a silent connection, which runs in real time.
+ */
 export async function wired(
-  options: { dataDir?: string; clock?: TestClock; alone?: boolean } = {},
+  options: {
+    dataDir?: string;
+    clock?: TestClock;
+    alone?: boolean;
+    forBrowser?: boolean;
+    cleanup?: Cleanup;
+    socketLimit?: boolean;
+  } = {},
 ) {
   const clock = options.clock ?? new TestClock();
   const endpoint: Endpoint = {};
@@ -98,11 +115,14 @@ export async function wired(
   const sink = await startSink({
     clock,
     reject: (to) => endpoint.reject?.(to) ?? false,
-    hold: () => endpoint.hold?.() ?? false,
+    hold: (to) => endpoint.hold?.(to) ?? false,
+    ignore: (verb, to) => endpoint.ignore?.(verb, to) ?? false,
     answer: (verb) => endpoint.answer?.(verb),
     reply: (message) => (endpoint.reply ? endpoint.reply(message) : `250 Ok ${sesId((sent += 1))}`),
   });
+  options.cleanup?.("the mail server", () => sink.close());
   sesPort = sink.port;
+  keepsSocketLimit = !!options.socketLimit;
   let life: LifecycleFixture;
   try {
     life = await openLifecycle(clock, {
@@ -113,6 +133,8 @@ export async function wired(
         fetch: asBody<typeof fetch>(async () => new Response(null, { status: 503 })),
       },
       ...(options.dataDir ? { dataDir: options.dataDir } : undefined),
+      ...(options.forBrowser ? { forBrowser: true } : undefined),
+      ...(options.cleanup ? { cleanup: options.cleanup } : undefined),
     });
   } catch (error) {
     sesPort = undefined;
@@ -150,6 +172,8 @@ export async function wired(
           password: "",
           tls_type: "none",
           email_headers: [{ "X-SES-CONFIGURATION-SET": "events" }],
+          // For the greeting, in real time too. The longest there is: past it the default of 5 s applies.
+          wait_timeout: "5m",
         },
       ],
       "bounce.enabled": true,

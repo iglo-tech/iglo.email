@@ -1,7 +1,8 @@
 import { Button, useKumoToastManager } from "@cloudflare/kumo";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
+import { ADDRESS_MOVED } from "@/inbox/types";
 import type { UnroutedMessage, WaitingMessage } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
@@ -11,13 +12,19 @@ import { messageDate } from "@/web/inbox/lib/format";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { keys, useSummary } from "@/web/inbox/lib/queries";
 
-/** Mail that reached the server over ten minutes ago, or failed, and is in no mailbox yet. */
-function WaitingMail() {
+/** Mail that arrived over ten minutes ago, or failed, and isn't in every mailbox it is for. */
+function WaitingMail({
+  retry,
+  busy,
+}: {
+  retry: (id: number, repair: boolean) => void;
+  busy: number | null;
+}) {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
   const count = useSummary().data?.waiting ?? 0;
   const waiting = useQuery({
-    queryKey: [...keys.waiting, count],
+    queryKey: keys.waiting,
     queryFn: api.waiting,
     enabled: count > 0,
   });
@@ -43,8 +50,8 @@ function WaitingMail() {
         Late mail
       </h2>
       <p className="mb-4 text-sm text-kumo-subtle">
-        This mail reached the server, but couldn't be delivered yet. It's tried again by itself. The
-        ID helps you find the message in Amazon S3.
+        This mail reached the server, but isn't in every mailbox it should be in. The reason is
+        given with each message. The ID helps you find it in Amazon S3.
       </p>
       {waiting.isPending ? (
         <Loading label="Loading" />
@@ -55,13 +62,31 @@ function WaitingMail() {
           {waiting.data.map((message) => (
             <li key={message.id} className="px-4 py-3 text-sm">
               <div className="flex items-baseline justify-between gap-3">
-                <p className="min-w-0 break-words font-medium">{message.reason}</p>
+                <p className="min-w-0 break-words font-medium">{waitingText(message.reason)}</p>
                 <time className="shrink-0 text-xs text-kumo-subtle">
                   {messageDate(message.received_at)}
                 </time>
               </div>
-              <div className="mt-1 flex items-center justify-between gap-3">
-                <p className="min-w-0 break-all text-xs text-kumo-subtle">ID {message.ses_id}</p>
+              {message.recipients?.length > 0 && (
+                <p className="break-all text-kumo-subtle">
+                  {message.retry_repair ? "Repair pending for" : "Still waiting for delivery to"}{" "}
+                  {message.recipients.join(", ")}
+                </p>
+              )}
+              <div className="mt-1 flex flex-wrap items-center gap-3">
+                <p className="mr-auto min-w-0 break-all text-xs text-kumo-subtle">
+                  ID {message.ses_id}
+                </p>
+                {(message.retry_repair || hasMoved(message)) && (
+                  <Button
+                    size="sm"
+                    className="max-md:h-11"
+                    loading={busy === message.id}
+                    onClick={() => retry(message.id, message.retry_repair)}
+                  >
+                    Try again
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -89,15 +114,65 @@ function WaitingMail() {
       >
         {doomed?.delete_from_s3
           ? "It isn't a mail message, so it's deleted from Amazon S3 too. You can't get it back."
-          : "It won't reach a mailbox. The original stays in Amazon S3."}
+          : "We won't try to deliver it again. This deletes nothing in Amazon S3."}
       </ConfirmDialog>
     </section>
   );
 }
 
+/**
+ * Reads both lists again with every new summary: mail moves between them on the server, and the counts
+ * can stay the same meanwhile.
+ */
+function useFreshLists(): void {
+  const client = useQueryClient();
+  const { dataUpdatedAt } = useSummary();
+  const read = useRef(dataUpdatedAt);
+  useEffect(() => {
+    if (read.current !== dataUpdatedAt) {
+      read.current = dataUpdatedAt;
+      void client.invalidateQueries({ queryKey: keys.unrouted });
+      void client.invalidateQueries({ queryKey: keys.waiting });
+    }
+  }, [client, dataUpdatedAt]);
+}
+
+/** The server's reason, with what became of the message where it doesn't say. */
+function waitingText(reason: string): string {
+  if (reason.startsWith(ADDRESS_MOVED)) {
+    const failure = reason.slice(ADDRESS_MOVED.length).trim();
+    return (
+      ADDRESS_MOVED +
+      " " +
+      (failure === "Retrying"
+        ? "Check S3 access and whether the project is on hold, then choose Try again."
+        : failure)
+    );
+  }
+  if (reason === "Retrying") {
+    // The reason hides the cause, and neither of the two likely ones ends by itself. Once it does, mail
+    // for an address that moved goes to the list below instead of a mailbox.
+    return "It couldn't be delivered yet. The server keeps trying. If this stays, check S3 access and whether the project is on hold. If it then shows up below, it needs your decision there.";
+  }
+  if (reason === "Object missing") {
+    return "It couldn't be delivered: the original is no longer in Amazon S3.";
+  }
+  if (reason.startsWith("Leave Message encryption off")) {
+    return `It couldn't be delivered: the original is encrypted. For new mail: ${reason}`;
+  }
+  return reason.includes("Repair mail from S3")
+    ? `${reason} You find that in the instance's settings, under Inbox.`
+    : reason;
+}
+
+/** The server then delivers only on a retry, and only once a mailbox takes the address. */
+const hasMoved = (message: UnroutedMessage | WaitingMessage) =>
+  message.reason?.includes(ADDRESS_MOVED) ?? false;
+
 export function UnroutedSettings() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
+  useFreshLists();
   const unrouted = useQuery({ queryKey: keys.unrouted, queryFn: api.unrouted });
   const [doomed, setDoomed] = useState<UnroutedMessage | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
@@ -112,17 +187,26 @@ export function UnroutedSettings() {
     setBusy(null);
     await Promise.all([
       client.invalidateQueries({ queryKey: keys.unrouted }),
+      client.invalidateQueries({ queryKey: keys.waiting }),
       client.invalidateQueries({ queryKey: keys.summary }),
     ]);
   };
 
+  const retry = (id: number, repair = false) =>
+    void change({ id }, async () => {
+      const { delivered } = await api.retryUnrouted(id);
+      if (repair) {
+        return "The server checked the message.";
+      }
+      return delivered ? "Delivered to the mailbox" : "It isn't delivered yet";
+    });
   return (
     <div>
-      <WaitingMail />
+      <WaitingMail retry={retry} busy={busy} />
       <h2 className="mb-1 text-base font-semibold">Mail without a mailbox</h2>
       <p className="mb-5 text-sm text-kumo-subtle">
-        This mail reached the server, but no mailbox takes the address it was sent to. Add the
-        address and it's delivered by itself.
+        This mail reached the server, but isn't in a mailbox for the address below. Add a new
+        address and its mail is delivered by itself. Where a reason is given, read it first.
       </p>
       {unrouted.isPending ? (
         <Loading label="Loading" />
@@ -146,27 +230,30 @@ export function UnroutedSettings() {
               <p className="break-words text-kumo-subtle">
                 To <span className="text-kumo-default">{message.recipients.join(", ")}</span>
               </p>
+              {message.reason && <p className="mt-1 break-words">{message.reason}</p>}
+              {hasMoved(message) && (
+                <p className="mt-1 text-kumo-subtle">
+                  It waits until you choose "Try again". Before that, make sure that the right
+                  mailbox takes the address, or add the address if none does.
+                </p>
+              )}
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
                   className="max-md:h-11"
                   loading={busy === message.id}
-                  onClick={() =>
-                    void change(message, async () =>
-                      (await api.retryUnrouted(message.id)).delivered
-                        ? "Delivered to the mailbox"
-                        : "Still no mailbox takes this address",
-                    )
-                  }
+                  onClick={() => retry(message.id)}
                 >
                   Try again
                 </Button>
-                <Link
-                  to={`${settingsPath("mailboxes")}?${new URLSearchParams({ edit: "", address: message.recipients[0] ?? "" })}`}
-                  className="inline-flex h-7 items-center rounded-md px-2 font-medium text-kumo-link no-underline hover:underline max-md:h-11"
-                >
-                  Add this address
-                </Link>
+                {!hasMoved(message) && (
+                  <Link
+                    to={`${settingsPath("mailboxes")}?${new URLSearchParams({ edit: "", address: message.recipients[0] ?? "" })}`}
+                    className="inline-flex h-7 items-center rounded-md px-2 font-medium text-kumo-link no-underline hover:underline max-md:h-11"
+                  >
+                    Add this address
+                  </Link>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -195,7 +282,7 @@ export function UnroutedSettings() {
           }
         }}
       >
-        You can't get it back.
+        You can't get it back. A copy that already reached another mailbox stays there.
       </ConfirmDialog>
     </div>
   );

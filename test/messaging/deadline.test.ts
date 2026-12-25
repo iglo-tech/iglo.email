@@ -142,6 +142,25 @@ describe("messaging absolute deadlines", () => {
     await emailer.close();
   });
 
+  test("a dispatch whose configuration took just under its lifetime still goes out", async () => {
+    const sink = await peer();
+    cleanup.push(sink.close);
+    const clock = new TestClock();
+    const emailer = fixtureEmailer({
+      settings: () => {
+        clock.advance(59_999);
+        return { smtp: [sink.server], rootUrl: "https://example.test" };
+      },
+      clock,
+    });
+    const send = emailer.push(message);
+    const refused = send.result.then(({ stage }) => stage);
+    expect(await Promise.race([sink.connected.then(() => "connected"), refused])).toBe("connected");
+    const close = emailer.close();
+    clock.advance(5000);
+    await close;
+  });
+
   test("configured connection cap bounds active sends and leaves excess locally queued", async () => {
     const sink = await peer();
     cleanup.push(sink.close);

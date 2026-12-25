@@ -1,6 +1,24 @@
 // The inbox app's settings, and its service worker with a push made up by the browser
 // (docs/design/16-inbox.md, sections 8 and 10).
-import { composer, conversation, expect, openInbox, PHONE, row, test } from "../inbox-helpers.js";
+import {
+  broken,
+  composer,
+  conversation,
+  dropRequestLimits,
+  expect,
+  hold,
+  oneFile,
+  openInbox,
+  PHONE,
+  row,
+  saved,
+  startMessage,
+  stopClock,
+  test,
+} from "../inbox-helpers.js";
+import { part, productTimer } from "../watch.js";
+
+test.use({ serviceWorkers: "allow" });
 
 const ready = async (page, context) => {
   const found = context.serviceWorkers()[0] ?? context.waitForEvent("serviceworker");
@@ -76,13 +94,105 @@ test("mail without a mailbox leads to adding its address", async ({ page }) => {
   await page.getByRole("link", { name: /Undelivered mail/ }).click();
   const item = page.getByRole("listitem").filter({ hasText: "Oak samples" });
   await item.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByText("Still no mailbox takes this address")).toBeVisible();
+  await expect(page.getByText("It isn't delivered yet")).toBeVisible();
   await item.getByRole("link", { name: "Add this address" }).click();
   await expect(page.getByRole("textbox", { name: "Address" })).toHaveValue("sales@acme.example");
   await page.goBack();
   await item.getByRole("button", { name: "Delete" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(item).toHaveCount(0);
+});
+
+test("mail whose address moved shows why it waits, and trying again is what helps", async ({
+  page,
+  server,
+}) => {
+  const reason =
+    "Address ownership may have changed since this message arrived. Check the recipients before retrying.";
+  await server.mock("reason", { subject: "Oak samples, are you the right person?", reason });
+  await server.mock("reason", {
+    subject: "Your stand number for March",
+    reason: "Mailbox repair failed in acme. The mailbox could not be read.",
+  });
+  await openInbox(page, "/_/settings/unrouted");
+  const moved = page.getByRole("listitem").filter({ hasText: "Oak samples" });
+  const adds = moved.getByRole("link", { name: "Add this address" });
+  await expect(moved).toContainText(reason);
+  await expect(moved).toContainText('It waits until you choose "Try again".');
+  await expect(adds).toHaveCount(0);
+  // Another reason doesn't change that no mailbox takes this one's address.
+  const failed = page.getByRole("listitem").filter({ hasText: "Your stand number" });
+  await expect(failed).toContainText("Mailbox repair failed in acme.");
+  await expect(failed.getByRole("link", { name: "Add this address" })).toBeVisible();
+
+  await moved.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("It isn't delivered yet")).toBeVisible();
+  // No mailbox takes the address, so there is nobody the retry could approve.
+  await expect(moved).toContainText(reason);
+  await expect(adds).toHaveCount(0);
+
+  // Adding the address delivers other mail for it by itself, and this one only on a retry.
+  const add = (address) =>
+    page.evaluate(async (value) => {
+      const { value: token } = await cookieStore.get("instance_csrf");
+      const answer = await fetch("/api/instance/inbox/projects/acme/mailboxes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": token },
+        body: JSON.stringify({ address: value }),
+      });
+      return answer.status;
+    }, address);
+  expect(await add("sales@acme.example")).toBe(200);
+  await page.reload();
+  await expect(moved).toContainText(reason);
+  await moved.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Delivered to the mailbox")).toBeVisible();
+  await expect(moved).toHaveCount(0);
+  expect(await add("events@acme.example")).toBe(200);
+  await page.reload();
+  await expect(failed).toContainText("info@acme.example");
+  await expect(failed).not.toContainText("events@acme.example");
+  expect(await add("info@acme.example")).toBe(200);
+  await page.reload();
+  await expect(page.getByText("Nothing here.")).toBeVisible();
+});
+
+test("a message that is gone meanwhile says so", async ({ page, server }) => {
+  await openInbox(page, "/_/settings/unrouted");
+  const moved = page.getByRole("listitem").filter({ hasText: "Oak samples" });
+  await expect(moved).toBeVisible();
+  await server.mock("routed", { subject: "Oak samples, are you the right person?" });
+  await moved.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("no longer waiting")).toBeVisible();
+  await expect(moved).toHaveCount(0);
+});
+
+test("late mail with an ownership change can be approved in place", async ({ page, server }) => {
+  await server.mock("waiting", [
+    {
+      id: 21,
+      ses_id: "changed",
+      recipients: ["office@example.org"],
+      reason:
+        "Address ownership may have changed since this message arrived. Check the recipients before retrying. Retrying",
+      received_at: new Date(0).toISOString(),
+      delete_from_s3: false,
+      dismiss_label: "Dismiss",
+    },
+  ]);
+  await page.route("**/unrouted/21", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    await server.mock("waiting", []);
+    return route.fulfill({ json: { data: { delivered: true } } });
+  });
+  await openInbox(page, "/_/settings/unrouted");
+  const row = page.getByRole("listitem").filter({ hasText: "office@example.org" });
+  await expect(row).toContainText("Address ownership may have changed");
+  await expect(row).toContainText("Check S3 access");
+  await row.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Delivered to the mailbox")).toBeVisible();
+  await expect(row).toHaveCount(0);
 });
 
 test("late mail is listed with its reason and can be dismissed", async ({ page, server }) => {
@@ -92,7 +202,14 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
     dismiss_label: "Dismiss",
   };
   await server.mock("waiting", [
-    { ...late, id: 7, ses_id: "late-one", reason: "The project is on hold" },
+    {
+      ...late,
+      id: 7,
+      ses_id: "late-one",
+      reason: "The project is on hold",
+      recipients: ["office@example.org"],
+    },
+    { ...late, id: 8, ses_id: "late-three", reason: "Retrying" },
     {
       ...late,
       id: 9,
@@ -105,12 +222,17 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await openInbox(page, "/_/settings/unrouted");
   const first = page.getByRole("listitem").filter({ hasText: "late-one" });
   await expect(first).toContainText("The project is on hold");
-  await expect(page.getByText("being delivered right now")).toHaveCount(0);
+  await expect(first).toContainText("Still waiting for delivery to office@example.org");
+  await expect(page.getByText("tried again by itself")).toHaveCount(0);
   await first.getByRole("button", { name: "Dismiss" }).click();
   const question = page.getByRole("alertdialog");
-  await expect(question).toContainText("The original stays in Amazon S3");
+  await expect(question).toContainText("This deletes nothing in Amazon S3");
   await question.getByRole("button", { name: "Dismiss" }).click();
   await expect(first).toHaveCount(0);
+
+  await expect(page.getByRole("listitem").filter({ hasText: "late-three" })).toContainText(
+    "It couldn't be delivered yet. The server keeps trying. If this stays, check S3 access and whether the project is on hold. If it then shows up below, it needs your decision there.",
+  );
 
   // Delivered meanwhile, so there is nothing to dismiss.
   await page.route("**/waiting/9", async (route) => {
@@ -125,55 +247,542 @@ test("late mail is listed with its reason and can be dismissed", async ({ page, 
   await expect(page.getByRole("heading", { name: "Late mail" })).toHaveCount(0);
 });
 
+const lateMail = (id, reason) => ({
+  id,
+  ses_id: `late-${id}`,
+  reason,
+  received_at: new Date().toISOString(),
+  dismiss_label: "Dismiss",
+  delete_from_s3: false,
+});
+
+for (const delivered of [true, false]) {
+  test(`late mail confirms a repair check when delivered is ${delivered}`, async ({
+    page,
+    server,
+  }) => {
+    await server.mock("waiting", [
+      {
+        ...lateMail(22, "Mailbox repair failed. Release the project restore hold."),
+        recipients: ["service@example.org"],
+        retry_repair: true,
+      },
+    ]);
+    await page.route("**/unrouted/22", async (route) => {
+      expect(route.request().method()).toBe("POST");
+      await server.mock("waiting", []);
+      return route.fulfill({ json: { data: { delivered } } });
+    });
+    await openInbox(page, "/_/settings/unrouted");
+    const row = page.getByRole("listitem").filter({ hasText: "service@example.org" });
+    await expect(row).toContainText("Repair pending for service@example.org");
+    await row.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByText("The server checked the message.")).toBeVisible();
+    await expect(row).toHaveCount(0);
+  });
+}
+
+test("late mail that needs a decision shows up on the open page", async ({ page, server }) => {
+  // By the clock: coming back to the window reads every list again anyway.
+  await page.clock.install();
+  await dropRequestLimits(page);
+  const look = () => page.clock.runFor(21_000);
+  await server.mock("unrouted", []);
+  await server.mock("waiting", [lateMail(1, "Retrying")]);
+  await openInbox(page, "/_/settings/unrouted");
+  await expect(page.getByText("If it then shows up below, it needs your decision")).toBeVisible();
+  await expect(page.getByText("Nothing here.")).toBeVisible();
+
+  await server.mock("waiting", []);
+  await server.mock("unrouted", [
+    {
+      id: 1,
+      from: { name: "", address: "ida@fjord.example" },
+      subject: "Moved while you looked",
+      recipients: ["sales@acme.example"],
+      received_at: new Date().toISOString(),
+      reason:
+        "Address ownership may have changed since this message arrived. Check the recipients before retrying.",
+    },
+  ]);
+  await look();
+  const moved = page.getByRole("listitem").filter({ hasText: "Moved while you looked" });
+  await expect(moved.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Late mail" })).toHaveCount(0);
+
+  // The number can stay the same when the mail doesn't.
+  await server.mock("waiting", [lateMail(2, "Object missing")]);
+  await look();
+  await expect(page.getByText("ID late-2")).toBeVisible();
+  await server.mock("waiting", [lateMail(3, "Object missing")]);
+  await look();
+  await expect(page.getByText("ID late-3")).toBeVisible();
+  await expect(page.getByText("ID late-2")).toHaveCount(0);
+});
+
+test("late mail says what became of it and where to act", async ({ page, server }) => {
+  const missing =
+    "The original is missing from S3 and a mailbox copy could not be verified. Restore the original under the same key, then choose Repair mail from S3.";
+  const encrypted =
+    "Leave Message encryption off in the SES receipt rule. Use the S3 bucket’s server-side encryption.";
+  await server.mock(
+    "waiting",
+    [
+      ["gone", "Object missing"],
+      ["encrypted", encrypted],
+      ["repair", missing],
+    ].map(([ses_id, reason], index) => ({
+      id: index + 1,
+      ses_id,
+      reason,
+      received_at: new Date().toISOString(),
+      dismiss_label: "Dismiss",
+      delete_from_s3: false,
+    })),
+  );
+  await openInbox(page, "/_/settings/unrouted");
+  const late = (id) => page.getByRole("listitem").filter({ hasText: `ID ${id}` });
+  await expect(late("gone")).toContainText("the original is no longer in Amazon S3");
+  await expect(late("gone")).not.toContainText("Object missing");
+  await expect(late("encrypted")).toContainText("the original is encrypted");
+  await expect(late("encrypted")).toContainText(encrypted);
+  await expect(late("repair")).toContainText(missing);
+  await expect(late("repair")).toContainText("in the instance's settings, under Inbox");
+});
+
+/** The mock's import takes 8 s (`advance` in test/inbox/mock-server.ts), and the app looks every 2 s. */
+const importEnd = (work) => productTimer("the end of the import", 10_000, work);
+
 test("an import shows a wrong password, then its progress, and can be cancelled", async ({
   page,
+  server,
 }) => {
   await openInbox(page, "/_/settings/import");
   await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
   const password = page.getByLabel("App password");
-  await password.fill("wrong");
-  await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByText("IMAP authentication failed")).toBeVisible();
-  await expect(password).toHaveValue("");
-  await password.fill("abcd efgh");
-  const request = page.waitForRequest(/import\/imap$/);
-  await page.getByRole("button", { name: "Start import" }).click();
-  expect((await request).postDataJSON()).toMatchObject({
-    host: "imap.gmail.com",
-    username: "robin@gmail.example",
-    include: [],
+  await part("a refused sign-in", async () => {
+    await password.fill("wrong");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(
+      page.getByRole("listitem").getByText("The mail server refused the sign-in"),
+    ).toBeVisible();
+    await expect(page.getByText("You can close this page")).toHaveCount(0);
+    await expect(password).toHaveValue("");
   });
-  await expect(page.getByText("Import started").first()).toBeVisible();
-  await expect(password).toHaveValue("");
-  await expect(page.getByRole("meter")).toBeVisible();
-  // The folders that are left out don't count.
-  await expect(page.getByText(/ of 1,910$/)).toBeVisible({ timeout: 10_000 });
-  await page.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByText("Cancelled")).toBeVisible();
-  await expect(page.getByText("Not imported: Spam, Drafts.")).toBeVisible();
+  await part("an import on its way", async () => {
+    // Otherwise a slow answer lets it finish before the cancel gets there.
+    await server.mock("holdImport");
+    await password.fill("abcd efgh");
+    const request = page.waitForRequest(/import\/imap$/);
+    await page.getByRole("button", { name: "Start import" }).click();
+    expect((await request).postDataJSON()).toMatchObject({
+      host: "imap.gmail.com",
+      username: "robin@gmail.example",
+      include: [],
+    });
+    await expect(page.getByRole("listitem").getByText("You can close this page")).toBeVisible();
+    await expect(password).toHaveValue("");
+    await expect(page.getByRole("meter")).toBeVisible();
+  });
+  await part("a start beside it", async () => {
+    // A refused start leaves no password behind either.
+    await password.fill("second");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("cancel it below");
+    await expect(password).toHaveValue("");
+    // The folders that are left out don't count.
+    await expect(page.getByText(/ of (420|180|1,310)$/)).toBeVisible();
+  });
+  await part("its cancel", async () => {
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
+    await expect(page.getByText("You can close this page")).toHaveCount(0);
+    await expect(page.getByText("Not imported: Spam (37 messages).")).toContainText(
+      "Move messages you want to keep to another folder and run the import again.",
+    );
+    await expect(page.getByText("Not imported: Drafts (37 messages).")).toContainText(
+      'choose "Drafts" above',
+    );
+  });
+  await part("an import that finishes", async () => {
+    await page.getByRole("combobox", { name: "Import from" }).click();
+    await page.getByRole("option", { name: "Another provider" }).click();
+    await page.getByRole("textbox", { name: "IMAP server" }).fill("https://mail.example.com");
+    await password.fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("without https:// or a path");
+    await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com");
+    const port = page.getByRole("textbox", { name: "Port" });
+    await expect(port).toHaveValue("993");
+    await port.fill("99999");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
+    await port.fill("1993");
+    await page.getByRole("checkbox", { name: "Drafts" }).click();
+    const other = page.waitForRequest(/import\/imap$/);
+    await page.getByRole("button", { name: "Start import" }).click();
+    expect((await other).postDataJSON()).toMatchObject({
+      host: "mail.example.com",
+      port: 1993,
+      include: ["drafts"],
+    });
+    await importEnd(async () => {
+      await expect(page.getByText("3 messages left out")).toBeVisible();
+      await expect(page.getByText("Finished", { exact: true })).toBeVisible();
+    });
+  });
+  await part("a port in the server's name", async () => {
+    // A port written with the server's name is the one that counts.
+    await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:70000");
+    await password.fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
+    await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:143");
+    const withPort = page.waitForRequest(/import\/imap$/);
+    await page.getByRole("button", { name: "Start import" }).click();
+    expect((await withPort).postDataJSON()).toMatchObject({ host: "mail.example.com", port: 143 });
+  });
+});
 
-  await page.getByRole("combobox", { name: "Import from" }).click();
-  await page.getByRole("option", { name: "Another provider" }).click();
-  await page.getByRole("textbox", { name: "IMAP server" }).fill("https://mail.example.com");
-  await password.fill("abcd");
-  await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByRole("alert")).toContainText("without https:// or a path");
-  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com");
-  const port = page.getByRole("textbox", { name: "Port" });
-  await expect(port).toHaveValue("993");
-  await port.fill("99999");
-  await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
-  await port.fill("1993");
-  await page.getByRole("checkbox", { name: "Drafts" }).click();
-  const other = page.waitForRequest(/import\/imap$/);
-  await page.getByRole("button", { name: "Start import" }).click();
-  expect((await other).postDataJSON()).toMatchObject({
-    host: "mail.example.com",
-    port: 1993,
-    include: ["drafts"],
+test.describe("on a phone", () => {
+  test.use({ viewport: PHONE });
+
+  test("a reader who scrolls away during the sign-in stays there", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    await page.getByLabel("App password").fill("abcd");
+    const list = await hold(page, "**/import/jobs");
+    await page.getByRole("button", { name: "Start import" }).click();
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
+    await expect(card).toContainText("Signing in");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    const top = async () => (await card.boundingBox()).y;
+    const before = await top();
+    await page.getByRole("textbox", { name: "Email address there" }).hover();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(top).toBeGreaterThan(before + 20);
+    const chosen = await top();
+    list.release();
+    await expect(card).toContainText("You can close this page.");
+    expect(await top()).toBe(chosen);
   });
-  await expect(page.getByText("3 messages left out")).toBeVisible({ timeout: 10_000 });
+
+  test("the result of starting an import comes into view and is announced", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    const run = async (password) => {
+      await page.getByLabel("App password").fill(password);
+      await page.getByRole("button", { name: "Start import" }).click();
+    };
+    const announced = page.getByRole("status");
+    await run("wrong");
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" }).first();
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(announced.filter({ hasText: "Signing in there." })).toHaveCount(1);
+    await expect(card).toContainText("The mail server refused the sign-in");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(
+      announced.filter({ hasText: "Import stopped. The mail server refused the sign-in" }),
+    ).toHaveCount(1);
+
+    await run("abcd");
+    await expect(card).toContainText("You can close this page.");
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(announced.filter({ hasText: "Importing. You can close" })).toHaveCount(1);
+
+    // Someone reading elsewhere stays there when it ends.
+    await page.getByRole("textbox", { name: "Email address there" }).scrollIntoViewIfNeeded();
+    await importEnd(() => expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1));
+    await expect(page.getByRole("textbox", { name: "Email address there" })).toBeInViewport();
+  });
+});
+
+const folderState = (name, total, processed, error) => ({ name, total, processed, error });
+
+const isStart = (route) => route.request().method() === "POST";
+
+test.describe("without the service worker", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("an import that started is shown even if the list doesn't load", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    const jobs = "**/import/jobs";
+    await expect(page.getByRole("button", { name: "Start import" })).toBeVisible();
+    await page.route(jobs, (route) => route.abort("connectionreset"));
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    await page.getByLabel("App password").fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText("It may still be running.");
+    await page.unroute(jobs);
+    await importEnd(() => expect(card).toContainText("Finished"));
+    await expect(card).toHaveCount(1);
+  });
+
+  test("an import that started although the answer was lost isn't called failed", async ({
+    page,
+  }) => {
+    await openInbox(page, "/_/settings/import");
+    await expect(page.getByRole("button", { name: "Start import" })).toBeVisible();
+    const problem = page.getByText("No connection to the server.");
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
+    const start = async () => {
+      await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+      await page.getByLabel("App password").fill("abcd");
+      await page.getByRole("button", { name: "Start import" }).click();
+    };
+    await page.route("**/import/*", (route) =>
+      isStart(route) ? route.abort("connectionreset") : route.fallback(),
+    );
+    await start();
+    await expect(problem).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await page.unroute("**/import/*");
+
+    await page.route("**/import/*", async (route) => {
+      if (!isStart(route)) {
+        return route.fallback();
+      }
+      await route.fetch();
+      return route.abort("connectionreset");
+    });
+    await start();
+    await expect(card).toContainText("Running");
+    await expect(problem).toHaveCount(0);
+    await expect(
+      page.getByRole("status").filter({ hasText: /Signing in there|Importing/ }),
+    ).toHaveCount(1);
+    await importEnd(() => expect(card).toContainText("Finished"));
+    await expect(problem).toHaveCount(0);
+  });
+
+  test("signing out during an upload asks first, and only once", async ({ page }) => {
+    const panel = await startMessage(page, "Plans");
+    const upload = await hold(page, "**/attachments/*", (request) => request.method() === "PUT");
+    await panel.locator('input[type="file"]').setInputFiles(oneFile);
+    await upload.isAsked;
+    const logouts = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/logout")) {
+        logouts.push(request.url());
+      }
+    });
+    const asked = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.type());
+      void dialog.accept();
+    });
+    const leave = page
+      .getByRole("complementary", { name: "Menu" })
+      .getByRole("button", { name: "Sign out" });
+    const question = page.getByRole("alertdialog");
+    await leave.click();
+    await expect(question).toContainText("A file is still being attached");
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await expect(question).toHaveCount(0);
+    expect(logouts).toEqual([]);
+    await leave.click();
+    await question.getByRole("button", { name: "Sign out" }).click();
+    await expect(page).toHaveURL(/instance\/login/);
+    expect(logouts).toHaveLength(1);
+    expect(asked).toEqual([]);
+    upload.release();
+  });
+
+  test("nothing can be written while signing out, and all of it again if that fails", async ({
+    page,
+  }) => {
+    const panel = await startMessage(page, "Plans");
+    await saved(panel);
+    const subject = panel.getByRole("textbox", { name: "Subject" });
+    const leave = page
+      .getByRole("complementary", { name: "Menu" })
+      .getByRole("button", { name: /^Sign/ });
+    let logout = await hold(page, "**/logout", undefined, broken);
+    await subject.focus();
+    await leave.click();
+    await logout.isAsked;
+    const app = page.locator(".app-viewport");
+    await expect(app).toHaveAttribute("inert", "");
+    // Neither a click, nor a key, nor the focus gets into the message.
+    await subject.click({ force: true });
+    await subject.evaluate((input) => input.focus());
+    await page.keyboard.type("c lost words");
+    await expect(subject).toHaveValue("Plans");
+    logout.release();
+    await expect(page.getByText("You're still signed in")).toBeVisible();
+    await expect(app).not.toHaveAttribute("inert");
+    await expect(leave).toBeFocused();
+    await subject.fill("Plans again");
+    await saved(panel);
+
+    // With a question first, it can't be called off once it is on its way.
+    await page.unroute("**/logout");
+    logout = await hold(page, "**/logout", undefined, broken);
+    const upload = await hold(page, "**/attachments/*", (request) => request.method() === "PUT");
+    await panel.locator('input[type="file"]').setInputFiles(oneFile);
+    await upload.isAsked;
+    await leave.click();
+    const question = page.getByRole("alertdialog");
+    await question.getByRole("button", { name: "Sign out" }).click();
+    await logout.isAsked;
+    await expect(question.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(question).toBeVisible();
+    logout.release();
+    await expect(question).toHaveCount(0);
+    await expect(app).not.toHaveAttribute("inert");
+    await subject.fill("Plans once more");
+    await expect(subject).toHaveValue("Plans once more");
+    upload.release();
+    await expect(panel.getByRole("button", { name: "Remove plan.txt" })).toBeVisible();
+  });
+
+  test("an import goes on past a folder that failed", async ({ page }) => {
+    await page.route("**/acme/import/jobs", (route) =>
+      route.fulfill({
+        json: {
+          data: [
+            {
+              uuid: crypto.randomUUID(),
+              mailbox_uuid: "gone",
+              status: "running",
+              host: "imap.example.com",
+              username: "robin@old.example",
+              folders: [
+                folderState("Shared", null, 0, "Unable to read folder"),
+                folderState("Archive", 1000, 123),
+                folderState("Later", null, 0),
+              ],
+              skipped_folders: [],
+              skipped: 0,
+              imported: 123,
+              duplicates: 0,
+              failed: 0,
+              failures: [],
+              error: "",
+              created_at: new Date().toISOString(),
+              finished_at: null,
+            },
+          ],
+        },
+      }),
+    );
+    await openInbox(page, "/_/settings/import");
+    const card = page.getByRole("listitem").filter({ hasText: "robin@old.example" });
+    await expect(card.getByRole("meter", { name: "Archive" })).toBeVisible();
+    await expect(card).toContainText("123 of 1,000");
+    await expect(card).toContainText("Shared: It couldn't be read.");
+  });
+
+  test("an inbox that was turned off is not a raw 404", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.route("**/import/imap", (route) =>
+      route.fulfill({ status: 404, json: { message: "404 unknown endpoint" } }),
+    );
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    await page.getByLabel("App password").fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("may have been turned off");
+    await expect(page.getByRole("alert")).not.toContainText("unknown endpoint");
+  });
+
+  test("an import that can't be followed is not called running", async ({ page }) => {
+    await openInbox(page, "/_/settings/import");
+    await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
+    await page.getByLabel("App password").fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByText("You can close this page.").last()).toBeVisible();
+    const jobs = "**/import/jobs";
+    await page.route(jobs, (route) => route.fulfill({ status: 404, json: { message: "off" } }));
+    const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
+    await expect(card).toContainText("We couldn't check this import.");
+    await expect(card).not.toContainText("Running");
+    await expect(card).not.toContainText("You can close this page.");
+    await expect(card.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+    // Once the server answers again, the card says how it really is.
+    await page.unroute(jobs);
+    await importEnd(() => expect(card).toContainText("Finished"));
+  });
+});
+
+test("a finished import says what was left out, what failed and why", async ({ page, server }) => {
+  const job = {
+    uuid: crypto.randomUUID(),
+    mailbox_uuid: "",
+    status: "failed",
+    host: "mail.example.com",
+    username: "one@old.example",
+    folders: [
+      { name: "Inbox", total: 900, processed: 900 },
+      { name: "Projects", total: null, processed: 0, error: "Unable to read folder" },
+      { name: "Clients", total: 9, processed: 4, error: "Incomplete listing: 5 messages." },
+      {
+        name: "Junk",
+        total: null,
+        processed: 0,
+        skip_reason: "Move messages you want to keep to another folder and run the import again.",
+      },
+    ],
+    skipped_folders: ["Junk"],
+    skipped: 0,
+    imported: 770,
+    duplicates: 30,
+    failed: 104,
+    failures: [
+      { folder: "Inbox", uid: 1, reason: "Message exceeds 40 MiB" },
+      { folder: "Inbox", uid: 2, reason: "Source download failed" },
+      { folder: "Inbox", uid: 3, reason: "Source download failed" },
+      { folder: "Clients", uid: 3, reason: "A reason this app doesn't know" },
+    ],
+    notice: "25 of the duplicates were left out because you deleted them here for good.",
+    error: "Some folders could not be imported",
+    created_at: new Date(3).toISOString(),
+    finished_at: new Date(3).toISOString(),
+  };
+  const ended = (username, error, folders = []) => ({
+    ...job,
+    uuid: crypto.randomUUID(),
+    username,
+    error,
+    folders,
+    skipped_folders: [],
+    failed: 0,
+    failures: [],
+    notice: undefined,
+    created_at: new Date(1).toISOString(),
+  });
+  await server.mock("imports", {
+    slug: "acme",
+    jobs: [
+      job,
+      ended("two@old.example", "IMAP login temporarily unavailable. Try again later."),
+      ended("three@old.example", "IMAP connection failed"),
+      ended("four@old.example", "IMAP connection failed", job.folders.slice(0, 1)),
+      ended("five@old.example", "Something new"),
+    ],
+  });
+  await openInbox(page, "/_/settings/import");
+  const card = (name) => page.getByRole("listitem").filter({ hasText: `${name}@old.example` });
+  const first = card("one");
+  await expect(first).toContainText("770 messages imported, 30 already processed");
+  await expect(first).toContainText(job.notice);
+  await expect(first).toContainText("Some folders couldn't be read.");
+  await expect(first).toContainText("Projects: It couldn't be read.");
+  await expect(first).toContainText("Clients: Incomplete listing: 5 messages.");
+  await expect(first).toContainText("Not imported: Junk. Move messages you want to keep");
+  await expect(first).toContainText("104 messages couldn't be imported. They're still");
+  await expect(first.getByRole("listitem")).toHaveText([
+    "Inbox: larger than 40 MB",
+    "Inbox: the download failed (2 messages)",
+    "Clients: A reason this app doesn't know",
+    "100 more",
+  ]);
+  await expect(card("two")).toContainText("The mail server reported a temporary problem.");
+  await expect(card("three")).toContainText("We couldn't connect to the mail server.");
+  await expect(card("four")).toContainText("The connection to the mail server was lost.");
+  await expect(card("five")).toContainText("Something new");
 });
 
 test("devices can be tested and removed", async ({ page }) => {
@@ -190,6 +799,20 @@ test("devices can be tested and removed", async ({ page }) => {
 const allowPush = (context) =>
   context.addInitScript(() => {
     const KEY = "test-subscription";
+    // Names the one push call that never answers.
+    const HANGING = "test-hanging";
+    window.unanswered = 0;
+    const answer = (call, value) => {
+      if (localStorage.getItem(HANGING) !== call) {
+        return value();
+      }
+      window.unanswered += 1;
+      return new Promise(() => {});
+    };
+    const container = navigator.serviceWorker;
+    const registration = container.getRegistration.bind(container);
+    container.getRegistration = async (scope) =>
+      answer("getRegistration", () => registration(scope));
     const wrap = (endpoint) => ({
       endpoint,
       // Zeros stand for a key the server has replaced since.
@@ -197,11 +820,12 @@ const allowPush = (context) =>
         applicationServerKey: localStorage.getItem("test-old-key") ? new Uint8Array(65) : null,
       },
       toJSON: () => ({ endpoint, keys: { p256dh: "p", auth: "a" } }),
-      unsubscribe: async () => {
-        localStorage.removeItem(KEY);
-        localStorage.removeItem("test-old-key");
-        return true;
-      },
+      unsubscribe: async () =>
+        answer("unsubscribe", () => {
+          localStorage.removeItem(KEY);
+          localStorage.removeItem("test-old-key");
+          return true;
+        }),
     });
     const current = () => {
       const endpoint = localStorage.getItem(KEY);
@@ -209,15 +833,22 @@ const allowPush = (context) =>
     };
     Object.defineProperty(Notification, "permission", { get: () => "granted" });
     Notification.requestPermission = async () => "granted";
-    PushManager.prototype.getSubscription = async () => current();
-    PushManager.prototype.subscribe = async () => {
-      if (!current()) {
-        localStorage.setItem(KEY, `https://push.example/${crypto.randomUUID()}`);
-      }
-      return current();
-    };
+    PushManager.prototype.getSubscription = async () => answer("getSubscription", current);
+    PushManager.prototype.subscribe = async () =>
+      answer("subscribe", () => {
+        if (!current()) {
+          localStorage.setItem(KEY, `https://push.example/${crypto.randomUUID()}`);
+        }
+        return current();
+      });
   });
 const subscription = (page) => page.evaluate(() => localStorage.getItem("test-subscription"));
+/** The devices the server knows, but for the mock's own iPhone. */
+const devicesHere = (page) =>
+  page.evaluate(async () => {
+    const { data } = await (await fetch("/api/instance/push/subscriptions")).json();
+    return data.filter(({ label }) => !label.includes("iPhone")).length;
+  });
 const synced = (page) =>
   page.waitForResponse(
     (response) =>
@@ -328,11 +959,146 @@ test("signing out ends notifications here first", async ({ page, context, server
   await page.route("**/push/subscriptions/*", (route) => route.abort());
   await page.getByRole("button", { name: "Sign out" }).click();
   const question = page.getByRole("alertdialog");
-  await expect(question).toContainText("couldn't reach the server to turn off notifications");
+  await expect(question).toContainText(
+    "couldn't confirm that notifications are off on this device",
+  );
   expect(await subscription(page)).not.toBeNull();
   await question.getByRole("button", { name: "Sign out anyway" }).click();
   await expect(page).toHaveURL(/instance\/login/);
   expect(await subscription(page)).toBeNull();
+  await server.mock("signIn");
+  expect(await devicesHere(page)).toBe(0);
+});
+
+const pushIsOn = async (page) => {
+  await openInbox(page, "/_/settings/notifications");
+  await page.getByRole("button", { name: "Turn on notifications" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "this device" })).toBeVisible();
+};
+const hangs = (page, call) =>
+  page.evaluate((name) => localStorage.setItem("test-hanging", name), call);
+const unanswered = (page) => page.evaluate(() => window.unanswered);
+/** On a stopped clock: once `act` has led to the call that never answers, as long as the app waits. */
+async function giveUpAfter(page, act) {
+  const before = await unanswered(page);
+  await act();
+  await expect.poll(() => unanswered(page)).toBeGreaterThan(before);
+  await page.clock.runFor(11_000);
+}
+for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
+  test(`signing out goes on when ${call} never answers`, async ({ page, context, server }) => {
+    await allowPush(context);
+    await page.clock.install();
+    await dropRequestLimits(page);
+    await pushIsOn(page);
+    expect(await devicesHere(page)).toBe(1);
+    await hangs(page, call);
+    const leave = page.getByRole("button", { name: /Sign out|Signing out/ });
+    const question = page.getByRole("alertdialog");
+    await stopClock(page);
+    await giveUpAfter(page, async () => {
+      await leave.click();
+      await expect(leave).toHaveText("Signing out…");
+    });
+    await expect(question).toContainText(
+      "couldn't confirm that notifications are off on this device",
+    );
+    await page.clock.resume();
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await expect(question).toHaveCount(0);
+    await expect(leave).toBeFocused();
+    await expect(leave).toHaveText("Sign out");
+    // The server has removed the device only when the browser answered up to its last step.
+    const isOff = call === "unsubscribe";
+    const enable = page.getByRole("button", { name: "Turn on notifications" });
+    await expect(enable).toHaveCount(isOff ? 1 : 0);
+    await expect(page.getByRole("listitem").filter({ hasText: "this device" })).toHaveCount(
+      isOff ? 0 : 1,
+    );
+    expect(await devicesHere(page)).toBe(isOff ? 0 : 1);
+
+    await giveUpAfter(page, () => leave.click());
+    await giveUpAfter(page, () =>
+      question.getByRole("button", { name: "Sign out anyway" }).click(),
+    );
+    await expect(page).toHaveURL(/instance\/login/);
+    await server.mock("signIn");
+    expect(await devicesHere(page)).toBe(0);
+    // The browser still has its subscription, and the next start ends it.
+    expect(await subscription(page)).not.toBeNull();
+    await hangs(page, "");
+    await page.goto("/inbox/");
+    await expect(page.getByText("Notifications are off on this device")).toBeVisible();
+    await expect.poll(() => subscription(page)).toBeNull();
+    expect(await devicesHere(page)).toBe(0);
+  });
+}
+
+test("Settings shows notifications as off after a sign-out that ended only them", async ({
+  page,
+  context,
+}) => {
+  await allowPush(context);
+  await pushIsOn(page);
+  await page.route("**/push/subscriptions/*", (route) => route.abort());
+  await page.route("**/api/instance/logout", (route) => route.abort());
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click();
+  await expect(page.getByText("You're still signed in")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Turn on notifications" })).toBeVisible();
+  expect(await subscription(page)).toBeNull();
+});
+
+for (const path of ["at the removal", "since a refresh"]) {
+  test(`signing out removes the device when receiving went off ${path}`, async ({
+    page,
+    context,
+    server,
+  }) => {
+    await allowPush(context);
+    await page.clock.install();
+    await dropRequestLimits(page);
+    await pushIsOn(page);
+    // What every push route answers while receiving is off.
+    await page.route("**/api/instance/push/subscriptions**", (route) =>
+      route.request().method() === "GET"
+        ? route.fallback()
+        : route.fulfill({ status: 404, json: { message: "404 unknown endpoint" } }),
+    );
+    await hangs(page, "unsubscribe");
+    if (path === "since a refresh") {
+      const refused = synced(page);
+      await page.reload();
+      expect((await refused).status()).toBe(404);
+      // The app and the settings each end the subscription that the server doesn't know.
+      await expect.poll(() => unanswered(page)).toBe(2);
+    }
+    await stopClock(page);
+    await giveUpAfter(page, () => page.getByRole("button", { name: "Sign out" }).click());
+    await giveUpAfter(page, () =>
+      page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click(),
+    );
+    await expect(page).toHaveURL(/instance\/login/);
+    expect(await subscription(page)).not.toBeNull();
+    await server.mock("signIn");
+    expect(await devicesHere(page)).toBe(0);
+  });
+}
+
+test("signing out makes no subscription where the browser dropped it", async ({
+  page,
+  context,
+  server,
+}) => {
+  await allowPush(context);
+  await pushIsOn(page);
+  await page.evaluate(() => localStorage.removeItem("test-subscription"));
+  await hangs(page, "subscribe");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/instance\/login/);
+  expect(await subscription(page)).toBeNull();
+  await server.mock("signIn");
+  expect(await devicesHere(page)).toBe(0);
 });
 
 test("a session that ended by itself ends notifications in this browser", async ({

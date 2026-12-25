@@ -91,9 +91,8 @@ export function useShortcuts(): void {
 
   /** What a key acts on: the ticked rows, else the open conversation, else the row with the focus. */
   const targets = (): ReadonlyArray<ProjectThread> => {
-    const { selected } = useUI.getState();
-    if (selected.size > 0) {
-      return [...selected.values()];
+    if (triage.selected.length > 0) {
+      return triage.selected;
     }
     const row = place.thread ? openThread() : rows[focusedIndex()];
     return row && (place.thread || place.list.view !== "drafts") ? [row] : [];
@@ -188,9 +187,8 @@ export function useShortcuts(): void {
       "/": () => document.querySelector<HTMLInputElement>("[data-search]")?.focus(),
       "?": () => useUI.getState().setHelp(true),
       Escape: () => {
-        const { selected, clearSelected } = useUI.getState();
-        if (selected.size > 0) {
-          clearSelected();
+        if (triage.selected.length > 0) {
+          useUI.getState().clearSelected();
         } else if (place.thread && !place.compose) {
           place.closeThread();
         }
@@ -205,7 +203,8 @@ export function useShortcuts(): void {
       event.ctrlKey ||
       event.altKey ||
       isTyping() ||
-      isCovered()
+      isCovered() ||
+      useUI.getState().signOut !== "no"
     ) {
       return;
     }

@@ -17,10 +17,10 @@ import {
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useState } from "react";
-import type { ReactNode } from "react";
 import type { Address, Attachment, Message } from "@/inbox/types";
 import { AttachmentList } from "@/web/inbox/components/Attachments";
 import { EmailFrame } from "@/web/inbox/components/EmailFrame";
+import { Notice } from "@/web/inbox/components/Notice";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { PictureDialog, SourceDialog } from "@/web/inbox/components/MessageDialogs";
 import { formatAddress, hasMoreRecipients } from "@/web/inbox/lib/addresses";
@@ -124,24 +124,17 @@ function Recipients({
   );
 }
 
-/** What happened to a message we sent, and what to do about it. */
-function SendState({
-  message,
-  onSendAgain,
-}: {
-  readonly message: Message;
-  readonly onSendAgain: () => Promise<void>;
-}) {
-  const [isBusy, setBusy] = useState(false);
+/** What went wrong with a message we sent, as a title and the reasons. */
+export function problemOf(message: Message): readonly [string, string] | undefined {
   const { status, status_detail: detail, refused } = message;
-  if (status === "sending") {
-    return <p className="mt-2 text-sm text-kumo-subtle">Sending…</p>;
-  }
   const people = refused.map((person) => `${person.address}: ${person.reason}`);
   const explain = (...reasons: ReadonlyArray<string>) =>
     [...reasons.filter(Boolean), ...people].join("\n");
-  const lines = explain(detail);
-  const texts: Partial<Record<Message["status"], [string, string]>> = {
+  // A refusal of the whole message ends with the reply that its recipient has too.
+  const isRepeated =
+    status === "failed" && refused.some(({ reason }) => reason && detail.endsWith(reason));
+  const lines = explain(isRepeated ? "" : detail);
+  const texts: Partial<Record<Message["status"], readonly [string, string]>> = {
     failed: ["This message wasn't sent", lines],
     bounced: ["This message didn't reach everyone", lines],
     unknown: [
@@ -163,7 +156,23 @@ function SendState({
           ? ["There was a problem with a recipient", detail]
           : undefined,
   };
-  const text = texts[status];
+  return texts[status];
+}
+
+/** What happened to a message we sent, and what to do about it. */
+function SendState({
+  message,
+  onSendAgain,
+}: {
+  readonly message: Message;
+  readonly onSendAgain: () => Promise<void>;
+}) {
+  const [isBusy, setBusy] = useState(false);
+  const { status } = message;
+  if (status === "sending") {
+    return <p className="mt-2 text-sm text-kumo-subtle">Sending…</p>;
+  }
+  const text = problemOf(message);
   if (!text) {
     return null;
   }
@@ -177,8 +186,14 @@ function SendState({
       className="mt-3"
       variant={status === "unknown" || status === "sent" ? "alert" : "error"}
       icon={<WarningCircleIcon size={18} weight="fill" aria-hidden />}
-      title={text[0]}
-      description={<span className="break-words whitespace-pre-line">{text[1]}</span>}
+      description={
+        <>
+          <p data-outcome className="text-base leading-snug font-medium">
+            {text[0]}
+          </p>
+          <p className="mt-0.5 break-words whitespace-pre-line">{text[1]}</p>
+        </>
+      }
       action={
         // Whoever was refused is only part of the recipients: sending again would reach the others twice.
         status !== "sent" && (
@@ -196,14 +211,6 @@ function SendState({
         )
       }
     />
-  );
-}
-
-function Notice({ children }: { readonly children: ReactNode }) {
-  return (
-    <div className="mt-3 flex items-start gap-2 rounded-md bg-kumo-tint px-3 py-2 text-sm text-kumo-default">
-      {children}
-    </div>
   );
 }
 
@@ -249,7 +256,7 @@ export function ThreadMessage({
   }
 
   if (!isExpanded) {
-    const problem = ["failed", "bounced", "unknown"].includes(message.status);
+    const problem = isMe && problemOf(message);
     return (
       <article data-message={message.uuid} className="border-t border-kumo-line first:border-t-0">
         <button
@@ -262,13 +269,15 @@ export function ThreadMessage({
           <span className="min-w-0 flex-1">
             <span className="flex items-baseline gap-2">
               <span className="truncate text-sm font-medium text-kumo-default">{sender}</span>
-              {problem && (
-                <span className="shrink-0 text-xs font-medium text-kumo-danger">Not delivered</span>
-              )}
               <time className="ml-auto shrink-0 text-xs text-kumo-subtle">
                 {messageDate(message.message_at)}
               </time>
             </span>
+            {problem && (
+              <span data-outcome className="block text-sm font-medium text-kumo-danger">
+                {problem[0]}
+              </span>
+            )}
             <span className="block truncate text-sm text-kumo-subtle">{message.snippet}</span>
           </span>
         </button>
@@ -383,6 +392,20 @@ export function ThreadMessage({
           key={String(hasImages)}
           url={api.documentUrl(slug, message.uuid, hasImages)}
           title={`Message from ${sender}`}
+          whenBlank={
+            message.snippet &&
+            !(message.has_remote_images && !hasImages) &&
+            !message.has_virus && (
+              <Notice>
+                <span className="min-w-0 flex-1 self-center">
+                  This message can't be shown here. Its text is in the original.
+                </span>
+                <Button size="sm" className="max-md:h-11" onClick={() => setSourceOpen(true)}>
+                  Show original
+                </Button>
+              </Notice>
+            )
+          }
         />
       </div>
       <AttachmentList

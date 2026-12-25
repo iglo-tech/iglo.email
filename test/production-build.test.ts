@@ -6,7 +6,7 @@
 // - A second run in the same checkout neither rebuilds an up-to-date build nor, when an input has
 //   changed, removes a file a run in progress reads (council round 1 on #233): a run that rebuilt
 //   `dist/assets` in place failed the other run's files with "Cannot find module".
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   closeSync,
   cpSync,
@@ -23,8 +23,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
 
 const repository = resolve(import.meta.dir, "..");
+/**
+ * CPU time a run may use without a word of output. A whole build takes about 40 s of it and prints
+ * nothing until it ends; how long that takes is the host's business.
+ */
+const BUILD_CPU_MS = 400_000;
+setDefaultTimeout(LAST_RESORT_MS);
 
 // Reads an embedded asset through the generated manifest (as the admin pages do), asks for the
 // executable, and prints the change times of both, which a rebuild would move.
@@ -124,20 +131,41 @@ function writeFiles(
 /** Starts `bun test <args>` in the checkout as a developer's own run. */
 function start(checkout: string, args: ReadonlyArray<string>) {
   // Not IGLO_TEST_PREBUILT or BUN_TEST_WORKER_ID: the run is a developer's own.
-  const child = Bun.spawn([process.execPath, "test", "--timeout=60000", ...args], {
+  const child = Bun.spawn([process.execPath, "test", "--timeout=0", ...args], {
     cwd: checkout,
     env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
     stdout: "pipe",
     stderr: "pipe",
+    // A group of its own: what the run leaves behind is reached by it, also once the run has ended.
+    detached: true,
   });
   return (async () => {
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    const output = `${stdout}\n${stderr}`;
-    return { code, output, builds: new Set(output.match(/BUILD \d+:\d+/g)) };
+    let output = "";
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const decoder = new TextDecoder();
+      for await (const chunk of stream) {
+        output += decoder.decode(chunk, { stream: true });
+      }
+    };
+    const ended = Promise.all([child.exited, read(child.stdout), read(child.stderr)]);
+    try {
+      await whileProgress(ended, {
+        label: "The run",
+        // A line that is only repeated is no progress.
+        progress: () => new Set(output.split("\n")).size,
+        cpuMs: BUILD_CPU_MS,
+      });
+    } catch (error) {
+      // The group exists as long as one of its processes holds the output open.
+      process.kill(-child.pid, "SIGKILL");
+      await ended;
+      throw new Error(`${String(error)}\n${output}`, { cause: error });
+    }
+    return {
+      code: await child.exited,
+      output,
+      builds: new Set(output.match(/BUILD \d+:\d+/g)),
+    };
   })();
 }
 
@@ -151,7 +179,7 @@ test("a bare parallel run on a checkout with no build prepares it once", async (
   // One build for the whole run: every file of both workers sees the same files.
   expect(run.builds.size).toBe(1);
   expect(run.output).toContain(`${files.length} pass`);
-}, 120_000);
+});
 
 test("a serial filter run on a checkout with no build prepares it", async () => {
   const checkout = cleanCheckout();
@@ -163,7 +191,7 @@ test("a serial filter run on a checkout with no build prepares it", async () => 
   expect({ code: run.code, output: run.output }).toMatchObject({ code: 0 });
   expect(run.builds.size).toBe(1);
   expect(run.output).toContain(`${files.length} pass`);
-}, 120_000);
+});
 
 /**
  * Starts a long parallel run, and once its first file is reading the assets, makes `changes`
@@ -176,9 +204,11 @@ async function secondRunBeside(changes: (checkout: string) => void) {
   // The checkout is built, as by an earlier run.
   const first = await start(checkout, ["test/short"]);
   expect({ code: first.code, output: first.output }).toMatchObject({ code: 0 });
-  const running = start(checkout, ["--parallel=2", "test/long"]);
-  const deadline = Date.now() + 60_000;
-  while (!existsSync(join(checkout, "started")) && Date.now() < deadline) {
+  let ended = false;
+  const running = start(checkout, ["--parallel=2", "test/long"]).finally(() => {
+    ended = true;
+  });
+  while (!existsSync(join(checkout, "started")) && !ended) {
     await Bun.sleep(20);
   }
   changes(checkout);
@@ -201,7 +231,7 @@ test("a second run in the same checkout neither rebuilds nor disturbs a run in p
   // Every run sees the build the first one made.
   const builds = new Set([first, ...seconds].flatMap((run) => [...run.builds]));
   expect(builds.size).toBe(1);
-}, 180_000);
+});
 
 /** A checkout built by one short run, with its probe. */
 async function builtCheckout() {
@@ -221,7 +251,7 @@ console.log("held");
 setInterval(() => {}, 1000);
 `;
 
-test("a builder holds the lock while it lives, and a killed one releases it at once", async () => {
+test("a builder holds the lock while it lives, and a killed one releases it", async () => {
   const checkout = cleanCheckout();
   writeFiles(checkout, "test/short", ["a"], probe);
   mkdirSync(join(checkout, "dist/.test-build"), { recursive: true });
@@ -232,7 +262,8 @@ test("a builder holds the lock while it lives, and a killed one releases it at o
   );
   try {
     const reader = held.stdout.getReader();
-    expect(new TextDecoder().decode((await reader.read()).value)).toContain("held");
+    const taken = await whileProgress(reader.read(), { label: "the lock's holder" });
+    expect(new TextDecoder().decode(taken.value)).toContain("held");
     let finished = false;
     const run = start(checkout, ["test/short"]).finally(() => {
       finished = true;
@@ -241,19 +272,17 @@ test("a builder holds the lock while it lives, and a killed one releases it at o
     await Bun.sleep(3000);
     expect(finished).toBe(false);
     expect(existsSync(join(checkout, "dist/iglo.email"))).toBe(false);
-    // Killed with no chance to clean up, as a builder can be: the run goes on without waiting for
-    // any owner check or age.
+    // Killed with no chance to clean up, as a builder can be: the run goes on. One that waited for an
+    // owner check or an age would stand still.
     held.kill("SIGKILL");
     await held.exited;
-    const killedAt = Date.now();
     const result = await run;
     expect({ code: result.code, output: result.output }).toMatchObject({ code: 0 });
     expect(result.builds.size).toBe(1);
-    expect(Date.now() - killedAt).toBeLessThan(60_000);
   } finally {
     held.kill("SIGKILL");
   }
-}, 120_000);
+});
 
 test("a lock directory left by a builder whose PID now names a live process does not hold a run", async () => {
   // The layout before D178: a lock directory and its owner's PID. A PID reused by a live process
@@ -266,7 +295,7 @@ test("a lock directory left by a builder whose PID now names a live process does
   const run = await start(checkout, ["test/short"]);
   expect({ code: run.code, output: run.output }).toMatchObject({ code: 0 });
   expect(run.builds.size).toBe(1);
-}, 90_000);
+});
 
 test("a template reference changed alone is rewritten by the next run", async () => {
   const { checkout, first } = await builtCheckout();
@@ -279,8 +308,9 @@ test("a template reference changed alone is rewritten by the next run", async ()
   expect(second.builds).not.toEqual(first.builds);
   // Up to date again: a third run builds nothing.
   const third = await start(checkout, ["test/short"]);
+  expect({ code: third.code, output: third.output }).toMatchObject({ code: 0 });
   expect(third.builds).toEqual(second.builds);
-}, 120_000);
+});
 
 test("an executable written in place at the same size is not taken for the recorded build", async () => {
   // As a `bun run build` from other sources would leave it after the sources were reverted: the
@@ -300,7 +330,7 @@ test("an executable written in place at the same size is not taken for the recor
   const second = await start(checkout, ["test/short"]);
   expect({ code: second.code, output: second.output }).toMatchObject({ code: 0 });
   expect(marked()).not.toBe("stale build");
-}, 120_000);
+});
 
 test("release:package lists the licenses the build embedded, not files earlier builds left", async () => {
   // A test build keeps old asset files (D168): after a dependency bump the old license stays.
@@ -313,7 +343,10 @@ test("release:package lists the licenses the build embedded, not files earlier b
     [process.execPath, "scripts/release.ts", "package", "dist/iglo.email", "dist/release"],
     { cwd: checkout, env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe" },
   );
-  const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  const [code, stderr] = await whileProgress(
+    Promise.all([child.exited, new Response(child.stderr).text()]),
+    { label: "release:package" },
+  ).finally(() => child.kill("SIGKILL"));
   expect(code, stderr).toBe(0);
   const notices = readFileSync(join(checkout, "dist/release/THIRD-PARTY-NOTICES.txt"), "utf-8");
   expect(notices).not.toContain("left-behind@0.0.1");
@@ -327,7 +360,7 @@ test("release:package lists the licenses the build embedded, not files earlier b
   for (const name of named) {
     expect(notices).toContain(`----- ${name} -----`);
   }
-}, 120_000);
+});
 
 test("a second run after an input changed rebuilds once, beside a run in progress", async () => {
   const { first, seconds } = await secondRunBeside((checkout) => {
@@ -341,4 +374,4 @@ test("a second run after an input changed rebuilds once, beside a run in progres
   const later = new Set(seconds.flatMap((run) => [...run.builds]));
   expect(later.size).toBe(1);
   expect(later).not.toContain([...first.builds][0]);
-}, 180_000);
+});

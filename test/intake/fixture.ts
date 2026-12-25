@@ -6,11 +6,14 @@ import { InboxStore } from "@/inbox/store";
 import type { UnroutedMessage } from "@/inbox/types";
 import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
 import { envelope, network, TOPIC } from "@/test/bounces/ses-fixture";
+import type { Clocked } from "@/test/bounces/ses-fixture";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
+import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
 import { request } from "@/test/projects/fixture";
 import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
-import { waitWall } from "@/test/wait";
+import { closing, undoAll, watchTest } from "@/test/watch-test";
+import type { Cleanup, TestWatch } from "@/test/watch-test";
 
 export const inbound = "/webhooks/service/ses/inbound";
 export const unrouted = "/api/instance/inbox/unrouted";
@@ -18,7 +21,7 @@ export const team = "team@example.com";
 export const other = "help@example.com";
 export const unknown = "new@example.org";
 export const secret = "synthetic-inbox-secret";
-const bucket = "example-mail";
+export const bucket = "example-mail";
 export const prefix = "inbound/";
 export const minute = 60_000;
 
@@ -42,7 +45,7 @@ export function message(id: string, headers = "") {
   );
 }
 
-async function fakeS3(clock: TestClock) {
+export async function fakeS3(clock: Clocked["clock"]) {
   const objects = new Map<
     string,
     { data: Uint8Array; time: string; headers: Record<string, string> }
@@ -64,7 +67,8 @@ async function fakeS3(clock: TestClock) {
     }
     const list = url.searchParams.has("list-type");
     const key = decodeURIComponent(url.pathname.split("/").slice(2).join("/"));
-    const op = list ? "list" : req.method + " " + key;
+    const page = "list " + url.searchParams.get("continuation-token");
+    const op = list ? (errors.has(page) ? page : "list") : req.method + " " + key;
     calls.push(op);
     if (req.method === "DELETE") {
       onDelete?.();
@@ -183,17 +187,104 @@ async function fakeS3(clock: TestClock) {
   };
 }
 
+/** The product's limit for one S3 call (src/intake/s3.ts). `settled` fails when it is another. */
+const S3_LIMIT_MS = 30_000;
+
+/** Counts the sleeps behind work under way: the limit of an S3 call, and a loop's pause before more. */
+class IntakeClock extends TestClock {
+  working = 0;
+  hasLimitedS3 = false;
+  override sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
+    const sleeping = super.sleep(milliseconds, signal);
+    if (milliseconds === 0 || milliseconds === S3_LIMIT_MS) {
+      this.working++;
+      this.hasLimitedS3 ||= milliseconds === S3_LIMIT_MS;
+      const done = () => {
+        this.working--;
+      };
+      sleeping.then(done, done);
+    }
+    return sleeping;
+  }
+}
+
+/**
+ * An instance that takes in mail. A test that uses it needs no time limit: from here to the end of
+ * `close` it is watched, and one that hangs or spins fails with what it was waiting for.
+ */
 export async function fixture(enabled = true) {
-  const provisioned = new TestClock();
-  const clock = new TestClock();
+  const clock = new IntakeClock();
   clock.advance(3 * 1440 * minute);
   const s3 = await fakeS3(clock);
+  let running: NodeJS.Timeout | undefined;
+  const watch = watchTest({
+    // An operation that is only repeated is no progress.
+    progress: () => `${new Set(s3.calls).size} S3 operations, ${s3.objects.size} objects left`,
+    describe: () => s3.calls.slice(-20).join(", "),
+    // From here the time runs, so the product ends every parser that hangs, and the test closes.
+    onStall: () => {
+      running ??= setInterval(() => clock.advance(minute), 100);
+    },
+  });
+  const cleanups: Array<{ label: string; undo: () => unknown }> = [];
+  let over = false;
+  const parts: Parts = {
+    clock,
+    s3,
+    watch,
+    cleanup(label, undo) {
+      if (over) {
+        // It came only after the watch had given it up.
+        void undo();
+      } else {
+        cleanups.push({ label, undo });
+      }
+    },
+    async end() {
+      over = true;
+      await undoAll(watch, cleanups).finally(() => {
+        clearInterval(running);
+        watch.stop();
+      });
+    },
+  };
+  parts.cleanup("the S3 server", s3.close);
+  let ready = false;
+  const opening = async () => {
+    const f = await watch.named("the fixture", () => open(parts, enabled));
+    ready = true;
+    return f;
+  };
+  return closing(opening, async () => (ready ? undefined : parts.end()));
+}
+
+interface Parts {
+  readonly clock: IntakeClock;
+  readonly s3: Awaited<ReturnType<typeof fakeS3>>;
+  readonly watch: TestWatch;
+  readonly cleanup: Cleanup;
+  /** Undoes all that is left and ends the watch. */
+  end(): Promise<void>;
+}
+
+async function open({ clock, s3, watch, cleanup, end }: Parts, enabled: boolean) {
+  const provisioned = new TestClock();
   const sns = network();
   const transports = { inboxEndpoint: s3.endpoint, snsFetch: sns.fetch };
-  let live = await openLifecycle(clock, { transports });
+  const start = async (options: { dataDir?: string } = {}): Promise<LifecycleFixture> => {
+    const f = await openLifecycle(clock, { ...options, transports, cleanup });
+    return {
+      ...f,
+      call: (method, path, body) =>
+        watch.named(`${method} ${path}`, () => f.call(method, path, body)),
+      logs: () => watch.named("the logs", f.logs),
+      close: (keep) => watch.named("the stop", () => f.close(keep)),
+    };
+  };
+  let live = await start();
   const dataDir = live.dataDir;
   await createProject(live, { slug: "alpha", name: "Alpha", hostname: "alpha.example.com" });
-  const project = (slug = "main", at = clock) => {
+  const project = (slug = "main", at: TestClock = clock) => {
     const dir = projectDirectory(dataDir, slug);
     const db = openDatabase(dir);
     return new InboxStore(db, dir, at);
@@ -231,18 +322,22 @@ export async function fixture(enabled = true) {
     if (bad) {
       body.Signature = "bad";
     }
-    return (
-      await request(live.port, host, inbound, {
+    const response = await watch.named("a notification", () =>
+      request(live.port, host, inbound, {
         method: "POST",
         headers: { "x-amz-sns-message-type": fields.Type ?? "Notification" },
         body: JSON.stringify(body),
-      })
-    ).status;
+      }),
+    );
+    return response.status;
   };
   const notify = (
     id: string,
     recipients = [team],
     extra: {
+      timestamp?: string | null;
+      mailTimestamp?: string | null;
+      snsTimestamp?: string;
       spamVerdict?: { status: string };
       virusVerdict?: { status: string };
       dmarcVerdict?: { status: string };
@@ -257,27 +352,30 @@ export async function fixture(enabled = true) {
     topic = TOPIC,
     bad = false,
     host = PRIMARY,
-  ) =>
-    post(
+  ) => {
+    const now = clock.now().toISOString();
+    const { mailTimestamp = now, timestamp = now, snsTimestamp = now, ...receipt } = extra;
+    return post(
       {
         TopicArn: topic,
+        Timestamp: snsTimestamp,
         Message: JSON.stringify({
           notificationType: "Received",
           mail: {
-            timestamp: clock.now().toISOString(),
+            timestamp: mailTimestamp ?? undefined,
             messageId: id,
             source: "sender@example.net",
             destination: recipients,
           },
           receipt: {
-            timestamp: clock.now().toISOString(),
+            timestamp: timestamp ?? undefined,
             recipients,
             spamVerdict: { status: "PASS" },
             virusVerdict: { status: "PASS" },
             spfVerdict: { status: "PASS" },
             dkimVerdict: { status: "PASS" },
             dmarcVerdict: { status: "GRAY" },
-            ...extra,
+            ...receipt,
             action: {
               type: "S3",
               topicArn: topic,
@@ -291,17 +389,32 @@ export async function fixture(enabled = true) {
       bad,
       host,
     );
+  };
   const list = async () =>
     (await readJson<{ data: Array<UnroutedMessage> }>(await call("GET", unrouted))).data;
   const wait = (done: () => boolean | Promise<boolean>) =>
-    waitWall(done, {
-      // Release the loops’ zero-delay yields without timing out child processes during real I/O.
-      step: 0,
-      advance: (ms) => clock.advance(ms),
-      wallMs: 10_000,
-      describe: () => s3.calls.join(", "),
+    watch.until("the intake", () => {
+      // Releases the loops' zero-length sleeps; no child process runs out of time by it.
+      clock.advance(0);
+      return done();
     });
   const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);
+  /** Nothing is under way that a step of the clock would cut: no S3 call, and no message claimed. */
+  const settled = () =>
+    wait(() => {
+      if (s3.calls.length > 0 && !clock.hasLimitedS3) {
+        throw new Error(`S3 was called without a limit of ${S3_LIMIT_MS} ms: update S3_LIMIT_MS`);
+      }
+      if (clock.working > 0) {
+        return false;
+      }
+      const db = instanceDb();
+      try {
+        return !db.query("SELECT 1 FROM inbox_intake WHERE lease_until IS NOT NULL").get();
+      } finally {
+        db.close();
+      }
+    });
   return {
     clock,
     s3,
@@ -312,6 +425,7 @@ export async function fixture(enabled = true) {
     list,
     call,
     wait,
+    settled,
     project,
     instanceDb,
     get live() {
@@ -321,12 +435,14 @@ export async function fixture(enabled = true) {
       await live.close(true);
       expect(live.failures).toEqual([]);
       before?.();
-      live = await openLifecycle(clock, { dataDir, transports });
+      live = await watch.named("the start", () => start({ dataDir }));
     },
-    async close() {
+    close() {
       s3.close();
-      await live.close();
-      expect(live.failures).toEqual([]);
+      return closing(async () => {
+        await live.close();
+        expect(live.failures).toEqual([]);
+      }, end);
     },
   };
 }

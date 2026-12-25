@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import {
   fixture,
   inbound,
@@ -10,6 +10,7 @@ import {
   unknown,
   unrouted,
 } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import type { WaitingMessage } from "@/inbox/types";
@@ -17,16 +18,110 @@ import { defaults } from "@/settings/defaults";
 import { writeStoredValue } from "@/settings/stored";
 import { readJson } from "@/test/read-body";
 
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
+
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {
   f = await fixture(false);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 const waiting = "/api/instance/inbox/waiting";
 const check = async () => (await f.call("POST", "/api/instance/inbox/check")).text();
 const issues = async () =>
   (await readJson<{ data: Array<WaitingMessage> }>(await f.call("GET", waiting))).data;
+
+const noScan = "No complete scan of S3 yet since the start or the last settings change.";
+const found = "All originals written to S3 before 2026-01-05 01:54 UTC have been found.";
+const secondPage = "list inbound/b";
+
+test("the cutoff uses the start of the complete scan, and listed mail can still be waiting", async () => {
+  f.clock.advance(50_000);
+  f.s3.put("a");
+  f.s3.put("b");
+  f.s3.put("c", message("c"), 71);
+  f.s3.errors.set(secondPage, "stall");
+  f.s3.errors.set("GET inbound/c", "stall");
+  await f.set("enabled", true);
+  await f.wait(() => f.s3.calls.includes(secondPage));
+  expect(await check()).toContain(noScan);
+  f.clock.advance(10_000);
+  f.s3.release(secondPage);
+  await f.wait(() => f.s3.calls.includes("GET inbound/c"));
+  expect(await check()).toContain(
+    found + " 0 outstanding in addition to the messages under Undelivered mail.",
+  );
+  expect((await issues()).map((m) => m.ses_id)).toEqual(["c"]);
+  f.s3.release("GET inbound/c");
+  await f.wait(() => !f.s3.has("c"));
+  expect(await issues()).toHaveLength(0);
+  expect(await check()).toContain(found);
+});
+
+test("a failed page cannot advance the scan cutoff, and changes of prefix or bucket reset it", async () => {
+  for (const id of ["a", "b", "c"]) {
+    f.s3.put(id);
+  }
+  f.s3.errors.set(secondPage, "AccessDenied");
+  await f.set("enabled", true);
+  await f.wait(async () => (await f.live.logs()).includes("Could not sweep"));
+  expect(await check()).toContain(noScan);
+  f.s3.errors.clear();
+  f.clock.advance(5 * minute);
+  const completed = "All originals written to S3 before 2026-01-05 01:59 UTC have been found.";
+  await f.wait(() => f.s3.calls.filter((c) => c === "list").length >= 4);
+  await f.wait(async () => (await check()).includes(completed));
+  f.s3.errors.set(secondPage, "AccessDenied");
+  f.clock.advance(5 * minute);
+  await f.wait(() => f.s3.calls.filter((c) => c === secondPage).length === 2);
+  expect(await check()).toContain(completed);
+  f.s3.errors.set("list", "AccessDenied");
+  await f.set("s3_bucket", "other-example-mail");
+  expect(await check()).toContain(noScan);
+  f.s3.errors.clear();
+  await f.restart();
+  await f.wait(async () => (await check()).includes("have been found"));
+  f.s3.errors.set("list", "AccessDenied");
+  await f.set("s3_prefix", "other/");
+  expect(await check()).toContain(noScan);
+});
+
+test("switching off during a page clears the cutoff even when the listing later succeeds", async () => {
+  for (const id of ["a", "b", "c"]) {
+    f.s3.put(id);
+  }
+  await f.set("enabled", true);
+  await f.wait(() => f.s3.calls.filter((c) => c === "list").length === 2);
+  await f.wait(async () => (await check()).includes(found));
+  f.s3.errors.set(secondPage, "stall");
+  f.clock.advance(5 * minute);
+  await f.wait(() => f.s3.calls.includes(secondPage));
+  await f.set("enabled", false);
+  f.s3.release(secondPage);
+  await f.wait(async () => (await check()).includes("successfully"));
+  expect(await check()).toContain(noScan);
+});
+
+test("the outstanding count covers fresh leases, queued deliveries and cleanup without counting Late mail twice", async () => {
+  f.s3.put("a");
+  f.s3.put("b");
+  f.s3.put("c");
+  f.s3.errors.set("GET inbound/b", "stall");
+  await f.set("enabled", true);
+  expect(await f.notify("b")).toBe(200);
+  await f.wait(() => f.s3.calls.includes("GET inbound/b"));
+  expect(await f.notify("c")).toBe(200);
+  expect(await check()).toContain("2 outstanding");
+  f.s3.errors.set("DELETE inbound/c", "AccessDenied");
+  f.s3.release("GET inbound/b");
+  await f.wait(async () => (await f.live.logs()).includes("s3:DeleteObject"));
+  expect(await check()).toContain("1 outstanding");
+  f.s3.errors.clear();
+  f.clock.advance(2 * minute);
+  await f.wait(async () => (await check()).includes("0 outstanding"));
+  expect(f.s3.has("c")).toBe(false);
+});
 
 test("disabled intake exposes only the preflight check, and one GET reads one byte", async () => {
   for (const [method, path] of [
@@ -372,4 +467,4 @@ test("one refusal per reason per hour preserves an earlier warning through 5200 
   f.clock.advance(minute);
   expect(await post("{}")).toBe(400);
   expect((await f.live.logs()).split("raw message delivery")).toHaveLength(3);
-}, 30_000);
+});

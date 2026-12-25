@@ -24,7 +24,7 @@ const server = Bun.serve({
   port: 0,
   fetch(request) {
     const path = new URL(request.url).pathname;
-    const asset = assetResponse(path, request.method);
+    const asset = assetResponse(path, request);
     if (asset) {
       return asset;
     }

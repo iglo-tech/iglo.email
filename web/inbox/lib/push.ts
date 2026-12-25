@@ -35,6 +35,20 @@ export async function registerWorker(): Promise<ServiceWorkerRegistration | unde
 
 const manager = async () => (await navigator.serviceWorker.getRegistration(SCOPE))?.pushManager;
 
+const currentSubscription = async () =>
+  supportsPush() ? await (await manager())?.getSubscription() : undefined;
+
+/** The browser may never answer a push call, and signing out can't wait for that. */
+const PATIENCE_MS = 10_000;
+
+const inTime = <T>(answer: Promise<T>): Promise<T> =>
+  Promise.race([
+    answer,
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error("The browser didn't answer")), PATIENCE_MS);
+    }),
+  ]);
+
 const sameKey = (subscription: PushSubscription, key: string) => {
   const current = subscription.options.applicationServerKey;
   return (
@@ -50,6 +64,18 @@ const sameKey = (subscription: PushSubscription, key: string) => {
 /** The endpoint the server knows this device by, for when the browser replaces the subscription. */
 const KNOWN = "iglo-inbox-push";
 const ENDED = "iglo-inbox-push-ended";
+/**
+ * The uuid of this device's record. Kept until the server has said that it removed it: a 404 can also
+ * mean that receiving is off, and the record is still there when it is on again.
+ */
+const DEVICE = "iglo-inbox-push-device";
+
+export const pushDevice = (): string | null => recall(DEVICE);
+/** Once the server has removed the record. */
+export function forgetPushDevice(): void {
+  forget(KNOWN);
+  forget(DEVICE);
+}
 
 export const pushHasEnded = (): boolean => recall(ENDED) !== null;
 export const setPushHasEnded = (hasEnded: boolean): void =>
@@ -70,7 +96,24 @@ async function save(
   };
   const record = await api.savePush(input);
   remember(KNOWN, endpoint);
+  remember(DEVICE, record.uuid);
   return record;
+}
+
+/** The refreshed record, or null when the server doesn't know this device now. */
+async function refreshed(
+  subscription: PushSubscription,
+  known: string,
+): Promise<PushSubscriptionRecord | null> {
+  try {
+    return await save(subscription, known, true);
+  } catch (error) {
+    if (!hasStatus(error, 404)) {
+      throw error;
+    }
+  }
+  forget(KNOWN);
+  return null;
 }
 
 /** Asks for permission, so it must start from a click. Resolves to this device's record. */
@@ -120,44 +163,63 @@ export async function syncPush(): Promise<PushSync> {
   const subscription = isUsable
     ? current
     : await push.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-  try {
-    return { record: await save(subscription, known, true), hasEnded: false };
-  } catch (error) {
-    if (!hasStatus(error, 404)) {
-      throw error;
-    }
+  const record = await refreshed(subscription, known);
+  if (record) {
+    return { record, hasEnded: false };
   }
-  forget(KNOWN);
   await subscription.unsubscribe();
   return { record: null, hasEnded: true };
 }
 
 export async function disablePush(record: PushSubscriptionRecord): Promise<void> {
   await api.deletePush(record.uuid);
-  forget(KNOWN);
+  forgetPushDevice();
   await (await (await manager())?.getSubscription())?.unsubscribe();
 }
 
 /**
- * Ends notifications in this browser alone. Pushes on their way there are lost, so a signed-out
- * device shows no mail. The next start offers to turn them on again.
+ * Ends notifications in this browser alone, as far as it answers. The next start offers to turn them
+ * on again. The device's record is left for signing out to remove.
  */
 export async function dropPush(): Promise<void> {
-  const push = supportsPush() ? await manager() : undefined;
-  const subscription = await push?.getSubscription();
-  forget(KNOWN);
-  if (subscription) {
-    await subscription.unsubscribe();
+  if (recall(KNOWN) !== null) {
+    forget(KNOWN);
     setPushHasEnded(true);
+  }
+  try {
+    const subscription = await inTime(currentSubscription());
+    if (subscription) {
+      setPushHasEnded(true);
+      await inTime(subscription.unsubscribe());
+    }
+  } catch {
+    // Nothing more can be done here.
   }
 }
 
-/** Ends notifications on this device, on the server first. Throws when that can't be done. */
+/**
+ * Ends notifications on this device, on the server first. Never makes a subscription. Throws when
+ * the server or the browser doesn't answer.
+ */
 export async function leavePush(): Promise<void> {
-  const { record } = await syncPush();
-  if (record) {
-    await disablePush(record);
+  const subscription = await inTime(currentSubscription());
+  const device =
+    pushDevice() ??
+    (subscription && (await refreshed(subscription, recall(KNOWN) ?? subscription.endpoint))?.uuid);
+  if (device) {
+    try {
+      await api.deletePush(device);
+    } catch (error) {
+      // Removed from another device, or receiving is off: signing out names the record again.
+      if (!hasStatus(error, 404)) {
+        throw error;
+      }
+    }
     setPushHasEnded(true);
+  }
+  forget(KNOWN);
+  if (subscription) {
+    await inTime(subscription.unsubscribe());
   }
 }
 

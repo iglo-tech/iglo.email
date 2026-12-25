@@ -1,10 +1,10 @@
 # Status
 
-Updated 2026-11-17. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-staff.md)
+Updated 2026-12-25. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-staff.md)
 
 ## Active
 
-**Now (2026-12-22): B192, the business inbox, Phase 1** ([design and tasks](design/16-inbox.md#13-tasks), D208, D209). Order: design corrections, B192a, then b, c, d, e, f and h in parallel, g last, then a release.
+**Now (2026-12-25): B192, the business inbox, Phase 1, is merged** ([design](design/16-inbox.md), [setup guide](operations.md#inbox-receiving-mail-and-11-email), D208, D209, D211; tasks and PRs under [Done](#done), what is left under [Inbox follow-ups](#inbox-follow-ups-b192)). Next: the release, proposed as 2.6.0, a minor version because it adds a feature and database migrations. It waits for the one test still on [Watch](#watch-tests-that-failed-on-a-busy-host-b192), `inbox/patience`, whose cause is unknown: the gate may run with it on record, but there is no tag without the owner's explicit yes. The gate runs on `agents-workhorse-01`. A second machine had a kernel crash on 25 December at 04:09, so a run there is never the only proof. [#315](https://github.com/iglo-tech/iglo.email/pull/315) (a settings save that sends a secret's mask back keeps the stored secret, D210) is open, approved and accepted. Its own thread has deliberately not merged it, and it is not included in 2.6.0. The inbox is off until an operator sets it up. Nothing of it has been tried against real AWS, DNS, mail hosts, push services or phones yet.
 
 All 44 plan tasks are merged. `v0.1.0` (B59 #110, tag on 1ac9f03) built, verified and pushed to GHCR by release run 42641174775 (2026-11-09); the owner published it and made the GHCR package public; the lead verified the download checksum and an anonymous pull and run of `:0.1.0` (amd64+arm64). Owner rule 2026-11-01: work continues until nothing remains that agents can do; see the [runbook](chief-of-staff.md#when-work-ends).
 State-machine audit (B17–B22) and follow-ups B23–B32 (#75–#84, D86–D88) are merged; B33–B63 (#85–#114) merged: D89 scope (MCP, SES only, audit, send-rate cap, notifications, settings cleanup, deliverability docs) and the review hardening backlog. Owner widened the queue 2026-11-07 (D89). Recovery: ~/.local/state/iglo-email-cos/lock.json.
@@ -12,6 +12,8 @@ No owner items remain: phone PDF viewers need no check ([D95](design/09-decision
 B186 (owner's assistant, 2026-12-13, [D206](design/09-decisions.md)): **merged (#290, d5b4f748)** after 3 rounds of two-reviewer council (Opus 5.5 medium; round 3 APPROVE on 7f0d0eaf); address validation (`/api/validate`, `/api/validate/batch`, MCP), instance-wide address rules, enforced on every send and subscriber path; [brief](briefs/B186.md). Round-3 minor backlog: (1) bracketed IP addresses (`a@[192.0.2.10]`) are refused as `no_mail_server` and should skip DNS; (2) docs should note known providers also trust their subdomains; (3) public form returns success for an address blocked by a rule at a domain with no mail server while other addresses at that domain return "Invalid email." **`v2.4.0` published 2026-12-13** from 6611c4ed (B187, #294, D204): pre-gate test fixes #291 (`shutdown-queued` socket-close wait), #292 (`contract:openapi` validation probes), #293 (`bind-first` receiver path filter); full local gate PASS on exact tree `eeda0ae0` (10× `bun run check`, `arm64`, all 28 `ci-*`, all 27 `ref-*`, `contract-projects`, `scheduler-crash`, all 7 `release-*`, `e2e`, `image-smoke`, `one-core`, `upgrade`, plus v2.3.1 → 2.4.0 upgrade-data probe verifying instance migration 6); verified draft checksums, `--version` 2.4.0 on x64 and arm64 anonymous pulls, `/health` 200, then `--publish`: `:latest` = `:2.4.0` (`sha256:0d9ee6ac…`). **B188 merged (#296, 4b46b2c7)**: those three round-3 items plus address block under a domain rule (r1 CHANGES, r2 APPROVE 967dbaed, acceptance PASS: full verify + contract openapi/public/subscribers/import (+reference)/normal/fixture/roles). **B189 merged (#297)**: test for the D206 address-allow-under-domain-block decision (r1 APPROVE f1f4f126, acceptance: full `scripts/verify` PASS on the merge with main). **`v2.4.1` published 2026-12-13** from dd77fdbe (B190 #298, r1 APPROVE): full local gate PASS (record tree 93fccf8a); draft verified (SHA256SUMS, `--version` 2.4.1 x64 and amd64/arm64 images, `/health` 200), then `--publish`: `:latest` = `:2.4.1` (`sha256:c1eafb41…`). Parallel: SES event ingestion and deliverability analytics on `iglo-code/ses-event-analytics-dashboard` (no shared files beyond `addressHistory()` in `src/bounces/store.ts`).
 
 ## Work queue
+
+**First after 2.6.0: [B193](briefs/B193.md)**, in three steps (scope set by the coordinator, 2026-12-24). Mail that waits 60 s for an SMTP connection ends as `failed` although it never reached the server, and one whose 60 s run out while it is being sent ends all others at its mail server. B193a: one stuck message ends only itself. B193b: a message that never got a connection goes back in the queue. B193c: a campaign shows its failed and unknown messages and their readers. 2.5.2 has the same limit, and 2.6.0 keeps it.
 
 **Resumed by the owner on 2026-11-12.** E2E plan done (B64–B71, B73–B75); release dry run 43319396254 green incl. hosted e2e (12.7 min). Owner chose a real SES check before 1.0.0; the lead ran it on 2026-11-13 with main 3074bb1 behind a temporary tunnel, SES us-east-1, test@igielski.dev: campaign sent over SES SMTP (Gmail: SPF, DKIM, DMARC pass; one-click List-Unsubscribe present), SNS subscription auto-confirmed, simulator hard bounce arrived signed via SNS and was recorded against the campaign and blocklisted the address, opens counted, no server errors. Account VDM engagement tracking rewrites links via awstrack.me (doc note in B76). All test AWS resources (IAM user and key, SNS topic, configuration set) deleted. B76 #127 merged 795e383 (r1 APPROVE); tag `v1.0.0` pushed; release run 43444099233 green (e2e 10.9 min, builds, image smoke, publish, image); lead verified the x64 download checksum and `--version` 1.0.0, and an anonymous pull and run of `:1.0.0` and `:latest` (same image, amd64+arm64). Published on the owner's instruction 2026-11-13 18:04Z (latest release; anonymous download 200).
 
@@ -114,6 +116,20 @@ Host disk/memory are constrained; no protected cache/worktree/export cleanup or 
 
 | Task         | PR                                                     | Merge   | Result                                                                   |
 | ------------ | ------------------------------------------------------ | ------- | ------------------------------------------------------------------------ |
+| B192 design | [#313](https://github.com/iglo-tech/iglo.email/pull/313) | 581128b7 | Inbox design with corrections before coding (D208, D209) |
+| B192a | [#316](https://github.com/iglo-tech/iglo.email/pull/316) | b9b9707b | Storage, threading, search, delivery and the shared seams; project migration 42, instance migration 7 |
+| B192b | [#319](https://github.com/iglo-tech/iglo.email/pull/319), [#339](https://github.com/iglo-tech/iglo.email/pull/339) | 4be8c376, 6fe2100e | Receiving through Amazon SES, S3 and SNS: route, loop, sweep, undelivered mail, settings with **Check connection**. Waiting mail whose address changes owner needs an operator's approval, with one known limit ([16](design/16-inbox.md#known-limits-and-recovery-backlog)) |
+| B192c | [#321](https://github.com/iglo-tech/iglo.email/pull/321), [#324](https://github.com/iglo-tech/iglo.email/pull/324) | 8efdf57f, 6dae51e7 | Inbox API on both mounts, safe display of mail, 1:1 sending, bounces of 1:1 mail; the client chooses an attachment's id |
+| B192d | [#320](https://github.com/iglo-tech/iglo.email/pull/320), [#329](https://github.com/iglo-tech/iglo.email/pull/329) | a1b82896, 09f341a6 | One-off IMAP import through API, MCP and command line, resumable; mail deleted here for good stays deleted |
+| B192e | [#318](https://github.com/iglo-tech/iglo.email/pull/318) | 97547f5c | Web Push without a third-party relay, the inbox overview |
+| B192f | [#314](https://github.com/iglo-tech/iglo.email/pull/314), [#326](https://github.com/iglo-tech/iglo.email/pull/326), [#332](https://github.com/iglo-tech/iglo.email/pull/332), [#334](https://github.com/iglo-tech/iglo.email/pull/334), [#335](https://github.com/iglo-tech/iglo.email/pull/335), [#341](https://github.com/iglo-tech/iglo.email/pull/341), [#343](https://github.com/iglo-tech/iglo.email/pull/343), [#345](https://github.com/iglo-tech/iglo.email/pull/345) | 12cfa6f7, 034420ef, 7e00b58c, 3f068c69, 305a622a, 42153e9b, a7a7ed00, 8bdc8780 | The app at `/inbox/`: reading, writing, import and undelivered mail; served by the executable. Signing out never hangs, and the server drops the device's notifications with the session if the app can name the device (the exception is under [Signing out](#inbox-follow-ups-b192)). #343 says when a message hasn't loaded and loads it again. #345 brings a 1:1 message that wasn't sent, or not to everyone, to the Inbox as unread; `PATCH /threads` takes an optional `seen` |
+| B192g | [#322](https://github.com/iglo-tech/iglo.email/pull/322), [#327](https://github.com/iglo-tech/iglo.email/pull/327) | eb908527, 699348c3 | The setup guide with an approval list of every change; the end-to-end test on the compiled executable |
+| B192h | [#317](https://github.com/iglo-tech/iglo.email/pull/317) | d97e295c | Mail files in backup, verify, restore and a deleted project's archive |
+| B192i | [#323](https://github.com/iglo-tech/iglo.email/pull/323), [#330](https://github.com/iglo-tech/iglo.email/pull/330), [#331](https://github.com/iglo-tech/iglo.email/pull/331) | 6cedc78b, f33cd763, 48d9a53a | Keeping delivered originals in S3 for a time and repairing mail from them (D211) |
+| B192 tests | [#325](https://github.com/iglo-tech/iglo.email/pull/325), [#328](https://github.com/iglo-tech/iglo.email/pull/328), [#333](https://github.com/iglo-tech/iglo.email/pull/333), [#336](https://github.com/iglo-tech/iglo.email/pull/336), [#340](https://github.com/iglo-tech/iglo.email/pull/340), [#344](https://github.com/iglo-tech/iglo.email/pull/344), [#342](https://github.com/iglo-tech/iglo.email/pull/342) | 872ad2a1, 09edf254, 089ea3d4, 35d2eef0, b03ac601, e8e89b7e, 22c8f0ae | Limits that hold on a busy host; the release gate's upgrade step takes over a populated install and its backup. #336 also makes the memory limit of the parser and the renderer count swap, and removes the causes of three random failures: the parser's memory watchdog, the signed-envelope races and the room for large bodies. #340 makes the memory limit of subscriber queries and reports count swap too. #344 lets the tests that failed on a slow host wait for progress instead of a time, and adds tests on the injected clock: with 200 messages under way each is sent once, and after a crash exactly the claimed ones are `unknown`. #342 does the same for all browser specs, runs them in a network namespace of their own, and lets the app ask up to three times for a draft it opens |
+| Login errors | [#346](https://github.com/iglo-tech/iglo.email/pull/346) | 090f733d | A login that the server itself fails to check is logged and answered with a 500, not as a wrong password |
+| B192 import spec | [#347](https://github.com/iglo-tech/iglo.email/pull/347) | ffc97fd6 | Tests only: the browser specs name the end of an import as a wait, and a server's start and stop count only that server. Head 4104994e approved by [GPT](https://github.com/iglo-tech/iglo.email/pull/347#issuecomment-8057129168) and [Sonnet](https://github.com/iglo-tech/iglo.email/pull/347#issuecomment-8057310334); full `scripts/verify` on `agents-workhorse-01` on the trial merge with 090f733d: 3323 passed, 0 failed, 455 s; the merged tree equals the tested one |
+| D212 | [#338](https://github.com/iglo-tech/iglo.email/pull/338) | 7124ee79 | A separate host with the registry login can publish the gated image from an archive |
 | B120 | [#174](https://github.com/iglo-tech/iglo.email/pull/174) | 5597601 | Generated text/plain alternative on every HTML send without an explicit alt body (HTMLRewriter, linear: one cap of 1024 open elements, past it no text part); hidden content and preheader padding dropped; links `text <URL>`; conversion before the limiter; B37 tests made deterministic (D118; r1-r3 CHANGES, lead decision, two focused verifications; adopter PASS) |
 | B116 | [#175](https://github.com/iglo-tech/iglo.email/pull/175) | 51e5beb | Visible skip reasons: refused sequence starts named in `enrollments.skipped` (`subscriber_blocklisted`, `suppressed` for marketing), stored on the event and shown in the admin Events tab; campaign skips keep a reason (migration 25), `GET /api/campaigns/{id}/skipped` (D131; r1 APPROVE; adopter PASS 6/6; follow-ups into B127) |
 | B126 | [#176](https://github.com/iglo-tech/iglo.email/pull/176) | 148813c | Public copy and states: branded export and opt-in mail (subject, text part, no credit), wipe with in-page confirm and Keep my data, already-unsubscribed by membership (private lists), `app.site_url` with back links, error copy, name label; transactional links truthful under D126 (pending = double opt-in unconfirmed; export yes, wipe no: Cc/Bcc) (D123; r1 CHANGES, r2 APPROVE, r3 CHANGES, lead decision, focused APPROVE; adopter OK) |
@@ -335,7 +351,156 @@ Captured runs (investigation on #211, 2026-11-25, `oven/bun:1.4.5` arm64 on 5680
 - **`contract:settings:reference`**: fixed in B118k (#213): a write that stored an empty SMTP duration, and requests sent during upstream's reload.
 - **B101's media held-send check**: closed. The check (`carried.reachable()` while the sixth send is held) and the `reachable()` counter it read were removed in B119. Restored in a scratch copy, it passed 12 of 12 runs (6 under six busy loops).
 
-From B192c (#321, review round 2): one stalled message cancels mail that waits behind it for an SMTP connection. When a message reaches the 60 s limit, `cancelPool` (`src/messaging/email.ts`) ends every operation of that pool, also those that never started, so a stalled 1:1 send can fail campaign and transactional mail queued up to 59 s later. This is how the shared pool already worked; 1:1 mail is a new way to meet it, most likely with a low `max_conns`. Checked with one connection (`test/inbox/shared-pool.test.ts`): the 1:1 message ends `unknown`, the campaign delivery `failed` and the transactional send `failed`/`not_accepted`. None of the cancelled mail reached the server, then or in the next 24 hours, so nothing is sent twice and the reports are true, but its recipients get nothing. Possible fix: move operations that never started to a new pool.
+New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
+
+### Watch: tests that failed on a busy host (B192)
+
+Failures on record since v2.5.2 whose cause no change has removed ([runbook](chief-of-staff.md), release gate). A wider limit doesn't clear one.
+
+**One test is on Watch, `test/inbox/patience.test.ts`, and it is the one named exception for 2.6.0** (coordinator, 2026-12-25). The gate may run with it on record. **The tag may not be made until the owner has explicitly said yes to it.** A passed gate doesn't replace that yes, and the exception covers no other failure. It is an exception to [B100](briefs/B100.md) step 0, to the runbook's release gate rule and to the next sentences, which hold for every other test. #344 cleared the five of the one-core step, and #342 all 19 browser failures. Every other test on Watch is cleared before the release commit: by removing the dependence on time or order, each shown by a mutation, or by fixing the product. No other failure may be left here when the gate starts. The ten rounds on one core stay as an extra check and clear nothing.
+
+**In the gate's one-core step** ([B100](briefs/B100.md), steps 0 and 10), with `--one-core test/projects/dispatcher-crash.test.ts --one-core test/intake/routing.test.ts --one-core test/inbox/imap-fairness.test.ts --one-core test/inbox/renderer.test.ts --one-core test/subscribers/query.test.ts --one-core test/ui/public.test.ts --one-core test/production-build.test.ts --one-core test/inbox/patience.test.ts`. The step sets the suite's 30 s per test (#340); tests that wait for progress set their own last resort of 1 h (#344). It is an extra check before each release and clears nothing. A test leaves Watch only when its cause is fixed or its dependence on time is removed, and an injected fault shows it. The first seven files are cleared (below) and run there as an extra check. On Watch:
+- `test/inbox/patience.test.ts`, "the executable answers all who wait behind messages that take as long as they may". **The cause is unknown.** It failed once in a full `scripts/verify` on 2026-12-25, in the acceptance of #342 ([run](https://github.com/iglo-tech/iglo.email/pull/342#issuecomment-8053628849)), with `instance login failed: 200`: the right name and password got the login page back. #342 changes neither the test, its login helper nor the login code. It hasn't come back in 1735 fresh starts with a login or 9 rounds of this test beside the parser tests. Since the failure, five full runs on the same machine passed (one of #342's code, four with #346 included), and so did one on another machine. None of that clears it. The fresh starts, the rounds and the kernel crash below are the lead's own record and not published.
+  - About 75 minutes after the failure, the kernel of the machine it happened on crashed with "invalid opcode" on a valid instruction. An error of that machine is therefore a plausible cause, not a proven one.
+  - Possibly unrelated: a full run for #315 on 2026-12-22 also had one failed login, during the setup of `dispatcher-crash.test.ts` on a loaded host ([acceptance](https://github.com/iglo-tech/iglo.email/pull/315)). Its message wasn't recorded.
+  - [#346](https://github.com/iglo-tech/iglo.email/pull/346) fixes another fault found while looking: both login forms hid the server's own errors. It isn't known to be the cause, but the next failure would say more.
+
+**Browser specs:** none is on Watch. As an extra check that clears nothing, run the 19 cleared ones ten times on one core before the tag, from a checkout of the release commit after `bun install --frozen-lockfile`. It must report 190 tests passed. It needs `bwrap`, like every run of the browser specs since #342.
+
+```sh
+taskset -c 0 bun run e2e inbox- --repeat-each 10 -g "another sender's signature replaces an untouched one only|loads in its frame with the session, and cannot read it|an undo waits for the move it takes back|an upload that arrives late: the writer (sends without|removes) it in a second tab|a window that knows nothing of a failed upload doesn't clear it|a missing file can be left out without sending|a busy server is asked again, and a refused text stays|a file that wasn't attached is asked about|search finds a message, and archiving it can be undone|a new message is written, saved and sent|a full address is taken as typed|Ctrl.Enter takes|a second reply to the same message opens|a mailbox is added, edited and deleted|mail whose address moved shows why it waits|a click opens its conversation also over the offline page|a draft survives a reload and waits in Drafts|without a connection the draft stays on the device"
+```
+
+**Cleared:**
+- **19 browser failures** ([#342](https://github.com/iglo-tech/iglo.email/pull/342), with every run and planted fault in its description). All had met a time limit of 5 s or 30 s. Those limits are gone: `test/e2e/watch.js` ends a test only when its processes and servers were idle for 20 s or used 60 s of CPU time, and names the step that was waiting. Each spec passed on 3 to 12% of a core and found a fault planted for it in the app. What was slow in the old runs isn't known for all of them.
+  - Eight from the work up to #345: the signature case in `inbox-write`, the setup of `inbox-document`, the undo case in `inbox-read`, the two late uploads, "a window that knows nothing of a failed upload…" and "a missing file can be left out…" in `inbox-certain`, and "a busy server is asked again…" in `inbox-drafts`.
+  - Two from #345's own checks: "a file that wasn't attached is asked about…" (`inbox-certain`) and "search finds a message…" (`inbox-real`).
+  - Nine from a review of #345: four in `inbox-write` (a new message, a full address, Ctrl+Enter, a second reply), three in `inbox-app` (a mailbox, mail whose address moved, a click over the offline page) and two in `inbox-drafts` (a draft survives a reload, without a connection).
+- **Other browser specs that acted too early or waited for something that couldn't come,** found and fixed in #342, each cause with its proof there: among them the format change in `campaigns`, signing out when the browser never answers, the condition editor in `sequences`, and the test send in `projects`.
+- **The five of the one-core step** ([#344](https://github.com/iglo-tech/iglo.email/pull/344), with every fault and run in its description). Their waits now fail when nothing visible has moved while the test's processes were idle for 20 s or used 60 s of CPU time (`test/progress.ts`), not when a time is up. The old failures weren't all explained; what is removed is the time limit that decided them.
+  - `test/projects/dispatcher-crash.test.ts` (26 failures at its 30 s limit) waits for progress and stops the server at a state: a message accepted, not answered and still claimed. A start that hangs or spins fails it, and so do eight planted faults that lose, repeat or misreport messages. It allows `failed` and `unknown` after the restart, whatever the reason; `dispatcher-horizon.test.ts` and `dispatcher-volume.test.ts`, on the injected clock, show that none is lost without one.
+  - `test/intake/routing.test.ts`, "quoted senders, comments and ambiguous results…" (#318), and every file that uses the intake fixture's `wait`: progress is an S3 operation not seen before. A parser that hangs and one that spins are both caught and named. Beside 40 loops on one core the old test failed at 30 s and the new one passed in 191 s.
+  - `test/inbox/imap-fairness.test.ts`, "repeated runs cover every recovered message…" (#314): progress is imports begun and messages delivered. A stalled connection that is never closed is caught.
+  - `test/production-build.test.ts`, "a template reference changed alone…" (full run for #315): progress is output lines not seen before. A build that hangs is caught, also when it repeats one line.
+  - `test/subscribers/query.test.ts`, the memory limit of a raw query (full run for #315), with the same case in `conditions/evaluate` and `analytics`: the query never ends by itself and the time limit is out of reach, so only the memory limit can end it. A watchdog that never kills and one that counts only resident memory are both caught. One that looks too rarely isn't (see the follow-ups).
+- `test/inbox/body.test.ts`, "a body that never ends…", failed once in work on #344. It judged how much the client had sent when it saw the answer. It now sends one byte more than the limit and expects the refusal. A server that reads the whole body first, and one that refuses 1 MiB late, are both caught.
+- **Order faults in the intake and upgrade tests** found in #344: the intake safety seeds could hang, and the upgrade check could count one click fewer. Both were explained and fixed there.
+- **The ten failures of a full run for #315**, in six files on an overloaded host ([table](https://github.com/iglo-tech/iglo.email/pull/340#issuecomment-8014530162)). All are cleared: `dispatcher-crash.test.ts`, one case of `production-build.test.ts` and `query.test.ts` by #344 (above), the other seven before it:
+  - `test/inbox/renderer.test.ts`, "the children end with a server that is killed": on a busy host the children were done before the test saw both at work. It now freezes each child at work (#340). With children that aren't tied to their server it fails.
+  - `test/production-build.test.ts`, "a builder holds the lock while it lives…": the run had succeeded, but its 60 s included a whole build. A run now fails when it uses almost no CPU time (#340). A lock that is not taken when its holder dies is caught.
+  - `test/ui/public.test.ts`, four of the ten: the start of the executable had 5 s without an answer. CPU use now counts as progress (#333). An executable that never serves and one that spins are both still caught. Since #342 a start ends only after 20 s idle or 60 s of CPU time; the test's own 90 s are still wall-clock time.
+  - `test/intake/repair-recovery.test.ts`, "expiry reports a failed recovery…" (also #329): it read the list before the cleanup committed and the summary after it. #331 made it wait for the list. Holding the answer to the S3 delete back by 400 ms, and the summary by 1.5 s, fails it without that wait (2 of 2) and passes with it (2 of 2).
+- `inbox-certain.e2e.js`, "… with a full device in both" (#326), which runs in the gate's `e2e` step. Both ways it can fail were reproduced with the old spec, and #341 removes them. The recorded failure can't be matched to one of the two.
+  - When the news of a removal reached the first tab late, the case "before the removal arrives" failed although the app was right. The spec now waits until that tab shows the removal.
+  - Two 15 MB files went through the test's own process and used up the 30 s in 6 of 16 runs on two cores. As files on disk, 16 of 16 passed.
+- **The release tests' upgrade check** (#338) failed when its run crossed midnight UTC, because its fixture ended the counted period at the next midnight, before the later events. The counts now end at the next midnight as of each read (#340). With a shifted clock that crosses midnight during the run, the old check failed 4 of 4 times and the new one passed 4 of 4. `contract:analytics` had the same kind of fault in its chart checks: 3 of 9 crossings failed before, none of 9 now.
+
+### Inbox follow-ups (B192)
+
+One of these loses mail: a message whose 60 s run out ends all others at its mail server, and what waited is never sent (under [Sending and showing mail](#inbox-follow-ups-b192), to be fixed by [B193](briefs/B193.md)). None of the others is known to. They come from the acceptance comments and reviews of #314 to #345.
+
+**Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check. Also not tried: a project hold that comes from restoring a backup, with late mail in the app, and the hour-long retry intervals in real time.
+
+**Receiving and repair** (#316, #319, #323, #330, #331, #332, #334, #339)
+- When the server stops between storing a copy and recording that, and the address changes owner before the next start, the former owner keeps the copy but may get no notification for it. The new owner gets one only after a decision.
+- When every recorded copy belongs to a deleted project, **Repair mail from S3** should still look for a newly routable Cc before it reports "Project deleted."
+- Signed mail that was already waiting at the upgrade keeps its old arrival time, also after a repeated notice. An address that moved between the real arrival and the stored time can escape review.
+- If the instance write fails after a mailbox commit, the error says that the S3 original changed. It should name the failed delivery record.
+- Nothing reports a notice with an unknown arrival time. A changed time format at SES would show only as more mail waiting for review.
+- A failed manual retry of held mail needs another decision. Keeping the approval until the delivery succeeds would avoid that.
+- "Retrying" doesn't say whether S3 refuses access or a project is on hold, and mail for a moved address doesn't say which project or mailbox will get it. Both need an API change.
+- While the whole instance is on restore hold, late mail says "The server keeps trying", but retries resume only when receiving is active again.
+- The repair result counts unchanged mail as skipped without a reason, and doesn't say that work waits for its next attempt after a restart.
+- An older repair report can point to Logs that are empty after a restart, since they are in memory. Its time is local, the log's is UTC.
+- During a repair, an expired session, being offline, and a proxy's own 401 or 403 page need clearer messages. The last keeps the progress check running.
+- The letter case of the sender's domain is part of a message's identity, so a copy that differs only in it is kept twice.
+- Very long conversations are slow.
+
+**Import** (#320, #329)
+- A reply sent from here that was also imported from the old Sent folder shows twice (in the guide).
+- Imported drafts are stored as received mail (in the guide).
+- A message deleted at the source while another arrives can leave a folder for the next run.
+- Scanning 2,000 messages again, most of them deleted here, takes 10 to 14% longer than before #329.
+- On Gmail, a run stopped between Inbox and All Mail can count the same deletion again in the next run.
+
+**API** (#324, #326, #345)
+- The API document gives no `minimum: 0` for `seen[].refused` and no `maxLength: 64` for `seen[].uuid` (`PATCH /threads`).
+- `PATCH /threads` goes through `seen` once per unread message. Matching by uuid first would help very long conversations.
+- Of two overlapping forwards with one draft id, the slower can answer 404 although the draft exists. Repeating it works.
+- Forwarding a draft while one of its files is removed answers "missing or damaged". Repeating it works.
+- While the send of a deleted draft still runs, a new draft with the same id gets its 409. Nothing is sent, and repeating it works.
+- The API document says "gzipped" without "when smaller", and "with the instance session" also of the worker, the manifest and static files, which need none.
+
+**App** (#314, #326, #332, #334, #341, #345)
+- Lists take about 93 s to give up on a server that never answers.
+- On a phone, "Opening the draft" covers the screen for up to a minute while a message is being sent.
+- After a later reload, a message with a problem can sit inside "Show N older messages".
+- The unread count in the title is too low for a moment while a read request is pending.
+- A browser that wrongly reports being offline keeps drafts on the device. Saving should try anyway.
+- At 400% zoom the title of a notice can be taller than the scroll area. The conversation then stays unread until the message is collapsed or marked read by hand.
+- If the server refuses both the first save and a removal with 403, the file stays at "Removing…". So does a file too big to attach that is removed offline after a change of project, until the connection returns.
+- Moves without an answer (#341):
+  - While an Undo waits for a slow move, nothing on the screen says so, and the focus is on the page body.
+  - A slow move that the server carries out after its Undo takes the conversation away again without a word.
+  - After an unknown outcome neither Undo nor `z` is offered, and the notice doesn't say how to get the conversation back.
+  - "Delete forever" by keyboard with a lost answer leaves the focus on the page body.
+- A first load that failed is tried again only by hand (#341).
+- On a phone, a refusal covers the "No answer" notice for a few seconds (#341).
+- If every ticked row leaves the list, the toolbar or an open delete question closes without a word (#341).
+- Escape leaves the ticks of rows that aren't shown (#341).
+- When the app's script fails to load, the page stays blank until a reload. It should say so and offer one.
+- The lists under Undelivered mail show only the newest 100 messages without saying so. "Showing the newest 100 of N" would take about 15 lines.
+- Notes about files of a draft that is gone stay on the device.
+- After a too-big file's draft moves to another project, the button says "Choose again", not "Try again".
+- After an import whose answer was lost has been listed, "Start import" with the now empty password shows no error.
+- An unknown project in a conversation's address shows "There is no such project" and "This conversation is no longer here" side by side.
+- While receiving is off, reloading an `/inbox/…` page shows the raw 404 answer.
+- Undo after going to Settings leaves the focus on the page.
+- Split file handling out of `web/inbox/state/draft.ts`.
+
+**Admin pages** (found during B192)
+- In the sequence editor, the live check of a step's condition moves the Save button about 0.4 s after typing, so a click can miss it.
+
+**Signing out** (#334, #335)
+- Signing out on the instance's admin pages names no device, so its notifications go on (in the guide). It could remove the device too.
+- No test covers an explicit `"push_subscription": null` at logout, which means the same as leaving the field out ([07](design/07-api-and-ui.md)).
+- When the answer to the very first subscription was lost, no refresh has succeeded since and the browser doesn't answer at sign-out, the app can't name the device, so it stays on the server.
+- Cancel in "Sign out anyway?" with Settings open can make a new subscription in the browser, if it had lost its own. No removed device comes back on the server. A check that only reads would avoid it.
+- If receiving is turned off while that question is open, Settings still says after Cancel that notifications are on, until a reload with receiving on again.
+- The notice "Notifications are off on this device" comes back once after it was dismissed, when the device was removed from another one and its user signs out and in.
+- "Sign out anyway" waits up to 10 s more for each call to a browser that has just failed to answer.
+- When the server can't be reached and "Sign out anyway" fails, the browser is unsubscribed but the server keeps the device until the next sign-out or its removal.
+- Signing out after the session ended elsewhere shows "You're still signed in" beside the signed-out dialog.
+
+**Notifications** (#318, #345)
+- Send a push notification when a 1:1 message ends as `failed` or `unknown`, or when some of its recipients are refused. A bounce already sends one. It needs the call that `claimSesNotice` makes (`src/inbox/ses.ts`) where the send path stores its outcome and in `recover()`, a stable id per message so that a repeat adds none, the unread count of the whole instance for the badge, and a rule for someone who has the conversation open.
+- Assert explicitly that a failed settings save brings back the queued notifications.
+
+**Memory limits** (#336, #340)
+- A parser or renderer child whose server is killed while the child is still starting, before it asks the kernel to end with its parent (`endWithParent` in `src/inbox/child.ts`), can go on running without a time or memory limit. The children for subscriber queries and analytics reports never ask for that, and their limits live in the server, so a long query can outlive a killed server (found by reading the code, not reproduced).
+- A message with 2 MB of HTML and a 10 MB inline picture took 262 MiB in the renderer when run from source, over its 256 MiB, so only its text was shown. The compiled executable took 190 MiB and showed it in full. Find out what makes the difference before changing the limit.
+- An element with a very large number of repeated attributes reaches the renderer's limit, and the message shows as text.
+
+**Tests and release** (#328, #331, #332, #333, #336, #338, #340, #342, #344, #346, #347)
+- After 2.6.0: `test/contract/readiness.test.ts` allows an hour per test and doesn't watch the wait for a test server's port. A server that never prints its port and never exits would hold the test that long (#347).
+- After 2.6.0, for the logins: pin the user type and the `password_login` condition separately in the "nothing is logged" test of #346. Each of its accounts is refused for both reasons, so dropping one condition goes unnoticed.
+- After 2.6.0: since #346, an empty stored password is logged on the instance login but not on the project login. Both refuse it.
+- The browser specs' mail sink isn't counted as work, so time in which it alone works counts as idle.
+- After 2.6.0: a regression test in `repair-recovery.test.ts` for the intake rollback fault that doesn't depend on timing. Deliver to two mailboxes, roll one back, remove the original, and expect the warning. Today only seed 12 of `envelope.test.ts` catches a server that takes the rolled-back copy for one deleted on purpose, and only when the timing reaches that point.
+- A memory watchdog that looks too rarely (every 5 s) isn't caught by any test. No check that doesn't depend on time was found.
+- Removing the merge of the signed envelope in `record()` (`src/intake/store.ts`) goes unnoticed by the tests.
+- `import.test.ts`: an import that hangs while the server still answers fails late, under load only at the test's 180 s and without a name, since the status polls keep the CPU time moving. The wait for the first rows needs a limit on real time below that. The SIGTERM test reports such a stall only as a wrong exit code.
+- `markdown-time.test.ts`: the read usually reaches the server after two of the five previews, so a block in a later one is not seen, although the comment says that the read waits for each.
+- `markdown-liquid.test.ts`: run alone under load without `--timeout`, its setup can exceed Bun's 5 s and fail without a test name.
+- Unclear failures: `public.test.ts` doesn't name a request that fails in its body, and some lifecycle checks in `boundary.test.ts` report a plain mismatch.
+- The parser growth test catches a quadratic parser with a small margin (9.4 to 10.7x against 8x).
+- `release:publish`: after a failed second draft run, `--publish` still accepts the image record of the earlier run (#338). Until that is fixed, repeat the draft run until it succeeds before you publish.
+- The upgrade check skips a status list that has an SQL comment inside, without a word. No released schema has one.
+- The app's mock holds a whole message for review, while the server decides per address.
+
+**Sending and showing mail** (#321)
+
+From B192c (#321, review round 2): one stalled message cancels mail that waits behind it for an SMTP connection. When a message reaches the 60 s limit, `cancelPool` (`src/messaging/email.ts`) ends every operation of that pool, also those that never started, so a stalled 1:1 send can fail campaign and transactional mail queued up to 59 s later. This is how the shared pool already worked; 1:1 mail is a new way to meet it, most likely with a low `max_conns`. Checked with one connection (`test/inbox/shared-pool.test.ts`): the 1:1 message ends `unknown`, the campaign delivery `failed` and the transactional send `failed`/`not_accepted`. None of the cancelled mail reached the server, then or in the next 24 hours, so nothing is sent twice and the reports are true, but its recipients get nothing. Possible fix: move operations that never started to a new pool. Part of [B193](briefs/B193.md).
 
 Also from its round 2, for showing mail safely: a quote or draft with more than 200,000 tags becomes its HTML source as escaped text, not its words; and the parser takes its whole 15 s on a message of unmatched end tags, while other intake waits for its one place.
 
@@ -346,8 +511,6 @@ From its round 4: on a phone, text more than about 20 quotes deep is one letter 
 From its round 5: a newsletter's hidden preheader shows as text in a quote. Dropping it was tried and removed, because unclosed table parts took visible text with them; a new attempt must never lose a visible word. And on a phone, a table of `width="100%"` with side margins runs past the edge by their size.
 
 From the final review of #321: the shown message (not the quote) can hide a visible word in badly misnested markup such as `<center><v:shape><li style="display:none"></center> word`, because an element that is not allowed is unwrapped and its end tag no longer closes the hidden one inside it. Only a fuzz test wrote that. And on a phone, a table whose inline style says `WIDTH: 100%`, `width : 100%` or has two spaces after the colon shrinks to its text.
-
-New safe exotic-response differences are backlog under D57, by PR link; actual safety, auth or data defects never become backlog by relabelling.
 
 ## Accepted trade-offs
 

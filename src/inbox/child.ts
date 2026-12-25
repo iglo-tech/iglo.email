@@ -1,10 +1,10 @@
 // Work on a stranger's bytes happens in a process of its own: one that takes too long or too much
 // memory is killed, and the server only ever waits for it.
 import { dlopen, FFIType } from "bun:ffi";
-import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import type { Clock } from "@/clock";
+import { memoryKiB } from "@/process-memory";
 
 type Child = Pick<Bun.PipedSubprocess, "pid" | "exitCode" | "exited" | "stdout" | "kill">;
 export type ChildCommand = Array<string> | ((input: Uint8Array) => Child);
@@ -49,7 +49,7 @@ async function upTo(source: AsyncIterable<Uint8Array>, most: number) {
 export async function runChild(
   command: ChildCommand,
   input: Uint8Array,
-  limits: { clock: Clock; deadlineMs: number; maxRssKiB: number; maxOutput: number },
+  limits: { clock: Clock; deadlineMs: number; maxMemoryKiB: number; maxOutput: number },
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   try {
     const child =
@@ -64,14 +64,9 @@ export async function runChild(
     const deadline = new AbortController();
     const kill = () => child.kill("SIGKILL");
     void limits.clock.sleep(limits.deadlineMs, deadline.signal).then(kill, () => {});
-    // Like the query runner, limit the child's resident memory, including native allocations.
     const watchdog = setInterval(() => {
-      try {
-        const rss = /^VmRSS:\s*(\d+)/m.exec(readFileSync(`/proc/${child.pid}/status`, "utf-8"));
-        if (!rss || Number(rss[1]) > limits.maxRssKiB) {
-          kill();
-        }
-      } catch {
+      const used = memoryKiB(child.pid);
+      if (used === null || used > limits.maxMemoryKiB) {
         kill();
       }
     }, 5);

@@ -163,6 +163,8 @@ const fields = `id,uuid,mailbox_id,thread_id,direction,status,status_detail,refu
 subject,snippet,message_at,delivered_to,auth_json,has_remote_images,rfc_message_id,sent_message_id,ses_id,in_reply_to,references_json,raw_file,
 revision,updated_at,source_kind,source_message_id,resend_draft_id`;
 
+export const deletedImport = new Error("Permanently deleted import");
+
 export class InboxStore {
   readonly files: InboxFiles;
   private readonly threading: Threading;
@@ -203,11 +205,13 @@ export class InboxStore {
   recover() {
     writeTransaction(this.db, () => {
       const now = this.now();
-      for (const row of this.all<{ thread_id: bigint }>(
-        "UPDATE inbox_messages SET status='unknown',updated_at=? WHERE status='sending' RETURNING thread_id",
+      const interrupted = this.all<{ thread_id: bigint }>(
+        "UPDATE inbox_messages SET status='unknown',is_read=0,updated_at=? WHERE status='sending' RETURNING thread_id",
         now,
-      )) {
-        this.threading.refresh(row.thread_id, now);
+      ).map((row) => row.thread_id);
+      for (const id of new Set(interrupted)) {
+        const thread = this.threading.move(this.threading.get(id), "inbox", now);
+        this.threading.refresh(thread.id, now);
       }
       this.db.run(
         "UPDATE inbox_import_jobs SET status='failed',error='interrupted; run it again',updated_at=?,finished_at=? WHERE status='running'",
@@ -623,7 +627,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       ),
     );
   }
-  copyState(checks: RawChecks, mailbox: string, digest: string, expected?: string) {
+  copyState(
+    checks: RawChecks,
+    mailbox: string,
+    digest: string,
+    expected?: string,
+    checkAttachments = false,
+  ) {
     const box = this.one<{ id: bigint }>("SELECT id FROM inbox_mailboxes WHERE uuid=?", mailbox);
     if (!box) {
       return { kind: "mailbox_deleted", stored: true } as const;
@@ -633,12 +643,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     }
     const key = "sha256:" + digest;
     const row = this.one<{
+      id: bigint;
       uuid: string;
       source: string;
       raw_file: string | null;
       raw_file_sha256: string | null;
     }>(
-      `SELECT m.uuid,m.raw_file,m.raw_file_sha256,(SELECT source_key FROM inbox_replays WHERE message_id=m.id ORDER BY rowid LIMIT 1) source
+      `SELECT m.id,m.uuid,m.raw_file,m.raw_file_sha256,(SELECT source_key FROM inbox_replays WHERE message_id=m.id ORDER BY rowid LIMIT 1) source
        FROM inbox_replays r JOIN inbox_messages m ON m.id=r.message_id
        WHERE r.mailbox_id=? AND r.source_key IN (?,?) ORDER BY m.uuid=? DESC LIMIT 1`,
       box.id,
@@ -650,6 +661,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       return { kind: "missing", stored: false } as const;
     }
     const kind = row.source === key || row.source === "verdict:" + key ? "present" : "duplicate";
+    if (
+      checkAttachments &&
+      kind === "present" &&
+      this.parts(row.id).some((part) => !this.files.present(part.file))
+    ) {
+      return { kind, uuid: row.uuid, stored: false } as const;
+    }
     return {
       kind,
       uuid: row.uuid,
@@ -831,6 +849,17 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         return replay;
       }
       const box = this.box(meta.mailbox);
+      if (
+        meta.imported &&
+        this.one(
+          "SELECT 1 FROM inbox_deleted WHERE mailbox_id=? AND digest IN (?,?)",
+          box.id,
+          hash.slice("sha256:".length),
+          "identity:" + identity,
+        )
+      ) {
+        throw deletedImport;
+      }
       const now = this.clock.now();
       const received = meta.receivedAt ?? now;
       const date = Date.parse(mail.date);
@@ -956,7 +985,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         if (input.starred !== undefined) {
           this.db.run("UPDATE inbox_threads SET is_starred=? WHERE id=?", [input.starred, row.id]);
         }
-        if (input.read) {
+        if (input.read && input.seen) {
+          this.db.run(
+            `UPDATE inbox_messages SET is_read=1 WHERE thread_id=? AND is_read=0 AND EXISTS(
+  SELECT 1 FROM json_each(?) seen WHERE seen.value->>'uuid'=inbox_messages.uuid
+  AND seen.value->>'status'=inbox_messages.status AND seen.value->>'refused'=json_array_length(refused_json))`,
+            [row.id, JSON.stringify(input.seen)],
+          );
+        } else if (input.read) {
           this.db.run("UPDATE inbox_messages SET is_read=1 WHERE thread_id=? AND is_read=0", [
             row.id,
           ]);
@@ -974,11 +1010,15 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
   }
   private drop(id: bigint) {
     const names = this.filenames("thread_id", id);
+    const now = this.now();
     this.db.run(
       `INSERT OR IGNORE INTO inbox_deleted(mailbox_id,digest,deleted_at)
       SELECT r.mailbox_id,substr(r.source_key,-64),? FROM inbox_messages m
-      JOIN inbox_replays r ON r.message_id=m.id WHERE m.thread_id=? AND m.direction='inbound'`,
-      [this.now(), id],
+      JOIN inbox_replays r ON r.message_id=m.id WHERE m.thread_id=?
+      UNION ALL
+      SELECT mailbox_id,'identity:' || identity_key,? FROM inbox_messages
+      WHERE thread_id=? AND length(identity_key)=64`,
+      [now, id, now, id],
     );
     this.db.run("DELETE FROM inbox_threads WHERE id=?", [id]);
     return names;
@@ -1512,7 +1552,6 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       const order = ["sending", "unknown", "failed", "sent", "bounced"];
       const advance = order.indexOf(outcome.status) > order.indexOf(row.status);
       const status = advance ? outcome.status : row.status;
-      const bounce = advance && status === "bounced";
       const noted = ["sent", "bounced"].includes(row.status) ? row.status_detail : "";
       const detail = outcome.notes
         ? [...new Set([...noted.split("\n"), ...outcome.notes.map(plain)])]
@@ -1531,6 +1570,8 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         }
       }
       const refusals = JSON.stringify(recipients);
+      const firstRefusals = row.refused_json === "[]" && recipients.length > 0;
+      const trouble = status === "sent" ? firstRefusals : advance;
       const sesId = row.ses_id || messageId(outcome.sesId);
       const visible = row.sent_message_id
         ? row.rfc_message_id
@@ -1548,7 +1589,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
       }
       this.db.run(
         `UPDATE inbox_messages SET status=?,status_detail=?,refused_json=?,rfc_message_id=?,sent_message_id=?,ses_id=?,updated_at=?,is_read=? WHERE id=?`,
-        [status, detail, refusals, visible, local, sesId, now, bounce ? 0 : row.is_read, row.id],
+        [status, detail, refusals, visible, local, sesId, now, trouble ? 0 : row.is_read, row.id],
       );
       if (replaced) {
         this.db.run(
@@ -1558,7 +1599,7 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         );
       }
       let t = this.threading.get(row.thread_id);
-      if (bounce) {
+      if (trouble) {
         t = this.threading.move(t, "inbox", now);
       }
       if (replaced || sesId !== row.ses_id) {

@@ -13,6 +13,7 @@ import {
   unique,
   signIn,
 } from "../helpers.js";
+import { productTimer } from "../watch.js";
 
 const hostile = (kind) =>
   `<img src=x onerror="window.pwned='${kind}'"> "'\` {{ 7*7 }} x-on:click="window.pwned=1" ${unique(kind)}`;
@@ -61,7 +62,6 @@ async function subscriber(page, extra = {}) {
 test("test mode advances on the timeline, to the sink, leaving the definition alone", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
   await signIn(page);
   const tx = await template(page);
   const seq = await sequence(page, {
@@ -81,15 +81,15 @@ test("test mode advances on the timeline, to the sink, leaving the definition al
   const id = page.url().split("/").pop();
   await expect(page.getByTestId("test-badge")).toBeVisible();
   const timeline = page.getByTestId("timeline");
-  await expect(timeline).toContainText(/Step #\d+ \(Transactional\)/, { timeout: 30_000 });
+  await expect(timeline).toContainText(/Step #\d+ \(Transactional\)/);
   await expect(timeline).toContainText("Waiting for step 2");
   const [first] = await mailFor(person.email);
   expect(first.subject).toBe("[Test] Welcome");
 
   // A wait of three days is at most a minute; the page follows without a reload.
-  await expect(page.locator('[data-testid="timeline-entry"][data-type="ended"]')).toContainText(
-    "Completed",
-    { timeout: 120_000 },
+  const ended = page.locator('[data-testid="timeline-entry"][data-type="ended"]');
+  await productTimer("the test mode's minute and a tick", 75_000, () =>
+    expect(ended).toContainText("Completed"),
   );
   const mails = await mailFor(person.email, 2);
   expect(mails.map((m) => m.subject)).toEqual(["[Test] Welcome", "[Test] Welcome"]);
@@ -178,9 +178,13 @@ test("the editor saves what it shows, keeps what it hides and shows a refusal", 
   // A condition that is not JSON stops in the page; one the API refuses shows its message.
   const editor = page.locator(".step-card .cm-content").first();
   await editor.fill("{ not json");
+  // The check of what was typed comes later, and its message moves the button.
+  const check = page.getByTestId("condition-error").first();
+  await expect(check).toContainText("not valid JSON");
   await page.getByTestId("btn-save").click();
   await expect(page.getByTestId("error")).toContainText("not valid JSON");
   await editor.fill('{"attr": "plan", "op": "nope", "value": 1}');
+  await expect(check).toContainText("op");
   await page.getByTestId("btn-save").click();
   await expect(page.getByTestId("error")).toContainText("steps.0.condition");
 
@@ -219,6 +223,7 @@ test("live enrollments are named before a save, and a viewer without SQL is refu
   await logout(page);
   await login(page, user.username, "e2e-user-password", `/admin/sequences/${seq.id}`);
   await page.locator(".step-card .cm-content").first().fill('{"sql": "subscribers.id > 0"}');
+  await expect(page.getByTestId("condition-error")).toContainText("permission denied");
   await page.getByTestId("btn-save").click();
   await confirm(page);
   await expect(page.getByTestId("error")).toContainText("condition");
@@ -562,7 +567,7 @@ test("step aggregates are checked on save, kept as parsed JSON and refused with 
   await loaded;
   expect(await storedAggregates()).toEqual(valid);
   await page.reload();
-  await expect(async () => expect(await shown()).toEqual(valid)).toPass({ timeout: 15_000 });
+  await expect(async () => expect(await shown()).toEqual(valid)).toPass();
 
   // Malformed JSON is refused in the page, before anything is sent.
   await typed('{"items": {"event": ');
@@ -588,7 +593,6 @@ test("step aggregates are checked on save, kept as parsed JSON and refused with 
 test("the activity tab shows views and clicks from a real campaign and clears them", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   await signIn(page);
   // Per-subscriber activity is recorded only with individual tracking; put the setting back after.
   const settings = await api(page, "/api/settings");

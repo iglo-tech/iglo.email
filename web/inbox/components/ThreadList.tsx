@@ -31,7 +31,7 @@ import type { ProjectThread } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { Avatar } from "@/web/inbox/components/ThreadMessage";
-import { errorText } from "@/web/inbox/lib/api";
+import { errorText, hasStatus } from "@/web/inbox/lib/api";
 import { listDate, plural, rowNames } from "@/web/inbox/lib/format";
 import { settingsPath, threadPath, usePlace, VIEWS } from "@/web/inbox/lib/navigation";
 import type { ListRef } from "@/web/inbox/lib/navigation";
@@ -48,6 +48,8 @@ import {
 import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
 import { useCompose } from "@/web/inbox/state/compose";
 import { localDrafts } from "@/web/inbox/state/draft-copies";
+import { isFocusLost } from "@/web/inbox/state/focus";
+import { focusRow } from "@/web/inbox/state/shortcuts";
 import { uniqueRows, useTriage } from "@/web/inbox/state/triage";
 import { useUI } from "@/web/inbox/state/ui";
 
@@ -55,6 +57,7 @@ const problems = {
   failed: "Not sent",
   bounced: "Not delivered",
   unknown: "Maybe not sent",
+  refused: "Not sent to everyone",
 } as const;
 
 /** The other side of the conversation, for the avatar. */
@@ -90,7 +93,7 @@ function ThreadRow({
   const client = useQueryClient();
   const place = usePlace();
   const toggleSelected = useUI((state) => state.toggleSelected);
-  const hasSelection = useUI((state) => state.selected.size > 0);
+  const hasSelection = triage.selected.length > 0;
   const ref = { slug: row.project, uuid: row.uuid };
   const isUnread = row.unread_count > 0;
   const isDrafts = list.view === "drafts";
@@ -280,10 +283,10 @@ function SelectionBar({
   readonly rows: ReadonlyArray<ProjectThread>;
   readonly triage: ReturnType<typeof useTriage>;
 }) {
-  const { selected, clearSelected, toggleSelected } = useUI();
+  const { clearSelected, toggleSelected } = useUI();
   const [isAsking, setAsking] = useState(false);
-  const chosen = [...selected.values()];
-  const areAll = rows.length > 0 && rows.every((row) => selected.has(rowKey(row)));
+  const chosen = triage.selected;
+  const areAll = chosen.length === new Set(rows.map(rowKey)).size;
   const areOut = chosen.every((row) => row.folder === "spam" || row.folder === "trash");
   const isUnread = chosen.some((row) => row.unread_count > 0);
   return (
@@ -483,7 +486,7 @@ export function ThreadList({
   const threads = useThreads(list, summary.data?.projects);
   const triage = useTriage();
   const { thread, compose } = usePlace();
-  const { selected, clearSelected } = useUI();
+  const { ticked, clearSelected, returning, setReturning } = useUI();
   const rows = uniqueRows(threads.data?.pages.flatMap((page) => page.rows) ?? [], list.view);
   const failed = [...new Set(threads.data?.pages.flatMap((page) => page.failed))];
   const own = ownAddresses(projects.flatMap((project) => project.mailboxes));
@@ -492,6 +495,16 @@ export function ThreadList({
   const listId = JSON.stringify(list);
 
   useEffect(() => clearSelected, [listId, clearSelected]);
+
+  const isBack = returning !== null && rows.some((row) => rowKey(row) === returning);
+  useEffect(() => {
+    if (isBack) {
+      if (isFocusLost()) {
+        focusRow(returning);
+      }
+      setReturning(null);
+    }
+  }, [isBack, returning, setReturning]);
 
   const scroller = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -520,6 +533,10 @@ export function ThreadList({
   const isWaiting =
     threads.isPending && !loadError && (threads.fetchStatus !== "idle" || summary.isPending);
   const isOnlyProblem = rows.length === 0 && loadError;
+  const isUnknownProject =
+    isOnlyProblem &&
+    hasStatus(loadError, 404) &&
+    summary.data?.projects.every((project) => project.slug !== list.scope);
   const count = summary.data?.projects
     .filter((project) => !list.scope || project.slug === list.scope)
     .reduce((sum, project) => sum + project.unread, 0);
@@ -527,7 +544,7 @@ export function ThreadList({
   return (
     <section aria-label={title} className="flex h-full min-h-0 flex-col bg-kumo-base">
       <div className="flex h-13 shrink-0 items-center gap-1 border-b border-kumo-line px-2 md:px-3">
-        {selected.size > 0 ? (
+        {triage.selected.length > 0 ? (
           <SelectionBar rows={rows} triage={triage} />
         ) : (
           <>
@@ -539,7 +556,11 @@ export function ThreadList({
               onCheckedChange={() => useUI.getState().toggleSelected(rows, true)}
             />
             <div className="min-w-0 flex-1 max-md:px-2">
-              <h1 className="flex min-w-0 items-baseline gap-2 text-base font-semibold text-kumo-default">
+              <h1
+                data-list-title
+                tabIndex={-1}
+                className="flex min-w-0 items-baseline gap-2 text-base font-semibold text-kumo-default outline-none"
+              >
                 <span className="shrink-0">{title}</span>
                 <span className="truncate text-sm font-normal text-kumo-subtle">{place}</span>
               </h1>
@@ -601,11 +622,24 @@ export function ThreadList({
                     ? compose?.uuid === row.draft_uuid
                     : thread?.uuid === row.uuid && thread.slug === row.project
                 }
-                isSelected={selected.has(rowKey(row))}
+                isSelected={ticked.has(rowKey(row))}
                 triage={triage}
               />
             ))}
           </ul>
+        ) : isUnknownProject ? (
+          <div role="alert" className="flex flex-col items-center gap-2 px-6 py-20 text-center">
+            <p className="font-semibold text-kumo-default">There is no such project</p>
+            <p className="max-w-xs text-sm text-kumo-subtle">
+              It was removed, or the address is wrong.
+            </p>
+            <Link
+              to="/"
+              className="mt-2 inline-flex h-9 items-center rounded-md bg-kumo-brand px-4 text-sm font-medium text-white no-underline max-md:h-11"
+            >
+              Show all projects
+            </Link>
+          </div>
         ) : isOnlyProblem ? (
           <div role="alert" className="flex flex-col items-center gap-2 px-6 py-20 text-center">
             <p className="font-semibold text-kumo-default">Your mail didn't load</p>

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { copyFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
@@ -13,8 +13,12 @@ import {
   unrouted,
   shuffle,
 } from "@/test/intake/fixture";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { createProject, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
+
+// What hangs or spins is ended by the fixture's watch.
+setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const kept = "/api/instance/inbox/kept";
@@ -24,7 +28,7 @@ beforeEach(async () => {
   f = await fixture(false);
   await f.set("s3_keep_days", 30);
 });
-afterEach(() => f.close());
+afterEach(() => f?.close());
 
 function copies(slug: string) {
   const store = f.project(slug);
@@ -67,94 +71,90 @@ for (const [index, change] of changes.entries()) {
   if (change === "delete project" && order.indexOf("change") < order.indexOf("restore instance")) {
     order.reverse();
   }
-  test(
-    "intake safety seed " + seed + " — " + change + " — " + order.join(", "),
-    async () => {
-      const alias = "alias@example.com";
-      const recipient =
-        change === "move alias"
-          ? "alias+tag@example.com"
-          : change.startsWith("new")
-            ? unknown
-            : other;
-      const raw = message("notice").replace(team, recipient);
-      const root = f.live.dataDir;
-      const before = join(root, "instance-before");
-      await f.set("enabled", true);
-      const db = f.instanceDb();
-      db.run("VACUUM INTO ?", [before]);
-      db.close();
-      if (!change.startsWith("new")) {
-        f.s3.put("notice", raw);
-        expect(await f.notify("notice", [recipient])).toBe(200);
-        await f.wait(async () => (await keptCount()) === 1);
-        expect(copies("alpha")).toBe(1);
-      }
-      f.s3.errors.set(remove, "AccessDenied");
-      f.clock.advance(minute);
-      for (const action of order) {
-        if (action === "change") {
-          if (change === "delete project") {
-            expect((await deleteProject(f.live, "alpha")).status).toBe(200);
+  test("intake safety seed " + seed + " — " + change + " — " + order.join(", "), async () => {
+    const alias = "alias@example.com";
+    const recipient =
+      change === "move alias"
+        ? "alias+tag@example.com"
+        : change.startsWith("new")
+          ? unknown
+          : other;
+    const raw = message("notice").replace(team, recipient);
+    const root = f.live.dataDir;
+    const before = join(root, "instance-before");
+    await f.set("enabled", true);
+    const db = f.instanceDb();
+    db.run("VACUUM INTO ?", [before]);
+    db.close();
+    if (!change.startsWith("new")) {
+      f.s3.put("notice", raw);
+      expect(await f.notify("notice", [recipient])).toBe(200);
+      await f.wait(async () => (await keptCount()) === 1);
+      expect(copies("alpha")).toBe(1);
+    }
+    f.s3.errors.set(remove, "AccessDenied");
+    f.clock.advance(minute);
+    for (const action of order) {
+      if (action === "change") {
+        if (change === "delete project") {
+          expect((await deleteProject(f.live, "alpha")).status).toBe(200);
+        } else {
+          if (change === "move alias") {
+            await save("PUT", await box("alpha"), { aliases: [] });
+            await save("PUT", await box("main"), {
+              aliases: [{ address: alias, display_name: "Alias" }],
+            });
+          } else if (change === "new catch-all") {
+            await save("POST", boxes("main"), {
+              address: "receiving@example.org",
+              catch_all_domain: "example.org",
+            });
+          } else if (change === "new address") {
+            await save("POST", boxes("main"), { address: recipient });
           } else {
-            if (change === "move alias") {
-              await save("PUT", await box("alpha"), { aliases: [] });
-              await save("PUT", await box("main"), {
-                aliases: [{ address: alias, display_name: "Alias" }],
-              });
-            } else if (change === "new catch-all") {
-              await save("POST", boxes("main"), {
-                address: "receiving@example.org",
-                catch_all_domain: "example.org",
-              });
-            } else if (change === "new address") {
+            expect(
+              (await f.call("DELETE", (await box("alpha")) + "?delete_mail=true")).status,
+            ).toBe(204);
+            if (change === "recreate mailbox") {
               await save("POST", boxes("main"), { address: recipient });
-            } else {
-              expect(
-                (await f.call("DELETE", (await box("alpha")) + "?delete_mail=true")).status,
-              ).toBe(204);
-              if (change === "recreate mailbox") {
-                await save("POST", boxes("main"), { address: recipient });
-              }
             }
           }
-        } else if (action === "restore instance") {
-          await f.restart(() => copyFileSync(before, join(root, INSTANCE_DATABASE)));
-        } else if (action === "restart") {
-          await f.restart();
-        } else if (action === "expiry") {
-          await f.set("s3_keep_days", 0);
-        } else {
-          f.clock.advance(6 * minute);
         }
-        expect(copies("main")).toBe(0);
+      } else if (action === "restore instance") {
+        await f.restart(() => copyFileSync(before, join(root, INSTANCE_DATABASE)));
+      } else if (action === "restart") {
+        await f.restart();
+      } else if (action === "expiry") {
+        await f.set("s3_keep_days", 0);
+      } else {
+        f.clock.advance(6 * minute);
       }
-      if (change.startsWith("new")) {
-        f.s3.put("notice", raw, 80);
-      }
-      f.s3.errors.clear();
-      f.s3.calls.length = 0;
-      f.clock.advance(80 * minute);
-      await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("notice"));
-      const [row] = await f.list();
-      expect(row).toMatchObject({
-        recipients: [recipient],
-        reason: expect.stringContaining("ownership changed"),
-      });
-      await f.restart();
-      await f.set("s3_keep_days", 0);
-      f.clock.advance(80 * minute);
-      expect(await f.list()).toEqual([row!]);
       expect(copies("main")).toBe(0);
-      expect(f.s3.calls).not.toContain(remove);
-      const discard = seed % 2 === 0;
-      const response = await f.call(discard ? "DELETE" : "POST", unrouted + "/" + row!.id);
-      expect(response.status).toBe(discard ? 204 : 200);
-      await f.wait(() => !f.s3.has("notice"));
-      expect(copies("main")).toBe(discard ? 0 : 1);
-    },
-    30_000,
-  );
+    }
+    if (change.startsWith("new")) {
+      f.s3.put("notice", raw, 80);
+    }
+    f.s3.errors.clear();
+    f.s3.calls.length = 0;
+    f.clock.advance(80 * minute);
+    await f.wait(async () => (await f.list()).length === 1 || !f.s3.has("notice"));
+    const [row] = await f.list();
+    expect(row).toMatchObject({
+      recipients: [recipient],
+      reason: expect.stringContaining("ownership may have changed"),
+    });
+    await f.restart();
+    await f.set("s3_keep_days", 0);
+    f.clock.advance(80 * minute);
+    expect(await f.list()).toEqual([row!]);
+    expect(copies("main")).toBe(0);
+    expect(f.s3.calls).not.toContain(remove);
+    const discard = seed % 2 === 0;
+    const response = await f.call(discard ? "DELETE" : "POST", unrouted + "/" + row!.id);
+    expect(response.status).toBe(discard ? 204 : 200);
+    await f.wait(() => !f.s3.has("notice"));
+    expect(copies("main")).toBe(discard ? 0 : 1);
+  });
 }
 
 test("a display name edit keeps ownership, adding a missing address to an existing unrouted row still delivers", async () => {
@@ -219,7 +219,7 @@ for (const [index, owner] of ["exact", "exact and trace", "tagged base", "catch-
       const [row] = await f.list();
       expect(row).toMatchObject({
         recipients: [recipient],
-        reason: expect.stringContaining("ownership changed"),
+        reason: expect.stringContaining("ownership may have changed"),
       });
       const path = unrouted + "/" + row!.id;
       for (const action of order) {
@@ -248,7 +248,6 @@ for (const [index, owner] of ["exact", "exact and trace", "tagged base", "catch-
       await f.wait(() => !f.s3.has("notice"));
       expect(copies("main")).toBe(1);
     },
-    30_000,
   );
 }
 
@@ -286,7 +285,7 @@ for (const repair of [false, true]) {
       );
       await f.set("s3_keep_days", 0);
       await f.restart();
-      expect((await f.list())[0]?.reason).toContain("ownership changed");
+      expect((await f.list())[0]?.reason).toContain("ownership may have changed");
       expect(f.s3.calls).not.toContain(remove);
     },
   );
@@ -310,6 +309,44 @@ test("project deletion preserves a release that predates the original", async ()
   expect(copies("main")).toBe(1);
 });
 
+for (const delay of [2000, 18 * 60 * minute]) {
+  for (const first of ["sweep", "notice"]) {
+    test(`a signed Bcc moved before S3 wrote the original (${delay} ms delay, ${first} first)`, async () => {
+      const alias = "alias@example.com";
+      await f.set("enabled", true);
+      const timestamp = f.clock.now().toISOString();
+      const signed = delay === 2000 ? { timestamp } : { mailTimestamp: timestamp };
+      f.clock.advance(1000);
+      await save("PUT", await box("alpha"), { aliases: [] });
+      await save("POST", boxes("main"), { address: alias });
+      await f.set("enabled", false);
+      f.clock.advance(delay - 1000);
+      f.s3.put("notice", message("notice").replace(team, other));
+      if (first === "sweep") {
+        f.clock.advance(76 * minute);
+      }
+      await f.set("enabled", true);
+      if (first === "sweep") {
+        await f.wait(async () => (await keptCount()) === 1);
+        expect(copies("alpha")).toBe(1);
+      }
+      expect(await f.notify("notice", [other, alias], signed)).toBe(200);
+      await f.wait(async () => (await f.list()).length === 1 || copies("main") !== 0);
+      expect((await f.list())[0]).toMatchObject({
+        recipients: [alias],
+        received_at: timestamp,
+        reason: expect.stringContaining("ownership may have changed"),
+      });
+      expect(copies("main")).toBe(0);
+      expect(copies("alpha")).toBe(1);
+      expect(await f.notify("notice", [other, alias], signed)).toBe(200);
+      await f.restart();
+      expect((await f.list())[0]?.received_at).toBe(timestamp);
+      expect(copies("main")).toBe(0);
+    });
+  }
+}
+
 test("late signed Bcc after a sweep still checks who owned the address at receipt", async () => {
   await f.set("enabled", true);
   const old = await box("alpha");
@@ -326,7 +363,7 @@ test("late signed Bcc after a sweep still checks who owned the address at receip
   await f.wait(async () => (await f.list()).length === 1 || copies("main") > 1);
   expect((await f.list())[0]).toMatchObject({
     recipients: [unknown],
-    reason: expect.stringContaining("ownership changed"),
+    reason: expect.stringContaining("ownership may have changed"),
   });
   expect(copies("main")).toBe(1);
   await f.set("s3_keep_days", 0);
@@ -385,7 +422,7 @@ for (const rollback of [true, false]) {
       expect(f.s3.has("notice")).toBe(true);
       expect(f.s3.calls).not.toContain(remove);
       expect(row?.recipients).toEqual([unknown]);
-      expect(row?.reason).toContain("ownership changed");
+      expect(row?.reason).toContain("ownership may have changed");
       expect(row?.reason).toContain("repair failed");
       expect(row?.reason).toContain("main");
       expect(logs).toContain("SES notice repair failed");
@@ -408,6 +445,5 @@ for (const rollback of [true, false]) {
         restored.db.close();
       }
     },
-    30_000,
   );
 }

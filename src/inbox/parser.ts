@@ -6,7 +6,7 @@ import { MAX_RAW, parseMime, failedMail } from "@/inbox/mime";
 import type { ParsedMail } from "@/inbox/mime";
 
 export const parserArgument = "__inbox-parse";
-const MAX_RSS_KIB = 512 * 1024;
+const MAX_MEMORY_KIB = 512 * 1024;
 /** The decoded files of the largest message, and its words in two bytes a character. */
 const MAX_OUTPUT = 128 * 1024 * 1024;
 
@@ -46,7 +46,7 @@ export async function parseInChild(
   const bytes = await runChild(command, raw, {
     clock,
     deadlineMs: 15_000,
-    maxRssKiB: MAX_RSS_KIB,
+    maxMemoryKiB: MAX_MEMORY_KIB,
     maxOutput: MAX_OUTPUT,
   });
   if (bytes?.length) {

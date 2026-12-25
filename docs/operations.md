@@ -217,7 +217,7 @@ Settings come in two kinds ([14-projects](design/14-projects.md) section 4, D154
 
 - **Instance settings** describe the server and the sending account: SMTP servers and DKIM,
   `messaging.max_send_rate`, the SES API keys (`ses.api_region`, `ses.api_access_key_id`,
-  `ses.api_secret_access_key`), bounce processing and its providers, `security.trusted_proxies`,
+  `ses.api_secret_access_key`), bounce processing and its providers, receiving mail (`inbox.*`), `security.trusted_proxies`,
   `security.session_duration`, `webhooks.block_private_addresses`, maintenance, slow-query caching,
   the media provider and the admin appearance. They are stored once, in `instance.db`, and every project uses them. Only the instance
   admin changes them: the instance Settings page at `<root URL>/admin/instance/settings`, or
@@ -227,6 +227,11 @@ Settings come in two kinds ([14-projects](design/14-projects.md) section 4, D154
   public rate limits, uploads and the public appearance. They are in the project's database:
   Settings in the project's admin, or `GET`/`PUT /api/settings` on its host with its API users.
   Naming an instance key there is a `400` that names it.
+
+<a id="sending-settings-back"></a>**Sending settings back that you have read:** both APIs show a stored secret as `•••`. Sent back like that, or **empty**, it is
+kept ([Secrets in the settings](#secrets-in-the-settings)). An SMTP server also needs
+its `uuid`, or its password is not kept, and an external source's password is kept only with the same URL and identity. To change one setting, write only that key
+(`PUT /api/instance/settings/<key>` or `PUT /api/settings/<key>`).
 
 listmonk's per-campaign pacing keys (`app.concurrency`, `app.message_rate`, `app.batch_size` and the
 `app.message_sliding_window*` keys) do not exist: the instance's send queue paces every message
@@ -289,7 +294,7 @@ only while the host, port, username, auth protocol and TLS settings are the save
 answers `400` and asks for the password. A project's `POST /api/settings/smtp/test` does not read the
 instance's password: it refuses a mask and tests an empty password as it is.
 
-Up to v2.5.2, a client that read the settings and saved them back stored the mask as the secret, and
+Before this rule (D210), a client that read the settings and saved them back stored the mask as the secret, and
 every later login with it failed. The original is gone, so enter such a secret again after the upgrade.
 
 ## Data directory
@@ -670,7 +675,7 @@ changed. Where the steps below say PocketBase, read your backend.
 
 **0. Turn the module on.** External sources are a module the instance turns on or off
 (`sources.enabled`, D188): on the instance Settings page under Security, "External sources", or the
-instance's `PUT /api/instance/settings`. A new instance starts with it off; an upgrade from a release
+instance's `PUT /api/instance/settings/sources.enabled` with the body `true`. A new instance starts with it off; an upgrade from a release
 before 2.3.0 turns it on when a project already names a source URL, so a running source keeps
 working. While it is off no project reads a source: there is no stream, catch-up or retry loop, the
 project Settings page has no Source tab, `source.*` keys are absent from `GET /api/settings` and a
@@ -754,7 +759,7 @@ for a user who came back under a new address, send the address they had when the
 one removes nothing (`{"removed": 0}`).
 
 **6. Settings.** On the project's Settings page, "Source" tab (or the `source.*` keys of
-`PUT /api/settings`): the connector (`source.connector`: `pocketbase` or `iglo.base`; none means no source), the URL (a direct internal URL is best, because a proxy that cuts quiet
+`PUT /api/settings`, [with every secret you don't change empty](#sending-settings-back)): the connector (`source.connector`: `pocketbase` or `iglo.base`; none means no source), the URL (a direct internal URL is best, because a proxy that cuts quiet
 streams makes the stream reconnect more often; it must use a host name, not an IP address, because
 `sources.private_hosts` takes only host names: use `http://localhost:8090`, not
 `http://127.0.0.1:8090`), the auth collection, identity and password, the
@@ -921,7 +926,9 @@ pages each step follows are listed under [References](#references); they were ch
    message's SPF check does not align with your From address. Wait until the MAIL FROM status is
    Success. SES keeps checking for up to 72 hours; if it shows Failed, fix the records and set the
    domain again.
-3. **Publish DMARC.** Add a TXT record `_dmarc.example.com` with
+3. **Publish DMARC, unless there is a record already.** Run `dig +short TXT _dmarc.example.com` first. If it prints a
+   record, keep that one and add none, also if the SES console offers you one: with two, receivers ignore both, and
+   your present policy is gone. If it prints nothing, add one TXT record `_dmarc.example.com` with
    `v=DMARC1; p=none; rua=mailto:dmarc-reports@example.com`, using a mailbox you read. DMARC passes
    when SPF or DKIM passes and aligns with the From domain, and with steps 1 and 2 both align. Start
    with `p=none`, read the aggregate reports for several weeks, then move to `p=quarantine` and
@@ -936,11 +943,34 @@ pages each step follows are listed under [References](#references); they were ch
    placeholder for a new install in `src/settings/defaults.ts`) to an address on the verified
    domain, and use that domain for
    campaign From addresses too, because SES refuses mail from any other address.
+
+   **For a printer, a website form or another program,** create separate credentials the same way, one
+   IAM user each. The SES console puts the new user in a group that may send from **every** verified
+   identity in the account. Before you enter the credentials anywhere, open that user in IAM, remove it
+   from the group (leave the group itself alone: iglo.email's user may be in it) and give the user this
+   inline policy, with your region, account ID, domain and the device's one From address:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": "ses:SendRawEmail",
+         "Resource": "arn:aws:ses:eu-west-1:123456789012:identity/example.com",
+         "Condition": { "StringEquals": { "ses:FromAddress": "scanner@example.com" } }
+       }
+     ]
+   }
+   ```
+
+   Check that the user has no other policy or group, then send a test from the device. To take the
+   access away, delete the IAM user.
 5. **Send through a configuration set (optional).** A configuration set carries the bounce,
    complaint and other event destinations for mail sent through SES. To assign one, add
    `X-SES-CONFIGURATION-SET: <name>` to the SMTP server's custom headers on the instance Settings
-   page under SMTP, or via `/api/instance/settings` as `[{"X-SES-CONFIGURATION-SET": "<name>"}]`
-   under `smtp[].email_headers`. The header goes
+   page under SMTP, or via `PUT /api/instance/settings/smtp` as `[{"X-SES-CONFIGURATION-SET": "<name>"}]`
+   under each server's `email_headers` ([send its password back empty](#sending-settings-back)). The header goes
    with every message sent through that server.
 
    **Engagement tracking adds a third party's tracking.** When Virtual Deliverability Manager
@@ -1011,52 +1041,21 @@ pages each step follows are listed under [References](#references); they were ch
 is not needed with SES Easy DKIM (step 1). SES already signs every message for the verified domain,
 so a key here only adds a second signature from the same domain. Do not set both. To sign here, add
 `dkim` to a server. The admin UI keeps it but does not show it, so this goes through the instance
-settings API, with the `instance` session of [Settings](#settings-instance-and-project). A masked
-password or key sent back unchanged [is kept](#secrets-in-the-settings). The key script below is for anyone who needs it.
-
-The private key passes through two files. Keep them in a private directory, created under a
-restrictive umask before either exists, and removed even if a command fails. Run this in a
-subshell so the umask and trap end with it:
-
-```sh
-(
-umask 077
-staging="$(mktemp -d)"
-trap 'rm -rf "$staging"' EXIT
-set -e
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$staging/dkim.pem"
-openssl pkey -in "$staging/dkim.pem" -pubout -outform DER | openssl base64 -A
-echo
-instance "$BASE/api/instance/settings" -o "$staging/settings.json"
-python3 - "$staging/settings.json" "$staging/dkim.pem" example.com mail <<'PY'
-import json, sys
-path, key, domain, selector = sys.argv[1:]
-settings = json.load(open(path))["data"]
-settings["smtp"][0]["dkim"] = {
-    "domain_name": domain,
-    "key_selector": selector,
-    "private_key": open(key).read(),
-}
-json.dump(settings, open(path, "w"))
-PY
-instance -X PUT -d @"$staging/settings.json" "$BASE/api/instance/settings"
-)
-```
-
-It prints the public key for the DNS record
-`mail._domainkey.example.com TXT "v=DKIM1; k=rsa; p=<key>"`. The trap removes the staging directory
-on success and on failure: the key now lives in the database. Exposing `$API` on a command line
-leaves it in `ps`, so use a file or netrc in a real environment.
+settings API, with the `instance` session of [Settings](#settings-instance-and-project). Write the
+whole list of servers with `PUT /api/instance/settings/smtp`, each with its `uuid`. A password or DKIM key sent back masked or empty
+[is kept](#secrets-in-the-settings).
 
 ### References
 
-AWS documentation, checked 2026-11-08 (the last two entries checked 2026-11-13):
+AWS documentation, checked 2026-11-08 (the last two entries checked 2026-11-13, the one on limiting who may send
+2026-12-23):
 
 - Easy DKIM: <https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dkim-easy.html>
 - Verifying identities and the three CNAME records: <https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html>
 - Custom MAIL FROM domain: <https://docs.aws.amazon.com/ses/latest/dg/mail-from.html>
 - SPF: <https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-spf.html>
 - DMARC: <https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dmarc.html>
+- Limiting who may send from which address: <https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html>
 - SMTP credentials: <https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html>
 - SMTP endpoints (the `email-smtp.<region>` hosts): <https://docs.aws.amazon.com/general/latest/gr/ses.html>
 - SMTP ports and TLS: <https://docs.aws.amazon.com/ses/latest/dg/smtp-connect.html>
@@ -1074,7 +1073,8 @@ rate in force ([14-projects](design/14-projects.md) section 7, D155, D159, D161)
 who starts next; each project's queued mail and campaign progress stay in its own database.
 
 - **Order.** Transactional mail (receipts, password resets, opt-in mail, test sends) starts first
-  and never waits behind marketing work beyond about 2 seconds. Then marketing mail (marketing
+  and waits at most about 2 seconds for marketing work to start. With a slow mail server it can then still
+  [wait for a free connection](#messages-that-wait-too-long-for-a-connection), and fail. Then marketing mail (marketing
   sequence steps and marketing `POST /api/tx`), then campaigns. Within marketing, and within
   campaigns, projects take turns, so one project's large campaign does not hold back another's.
 - **Bounded loss.** Marketing and campaign work takes a message from its queue only for a start
@@ -1121,6 +1121,63 @@ the guard is holding with the line it holds at, and the forecast for the 24 hour
 rendered when opened; reload it for newer values. A sending-enabled `false` from AWS is shown there
 only: SES then refuses mail itself.
 
+### Messages that wait too long for a connection
+
+A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server. A campaign
+message that is still waiting then ends as `failed`. **It never reached the mail server and is not sent again.** A message
+whose 60 seconds run out while it is being sent ends as `unknown`. **It also ends everything else at that SMTP server at once,**
+even with time left: messages being sent on the other connections as `unknown`, and waiting ones as `failed`.
+
+A mail server that goes completely silent is cut after 30 seconds. That ends only the message on that connection, as `unknown`; the
+next one goes out over a new connection.
+
+**When it happens:** the mail server is slow, and the send rate is high or there are few connections. Measured with 150 readers and
+a server that took 1.5 seconds per message: at 100 a second over 2 connections, 128 were sent, 20 failed and 2 ended
+unknown. At the default 14 a second over 10 connections all 150 were sent.
+
+Estimate it with *2 × send rate ÷ connections × seconds per message*. Above 60, messages fail. These limits are calculated, not measured,
+for one project sending alone; projects that send at the same time share the connections and reach them sooner:
+
+| Send rate | Connections | Fails from about |
+|---|---|---|
+| 14 a second (default) | 10 (default) | 21 seconds per message |
+| 50 a second | 10 | 6 seconds per message |
+| No limit (`0`; then 200 messages count instead of 2 × rate) | 10 | 3 seconds per message |
+
+**To avoid it,** in the instance settings raise **Max. connections** of the SMTP server, as far as your mail server allows, or lower
+**Maximum send rate** under Performance.
+
+**To find them.** The campaign ends as "finished" all the same (or pauses, after 1,000 errors with the default `app.max_send_errors`),
+and no admin page lists the readers. Signs of it:
+
+- On the Campaigns page the finished campaign shows less than 100% sent. `GET /api/campaigns/<id>` has both numbers, `sent` and `to_send`.
+  Skipped readers, for example someone who unsubscribed meanwhile, are missing from `sent` too: `GET /api/campaigns/<id>/skipped` lists them.
+- The project's Logs page has a line `error sending campaign message` for each, without the reader.
+- stderr has the reader's number: `[main] error sending message in campaign News: subscriber 12: proven-not-accepted at local`.
+  `ambiguous at …` is an `unknown` one, which may have been delivered.
+
+The database has them all. On the server, as the user that runs iglo.email, with the `sqlite3` tool (not part of iglo.email) and your own data directory,
+this shows who didn't get campaign 7 of the project `main` because its message ended as `failed`:
+
+```sh
+sqlite3 -readonly /var/lib/iglo.email/projects/main/iglo-email.db "
+SELECT s.email FROM campaign_deliveries d
+JOIN subscribers s ON s.id = d.subscriber_id
+WHERE d.campaign_id = 7 AND d.status = 'failed';"
+```
+
+`failed` also covers messages that the mail server refused or that could not be built; stderr tells them apart.
+
+**Use this list only to see what happened. Don't build a new list from it and send again.** The query doesn't check consent: someone on it may have
+unsubscribed since, or never have confirmed. For now there is no safe way to send the campaign to only these readers.
+
+Transactional and sequence mail that waits too long ends as `failed` too, but you find it on the project's **Send log** page (`/admin/sends`) with
+the status "failed". `POST /api/sends/<id>/resend` sends one again within 30 days.
+
+An email written in the inbox can end the same way. The list of conversations says "Not sent", or "Maybe not sent" for an `unknown` one, which
+may have been delivered. Inside, [the message says what to do](#messages-and-what-to-do). The conversation comes to the Inbox as unread, so you see it also after closing the app. If only some recipients were
+refused, it says "Not sent to everyone". There is no push notification for these. For a message that only waited, the reason shown is "The mail server could not be reached.", although the server was only too slow.
+
 ## Amazon SES bounces
 
 Sending through SES is ordinary SMTP (see [Sending with Amazon SES](#sending-with-amazon-ses)). SES
@@ -1134,9 +1191,34 @@ and bounce provider (D89).
 2. **Send feedback to it.** In SES > Identities > your domain, open the Notifications tab and choose
    Edit under Feedback notifications. Set the Bounce and Complaint feedback to the topic, and tick
    "Include original email headers" under each so a bounce can be matched to the campaign (without
-   them it is matched by address). With a configuration
+   them it is matched by address, and only while the instance has had a single project that never started sending 1:1 mail). With a configuration
    set, add an event destination to the topic instead; to fill the deliverability statistics, give
    it every event type but Open and Click ([SES events and deliverability](#ses-events-and-deliverability)).
+
+   **Another domain on the same topic.** This setting belongs to one identity, so a domain you add later needs it as
+   well, unless **every** SMTP server that sends for it names a configuration set that reports bounces and complaints to your topic, and
+   nothing you send [brings its own](#ses-events-and-deliverability). **Look at the
+   identity's Notifications tab first, and do not replace another app's topic.**
+
+   - **It names no topic.** Look at the access policy of your topic. If the statement for `ses.amazonaws.com` has no
+     `AWS:SourceArn`, change nothing in it. If it has one, make it a list that keeps every present value and adds the
+     new identity, and leave the rest as it is:
+
+     ```json
+     {
+       "AWS:SourceArn": [
+         "arn:aws:ses:eu-west-1:123456789012:identity/news.example.com",
+         "arn:aws:ses:eu-west-1:123456789012:identity/example.com"
+       ]
+     }
+     ```
+
+     Then set the Bounce and Complaint feedback of the identity to your topic, with the original headers.
+   - **It names another app's topic.** Leave it as it is: **this guide has no way to have both.** Mail from this domain
+     goes out as usual, but iglo.email does not learn about its bounces and complaints. The app then never says that an
+     answer bounced, and the address is not held back next time. Only the other app gets those reports. Do not add a
+     configuration set to the SMTP server for this: it would apply to the mail of other domains and projects too, and
+     could count their bounces twice.
 3. **Turn it on** on the instance Settings page under Bounces (bounce processing, webhooks, the
    Amazon SES switch, and the allowed topic ARNs), or with the `instance` session of
    [Settings](#settings-instance-and-project). The bounce actions stay each project's, under its
@@ -1173,8 +1255,8 @@ once; a repeated message is recorded once.
 
 **One topic for the whole account.** The topic, its subscription and the allowed ARNs belong to the
 instance, and every project's bounces arrive through them: do not create a topic per project. With
-one project, every notice goes to it, matched by its recipient address when its Message-ID names
-nothing. Once the instance has served a second project, even if it was deleted since, the rules for
+one project that has never started sending 1:1 mail, every notice goes to it, matched by its recipient address when its Message-ID names
+nothing. Once a project has started its first 1:1 send, even one that failed, or the instance has served a second project, even if it was deleted since, the rules for
 several projects apply for good (deleting the only project and creating another counts too), so a late bounce of a deleted project's mail never acts on the
 subscriber of the same address in a project that is left. With several, a notice goes to the one
 project whose own sends, campaign deliveries or test sends the IDs in its Message-ID name. The Message-ID's domain
@@ -1218,12 +1300,16 @@ statistics through the API and MCP (`/api/deliverability/*`, the `bounces:get` p
 Bounces and complaints are still recorded and acted on as in [Amazon SES bounces](#amazon-ses-bounces).
 
 **What to set up in AWS** (one time, in the identity's region; this changes the AWS account, so the
-owner does it):
+owner does it). **These steps are for an instance whose sending domains all report to iglo.email's own topic, or to
+none.** Keep the order: the identity's own feedback goes off last, and only if you are sure.
 
 1. **The topic and the endpoint** of [Amazon SES bounces](#amazon-ses-bounces), steps 1, 3 and 4.
    The same topic and subscription carry every event type; do not create a second one.
 2. **A configuration set** (SES > Configuration sets > Create set), for example `iglo-email`.
-3. **An event destination** on it (Event destinations > Add destination): destination type Amazon
+3. **Let the set publish to the topic.** Look at the topic's access policy. If the statement for `ses.amazonaws.com` has an
+   `AWS:SourceArn`, add the set to it, for example `arn:aws:ses:eu-west-1:123456789012:configuration-set/iglo-email`, and keep every
+   present value: the identities still need theirs. Without an `AWS:SourceArn`, change nothing.
+4. **An event destination** on the set (Event destinations > Add destination): destination type Amazon
    SNS, the topic of step 1, and the event types Sends, Deliveries, Hard bounces, Complaints,
    Rejects, Delivery delays, Rendering failures and Subscriptions. **Leave Opens and Clicks off**:
    they turn on SES's own link rewriting and pixel ([step 5 of Sending with Amazon SES](#sending-with-amazon-ses)),
@@ -1238,16 +1324,33 @@ owner does it):
        "SnsDestination":{"TopicArn":"arn:aws:sns:eu-west-1:123456789012:ses-bounces"}}'
    ```
 
-4. **Send through it**: add `X-SES-CONFIGURATION-SET: iglo-email` to the SMTP server's custom
-   headers ([Sending with Amazon SES](#sending-with-amazon-ses), step 5). Mail sent without the
-   header produces only the identity's bounce and complaint notifications.
-5. **Turn off the identity's own feedback notifications** (Identities > your domain > Notifications)
-   once the event destination carries bounces and complaints. Otherwise SES sends each bounce and
-   complaint twice, as two SNS messages, and Bounces records it twice, which reaches a subscriber's
-   bounce threshold sooner. The deliverability statistics count a message's bounce once either way.
-6. **Check it**: send to `success@simulator.amazonses.com` and `bounce@simulator.amazonses.com`,
-   then `GET /api/deliverability/messages`: each message shows `sent`, then `delivered` or
-   `bounced`, and `GET /api/deliverability/ingestion` shows the time of the last event.
+5. **Send through it**: add `X-SES-CONFIGURATION-SET: iglo-email` to the custom headers of **every** SMTP server that sends for
+   these domains in this region ([Sending with Amazon SES](#sending-with-amazon-ses), step 5). Mail sent without the
+   header produces only the identity's bounce and complaint notifications. A campaign or a `POST /api/tx` request that brings its own
+   `X-SES-CONFIGURATION-SET` header uses that set instead.
+6. **Check it**, through each of these servers. If the identity's own feedback reports to iglo.email too, first make sure that "Include original
+   email headers" is on for it. Then send to `success@simulator.amazonses.com`, `bounce@simulator.amazonses.com` and
+   `complaint@simulator.amazonses.com` with `POST /api/tx` and `"subscriber_mode": "external"`. That keeps the test apart from any subscriber with
+   that address, for whom Bounces stops adding rows at the count set in the project's bounce actions, by default after one.
+   - **Success:** find the message in `GET /api/deliverability/messages` and open `GET /api/deliverability/messages/<id>`. Its events must include
+     both `Send` and `Delivery`.
+   - **Bounce and complaint:** count the new rows that each message adds in **Bounces**. Give a second report a few minutes to arrive.
+
+     | What reports to iglo.email | Right result for each of the two |
+     |---|---|
+     | Only the configuration set | One new row. There is no identity feedback to turn off, so step 7 is not for you |
+     | The set and the identity's own feedback, with original headers | Two new rows. With only one, a report is missing: leave step 7 out |
+
+   For another test use a new label, such as `bounce+2@simulator.amazonses.com`, because an address that bounced may be held back. If you can't
+   tell which server a test went through, it doesn't count for that server.
+7. **Turn off the identity's own feedback notifications** (Identities > your domain > Notifications) only when all of this is true:
+   - Step 6 passed through every SMTP server that sends for this identity in this region, and each has the header.
+   - No campaign and no program that calls `POST /api/tx` sets its own `X-SES-CONFIGURATION-SET` header.
+   - Nothing outside iglo.email relies on these notifications.
+
+   **If you are not sure, leave them on.** While both ways report here, SES sends each bounce and complaint twice, as two SNS messages. Bounces
+   counts both when each can be matched, as with original headers, which reaches a subscriber's bounce threshold sooner. But none is lost. The deliverability statistics count a
+   message's bounce once either way.
 
 **What is counted.**
 
@@ -1300,6 +1403,1013 @@ email address replaced by `[address]`; the IP address of an open, a click or a c
 
 **CSV export.** `GET /api/deliverability/export` takes the message log's filters and streams up to
 1,000,000 rows as CSV. A cell that a spreadsheet would read as a formula starts with `'`.
+
+## Inbox: receiving mail and 1:1 email
+
+The inbox lets each project receive mail at its own addresses and answer it from an app in the
+browser or on a phone ([16-inbox](design/16-inbox.md), D208, D209). It is **off until you set it
+up**: a new or upgraded instance receives nothing, and campaigns, sequences and transactional mail
+work the same with or without it.
+
+**What it does.** Amazon SES receives a message, scans it, writes it to a private S3 bucket and
+sends a notice through SNS. iglo.email fetches the message, stores it in the project's data
+directory, notifies your devices and deletes the S3 copy. You read, search, answer and write in one
+app for every project. You can copy old mail in from another provider over IMAP.
+
+**What it does not do.** There is no IMAP or SMTP server for Outlook, Apple Mail or other mail
+apps, no calendar, contacts app or file storage, no rules or labels, and no continuous sync with
+another mailbox. The app is for the instance admin only: a project user without that account has
+the API, not the app.
+
+The examples use one set of names. Replace each of them everywhere:
+
+| Example | What it is |
+|---|---|
+| `news.example.com` | The instance host: the root URL's host |
+| `example.com` | The domain whose mail you want to receive |
+| `trial.example.com` | A subdomain used only for the trial |
+| `us-east-1` | The AWS region that receives the mail |
+| `111122223333` | Your AWS account ID |
+| `example-inbound-mail` | The S3 bucket |
+| `inbound/` | The object key prefix in the bucket |
+| `iglo-email-inbox` | The SNS topic, the receipt rule and the IAM user |
+| `inbound-mail` | The receipt rule set |
+
+Do the steps in this order. Each part must be ready before the one that sends mail to it, so no mail
+is lost on the way:
+
+1. The bucket, topic and access key (step 3), then the settings and mailboxes (step 4). iglo.email
+   refuses a topic that is not in its settings.
+2. The subscription, then the receipt rule (step 5). SES can store mail only once the bucket allows it.
+3. A trial on a subdomain (step 6), then the old mail (step 7).
+4. The nightly backup with a copy off the server (step 7), before any real mail depends on this one.
+5. The real domain's MX record, last. Until then all its mail goes to the old host.
+
+Every change has one way back: see [the list to approve](#every-change-in-order). Use it as soon as something
+looks wrong, then find the cause.
+
+### Every change, in order
+
+Everything the setup and the move change in AWS, in DNS, at the old host and in iglo.email. Whoever owns the accounts
+can approve it line by line before anyone starts. "Only if" lines do not apply to everyone.
+
+**After line 28, the switch, leave the earlier lines alone.** Go back with that line only, and before it undo whichever
+of lines 31 and 32 you have done. Some senders still use SES then, and without the earlier lines their mail would
+bounce or be deleted. [Roll back](#7-move-the-real-domain) says when you may undo them too.
+
+Undo from the last line you did to the first, and only the lines you want to be rid of. The one exception: **lines 8 to 14
+stay as they are after you undo line 16, until all of [Turning it off](#messages-and-what-to-do), points 4 and 5, is true.**
+SES can store a message for up to 36 hours after it accepted it. Then undo line 13 first. **Never restore a backup to
+undo a move:** that erases everything that happened since, in every project.
+
+| # | Where | Change | Purpose | Way back |
+|---|---|---|---|---|
+| 1 | Server | Upgrade to a release with the inbox. Let the SNS path in, and HTTPS and port 993 out (step 1) | The inbox needs them | Keep the new release: it works the same without the inbox. Close only the ways you opened for it |
+| 2 | AWS, DNS | Only if `example.com` is not verified in the region you send from: create the identity and add its three DKIM CNAME records (step 1) | SES accepts and signs mail from this domain | Leave it: it changes nothing for the old host. Delete it only if nothing sends or receives with this domain |
+| 3 | AWS, DNS | Only if that identity has no custom MAIL FROM domain: set `bounce.example.com` and add its MX and TXT records (step 1) | Answers pass SPF for your domain | Leave it. Or remove the setting first, then the two records |
+| 4 | AWS | Only if bounces of `example.com` do not reach your bounce topic yet, and the identity names no other app's topic: allow the identity in the topic's policy, then set the topic as the identity's bounce and complaint feedback. If it names another app's topic, change nothing ([what that means](#amazon-ses-bounces), point 2) | iglo.email learns which answers bounced | Remove the feedback setting you added, then the entry in the policy |
+| 5 | DNS | Only if there is no DMARC record: add the TXT record `_dmarc.example.com` with `p=none` (step 1) | Shows who sends as you | Remove the record you added |
+| 6 | AWS, DNS | Only if you send from another region than the one that receives, and the identity is missing there: create it in `us-east-1` too and add its three DKIM CNAME records (step 1) | SES receives only for a verified domain | Delete the identity in `us-east-1`, never the one you send with, and its own three records |
+| 7 | AWS | Only if the account is in the SES sandbox in the region you send from: ask for production access (step 1) | Answers can go to anyone | None needed |
+| 8 | AWS | Create the private bucket `example-inbound-mail` (step 3) | Holds each message until it is stored here | Once line 13 is undone and you need no original from it: empty and delete it |
+| 9 | AWS | Lifecycle rule: delete objects under `inbound/` after 60 days (step 3) | Nothing stays forever | Delete the rule |
+| 10 | AWS | Bucket policy: only your receipt rule may write, only under `inbound/` (step 3) | SES can store mail | Once line 13 is undone: remove the policy |
+| 11 | AWS | Create the SNS topic `iglo-email-inbox`; its policy lets only your receipt rule publish (step 3) | Tells iglo.email about new mail | Once line 13 is undone: delete the topic |
+| 12 | AWS | Create the IAM user `iglo-email-inbox` with one access key. It may list the bucket, and read and delete under `inbound/` (step 3) | iglo.email fetches mail and cleans up | Once line 13 is undone: deactivate the key, then delete the user |
+| 13 | iglo.email | Fill in the Inbox settings and turn receiving on; add the trial mailbox (step 4) | The instance accepts the topic | After line 16 and the wait above this table: turn `inbox.enabled` off. That also closes the app; its mail stays stored |
+| 14 | AWS | HTTPS subscription of the topic to `https://news.example.com/webhooks/service/ses/inbound`, with its own retry policy (step 5) | Delivers the notices, and retries for about an hour | Once line 13 is undone: delete the subscription |
+| 15 | AWS | Only if an older rule matches your two domains, or an IP filter is in the way: its owner narrows it (step 5) | It could bounce or stop your mail | Put back the conditions and filters you wrote down |
+| 16 | AWS | Create the receipt rule `iglo-email-inbox` for `trial.example.com` in the active rule set. Only if no set is active: create `inbound-mail` and activate it (step 5) | SES accepts the trial's mail | Disable **your** rule. Never deactivate a set that has other rules |
+| 17 | DNS | Add `trial.example.com MX 10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 6) | A trial without risk to the real domain | Remove the record |
+| 18 | DNS and the policy's web server | Only with MTA-STS: take over the policy if the old host runs it, name both mail hosts in the file, set `mode: testing`, then change the `id` in the TXT record (step 7) | Senders accept the new host. Until line 31, they no longer insist on encryption | Put back the old file and records, then set another new `id` |
+| 19 | DNS | Only with MTA-STS, and only if the record is missing: add the TXT record `_smtp._tls.example.com` (step 7) | Other providers report failed encryption | Remove the record |
+| 20 | DNS | Lower the TTL of the present `example.com` MX records to 300 (step 7) | Going back takes minutes, not hours | Set the old TTL |
+| 21 | iglo.email | Add the real mailboxes and their other addresses (step 7) | Mail finds its mailbox | Leave them: deleting a mailbox deletes its mail for good |
+| 22 | Old host or elsewhere | For every group, forward and mailbox of other people: give its readers a new address, copy their old mail there and tell their senders (step 7) | Only you can read mail to the old address after the switch | Go on using the old address |
+| 23 | Old host or elsewhere, AWS | Only if devices or programs send through the old host: give each one an IAM user with SES SMTP credentials that may send only from its own address ([how](#sending-with-amazon-ses), point 4), or another sender | They could not send once the old account is closed | Until line 33: put back their old settings, then delete those IAM users |
+| 24 | AWS | Add the recipient `example.com` to your receipt rule (step 7) | SES accepts the real domain's mail | Remove that recipient |
+| 25 | Old host | Turn on IMAP for each mailbox and all its folders, and create an app password. Google may first ask for 2-Step Verification. Move mail worth keeping out of spam and trash (steps 7 and 8) | The import can read all the old mail | Revoke the passwords and put back the old IMAP settings |
+| 26 | iglo.email | Create a role with only `inbox:get` and `inbox:manage`, and an API user with that role only for the import (step 7) | The import command may add mail | Disable the user |
+| 27 | Server | Only if it does not run yet: the [nightly backup](#nightly-schedule), with a copy that leaves the server and a message to a person when it fails (step 7) | Once mail comes here, a disk failure loses what no other copy has. Sent mail is never in S3 | Leave it: nothing here depends on turning it off |
+| 28 | DNS | **The switch:** replace all `example.com` MX records with `10 inbound-smtp.us-east-1.amazonaws.com`, TTL 300 (step 7) | New mail comes here | Until line 33: put the old MX records back with TTL 300. See [Roll back](#7-move-the-real-domain) |
+| 29 | Old host, iglo.email | After the last import: revoke the app passwords and disable the import's API user (step 7) | Its token could read and delete mail | Create new ones |
+| 30 | DNS, AWS | Remove the trial's MX record, then the recipient `trial.example.com` (step 7) | The trial is over | Add the recipient again, then the MX record |
+| 31 | DNS and the policy's web server | Only with MTA-STS: take the old host out of the policy file, go back to `mode: enforce` if your TLS reports are clean, then change the `id` (step 7) | The policy fits the new host | Put back the file with both hosts and `mode: testing`, then change the `id` |
+| 32 | DNS | Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL (step 7) | The old host can no longer send as you | Put the old host's values back, and keep any `include:` added since |
+| 33 | Old host | Close the old account (step 7) | Ends the cost | **None.** Its mail is deleted, and you can no longer go back to it |
+| 34 | iglo.email | After a few good weeks: set the days to keep to `0` ([why](#originals-in-s3-for-the-first-weeks)) | Delivered mail no longer stays in S3 | Set `30` again. It covers new mail only |
+
+Not changed at any point, except as line 4 says: an identity, DKIM, MAIL FROM or DMARC record that exists already, a
+configuration set, the bounce topic and its subscription, and the credentials that send. Setting up SES for the first
+time is not in the list: see [Sending with Amazon SES](#sending-with-amazon-ses) and
+[Amazon SES bounces](#amazon-ses-bounces).
+
+### 1. Before you start
+
+1. Take and verify a [backup](#backups), then [upgrade](#upgrades) to a release with the inbox. That backup is a way
+   back only if the upgrade itself fails, in the first moments, before anything new has arrived. Later it would erase
+   received and sent mail, new subscribers, unsubscribes and the record of what campaigns have already sent.
+2. Check that the instance host is reachable from the internet over HTTPS with a valid certificate.
+   SNS posts to `https://news.example.com/webhooks/service/ses/inbound`. If a login wall or an IP
+   allow list sits in front of the server, let that path through.
+3. Allow outbound HTTPS from the server to `sns.us-east-1.amazonaws.com`,
+   `s3.us-east-1.amazonaws.com` and, for notifications, the push services of the browsers you use.
+   An import also needs port 993 to the old mail server. The server's clock must be right. Give it at least 2 GB of
+   memory: hostile or very large mail can take up to about 1.7 GB for a moment ([design](design/16-inbox.md#9-showing-email-safely)).
+4. Set up sending with SES if you have not ([Sending with Amazon SES](#sending-with-amazon-ses)), but
+   do the check of point 6 first: keep what is there already. Set up its
+   [bounces](#amazon-ses-bounces). Answers go out through the same SMTP server. An account in the SES
+   sandbox can send only to verified recipients, so leave the sandbox before you move a real domain.
+5. Choose the region. SES receives mail only in some regions: `us-east-1` is one, and AWS keeps
+   [the list](https://docs.aws.amazon.com/general/latest/gr/ses.html#ses_inbound_endpoints). Use your
+   sending region if it is on the list. The bucket, the topic and the rule must all be in the
+   receiving region.
+
+**Then look at what is there now, and change nothing yet.** Write the answers down: later steps need them,
+and so does a way back.
+
+6. **The domain in SES.** Open Identities in the region you send from, and in the receiving region if that is another
+   one. Look for `example.com` itself. A verified `news.example.com` does not cover it, but a verified `example.com`
+   covers its subdomains, the trial one too.
+
+   | What you find | What it needs |
+   |---|---|
+   | Verified in both regions, and its custom MAIL FROM domain is successful | Nothing for the identity. Check the bounces and DMARC below |
+   | Not verified in the region you send from, for example because its mail goes out through the old host | Line 2: step 1 of [Sending with Amazon SES](#sending-with-amazon-ses) |
+   | No custom MAIL FROM domain there | Line 3: step 2 of the same section, with a subdomain that nothing else uses |
+   | The SMTP server in iglo.email has no `X-SES-CONFIGURATION-SET` header, or that set reports no bounces; and the Notifications tab of `example.com` names no topic for bounces and complaints | Line 4: [another domain on the same topic](#amazon-ses-bounces), point 2. If it names another app's topic, read there what that means |
+   | `dig +short TXT _dmarc.example.com` prints nothing | Line 5: step 3 of the same section. If it prints a record, keep it and add none |
+   | Not verified in the receiving region, which is another one | Line 6: create the identity there too. It has three DKIM records of its own |
+
+   These lines change nothing for the old host. Make them when they are approved, and go on
+   to step 3 only when the identity is "Verified". That can take up to 72 hours.
+7. **The receipt rules.** In SES, in the receiving region, open Email receiving. On the Receipt rule sets tab,
+   note the name of the active set, if there is one. Open it and note its rules in order: the recipient
+   conditions and every action. **Mark every rule that matches `example.com`, `trial.example.com` or an address in
+   them.** A rule without conditions matches every verified domain in the account. Look at the IP address filters
+   too: a block there refuses mail before any rule runs. If you marked a rule or found such a filter, read step 5,
+   point 3 now, because the answer can be another region.
+
+   If your company has other AWS accounts that use SES, ask whether one of them receives mail for these domains. Its
+   rules would run as well, and could bounce mail that yours accepts.
+8. **The DNS records.** Save the present answers, with their TTL:
+
+   ```sh
+   dig MX example.com
+   dig TXT example.com
+   dig TXT _dmarc.example.com
+   dig TXT _mta-sts.example.com
+   curl -sS https://mta-sts.example.com/.well-known/mta-sts.txt
+   ```
+
+   Copy the old host's DKIM records from your DNS provider as well. If the `_mta-sts` record or the
+   file exists, the domain uses **MTA-STS**: it tells senders which mail servers they may use. Senders that
+   enforce it refuse a new server that is not on that list. Step 7 deals with it.
+9. **Every address at the old host, and who reads it.** In its admin console, list the mailboxes, aliases,
+   catch-all, groups, shared mailboxes, forwards and automatic replies, and the devices or programs that
+   send or read mail there. Compare each one with this table:
+
+   | At the old host | Here |
+   |---|---|
+   | A mailbox that you, the instance admin, read | A mailbox |
+   | An alias of it | One of the mailbox's **Other addresses** |
+   | A catch-all | The catch-all switch of one mailbox |
+   | A mailbox that someone else reads | **Nothing.** Only the instance admin can open the app |
+   | A group or shared mailbox for several people | **Nothing.** A mailbox here takes the mail, but the others no longer get it |
+   | A forward to another address | **Nothing.** iglo.email does not forward by itself |
+   | An automatic reply, such as a vacation notice | Does not exist here and is lost. That need not stop the move |
+   | A device or program that sends through the old host, such as a printer or a website form | SES SMTP credentials of its own that may send only from its address ([how](#sending-with-amazon-ses), point 4), or another sender if it cannot use TLS |
+   | A program that reads mail over IMAP | The [API](#api-access-to-the-inbox), if you can change the program |
+
+   An MX record moves the whole domain, not single addresses. So after the switch, mail to a **Nothing** address can
+   reach only you. Its readers need a **new** address, for example on another domain that stays with a mail host. If
+   one of these addresses must go on working for them as it is, leave the domain at the old host.
+
+### 2. Which parts are new on an instance that already sends
+
+If this instance already sends through SES, it has a domain identity, an SMTP or IAM user, perhaps a
+configuration set, and an SNS topic for bounces. Leave all of it as it is. A fresh instance has the
+same split.
+
+| Part | For the inbox |
+|---|---|
+| Domain identity, Easy DKIM, MAIL FROM, DMARC | Reused, unchanged, if `example.com` itself has them (step 1, point 6) |
+| SMTP server and its credentials in iglo.email | Reused: answers go out through it |
+| Configuration set and its event destination | Reused: if the SMTP server names the set, bounces of your answers arrive through it |
+| Bounce topic, its policy and its subscription to `/webhooks/service/ses` | Reused for bounces only. A domain that is new to SES may have to be added to its policy (line 4). Do not subscribe it to the inbound route, and do not use it in the receipt rule |
+| S3 bucket | **New.** Never the bucket that holds uploads or backups |
+| SNS topic | **New**, with its own subscription to `/webhooks/service/ses/inbound` |
+| IAM user and access key | **New.** Do not add S3 permissions to the user that sends or reads the SES quota |
+| Receipt rule set | New only if the account has no active one (step 5) |
+
+**Do not touch these, except as line 4 of the list says, or sending can break:** an existing identity and its DKIM records, the MX and TXT
+records of the MAIL FROM subdomain (`bounce.example.com`; that MX is not the one you change later),
+the configuration set, the `X-SES-CONFIGURATION-SET` header, the settings `bounce.ses_topic_arns`,
+`smtp` and `ses.*`, and any receipt rule you did not make.
+
+Two things do change once a project has started its first 1:1 send, even one that failed:
+
+- A bounce notice counts against a subscriber only when it names a message that iglo.email sent to
+  that subscriber. It is never matched by address alone. Keep "Include original email headers" on
+  ([Amazon SES bounces](#amazon-ses-bounces), step 2), because the notice needs the Message-ID.
+- Your answers use the same SES quota and send rate as everything else.
+
+Send newsletters from a subdomain, such as `news.example.com`, so that a bad campaign does not hurt
+the delivery of your everyday mail.
+
+### 3. AWS: bucket, topic and access key
+
+Work in the AWS console, in the receiving region.
+
+1. **Create the bucket.** In S3, create a general purpose bucket, `example-inbound-mail`, only for
+   this. Keep Block all public access on and ACLs disabled. Leave **Bucket Versioning off**: in a
+   versioned bucket a deleted message stays as an old version. Leave default encryption at **SSE-S3**,
+   not KMS. Do not set a default Object Lock retention, which SES does not support.
+2. **Add a lifecycle rule** on the bucket's Management tab: limit it to the prefix `inbound/`, choose
+   "Expire current versions of objects" and enter **60 days**. This is only a safety net:
+   iglo.email deletes the messages itself. The days count from the moment SES stored the message, and
+   the rule also deletes a message that is still waiting. So an outage or an unknown address must be
+   dealt with inside 60 days. **Check connection** cannot see this rule, so look at it once more yourself.
+3. **Let SES write to it.** On the Permissions tab, set this bucket policy. The rule set and the rule
+   do not exist yet; you create them with exactly these names in step 5. If you found an active rule
+   set in step 1, put its name in place of `inbound-mail`, here and in the topic policy.
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Sid": "AllowSESPuts",
+         "Effect": "Allow",
+         "Principal": { "Service": "ses.amazonaws.com" },
+         "Action": "s3:PutObject",
+         "Resource": "arn:aws:s3:::example-inbound-mail/inbound/*",
+         "Condition": {
+           "StringEquals": {
+             "AWS:SourceAccount": "111122223333",
+             "AWS:SourceArn": "arn:aws:ses:us-east-1:111122223333:receipt-rule-set/inbound-mail:receipt-rule/iglo-email-inbox"
+           }
+         }
+       }
+     ]
+   }
+   ```
+
+4. **Create the topic.** In SNS, create a **Standard** topic named `iglo-email-inbox`, without
+   encryption, and note its ARN. Set this as its access policy, in place of the whole default one:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Sid": "AllowSESPublish",
+         "Effect": "Allow",
+         "Principal": { "Service": "ses.amazonaws.com" },
+         "Action": "sns:Publish",
+         "Resource": "arn:aws:sns:us-east-1:111122223333:iglo-email-inbox",
+         "Condition": {
+           "StringEquals": {
+             "AWS:SourceAccount": "111122223333",
+             "AWS:SourceArn": "arn:aws:ses:us-east-1:111122223333:receipt-rule-set/inbound-mail:receipt-rule/iglo-email-inbox"
+           }
+         }
+       }
+     ]
+   }
+   ```
+
+5. **Create the IAM user** `iglo-email-inbox`, without console access, with only this policy. Then
+   create an access key for it and keep both parts for step 4.
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Sid": "ListInboundMail",
+         "Effect": "Allow",
+         "Action": "s3:ListBucket",
+         "Resource": "arn:aws:s3:::example-inbound-mail"
+       },
+       {
+         "Sid": "ReadAndDeleteInboundMail",
+         "Effect": "Allow",
+         "Action": ["s3:GetObject", "s3:DeleteObject"],
+         "Resource": "arn:aws:s3:::example-inbound-mail/inbound/*"
+       }
+     ]
+   }
+   ```
+
+   These three are everything iglo.email asks of S3. **Check connection** lists the prefix and reads
+   one object, so it needs no more. iglo.email never writes to the bucket. Do not limit
+   `s3:ListBucket` to the prefix: S3 reports a missing message as missing (`404`) only to a user who
+   may list the bucket, and as forbidden (`403`) otherwise
+   ([GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)), and a request for
+   one message carries no prefix to compare.
+
+### 4. iglo.email: settings and mailboxes
+
+Do this before you subscribe the topic, because a confirmation from an unlisted topic is refused.
+
+1. Open the instance Settings page, `https://news.example.com/admin/instance/settings`, and its
+   **Inbox** tab. These settings belong to the instance; every project shares them, and a project has
+   no inbox settings of its own.
+
+   | Field | Key | Value |
+   |---|---|---|
+   | Receive mail through Amazon SES | `inbox.enabled` | On |
+   | SNS topic ARNs | `inbox.ses_topic_arns` | `arn:aws:sns:us-east-1:111122223333:iglo-email-inbox` |
+   | Bucket name | `inbox.s3_bucket` | `example-inbound-mail` |
+   | Object key prefix | `inbox.s3_prefix` | `inbound/`, which is already filled in. It must end in `/` and not start with one |
+   | Days to keep delivered mail in S3 | `inbox.s3_keep_days` | `30` for the first weeks, `0` later ([why](#originals-in-s3-for-the-first-weeks)) |
+   | Bucket region | `inbox.s3_region` | `us-east-1` |
+   | Access key ID | `inbox.s3_access_key` | The new user's key ID, starting with `AKIA` |
+   | Secret access key | `inbox.s3_secret_key` | Its secret, shown masked afterwards |
+
+   The prefix must be the same, letter for letter, as in the policies above and the rule below. Do
+   not keep anything else under it: iglo.email treats what it finds there as mail and deletes it in
+   the end.
+2. **Save**, then press **Check connection**. It tests the saved values. No mail is waiting
+   yet, so the right answer now is "S3 listed the prefix but found no mail to test read access. If it
+   looks empty, check the prefix (for example inbound/)." The other answers are under [Messages and what to do](#messages-and-what-to-do).
+3. Open the app at `https://news.example.com/inbox/` and sign in with the instance admin account.
+   Under **Settings > Mailboxes**, choose **Add mailbox** beside the project the address belongs to.
+   Enter `hello@trial.example.com` under **Address** and press **Add mailbox**.
+
+   - **Your name** is the sender name people see.
+   - **Other addresses** are aliases: mail to them arrives in this mailbox, and you can send from them.
+   - **Also take mail to every other address at …** makes the mailbox the catch-all for its domain. Without
+     one, mail to an address you did not add waits until you decide about it.
+   - `hello+shop@…` reaches `hello@…` by itself.
+   - One address belongs to one project only. A mailbox's address cannot be changed later: add a new
+     mailbox instead.
+   - **Deleting a mailbox deletes all its conversations for good**, also those of its other addresses.
+   - When an address goes to another mailbox or project, mail that still waits for it waits for [your decision](#10-every-day), with
+     **[one exception](#mail-for-an-address-that-changed-hands)** that you should know before you move one. An address that nobody had before
+     usually gets its waiting mail by itself.
+
+### 5. AWS: subscription and receipt rule
+
+1. **Subscribe iglo.email.** In SNS, create a subscription on the new topic: protocol **HTTPS**,
+   endpoint `https://news.example.com/webhooks/service/ses/inbound`, and **Enable raw message
+   delivery off**. iglo.email confirms it by itself. If it stays "Pending confirmation", check the ARN and the switch
+   in step 4, then select the subscription and choose **Request confirmation** (the label may differ). SNS then
+   sends the confirmation to iglo.email once more.
+
+   **Go on only when the topic has exactly one subscription, it is confirmed, and its endpoint is letter for letter
+   the one above.** Any other endpoint would get a notice of all your mail. Delete a wrong subscription. While it is
+   pending you cannot: SNS removes it by itself after 48 hours, so wait for that and look again.
+2. **Make SNS retry for about an hour.** By default SNS tries three more times, 20 seconds apart,
+   then gives up. Edit the subscription, turn off the default delivery policy and set this one:
+
+   ```json
+   {
+     "healthyRetryPolicy": {
+       "numRetries": 100,
+       "numNoDelayRetries": 0,
+       "numMinDelayRetries": 0,
+       "numMaxDelayRetries": 0,
+       "minDelayTarget": 35,
+       "maxDelayTarget": 35,
+       "backoffFunction": "linear"
+     }
+   }
+   ```
+
+   That is 100 retries, 35 seconds apart, about 58 minutes. AWS allows at most 3,600 seconds. A
+   message that SNS gave up on is not lost: it is still in the bucket, and iglo.email looks there
+   itself (step 10).
+3. **Open the rule set.** Check that your notes from step 1 are still right. **Only one rule set can be active in
+   a region, and activating another one switches the first off.**
+
+   - If none is active, create the set `inbound-mail`.
+   - If one is active, add your rule to it. Do not create or activate another.
+   - **No other rule may match your two domains or an address in them.** All matching rules run, and another one can
+     bounce mail that yours has stored, or stop yours. That can depend on the message: the action "Publish to Amazon
+     SNS topic", for example, bounces only mail over 150 KB, so a small test does not show it. Whoever owns such
+     a rule has to give it recipient conditions that name only its own domains. Do that before you create yours,
+     and check that the other service still works.
+   - An IP address filter must not block the servers that will send you mail.
+   - If such a rule or filter cannot be changed, leave it alone and use another receiving region. Each region has
+     its own rule set and filters. Start again at step 1, point 5.
+4. **Create the rule** `iglo-email-inbox` in that set:
+
+   - Status: **Enabled**.
+   - Transport Layer Security: leave it not required. Otherwise SES refuses mail from servers without TLS.
+   - **Spam and virus scanning: Enabled.** The spam folder and the virus block depend on it.
+   - Recipient conditions: add `trial.example.com`. Never leave the list empty: a rule without
+     conditions takes the mail of every verified domain in the account.
+   - Action: one only, **Deliver to S3 bucket**, with the bucket `example-inbound-mail`, the object key
+     prefix `inbound/` and the SNS topic `iglo-email-inbox`. Do not use the action "Publish to Amazon
+     SNS topic": it bounces mail over 150 KB and leaves no copy.
+   - **Message encryption: off.** With it on, SES encrypts each message before it reaches S3, and iglo.email
+     cannot read it. It leaves such mail in the bucket, where the lifecycle rule deletes it after 60
+     days. The bucket's own SSE-S3 encryption is a different thing and is fine.
+   - IAM role: leave it empty. The two policies of step 3 are enough.
+
+   If SES says it cannot write to the bucket or publish to the topic, compare the region, account ID,
+   rule set name and rule name in both policies with the real ones.
+5. If you created the set, choose **Set as active**.
+6. Press **Check connection** again. SES writes a small test object, `AMAZON_SES_SETUP_NOTIFICATION`,
+   when a rule is saved. The check skips it, so the answer is the same as in step 4. The check cannot
+   test the topic or the permission to delete, and tests reading only while a message is in the bucket. The trial
+   tests all three.
+
+### 6. Trial on a subdomain
+
+1. Add one DNS record. It does not affect mail to `example.com`:
+
+   | Name | Type | TTL | Value |
+   |---|---|---|---|
+   | `trial.example.com` | MX | 300 | `10 inbound-smtp.us-east-1.amazonaws.com` |
+
+   Check it with `dig +short MX trial.example.com`.
+2. From an account somewhere else, send a message to `hello@trial.example.com`. It should appear in the
+   app within a minute. Check that:
+
+   - the instance Projects page counts one delivered original kept in S3, and the message's object is
+     still under `inbound/` in the bucket. With 0 days to keep, both would be gone. The object
+     `AMAZON_SES_SETUP_NOTIFICATION` always stays, and iglo.email ignores it;
+   - a message with an attachment of a few MB arrives, and the attachment opens;
+   - your answer arrives, not in spam, and the answer to that one joins the same conversation;
+   - a message to `nobody@trial.example.com` shows up under **Settings > Undelivered mail**. Press
+     **Delete** there. Its object must disappear from the bucket within a minute, whatever the days to
+     keep. That proves the permission to delete;
+   - a message you send to `bounce@simulator.amazonses.com` is soon marked "This message didn't
+     reach everyone". That proves the bounce topic works for the inbox too. If the mark does not come, bounces of
+     `example.com` do not reach the topic: check line 4 of the list before you go on.
+3. Set up your phone (step 9) and check that a new message gives a notification.
+4. Take a backup and verify it.
+
+Use the trial for a few days before you go on.
+
+### 7. Move the real domain
+
+This is the worked example for leaving Zoho Mail. Any other host works the same way, with its own
+server name and app password. **Keep the old account open and paid until the last point.**
+
+**A few days before**
+
+1. **If the domain uses MTA-STS** (step 1), change its policy first, because this has the longest wait. Without it,
+   go to point 2.
+
+   - If `_mta-sts` or `mta-sts` points to the old host, that host controls the policy. Publish the same file and
+     record yourself first: you need your own before you close the account.
+   - In the policy file, add the line `mx: inbound-smtp.us-east-1.amazonaws.com`, keep the old host's `mx:` lines
+     and set `mode: testing`: senders then deliver even if a check fails, which is safer during the move because
+     AWS does not say whether its receiving servers pass `enforce`.
+   - Then give the `_mta-sts` TXT record a new `id`. The file comes first, or senders may save the old one again.
+   - Wait until the old TTL of every DNS record you changed is over, and after that as long as the **old** file's
+     `max_age` says, in seconds. That is often weeks. Until then a sender may still use its saved copy.
+
+   - If `dig +short TXT _smtp._tls.example.com` prints nothing, add that TXT record with the value
+     `v=TLSRPTv1; rua=mailto:postmaster@example.com`. Large providers then mail you a daily report about encryption.
+     If there is a record, the reports go to the address in it.
+
+   Keep both hosts in the policy until point 15, so that it also fits a roll back.
+2. Lower the TTL of the domain's MX records to 300 seconds. Then wait at least as long as the *old*
+   TTL, so that no server still holds the records with the long one.
+3. Go through your list of addresses from step 1. In Zoho they are in the Admin Console. Create every mailbox and
+   alias that you will read here, also `postmaster@` and the address your DMARC reports go to. For
+   everything marked **Nothing**, give its readers their new address now, let them test it and tell their senders. Copy
+   their old mail there too: it is deleted with the old account, and the import below is only for mail that you may
+   read. Create the old address here as well, so that you can forward what still comes to it.
+   Devices and programs that send through the old host need their new sender before point 14.
+4. Add the recipient condition `example.com` to the rule `iglo-email-inbox`. This moves nothing yet,
+   but **without it SES refuses the domain's mail** once the MX points there. Then:
+
+   - **Look at all the other rules again.** None may match `example.com` or an address in it
+     ([step 5](#5-aws-subscription-and-receipt-rule), point 3). The trial and the test below cannot prove that.
+   - **Test the condition before the switch.** Hand a message directly to SES, past the MX record. Do it from a
+     computer that may connect to port 25: many home connections and cloud servers may not. Use an address of
+     your own at another domain as the sender:
+
+     ```sh
+     printf 'From: you@example.net\nTo: hello@example.com\nSubject: Direct test\n\nHello\n' |
+       curl --crlf --connect-timeout 20 --url smtp://inbound-smtp.us-east-1.amazonaws.com:25 \
+         --mail-from you@example.net --mail-rcpt hello@example.com --upload-file -
+     ```
+
+     The message must appear in the app within a minute, and no bounce may come to the
+     sender. It can be in Spam, because it does not come from
+     your domain's real mail server. If SES refuses the recipient, correct the
+     condition, and check that `example.com` is verified in this region. If the connection times
+     out, port 25 is blocked: use another computer. If SES refuses the computer's IP address, do the same.
+     **Do not switch before this test has worked.**
+
+**Import the history**
+
+At Google Workspace, do what [step 8](#8-import-from-gmail) says instead of points 5 and 6, then go on with point 7.
+
+5. In Zoho Mail, open Settings > Mail Accounts, choose the address and tick **IMAP Access**. In the same
+   IMAP section, tick **Include Archived emails**, and check in the folder settings that every folder
+   you want is selected, since only those are offered over IMAP. The free plan has no IMAP. An
+   organization admin can also block it. Note the server name shown there:
+   `imappro.zoho.com` for a paid account with its own domain, but it differs by account type and data
+   center ([IMAP access](https://www.zoho.com/mail/help/imap-access.html)).
+6. Create an app password: Zoho Accounts > Security > App Passwords
+   ([how](https://help.zoho.com/portal/kb/articles/generate-an-app-specific-password)). It is needed
+   when two-factor or SAML sign-in is on, and it can be revoked afterwards. Type it without spaces.
+7. In the project, create a role with only the permissions `inbox:get` and `inbox:manage`, and an
+   [API user](#api-access-to-the-inbox) with that role **only for the import**. Then run this for each mailbox at the old host, on the server or on another Linux
+   computer (x86-64 or arm64) with the `iglo.email` executable. `read -rsp` needs bash:
+
+   ```sh
+   read -rsp 'API user (name:token): ' IGLO_API_TOKEN && export IGLO_API_TOKEN
+   iglo.email inbox import-imap --url https://news.example.com \
+     --mailbox hello@example.com \
+     --host imappro.zoho.com --user hello@example.com
+   ```
+
+   - `--url` is the root URL of the project that has the mailbox. `--mailbox` is the mailbox **here** that
+     gets the mail: its main address or one of its other addresses. `--user` is the full address at the old host.
+   - The command asks for the app password. It is kept in memory for the job and never stored.
+   - The import runs in the server. Ctrl+C stops only the display. One import runs per project at a time.
+   - It only reads. Nothing changes in the old account.
+   - Sent mail stays sent mail. Read and starred marks are kept. The old inbox goes to the inbox and every
+     other folder to Archive.
+   - **Trash and spam are not imported.** iglo.email recognises them by the server's mark or by a common name, so a folder with another name
+     can come in. The command lists the folders it skipped. Move a message you want
+     to keep to another folder in the old account, then import again.
+   - Drafts are skipped too. With `--include drafts` they come in as **received** mail in Archive, not as
+     drafts you can send.
+   - Messages over 40 MiB cannot be imported. Point 8 says how to keep them.
+
+   The app has the same import under **Settings > Import mail**. For Zoho choose **Another provider** and
+   enter the server name.
+
+   - The app password is cleared from the form at every start, so enter it again for the next import.
+   - You can close the page as soon as the app shows that it is signed in to the old account.
+   - At the end the app lists what was imported, what was here already, the folders it left out, and what failed.
+   - If the state of a running import is unknown, the app cannot ask the server about it: the connection is gone, or
+     someone turned receiving off, which stops the import. Correct that and reload the page. If the import has
+     stopped, start it again.
+8. **An import is good when** the last status line says `completed` and every failure it counts is "Message exceeds
+   40 MiB". The command names the folder of each one, and they fail again in every import, so the
+   command ends with exit code 1 although the import is good. Find them in the old account
+   by size, download each as a file, open it once and keep it with your backups. If their number does not match, or
+   anything else failed, see [An import that stopped](#messages-and-what-to-do). Then open a few old messages here,
+   one with an attachment.
+
+**You can repeat an import at any time.** It continues where the last one ended and adds nothing twice, as a rule also
+when a message already arrived here through SES. Use the same `--host`, `--port`, `--user` and `--mailbox`
+each time. Two things to know:
+
+- Mail you deleted here for good stays deleted, even if the old server starts a folder over, the message was
+  moved to another folder there, or you write the server name differently. In those cases the import says that it
+  "was left out because you deleted it here for good". An ordinary repeat only counts it among the duplicates.
+- If a reply that you sent from here also has a copy in the old account's Sent folder, it shows twice in the
+  conversation. SES gives the sent message a new Message-ID, so the two cannot be matched. **Leave both.** The
+  app moves and deletes only whole conversations, so deleting the copy would delete the original and every
+  answer with it.
+
+**Backups, before the switch**
+
+From the switch on, this server can hold the only copy of your mail ([why](#backups-and-the-mail-you-can-lose)). So first
+set up the [nightly schedule](#nightly-schedule), with a copy that leaves the server and a message to a person when a run
+fails. Wait for one scheduled run, then fetch its copy back from the other place, unpack it and check it with
+`iglo.email backup --verify`.
+
+**Switch day: checklist**
+
+Until point 9 nothing has changed for the people who write to you, so you can stop here without undoing anything.
+Go on only when you can tick every line:
+
+- [ ] The trial worked, and so did the direct test of `example.com` in point 4.
+- [ ] No other receipt rule matches `example.com` or an address in it. Look once more.
+- [ ] Every address on your list has a mailbox or alias here. The readers of every **Nothing** address use their new one.
+- [ ] If the domain uses MTA-STS, the published policy names both hosts and the wait of point 1 is over.
+- [ ] Every import was good (point 8).
+- [ ] The old MX records are written down, their TTL has been 300 for longer than the old TTL, and today's backup is
+      verified.
+- [ ] The nightly backup runs by itself, and a copy fetched back from outside the server passed `backup --verify`.
+
+9. **Switch.** Replace **all** the domain's MX records with the single record
+   `10 inbound-smtp.us-east-1.amazonaws.com` on `example.com`, **with TTL 300**. A new record often gets a
+   default of hours, and going back would then take as long. Do not keep an old one beside it:
+   mail would then go to either host. Do not touch the MX of `bounce.example.com`.
+10. **Test at once.** Check with `dig +short MX example.com`, then send a message from outside to each address on your
+    list, and with a catch-all also to an address you invent. Do not send from an account at the old host, which may
+    deliver it inside itself. Each one must arrive in the app, and no bounce may come back. Answer one of them. **If
+    something is wrong and you cannot correct it at once, [roll back](#7-move-the-real-domain).**
+11. **Import again now,** with the command of point 7, so that the last days before the switch are here too. From now
+    on, write only from the app. In the evening, look at the Projects page, **Settings > Undelivered mail**, Spam and
+    the instance Logs.
+
+**The weeks after**
+
+12. Keep the old account open for at least two weeks. Some servers keep the old MX longer than its TTL,
+    and mail from other customers of the old host may still be delivered inside it. Until point 15, leave SPF,
+    the old host's DKIM key and DMARC as they are. The app's answers pass without a change there: SES signs them, and
+    SPF passes through the MAIL FROM subdomain.
+13. **Import again** with the same command two days after the switch, and then once a week. Before each
+    import, look in the old account's spam and trash and move what you want to keep to another folder.
+14. **Run the last import only when the old account has received nothing new for a week.** Check that in the
+    old account itself. An import takes the mail that is in a folder when it opens it; what comes later waits
+    for the next import. So nobody may send or receive there after the last one. It must be good
+    (point 8). Then take a backup and verify it.
+15. Only then clean up, in this order:
+
+    - Revoke the app passwords and disable the import's API user. Its token can read mail and delete it for good.
+    - Remove the trial's MX record, then its recipient condition. You can leave the trial mailbox. **Deleting it
+      deletes its conversations for good**, also those of real addresses you added to it.
+    - With MTA-STS, take the old host out of the policy file. Go back to `mode: enforce` only if the TLS reports
+      show no failures for the new host; otherwise stay with `testing`. Then change the `id`.
+    - Remove the old host's `include:` from SPF and its DKIM records, and raise the MX TTL. If nothing else sends
+      with the domain in its envelope, SPF can end as `v=spf1 -all`; the MAIL FROM subdomain keeps its own record.
+    - Export what you still need from the old account, such as calendars and contacts. Then close it. That deletes
+      the mail there, and there is no way back.
+
+**Roll back.** You can do this until the old account is closed. If you have begun point 15, first undo what you did of
+it: put the old host's `include:` back into SPF, keeping any that you added for a device's new sender, put its DKIM
+records back and, with MTA-STS, the file with both hosts and `mode: testing`, then a new `id`. Wait until the TTL of
+these records is over.
+
+Then put the old MX records back, with TTL 300, and change nothing else. Mail returns to the old host within minutes,
+but some servers keep the new MX longer. So leave the receipt rule, the
+bucket, the topic and the settings on **for two more weeks**, and until nothing new has come this way for a week and
+**Settings > Undelivered mail** is empty. Only then undo other lines of [the list](#every-change-in-order), if you
+want to: the receipt rule first, and what it needs only after the two days that [Turning it off](#messages-and-what-to-do)
+asks for. You never need a backup for this: the release and the data stay as they are.
+
+**Mail that arrived here is not copied back to the old host.** It stays here, so forward what you need before you turn
+anything off. The same goes for answers you sent from the app: they are not in the old host's Sent folder.
+
+### 8. Import from Gmail
+
+Use the command from step 7 with `--host imap.gmail.com` and the full Gmail address as `--user`. If the domain
+itself is at Google Workspace, follow all of step 7: the switch and the last import work the same way.
+
+- Turn on 2-Step Verification and create an [app password](https://support.google.com/accounts/answer/185833).
+  Your normal password does not work. Google does not offer app passwords to accounts with
+  Advanced Protection or with 2-Step Verification by security keys only, and a work or school account
+  may not have them either.
+- A personal account has IMAP always on
+  ([Gmail Help](https://support.google.com/mail/answer/7126229)). In a Workspace account the
+  administrator may have to allow it.
+- In Gmail's settings, under Forwarding and POP/IMAP, do not limit the size of IMAP folders, and under
+  Labels leave "Show in IMAP" on for All Mail. Otherwise older or archived mail is not offered.
+- "All Mail" is always read, last, and adds only what no other label had. Mail with the Spam or Trash label is left
+  out. Labels themselves are not kept.
+- The import takes the whole account. You cannot choose one label, so do not point it at a private account
+  that only collected the business mail unless you want all of it here.
+
+### 9. The app on your devices
+
+The app is one web app for all projects, always on the instance host. A project's own host sends you there.
+There is nothing to get from a store.
+
+**iPhone and iPad** (iOS or iPadOS 16.4 or newer):
+
+1. In **Safari**, open `https://news.example.com/inbox/` and sign in.
+2. Tap Share, then **Add to Home Screen**. Keep "Open as Web App" on if it is shown, and tap Add.
+   ([Apple's steps](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/ios))
+3. Open the app **from the Home Screen** and sign in again if it asks. Notifications work only there. In a
+   Safari tab the Notifications page shows these steps instead of the button.
+4. In the app, tap the menu button at the top left, open **Settings > Notifications**, tap **Turn on
+   notifications** and allow them.
+5. Tap **Send a test** beside "this device" in the list below. The notification comes in a moment.
+
+**Android** (Chrome): open the same address, tap More, then the install entry
+([Google's steps](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid)), then do
+points 4 and 5. **On a computer**, open the address in a browser and do points 4 and 5. Installing is optional.
+
+You get a notification for new mail in the inbox and for a bounce of your own message, not for spam or
+imported mail. Up to 20 devices can have them on. **Sign out** in the app also stops them on that device.
+Signing out on the admin pages doesn't, so use the one in the app, or remove the device in the list.
+If the app could not finish and you chose **Sign out anyway**, check the list afterwards, on another device or after
+signing in again, and remove this device if it is still there. In a rare case the server cannot tell which one it was.
+Remove a lost device in the same list, and change the admin password.
+
+**"Notifications are off on this device"** means that they were on here and have stopped: you withdrew the
+permission in the phone's settings, someone removed this device from the list, or the browser or its push
+service ended the subscription. Mail still arrives. Tap **Turn on**. If the permission is blocked, the
+Notifications page says so: allow it in the settings of the phone or browser first.
+
+### 10. Every day
+
+**Look at the instance Projects page** (`/admin/instance/projects`). Each project shows its unread count, and two
+warnings appear only when something needs you. You act on both in the app, under **Settings > Undelivered mail**:
+
+- **"… late and not delivered yet"**: messages that were not delivered within 10 minutes or failed once.
+  The page gives the reason for each one and, where it is known, the addresses that still wait. After a failed delivery iglo.email keeps trying, after 1 minute at first
+  and later every hour: read the instance Logs and fix the cause below. Messages that are encrypted, have no mail
+  header or are gone from the bucket count too, and those are not tried again. They keep the warning on until you
+  dismiss them. A failed repair of a message whose original is kept in S3 isn't tried again by itself either, until its
+  days to keep are over: fix the reason it gives, then press **Try again**. **Dismiss** leaves the original in S3. For something that is not mail the button says **Delete
+  original from S3**, and does that.
+- **"… waiting for you to decide where it goes"**: usually no mailbox takes the address. **Add this address**
+  delivers the message, and anything else waiting for that address, by itself.
+
+  If the page offers **Try again** but not **Add this address**, the address changed hands after the message arrived,
+  for example from one project to another. The page gives this reason too. The same happens when a notice was lost and you added the mailbox after the
+  message arrived, or when a notice has no usable arrival time and the address, or a
+  catch-all for its domain, ever changed hands. Such a message waits for you, also when a
+  mailbox takes the address, with the one exception below. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
+  the address, or add it there. Then press **Try again**. A late message whose address changed hands has the same button.
+  If the attempt fails, it needs your decision again.
+
+  **Delete** removes a message for good, from S3 too. What you leave there is deleted by the 60-day lifecycle rule.
+
+**Each of the two lists shows only the newest 100 messages** and doesn't say so. Older ones appear as you settle newer ones.
+
+A third line, "… delivered originals kept in S3.", is only a count. It needs nothing from you.
+
+<a id="mail-for-an-address-that-changed-hands"></a>**Mail for an address that changed hands: the one exception.** If SES's notice about a message never arrived, iglo.email knows only when the
+message was written to S3. SES can write it up to 36 hours after it received it. If the address moved in between, **the new owner gets the message
+without review**, and iglo.email can't tell you that it happened. A notice that comes later doesn't undo it.
+
+- If a new owner must never see mail meant for the old one, don't move the address. Give the new owner another one.
+- `PublishFailure` in CloudWatch around the time of a move (below) is a sign that SES may have stored mail late.
+
+**When a notice is lost.** At start, after a change of the inbox settings and every 5 minutes, iglo.email looks
+in the bucket for messages older than 70 minutes that it does not know. So after a long outage mail comes
+in by itself, up to about 75 minutes late. Such a message has lost its delivery envelope: if one of your
+addresses was only in Bcc, that mailbox may not get its copy.
+
+**SES could not store a message.** iglo.email cannot see this: it knows only what reached S3 or came as a notice. In
+CloudWatch, in the receiving region, under Metrics > All metrics > SES, look at the metrics of your receipt rule and of
+its rule set:
+
+- `PublishFailure`: an attempt failed, for example because the bucket's or the topic's policy was changed. SES may try again.
+  Compare both policies with step 3 and correct them at once.
+- `PublishExpired`: **SES has given up**, after 36 hours or because of an error that it does not repeat. The message may be
+  in neither S3 nor iglo.email. The metric does not name the message or its sender. Ask the people whose mail you expected
+  from that time to send it again.
+
+This is the only sign that such a message is lost, so set a CloudWatch alarm that writes to you when `PublishExpired` of the
+rule set is above 0. The metrics appear only after the first mail that matches a rule.
+
+**Spam.** A message that fails SES's spam check, or fails DMARC where the sender's domain asks for
+quarantine or rejection, goes to Spam without a notification. Look there now and then: spam and trash are
+deleted after 30 days, except a conversation with an unfinished draft in it. "We couldn't verify that this came from …" means that no check confirmed the
+sender. Do not trust links or payment requests in it. In a message with a virus, the attachments and the
+original cannot be downloaded.
+
+#### Originals in S3 for the first weeks
+
+With **Days to keep delivered mail in S3** at `0`, iglo.email deletes a message from S3 as soon as it is stored
+here. **Set `30` for the first few weeks.** If a message was stored wrongly, or you have to go back to a
+[backup](#restoring-a-backup), it can then be put right from its original. When everything has run well for a few
+weeks, set `0`. That deletes all kept originals and every new one after delivery.
+
+- **Privacy: while this is on, even a message you delete forever here stays in S3 until its days are over.**
+- The days count from delivery. The lifecycle rule counts from arrival and knows nothing about delivery, so
+  keep it at 60 days: a message that waited up to 30 days still gets its 30. One that waited longer gets less.
+- Before iglo.email deletes an original, it checks that the message is still stored here. If the message is missing or
+  damaged, it restores it first. If it cannot, it keeps the original and warns you. It does not notice an attachment
+  that is missing on its own. That needs a repair.
+
+**To repair the stored mail,** open the **Inbox** tab of the instance settings and press **Repair mail from S3**, below
+**Days to keep delivered mail in S3**. It works only while receiving is on, and with the saved settings. It reads
+every kept original again and replaces what is stored here. It works in the background, one message at a time, and
+new mail goes first. Folders, read and starred marks and your
+replies stay. There is no notification, and mail you deleted for good does not come back. You can repeat it at any
+time. The page counts the messages that are repaired, waiting, failed and skipped. You can leave the page and come
+back: it shows the last repair again. If a message failed, the reason follows, and the instance Logs name the message. Correct the cause and press the button again. "Skipped" are
+messages that need no repair here, such as mail you deleted for good.
+
+#### Backups and the mail you can lose
+
+**With 0 days to keep, the S3 copy is deleted once a message is stored in iglo.email. From then until your
+next off-site backup, the server's disk holds the only copy.** If you lose the disk in that time, you lose that
+mail, and neither AWS nor SNS can send it again. With one backup a night, that can be a whole day of mail. While
+originals are kept, received mail can be fetched again. **Mail you sent is never in S3.** Only a backup has it.
+
+- Back up more often if a day is too much. Each run is a full copy, so check its
+  [size and schedule](#nightly-schedule) first.
+- Copy every backup off the server. One on the same disk does not help.
+- Watch the age of the newest off-site backup, and test a restore.
+
+#### Restoring a backup
+
+What stops depends on what you [restored](#restore):
+
+| You restored | What is held | What goes on |
+|---|---|---|
+| `instance.db`, alone or with projects | Receiving, sending and notifications in every project. Mail waits in S3 and SNS gets a `503` | Only the clocks: the days to keep and the 60 days of the lifecycle rule |
+| One project | That project's sending and new mail. Its mail waits in S3 and is delivered after the release | **Everything else:** the instance takes notices and looks in the bucket, and other projects receive, send and have their originals deleted |
+
+After a project restore you do not have to stop the other projects. An original that the restored project is
+missing is not deleted: iglo.email first tries to put the message back, fails while the hold is on, and keeps
+the original. The exception is a mailbox that you added after the backup: the restored project does not know it,
+so its originals are deleted when their days are over. Attachments that are missing on their own are not
+noticed, so raise the days to keep before you begin (point 1). In both cases, if the review takes long, raise
+the lifecycle rule first.
+
+This is another reason to keep originals for 30 days in the first weeks: a backup does not have the mail that came
+after it, but S3 still does.
+
+1. Set **Days to keep delivered mail in S3** to `30`, and do not lower it until you are done. For one project, do it
+   **before** you stop the server for the restore. A restored `instance.db` brings back the number it had at
+   the time of the backup, so then do it after the restore and before the release.
+2. Release every hold that the restore placed: `instance.db` if you restored it, and each restored project
+   ([Restore](#restore)). While one is on, a repair is refused or fails, and the page says that a hold is the
+   reason. Mail that is newer than the restored `instance.db` then comes in by itself, once it is about 70
+   minutes old. The button in the next point does not cover it.
+3. **Press Repair mail from S3 before the days to keep run out** (instance settings, **Inbox** tab). It puts back what
+   the instance knows but a restored project does not have: whole messages, and also attachments that are missing from
+   a message that is there. Nothing else brings back such an attachment. It also finds a copy for a Cc address that an
+   earlier repair added and an older `instance.db` does not know.
+4. Look at the Projects page, **Settings > Undelivered mail** and the instance Logs.
+
+What this cannot do:
+
+- It brings back received mail only. Mail you sent, drafts, and folders and marks changed after the backup are gone.
+  Imported mail was never in S3: run the import again.
+- **Mail you deleted for good after the backup can come back,** because the backup does not know that you deleted it.
+- A mailbox you added after the backup is gone. If you restored only the project and add the mailbox again, it is a
+  new one: mail that was already delivered to the first one is not put into it.
+- If an address moved to another project after the backup, the restored databases may not know it. Check who has each
+  address before you release the hold: waiting mail then goes there without asking you.
+- If the backups are older than a message and your address was only in its Bcc, iglo.email cannot tell that the
+  message was for you.
+
+**A test copy must never reach the real bucket.** It has the same S3 keys, so it would take and delete the real
+instance's mail. Before its first start, block the test machine's outbound network. Then restore the **whole** backup
+with `instance.db`, which holds receiving, and never release that hold. A plain copy of the data directory has no
+hold, and neither does an `instance.db` beside a single restored project.
+
+#### Messages and what to do
+
+**Check connection** answers about the connection first, then about the scan of S3 and what is outstanding. You need the
+last three for [turning the inbox off](#messages-and-what-to-do):
+
+| Answer | What to do |
+|---|---|
+| S3 listed the bucket and read an object successfully. | Nothing |
+| S3 listed the prefix but found no mail to test read access. If it looks empty, check the prefix (for example inbound/). | Normal while no message waits or is kept. If you expected mail, compare the prefix with the rule's |
+| Leave Message encryption off in the SES receipt rule. Use the S3 bucket’s server-side encryption. | An encrypted message arrived. Turn Message encryption off in the rule. The answer stays while that message is on the waiting list |
+| The listed object disappeared. Check the connection again. / An S3 listing is still in progress. Try again shortly. / Inbox settings changed. Check again. | Press it again |
+| Use a dedicated S3 prefix ending in /, such as inbound/. … | Correct the prefix |
+| S3 rejected the credentials. Check the access key ID and secret. | Enter both parts of the key again, or create a new key |
+| Check the bucket region in S3, for example eu-west-1. | Correct the bucket region |
+| S3 could not find the bucket. Check the bucket name, for example example-mail. | Correct the bucket name |
+| Allow s3:ListBucket for the saved bucket and prefix. | Compare the IAM policy with step 3. `s3:ListBucket` is on the bucket itself, without `/inbound/*` |
+| Allow s3:GetObject to read mail under this prefix. | The same, for the second statement |
+| Could not reach S3. Check the region (for example eu-west-1) and network connection. / S3 did not respond in time. | Check outbound HTTPS and DNS on the server |
+| Save the S3 bucket name first, for example example-mail. (or the region, or the key ID and secret) | Fill in the field and save before you check |
+| All originals written to S3 before … UTC have been found. | Nothing. The time is always more than an hour behind. It says that the mail was found, not that it was delivered |
+| No complete scan of S3 yet since the start or the last settings change. | Wait a few minutes and press it again. If it stays, look for `Could not sweep the S3 inbox` in the Logs |
+| … outstanding in addition to the messages under Undelivered mail. | Nothing: this work is in progress. If the number does not go down, read the Logs |
+
+**The instance Logs page** (`/admin/instance/logs`) and stderr. `<id>` is the message's SES ID, which is also its
+object's name in the bucket:
+
+| Line | What to do |
+|---|---|
+| `SES <id> has unrouted recipients.` | Decide about it under Undelivered mail |
+| `SES <id> still needs processing after five attempts. Retrying.` | Press Check connection. Then check free disk space, and whether the project is held after a restore |
+| `SES <id> was interrupted. Retrying after backoff.` | The server stopped while it handled the message. Nothing, unless it repeats |
+| `… waited over seven days. SES IDs: <id>, …` | Act now: the lifecycle rule deletes it at 60 days. The line names up to three |
+| `SES <id> could not be deleted from S3. Check s3:DeleteObject. Retrying.` or `SES <id> is overdue for removal from S3. …` | The mail is delivered. Compare the IAM policy with step 3 |
+| `SES <id> repair failed. …` | The rest of the line says why. Release a held project, free disk space or press Check connection. Then press **Try again** at the message under Undelivered mail, or **Repair mail from S3** for all |
+| `SES <id> stays in S3. Could not restore a missing copy. …`, `SES <id> stays in S3. Could not read the mailbox file. …` or `SES <id> Mailbox repair failed. …` | The same. The line says whether iglo.email tries again by itself or you have to press **Try again** at the message or **Repair mail from S3**. Lower neither the days to keep nor the 60 days until it works |
+| `SES <id> repair failed. The original is missing from S3 …` | The original is gone. Copy the project's missing mail file from a [backup](#backups), or dismiss the warning |
+| `No complete S3 inbox listing for seven days or more. …` | Act now: mail that iglo.email has not seen may be deleted by the lifecycle rule. Press Check connection |
+| `SES <id> is encrypted. …` or `SES <id> stays in S3. Leave Message encryption off …` | Turn Message encryption off in the receipt rule, then ask the sender to send it again |
+| `SES <id> stays in S3. No valid first mail header. …` | Look at the object in S3. If it is not mail, press **Delete original from S3**. If it is, follow "A message without a valid header" below this table |
+| `SES <id> disappeared from S3 before delivery.` | Someone or the lifecycle rule deleted it. It is lost: ask the sender to send it again |
+| `Could not sweep the S3 inbox. Check the connection in instance settings.` | Press Check connection |
+| `Refused SES inbound notice. …` | The rest of the line names the setting to correct: raw delivery, the topic ARN, or the bucket and prefix. Each cause is logged at most once an hour |
+| `Could not save an SES inbound notice.` | Check disk space. SNS tries again, and the message is still in S3 |
+| `A push service refused a notification for device …` | On that device, turn notifications off and on again |
+
+**A message without a valid header** can be put right by hand. The corrected copy is a **new** message for iglo.email: it knows neither when the
+original arrived nor whom SES received it for, so it can't notice that an address changed hands since.
+
+1. Download the object, and correct the copy so that it starts with a header line such as `From: …`.
+2. **Before you upload it, check who will get it.** Look up every address in its To and Cc lines, and any other it was meant for, under **Settings > Mailboxes**, also
+   the catch-all of the domain. **If one of them changed hands since the message arrived, don't upload it:** the new owner would get it without
+   review. Keep the file and give it to the right person another way.
+3. In the S3 console, upload it under `inbound/` with a **new** name of only ASCII letters, digits, `-` and `_`, at
+   most 256 characters, for example `inbound/recovered-20261223-1`. **No file extension:** iglo.email ignores
+   `corrected.eml` without a warning. It also ignores a name that it already knows.
+4. Wait about 75 minutes and find the message in the app. If it waits under **Settings > Undelivered mail**, deliver it
+   from there.
+5. Only when you have opened it there, press **Delete original from S3** on the warning.
+
+**Nothing arrives.** Check in this order:
+
+1. `dig +short MX example.com` shows only the SES host of the receiving region.
+2. The rule set is active, the rule is enabled, and its recipient conditions include the domain. If not, SES
+   refuses the mail and the sender gets a bounce. If the sender got one although all of this is right, look for
+   another rule that bounces, an IP address filter (step 1) or an old MTA-STS policy (step 7).
+3. Look under `inbound/` for the new message. If it is there, SES works. Objects of delivered mail are normal while you
+   keep originals: the Projects page counts them. If the new one is there but not in the app, not under
+   Undelivered mail and not in that count, its notice did not arrive. In SNS, check that the
+   subscription is confirmed, raw delivery is off and the endpoint is right. A `404` in the delivery log means
+   that receiving is off. A `400` is explained by a `Refused SES inbound notice.` line in the instance Logs. SNS
+   does not retry either one. The sweep collects that mail once the settings are right.
+
+**An import that stopped** names its reason. Starting it again is always safe and continues where it ended:
+
+| Reason | What to do |
+|---|---|
+| Check the project URL and make sure the inbox is turned on. | Correct `--url`, or turn on `inbox.enabled` |
+| Check IGLO_API_TOKEN (name:token) and the project URL. / Grant inbox:manage to the API user. / … grant inbox:get for address lookup. | Correct the token, or the API user's role |
+| Mailbox not found. Check --mailbox and the project URL. | Give an address of a mailbox in the project of `--url` |
+| Use a host name or IP address for --host and supply the port separately with --port. | Take the port out of `--host` |
+| An import is already running. … | One runs at a time in a project. Wait for it |
+| Inbox turned off. Turn it on and run the import again. / Import status is unavailable. … | Someone turned `inbox.enabled` off. Turn it on and run the same command |
+| interrupted; run it again | The server restarted. Run the same command |
+| IMAP authentication failed | Check `--user`, the app password and that IMAP is on |
+| IMAP login temporarily unavailable. Try again later. | The old host limits logins. Try again later |
+| IMAP address refused | `--host` points to a private address |
+| IMAP connection failed | Check `--host` and `--port`. The server must offer TLS with a valid certificate |
+| No selectable IMAP folders | Allow at least one folder over IMAP in the old account |
+| Some folders could not be imported / IMAP stopped after … / Remaining messages deferred … | Run it again. The folders and messages are named above the reason |
+| Message exceeds 40 MiB | Only that message is left out. Keep it as a file ([step 7](#7-move-the-real-domain), point 8) |
+| Local delivery or storage failed. Check storage and run the import again. | Check free disk space |
+
+These are the texts of the command. The app gives the same reasons in its own words and says what to do. There you
+may type the port together with the server name.
+
+**A sent message** can show one of these:
+
+| In the conversation | What to do |
+|---|---|
+| This message wasn't sent | Nobody got it. Fix the reason shown, then Send again |
+| We don't know if this message was sent | Ask the recipient before you press Send again anyway: they may have it. iglo.email never repeats it by itself |
+| This message didn't reach everyone | It bounced for the people listed. Correct the address |
+| One person didn't get this message | The mail server refused that address. The others got it |
+
+A refusal that says mail to an address bounced earlier, or that it reported spam, can be overruled with an
+"allow" rule under Subscribers > Address rules. A person who left your newsletter can still be answered.
+
+**Turning it off.** Keep this order:
+
+1. Point the MX elsewhere, and check that mail arrives there. Change nothing else yet: some servers keep the old MX much
+   longer than its TTL.
+2. Leave the receipt rule, the bucket, the topic and the settings on **for two more weeks**, and until nothing new has
+   come this way for a week and **Settings > Undelivered mail** is empty.
+3. Disable the receipt rule, and note the time. SES then refuses mail that still comes, so its sender finds out.
+4. **Leave the bucket, its policy, the topic, the subscription and the access key as they are for two full days.** SES
+   finishes what it accepted before, and tries for up to 36 hours to store a message.
+5. Then check all of this:
+   - In the instance settings, **Inbox** tab, **Check connection** says "All originals written to S3 before … UTC have been
+     found.", with a time **later than the end of the two days**. The time is in UTC, so convert yours first. It is always
+     more than an hour behind. "No complete scan of S3 yet since the start or the last settings change." means: wait.
+   - It also says "0 outstanding in addition to the messages under Undelivered mail."
+   - **Settings > Undelivered mail** is empty.
+   - In CloudWatch, in the receiving region, under Metrics > All metrics > SES, neither **Receipt Rule Metrics** for your
+     rule nor **Receipt Rule Set Metrics** for its set show `PublishFailure` or `PublishExpired` since you noted the time.
+     If one does, read [SES could not store a message](#10-every-day), and start the two days again after the last one.
+6. If originals are kept in S3 and you want them gone now, set the days to keep to `0` and wait until the Projects page no
+   longer counts any. Otherwise the lifecycle rule deletes them.
+7. Turn off `inbox.enabled`.
+8. Only now delete the subscription, the topic, the access key, the bucket or its policy, if you want to.
+
+**If you turn the setting off sooner, you can lose mail without a warning.** What still waits, and what SES still
+stores there, stays in the bucket. Nobody fetches it, and the app and the Projects page no longer
+show it. The lifecycle rule deletes it 60 days after it arrived. Until then, turning the setting on again brings it in.
+
+While the setting is off, the app and the
+inbox API answer `404` (only **Check connection** in the instance settings still works), a running import stops and notifications not sent yet are dropped. Stored mail stays on the disk and in backups, and is there again
+when you turn the setting on. Do not change the bucket or the prefix while messages wait or are kept: they are fetched and deleted only with
+the settings they arrived under. After a change of the rule, SES can still store mail in the old place for 36 hours.
+
+### API access to the inbox
+
+The app needs no token. For a script or an agent that works on **one project**, create an API user on that
+project ([API user for an app integration](#api-user-for-an-app-integration)) with a role that has only what it
+needs. No role but the built-in Super Admin has these permissions until you add them.
+
+| Permission | Allows, under `/api/inbox` on the project's host |
+|---|---|
+| `inbox:get` | Reading mailboxes, conversations, attachments and contacts |
+| `inbox:send` | Drafts, sending, and marking or moving conversations |
+| `inbox:manage` | Changing a mailbox's name and signature, deleting mailboxes and conversations for good, imports |
+
+A token sees private correspondence, so treat it like a password. No project token can add a mailbox or
+add or change an address, because it could take over another project's address. Only the
+instance admin does that, in the app. **Deleting a mailbox does change where later mail goes:** a token with `inbox:manage` can do it, and mail to its
+addresses then goes to the catch-all of the domain, which can belong to another project, or waits for you. The instance settings refuse API tokens too.
+
+### AWS and provider references
+
+Checked 2026-12-22 and 2026-12-23:
+
+- Regions with email receiving, and their MX hosts: <https://docs.aws.amazon.com/general/latest/gr/ses.html#ses_inbound_endpoints>
+- MX record: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-mx-record.html>
+- Receipt rules: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-receipt-rules-console-walkthrough.html>
+- Deliver to S3 action, and message encryption: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html>
+- Bounce and complaint notices of one identity, and the topic policy: <https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html>
+- Bucket and topic policies: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html>
+- Receiving quotas: <https://docs.aws.amazon.com/ses/latest/dg/quotas.html>
+- Rule order, conditions and IP address filters: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-concepts.html>
+- SNS action and its 150 KB limit: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-sns.html>
+- Bounce action: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-bounce.html>
+- Lambda action: <https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-lambda.html>
+- Pending SNS subscriptions: <https://docs.aws.amazon.com/sns/latest/dg/sns-delete-subscription-topic.html>
+- TLS reports: <https://datatracker.ietf.org/doc/html/rfc8460#section-3>
+- MTA-STS policy changes: <https://datatracker.ietf.org/doc/html/rfc8461#section-8.1>
+- SNS HTTPS retries: <https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html>
+- S3 lifecycle expiry: <https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-expire-general-considerations.html>
+- Zoho MX records, for a rollback: <https://www.zoho.com/mail/help/adminconsole/configure-email-delivery.html>
+- Web Push for Home Screen apps: <https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/>
 
 ## Uploads
 
@@ -1472,7 +2582,8 @@ If no good copy exists, the last resort is to open the reported conversation in 
 move it to trash and delete it permanently. This loses the entire conversation and its
 attachments. Moving it to trash alone keeps the references. Retry the backup after deletion.
 
-If you restore `instance.db` from before a repair added a Cc recipient and that copy’s file is also missing, use **Repair mail from S3** in instance Settings → Inbox before the original expires, since the older database has no record of that copy.
+After you restore a backup, received mail can also come from S3: see
+[Restoring a backup](#restoring-a-backup) in the inbox guide.
 
 A bare database check covers no files. Older backups made before
 the inbox existed still work.
@@ -1485,6 +2596,9 @@ file of a running import are not included, and neither are the `backups` directo
 and symlinks in the upload directory, which uploads never create.
 
 ### Nightly schedule
+
+If the instance receives mail, what arrived since the last off-site backup is lost with the disk, unless its
+original is still kept in S3. Sent mail always is: choose the interval with [that risk](#backups-and-the-mail-you-can-lose) in mind.
 
 The script keeps 14 full directories and 14 compressed archives. With the
 [measured mailbox](perf/B192-inbox.md#backup-and-verification-b192h), the directories alone
@@ -1523,6 +2637,10 @@ data:
   gone.
 - Marketing is at-most-once only within one database history. Messages sent after the snapshot
   are not on record, so a campaign, a queued message or a sequence step would send them again.
+
+**If the instance receives mail, read [Restoring a backup](#restoring-a-backup) in the inbox guide first.** Before you stop
+the server to restore one project, set **Days to keep delivered mail in S3** to `30`. Otherwise originals that could
+bring back newer mail can be deleted.
 
 So every database in a backup carries a **hold**, written into it. A server started on it sends
 nothing until you release it, however the files were copied. There is no step to remember. The hold
@@ -1845,7 +2963,9 @@ database to `backups/pre-migration/` (`instance-…` or `<slug>-…`) and refuse
 cannot. Those snapshots are plain
 `.db` files that are never removed automatically; `--verify` reads them too, an `instance-…`
 snapshot as `instance.db` and a `<slug>-…` one as a project's database. To go back: stop,
-restore the backup from step 1, and put back the old executable.
+restore the backup from step 1, and put back the old executable. Do that only right after a failed upgrade: it erases
+everything since the backup, in every project, such as new subscribers, unsubscribes, received mail and the record of
+what was already sent.
 
 A version with `-` in it, such as `0.1.0-rc.1`, is marked as a prerelease. Do not run one in
 production.
@@ -1859,7 +2979,7 @@ stays at its previous version, without a hold, and nothing is restored from the 
 
 ## Admin notifications
 
-Operators can receive notifications for campaign and import events by configuring `app.notify_emails` (a comma-separated list of email addresses on the General settings tab in the Admin UI, or an array of strings in `PUT /api/settings`). When configured, system notification emails are sent using listmonk's built-in templates from `app.from_email[0]`, with at most one notification per status change, sent after the change commits when:
+Operators can receive notifications for campaign and import events by configuring `app.notify_emails` (a comma-separated list of email addresses on the General settings tab in the Admin UI, or an array of strings in `PUT /api/settings/app.notify_emails`). When configured, system notification emails are sent using listmonk's built-in templates from `app.from_email[0]`, with at most one notification per status change, sent after the change commits when:
 - A campaign **finishes** (audience exhausted or zero recipients), is **cancelled** via the API, or **pauses automatically** upon reaching `app.max_send_errors`.
 - A subscriber CSV import **finishes** or **fails**.
 
@@ -2320,6 +3440,13 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
   release's gate builds and runs the arm64 executable under QEMU emulation (`--version` and
   `/health`) on an x86-64 host; no native arm64 machine runs it, and the published image itself
   was run only on amd64.
+- The [inbox setup](#inbox-receiving-mail-and-11-email) against a live AWS account, mail host or phone. On
+  2026-12-23 its steps ran on the compiled executable with stand-ins for S3, SNS, SMTP and IMAP, and the app in
+  desktop Chromium, also at phone size. The AWS console, DNS, spam placement, installing on a real phone and
+  receiving a notification there follow the code and the providers' documentation only. Not confirmed in those
+  documents: that receiving servers of SES pass an MTA-STS policy in `enforce` mode, that Gmail offers "All
+  Mail" only with "Show in IMAP" on, and that a mail host you leave still delivers its own customers' mail to you
+  internally.
 - Translations other than English have not been reviewed.
 - PDF viewers other than desktop Chromium and Firefox. Those two were checked on 2026-11-09 with a
   hostile PDF: its JavaScript ran only inside the viewer and sent no request to `/api/*`

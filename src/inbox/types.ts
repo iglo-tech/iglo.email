@@ -104,8 +104,11 @@ export interface ThreadSummary {
    * `last_message_at` are its own.
    */
   readonly draft_uuid: string | null;
-  /** The state of the thread's newest sent message when it needs attention. */
-  readonly send_problem: "failed" | "unknown" | "bounced" | null;
+  /**
+   * What is wrong with the thread's newest sent message. `refused`: it was sent, but the mail
+   * server turned down some of its recipients.
+   */
+  readonly send_problem: "failed" | "unknown" | "bounced" | "refused" | null;
 }
 
 export interface Thread extends ThreadSummary {
@@ -181,11 +184,21 @@ export interface Attachment {
   readonly size: number;
 }
 
+/** A message as a page showed it. Whatever makes one unread again changes its status or `refused`. */
+export interface SeenMessage {
+  readonly uuid: string;
+  readonly status: MessageStatus;
+  /** How many recipients it said were refused. */
+  readonly refused: number;
+}
+
 /** PATCH /threads, 1 to 200 uuids. "Report spam" is `spam`, "Not spam" and restore are `inbox`. */
 export interface ThreadsPatch {
   readonly uuids: ReadonlyArray<string>;
   /** false marks the newest received message unread. */
   readonly read?: boolean;
+  /** With `read: true`: marks only these messages, and only those that are still as they were seen. */
+  readonly seen?: ReadonlyArray<SeenMessage>;
   readonly starred?: boolean;
   readonly folder?: Folder;
 }
@@ -219,6 +232,8 @@ export interface Quote {
 export interface FrameMessage {
   readonly type: "iglo-inbox-height";
   readonly height: number;
+  /** Loaded, and nothing in it takes up any height. */
+  readonly blank: boolean;
 }
 
 // Drafts: POST /drafts; GET, PUT, DELETE /drafts/:uuid; PUT, DELETE /drafts/:uuid/attachments/:uuid.
@@ -310,7 +325,7 @@ export interface ImportJob {
   /** Excluded messages in scanned folders, counted in processed. */
   readonly skipped: number;
   readonly imported: number;
-  /** Already here, so left alone. */
+  /** Previously processed, including copies permanently deleted here. */
   readonly duplicates: number;
   readonly failed: number;
   /** The first 100 messages that failed. */
@@ -368,6 +383,13 @@ export interface ProjectThread extends ThreadSummary {
 // Instance only: GET /api/instance/inbox/unrouted (UnroutedMessage[], newest first),
 // POST …/unrouted/:id (route it again, answers UnroutedRetry), DELETE …/unrouted/:id (discard, 204)
 
+/**
+ * In `reason` when an address changed hands after the message arrived: it waits
+ * until a mailbox takes the address and someone retries. Adding the address doesn't release it.
+ */
+export const ADDRESS_MOVED =
+  "Address ownership may have changed since this message arrived. Check the recipients before retrying.";
+
 export interface UnroutedMessage {
   readonly id: number;
   readonly from: Address;
@@ -382,8 +404,11 @@ export interface UnroutedMessage {
 export interface WaitingMessage {
   readonly id: number;
   readonly ses_id: string;
+  readonly recipients: ReadonlyArray<string>;
   readonly received_at: string;
   readonly reason: string;
+  /** POST …/unrouted/:id retries a failed repair of a retained original. */
+  readonly retry_repair: boolean;
   /** True only when dismissal explicitly discards a headerless object from S3. */
   readonly delete_from_s3: boolean;
   readonly dismiss_label: "Delete original from S3" | "Dismiss";
@@ -418,6 +443,12 @@ export interface PushSubscriptionInput {
    * key. Absent when the person turns notifications on.
    */
   readonly refresh?: true;
+}
+
+/** POST /api/instance/logout. */
+export interface SignOutInput {
+  /** The uuid of the push record of the device that signs out. */
+  readonly push_subscription: string;
 }
 
 export interface PushSubscriptionRecord {

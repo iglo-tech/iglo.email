@@ -5,6 +5,7 @@ export interface Notice {
   bucket: string;
   key: string;
   received: Date;
+  unknownReceipt?: boolean;
   recipients: Array<string>;
   verdicts: Verdicts;
   encrypted?: boolean;
