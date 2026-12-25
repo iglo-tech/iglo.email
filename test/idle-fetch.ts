@@ -13,7 +13,7 @@ export async function withBody(response: Response): Promise<Response> {
 
 /**
  * `send` (fetch), which gives the answer once its whole body has arrived. Without that in `idleMs` of
- * idle time it fails by name, and the request is aborted. Not for a stream that is read as it comes.
+ * idle time, or of CPU time, it fails by name, and the request is aborted. Not for a stream that is read as it comes.
  */
 export function idleFetch<A extends Array<any> = []>(idleMs: number, send?: Send<A>) {
   return async (url: string, init: RequestInit = {}, ...rest: A): Promise<Response> => {
@@ -24,7 +24,7 @@ export function idleFetch<A extends Array<any> = []>(idleMs: number, send?: Send
     const sent = { ...init, signal };
     try {
       const answer = send ? send(url, sent, ...rest) : fetch(url, sent);
-      return await whileProgress(answer.then(withBody), { label, idleMs });
+      return await whileProgress(answer.then(withBody), { label, idleMs, cpuMs: idleMs });
     } catch (error) {
       abort.abort(error);
       throw error;

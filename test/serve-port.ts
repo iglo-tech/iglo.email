@@ -397,6 +397,25 @@ function killWhenStalled(
   };
 }
 
+/**
+ * What a child that has ended wrote to stderr, trimmed. Another process it started can hold the
+ * stream open, so this gives what has come once nothing more comes for a second.
+ */
+async function lastWords(stderr: Child["stderr"]): Promise<string> {
+  if (typeof stderr !== "object" || stderr === null || stderr.locked) {
+    return "";
+  }
+  const reader = stderr.getReader();
+  const decoder = new TextDecoder();
+  const next = () => Promise.race([reader.read(), Bun.sleep(1000)]);
+  let written = "";
+  for (let part = await next(); part && !part.done; part = await next()) {
+    written += decoder.decode(part.value, { stream: true });
+  }
+  void reader.cancel().catch(() => {});
+  return written.trim();
+}
+
 /** The exit code of a child that ends by itself. One that hangs or spins is killed, and fails by name. */
 export async function exitOf(
   child: Child,
@@ -431,9 +450,7 @@ export async function whileRunning<T>(
     return won.value;
   }
   const reason = settled() || `${label}: the process exited with code ${await child.exited}`;
-  const { stderr } = child;
-  const isUnread = typeof stderr === "object" && stderr !== null && !stderr.locked;
-  const written = isUnread ? (await new Response(stderr).text()).trim() : "";
+  const written = await lastWords(child.stderr);
   throw new Error(written ? `${reason}: ${written}` : reason);
 }
 
@@ -501,9 +518,7 @@ export async function healthWhenReady(
   await untilState(
     async () => {
       if (hasExited) {
-        const stderr =
-          typeof child.stderr === "object" ? await new Response(child.stderr).text() : "";
-        throw new Error(`Server exited before it became ready: ${stderr}`);
+        throw new Error(`Server exited before it became ready: ${await lastWords(child.stderr)}`);
       }
       try {
         const answer = await fetch(`http://127.0.0.1:${port}/health`, {

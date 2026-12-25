@@ -479,6 +479,15 @@ export async function txFixture(
   let delivery = startDelivery();
   // The loop's zero-length yields need no time to pass, only a turn of the injected clock.
   const pump = webhooks ? setInterval(() => testClock.advance(0), 1) : undefined;
+  /**
+   * After a drain that failed: moves the clock on until the fixture is closed, so that its close does
+   * not wait for ever for a batch that sleeps on it.
+   */
+  let late: ReturnType<typeof setInterval> | undefined;
+  const letGo = (error: unknown): never => {
+    late ??= setInterval(() => testClock.advance(60_000), 5);
+    throw error;
+  };
   const sessionHeaders = { cookie: `session=${session.id}`, "x-csrf-token": session.csrf };
   const request = (path: string, init: RequestInit = {}) =>
     router.handle(app, new Request(`http://fixture.test${path}`, init));
@@ -650,7 +659,7 @@ export async function txFixture(
             progress: () => String(open),
             intervalMs: 5,
           },
-        );
+        ).catch(letGo);
       }
       if (open !== expectOpen) {
         throw new Error(
@@ -658,6 +667,7 @@ export async function txFixture(
         );
       }
     },
+    letGo,
     async close() {
       await delivery?.halt();
       clearInterval(pump);
@@ -684,6 +694,7 @@ export async function txFixture(
       lists.close();
       db.close(true);
       await sink.close();
+      clearInterval(late);
       rmSync(directory, { recursive: true, force: true });
     },
   };

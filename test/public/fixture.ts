@@ -233,7 +233,7 @@ export async function publicFixture() {
             progress: () => String(open),
             intervalMs: 5,
           },
-        );
+        ).catch(f.letGo);
       }
       if (open !== expectOpen) {
         throw new Error(

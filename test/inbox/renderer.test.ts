@@ -17,7 +17,7 @@ import { ensureProductionBuild } from "@/test/production-build";
 import { childrenOf } from "@/test/progress";
 import { cpuProgress } from "@/test/serve-port";
 import { untilState, waitWall } from "@/test/wait";
-import { stopwatch } from "@/test/cpu-time";
+import { stopwatch, withinCpu } from "@/test/cpu-time";
 import { endsWithParent } from "@/test/ends-with-parent";
 
 type Renderer = ReturnType<typeof createRenderer>;
@@ -218,14 +218,24 @@ test("hostile shapes leave the server responsive", async () => {
   }
 });
 
+// Each takes about 0.1 s of CPU time, and minutes once its pattern is quadratic. Mutation: "(" allowed
+// in the cid pattern of src/inbox/render.ts.
 test("the two patterns a sender could blow up are linear", async () => {
-  const { renderer } = setup();
+  const { clock, renderer } = setup();
   const shapes = hostileShapes(1024 * 1024);
   for (const name of ["punctuation", "nested cid"]) {
     const shape = shapes.find((item) => item.name === name);
-    // The clock never moves, so only an answer ends this.
-    const page = await open(renderer, input(shape?.html ?? "", shape?.text));
-    expect(await page.text()).not.toContain("could not be shown");
+    const message = input(shape?.html ?? "", shape?.text);
+    try {
+      // The clock does not move meanwhile, so the renderer's own deadline does not end this.
+      const page = await withinCpu(name, 10_000, async () =>
+        (await open(renderer, message)).text(),
+      );
+      expect(page).not.toContain("could not be shown");
+    } finally {
+      // Ends a child that still computes.
+      clock.advance(RENDER_DEADLINE_MS);
+    }
   }
 });
 

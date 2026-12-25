@@ -8,6 +8,7 @@ import { fuzz, selfClosed } from "@/test/inbox/hostile-markup.js";
 import { documentBody, documentPage, sanitizeFragment } from "@/inbox/render";
 import { sesAcceptance } from "@/inbox/ses";
 import { asBody } from "@/test/read-body";
+import { withinCpu } from "@/test/cpu-time";
 
 const page = async (html: string, images = false, text = "") =>
   documentPage(documentBody({ html, text, inline: new Map() }), images).text();
@@ -208,7 +209,9 @@ test("the document's policy: its own script by nonce, a sandbox, images only whe
 });
 
 test("a flood of tags is shown as text, quickly", async () => {
-  const document = await page("<b>x".repeat(300_000), false, "x".repeat(300_000));
+  const document = await withinCpu("a flood of tags", 10_000, () =>
+    page("<b>x".repeat(300_000), false, "x".repeat(300_000)),
+  );
   expect(body(document)).not.toContain("<b>");
   expect(body(document)).toContain("xxx");
 });

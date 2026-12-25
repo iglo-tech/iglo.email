@@ -173,6 +173,18 @@ test("work that needs a child fails when the child hangs, with the reason and it
   expect(failure).toEndWith(": last words");
 });
 
+// Mutation: stderr is read to its end, and this waits until the grandchild has ended.
+test("a failure does not wait for a grandchild that holds stderr open", async () => {
+  const started = running(`
+    console.error("last words");
+    Bun.spawn(["sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "inherit" });
+    process.exit(3);`);
+  const from = performance.now();
+  const failure = await whileRunning(started, "the start", never).then(() => "done", String);
+  expect(failure).toBe("Error: the start: the process exited with code 3: last words");
+  expect(performance.now() - from).toBeLessThan(20_000);
+});
+
 test("a child that should end but hangs fails by name; one that ends gives its exit code", async () => {
   expect(await exitOf(running("process.exit(3)"), "the run")).toBe(3);
   const failure = await exitOf(running(IDLE), "the run", { idleMs: 500 }).then(String, String);
