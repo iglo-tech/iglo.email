@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { portZeroRootUrl, killWhenStalled } from "@/test/serve-port";
+import { portZeroRootUrl, exitOf } from "@/test/serve-port";
 import {
   admin,
   apiClient,
@@ -60,13 +60,11 @@ async function run(args: Array<string>, options: { stdin?: string; cwd?: string 
     stdout: "pipe",
     stderr: "pipe",
   });
-  const ended = killWhenStalled(child, "the run", { idleMs: 5000 });
   const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
+    exitOf(child, "the run", { idleMs: 5000 }),
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]);
-  ended();
   return { exitCode, stdout, stderr };
 }
 

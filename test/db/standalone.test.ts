@@ -25,7 +25,7 @@ test("compiled fixture embeds migration and named SQL outside the checkout with 
       stderr: "pipe",
     });
     child = started;
-    const origin = await firstOutput(started.stdout);
+    const origin = await firstOutput(started);
     async function request(input: unknown) {
       const response = await fetch(origin, {
         method: "POST",

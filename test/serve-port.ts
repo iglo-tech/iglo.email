@@ -19,7 +19,7 @@
 import type { ChildProcess } from "node:child_process";
 import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { createServer } from "node:net";
-import { watchProgress, whileProgress } from "@/test/progress";
+import { watchProgress } from "@/test/progress";
 import type { ProgressOptions } from "@/test/progress";
 import { untilState } from "@/test/wait";
 
@@ -348,28 +348,83 @@ export async function readyOnPortZero(
 }
 
 /**
- * Kills `child` once it hangs or spins, so that what waits for its end goes on: a busy host only
- * makes it take longer. Returns what ends the watch.
+ * Kills `child` once it hangs or spins: a busy host only makes it take longer. Returns what ends the
+ * watch and gives the reason, empty when the child was not killed.
  */
-export const killWhenStalled = (
+function killWhenStalled(
   child: Pick<Child, "pid" | "kill">,
   label: string,
   limits: Pick<ProgressOptions, "idleMs" | "cpuMs"> = {},
-) =>
-  watchProgress({
+): () => string {
+  let stall = "";
+  const settled = watchProgress({
     label,
     pids: () => (child.pid === undefined ? [] : [child.pid]),
     isOnlyPids: true,
     ...limits,
-    onStall: () => child.kill("SIGKILL"),
+    onStall: (message) => {
+      stall = message;
+      child.kill("SIGKILL");
+    },
   });
+  return () => {
+    settled();
+    return stall;
+  };
+}
+
+/** The exit code of a child that ends by itself. One that hangs or spins is killed, and fails by name. */
+export async function exitOf(
+  child: Child,
+  label: string,
+  limits: Pick<ProgressOptions, "idleMs" | "cpuMs"> = {},
+): Promise<number> {
+  const settled = killWhenStalled(child, label, limits);
+  const code = await child.exited;
+  const stall = settled();
+  if (stall) {
+    throw new Error(stall);
+  }
+  return code;
+}
+
+/**
+ * The result of `work`, which needs `child` to go on running. When the child ends first, or hangs or
+ * spins and is killed for it, this fails at once with the reason and the child's stderr.
+ */
+export async function whileRunning<T>(
+  child: Child,
+  label: string,
+  work: Promise<T>,
+  limits: Pick<ProgressOptions, "idleMs" | "cpuMs"> = {},
+): Promise<T> {
+  const settled = killWhenStalled(child, label, limits);
+  const won = await Promise.race([
+    work.then((value) => ({ value })),
+    child.exited.then(() => undefined),
+  ]).finally(settled);
+  if (won) {
+    return won.value;
+  }
+  const reason = settled() || `${label}: the process exited with code ${await child.exited}`;
+  const { stderr } = child;
+  const isUnread = typeof stderr === "object" && stderr !== null && !stderr.locked;
+  const written = isUnread ? (await new Response(stderr).text()).trim() : "";
+  throw new Error(written ? `${reason}: ${written}` : reason);
+}
 
 /** What a started fixture writes first, trimmed: the origin it listens on. */
-export async function firstOutput(stdout: ReadableStream<Uint8Array>): Promise<string> {
-  const reader = stdout.getReader();
+export async function firstOutput(
+  child: Child & { readonly stdout: ReadableStream<Uint8Array> },
+): Promise<string> {
+  const reader = child.stdout.getReader();
+  const first = async () => {
+    const { value } = await reader.read();
+    // An output that ends without a word: the child's end tells why.
+    return value ? new TextDecoder().decode(value).trim() : new Promise<never>(() => {});
+  };
   try {
-    const { value } = await whileProgress(reader.read(), { label: "Fixture readiness" });
-    return new TextDecoder().decode(value).trim();
+    return await whileRunning(child, "Fixture readiness", first());
   } finally {
     reader.releaseLock();
   }
@@ -389,11 +444,12 @@ export async function stopChild(
     child.kill(signal);
   }
   const settled = killWhenStalled(child, "the stop", { idleMs: graceMs });
-  try {
-    return await child.exited;
-  } finally {
-    settled();
+  const code = await child.exited;
+  const stall = settled();
+  if (stall) {
+    console.error(`${stall}: killed`);
   }
+  return code;
 }
 
 /**
@@ -412,9 +468,14 @@ export async function healthWhenReady(
 ): Promise<Response> {
   let response: Response | undefined;
   let last = "no answer yet";
+  // Not `exitCode`, which stays null when a signal ended the child.
+  let hasExited = false;
+  void child.exited.then(() => {
+    hasExited = true;
+  });
   await untilState(
     async () => {
-      if (child.exitCode !== null) {
+      if (hasExited) {
         const stderr =
           typeof child.stderr === "object" ? await new Response(child.stderr).text() : "";
         throw new Error(`Server exited before it became ready: ${stderr}`);

@@ -1,7 +1,7 @@
 // B192c: over real HTTP, a request that waits in line, for a mail server or for a push service gets
 // its answer. Bun would cut a connection that is silent for 10 s; the server stops that clock while
 // it works on a request (test/server/slow-request.test.ts has every kind of request).
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { connect } from "node:net";
@@ -12,7 +12,6 @@ import type { Draft, Mailbox } from "@/inbox/types";
 import { hostileShapes } from "@/test/inbox/hostile-shapes";
 import { TEAM } from "@/test/inbox/mail";
 import { fixture as intake } from "@/test/intake/fixture";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { draftOf, read, seenOf, wired } from "@/test/inbox/wired";
 import {
   adminCredentials,
@@ -30,8 +29,6 @@ import { TestClock } from "@/test/server/fixture";
 import { instanceClient } from "@/test/settings/instance-client";
 import { watchEachTest } from "@/test/watch-test";
 
-// What hangs or spins is ended by the watch.
-setDefaultTimeout(LAST_RESORT_MS);
 const watch = watchEachTest();
 const LONG = 12_500;
 const INBOX = "/api/instance/inbox/projects/main";

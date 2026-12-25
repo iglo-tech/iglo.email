@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { copyFileSync, readdirSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,7 +6,6 @@ import { projectDirectory, INSTANCE_DATABASE, PROJECT_DATABASE } from "@/project
 import type { WaitingMessage } from "@/inbox/types";
 import { placeRestoreHold } from "@/settings/hold";
 import { fixture, minute, message, other, team, unknown, unrouted } from "@/test/intake/fixture";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { PRIMARY, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { request } from "@/test/projects/fixture";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
@@ -16,7 +15,6 @@ import { createPushStore } from "@/push/store";
 import { writeTransaction } from "@/db/transaction";
 
 // What hangs or spins is ended by the fixture's watch.
-setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const kept = "/api/instance/inbox/kept";

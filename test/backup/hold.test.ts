@@ -204,16 +204,16 @@ test("a restored install sends nothing to someone who opted out after the backup
   const { authorization, client, list, subscriber } = await stack();
   const alice = await subscriber("alice");
   await subscriber("bob");
-  // The real clock decides when it is due, and the backup must be made before that: on a host too
-  // slow for the time given, another campaign gets twice as much.
+  // The real clock decides when it is due, and the backup must be made before that. When a slow host
+  // made it later, another campaign gets twice as much; a refused request fails at once.
   const schedule = async (delayMs: number) => {
     const sendAt = Date.now() + delayMs;
     const subject = `Once only ${delayMs}`;
     const output = join(base, `backup-${delayMs}`);
     const { id, uuid } = await campaign(client, list.id, subject, new Date(sendAt).toISOString());
-    const asked = await client(`/api/campaigns/${id}/status`, put({ status: "scheduled" }));
+    await data(await client(`/api/campaigns/${id}/status`, put({ status: "scheduled" })));
     await backupTo(output);
-    return { id, subject, output, uuid, isInTime: asked.status === 200 && Date.now() < sendAt };
+    return { id, subject, output, uuid, sendAt, isInTime: Date.now() < sendAt };
   };
   let delayMs = 4000;
   let scheduled = await schedule(delayMs);
@@ -221,8 +221,10 @@ test("a restored install sends nothing to someone who opted out after the backup
     delayMs *= 2;
     scheduled = await schedule(delayMs);
   }
-  const { subject, output } = scheduled;
+  const { subject, output, sendAt } = scheduled;
 
+  // Until it is due the server is rightly idle; only then does idle time tell a hang.
+  await Bun.sleep(Math.max(0, sendAt - Date.now()));
   await until(
     () => recipients(subject).length === 2,
     "the campaign",

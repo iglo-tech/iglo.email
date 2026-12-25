@@ -4,10 +4,12 @@
 import { expect, test } from "bun:test";
 import {
   captureOutput,
+  exitOf,
   healthWhenReady,
   readyOnPortZero,
   reportedPort,
   stopChild,
+  whileRunning,
 } from "@/test/serve-port";
 
 /**
@@ -101,4 +103,37 @@ test("a start on port 0 that exits first fails at once, with its stderr", async 
   const failure = await readyOnPortZero(started).then(() => "ready", String);
   expect(failure).toContain("Server exited before it reported its port");
   expect(failure).toContain("bind refused");
+});
+
+/** A child that runs `code`, both streams piped. */
+const running = (code: string) =>
+  Bun.spawn({ cmd: [process.execPath, "-e", code], stdout: "pipe", stderr: "pipe" });
+const never = new Promise<never>(() => {});
+const IDLE = "console.error('last words'); setInterval(() => {}, 60_000)";
+
+test("work that needs a child fails at once when the child exits first, with its stderr", async () => {
+  const started = running("console.error('bind refused'); process.exit(3)");
+  const failure = await whileRunning(started, "the start", never).then(() => "done", String);
+  expect(failure).toBe("Error: the start: the process exited with code 3: bind refused");
+});
+
+test("work that needs a child fails when the child hangs, with the reason and its stderr", async () => {
+  const failure = await whileRunning(running(IDLE), "the start", never, { idleMs: 500 }).then(
+    () => "done",
+    String,
+  );
+  expect(failure).toContain("the start: hangs, no progress in");
+  expect(failure).toEndWith(": last words");
+});
+
+test("a child that should end but hangs fails by name; one that ends gives its exit code", async () => {
+  expect(await exitOf(running("process.exit(3)"), "the run")).toBe(3);
+  const failure = await exitOf(running(IDLE), "the run", { idleMs: 500 }).then(String, String);
+  expect(failure).toContain("the run: hangs, no progress in");
+});
+
+test("a start ended by a signal fails at once, with its stderr", async () => {
+  const started = running("console.error('last words'); process.kill(process.pid, 'SIGKILL')");
+  const failure = await healthWhenReady(started, 1, 60_000).then(() => "ready", String);
+  expect(failure).toContain("Server exited before it became ready: last words");
 });

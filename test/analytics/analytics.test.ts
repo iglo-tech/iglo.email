@@ -15,7 +15,7 @@ import { createRouter, startServer } from "@/server/server";
 import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { asBody, readJson } from "@/test/read-body";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { whileProgress } from "@/test/progress";
 import { closing } from "@/test/watch-test";
 import { hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { waitWall } from "@/test/wait";
@@ -896,58 +896,50 @@ test("output over the cap is refused whole and the child is killed", async () =>
 
 // The memory limit reads the child's use from /proc, which only Linux has (src/analytics/reader.ts).
 // Nothing else ends this child, so the result does not depend on how fast it is.
-test.skipIf(process.platform !== "linux")(
-  "a child above the memory limit is killed",
-  async () => {
-    const hungry = createAnalyticsReader({
-      path: "x",
-      command: [
-        process.execPath,
-        "-e",
-        "const b = Buffer.alloc(120 * 1048576, 1); setInterval(() => b.length, 1000)",
-      ],
-      memoryBytes: 80 * 1_048_576,
-      timeoutMs: NO_TIME_LIMIT_MS,
-    });
-    const read = whileProgress(hungry.read("dashboardCounts", []), { label: "the memory limit" });
-    await closing(
-      async () => {
-        await expect(read).rejects.toMatchObject({ kind: "limit" });
-      },
-      () => whileProgress(hungry.close(), { label: "the close" }),
-    );
-  },
-  LAST_RESORT_MS,
-);
+test.skipIf(process.platform !== "linux")("a child above the memory limit is killed", async () => {
+  const hungry = createAnalyticsReader({
+    path: "x",
+    command: [
+      process.execPath,
+      "-e",
+      "const b = Buffer.alloc(120 * 1048576, 1); setInterval(() => b.length, 1000)",
+    ],
+    memoryBytes: 80 * 1_048_576,
+    timeoutMs: NO_TIME_LIMIT_MS,
+  });
+  const read = whileProgress(hungry.read("dashboardCounts", []), { label: "the memory limit" });
+  await closing(
+    async () => {
+      await expect(read).rejects.toMatchObject({ kind: "limit" });
+    },
+    () => whileProgress(hungry.close(), { label: "the close" }),
+  );
+});
 
-test.skipIf(!hasSwap(1024))(
-  "memory moved to swap counts for a read's limit",
-  async () => {
-    const directory = mkdtempSync(join(tmpdir(), "iglo-reader-swap-"));
-    try {
-      const answers = await swappedChild(
-        directory,
-        { size: 192, limit: 128, output: "{}" },
-        async (command, memoryBytes) => {
-          const reader = createAnalyticsReader({
-            path: "unused",
-            timeoutMs: NO_TIME_LIMIT_MS,
-            memoryBytes,
-            command,
-          });
-          return reader.read("dashboardCounts", []).then(
-            (body) => new TextDecoder().decode(body).trim(),
-            (error: unknown) => (error instanceof ReaderError ? error.kind : String(error)),
-          );
-        },
-      );
-      expect(answers).toEqual({ unlimited: "{}", limited: "limit" });
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  },
-  LAST_RESORT_MS,
-);
+test.skipIf(!hasSwap(1024))("memory moved to swap counts for a read's limit", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "iglo-reader-swap-"));
+  try {
+    const answers = await swappedChild(
+      directory,
+      { size: 192, limit: 128, output: "{}" },
+      async (command, memoryBytes) => {
+        const reader = createAnalyticsReader({
+          path: "unused",
+          timeoutMs: NO_TIME_LIMIT_MS,
+          memoryBytes,
+          command,
+        });
+        return reader.read("dashboardCounts", []).then(
+          (body) => new TextDecoder().decode(body).trim(),
+          (error: unknown) => (error instanceof ReaderError ? error.kind : String(error)),
+        );
+      },
+    );
+    expect(answers).toEqual({ unlimited: "{}", limited: "limit" });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("a queue past its bound is refused at once, without touching queued reads", async () => {
   const child = recorded();

@@ -17,7 +17,7 @@ import {
 } from "@/test/backup/fixture";
 import { untilState } from "@/test/wait";
 import { whileProgress } from "@/test/progress";
-import { killWhenStalled } from "@/test/serve-port";
+import { exitOf } from "@/test/serve-port";
 
 const SEND = "00000000-0000-4000-8000-0000000000b5";
 const CAMPAIGN = "00000000-0000-4000-8000-0000000000c5";
@@ -151,9 +151,10 @@ async function serveOn(dataDir: string, port: number) {
     [executable, "serve", "--host", "127.0.0.1", "--port", String(port), "--data-dir", dataDir],
     { env: { PATH: "" }, stdout: "pipe", stderr: "pipe" },
   );
-  const ended = killWhenStalled(child, "the start");
-  const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-  ended();
+  const [exitCode, stderr] = await Promise.all([
+    exitOf(child, "the start"),
+    new Response(child.stderr).text(),
+  ]);
   return { exitCode, stderr };
 }
 

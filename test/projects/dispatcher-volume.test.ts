@@ -2,8 +2,7 @@
 // a rate, on a test clock that stands still, and the SMTP client's own limits are off: no time limit
 // can end a message, so each one has to be sent, once. The compiled executable's crash test cannot
 // ask for that, as its clock runs (dispatcher-crash.test.ts).
-import { expect, setDefaultTimeout, test } from "bun:test";
-import { LAST_RESORT_MS } from "@/test/progress";
+import { expect, test } from "bun:test";
 import { logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
@@ -12,9 +11,6 @@ import { instanceClient } from "@/test/settings/instance-client";
 import { PATIENT, withoutSocketLimits } from "@/test/tx/patient";
 import { startSink } from "@/test/tx/sink";
 import { watchEachTest } from "@/test/watch-test";
-
-// What hangs or spins is ended by the watch.
-setDefaultTimeout(LAST_RESORT_MS);
 
 /** All the product has under way without a rate: ten for each of 20 projects. */
 const UNDER_WAY = 200;

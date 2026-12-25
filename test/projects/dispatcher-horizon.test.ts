@@ -10,11 +10,10 @@
 // The mail server has two connections, and the rate is lifted after the restart: many more messages
 // are under way than it can take at once, and wait inside the product while no time passes.
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
@@ -25,9 +24,6 @@ import { instanceClient } from "@/test/settings/instance-client";
 import { PATIENT, withoutSocketLimits } from "@/test/tx/patient";
 import { startSink } from "@/test/tx/sink";
 import { watchEachTest } from "@/test/watch-test";
-
-// What hangs or spins is ended by the watch.
-setDefaultTimeout(LAST_RESORT_MS);
 
 const ROWS = 15;
 const CONNECTIONS = 2;

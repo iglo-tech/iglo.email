@@ -1,16 +1,14 @@
 // B192: silence counts against a connection only while the client has to act. What is slow here is
 // slower than another connection that opened later and stayed silent: the server has closed that one
 // by then, so nothing depends on how fast the host is or on Bun's timer steps.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { connect } from "node:net";
 import type { Socket } from "node:net";
 import { StreamedResponse } from "@/server/response";
 import { IDLE_SECONDS, serveRouted } from "@/server/server";
 import type { RoutedServer } from "@/server/server";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { watchEachTest } from "@/test/watch-test";
 
-setDefaultTimeout(LAST_RESORT_MS);
 /** What the clients have seen happen. Bun's timer is all they wait for, for 10 to 16 s at a time. */
 let events = 0;
 const watch = watchEachTest({ progress: () => events, idleMs: 30_000 });

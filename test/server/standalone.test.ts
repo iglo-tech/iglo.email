@@ -39,7 +39,7 @@ test("compiled translation fixture embeds its selected pack", async () => {
       stderr: "pipe",
     });
     child = started;
-    const origin = await firstOutput(started.stdout);
+    const origin = await firstOutput(started);
     const response = await fetch(`${origin}/fixture/locale`);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(

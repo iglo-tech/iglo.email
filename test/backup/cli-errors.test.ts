@@ -12,7 +12,7 @@ import {
   startInstance,
 } from "@/test/projects/fixture";
 import { untilState } from "@/test/wait";
-import { killWhenStalled } from "@/test/serve-port";
+import { exitOf } from "@/test/serve-port";
 
 let prepared: Awaited<ReturnType<typeof prepareExecutable>>;
 
@@ -32,14 +32,11 @@ function spawnBackup(args: Array<string>, stdin: "pipe" | "ignore" = "ignore") {
     stdout: "pipe",
     stderr: "pipe",
   });
-  const ended = killWhenStalled(child, "the backup command", { idleMs: 30_000 });
   const result = Promise.all([
-    child.exited,
+    exitOf(child, "the backup command", { idleMs: 30_000 }),
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
-  ])
-    .then(([exitCode, stdout, stderr]) => ({ exitCode, stdout, stderr }))
-    .finally(ended);
+  ]).then(([exitCode, stdout, stderr]) => ({ exitCode, stdout, stderr }));
   return { child, result };
 }
 

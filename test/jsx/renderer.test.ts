@@ -25,7 +25,7 @@ test("compiled TSX escapes by default and rejects malformed values", async () =>
       stderr: "pipe",
     });
     child = started;
-    const origin = await firstOutput(started.stdout);
+    const origin = await firstOutput(started);
     expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:[0-9]+$/);
     const request = (path: string) => fetch(`${origin}/${path}`);
     const response = await request("document");

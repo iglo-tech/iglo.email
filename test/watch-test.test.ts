@@ -1,12 +1,10 @@
 // The watch over a whole test, on a run of its own: a test that hangs has to fail.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LAST_RESORT_MS } from "@/test/progress";
 
 // Each run below ends its own tests.
-setDefaultTimeout(LAST_RESORT_MS);
 
 const watchTest = JSON.stringify(resolve(import.meta.dir, "watch-test.ts"));
 const never = "new Promise(() => { setInterval(() => {}, 1000); })";

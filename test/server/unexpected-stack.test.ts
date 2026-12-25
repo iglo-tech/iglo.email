@@ -40,7 +40,7 @@ test("an unexpected handler error prints its stack to stderr and answers a hidde
       stderr: "pipe",
     });
     child = started;
-    const origin = await firstOutput(started.stdout);
+    const origin = await firstOutput(started);
 
     const response = await fetch(`${origin}/fixture/unexpected`);
     expect(response.status).toBe(500);

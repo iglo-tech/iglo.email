@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { compile } from "@/conditions/compile";
 import { createConditionEvaluator } from "@/conditions/evaluate";
 import { createQueryRunner } from "@/subscribers/query-runner";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { whileProgress } from "@/test/progress";
 import { closing } from "@/test/watch-test";
 import { ENDLESS_MEMORY_SQL, NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 import type { ConditionContext } from "@/conditions/types";
@@ -672,7 +672,6 @@ describe("the sql escape hatch", () => {
         () => whileProgress(runner.close(), { label: "the close" }),
       );
     },
-    LAST_RESORT_MS,
   );
 
   test("busy slots are a safe error", async () => {

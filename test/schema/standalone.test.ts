@@ -25,7 +25,7 @@ test("compiled schema fixture installs embedded production SQL with an empty PAT
       stderr: "pipe",
     });
     child = started;
-    const origin = await firstOutput(started.stdout);
+    const origin = await firstOutput(started);
     const response = await fetch(origin, {
       method: "POST",
       body: JSON.stringify({ action: "migrate" }),

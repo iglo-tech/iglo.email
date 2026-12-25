@@ -7,7 +7,7 @@ import { lifetimeWithinTest, withProduction } from "@/test/contract/owned";
 import { runContract } from "@/test/contract/runner";
 import type { ContractCase, ContractTarget, Difference } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
-import { killWhenStalled } from "@/test/serve-port";
+import { exitOf, whileRunning } from "@/test/serve-port";
 import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const create = (id: number, created: string, updated: string) =>
@@ -428,17 +428,16 @@ describe("difference metadata and strict transport", () => {
       { cwd: repository, stdout: "pipe", stderr: "pipe" },
     );
     // The CLI sends its request only after it has installed its signal handlers.
-    let settled = killWhenStalled(child, "the start");
     try {
-      await started;
-      settled();
-      settled = killWhenStalled(child, "the stop", { idleMs: 10_000 });
+      await whileRunning(child, "the start", started);
       child.kill("SIGTERM");
-      const [code, output] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      const [code, output] = await Promise.all([
+        exitOf(child, "the stop", { idleMs: 10_000 }),
+        new Response(child.stderr).text(),
+      ]);
       expect(code).not.toBe(0);
       expect(output).toContain("interrupted");
     } finally {
-      settled();
       if (child.exitCode === null) {
         child.kill("SIGKILL");
       }

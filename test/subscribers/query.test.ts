@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createQueryRunner, openReadOnly } from "@/subscribers/query-runner";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { whileProgress } from "@/test/progress";
 import { closing } from "@/test/watch-test";
 import { ENDLESS_MEMORY_SQL, hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { childPids } from "@/test/host-processes";
@@ -272,7 +272,6 @@ describe("GET /api/subscribers", () => {
         () => whileProgress(patient.close(), { label: "the close" }),
       );
     },
-    LAST_RESORT_MS,
   );
 
   test.skipIf(!hasSwap(1024))(
@@ -302,7 +301,6 @@ describe("GET /api/subscribers", () => {
         rmSync(directory, { recursive: true, force: true });
       }
     },
-    LAST_RESORT_MS,
   );
 
   test("requires subscriber read permission and sql_query for fragments", async () => {

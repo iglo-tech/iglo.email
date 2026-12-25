@@ -1,15 +1,13 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stop, untilHealthy } from "@/test/contract/owned";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
 import { captureOutput } from "@/test/serve-port";
 
 // Every wait here ends by itself, and on a small part of a CPU each takes long.
-setDefaultTimeout(LAST_RESORT_MS);
 
 const SERVE = (answer: string) => `
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => ${answer} });
