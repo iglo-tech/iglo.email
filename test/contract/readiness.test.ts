@@ -119,6 +119,25 @@ test("a stop that hangs is ended for being idle", async () => {
   expect(stall).toContain("stop: hangs, ");
 });
 
+test("a stop that hangs is ended for being idle also while this process writes to the disk", async () => {
+  // On a disk: a file in memory takes no blocks. A quarter of the idle time would let it end by itself.
+  const directory = mkdtempSync("/var/tmp/iglo-stop-");
+  let written = 0;
+  const writing = setInterval(() => {
+    writeFileSync(join(directory, String(written++)), new Uint8Array(4096));
+  }, 50);
+  try {
+    const late = "setTimeout(() => process.exit(0), 3500)";
+    const { code, stall } = await stopping(late, { idleMs: 1000 });
+    expect(code).not.toBe(0);
+    expect(stall).toContain("stop: hangs, ");
+    expect(written).toBeGreaterThan(5);
+  } finally {
+    clearInterval(writing);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("a stop that spins is ended for its CPU time", async () => {
   const endless = "while (performance.now() < Infinity) {}";
   const { code, stall } = await stopping(endless, { cpuMs: 1000 });

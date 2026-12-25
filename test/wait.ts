@@ -22,6 +22,12 @@ const CLOCK_CPU_MS = 5000;
 /** The same for a state wait, which itself sleeps: only the work it waits for uses this. */
 const STATE_CPU_MS = 20_000;
 
+/**
+ * Real time after which a wait that is still open says so on stderr. It is not failed for that: it may
+ * only be slow. But a test's own timeout, 30 s in `bun run test`, would end it without its name.
+ */
+const TELL_MS = 20_000;
+
 /** The state a failed wait adds to its message. */
 async function detailOf(describe: (() => string | Promise<string>) | undefined): Promise<string> {
   const detail = describe
@@ -39,6 +45,8 @@ async function detailOf(describe: (() => string | Promise<string>) | undefined):
 async function orStall(
   poll: (stalled: () => boolean) => Promise<void>,
   limits: Pick<ProgressOptions, "label" | "progress" | "idleMs" | "cpuMs" | "resting">,
+  describe: (() => string | Promise<string>) | undefined,
+  tellMs = TELL_MS,
 ): Promise<string | undefined> {
   const stall = Promise.withResolvers<string>();
   let over = false;
@@ -49,10 +57,16 @@ async function orStall(
       stall.resolve(message);
     },
   });
+  const tell = async () => {
+    const detail = await detailOf(describe);
+    console.error(`${limits.label}: still waiting after ${tellMs / 1000} s${detail}`);
+  };
+  const teller = setTimeout(() => void tell(), tellMs);
   try {
     return await Promise.race([poll(() => over).then(() => undefined), stall.promise]);
   } finally {
     over = true;
+    clearTimeout(teller);
     stop();
   }
 }
@@ -89,12 +103,16 @@ export async function untilState(
       await Bun.sleep(intervalMs);
     }
   };
-  const stall = await orStall(poll, {
-    label,
-    progress: () => mark,
-    idleMs: stallMs,
-    cpuMs: Math.max(STATE_CPU_MS, 2 * stallMs),
-  });
+  const stall = await orStall(
+    poll,
+    {
+      label,
+      progress: () => mark,
+      idleMs: stallMs,
+      cpuMs: Math.max(STATE_CPU_MS, 2 * stallMs),
+    },
+    describe,
+  );
   if (stall) {
     throw new Error(stall + (await detailOf(describe)));
   }
@@ -115,6 +133,8 @@ export interface WaitOptions {
   idleMs?: number;
   /** CPU time the processes, this wait included, may use without progress. */
   cpuMs?: number | undefined;
+  /** Real time after which the open wait names itself on stderr, without failing. */
+  tellMs?: number;
   /** Adds the state a test is waiting on to the failure message. */
   describe?: () => string | Promise<string>;
 }
@@ -145,6 +165,7 @@ export async function waitWall(
     progress = () => "",
     idleMs = IDLE_MS,
     cpuMs = CLOCK_CPU_MS,
+    tellMs,
     describe,
   } = options;
   const started = performance.now();
@@ -167,13 +188,18 @@ export async function waitWall(
       }
     }
   };
-  const stall = await orStall(poll, {
-    label,
-    progress,
-    idleMs,
-    cpuMs,
-    resting: () => advance !== undefined && performance.now() - asked < idleMs,
-  });
+  const stall = await orStall(
+    poll,
+    {
+      label,
+      progress,
+      idleMs,
+      cpuMs,
+      resting: () => advance !== undefined && performance.now() - asked < idleMs,
+    },
+    describe,
+    tellMs,
+  );
   if (reached) {
     return;
   }

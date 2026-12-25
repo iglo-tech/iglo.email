@@ -1,8 +1,8 @@
 // Waits that do not depend on how fast the host is. A wait fails when nothing the test can see has
 // moved while its processes were either idle (they hang) or computing (they spin). Time in which one
 // of them waits for a CPU, the disk or a swapped-out page counts as neither, so a slow host only
-// takes longer. Where pages are read in between, or this process uses the disk, idle time counts for a
-// quarter. "Its processes" are this one and all below it, and those of `pids` with all below them. A
+// takes longer. Where pages are read in between, or this process is watched and uses the disk, idle
+// time counts for a quarter. "Its processes" are this one and all below it, and those of `pids` with all below them. A
 // test's own time limit is then only the last resort, and stays far away.
 //
 // Two things a caller must know. Its own polling counts as CPU time, so it pauses between two looks:
@@ -117,7 +117,7 @@ function ownBlocks(): number {
 }
 
 /**
- * Idle time in an interval in which a process waited for a page, or this one used the disk, counts
+ * Idle time in an interval in which a process waited for a page, or this one, if watched, used the disk, counts
  * as this part of it. A look finds a wait that lasts (D), and between two looks there can be many
  * short ones; and this process's main thread, which looks, never finds itself waiting for the disk,
  * as a commit of SQLite makes it. But a hang beside something that reads a page or writes a row now
@@ -143,10 +143,12 @@ function createMeter(roots: () => ReadonlyArray<number>, sampleMs: number) {
     return starts.get(pid) === started;
   };
   const read = () => {
-    const at = { at: performance.now(), host: hostMs(), own: ownMs(), blocks: ownBlocks() };
+    const at = { at: performance.now(), host: hostMs(), own: ownMs() };
     const all = [...new Set(roots().filter(watched).flatMap(processTree))];
     return {
       ...at,
+      // What this process writes says nothing about others that are watched alone.
+      blocks: all.includes(process.pid) ? ownBlocks() : 0,
       busy: all.some(busy),
       processes: all.flatMap((pid) => usageOf(pid) ?? []),
     };

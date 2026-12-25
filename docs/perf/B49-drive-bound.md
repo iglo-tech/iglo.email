@@ -147,7 +147,7 @@ these is used up without progress:
 | `untilState` | `stallMs`, 3 s by default | twice `stallMs`, at least 20 s | — |
 
 - **Time spent waiting for a CPU counts as neither.** Nor does most of a wait for the disk: an
-  interval in which this process used the disk counts a quarter of its idle time. The main thread
+  interval in which this process, if it is watched, used the disk counts a quarter of its idle time. The main thread
   that takes the look never finds itself waiting, so before this a loop of commits looked idle
   (2.2 s of 4 s, almost all of them in `fsync`).
 - **A step of the clock is no progress.** A clock wait polls without a pause (see "Rejected" above),
@@ -162,7 +162,9 @@ these is used up without progress:
   like. It sleeps between checks, so CPU time there is only that of the work, and the limit is wide.
 
 What a busy host can still do: a test's own timeout is real time. A spin at a small share of a CPU can
-reach it before its 5 s of CPU time are used, and then fails without its name.
+reach it before its 5 s of CPU time are used, and so can a clock wait whose steps mostly wait for the
+disk, such as a held campaign. So a wait still open after 20 s prints its name and state on stderr. It
+does not fail for that, as it may only be slow.
 
 Proof on the retention case, alone, under a CPU quota on that process: with the 3 s wall limit it
 failed 2 of 3 runs at 6 % of a CPU and 3 of 3 at 4 %; with these limits it passed 3 of 3 at both.

@@ -531,7 +531,7 @@ test("a deleted project's send queued behind a shared connection never starts on
         clock.advance(250);
         return answered;
       },
-      { label: "the delete", progress: () => clock.now().toISOString() },
+      { label: "the delete", progress: () => "" },
     );
     const answer = await deleted;
     expect(answer.status).toBe(200);

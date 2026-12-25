@@ -1,6 +1,6 @@
 // The shared state wait (B118d). Progress is observed in real time, so these tests take real
 // milliseconds: the stall windows are short on purpose.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { untilState, waitWall } from "@/test/wait";
 
 test("a state reached while progress keeps moving resolves, however long that takes", async () => {
@@ -118,4 +118,20 @@ test("the iteration limit ends a wait whose steps are known", async () => {
   expect(error).toContain(
     "ten steps: iteration limit 10: condition not reached after 10 iterations",
   );
+});
+
+test("a wait that is open for long names itself and goes on", async () => {
+  const lines: Array<string> = [];
+  const errors = spyOn(console, "error").mockImplementation((line) => lines.push(String(line)));
+  try {
+    await waitWall(() => lines.length > 0, {
+      label: "held campaign",
+      advance: () => {},
+      tellMs: 50,
+      describe: () => "1 send pending",
+    });
+  } finally {
+    errors.mockRestore();
+  }
+  expect(lines).toEqual(["held campaign: still waiting after 0.05 s; 1 send pending"]);
 });
