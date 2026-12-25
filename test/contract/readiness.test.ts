@@ -1,18 +1,26 @@
-import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { untilHealthy, withProduction } from "@/test/contract/owned";
+import { stop, untilHealthy } from "@/test/contract/owned";
+import { LAST_RESORT_MS } from "@/test/progress";
 import { spawnGroup, stopGroup } from "@/test/reference/command";
+import type { GroupChild } from "@/test/reference/command";
 import { captureOutput } from "@/test/serve-port";
+
+// Every wait here ends by itself, and on a small part of a CPU each takes long.
+setDefaultTimeout(LAST_RESORT_MS);
 
 const SERVE = (answer: string) => `
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => ${answer} });
 console.log("listening on port " + server.port);
 `;
 
-/** What the wait says of a server that runs `source` and may be idle for `idleMs` and compute for 1 s. */
-async function waitFor(source: string, idleMs = 1000): Promise<unknown> {
+/** Runs `source` as a server until `work` is done with it. */
+async function withServer<T>(
+  source: string,
+  work: (child: GroupChild, port: number) => Promise<T>,
+): Promise<T> {
   const directory = mkdtempSync(join(tmpdir(), "iglo-readiness-"));
   const script = join(directory, "server.ts");
   writeFileSync(script, source);
@@ -22,17 +30,20 @@ async function waitFor(source: string, idleMs = 1000): Promise<unknown> {
     stdio: ["ignore", "pipe", "ignore"],
   });
   try {
-    const port = await captureOutput(child).port;
-    const limits = { idleMs, cpuMs: 1000 };
-    return await untilHealthy(child, port, new AbortController().signal, () => "", limits).then(
-      () => "healthy",
-      String,
-    );
+    return await work(child, await captureOutput(child).port);
   } finally {
     stopGroup(child, "SIGKILL");
     rmSync(directory, { recursive: true });
   }
 }
+
+/** What the wait says of a server that runs `source` and may be idle for `idleMs` and compute for 1 s. */
+const waitFor = (source: string, idleMs = 1000): Promise<string> =>
+  withServer(source, (child, port) => {
+    const limits = { idleMs, cpuMs: 1000 };
+    const { signal } = new AbortController();
+    return untilHealthy(child, port, signal, () => "", limits).then(() => "healthy", String);
+  });
 
 test("a server that answers that it is healthy is ready", async () => {
   expect(await waitFor(SERVE('new Response(`{"data":true}\\n`)'))).toBe("healthy");
@@ -84,38 +95,33 @@ test("a healthy server isn't blamed for what runs beside it while it starts", as
   expect(await besideBusyOnes(() => waitFor(SERVE(healthy), 10_000))).toBe("healthy");
 });
 
-/** What a run says of a healthy server that does this when it is told to stop. */
-async function stopping(work: string): Promise<unknown> {
-  const directory = mkdtempSync(join(tmpdir(), "iglo-stopping-"));
-  const server = join(directory, "server");
-  const source = `#!${process.execPath}
-const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
-Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response(\`{"data":true}\\n\`) });
-process.on("SIGTERM", () => { ${work} });
-`;
-  writeFileSync(server, source);
-  chmodSync(server, 0o755);
-  try {
-    const { signal } = new AbortController();
-    return await withProduction(
-      server,
-      signal,
-      () => Promise.resolve("stopped"),
-      undefined,
-      Infinity,
-    ).catch(String);
-  } finally {
-    rmSync(directory, { recursive: true });
-  }
+/** How a server that does `work` when it is told to stop comes to its end. */
+async function stopping(work: string, limits?: Parameters<typeof stop>[2]) {
+  return withServer(
+    `process.on("SIGTERM", () => { ${work} });${SERVE('new Response("")')}`,
+    (child) => {
+      const closed = new Promise<number>((resolve) => {
+        child.once("close", (code) => resolve(code ?? 1));
+      });
+      return stop(child, closed, limits);
+    },
+  );
 }
-const KILLED = "Error: Compiled production process shutdown failed (exit 1)";
 
 test("a server may take its time to stop, whatever runs beside it", async () => {
   const slow = "setTimeout(() => process.exit(0), 4000)";
-  expect(await besideBusyOnes(() => stopping(slow))).toBe("stopped");
-}, 120_000);
+  expect(await besideBusyOnes(() => stopping(slow))).toEqual({ code: 0, stall: "" });
+});
 
-test("a stop that hangs and one that spins are ended", async () => {
-  const both = [stopping(""), stopping("while (performance.now() < Infinity) {}")];
-  expect(await Promise.all(both)).toEqual([KILLED, KILLED]);
-}, 120_000);
+test("a stop that hangs is ended for being idle", async () => {
+  const { code, stall } = await stopping("", { idleMs: 1000 });
+  expect(code).not.toBe(0);
+  expect(stall).toContain("stop: hangs, ");
+});
+
+test("a stop that spins is ended for its CPU time", async () => {
+  const endless = "while (performance.now() < Infinity) {}";
+  const { code, stall } = await stopping(endless, { cpuMs: 1000 });
+  expect(code).not.toBe(0);
+  expect(stall).toContain("stop: spins, ");
+});

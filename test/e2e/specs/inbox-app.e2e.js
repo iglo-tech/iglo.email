@@ -16,7 +16,7 @@ import {
   stopClock,
   test,
 } from "../inbox-helpers.js";
-import { productTimer } from "../watch.js";
+import { part, productTimer } from "../watch.js";
 
 test.use({ serviceWorkers: "allow" });
 
@@ -355,80 +355,93 @@ const importEnd = (work) => productTimer("the end of the import", 10_000, work);
 
 test("an import shows a wrong password, then its progress, and can be cancelled", async ({
   page,
+  server,
 }) => {
   await openInbox(page, "/_/settings/import");
   await page.getByRole("textbox", { name: "Email address there" }).fill("robin@gmail.example");
   const password = page.getByLabel("App password");
-  await password.fill("wrong");
-  await page.getByRole("button", { name: "Start import" }).click();
-  await expect(
-    page.getByRole("listitem").getByText("The mail server refused the sign-in"),
-  ).toBeVisible();
-  await expect(page.getByText("You can close this page")).toHaveCount(0);
-  await expect(password).toHaveValue("");
-  await password.fill("abcd efgh");
-  const request = page.waitForRequest(/import\/imap$/);
-  await page.getByRole("button", { name: "Start import" }).click();
-  expect((await request).postDataJSON()).toMatchObject({
-    host: "imap.gmail.com",
-    username: "robin@gmail.example",
-    include: [],
+  await part("a refused sign-in", async () => {
+    await password.fill("wrong");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(
+      page.getByRole("listitem").getByText("The mail server refused the sign-in"),
+    ).toBeVisible();
+    await expect(page.getByText("You can close this page")).toHaveCount(0);
+    await expect(password).toHaveValue("");
   });
-  await expect(page.getByRole("listitem").getByText("You can close this page")).toBeVisible();
-  await expect(password).toHaveValue("");
-  await expect(page.getByRole("meter")).toBeVisible();
-  // A refused start leaves no password behind either.
-  await password.fill("second");
-  await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByRole("alert")).toContainText("cancel it below");
-  await expect(password).toHaveValue("");
-  // The folders that are left out don't count.
-  await expect(page.getByText(/ of (420|180|1,310)$/)).toBeVisible();
-  await page.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
-  await expect(page.getByText("You can close this page")).toHaveCount(0);
-  await expect(page.getByText("Not imported: Spam (37 messages).")).toContainText(
-    "Move messages you want to keep to another folder and run the import again.",
-  );
-  await expect(page.getByText("Not imported: Drafts (37 messages).")).toContainText(
-    'choose "Drafts" above',
-  );
-
-  await page.getByRole("combobox", { name: "Import from" }).click();
-  await page.getByRole("option", { name: "Another provider" }).click();
-  await page.getByRole("textbox", { name: "IMAP server" }).fill("https://mail.example.com");
-  await password.fill("abcd");
-  await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByRole("alert")).toContainText("without https:// or a path");
-  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com");
-  const port = page.getByRole("textbox", { name: "Port" });
-  await expect(port).toHaveValue("993");
-  await port.fill("99999");
-  await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
-  await port.fill("1993");
-  await page.getByRole("checkbox", { name: "Drafts" }).click();
-  const other = page.waitForRequest(/import\/imap$/);
-  await page.getByRole("button", { name: "Start import" }).click();
-  expect((await other).postDataJSON()).toMatchObject({
-    host: "mail.example.com",
-    port: 1993,
-    include: ["drafts"],
+  await part("an import on its way", async () => {
+    // Otherwise a slow answer lets it finish before the cancel gets there.
+    await server.mock("holdImport");
+    await password.fill("abcd efgh");
+    const request = page.waitForRequest(/import\/imap$/);
+    await page.getByRole("button", { name: "Start import" }).click();
+    expect((await request).postDataJSON()).toMatchObject({
+      host: "imap.gmail.com",
+      username: "robin@gmail.example",
+      include: [],
+    });
+    await expect(page.getByRole("listitem").getByText("You can close this page")).toBeVisible();
+    await expect(password).toHaveValue("");
+    await expect(page.getByRole("meter")).toBeVisible();
   });
-  await importEnd(async () => {
-    await expect(page.getByText("3 messages left out")).toBeVisible();
-    await expect(page.getByText("Finished", { exact: true })).toBeVisible();
+  await part("a start beside it", async () => {
+    // A refused start leaves no password behind either.
+    await password.fill("second");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("cancel it below");
+    await expect(password).toHaveValue("");
+    // The folders that are left out don't count.
+    await expect(page.getByText(/ of (420|180|1,310)$/)).toBeVisible();
   });
-
-  // A port written with the server's name is the one that counts.
-  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:70000");
-  await password.fill("abcd");
-  await page.getByRole("button", { name: "Start import" }).click();
-  await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
-  await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:143");
-  const withPort = page.waitForRequest(/import\/imap$/);
-  await page.getByRole("button", { name: "Start import" }).click();
-  expect((await withPort).postDataJSON()).toMatchObject({ host: "mail.example.com", port: 143 });
+  await part("its cancel", async () => {
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
+    await expect(page.getByText("You can close this page")).toHaveCount(0);
+    await expect(page.getByText("Not imported: Spam (37 messages).")).toContainText(
+      "Move messages you want to keep to another folder and run the import again.",
+    );
+    await expect(page.getByText("Not imported: Drafts (37 messages).")).toContainText(
+      'choose "Drafts" above',
+    );
+  });
+  await part("an import that finishes", async () => {
+    await page.getByRole("combobox", { name: "Import from" }).click();
+    await page.getByRole("option", { name: "Another provider" }).click();
+    await page.getByRole("textbox", { name: "IMAP server" }).fill("https://mail.example.com");
+    await password.fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("without https:// or a path");
+    await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com");
+    const port = page.getByRole("textbox", { name: "Port" });
+    await expect(port).toHaveValue("993");
+    await port.fill("99999");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
+    await port.fill("1993");
+    await page.getByRole("checkbox", { name: "Drafts" }).click();
+    const other = page.waitForRequest(/import\/imap$/);
+    await page.getByRole("button", { name: "Start import" }).click();
+    expect((await other).postDataJSON()).toMatchObject({
+      host: "mail.example.com",
+      port: 1993,
+      include: ["drafts"],
+    });
+    await importEnd(async () => {
+      await expect(page.getByText("3 messages left out")).toBeVisible();
+      await expect(page.getByText("Finished", { exact: true })).toBeVisible();
+    });
+  });
+  await part("a port in the server's name", async () => {
+    // A port written with the server's name is the one that counts.
+    await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:70000");
+    await password.fill("abcd");
+    await page.getByRole("button", { name: "Start import" }).click();
+    await expect(page.getByRole("alert")).toContainText("a number from 1 to 65535");
+    await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:143");
+    const withPort = page.waitForRequest(/import\/imap$/);
+    await page.getByRole("button", { name: "Start import" }).click();
+    expect((await withPort).postDataJSON()).toMatchObject({ host: "mail.example.com", port: 143 });
+  });
 });
 
 test.describe("on a phone", () => {
