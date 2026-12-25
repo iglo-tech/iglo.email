@@ -243,3 +243,15 @@ test("a hang beside a process that keeps reading a page from the disk is told, o
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("only the given processes are watched when asked for", async () => {
+  start("sh", "-c", spin);
+  const sleeper = start("sleep", "1000");
+  const alone = { pids: () => [sleeper.pid], isOnlyPids: true };
+  const hangs = whileProgress(sleeper.exited, { label: "it", idleMs: 1000, cpuMs: 300, ...alone });
+  expect(await failureOf(hangs)).toContain("it: hangs, ");
+  const spinner = start("sh", "-c", spin);
+  const own = { pids: () => [spinner.pid], isOnlyPids: true };
+  const spins = whileProgress(spinner.exited, { label: "it", cpuMs: 300, ...own });
+  expect(await failureOf(spins)).toContain("it: spins, ");
+});
