@@ -20,6 +20,12 @@ afterEach(async () => {
   expect(push.f.failures).toEqual([]);
 });
 
+/**
+ * Waits until the loop looks up a push service. It polls once a second of the test's clock, and each
+ * step takes 20 ms or more of real time; a request is given up after 10 s of that clock.
+ */
+const lookingUp = () => push.until(() => push.service.lookups.waiting > 0, 50);
+
 /** A device whose push service is down, so that what is queued for it stays. */
 async function waiting(target: Device, project: string) {
   await push.subscribe(target);
@@ -64,7 +70,7 @@ test("a notification claimed while its project is deleted is not sent", async ()
   await push.subscribe(phone);
   const resolve = push.service.holdLookups();
   push.queue(payload(), "other");
-  await push.until(() => push.service.lookups.waiting === 1, 1);
+  await lookingUp();
   await remove("other");
   resolve();
   await push.pass(100);
@@ -118,7 +124,7 @@ test("a notification claimed while the password changes is not sent to the phone
   await push.subscribe(phone);
   const resolve = push.service.holdLookups();
   push.queue(payload());
-  await push.until(() => push.service.lookups.waiting === 1, 1);
+  await lookingUp();
   const changed = await push.f.call("PUT", "/api/instance/account/password", {
     current: push.f.admin.password,
     password: "a-new-password",
@@ -153,7 +159,7 @@ test("a device that signs out with its session gets nothing more, and the others
 
   const resolve = push.service.holdLookups();
   push.queue(payload());
-  await push.until(() => push.service.lookups.waiting > 0, 1);
+  await lookingUp();
   const before = push.service.at("phone").length;
   expect((await signOut(await signIn(), { push_subscription: own!.uuid })).status).toBe(200);
   resolve();

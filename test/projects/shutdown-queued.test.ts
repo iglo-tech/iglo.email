@@ -150,7 +150,7 @@ test("an orderly stop keeps a transactional send that waits for its SMTP connect
         clock.advance(250);
         return settled;
       },
-      { label: "the orderly stop", progress: () => clock.now().toISOString() },
+      { label: "the orderly stop", progress: () => "" },
     );
     app = undefined;
     await first.close();

@@ -1,9 +1,10 @@
 // Waits that do not depend on how fast the host is. A wait fails when nothing the test can see has
 // moved while its processes were either idle (they hang) or computing (they spin). Time in which one
 // of them waits for a CPU, the disk or a swapped-out page counts as neither, so a slow host only
-// takes longer. Where pages are read in between, idle time counts for a quarter. "Its processes" are
-// this one and all below it, and those of `pids` with all below them. A test's own time limit is then
-// only the last resort, and stays far away.
+// takes longer. Where pages are read in between, or this process is watched and uses the disk, idle
+// time counts for a quarter. "Its processes" are this one and all below it, and those of `pids` with
+// all below them; with `isOnlyPids` only the latter, and then nothing this one does is left out of
+// their idle time. A test's own time limit is then only the last resort, and stays far away.
 //
 // Two things a caller must know. Its own polling counts as CPU time, so it pauses between two looks:
 // one that does not turns `cpuMs` into a clock that runs while the others wait for the disk.
@@ -110,12 +111,20 @@ function ownMs(): number {
 /** Time since the host started, in ms: the clock of `Usage.started`. */
 const hostMs = () => Number(text("/proc/uptime").split(" ")[0]) * 1000;
 
+/** Blocks this process has read from or written to a disk; a file in memory counts none. */
+function ownBlocks(): number {
+  const { fsRead, fsWrite } = process.resourceUsage();
+  return fsRead + fsWrite;
+}
+
 /**
- * Idle time in an interval in which a process waited for a page counts as this part of it. A look
- * finds a wait that lasts (D), and between two looks there can be many short ones; but a hang beside
- * something that reads a page now and then must still be told, after 80 s instead of 20.
+ * Idle time in an interval in which a process waited for a page, or this one, if watched, used the disk, counts
+ * as this part of it. A look finds a wait that lasts (D), and between two looks there can be many
+ * short ones; and this process's main thread, which looks, never finds itself waiting for the disk,
+ * as a commit of SQLite makes it. But a hang beside something that reads a page or writes a row now
+ * and then must still be told, after 80 s instead of 20.
  */
-const PAGING_SHARE = 1 / 4;
+const DISK_SHARE = 1 / 4;
 
 /** Counts the idle and the CPU time of the watched processes from one `sample` to the next. */
 function createMeter(roots: () => ReadonlyArray<number>, sampleMs: number) {
@@ -135,10 +144,15 @@ function createMeter(roots: () => ReadonlyArray<number>, sampleMs: number) {
     return starts.get(pid) === started;
   };
   const read = () => {
-    const at = { at: performance.now(), host: hostMs(), own: ownMs() };
+    const at = { at: performance.now(), host: hostMs() };
+    const own = ownMs();
     const all = [...new Set(roots().filter(watched).flatMap(processTree))];
+    // What this process computes and writes says nothing about others that are watched alone.
+    const isWatched = all.includes(process.pid);
     return {
       ...at,
+      own: isWatched ? own : 0,
+      blocks: isWatched ? ownBlocks() : 0,
       busy: all.some(busy),
       processes: all.flatMap((pid) => usageOf(pid) ?? []),
     };
@@ -163,9 +177,10 @@ function createMeter(roots: () => ReadonlyArray<number>, sampleMs: number) {
       .filter((usage) => !present.has(key(usage)))
       .reduce((sum, usage) => sum + usage.own + usage.children, 0);
     now.processes.forEach((usage) => seen.set(key(usage), usage));
-    // A timer that comes late was held up by this process's own work or its own disk.
+    // A timer that comes late was held up by this process's own work or its own disk, and what the
+    // others did meanwhile is unknown: one look counts for no more than the time between two.
     const elapsed = Math.min(now.at - last.at, sampleMs);
-    const share = faults > 0 ? PAGING_SHARE : 1;
+    const share = faults > 0 || now.blocks > last.blocks ? DISK_SHARE : 1;
     const idle = now.busy ? 0 : share * Math.max(0, elapsed - (now.own - last.own));
     last = now;
     return { idle, cpu: own + Math.max(0, children - ended) };

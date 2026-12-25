@@ -108,11 +108,21 @@ export async function startInstance(
   };
 }
 
-/** A request to the instance on 127.0.0.1 that names `host` in its Host header. */
+/**
+ * A request to the instance on 127.0.0.1 that names `host` in its Host header. Each has a connection
+ * of its own: the server may be closing one that has been idle for 10 s when the next request goes
+ * out on it, and fetch then repeats a GET but fails a POST. `Connection: close` would not do, as fetch
+ * still sends that request on an idle connection.
+ */
 export function request(port: number, host: string, path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   headers.set("host", host);
-  return fetch(`http://127.0.0.1:${port}${path}`, { redirect: "manual", ...init, headers });
+  return fetch(`http://127.0.0.1:${port}${path}`, {
+    redirect: "manual",
+    keepalive: false,
+    ...init,
+    headers,
+  });
 }
 
 export interface Session {
