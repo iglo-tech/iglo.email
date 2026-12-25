@@ -75,7 +75,9 @@ export async function instanceClient(
   const session = set.get("instance_session");
   const csrf = set.get("instance_csrf");
   if (!session || !csrf) {
-    throw new Error(`instance login failed: ${login.status}`);
+    const body = await login.text();
+    const said = /<span class="error">([^<]*)/.exec(body)?.[1] ?? body.slice(0, 500);
+    throw new Error(`instance login failed: ${login.status} ${said}`);
   }
   const cookie = `instance_session=${session}; instance_csrf=${csrf}`;
   const call = (path: string, method = "GET", body?: unknown) =>

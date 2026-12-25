@@ -6,7 +6,7 @@ import type { Roles } from "@/roles/roles";
 import type { Middleware, RequestContext } from "@/server/context";
 import { HttpError } from "@/server/response";
 import type { Identity, UserRow } from "@/users/models";
-import { hashPassword } from "@/users/password";
+import { hashPassword, verifyLogin } from "@/users/password";
 import type { UserStore } from "@/users/store";
 import { verifyTOTP } from "@/users/totp";
 
@@ -419,6 +419,7 @@ export async function createAuthentication(
     async login(
       username: string,
       password: string,
+      unreadable?: (error: unknown) => void,
     ): Promise<{ id: string; csrf: string; duration: number } | { token: string } | null> {
       const user = store.byName(username);
       const candidate =
@@ -426,21 +427,14 @@ export async function createAuthentication(
         user.status === "enabled" &&
         user.password_login !== 0n &&
         (user.twofa_type === "none" || (user.twofa_type === "totp" && !!user.twofa_key)) &&
-        user.password?.startsWith("$argon2id$")
+        user.password
           ? user
           : null;
       const proof = candidate ? beginProof(candidate.id) : null;
       try {
-        let valid = false;
-        try {
-          valid = await work.run(() => Bun.password.verify(password, candidate?.password ?? dummy));
-        } catch (error) {
-          if (error instanceof HttpError) {
-            throw error;
-          }
-          await work.run(() => Bun.password.verify(password, dummy));
-          return null;
-        }
+        const valid = await work.run(() =>
+          verifyLogin(password, candidate?.password ?? undefined, dummy, unreadable),
+        );
         if (afterLoginVerification) {
           await afterLoginVerification(username);
         }
