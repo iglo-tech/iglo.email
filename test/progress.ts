@@ -25,6 +25,8 @@ export interface ProgressOptions {
   progress?: () => string | number;
   /** Time the processes may be idle without progress. */
   idleMs?: number;
+  /** Whether they are expected to be idle now, so that time doesn't count. Their CPU time still does. */
+  resting?: () => boolean;
   /** CPU time the processes may use without progress. */
   cpuMs?: number;
   /** Processes to watch, each with all below it, that this one has not started. */
@@ -187,12 +189,14 @@ export function watchProgress(
   options: ProgressOptions & { onStall: (message: string) => void },
 ): () => Unmoved {
   const { label, progress = () => "", idleMs = 20_000, cpuMs = 60_000, sampleMs = 250 } = options;
+  const resting = options.resting ?? (() => false);
   const sample = createMeter(options.pids ?? (() => []), sampleMs);
   const most = { idle: 0, cpu: 0 };
   let mark = progress();
   let used = { idle: 0, cpu: 0 };
   const timer = setInterval(() => {
-    const { idle, cpu } = sample();
+    const { idle: still, cpu } = sample();
+    const idle = resting() ? 0 : still;
     const now = progress();
     used = now === mark ? { idle: used.idle + idle, cpu: used.cpu + cpu } : { idle: 0, cpu: 0 };
     mark = now;

@@ -8,6 +8,8 @@ import { resolve } from "node:path";
 import { root, withStacks } from "@/test/e2e/stack";
 import type { Stack } from "@/test/e2e/stack";
 import { admin } from "@/test/worked-example/harness";
+import { isLoopbackOnly, loopbackOnly, whyNoLoopbackOnly } from "@/test/loopback-only";
+import { whileProgress } from "@/test/progress";
 import { asBody } from "@/test/read-body";
 
 const results = resolve(root, "dist/e2e-results");
@@ -57,6 +59,7 @@ const weights: Record<string, number> = {
   "forms.e2e.js": 23,
   "captcha.e2e.js": 17,
   "reset.e2e.js": 16,
+  "watch.e2e.js": 15,
   "login.e2e.js": 14,
   "dashboard.e2e.js": 12,
   "hostile.e2e.js": 12,
@@ -91,15 +94,18 @@ function serveMail(mailbox: Stack["mailbox"]) {
   });
 }
 
+/** The lines all runs have written. Each test writes one when it ends, so a run without any stands still. */
+let lines = 0;
 /** Copies a child's output line by line with a label, so parallel runs stay readable. */
 async function relay(stream: ReadableStream<Uint8Array>, label: string) {
   const decoder = new TextDecoder();
   let pending = "";
   for await (const chunk of stream) {
     pending += decoder.decode(chunk, { stream: true });
-    const lines = pending.split("\n");
-    pending = lines.pop() ?? "";
-    for (const line of lines) {
+    const whole = pending.split("\n");
+    pending = whole.pop() ?? "";
+    lines += whole.length;
+    for (const line of whole) {
       console.log(label ? `[${label}] ${line}` : line);
     }
   }
@@ -147,7 +153,7 @@ async function playwright(
       "test",
       "--config",
       "test/e2e/playwright.config.js",
-      "--reporter=list,json",
+      "--reporter=list,json,test/e2e/pending.js",
       "--output",
       resolve(results, name),
       ...args,
@@ -159,6 +165,7 @@ async function playwright(
         ...process.env,
         E2E_ORIGIN: stack.origin,
         E2E_DATA_DIR: stack.dataDir,
+        E2E_PIDS: stack.pids.join(","),
         E2E_BLANK_ORIGIN: stack.blankOrigin,
         E2E_MAIL: `http://127.0.0.1:${mailPort}`,
         E2E_ADMIN_USER: admin.user,
@@ -168,7 +175,12 @@ async function playwright(
     },
   );
   const [code] = await Promise.all([
-    child.exited,
+    whileProgress(child.exited, {
+      label: `The run of ${name}`,
+      progress: () => lines,
+      idleMs: 900_000,
+      cpuMs: 7_200_000,
+    }).finally(() => child.kill()),
     relay(child.stdout, label),
     relay(child.stderr, label),
   ]);
@@ -202,6 +214,23 @@ async function summarise(outcomes: Array<Outcome>, seconds: number, stacks: numb
     );
   }
   console.log(`Wall time ${(seconds / 60).toFixed(1)} min. Timings: dist/e2e-results/timings.json`);
+}
+
+// Chromium drops the requests that wait for a connection (ERR_NETWORK_CHANGED) whenever an interface
+// of the host changes, as a starting container makes it. In here none ever does.
+if (process.env.E2E_HOST_NETWORK === "1") {
+  console.log("On the host's network (E2E_HOST_NETWORK=1): a change to it can fail any spec.");
+} else if (!isLoopbackOnly()) {
+  const refusal = whyNoLoopbackOnly();
+  if (refusal) {
+    console.error(
+      `The browser specs need a network namespace of their own, and got none: ${refusal}\n` +
+        "See test/e2e/README.md. E2E_HOST_NETWORK=1 runs them without it; the release gate never does.",
+    );
+    process.exit(2);
+  }
+  const { command, env } = loopbackOnly([process.execPath, ...process.argv.slice(1)]);
+  process.exit(await Bun.spawn(command, { env, stdio: ["inherit", "inherit", "inherit"] }).exited);
 }
 
 const extra = process.argv.slice(2);

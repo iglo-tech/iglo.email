@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { provisionApiUser } from "@/test/contract/owned";
 import { listensOn, restartOnPort, startOnFreePort, stderrDrained } from "@/test/serve-port";
+import { untilProgress, whileProgress } from "@/test/progress";
 import { startSink } from "@/test/tx/sink";
 import { asBody } from "@/test/read-body";
 import { settingsRouter } from "@/test/contract/settings-split";
@@ -69,29 +70,19 @@ export async function startProduction(executable = resolve("dist/iglo.email")) {
     exited = new Promise((r) => {
       current.once("exit", (code) => r(code));
     });
-    const deadline = Date.now() + 10_000;
-    for (;;) {
-      if (current.exitCode !== null) {
-        await stderrDrained(current);
-        throw new Error(`production exited early: ${errors}`);
-      }
-      try {
-        const response = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(500) });
-        if (
-          response.status === 200 &&
-          current.pid !== undefined &&
-          listensOn(current.pid, listenPort)
-        ) {
-          return;
+    await untilProgress(
+      async () => {
+        if (current.exitCode !== null || current.signalCode !== null) {
+          await stderrDrained(current);
+          throw new Error(`production exited early: ${errors}`);
         }
-      } catch {
-        // Not up yet: the next poll retries until the deadline.
-      }
-      if (Date.now() > deadline) {
-        throw new Error("production readiness timed out");
-      }
-      await Bun.sleep(25);
-    }
+        const answer = await fetch(`${origin}/health`).catch(() => null);
+        return (
+          answer?.status === 200 && current.pid !== undefined && listensOn(current.pid, listenPort)
+        );
+      },
+      { label: "The production server's start" },
+    );
   };
   /** Graceful stop (SIGTERM); SIGKILL only if it hangs, which fails the run. */
   const stop = async () => {
@@ -102,9 +93,9 @@ export async function startProduction(executable = resolve("dist/iglo.email")) {
     if (current.exitCode === null && current.signalCode === null) {
       current.kill("SIGTERM");
     }
-    const timer = setTimeout(() => current.kill("SIGKILL"), 15_000);
-    const code = await exited;
-    clearTimeout(timer);
+    const code = await whileProgress(exited, { label: "The production server's stop" }).finally(
+      () => current.kill("SIGKILL"),
+    );
     child = undefined;
     check(code === 0, `graceful shutdown exit code ${code}`);
   };
@@ -200,15 +191,15 @@ export async function apiClient(origin: string) {
   // the admin's session (test/contract/settings-split.ts).
   const routed = settingsRouter({ mode: "normal", baseUrl: origin }, undefined, admin);
   const call = async (path: string, method = "GET", body?: unknown) => {
-    const response = await routed(`${origin}${path}`, {
+    const answer = routed(`${origin}${path}`, {
       method,
       headers: {
         authorization,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
     });
+    const response = await whileProgress(answer, { label: `${method} ${path}` });
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };
   };

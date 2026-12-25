@@ -1,22 +1,27 @@
 // Keeping drafts in the inbox app: several windows and devices on one draft, lost answers, deleted
 // drafts and files (docs/design/16-inbox.md, section 11).
+import { createServer } from "node:http";
 import {
   addRecipient,
   broken,
   composer,
+  dropRequestLimits,
   expect,
   hold,
   oneFile,
   openInbox,
   opens,
   outbound,
+  passUntil,
   PHONE,
   row,
   saved,
   startMessage,
+  stopClock,
   test,
   withMethod,
 } from "../inbox-helpers.js";
+import { productTimer } from "../watch.js";
 
 test("a draft survives a reload and waits in Drafts", async ({ page }) => {
   const panel = await startMessage(page, "Half written");
@@ -32,6 +37,166 @@ test("a draft survives a reload and waits in Drafts", async ({ page }) => {
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete draft" }).click();
   await expect(row(page, "Half written")).toHaveCount(0);
 });
+
+test("a draft opens although the connection was lost while it was read", async ({
+  page,
+  server,
+}) => {
+  const panel = await startMessage(page, "On the train");
+  await saved(panel);
+  const asked = [];
+  await page.route("**/drafts/*", (route) => {
+    asked.push(route.request().method());
+    return asked.length < 3 ? route.abort("connectionreset") : route.fallback();
+  });
+  await page.reload();
+  await expect(panel.getByRole("textbox", { name: "Message" })).toContainText("Hello Ida");
+  await expect(panel.getByTestId("save-state")).toHaveText("Draft saved");
+  // Reading is all it repeats.
+  expect(asked).toEqual(["GET", "GET", "GET"]);
+  expect(await outbound(server, "On the train")).toMatchObject([{ status: "draft" }]);
+});
+
+test("a draft that doesn't open says so after three tries, and at once when it is refused", async ({
+  page,
+}) => {
+  const panel = await startMessage(page, "No way in");
+  await saved(panel);
+  let asked = 0;
+  let status = 0;
+  await page.route("**/drafts/*", (route) => {
+    asked += 1;
+    return status ? route.fulfill({ status, json: { message: "Not yours" } }) : route.abort();
+  });
+  await page.reload();
+  await expect(page.getByText("The draft didn't open")).toBeVisible();
+  expect(asked).toBe(3);
+  status = 403;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("Not yours")).toBeVisible();
+  expect(asked).toBe(4);
+});
+
+/** Begins an error and never ends it. */
+async function halfAnError() {
+  const server = createServer((_request, response) => {
+    response.writeHead(503, { "Content-Type": "application/json" });
+    response.write('{"message":"Bu');
+  });
+  await new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const close = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return { url: `http://127.0.0.1:${server.address().port}/`, close };
+}
+
+test.describe("a server that", () => {
+  test.use({ requestLimit: "on" });
+
+  for (const what of ["never answers", "stops in the middle of an error"]) {
+    test(`${what} keeps a draft from opening for 30 s, once`, async ({ page }) => {
+      await page.clock.install();
+      // When the app asked for a draft and when it gave up, by the page's clock.
+      await page.addInitScript(() => {
+        const fetch = window.fetch.bind(window);
+        window.draftReads = [];
+        window.fetch = (url, options) => {
+          if (options?.method === "GET" && /\/drafts\/[^/]+$/.test(url)) {
+            const read = { from: Date.now() };
+            window.draftReads.push(read);
+            options.signal.addEventListener("abort", () => (read.until = Date.now()));
+          }
+          return fetch(url, options);
+        };
+      });
+      const reads = () => page.evaluate(() => window.draftReads);
+      const now = () => page.evaluate(() => Date.now());
+      const panel = await startMessage(page, "Silent server");
+      await page.clock.runFor(1200);
+      await saved(panel);
+      await openInbox(page, "/acme/drafts");
+      await expect(row(page, "Silent server")).toBeVisible();
+      const broken503 = what === "never answers" ? undefined : await halfAnError();
+      let asked = 0;
+      const begun = page.waitForResponse((response) => response.status() === 503);
+      begun.catch(() => {});
+      await page.route("**/drafts/*", (route) => {
+        if (route.request().method() !== "GET") {
+          return route.fallback();
+        }
+        asked += 1;
+        return broken503 && route.continue({ url: broken503.url });
+      });
+      await stopClock(page);
+      await row(page, "Silent server").getByRole("link").click();
+      // The app needs some time of its own before it asks.
+      await passUntil(page, async () => (await reads()).length, 1);
+      await expect.poll(() => asked).toBe(1);
+      if (broken503) {
+        await begun;
+      }
+      const [{ from }] = await reads();
+      await page.clock.runFor(from + 29_900 - (await now()));
+      expect(await reads()).toEqual([{ from }]);
+      await expect(page.getByText("The draft didn't open")).toHaveCount(0);
+      await page.clock.runFor(200);
+      expect(await reads()).toEqual([{ from, until: from + 30_000 }]);
+      await expect(page.getByText("The draft didn't open")).toBeVisible();
+      await page.clock.runFor(10_000);
+      await expect(page.getByText("The draft didn't open")).toBeVisible();
+      expect(asked).toBe(1);
+      await page.unroute("**/drafts/*");
+      await page.getByRole("button", { name: "Try again" }).click();
+      await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Hello");
+      broken503?.close();
+    });
+  }
+});
+
+for (const [what, method, isStored] of [
+  ["the first save is lost on its way", "POST", false],
+  ["the answer to the first save is lost", "POST", true],
+  ["a later save is lost on its way", "PUT", false],
+  ["the answer to a later save is lost", "PUT", true],
+]) {
+  for (const more of ["", " and the rest"]) {
+    const by = more ? "with what was typed since" : "with nothing typed since";
+    test(`${what}: the app saves again within 10 s, ${by}`, async ({ page, server }) => {
+      await page.clock.install();
+      await dropRequestLimits(page);
+      const panel = await startMessage(page, "Network changed", undefined, () => stopClock(page));
+      const state = panel.getByTestId("save-state");
+      if (method === "PUT") {
+        await page.clock.runFor(1200);
+        await saved(panel);
+      }
+      let lost = 0;
+      await page.route(/\/drafts(\/[^/]+)?$/, async (route) => {
+        if (route.request().method() !== method || lost > 0) {
+          return route.fallback();
+        }
+        lost += 1;
+        if (isStored) {
+          await route.fetch();
+        }
+        return route.abort("connectionreset");
+      });
+      await page.keyboard.type(", more");
+      await page.clock.runFor(1200);
+      await expect(state).toHaveText("Offline. Kept on this device");
+      await page.keyboard.type(more);
+      await page.clock.runFor(10_000);
+      await expect(state).toHaveText("Draft saved");
+      expect(await outbound(server, "Network changed")).toMatchObject([
+        { status: "draft", html: expect.stringContaining(`Hello Ida, more${more}`) },
+      ]);
+      expect(lost).toBe(1);
+    });
+  }
+}
 
 test("a list that was still loading shows the draft saved meanwhile", async ({ page }) => {
   const { promise: isListRead, resolve: listRead } = Promise.withResolvers();
@@ -344,14 +509,15 @@ test("another window leaves an open draft alone", async ({ page, context, server
   });
   await expect.poll(async () => (await outbound(server, "Left behind")).length).toBe(2);
   expect(await outbound(server, "Still writing")).toEqual([]);
+  const held = () =>
+    second.evaluate(async () => (await navigator.locks.query()).held.map((lock) => lock.name));
+  // Those of the two that were saved end a moment after their save.
+  await expect.poll(held).toHaveLength(1);
   await page.close();
   // The closed window's hold ends a moment after it.
-  await expect
-    .poll(async () => {
-      await second.evaluate(() => window.dispatchEvent(new Event("online")));
-      return (await outbound(server, "Still writing")).length;
-    })
-    .toBe(1);
+  await expect.poll(held).toEqual([]);
+  await second.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(async () => (await outbound(server, "Still writing")).length).toBe(1);
 });
 
 test("a forward isn't sent with files that weren't on the screen", async ({ page, server }) => {
@@ -932,7 +1098,7 @@ test("a busy server is asked again, and a refused text stays on the device", asy
   await page.keyboard.type("Busy ");
   await expect(panel.getByTestId("save-state")).toHaveText("Couldn't save. Trying again…");
   await answerWith(429, 0);
-  await expect(panel.getByTestId("save-state")).toHaveText("Draft saved", { timeout: 15_000 });
+  await productTimer("the draft's next try to save", 10_000, () => saved(panel));
   expect((await outbound(server, "Hard to clean"))[0].html).toContain("Busy");
 
   await answerWith(422, 99);

@@ -21,7 +21,6 @@ import {
 
 const sum = (days) => days.reduce((running, day) => running + day.count, 0);
 
-const FINISH = { timeout: 30_000 };
 // The whole past and future, for the counts a test makes; the daily buckets are the default.
 const RANGE = "from=2020-01-01&to=2099-01-01";
 const DAILY = `${RANGE}&interval=day`;
@@ -115,7 +114,7 @@ async function make(page, list, body = "<p>Hello {{ subscriber.name }}.</p>") {
 async function send(page, made) {
   await ok(page, `/api/campaigns/${made.id}/status`, "PUT", { status: "running" });
   await expect
-    .poll(async () => (await ok(page, `/api/campaigns/${made.id}`)).status, FINISH)
+    .poll(async () => (await ok(page, `/api/campaigns/${made.id}`)).status)
     .toBe("finished");
 }
 

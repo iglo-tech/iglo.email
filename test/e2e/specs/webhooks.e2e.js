@@ -17,14 +17,12 @@ import {
   unique,
 } from "../helpers.js";
 import { openBulkMenu, subRow, SUBSCRIBERS } from "../subscribers-helpers.js";
+import { productTimer } from "../watch.js";
 
-const WAIT = { timeout: 30_000 };
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const UNSUBSCRIBE = new RegExp(`/(subscription/${UUID}|m/${UUID}/unsubscribe)/${UUID}$`, "i");
 // A webhook URL nothing answers at: a refused delivery never connects, so it may stay unreachable.
 const UNREACHED = "http://203.0.113.1/never";
-// The first retry is 30 s after a failed attempt (src/webhooks/store.ts, FIRST_RETRY_MS).
-const FIRST_RETRY = { timeout: 60_000 };
 
 const address = (prefix) => `${unique(prefix)}@example.com`;
 
@@ -117,7 +115,7 @@ async function eventFor(target, event, email) {
         (body) => body.event === event && body.data.subscriber?.email === email,
       );
       return found !== undefined;
-    }, WAIT)
+    })
     .toBe(true);
   return found;
 }
@@ -150,7 +148,7 @@ async function campaign(page, lists, body) {
 async function sendCampaign(page, item) {
   await ok(page, `/api/campaigns/${item.id}/status`, "PUT", { status: "running" });
   await expect
-    .poll(async () => (await ok(page, `/api/campaigns/${item.id}`)).status, WAIT)
+    .poll(async () => (await ok(page, `/api/campaigns/${item.id}`)).status)
     .toBe("finished");
 }
 
@@ -223,7 +221,7 @@ test("each delivery is signed with its webhook's secret over the timestamp and t
   await hook(page, `${target.url}/hook`, ["subscriber.deleted"], { secret });
   const person = await reader(page, []);
   await deleteReader(page, person);
-  await expect.poll(() => posts(target).length, WAIT).toBeGreaterThan(0);
+  await expect.poll(() => posts(target).length).toBeGreaterThan(0);
 
   const [request] = posts(target);
   expect(request.method).toBe("POST");
@@ -253,7 +251,7 @@ test("a deletion names the person by ID and never by address, and a wipe names t
   const deletedAddress = deleted.email;
   await deleteReader(page, deleted);
   await expect
-    .poll(() => bodies(target).some((body) => body.data.subscriber?.id === deleted.id), WAIT)
+    .poll(() => bodies(target).some((body) => body.data.subscriber?.id === deleted.id))
     .toBe(true);
   const admin = bodies(target).find((body) => body.data.subscriber?.id === deleted.id);
   expect(admin.event).toBe("subscriber.deleted");
@@ -282,7 +280,7 @@ test("a deletion names the person by ID and never by address, and a wipe names t
   await expect(page.locator("body")).toContainText("Your email data has been deleted.");
 
   await expect
-    .poll(() => bodies(target).some((body) => body.data.subscriber?.id === wiped.id), WAIT)
+    .poll(() => bodies(target).some((body) => body.data.subscriber?.id === wiped.id))
     .toBe(true);
   const gdpr = bodies(target).find((body) => body.data.subscriber?.id === wiped.id);
   expect(gdpr.event).toBe("subscriber.deleted");
@@ -305,7 +303,7 @@ test("a disabled webhook receives nothing for an event that would otherwise fire
 
   // The enabled webhook gets the event, so the same delete has reached the delivery loop; a settle
   // window after it then covers the disabled webhook's delivery, had one been made.
-  await expect.poll(() => posts(live).length, WAIT).toBe(1);
+  await expect.poll(() => posts(live).length).toBe(1);
   await new Promise((resolve) => {
     setTimeout(resolve, 2000);
   });
@@ -316,24 +314,21 @@ test("a disabled webhook receives nothing for an event that would otherwise fire
 test("a receiver that answers 500 is recorded as failed, then gets the same delivery again and the 200 ends it", async ({
   page,
 }) => {
-  test.setTimeout(90_000);
   const target = await listener({ statuses: [500, 200] });
   const made = await hook(page, `${target.url}/hook`, ["subscriber.deleted"]);
   const person = await reader(page, []);
   await deleteReader(page, person);
 
   // The refusal is logged on the row, which waits for its retry.
-  await expect
-    .poll(async () => (await deliveries(page, made.id))[0]?.last_error, WAIT)
-    .toBe("http_500");
+  await expect.poll(async () => (await deliveries(page, made.id))[0]?.last_error).toBe("http_500");
   const [failed] = await deliveries(page, made.id);
   expect(failed).toMatchObject({ status: "queued", attempts: 1 });
   expect(failed.next_attempt_at).toBeTruthy();
 
   // The retry carries the same event, with the same ID and the same bytes.
-  await expect
-    .poll(async () => (await deliveries(page, made.id))[0]?.status, FIRST_RETRY)
-    .toBe("delivered");
+  await productTimer("the webhook's first retry", 30_000, () =>
+    expect.poll(async () => (await deliveries(page, made.id))[0]?.status).toBe("delivered"),
+  );
   expect(posts(target)).toHaveLength(2);
   expect(posts(target)[1].body).toBe(posts(target)[0].body);
   expect(bodies(target)[1].id).toBe(bodies(target)[0].id);
@@ -344,7 +339,6 @@ test("a receiver that answers 500 is recorded as failed, then gets the same deli
 test("over the webhook budget the bulk delete screen shows the API's message and deletes nothing", async ({
   page,
 }) => {
-  test.setTimeout(150_000);
   // 20 webhooks on subscriber.deleted and 2,501 subscribers: 50,020 deliveries, over 50,000. The
   // refusal comes before anything is queued, so no request leaves for these addresses.
   for (let i = 0; i < 20; i += 1) {
@@ -388,7 +382,7 @@ test("over the webhook budget the bulk delete screen shows the API's message and
   );
   expect(started).toBe(200);
   await expect
-    .poll(async () => (await ok(page, "/api/import/subscribers")).status, { timeout: 90_000 })
+    .poll(async () => (await ok(page, "/api/import/subscribers")).status)
     .toBe("finished");
   await expect
     .poll(async () => (await ok(page, `/api/subscribers?list_id=${list.id}&per_page=1`)).total)
@@ -422,7 +416,7 @@ test("with private addresses blocked, a loopback receiver gets nothing and the d
   await deleteReader(page, person);
 
   await expect
-    .poll(async () => (await deliveries(page, made.id))[0]?.last_error, WAIT)
+    .poll(async () => (await deliveries(page, made.id))[0]?.last_error)
     .toBe("blocked_address");
   const [refused] = await deliveries(page, made.id);
   expect(refused).toMatchObject({ status: "queued", attempts: 1 });

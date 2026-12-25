@@ -59,25 +59,23 @@ async function save(page, id, action = () => button(page, "Save changes").click(
 
 async function menu(page, name, action) {
   const item = row(page, name).getByRole("menuitem", { name: action, exact: true });
-  // A menu that is closing still reads as visible, so the whole open-and-click is retried.
-  await expect(async () => {
-    if (!(await item.isVisible())) {
-      await openMenu(row(page, name));
-    }
-    await item.click({ timeout: 3000 });
-  }).toPass({ timeout: 20_000 });
+  // Dismissing the browser's own question leaves the menu open.
+  if (!(await item.isVisible())) {
+    await openMenu(row(page, name));
+  }
+  await item.click();
 }
 
 async function switchFormat(page, format, accept = true) {
-  const settings = page.locator('button[popovertarget="content-settings"]');
-  await settings.click();
+  await page.locator('button[popovertarget="content-settings"]').click();
+  // Asking for confirmation closes the menu.
   await page.locator('#content-settings select[name="content_type"]').selectOption(format);
   if (accept) {
     await confirm(page);
   } else {
     await button(page.locator("dialog[open]"), "Cancel").click();
   }
-  await settings.click();
+  await expect(page.locator("#content-settings")).toBeHidden();
 }
 
 async function editorReady(page) {
@@ -583,9 +581,7 @@ test("uploads an attachment, persists it and delivers it when starting from the 
   await expect(page).toHaveURL(/\/admin\/campaigns$/);
   const [mail] = await mailFor(emails[0]);
   expect(mail.body).toContain(filename);
-  await expect
-    .poll(async () => (await campaign(page, c.id)).status, { timeout: 20_000 })
-    .toBe("finished");
+  await expect.poll(async () => (await campaign(page, c.id)).status).toBe("finished");
   await page.goto(`${CAMPAIGNS}?query=${c.name}`);
   await expect(row(page, c.name)).toContainText("Finished");
   await page.goto(`${CAMPAIGNS}/${c.id}`);

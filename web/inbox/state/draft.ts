@@ -351,7 +351,7 @@ export class DraftSession {
     this.#release ??= claim(this.#copyKey);
     try {
       const mark = this.#mark();
-      const draft = await api.draft(this.ref.slug, this.ref.uuid);
+      const draft = await api.openDraft(this.ref.slug, this.ref.uuid);
       this.#showFiles(draft, mark);
       await this.#take(draft);
     } catch (error) {

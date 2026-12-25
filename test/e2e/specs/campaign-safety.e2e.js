@@ -5,13 +5,15 @@ import { expect } from "@playwright/test";
 import {
   api,
   confirm,
+  countAsked,
+  createUser,
   login,
   openMenu,
   PASSWORD,
-  createUser,
+  setHidden,
+  signIn,
   test,
   unique,
-  signIn,
 } from "../helpers.js";
 
 const hostile = (kind) =>
@@ -307,6 +309,7 @@ test("live stats update while a campaign runs and stop when nothing runs or the 
     return route.fulfill({ json: { data: stats } });
   });
 
+  const asked = await countAsked(page, "/campaigns/running/stats");
   await page.goto(`${CAMPAIGNS}?query=${c.name}`);
   const row = rows(page);
   await expect(row).toHaveClass("status-running");
@@ -317,18 +320,11 @@ test("live stats update while a campaign runs and stop when nothing runs or the 
   await expect(row.locator('[data-stat="progress"]')).toHaveAttribute("max", "200");
 
   // Hidden: no more reads. Visible again: reads at once.
-  const hide = (hidden) =>
-    page.evaluate((value) => {
-      Object.defineProperty(document, "hidden", { configurable: true, value });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }, hidden);
-  await hide(true);
-  await page.waitForTimeout(300);
-  const held = reads;
+  const held = await setHidden(page, true);
   await page.waitForTimeout(3000);
-  expect(reads).toBe(held);
-  await hide(false);
-  await expect.poll(() => reads).toBeGreaterThan(held);
+  expect(await asked()).toBe(held);
+  await setHidden(page, false);
+  await expect.poll(asked).toBeGreaterThan(held);
 
   // It left the running set: the page reads the rows, and with nothing running, stops.
   statuses = "finished";

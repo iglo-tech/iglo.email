@@ -4,6 +4,7 @@ import {
   broken,
   composer,
   conversation,
+  dropRequestLimits,
   expect,
   hold,
   oneFile,
@@ -12,6 +13,7 @@ import {
   row,
   saved,
   startMessage,
+  stopClock,
   test,
 } from "../inbox-helpers.js";
 
@@ -282,6 +284,7 @@ for (const delivered of [true, false]) {
 test("late mail that needs a decision shows up on the open page", async ({ page, server }) => {
   // By the clock: coming back to the window reads every list again anyway.
   await page.clock.install();
+  await dropRequestLimits(page);
   const look = () => page.clock.runFor(21_000);
   await server.mock("unrouted", []);
   await server.mock("waiting", [lateMail(1, "Retrying")]);
@@ -376,7 +379,7 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
   await expect(page.getByRole("alert")).toContainText("cancel it below");
   await expect(password).toHaveValue("");
   // The folders that are left out don't count.
-  await expect(page.getByText(/ of (420|180|1,310)$/)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/ of (420|180|1,310)$/)).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByText("Cancelled", { exact: true })).toBeVisible();
   await expect(page.getByText("You can close this page")).toHaveCount(0);
@@ -408,8 +411,8 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
     port: 1993,
     include: ["drafts"],
   });
-  await expect(page.getByText("3 messages left out")).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText("Finished", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("3 messages left out")).toBeVisible();
+  await expect(page.getByText("Finished", { exact: true })).toBeVisible();
 
   // A port written with the server's name is the one that counts.
   await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:70000");
@@ -470,9 +473,7 @@ test.describe("on a phone", () => {
 
     // Someone reading elsewhere stays there when it ends.
     await page.getByRole("textbox", { name: "Email address there" }).scrollIntoViewIfNeeded();
-    await expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1, {
-      timeout: 15_000,
-    });
+    await expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1);
     await expect(page.getByRole("textbox", { name: "Email address there" })).toBeInViewport();
   });
 });
@@ -494,9 +495,9 @@ test.describe("without the service worker", () => {
     await page.getByRole("button", { name: "Start import" }).click();
     const card = page.getByRole("listitem").filter({ hasText: "robin@gmail.example" });
     await expect(card).toHaveCount(1);
-    await expect(card).toContainText("It may still be running.", { timeout: 15_000 });
+    await expect(card).toContainText("It may still be running.");
     await page.unroute(jobs);
-    await expect(card).toContainText("Finished", { timeout: 20_000 });
+    await expect(card).toContainText("Finished");
     await expect(card).toHaveCount(1);
   });
 
@@ -533,7 +534,7 @@ test.describe("without the service worker", () => {
     await expect(
       page.getByRole("status").filter({ hasText: /Signing in there|Importing/ }),
     ).toHaveCount(1);
-    await expect(card).toContainText("Finished", { timeout: 20_000 });
+    await expect(card).toContainText("Finished");
     await expect(problem).toHaveCount(0);
   });
 
@@ -683,7 +684,7 @@ test.describe("without the service worker", () => {
     await expect(card.getByRole("button", { name: "Cancel" })).toHaveCount(0);
     // Once the server answers again, the card says how it really is.
     await page.unroute(jobs);
-    await expect(card).toContainText("Finished", { timeout: 15_000 });
+    await expect(card).toContainText("Finished");
   });
 });
 
@@ -781,8 +782,14 @@ const allowPush = (context) =>
     const KEY = "test-subscription";
     // Names the one push call that never answers.
     const HANGING = "test-hanging";
-    const answer = (call, value) =>
-      localStorage.getItem(HANGING) === call ? new Promise(() => {}) : value();
+    window.unanswered = 0;
+    const answer = (call, value) => {
+      if (localStorage.getItem(HANGING) !== call) {
+        return value();
+      }
+      window.unanswered += 1;
+      return new Promise(() => {});
+    };
     const container = navigator.serviceWorker;
     const registration = container.getRegistration.bind(container);
     container.getRegistration = async (scope) =>
@@ -951,21 +958,33 @@ const pushIsOn = async (page) => {
 };
 const hangs = (page, call) =>
   page.evaluate((name) => localStorage.setItem("test-hanging", name), call);
+const unanswered = (page) => page.evaluate(() => window.unanswered);
+/** On a stopped clock: once `act` has led to the call that never answers, as long as the app waits. */
+async function giveUpAfter(page, act) {
+  const before = await unanswered(page);
+  await act();
+  await expect.poll(() => unanswered(page)).toBeGreaterThan(before);
+  await page.clock.runFor(11_000);
+}
 for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
   test(`signing out goes on when ${call} never answers`, async ({ page, context, server }) => {
     await allowPush(context);
     await page.clock.install();
+    await dropRequestLimits(page);
     await pushIsOn(page);
     expect(await devicesHere(page)).toBe(1);
     await hangs(page, call);
     const leave = page.getByRole("button", { name: /Sign out|Signing out/ });
     const question = page.getByRole("alertdialog");
-    await leave.click();
-    await expect(leave).toHaveText("Signing out…");
-    await page.clock.runFor(11_000);
+    await stopClock(page);
+    await giveUpAfter(page, async () => {
+      await leave.click();
+      await expect(leave).toHaveText("Signing out…");
+    });
     await expect(question).toContainText(
       "couldn't confirm that notifications are off on this device",
     );
+    await page.clock.resume();
     await question.getByRole("button", { name: "Cancel" }).click();
     await expect(question).toHaveCount(0);
     await expect(leave).toBeFocused();
@@ -979,10 +998,10 @@ for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
     );
     expect(await devicesHere(page)).toBe(isOff ? 0 : 1);
 
-    await leave.click();
-    await page.clock.runFor(11_000);
-    await question.getByRole("button", { name: "Sign out anyway" }).click();
-    await page.clock.runFor(11_000);
+    await giveUpAfter(page, () => leave.click());
+    await giveUpAfter(page, () =>
+      question.getByRole("button", { name: "Sign out anyway" }).click(),
+    );
     await expect(page).toHaveURL(/instance\/login/);
     await server.mock("signIn");
     expect(await devicesHere(page)).toBe(0);
@@ -1019,6 +1038,7 @@ for (const path of ["at the removal", "since a refresh"]) {
   }) => {
     await allowPush(context);
     await page.clock.install();
+    await dropRequestLimits(page);
     await pushIsOn(page);
     // What every push route answers while receiving is off.
     await page.route("**/api/instance/push/subscriptions**", (route) =>
@@ -1031,11 +1051,14 @@ for (const path of ["at the removal", "since a refresh"]) {
       const refused = synced(page);
       await page.reload();
       expect((await refused).status()).toBe(404);
+      // The app and the settings each end the subscription that the server doesn't know.
+      await expect.poll(() => unanswered(page)).toBe(2);
     }
-    await page.getByRole("button", { name: "Sign out" }).click();
-    await page.clock.runFor(11_000);
-    await page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click();
-    await page.clock.runFor(11_000);
+    await stopClock(page);
+    await giveUpAfter(page, () => page.getByRole("button", { name: "Sign out" }).click());
+    await giveUpAfter(page, () =>
+      page.getByRole("alertdialog").getByRole("button", { name: "Sign out anyway" }).click(),
+    );
     await expect(page).toHaveURL(/instance\/login/);
     expect(await subscription(page)).not.toBeNull();
     await server.mock("signIn");

@@ -519,12 +519,12 @@ test("a hard bounce from an API user with webhooks:post_bounce blocklists its su
     });
     await ok(page, `/api/campaigns/${sent.id}/status`, "PUT", { status: "running" });
     await expect
-      .poll(async () => (await ok(page, `/api/campaigns/${sent.id}`)).status, { timeout: 30_000 })
+      .poll(async () => (await ok(page, `/api/campaigns/${sent.id}`)).status)
       .toBe("finished");
     expect(await settledMail([bouncing.email, steady.email])).toEqual([0, 1]);
 
     // Each accepted bounce is one delivery to the registered receiver, with what it recorded.
-    await expect.poll(() => target.requests.length, { timeout: 30_000 }).toBe(2);
+    await expect.poll(() => target.requests.length).toBe(2);
     for (const request of target.requests) {
       const body = JSON.parse(request.body);
       expect(body.event).toBe("bounce.recorded");
