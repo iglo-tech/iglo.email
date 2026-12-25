@@ -8,6 +8,12 @@ import { asBody } from "@/test/read-body";
 import { untilProgress, watchProgress } from "@/test/progress";
 import type { ProgressOptions } from "@/test/progress";
 
+/** Watches this server alone: what else its test runs at the same time says nothing about it. */
+const only = ({ pid }: GroupChild) => ({
+  pids: () => (pid === undefined ? [] : [pid]),
+  isOnlyPids: true,
+});
+
 async function stop(child: GroupChild, closed: Promise<number>): Promise<number> {
   if (child.exitCode === null && child.signalCode === null) {
     stopGroup(child);
@@ -15,6 +21,7 @@ async function stop(child: GroupChild, closed: Promise<number>): Promise<number>
   // A stop that hangs or spins is ended; one that waits for a CPU or the disk only takes longer.
   const settled = watchProgress({
     label: "Compiled production process stop",
+    ...only(child),
     idleMs: 8000,
     cpuMs: 8000,
     onStall: () => stopGroup(child, "SIGKILL"),
@@ -80,7 +87,12 @@ export async function untilHealthy(
         return false;
       }
     },
-    { label: "Compiled production process readiness", describe: () => observed, ...limits },
+    {
+      label: "Compiled production process readiness",
+      describe: () => observed,
+      ...only(child),
+      ...limits,
+    },
   );
 }
 

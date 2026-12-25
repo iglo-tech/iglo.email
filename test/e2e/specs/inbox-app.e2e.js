@@ -16,6 +16,7 @@ import {
   stopClock,
   test,
 } from "../inbox-helpers.js";
+import { productTimer } from "../watch.js";
 
 test.use({ serviceWorkers: "allow" });
 
@@ -349,6 +350,9 @@ test("late mail says what became of it and where to act", async ({ page, server 
   await expect(late("repair")).toContainText("in the instance's settings, under Inbox");
 });
 
+/** The mock's import takes 8 s (`advance` in test/inbox/mock-server.ts), and the app looks every 2 s. */
+const importEnd = (work) => productTimer("the end of the import", 10_000, work);
+
 test("an import shows a wrong password, then its progress, and can be cancelled", async ({
   page,
 }) => {
@@ -411,8 +415,10 @@ test("an import shows a wrong password, then its progress, and can be cancelled"
     port: 1993,
     include: ["drafts"],
   });
-  await expect(page.getByText("3 messages left out")).toBeVisible();
-  await expect(page.getByText("Finished", { exact: true })).toBeVisible();
+  await importEnd(async () => {
+    await expect(page.getByText("3 messages left out")).toBeVisible();
+    await expect(page.getByText("Finished", { exact: true })).toBeVisible();
+  });
 
   // A port written with the server's name is the one that counts.
   await page.getByRole("textbox", { name: "IMAP server" }).fill("mail.example.com:70000");
@@ -473,7 +479,7 @@ test.describe("on a phone", () => {
 
     // Someone reading elsewhere stays there when it ends.
     await page.getByRole("textbox", { name: "Email address there" }).scrollIntoViewIfNeeded();
-    await expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1);
+    await importEnd(() => expect(announced.filter({ hasText: "Import finished." })).toHaveCount(1));
     await expect(page.getByRole("textbox", { name: "Email address there" })).toBeInViewport();
   });
 });
@@ -497,7 +503,7 @@ test.describe("without the service worker", () => {
     await expect(card).toHaveCount(1);
     await expect(card).toContainText("It may still be running.");
     await page.unroute(jobs);
-    await expect(card).toContainText("Finished");
+    await importEnd(() => expect(card).toContainText("Finished"));
     await expect(card).toHaveCount(1);
   });
 
@@ -534,7 +540,7 @@ test.describe("without the service worker", () => {
     await expect(
       page.getByRole("status").filter({ hasText: /Signing in there|Importing/ }),
     ).toHaveCount(1);
-    await expect(card).toContainText("Finished");
+    await importEnd(() => expect(card).toContainText("Finished"));
     await expect(problem).toHaveCount(0);
   });
 
@@ -684,7 +690,7 @@ test.describe("without the service worker", () => {
     await expect(card.getByRole("button", { name: "Cancel" })).toHaveCount(0);
     // Once the server answers again, the card says how it really is.
     await page.unroute(jobs);
-    await expect(card).toContainText("Finished");
+    await importEnd(() => expect(card).toContainText("Finished"));
   });
 });
 
