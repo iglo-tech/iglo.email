@@ -347,8 +347,9 @@ test("a delete waits at most 5 s of the instance clock for a request in flight, 
 
 test("a streamed per_page=all response cut by a delete ends early; the delete and the instance are unharmed", async () => {
   const host = "big.example.test";
-  // A project with many subscribers: the response is larger than the socket buffers, so the stream
-  // is still being read from the database when the delete closes it.
+  // The response is about 60 MB: the kernel may hold up to 38 MB of a loopback connection, and the
+  // stream must still be reading from the database when the delete closes it.
+  const rows = 20_000;
   const seeded = await openLifecycle(createRealClock());
   const dataDir = seeded.dataDir;
   try {
@@ -358,11 +359,11 @@ test("a streamed per_page=all response cut by a delete ends early; the delete an
   }
   const db = new Database(join(dataDir, "projects", "big", "iglo-email.db"));
   try {
-    db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 60000)
+    db.run(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < ${rows})
       INSERT INTO subscribers (uuid, email, name, status, attribs)
       SELECT 'big-' || i, 'subscriber' || i || '@big.example.test',
         'Subscriber number ' || i || ' with a name long enough to fill a socket', 'enabled',
-        '{"city":"Somewhere far away","plan":"a plan with a long description"}' FROM n`);
+        '{"plan":"' || hex(zeroblob(1500)) || '"}' FROM n`);
   } finally {
     db.close();
   }
@@ -395,7 +396,7 @@ test("a streamed per_page=all response cut by a delete ends early; the delete an
     let whole = false;
     try {
       const parsed = asBody<{ data: { results: Array<unknown> } }>(JSON.parse(text));
-      whole = parsed.data.results.length === 60_000;
+      whole = parsed.data.results.length === rows;
     } catch {
       whole = false;
     }
@@ -407,7 +408,7 @@ test("a streamed per_page=all response cut by a delete ends early; the delete an
     try {
       expect(
         snapshot.query<{ n: number }, []>("SELECT count(*) AS n FROM subscribers").get()?.n,
-      ).toBe(60_000);
+      ).toBe(rows);
     } finally {
       snapshot.close();
     }

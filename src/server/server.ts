@@ -1,6 +1,6 @@
 // The health handler is adapted from listmonk's cmd/handlers.go: HealthCheck.
 import type { App } from "@/app";
-import { ok } from "@/server/response";
+import { ok, StreamedResponse } from "@/server/response";
 import { Router } from "@/server/router";
 import type { RestoreHold } from "@/settings/hold";
 
@@ -45,12 +45,25 @@ export function startServer(app: App, router: Router = createRouter()) {
   );
 }
 
-/** How long a connection may stay silent. A request that waits for longer asks for more itself. */
+/**
+ * How long a connection may stay silent while the client has to act: send the rest of a request,
+ * take the answer, or ask again. Time the server needs doesn't count (`serveRouted`). Bun closes
+ * the connection at a step of its own timer, up to a few seconds later.
+ */
 export const IDLE_SECONDS = 10;
+
+/** Whether a body follows the headers. Asks the headers: `request.body` would start a stream. */
+const hasBody = ({ headers }: Request) =>
+  headers.has("transfer-encoding") || Number(headers.get("content-length") ?? 0) !== 0;
 
 /**
  * The routing seam (14-projects section 2): one `Bun.serve` on the instance's port, which hands
  * every request and its peer address to `dispatch`. The instance picks the project by `Host`.
+ *
+ * It also decides when a connection's silence counts. Bun's timer belongs to the connection. It
+ * runs while a body arrives and stops once all of it has, but it keeps running for a request
+ * without a body, and a limit set for one request stays for the next. So it is off while such a
+ * request is worked on, and on again before any answer is sent.
  */
 export function serveRouted(
   listen: { readonly host: string; readonly port: number },
@@ -60,7 +73,22 @@ export function serveRouted(
     hostname: listen.host,
     port: listen.port,
     idleTimeout: IDLE_SECONDS,
-    fetch: (request, server) => dispatch(request, server.requestIP(request)?.address ?? "unknown"),
+    async fetch(request, server) {
+      const peer = server.requestIP(request)?.address ?? "unknown";
+      if (!hasBody(request)) {
+        server.timeout(request, 0);
+      }
+      let response: Response;
+      try {
+        response = await dispatch(request, peer);
+      } finally {
+        server.timeout(request, IDLE_SECONDS);
+      }
+      if (response instanceof StreamedResponse) {
+        response.onWait = (isWaiting) => server.timeout(request, isWaiting ? 0 : IDLE_SECONDS);
+      }
+      return response;
+    },
   });
 }
 

@@ -177,7 +177,6 @@ test("the children end with a server that is killed", async () => {
     await server.exited;
     await waitWall(() => ![...children].some(running), {
       label: "the children to end",
-      wallMs: 15_000,
       describe: () => [...children].map((pid) => status(pid).slice(0, 1) || "gone").join(),
     });
   } finally {

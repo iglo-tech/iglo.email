@@ -1,6 +1,6 @@
 // B18 (D80): the `sends` lease, rejected pushes, and anonymized rows, through the outbox loop and
 // dispatch with the injected clock and a fake emailer. Only the journal's exported functions.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,9 @@ import { TestClock } from "@/test/server/fixture";
 import { waitWall } from "@/test/wait";
 import { asBody } from "@/test/read-body";
 
+// As in `bun run test`: a wait that never gets there is told by name before that.
+setDefaultTimeout(30_000);
+
 const open: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const close of open.splice(0).reverse()) {
@@ -24,28 +27,12 @@ afterEach(async () => {
   }
 });
 
-/**
- * Advances the injected clock until `done`. A wait budget (WAIT_WALL_MS) with no change in
- * `progress` fails the wait with its own message. A budget in which the rows or the ended sends
- * moved starts another, so a slow host that keeps moving is not cut off by time alone (B118c item 7).
- */
-async function untilProgress(
+/** Advances the injected clock until `done`; rows or ended sends that move are progress. */
+const untilProgress = (
   done: () => boolean,
   progress: () => string,
   options: { label: string; advance: (ms: number) => void },
-): Promise<void> {
-  for (;;) {
-    const before = progress();
-    try {
-      await waitWall(done, { ...options, step: 1000 });
-      return;
-    } catch (error) {
-      if (progress() === before) {
-        throw error;
-      }
-    }
-  }
-}
+): Promise<void> => waitWall(done, { ...options, progress, step: 1000 });
 
 const accepted: Outcome = {
   messageId: "<m@example.test>",

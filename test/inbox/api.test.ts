@@ -394,6 +394,19 @@ test("drafts, quotes and what an attachment downloads as", async () => {
   expect(svg.headers.get("content-disposition")).toStartWith("attachment");
   expect(svg.headers.get("cache-control")).toBe("no-store");
   expect(svg.headers.get("content-security-policy")).toBe("sandbox");
+  // A browser shows how much is left of a file that takes several reads.
+  const size = 3_000_000;
+  const large = await f.upload(
+    "other",
+    t.draft.uuid,
+    "a.bin",
+    "text/plain",
+    Buffer.alloc(size, 97),
+  );
+  const whole = await f.app("other", "GET", `/attachments/${large.data.uuid}`);
+  expect(whole.text).toHaveLength(size);
+  expect(whole.headers.get("content-length")).toBe(String(size));
+  expect(whole.headers.get("transfer-encoding")).toBeNull();
   const text = await f.deliver("other", shop.uuid, mail({ text: "1 < 2\r\n<b>x</b>", to: SHOP }));
   const plain = await f.app<Quote>("other", "GET", `/messages/${text.message}/quote`);
   expect(plain.data.html).toBe("<p>1 &lt; 2<br>&lt;b&gt;x&lt;/b&gt;</p>");

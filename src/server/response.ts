@@ -32,6 +32,42 @@ function json(value: unknown, status: number): Response {
   return new Response(`${body}\n`, { status, headers: { "Content-Type": "application/json" } });
 }
 
+/**
+ * An answer whose source is still at work while it is sent, such as an export. The server doesn't
+ * count the time it waits for the source as the client's silence. Bun drops a `Content-Length` set
+ * on a large one and sends it chunked. A local file, or a stream whose `pull` never awaits, needs
+ * only a `Response`.
+ */
+export class StreamedResponse extends Response {
+  /** Set by the server: told when a wait for the source begins and when it ends. */
+  onWait: (isWaiting: boolean) => void = () => {};
+
+  constructor(source: ReadableStream<Uint8Array>, init?: ResponseInit) {
+    const reader = source.getReader();
+    // Nothing is read ahead: a read here means the connection takes more.
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull: async (controller) => {
+          this.onWait(true);
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              controller.close();
+            } else {
+              controller.enqueue(value);
+            }
+          } finally {
+            this.onWait(false);
+          }
+        },
+        cancel: (reason) => reader.cancel(reason),
+      },
+      { highWaterMark: 0 },
+    );
+    super(body, init);
+  }
+}
+
 export function ok(data: unknown, status = 200, extra: Record<string, unknown> = {}): Response {
   return json({ data, ...extra }, status);
 }

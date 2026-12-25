@@ -25,7 +25,6 @@ beforeEach(async () => {
     logs,
     auth: f.owners.auth,
     clock: f.clock,
-    keepOpen: () => {},
     individualTracking: () => false,
   });
 });

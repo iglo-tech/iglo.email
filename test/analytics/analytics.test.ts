@@ -600,6 +600,11 @@ function refreshing(interval: string) {
     summaries,
     settings: () => settings,
   });
+  let over = false;
+  const end = () => {
+    over = true;
+  };
+  void loop.done.then(end, end);
   return {
     logged,
     settings,
@@ -607,7 +612,7 @@ function refreshing(interval: string) {
     /** Let the loop reach its sleep, move the clock, and wait for what that woke to finish. */
     async tick(ms: number) {
       const settled = () =>
-        Promise.race([f.clock.whenSleeping(), loop.done.catch(() => {}), Bun.sleep(2000)]);
+        waitWall(() => over || f.clock.sleeping > 0, { label: "the refresh loop settles" });
       await settled();
       f.clock.advance(ms);
       await Bun.sleep(1);

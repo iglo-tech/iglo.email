@@ -598,4 +598,5 @@ test("the admin's copy changes its password, email and TOTP from a project sessi
     await server.stop();
   }
   expect((await server.stop()).code).toBe(0);
-});
+  // Many sign-ins with the real password cost, one after another: 20 s at 15 % of a CPU.
+}, 120_000);
