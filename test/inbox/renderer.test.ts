@@ -18,6 +18,7 @@ import { childrenOf } from "@/test/progress";
 import { cpuProgress } from "@/test/serve-port";
 import { untilState, waitWall } from "@/test/wait";
 import { stopwatch } from "@/test/cpu-time";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 type Renderer = ReturnType<typeof createRenderer>;
 const open = (renderer: Renderer, message: DocumentInput) =>
@@ -33,7 +34,11 @@ const setup = (command?: Array<string>) => {
   const slots = createRenderSlots(clock);
   return { clock, slots, renderer: createRenderer({ clock, slots, command }) };
 };
-const never = [process.execPath, "-e", "await new Promise((done) => setTimeout(done, 600_000))"];
+const never = endsWithParent(
+  process.execPath,
+  "-e",
+  "await new Promise((done) => setTimeout(done, 600_000))",
+);
 const FLOOD = "const held = []; while (held.length < 4000) held.push(Buffer.alloc(1 << 20, 1));";
 const error = (caught: unknown) => caught;
 
@@ -86,7 +91,7 @@ const ENDLESS =
   "const { writeSync } = require('node:fs'); const block = Buffer.alloc(1 << 20, 97); let on = true; while (on) { try { writeSync(1, block); } catch (e) { on = e.code === 'EAGAIN'; } }";
 test("a child that never stops writing is ended before the server grows with it", async () => {
   // The clock never moves, so only the limit ends these.
-  const command = [process.execPath, "-e", ENDLESS];
+  const command = endsWithParent(process.execPath, "-e", ENDLESS);
   const { clock, renderer } = setup(command);
   const before = process.memoryUsage().rss;
   let peak = 0;

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { firstOutput, stopChild } from "@/test/serve-port";
+import { idleFetch } from "@/test/idle-fetch";
 
 // Verify a non-English pack in a compiled program from outside the checkout too.
 test("compiled translation fixture embeds its selected pack", async () => {
@@ -40,7 +41,7 @@ test("compiled translation fixture embeds its selected pack", async () => {
     });
     child = started;
     const origin = await firstOutput(started);
-    const response = await fetch(`${origin}/fixture/locale`);
+    const response = await idleFetch(2000)(`${origin}/fixture/locale`);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(
       '{"data":{"code":"fr","name":"Français (fr)","message":"Le nom entré présente une erreur."}}\n',

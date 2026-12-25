@@ -19,6 +19,7 @@ import { whileProgress } from "@/test/progress";
 import { closing } from "@/test/watch-test";
 import { hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { waitWall } from "@/test/wait";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const lists = async () =>
   (await data<{ lists: { total: number } }>("/api/dashboard/counts")).lists.total;
@@ -488,7 +489,7 @@ test("a refresh that fails is logged, keeps the old rows and leaves the loop run
 const sleeping = (timeoutMs: number) =>
   createAnalyticsReader({
     path: "x",
-    command: ["sleep", "3600"],
+    command: endsWithParent("sleep", "3600"),
     timeoutMs,
     concurrency: 1,
     admissionMs: 10,

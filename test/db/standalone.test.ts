@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readJson } from "@/test/read-body";
 import { firstOutput, stopChild } from "@/test/serve-port";
+import { idleFetch } from "@/test/idle-fetch";
 
 test("compiled fixture embeds migration and named SQL outside the checkout with empty PATH", async () => {
   const directory = await mkdtemp(join(tmpdir(), "iglo-embedded-db-"));
@@ -27,7 +28,7 @@ test("compiled fixture embeds migration and named SQL outside the checkout with 
     child = started;
     const origin = await firstOutput(started);
     async function request(input: unknown) {
-      const response = await fetch(origin, {
+      const response = await idleFetch(3000)(origin, {
         method: "POST",
         body: JSON.stringify(input),
       });

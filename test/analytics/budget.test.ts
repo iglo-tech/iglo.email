@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAnalyticsReader } from "@/analytics/reader";
 import { untilState } from "@/test/wait";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 // Each child logs when it starts and, once released, when it ends; the order of the log says
 // whether the second read ran beside the first or waited for it. No elapsed time is measured.
@@ -18,11 +19,11 @@ const run = async (advance: boolean) => {
   let time = 0;
   const reader = createAnalyticsReader({
     path: "x",
-    command: [
+    command: endsWithParent(
       "sh",
       "-c",
       `cat >/dev/null; echo start >> ${log}; while [ ! -e ${go} ]; do sleep 0.01; done; sleep 0.1; echo end >> ${log}`,
-    ],
+    ),
     concurrency: 2,
     gapAfterMs: 10_000,
     now: () => time,

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { firstOutput, stopChild } from "@/test/serve-port";
+import { idleFetch } from "@/test/idle-fetch";
 
 // Compile actual TSX and observe only its loopback HTTP surface.
 test("compiled TSX escapes by default and rejects malformed values", async () => {
@@ -27,7 +28,7 @@ test("compiled TSX escapes by default and rejects malformed values", async () =>
     child = started;
     const origin = await firstOutput(started);
     expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:[0-9]+$/);
-    const request = (path: string) => fetch(`${origin}/${path}`);
+    const request = (path: string) => idleFetch(2000)(`${origin}/${path}`);
     const response = await request("document");
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(

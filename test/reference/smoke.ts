@@ -6,6 +6,7 @@ import { command, spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
 import { cache, repository, sourceCommit } from "@/test/reference/prepare";
 import { asBody } from "@/test/read-body";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 interface State {
   runId: string;
@@ -201,7 +202,8 @@ try {
   ]);
   sentinelCreated = true;
   await verifySentinelVolume();
-  sentinel = spawnGroup(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+  const [idle, ...idleArgs] = endsWithParent(process.execPath, "-e", "setInterval(() => {}, 1000)");
+  sentinel = spawnGroup(idle, idleArgs, {
     detached: true,
     stdio: "ignore",
   });

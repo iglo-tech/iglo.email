@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readJson } from "@/test/read-body";
 import { firstOutput, stopChild } from "@/test/serve-port";
+import { idleFetch } from "@/test/idle-fetch";
 
 test("compiled schema fixture installs embedded production SQL with an empty PATH", async () => {
   const directory = await mkdtemp(join(tmpdir(), "iglo-embedded-schema-"));
@@ -26,7 +27,7 @@ test("compiled schema fixture installs embedded production SQL with an empty PAT
     });
     child = started;
     const origin = await firstOutput(started);
-    const response = await fetch(origin, {
+    const response = await idleFetch(3000)(origin, {
       method: "POST",
       body: JSON.stringify({ action: "migrate" }),
     });

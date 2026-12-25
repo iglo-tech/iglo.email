@@ -22,6 +22,7 @@ import { createServer } from "node:net";
 import { watchProgress } from "@/test/progress";
 import type { ProgressOptions } from "@/test/progress";
 import { untilState } from "@/test/wait";
+import { withBody } from "@/test/idle-fetch";
 
 const attempts = 5;
 
@@ -510,7 +511,7 @@ export async function healthWhenReady(
         });
         // Another server can hold the port and answer first: ready only when this child listens on it.
         if (child.pid !== undefined && listensOn(child.pid, port)) {
-          response = answer;
+          response = await withBody(answer);
           return true;
         }
         last = `answered ${answer.status} but this process is not listening`;

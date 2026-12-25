@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { firstOutput, stopChild } from "@/test/serve-port";
+import { idleFetch } from "@/test/idle-fetch";
 
 test("an unexpected handler error prints its stack to stderr and answers a hidden 500", async () => {
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "iglo-email-stack-"));
@@ -42,7 +43,7 @@ test("an unexpected handler error prints its stack to stderr and answers a hidde
     child = started;
     const origin = await firstOutput(started);
 
-    const response = await fetch(`${origin}/fixture/unexpected`);
+    const response = await idleFetch(2000)(`${origin}/fixture/unexpected`);
     expect(response.status).toBe(500);
     const body = await response.text();
     expect(body).toBe('{"message":"Internal Server Error","code":"internal_error"}\n');

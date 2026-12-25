@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { childrenOf, untilProgress, watchProgress, whileProgress } from "@/test/progress";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const children: Array<Bun.Subprocess> = [];
 afterEach(async () => {
@@ -21,7 +22,7 @@ afterEach(async () => {
   }
 });
 function start(...command: Array<string>) {
-  const child = Bun.spawn(command, { stdout: "pipe" });
+  const child = Bun.spawn(endsWithParent(...command), { stdout: "pipe" });
   children.push(child);
   return child;
 }

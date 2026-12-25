@@ -3,19 +3,31 @@
 // that the host only computes slowly does not.
 import { whileProgress } from "@/test/progress";
 
-const plain = (url: string, init?: RequestInit) => fetch(url, init);
+type Send<A extends Array<any>> = (url: string, init: RequestInit, ...rest: A) => Promise<Response>;
 
-/** `send` (fetch), failing by name when no answer comes in `idleMs` of idle time. */
-export function idleFetch(idleMs: number): typeof plain;
-export function idleFetch<A extends [url: string, ...rest: Array<any>]>(
-  idleMs: number,
-  send: (...args: A) => Promise<Response>,
-): (...args: A) => Promise<Response>;
-export function idleFetch(
-  idleMs: number,
-  send: (url: string, ...rest: Array<any>) => Promise<Response> = plain,
-) {
-  return (url: string, ...rest: Array<any>) =>
+/** `response` once its whole body has arrived; the caller can still read it. */
+export async function withBody(response: Response): Promise<Response> {
+  await response.clone().arrayBuffer();
+  return response;
+}
+
+/**
+ * `send` (fetch), which gives the answer once its whole body has arrived. Without that in `idleMs` of
+ * idle time it fails by name, and the request is aborted. Not for a stream that is read as it comes.
+ */
+export function idleFetch<A extends Array<any> = []>(idleMs: number, send?: Send<A>) {
+  return async (url: string, init: RequestInit = {}, ...rest: A): Promise<Response> => {
+    const abort = new AbortController();
+    const signal = init.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal;
     // The path only: a query can hold an address.
-    whileProgress(send(url, ...rest), { label: `The answer to ${new URL(url).pathname}`, idleMs });
+    const label = `The answer to ${new URL(url).pathname}`;
+    const sent = { ...init, signal };
+    try {
+      const answer = send ? send(url, sent, ...rest) : fetch(url, sent);
+      return await whileProgress(answer.then(withBody), { label, idleMs });
+    } catch (error) {
+      abort.abort(error);
+      throw error;
+    }
+  };
 }

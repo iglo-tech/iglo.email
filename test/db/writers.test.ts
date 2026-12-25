@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { startDbFixture } from "@/test/db/fixture";
 import { readJson } from "@/test/read-body";
 import { whileProgress } from "@/test/progress";
+import { idleFetch } from "@/test/idle-fetch";
 
 const bounded = <T>(operation: Promise<T>, label: string) => whileProgress(operation, { label });
 
@@ -13,7 +14,7 @@ test("BEGIN IMMEDIATE serializes writers in separate processes", async () => {
   const fixture = startDbFixture(directory);
   const children: Array<ReturnType<typeof Bun.spawn>> = [];
   try {
-    await fetch(fixture.origin, {
+    await idleFetch(3000)(fixture.origin, {
       method: "POST",
       body: JSON.stringify({ action: "migrate", catalog: "first" }),
     });
@@ -48,7 +49,7 @@ test("BEGIN IMMEDIATE serializes writers in separate processes", async () => {
     expect(await bounded(writer.exited, "Writer completion")).toBe(0);
     locked.releaseLock();
     output.releaseLock();
-    const response = await fetch(fixture.origin, {
+    const response = await idleFetch(3000)(fixture.origin, {
       method: "POST",
       body: JSON.stringify({ action: "get", id: "20" }),
     });

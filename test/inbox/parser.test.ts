@@ -6,9 +6,10 @@ import { parseInChild, parserArgument } from "@/inbox/parser";
 import { TestClock } from "@/test/server/fixture";
 import { ensureProductionBuild } from "@/test/production-build";
 import { expectSwapped, hasSwap, takeMemory } from "@/test/swapped-memory";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const source = Buffer.from("Subject: Example\r\n\r\nOriginal body");
-const script = (code: string) => [process.execPath, "-e", code];
+const script = (code: string) => endsWithParent(process.execPath, "-e", code);
 const parser = 'import { runParser } from "@/inbox/parser"; await runParser();';
 
 /**

@@ -19,6 +19,7 @@ import { startSchemaFixture } from "@/test/schema/fixture";
 import { readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 const repository = resolve(import.meta.dir, "../..");
 let temporaryDirectory = "";
@@ -467,14 +468,14 @@ describe("compiled executable", () => {
       expect(body).toBe('{"data":true}\n');
       expect(body).not.toContain(adminUser);
       expect(body).not.toContain(adminPassword);
-      const wrongMethod = await fetch(`http://127.0.0.1:${port}/health`, {
+      const wrongMethod = await idleFetch(1000)(`http://127.0.0.1:${port}/health`, {
         method: "POST",
       });
       expect(wrongMethod.status).not.toBe(200);
-      const unknownPath = await fetch(`http://127.0.0.1:${port}/missing`);
+      const unknownPath = await idleFetch(1000)(`http://127.0.0.1:${port}/missing`);
       expect(unknownPath.status).toBe(404);
       for (const path of ["/api/not-present", "/api/lang/en"]) {
-        const apiResponse = await fetch(`http://127.0.0.1:${port}${path}`);
+        const apiResponse = await idleFetch(1000)(`http://127.0.0.1:${port}${path}`);
         expect(apiResponse.status).toBe(404);
         expect(apiResponse.headers.get("content-type")).toBe("application/json");
         expect(await apiResponse.text()).toBe(
@@ -569,7 +570,7 @@ describe("compiled executable", () => {
     }
     const fixture = startSchemaFixture(join(dataDir, "projects", "main"));
     try {
-      const response = await fetch(fixture.origin, {
+      const response = await idleFetch(3000)(fixture.origin, {
         method: "POST",
         body: JSON.stringify({ action: "status" }),
       });
@@ -633,7 +634,7 @@ describe("compiled executable", () => {
       expect(result.code).not.toBe(0);
       const fixture = startDbFixture(dataDir);
       try {
-        const response = await fetch(fixture.origin, {
+        const response = await idleFetch(3000)(fixture.origin, {
           method: "POST",
           body: JSON.stringify({ action: "status" }),
         });

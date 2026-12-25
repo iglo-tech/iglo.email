@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 // Each run below ends its own tests.
 
@@ -14,12 +15,15 @@ async function failing(source: string) {
   const directory = mkdtempSync(join(tmpdir(), "iglo-watch-test-"));
   try {
     writeFileSync(join(directory, "hangs.test.ts"), source);
-    const child = Bun.spawn([process.execPath, "test", "--timeout=25000", "./hangs.test.ts"], {
-      cwd: directory,
-      env: { PATH: process.env.PATH ?? "" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const child = Bun.spawn(
+      endsWithParent(process.execPath, "test", "--timeout=25000", "./hangs.test.ts"),
+      {
+        cwd: directory,
+        env: { PATH: process.env.PATH ?? "" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
     const [out, err] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),

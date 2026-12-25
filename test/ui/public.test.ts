@@ -8,7 +8,7 @@ import { adminLogin, lifetimeWithinTest, withProduction } from "@/test/contract/
 import { rawRequest } from "@/test/server/raw-request";
 import { totp } from "@/test/e2e/totp";
 import { readJson } from "@/test/read-body";
-import { whileProgress } from "@/test/progress";
+import { idleFetch } from "@/test/idle-fetch";
 
 let directory = "";
 let executable = "";
@@ -27,7 +27,7 @@ beforeAll(async () => {
 /** A request that names itself when it fails or gets no answer. */
 async function ask(url: string, init: RequestInit = {}): Promise<Response> {
   const label = `${init.method ?? "GET"} ${new URL(url).pathname}`;
-  return whileProgress(fetch(url, init), { label }).catch((error: unknown) => {
+  return idleFetch(20_000)(url, init).catch((error: unknown) => {
     throw new Error(`${label}: ${String(error)}`, { cause: error });
   });
 }

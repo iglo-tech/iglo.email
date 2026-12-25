@@ -15,6 +15,7 @@ import type { Draft } from "@/inbox/types";
 import { must } from "@/invariant";
 import { HttpError } from "@/server/response";
 import { seenOf } from "@/test/inbox/wired";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 let store: InboxStore,
   deliver: ReturnType<typeof createDelivery>,
@@ -894,7 +895,9 @@ for (const [failure, code] of [
 ] as const) {
   test("a parser that " + failure + " stores the original with safe headers", async () => {
     const input = raw("lost@example.org", "Saved");
-    const delivery = createDelivery(store, [process.execPath, "-e", code])(input, { mailbox });
+    const delivery = createDelivery(store, endsWithParent(process.execPath, "-e", code))(input, {
+      mailbox,
+    });
     if (failure === "hangs") {
       await clock.whenSleeping();
       clock.advance(30_000);

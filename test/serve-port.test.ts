@@ -11,6 +11,7 @@ import {
   stopChild,
   whileRunning,
 } from "@/test/serve-port";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 /**
  * A child that binds port 0, names the port, and then does not answer for `ms`: it is busy (uses
@@ -27,7 +28,11 @@ function child(mode: "busy" | "idle", ms: number) {
       : `const ready = Bun.sleep(${ms});
          const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async () => { await ready; return new Response("ok"); } });
          process.stdout.write("listening on port " + server.port + "\\n");`;
-  return Bun.spawn({ cmd: [process.execPath, "-e", code], stdout: "pipe", stderr: "pipe" });
+  return Bun.spawn({
+    cmd: endsWithParent(process.execPath, "-e", code),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
 }
 
 test("a child that is still working past the stall window is ready, not cut off by its total time", async () => {
@@ -54,15 +59,19 @@ test("a child that hangs without work fails at the stall window, by name", async
 // Its CPU time moves for ever, so only a budget of it ends the wait. Mutation: no budget, and this waits on.
 test("a start that spins fails by name once it has used its CPU time", async () => {
   const silent = running("while (true) {}");
-  const deaf = child("busy", 600_000);
   try {
     const noPort = await reportedPort(silent, 60_000, 1000).then(String, String);
     expect(noPort).toMatch(/The start spins: not ready after \d+ ms of CPU time/);
+  } finally {
+    await stopChild(silent, "SIGKILL");
+  }
+  // Its first request stays open. Mutation: the budget is looked at only between two requests.
+  const deaf = child("busy", 600_000);
+  try {
     const port = await reportedPort(deaf);
     const noAnswer = await healthWhenReady(deaf, port, 60_000, 1000).then(() => "ready", String);
     expect(noAnswer).toMatch(/The start spins: not ready after \d+ ms of CPU time/);
   } finally {
-    await stopChild(silent, "SIGKILL");
     await stopChild(deaf, "SIGKILL");
   }
 });
@@ -98,7 +107,7 @@ test("a port line with no newline before stdout ends names no port", async () =>
 // its port fails by name. Mutation: the wait without its stall window, and the test times out.
 test("a child that never names its port fails at the stall window, by name", async () => {
   const started = Bun.spawn({
-    cmd: [process.execPath, "-e", "setTimeout(() => {}, 60_000)"],
+    cmd: endsWithParent(process.execPath, "-e", "setTimeout(() => {}, 60_000)"),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -123,7 +132,7 @@ test("a start on port 0 that exits first fails at once, with its stderr", async 
 
 /** A child that runs `code`, both streams piped. */
 const running = (code: string) =>
-  Bun.spawn({ cmd: [process.execPath, "-e", code], stdout: "pipe", stderr: "pipe" });
+  Bun.spawn({ cmd: endsWithParent(process.execPath, "-e", code), stdout: "pipe", stderr: "pipe" });
 const never = new Promise<never>(() => {});
 const IDLE = "console.error('last words'); setInterval(() => {}, 60_000)";
 

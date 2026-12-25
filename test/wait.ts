@@ -98,9 +98,23 @@ export async function untilState(
   let mark = "";
   const poll = async (stalled: () => boolean) => {
     mark = await progress();
-    while (!stalled() && !(await done())) {
-      mark = await progress();
-      await Bun.sleep(intervalMs);
+    let reached = false;
+    while (!stalled() && !reached) {
+      let answer: boolean | undefined;
+      const check = (async () => {
+        answer = await done();
+      })();
+      await Promise.race([check, Bun.sleep(intervalMs)]);
+      // Progress is looked at also while a check is open: a request can wait for its answer for long.
+      while (answer === undefined && !stalled()) {
+        mark = await progress();
+        await Promise.race([check, Bun.sleep(intervalMs)]);
+      }
+      reached = answer === true;
+      if (!reached) {
+        mark = await progress();
+        await Bun.sleep(intervalMs);
+      }
     }
   };
   const stall = await orStall(

@@ -11,6 +11,7 @@ import type { Wired } from "@/test/inbox/wired";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody } from "@/test/read-body";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const MEBIBYTE = 2 ** 20;
 let f: Wired;
@@ -214,7 +215,7 @@ test("a forward or an answer is of the message that was there when it was asked 
         (command: Array<string>, options: Parameters<typeof Bun.spawn>[1]) => {
           cleaning.resolve();
           const wait = `until [ -e "$0" ]; do /bin/sleep 0.02; done; exec "$@"`;
-          return spawn(["/bin/sh", "-c", wait, open, ...command], options);
+          return spawn(endsWithParent("/bin/sh", "-c", wait, open, ...command), options);
         },
       ),
     );

@@ -16,8 +16,8 @@ import {
   temporaryDirectory,
 } from "@/test/backup/fixture";
 import { untilState } from "@/test/wait";
-import { whileProgress } from "@/test/progress";
 import { exitOf } from "@/test/serve-port";
+import { idleFetch } from "@/test/idle-fetch";
 
 const SEND = "00000000-0000-4000-8000-0000000000b5";
 const CAMPAIGN = "00000000-0000-4000-8000-0000000000c5";
@@ -217,7 +217,7 @@ test("a normal start after a failed bind serves /health and runs its loops", asy
 
   const server = await startServer(executable, dataDir);
   cleanup.push(() => server.kill());
-  const health = await whileProgress(fetch(server.health), { label: "/health" });
+  const health = await idleFetch(2000)(server.health);
   expect(health.ok).toBe(true);
 
   // The loops start after the bind; the queued send and the due delivery are claimed at once.

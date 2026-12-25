@@ -557,7 +557,9 @@ export async function runSubscriberQuery(target: {
       await create("/api/subscribers", "subscribers", {
         email: `timeout-${tag}@example.test`,
       });
-      // The query's child computes until it is killed, so its CPU time shows a limit that is late.
+      // The query's child computes until it is killed, so its CPU time shows a limit that is late. A
+      // host that gives it little CPU hides that, and the 10 s are real time: hence also 30 s of it.
+      const started = performance.now();
       r = await whileProgress(
         json(
           `/api/subscribers?query=${q("(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c) > 0")}`,
@@ -568,6 +570,7 @@ export async function runSubscriberQuery(target: {
         r.status === 500 && r.body.message === "Error fetching Subscribers: query timed out",
         "subscriber-query-timeout",
       );
+      check(performance.now() - started < 30_000, "subscriber-query-deadline");
     }
   } finally {
     for (const { kind, id } of resources.reverse()) {

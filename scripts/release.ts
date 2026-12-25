@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { version } from "@/../package.json";
 import { aotRevision } from "@/../scripts/aot";
+import { withBody } from "@/test/idle-fetch";
 
 const root = resolve(import.meta.dir, "..");
 // D89: Linux x86-64 and Linux arm64 only. The architecture of this process names the packaged file
@@ -99,10 +100,12 @@ async function healthWhenReady(child: Bun.Subprocess, port: number): Promise<Res
           `Server named port ${port}, but does not listen on it: another process answered there`,
         );
       }
+      // The whole answer must come in time, not only its headers.
+      await (response && withBody(response));
       return response !== undefined;
     },
     {
-      label: `Server named port ${port}, but did not answer /health on it`,
+      label: `Server named port ${port}, but did not give its whole /health answer on it`,
       progress: () => startProgress(child.pid),
       stallMs: 10_000,
     },

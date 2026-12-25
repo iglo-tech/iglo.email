@@ -7,6 +7,7 @@ import { queryFixture } from "@/test/subscribers/fixture";
 import type { QueryFixture } from "@/test/subscribers/fixture";
 import { whileProgress } from "@/test/progress";
 import { NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const q = (fragment: string) => encodeURIComponent(fragment);
 
@@ -35,7 +36,7 @@ describe("raw-query admission", () => {
     f = await queryFixture({
       timeoutMs: NO_TIME_LIMIT_MS,
       admissionMs: 200,
-      command: [process.execPath, join(import.meta.dir, "stall-child.ts")],
+      command: endsWithParent(process.execPath, join(import.meta.dir, "stall-child.ts")),
     });
   });
   afterAll(async () => {
@@ -67,7 +68,7 @@ describe("raw-query deadline", () => {
     f = await queryFixture({
       timeoutMs: 5000,
       admissionMs: 200,
-      command: [process.execPath, join(import.meta.dir, "stall-child.ts")],
+      command: endsWithParent(process.execPath, join(import.meta.dir, "stall-child.ts")),
     });
   });
   afterAll(async () => {
