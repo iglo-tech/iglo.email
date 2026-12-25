@@ -10,6 +10,7 @@ import { basename, join, resolve } from "node:path";
 import { version } from "@/../package.json";
 import { aotRevision } from "@/../scripts/aot";
 import { withBody } from "@/test/idle-fetch";
+import { whileProgress } from "@/test/progress";
 
 const root = resolve(import.meta.dir, "..");
 // D89: Linux x86-64 and Linux arm64 only. The architecture of this process names the packaged file
@@ -92,20 +93,22 @@ async function healthWhenReady(child: Bun.Subprocess, port: number): Promise<Res
       if (hasExited) {
         throw new Error(`Server exited with ${child.exitCode ?? child.signalCode}`);
       }
+      const answer = fetch(`http://127.0.0.1:${port}/health`).then(withBody);
       // A refused request: the child is still starting.
-      response = await fetch(`http://127.0.0.1:${port}/health`).catch(() => undefined);
+      response = await whileProgress(
+        answer.catch(() => undefined),
+        { label: `The whole answer to /health on port ${port}`, idleMs: 2000 },
+      );
       if (response && !listensOn(child.pid, port)) {
         await response.body?.cancel();
         throw new Error(
           `Server named port ${port}, but does not listen on it: another process answered there`,
         );
       }
-      // The whole answer must come in time, not only its headers.
-      await (response && withBody(response));
       return response !== undefined;
     },
     {
-      label: `Server named port ${port}, but did not give its whole /health answer on it`,
+      label: `Server named port ${port}, but did not answer /health on it`,
       progress: () => startProgress(child.pid),
       stallMs: 10_000,
     },

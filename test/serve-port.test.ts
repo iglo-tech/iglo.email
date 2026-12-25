@@ -56,6 +56,28 @@ test("a child that hangs without work fails at the stall window, by name", async
   }
 });
 
+// The server's CPU time moves all the while, as that of an idle one does now and then. Mutations: the
+// wait ends at the headers, or what the server uses during an open request counts as progress.
+test("an answer whose body never ends fails at the stall window, by name", async () => {
+  const started = running(`
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(
+      new ReadableStream({ start: (controller) => controller.enqueue(new Uint8Array(1)) }),
+    ) });
+    console.log("listening on port " + server.port);
+    setInterval(() => {
+      const from = performance.now();
+      while (performance.now() - from < 20) {}
+    }, 400);
+    setTimeout(() => process.exit(9), 30_000);`);
+  try {
+    const port = await reportedPort(started);
+    const failure = await healthWhenReady(started, port, 1000).then(() => "ready", String);
+    expect(failure).toMatch(/Server ready: hangs, no progress in/);
+  } finally {
+    await stopChild(started, "SIGKILL");
+  }
+});
+
 // Its CPU time moves for ever, so only a budget of it ends the wait. Mutation: no budget, and this waits on.
 test("a start that spins fails by name once it has used its CPU time", async () => {
   const silent = running("while (true) {}");

@@ -105,9 +105,10 @@ export async function untilState(
         answer = await done();
       })();
       await Promise.race([check, Bun.sleep(intervalMs)]);
-      // Progress is looked at also while a check is open: a request can wait for its answer for long.
+      // While a check is open, `progress` can still end the wait, as a start that spins does. What it
+      // gives is no progress then: the CPU time of an idle server moves now and then too.
       while (answer === undefined && !stalled()) {
-        mark = await progress();
+        await progress();
         await Promise.race([check, Bun.sleep(intervalMs)]);
       }
       reached = answer === true;
