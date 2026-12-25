@@ -39,6 +39,7 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 - Do not restore upstream community files (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, issue or PR templates, funding files).
 - Dependency updates use Renovate. Do not add Dependabot.
 - Dependency bumps must respect the 7-day release-age guard in Bun and Renovate. Only `@types/bun` and `bun-types` are exempt to track the pinned Bun runtime.
+- A streamed answer that waits for its source (a child process, the network, a pause between pages) is a `StreamedResponse` (`src/server/response.ts`): with a plain `Response` the connection is cut after about 10 s of waiting.
 - Application code logs only errors and things that need attention. No informational console output. CLI command output is fine.
 - Whether an address may be added or sent to is decided by `src/validation/policy.ts` (D206): subscriber creation, import, the public form and every send path call the project's address policy. Do not add a second address check elsewhere.
 - Formatting is `bun run format` (bun fmt). Do not run prettier on the repository: it formats differently and `format:check` fails.

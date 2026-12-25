@@ -25,6 +25,8 @@ const encode = (text: string) => new TextEncoder().encode(text);
 let server: RoutedServer;
 /** The requests and answers whose connection has ended, by path. */
 const cancelled = new Set<string>();
+/** The requests whose connection had ended before their answer, by path. */
+const lost = new Set<string>();
 /** What a slow request waits for, by path. */
 const waiting = new Map<string, () => Promise<unknown>>();
 
@@ -33,12 +35,15 @@ class Client {
   text = "";
   closed = false;
   readonly opened = performance.now();
+  /** When it last heard something, and when its connection ended. */
+  heardAt = 0;
   closedAt = 0;
   readonly socket: Socket;
   constructor() {
     this.socket = connect(server.port ?? 0, "127.0.0.1");
     this.socket.on("data", (chunk: Buffer) => {
       events++;
+      this.heardAt = performance.now();
       this.text += chunk.toString("latin1");
     });
     // A reset is a close too.
@@ -119,6 +124,9 @@ beforeAll(() => {
     const held = waiting.get(pathname) ?? outlasted;
     await held();
     if (kind === "large") {
+      if (request.signal.aborted) {
+        lost.add(pathname);
+      }
       request.signal.addEventListener("abort", () => cancelled.add(pathname));
       return new Response(new Uint8Array(LARGE));
     }
@@ -159,10 +167,9 @@ async function answeredThenClosed(message: string, before = "") {
   const answers = client.answers + 1;
   client.say(message);
   await poll(() => client.answers === answers || client.closed);
-  const answered = performance.now();
   expect(client.answers).toBe(answers);
   await poll(() => client.closed);
-  expect(client.closedAt - answered).toBeGreaterThan(IDLE_SECONDS * 1000 - STEP_MS);
+  expect(client.closedAt - client.heardAt).toBeGreaterThan(IDLE_SECONDS * 1000 - STEP_MS);
 }
 
 for (const [name, message] of [
@@ -237,7 +244,8 @@ for (const [name, path] of [
   parallel(`a client that stops reading ${name} is cut off`, async () => {
     const client = new Client().say(`GET ${path} HTTP/1.1\r\n${HOST}\r\n`);
     client.socket.pause();
-    await poll(() => cancelled.has(path));
+    await poll(() => cancelled.has(path) || lost.has(path));
+    expect([...lost]).toEqual([]);
     client.socket.destroy();
   });
 }

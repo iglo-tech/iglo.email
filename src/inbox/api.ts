@@ -23,7 +23,7 @@ import type {
 } from "@/inbox/types";
 import type { Sender } from "@/messaging/dispatcher";
 import type { RequestContext } from "@/server/context";
-import { HttpError, ok, StreamedResponse } from "@/server/response";
+import { HttpError, ok } from "@/server/response";
 import { Router } from "@/server/router";
 import { bindJSON } from "@/server/validation";
 import { sanitizeEmail } from "@/subscribers/email";
@@ -269,7 +269,7 @@ function threadQuery(params: URLSearchParams): ThreadQuery {
 
 /** One file for saving, never for showing: whatever it is, it is not a page of this origin. */
 function download(
-  body: ReadableStream<Uint8Array>,
+  body: ReadableStream,
   file: { filename: string; content_type: string; size?: number },
 ) {
   const ascii = file.filename.replaceAll(/[^ -~]|["\\%]/g, "_");
@@ -287,7 +287,7 @@ function download(
   if (file.size !== undefined) {
     headers.set("Content-Length", String(file.size));
   }
-  return new StreamedResponse(body, { headers });
+  return new Response(body, { headers });
 }
 
 async function uploadedFile(body: Uint8Array<ArrayBuffer>, type: string) {

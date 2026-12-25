@@ -34,8 +34,9 @@ function json(value: unknown, status: number): Response {
 
 /**
  * An answer whose source is still at work while it is sent, such as an export. The server doesn't
- * count the time it waits for the source as the client's silence. A stream whose `pull` never
- * awaits needs no more than a `Response`.
+ * count the time it waits for the source as the client's silence. Bun drops a `Content-Length` set
+ * on a large one and sends it chunked. A local file, or a stream whose `pull` never awaits, needs
+ * only a `Response`.
  */
 export class StreamedResponse extends Response {
   /** Set by the server: told when a wait for the source begins and when it ends. */

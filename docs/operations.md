@@ -527,7 +527,7 @@ server {
 
 **A proxy that reuses its connections to iglo.email must drop idle ones first.** iglo.email closes a
 connection about 10 seconds after its last answer. A request that a proxy sends on it at that moment
-is lost, and the visitor gets a `502`. The example above opens a new connection for each request, so
+is lost, and the visitor may get a `502`. The example above opens a new connection for each request, so
 it needs nothing. If you point `proxy_pass` at a named `upstream` block instead, nginx reuses
 connections (by default since 1.29.7, before that with `keepalive`) and keeps idle ones for 60
 seconds. Add `keepalive_timeout 5s;` to that block. In Caddy, set `keepalive 5s` in the `http`
