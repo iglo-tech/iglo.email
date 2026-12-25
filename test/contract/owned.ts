@@ -5,22 +5,28 @@ import { spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
 import { listensOn, restartOnPort, startOnFreePort, stderrDrained } from "@/test/serve-port";
 import { asBody } from "@/test/read-body";
-import { untilProgress } from "@/test/progress";
+import { untilProgress, watchProgress } from "@/test/progress";
 import type { ProgressOptions } from "@/test/progress";
 
 async function stop(child: GroupChild, closed: Promise<number>): Promise<number> {
   if (child.exitCode === null && child.signalCode === null) {
     stopGroup(child);
   }
-  const force = setTimeout(() => stopGroup(child, "SIGKILL"), 8000);
+  // A stop that hangs or spins is ended; one that waits for a CPU or the disk only takes longer.
+  const settled = watchProgress({
+    label: "Compiled production process stop",
+    idleMs: 8000,
+    cpuMs: 8000,
+    onStall: () => stopGroup(child, "SIGKILL"),
+  });
   try {
     return await closed;
   } finally {
-    clearTimeout(force);
+    settled();
   }
 }
 
-/** The 8 s grace `stop` gives a child before SIGKILL, and 1 s more. */
+/** The 8 s a child may hang in `stop` before SIGKILL, and 1 s more. */
 const stopBudgetMs = 9000;
 
 /**
@@ -45,6 +51,7 @@ export async function untilHealthy(
   limits: Pick<ProgressOptions, "idleMs" | "cpuMs"> = {},
 ): Promise<void> {
   let observed = "starting";
+  let answer = "no answer yet";
   await untilProgress(
     async () => {
       signal.throwIfAborted();
@@ -52,16 +59,21 @@ export async function untilHealthy(
         await stderrDrained(child);
         throw new Error(`Compiled production process exited before readiness: ${errors()}`);
       }
+      // Only this process is asked, so an answer may take as long as it likes: should the process
+      // end, so does the request.
+      if (child.pid === undefined || !listensOn(child.pid, port)) {
+        observed = "not listening";
+        return false;
+      }
       try {
+        observed = `listening, ${answer}`;
         const response = await fetch(`http://127.0.0.1:${port}/health`, {
           headers: { Connection: "close" },
-          signal: AbortSignal.any([signal, AbortSignal.timeout(500)]),
+          signal,
         });
-        const listening = child.pid !== undefined && listensOn(child.pid, port);
-        observed = `status ${response.status}, ${listening ? "listening" : "not listening"}`;
-        return (
-          response.status === 200 && (await response.text()) === '{"data":true}\n' && listening
-        );
+        answer = `status ${response.status}`;
+        observed = `listening, ${answer}`;
+        return response.status === 200 && (await response.text()) === '{"data":true}\n';
       } catch {
         signal.throwIfAborted();
         observed = "no answer";

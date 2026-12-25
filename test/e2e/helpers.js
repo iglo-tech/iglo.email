@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { expect } from "@playwright/test";
 import { watchProgress } from "../progress.ts";
-import { noteLostNetwork, pids, test as base } from "./watch.js";
+import { noteLostNetwork, pids, productTimer, test as base } from "./watch.js";
 
 export { totp } from "./totp.ts";
 
@@ -404,12 +404,14 @@ export async function settledMail(addresses, { settle = 1500 } = {}) {
     cpuMs: Infinity,
     onStall: () => (isQuiet = true),
   });
-  while (!isQuiet) {
-    await new Promise((resolve) => {
-      setTimeout(resolve, 200);
-    });
-    counts = await mailCounts(addresses);
-  }
+  await productTimer("the quiet after the last mail", settle, async () => {
+    while (!isQuiet) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200);
+      });
+      counts = await mailCounts(addresses);
+    }
+  });
   stop();
   return counts;
 }

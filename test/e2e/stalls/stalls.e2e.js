@@ -74,7 +74,7 @@ test("a page that spins while a product timer runs", async ({ page }) => {
       }
     });
   });
-  // Longer than a test may take, so only the CPU time can end it.
+  // As long as the last resort, so only the CPU time can end it.
   await productTimer("a long timer", 3_600_000, async () => {
     await expect(page.getByText("Never")).toBeVisible(); // stalls here
   });
@@ -93,20 +93,20 @@ test("a product timer that takes longer than a test may be idle", async ({ page 
 
 test("a hang in the middle part", async ({ page }) => {
   await page.setContent(PAGE);
-  await part("the first", () => page.waitForTimeout(2000));
+  await part("the first", () => page.waitForTimeout(500));
   await part("the second", () => expect(page.getByText("Never")).toBeVisible()); // stalls here
-  await part("the third", () => page.waitForTimeout(2000));
+  await part("the third", () => page.waitForTimeout(500));
 });
 
 test("parts that are idle for longer than one may be", async ({ page }) => {
   await page.setContent(PAGE);
-  for (const name of ["one", "two", "three"]) {
-    await part(name, () => page.waitForTimeout(2000));
+  for (const name of ["one", "two", "three", "four"]) {
+    await part(name, () => page.waitForTimeout(1000));
   }
 });
 
 test("slow, but it moves", async ({ page }) => {
   await page.setContent(PAGE);
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(1000);
   await expect(page.getByText("Here")).toBeVisible();
 });

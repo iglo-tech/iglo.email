@@ -172,7 +172,10 @@ test("pause stops mail within the settle window, and resume delivers the rest on
   expect(sum(paused)).toBeLessThan(40);
   await menu(page, c.name, "Send");
   await confirmAndReload(page);
-  await expect.poll(() => status(page, c.id)).toBe("finished");
+  const rest = (40 - sum(paused)) / SLOW["messaging.max_send_rate"];
+  await productTimer("the rest of the mail at the set pace", rest * 1000, () =>
+    expect.poll(() => status(page, c.id)).toBe("finished"),
+  );
   expect(await settledMail(emails)).toEqual(emails.map(() => 1));
 });
 

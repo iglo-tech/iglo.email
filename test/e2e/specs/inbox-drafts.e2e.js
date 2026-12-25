@@ -511,7 +511,8 @@ test("another window leaves an open draft alone", async ({ page, context, server
   expect(await outbound(server, "Still writing")).toEqual([]);
   const held = () =>
     second.evaluate(async () => (await navigator.locks.query()).held.map((lock) => lock.name));
-  expect(await held()).toHaveLength(1);
+  // Those of the two that were saved end a moment after their save.
+  await expect.poll(held).toHaveLength(1);
   await page.close();
   // The closed window's hold ends a moment after it.
   await expect.poll(held).toEqual([]);

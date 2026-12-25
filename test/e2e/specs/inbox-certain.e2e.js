@@ -2494,6 +2494,7 @@ test("a draft that waits for its first save elsewhere isn't called deleted", asy
 }) => {
   const panel = await opens["a new message"](page);
   const tab = await context.newPage();
+  await expect(page).toHaveURL(/compose=/);
   await tab.goto(page.url());
   await expect(tab.getByText("isn't saved yet. Go on writing there.")).toBeVisible();
   await expect(tab.getByText("no longer here")).toHaveCount(0);

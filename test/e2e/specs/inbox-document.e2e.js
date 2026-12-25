@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { selfClosed } from "../../inbox/hostile-markup.js";
 import { whileProgress } from "../../progress.ts";
 import { audit, corpus } from "../hostile-html.js";
-import { test } from "../watch.js";
+import { part, test } from "../watch.js";
 
 const engines = { chromium, firefox, webkit };
 const root = new URL("../../..", import.meta.url).pathname;
@@ -35,6 +35,8 @@ const shapes = [
   `<meta http-equiv="refresh" content="0;url=https://attacker.example/">`,
   `<base href="https://attacker.example/"><img src="a.png">`,
 ];
+/** So many messages are stored, or loaded, at once. */
+const BATCH = 8;
 const hostile = [...Object.values(corpus).flat(), ...shapes, ...selfClosed];
 const requests = `<style>@import url(https://attacker.example/a.css);
 @import "https://attacker.example/b.css";
@@ -89,8 +91,8 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
       ({ origin, cookie } = JSON.parse(await step("starting the instance", next())));
       browser = await step(`starting ${name}`, engines[name].launch());
       hostileUuids = [];
-      for (let at = 0; at < hostile.length; at += 8) {
-        const batch = hostile.slice(at, at + 8).map((html) => ({ html }));
+      for (let at = 0; at < hostile.length; at += BATCH) {
+        const batch = hostile.slice(at, at + BATCH).map((html) => ({ html }));
         const what = `storing hostile messages ${at + 1} to ${at + batch.length} of ${hostile.length}`;
         hostileUuids.push(...(await step(what, store(...batch))));
       }
@@ -180,53 +182,59 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
     });
 
     test("runs nothing of a hostile message", async () => {
-      const uuids = hostileUuids;
-      const { context, page, outside } = await app(uuids.map((uuid) => frame(uuid)).join(""));
-      await settled(page);
-      const frames = page.frames().slice(1);
-      expect(frames).toHaveLength(uuids.length);
-      for (const [index, item] of frames.entries()) {
-        expect(item.url(), hostile[index]).toBe(url(uuids[index]));
-        expect(await item.evaluate(() => window.__hostile), hostile[index]).toBeUndefined();
+      for (let at = 0; at < hostile.length; at += BATCH) {
+        const messages = hostile.slice(at, at + BATCH);
+        await part(`hostile messages from ${at + 1}`, async () => {
+          const uuids = hostileUuids.slice(at, at + BATCH);
+          const { context, page, outside } = await app(uuids.map((uuid) => frame(uuid)).join(""));
+          await settled(page);
+          const frames = page.frames().slice(1);
+          expect(frames).toHaveLength(messages.length);
+          for (const [index, item] of frames.entries()) {
+            expect(item.url(), messages[index]).toBe(url(uuids[index]));
+            expect(await item.evaluate(() => window.__hostile), messages[index]).toBeUndefined();
+          }
+          expect(await page.evaluate(() => [window.__hostile, window.heights.includes(7)])).toEqual(
+            [undefined, false],
+          );
+          expect(outside).toEqual([]);
+          await context.close();
+        });
       }
-      expect(await page.evaluate(() => [window.__hostile, window.heights.includes(7)])).toEqual([
-        undefined,
-        false,
-      ]);
-      expect(outside).toEqual([]);
-      await context.close();
     });
 
     test("each layer holds alone: the sanitizer without the policy, the policy without it", async () => {
       const { context, page } = await app("");
       for (const [index, html] of hostile.entries()) {
-        const response = await page.request.get(url(hostileUuids[index]));
-        const document = await response.text();
-        expect(document, html).toContain(HTML_PAGE);
-        expect(document, html).not.toContain("could not be shown in full");
-        const body = document.slice(document.indexOf("<body>") + 6);
-        const found = await page.evaluate(
-          async ([markup, check]) => {
-            const inner = Object.assign(window.document.createElement("iframe"), {
-              srcdoc: `<!doctype html><body>${markup}`,
-            });
-            await new Promise((resolve) => {
-              inner.addEventListener("load", resolve, { once: true });
-              window.document.body.append(inner);
-            });
-            await new Promise((resolve) => {
-              setTimeout(resolve, 20);
-            });
-            const { __hostile: ran, document: shown } = inner.contentWindow;
-            const bad = new Function(`return ${check}`)()(shown.body);
-            inner.remove();
-            return { ran, bad };
-          },
-          [body, audit.toString()],
-        );
-        // Styles stay in the document: the policy keeps them from loading anything.
-        const bad = found.bad.filter((item) => item !== "style");
-        expect({ ...found, bad }, html).toEqual({ ran: undefined, bad: [] });
+        await part(`the sanitizer, message ${index + 1}`, async () => {
+          const response = await page.request.get(url(hostileUuids[index]));
+          const document = await response.text();
+          expect(document, html).toContain(HTML_PAGE);
+          expect(document, html).not.toContain("could not be shown in full");
+          const body = document.slice(document.indexOf("<body>") + 6);
+          const found = await page.evaluate(
+            async ([markup, check]) => {
+              const inner = Object.assign(window.document.createElement("iframe"), {
+                srcdoc: `<!doctype html><body>${markup}`,
+              });
+              await new Promise((resolve) => {
+                inner.addEventListener("load", resolve, { once: true });
+                window.document.body.append(inner);
+              });
+              await new Promise((resolve) => {
+                setTimeout(resolve, 20);
+              });
+              const { __hostile: ran, document: shown } = inner.contentWindow;
+              const bad = new Function(`return ${check}`)()(shown.body);
+              inner.remove();
+              return { ran, bad };
+            },
+            [body, audit.toString()],
+          );
+          // Styles stay in the document: the policy keeps them from loading anything.
+          const bad = found.bad.filter((item) => item !== "style");
+          expect({ ...found, bad }, html).toEqual({ ran: undefined, bad: [] });
+        });
       }
       const headers = (await page.request.get(url(hostileUuids[0]))).headers();
       await context.route(`${origin}/raw/*`, (route) =>
@@ -237,12 +245,14 @@ for (const name of (process.env.INBOX_BROWSERS ?? "chromium").split(",")) {
         }),
       );
       for (const [index, html] of hostile.entries()) {
-        // A meta refresh is a navigation no policy stops: only its removal does, proven above.
-        if (/http-equiv="?refresh/.test(html)) {
-          continue;
-        }
-        await page.goto(`${origin}/raw/${index}`);
-        expect(await page.evaluate(() => window.__hostile), html).toBeUndefined();
+        await part(`the policy, message ${index + 1}`, async () => {
+          // A meta refresh is a navigation no policy stops: only its removal does, proven above.
+          if (/http-equiv="?refresh/.test(html)) {
+            return;
+          }
+          await page.goto(`${origin}/raw/${index}`);
+          expect(await page.evaluate(() => window.__hostile), html).toBeUndefined();
+        });
       }
       await context.close();
     });

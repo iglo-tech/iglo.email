@@ -14,6 +14,7 @@ import {
   stopClock,
   test,
 } from "../inbox-helpers.js";
+import { part } from "../watch.js";
 
 const folderOf = async (server, thread) =>
   (await server.mock("messages", { slug: "acme" })).find((item) => item.threadUuid === thread)
@@ -659,6 +660,7 @@ test.describe("with the app's own limit for a request", () => {
     await openInbox(page, "/acme/inbox");
     const move = await hold(page, "**/threads", (request) => request.method() === "PATCH");
     const lost = page.waitForEvent("requestfailed", (request) => request.method() === "PATCH");
+    await expect(row(page, "Issue 48")).toBeVisible();
     await stopClock(page);
     await archive(page, "Issue 48");
     await move.isAsked;
@@ -911,7 +913,7 @@ test("a move that fails late leaves the undo of the next one", async ({ page, se
   await expect(page.getByText("That didn't work")).toBeVisible();
   await page.keyboard.press("z");
   await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
-  expect(await folderOf(server, "acme-redesign")).toBe("inbox");
+  await expect.poll(() => folderOf(server, "acme-redesign")).toBe("inbox");
 });
 
 test("no action claims a result when its answer is lost", async ({ page }) => {
@@ -1210,41 +1212,44 @@ test.describe("on a phone", () => {
       "/_/settings/unrouted",
       "/_/settings/notifications",
     ]) {
-      await page.goto(`/inbox${path}`);
-      await page.waitForLoadState("networkidle");
-      const found = await page.evaluate(() => {
-        const wide = [...document.querySelectorAll("main, main *")].filter(
-          (element) =>
-            element.checkVisibility() &&
-            element.getBoundingClientRect().right > innerWidth + 1 &&
-            !element.closest(".no-scrollbar, .truncate"),
-        ).length;
-        const small = document
-          .querySelectorAll(
-            "main button, main a, main [role=checkbox], main input:not([aria-hidden]), nav a",
-          )
-          .values()
-          .filter((element) => element.checkVisibility() && !element.closest("[inert]"))
-          .filter((element) => {
-            const box = (
-              element.closest("label, form.h-9, [data-field]") ?? element
-            ).getBoundingClientRect();
-            const before = getComputedStyle(element, "::before");
-            const extra = before.position === "absolute" ? -2 * Number.parseFloat(before.top) : 0;
-            const side = before.position === "absolute" ? -2 * Number.parseFloat(before.left) : 0;
-            const after = getComputedStyle(element, "::after");
-            const isWholeRow = after.position === "absolute" && after.inset === "0px";
-            return (
-              box.width > 0 &&
-              !isWholeRow &&
-              (box.height + Math.max(extra || 0, 0) < 44 || box.width + Math.max(side || 0, 0) < 44)
-            );
-          })
-          .map((element) => element.outerHTML.slice(0, 200))
-          .toArray();
-        return { wide, small, page: document.documentElement.scrollWidth };
+      await part(path, async () => {
+        await page.goto(`/inbox${path}`);
+        await page.waitForLoadState("networkidle");
+        const found = await page.evaluate(() => {
+          const wide = [...document.querySelectorAll("main, main *")].filter(
+            (element) =>
+              element.checkVisibility() &&
+              element.getBoundingClientRect().right > innerWidth + 1 &&
+              !element.closest(".no-scrollbar, .truncate"),
+          ).length;
+          const small = document
+            .querySelectorAll(
+              "main button, main a, main [role=checkbox], main input:not([aria-hidden]), nav a",
+            )
+            .values()
+            .filter((element) => element.checkVisibility() && !element.closest("[inert]"))
+            .filter((element) => {
+              const box = (
+                element.closest("label, form.h-9, [data-field]") ?? element
+              ).getBoundingClientRect();
+              const before = getComputedStyle(element, "::before");
+              const extra = before.position === "absolute" ? -2 * Number.parseFloat(before.top) : 0;
+              const side = before.position === "absolute" ? -2 * Number.parseFloat(before.left) : 0;
+              const after = getComputedStyle(element, "::after");
+              const isWholeRow = after.position === "absolute" && after.inset === "0px";
+              return (
+                box.width > 0 &&
+                !isWholeRow &&
+                (box.height + Math.max(extra || 0, 0) < 44 ||
+                  box.width + Math.max(side || 0, 0) < 44)
+              );
+            })
+            .map((element) => element.outerHTML.slice(0, 200))
+            .toArray();
+          return { wide, small, page: document.documentElement.scrollWidth };
+        });
+        expect.soft(found, path).toEqual({ wide: 0, small: [], page: PHONE.width });
       });
-      expect.soft(found, path).toEqual({ wide: 0, small: [], page: PHONE.width });
     }
   });
 

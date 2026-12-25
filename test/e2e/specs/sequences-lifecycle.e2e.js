@@ -111,9 +111,13 @@ async function subjectsTo(address) {
   return (await response.json()).map((mail) => mail.subject);
 }
 
-// Waits until a mail with `subject` reached `address`. A send waits for the scheduler's next tick.
-async function arrived(address, subject) {
-  await productTimer("the scheduler's tick", TICK_MS, () =>
+// The scheduler sends a step at its first tick after the step is due, `ms` from now.
+const dueStep = (ms, work) =>
+  productTimer("a step's due time and the scheduler's tick", Math.max(0, ms) + TICK_MS, work);
+
+// Waits until a mail with `subject` reached `address`, for a step that is due `ms` from now.
+async function arrived(address, subject, ms = 0) {
+  await dueStep(ms, () =>
     expect(async () => {
       expect(await subjectsTo(address)).toContain(subject);
     }).toPass(),
@@ -362,7 +366,9 @@ test("a step whose condition is false is skipped when on_false is skip, and the 
   const who = await subscriber(page, { attribs: { tier: "silver" } });
   const [started] = (await fire(page, who.email, evt)).started;
 
-  await expect.poll(async () => (await enrollment(page, started.id)).status).toBe("completed");
+  await dueStep(3000, () =>
+    expect.poll(async () => (await enrollment(page, started.id)).status).toBe("completed"),
+  );
   // `completed` is committed before the last mail is handed to the outbox, so wait for both mails.
   await arrived(who.email, first.subject);
   await arrived(who.email, last.subject);
@@ -395,7 +401,9 @@ test("a step whose condition is false exits the enrollment when on_false is exit
   const who = await subscriber(page, { attribs: { tier: "silver" } });
   const [started] = (await fire(page, who.email, evt)).started;
 
-  await expect.poll(async () => (await enrollment(page, started.id)).status).toBe("exited");
+  await dueStep(3000, () =>
+    expect.poll(async () => (await enrollment(page, started.id)).status).toBe("exited"),
+  );
   expect(await enrollment(page, started.id)).toMatchObject({ exit_reason: "condition" });
   // Exited before the last step was ever due: its mail never comes, now or later. The first mail
   // was handed over a tick earlier, so wait for its arrival before the exact check.
@@ -440,7 +448,7 @@ test("a changed wait applied through the reschedule endpoint moves a waiting enr
   // A manual enrollment's step counts from its creation (rescheduleBatch). Both times come from the
   // API, so the due time must sit exactly one new wait after the anchor.
   expect(Date.parse(after.due_at) - Date.parse(after.created_at)).toBe(20_000);
-  await arrived(who.email, subject);
+  await arrived(who.email, subject, Date.parse(after.due_at) - Date.now());
 });
 
 test("the timeline shows a sent step, a skipped step and a failed step", async ({ page }) => {

@@ -51,7 +51,7 @@ A walk over many screens wraps each in `part(name, …)`, which starts both coun
 checks are done. The mail sink runs in `run.ts` itself and isn't watched, because that process serves
 every stack. It only stores what it gets, but time in which it alone works counts as idle.
 
-Playwright's own limit of 10 minutes is the last resort, and `run.ts` ends a stack whose tests have
+Playwright's own limit of an hour is the last resort, and `run.ts` ends a stack whose tests have
 written nothing for a long time. The report names the step that was waiting (`pending.js`).
 `watch.e2e.js` runs the tests in `stalls/`, which hang and spin on purpose.
 
