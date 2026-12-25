@@ -122,7 +122,7 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
     checkOrigin,
     /**
      * A session, a TOTP challenge token, or null when the login is refused (no account included).
-     * `unreadable` is told of a stored hash that cannot be read. The server's own failure is thrown.
+     * `unreadable` is told of a stored hash that cannot be used. The server's own failure is thrown.
      */
     async login(
       username: string,
@@ -130,10 +130,7 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
       unreadable?: (error: unknown) => void,
     ): Promise<(InstanceSession & { duration: number }) | { token: string } | null> {
       const current = account.get();
-      const candidate =
-        current && current.username === username && current.password.startsWith("$argon2id$")
-          ? current
-          : null;
+      const candidate = current && current.username === username ? current : null;
       const valid = await work.run(() =>
         verifyLogin(password, candidate?.password, dummy, unreadable),
       );

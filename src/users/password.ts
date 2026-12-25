@@ -28,9 +28,9 @@ const unreadableHash = new Set([
 
 /**
  * A login's password check. Without a `stored` hash it does the same work on `dummy`, so the answer
- * does not tell whether the account exists. A stored hash that cannot be read is reported and is a
- * wrong password to the visitor, for the same reason. Every other failure, such as no memory for
- * the hash, is the server's own and is thrown: it says nothing about the password.
+ * does not tell whether the account exists. A stored hash that is not Argon2id or cannot be read is
+ * reported and is a wrong password to the visitor, for the same reason. Every other failure, such
+ * as no memory for the hash, is the server's own and is thrown: it says nothing about the password.
  */
 export async function verifyLogin(
   password: string,
@@ -39,6 +39,11 @@ export async function verifyLogin(
   report?: (error: unknown) => void,
 ): Promise<boolean> {
   if (stored === undefined) {
+    await Bun.password.verify(password, dummy);
+    return false;
+  }
+  if (!stored.startsWith("$argon2id$")) {
+    report?.(new Error("A stored password hash is not Argon2id"));
     await Bun.password.verify(password, dummy);
     return false;
   }

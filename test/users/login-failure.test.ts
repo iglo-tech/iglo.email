@@ -103,22 +103,49 @@ for (const { name, path, database, table } of forms) {
     expect((await f.logIn(path, f.admin.user)).status).toBe(302);
   });
 
-  test(`the ${name} login logs a stored hash it cannot read and answers as for an unknown name`, async () => {
-    const f = await start();
-    const db = new Database(join(f.dataDir, database));
-    db.run("PRAGMA busy_timeout = 5000");
-    db.run(`UPDATE ${table} SET password = '$argon2id$unreadable' WHERE username = ?`, [
-      f.admin.user,
-    ]);
-    db.close();
-    const unknown = await f.logIn(path, "nobody-here");
-    expect(unknown).toMatchObject({ status: 200, message: "Invalid login or password" });
-    expect(f.logged()).toEqual([]);
-    const known = await f.logIn(path, f.admin.user);
-    expect(known).toMatchObject({ status: 200, message: unknown.message });
-    expect(f.logged().filter((line) => line.includes("InvalidEncoding"))).toHaveLength(1);
-  });
+  for (const { what, stored, error } of [
+    { what: "it cannot read", stored: "$argon2id$unreadable", error: "InvalidEncoding" },
+    { what: "that is not Argon2id", stored: "unprefixed-value", error: "is not Argon2id" },
+  ]) {
+    test(`the ${name} login logs a stored hash ${what} and answers as for an unknown name`, async () => {
+      const f = await start();
+      const db = new Database(join(f.dataDir, database));
+      db.run("PRAGMA busy_timeout = 5000");
+      db.run(`UPDATE ${table} SET password = ? WHERE username = ?`, [stored, f.admin.user]);
+      db.close();
+      const unknown = await f.logIn(path, "nobody-here");
+      expect(unknown).toMatchObject({ status: 200, message: "Invalid login or password" });
+      expect(f.logged()).toEqual([]);
+      const known = await f.logIn(path, f.admin.user);
+      expect(known).toMatchObject({ status: 200, message: unknown.message });
+      expect(f.logged()).toHaveLength(1);
+      expect(f.logged()[0]).toContain(error);
+      expect(f.logged()[0]).not.toContain(stored);
+      expect(f.logged()[0]).not.toContain(f.admin.user);
+    });
+  }
 }
+
+test("a project account without a password login is refused and nothing is logged", async () => {
+  const f = await start();
+  const db = new Database(join(f.dataDir, "projects/main/iglo-email.db"));
+  db.run("PRAGMA busy_timeout = 5000");
+  const add = db.prepare(
+    `INSERT INTO users(username, email, name, type, password_login, password, status, user_role_id)
+     VALUES (?1, ?1 || '@example.test', ?1, ?2, 0, ?3, 'enabled', 1)`,
+  );
+  add.run("api-user", "api", "a-token-digest");
+  add.run("no-password", "user", null);
+  add.finalize();
+  db.close();
+  for (const name of ["api-user", "no-password"]) {
+    expect(await f.logIn("/admin/login", name)).toMatchObject({
+      status: 200,
+      message: "Invalid login or password",
+    });
+  }
+  expect(f.logged()).toEqual([]);
+});
 
 test("a test's login that is refused says what the page said", async () => {
   const f = await start();

@@ -427,7 +427,7 @@ export async function createAuthentication(
         user.status === "enabled" &&
         user.password_login !== 0n &&
         (user.twofa_type === "none" || (user.twofa_type === "totp" && !!user.twofa_key)) &&
-        user.password?.startsWith("$argon2id$")
+        user.password
           ? user
           : null;
       const proof = candidate ? beginProof(candidate.id) : null;
