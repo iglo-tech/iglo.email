@@ -160,7 +160,8 @@ try {
   await receiver.waitFor(before + 1);
   const started = Date.now();
   child!.kill("SIGTERM");
-  const ended = whileProgress(exit(child!), { label: "bounded shutdown", idleMs: 12_000 });
+  const limits = { label: "bounded shutdown", idleMs: 12_000, cpuMs: 12_000 };
+  const ended = whileProgress(exit(child!), limits);
   assert.equal(await ended, 0, errors);
   console.log(`SIGTERM with a hung receiver exited 0 after ${Date.now() - started} ms`);
 } finally {

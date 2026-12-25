@@ -11,7 +11,7 @@ import { listmonkEnvelope } from "@/test/contract/envelope";
 import { asBody } from "@/test/read-body";
 import type { Credentials } from "@/test/contract/types";
 import { routedFetch } from "@/test/contract/settings-split";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 export async function runDKIMSettings(target: {
   baseUrl: string;
@@ -28,14 +28,13 @@ export async function runDKIMSettings(target: {
   try {
     const authorization = `Basic ${btoa(`${target.credentials.user}:${target.credentials.token}`)}`;
     const request = (path: string, method = "GET", body?: unknown) =>
-      routedFetch(target)(`${target.baseUrl}${path}`, {
+      idleFetch(5000, routedFetch(target))(`${target.baseUrl}${path}`, {
         method,
         headers: {
           authorization,
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       });
     const read = async () =>
       asBody<{ data: Record<string, any> }>(await (await request("/api/settings")).json()).data;

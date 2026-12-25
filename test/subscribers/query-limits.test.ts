@@ -12,7 +12,10 @@ const q = (fragment: string) => encodeURIComponent(fragment);
 
 const get = (f: QueryFixture, path: string) => f.request(path, { headers: f.sessionHeaders });
 /** The response; a request that is queued instead of answered hangs, and fails by name. */
-const answered = <T>(promise: Promise<T>) => whileProgress(promise, { label: "the answer" });
+const answered = <T>(promise: Promise<T>, idleMs = 3000) =>
+  whileProgress(promise, { label: "the answer", idleMs });
+/** Above the 5 s deadline the reads below wait for. */
+const DEADLINE_IDLE_MS = 8000;
 /**
  * Waits for the child processes to reach a count: real child processes are involved, not the test
  * clock. It is false when the count stays the same for `ms` (a stall, not a total limit).
@@ -96,6 +99,7 @@ describe("raw-query deadline", () => {
             () => "ended",
             () => "failed",
           ),
+          DEADLINE_IDLE_MS,
         ),
       ).toBe("failed");
       expect(
@@ -104,6 +108,7 @@ describe("raw-query deadline", () => {
             () => "ended",
             () => "failed",
           ),
+          DEADLINE_IDLE_MS,
         ),
       ).toBe("failed");
       // Their large-selection slots were released too.

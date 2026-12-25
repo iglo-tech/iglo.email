@@ -111,7 +111,7 @@ const outcome = (work: Promise<unknown>): Promise<string> =>
       () => "resolved",
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     ),
-    { label: "the connect" },
+    { label: "the connect", idleMs: 2000 },
   );
 
 test("B166: a connect whose address lookup never answers gives up at the connect deadline on the injected clock", async () => {

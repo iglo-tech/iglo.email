@@ -5,6 +5,7 @@
 import { listmonkEnvelope } from "@/test/contract/envelope";
 import type { Credentials, Mode } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
+import { whileProgress } from "@/test/progress";
 
 /** A list or subscriber the API created, read as the fields the checks use. */
 type Created = { id: number; [field: string]: any };
@@ -556,8 +557,12 @@ export async function runSubscriberQuery(target: {
       await create("/api/subscribers", "subscribers", {
         email: `timeout-${tag}@example.test`,
       });
-      r = await json(
-        `/api/subscribers?query=${q("(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c) > 0")}`,
+      // The query's child computes until it is killed, so its CPU time shows a limit that is late.
+      r = await whileProgress(
+        json(
+          `/api/subscribers?query=${q("(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c) > 0")}`,
+        ),
+        { label: "FAIL subscriber-query-timeout", cpuMs: 20_000 },
       );
       check(
         r.status === 500 && r.body.message === "Error fetching Subscribers: query timed out",

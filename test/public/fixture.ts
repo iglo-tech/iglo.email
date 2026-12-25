@@ -219,15 +219,20 @@ export async function publicFixture() {
         await Bun.sleep(5);
         open = mail.queued() + openSends(f);
       }
-      // A slow host may need more steps for the I/O; a send that never settles ends as a stall.
+      // A slow host may still be busy with the I/O. The clock stands still for it: a zero step only
+      // lets a loop go on after a batch. Work that needs more injected time ends as a stall.
       if (open > expectOpen) {
         await untilState(
           () => {
-            f.clock.advance(1000);
+            f.clock.advance(0);
             open = mail.queued() + openSends(f);
             return open <= expectOpen;
           },
-          { label: `drain to ${expectOpen}`, progress: () => String(open), intervalMs: 5 },
+          {
+            label: `drain to ${expectOpen} after 200 steps of the clock`,
+            progress: () => String(open),
+            intervalMs: 5,
+          },
         );
       }
       if (open !== expectOpen) {

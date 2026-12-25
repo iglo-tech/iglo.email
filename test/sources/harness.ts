@@ -36,7 +36,7 @@ import {
   restartOnPort,
   startOnFreePort,
   stderrDrained,
-  cpuProgress,
+  startProgress,
 } from "@/test/serve-port";
 import { untilState } from "@/test/wait";
 import { watchProgress } from "@/test/progress";
@@ -290,7 +290,7 @@ async function serve(
   try {
     await untilState(answers, {
       label: `${spec.label} start`,
-      progress: () => cpuProgress(child.pid),
+      progress: () => startProgress(child.pid),
       stallMs: 15_000,
       intervalMs: 50,
       describe: () => stderr,

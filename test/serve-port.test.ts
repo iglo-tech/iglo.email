@@ -51,6 +51,22 @@ test("a child that hangs without work fails at the stall window, by name", async
   }
 });
 
+// Its CPU time moves for ever, so only a budget of it ends the wait. Mutation: no budget, and this waits on.
+test("a start that spins fails by name once it has used its CPU time", async () => {
+  const silent = running("while (true) {}");
+  const deaf = child("busy", 600_000);
+  try {
+    const noPort = await reportedPort(silent, 60_000, 1000).then(String, String);
+    expect(noPort).toMatch(/The start spins: not ready after \d+ ms of CPU time/);
+    const port = await reportedPort(deaf);
+    const noAnswer = await healthWhenReady(deaf, port, 60_000, 1000).then(() => "ready", String);
+    expect(noAnswer).toMatch(/The start spins: not ready after \d+ ms of CPU time/);
+  } finally {
+    await stopChild(silent, "SIGKILL");
+    await stopChild(deaf, "SIGKILL");
+  }
+});
+
 /** A stdout that writes `chunks` one by one, as reads of a pipe can split one line. */
 function stdoutOf(chunks: Array<string>) {
   const encoder = new TextEncoder();

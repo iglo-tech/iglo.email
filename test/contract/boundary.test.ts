@@ -8,7 +8,7 @@ import { runContract } from "@/test/contract/runner";
 import type { ContractCase, ContractTarget, Difference } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
 import { exitOf, whileRunning } from "@/test/serve-port";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 const create = (id: number, created: string, updated: string) =>
   Bun.serve({
@@ -77,9 +77,8 @@ afterAll(async () => {
 });
 
 function get(origin: string, path = "/health") {
-  return fetch(`${origin}${path}`, {
+  return idleFetch(10_000)(`${origin}${path}`, {
     headers: { Connection: "close" },
-    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
 }
 
@@ -432,7 +431,7 @@ describe("difference metadata and strict transport", () => {
       await whileRunning(child, "the start", started);
       child.kill("SIGTERM");
       const [code, output] = await Promise.all([
-        exitOf(child, "the stop", { idleMs: 10_000 }),
+        exitOf(child, "the stop", { idleMs: 10_000, cpuMs: 10_000 }),
         new Response(child.stderr).text(),
       ]);
       expect(code).not.toBe(0);

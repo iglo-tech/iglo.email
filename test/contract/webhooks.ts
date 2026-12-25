@@ -15,7 +15,7 @@ import { verifyDelivery } from "@/test/webhooks/verify-delivery";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 const dummy = "00000000-0000-0000-0000-000000000000";
 const events = [
@@ -44,14 +44,13 @@ export async function runWebhooksContract(target: {
     body?: unknown,
     headers: Record<string, string> = { authorization },
   ) => {
-    const response = await routedFetch(target)(`${target.baseUrl}${path}`, {
+    const response = await idleFetch(20_000, routedFetch(target))(`${target.baseUrl}${path}`, {
       method,
       headers: {
         ...headers,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };

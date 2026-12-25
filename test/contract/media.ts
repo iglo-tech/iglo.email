@@ -8,7 +8,7 @@ import { imagePng, imagePngSize, imageGif, imageJpeg } from "@/test/media/images
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 const check = (condition: unknown, label: string) => {
   if (!condition) {
@@ -38,14 +38,13 @@ export async function runMediaContract(target: {
     headers: Record<string, string> = { authorization },
   ) => {
     const form = body instanceof FormData;
-    const response = await routedFetch(target)(`${target.baseUrl}${path}`, {
+    const response = await idleFetch(30_000, routedFetch(target))(`${target.baseUrl}${path}`, {
       method,
       headers: {
         ...headers,
         ...(body === undefined || form ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     let parsed: any = null;
@@ -350,14 +349,13 @@ export async function runMediaContract(target: {
     const large = new Uint8Array(25 * 1024 * 1024 + 1);
     const oversized = await upload(`large-${suffix}.png`, large).catch(() => null);
     check(oversized === null || oversized.status === 413, `oversized-${oversized?.status}`);
-    const chunked = await fetch(`${target.baseUrl}/api/media`, {
+    const chunked = await idleFetch(30_000)(`${target.baseUrl}/api/media`, {
       method: "POST",
       headers: {
         authorization,
         "content-type": "multipart/form-data; boundary=x",
       },
       body: new Blob([large, new Uint8Array(1024 * 1024)]).stream(),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     }).catch(() => null);
     check(chunked === null || chunked.status === 413, `chunked-${chunked?.status}`);
     const exact = await upload(`exact-${suffix}.bin`, new Uint8Array(25 * 1024 * 1024));

@@ -8,6 +8,7 @@ import { asBody } from "@/test/read-body";
 import type { Credentials, Mode } from "@/test/contract/types";
 import { whileProgress } from "@/test/progress";
 import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 export async function runMessagingContract(target: {
   mode: Mode;
@@ -20,11 +21,10 @@ export async function runMessagingContract(target: {
   const recipient = `m21-${sink.runId}@example.test`;
   const authorization = `Basic ${btoa(`${target.credentials.user}:${target.credentials.token}`)}`;
   const request = (body: string, auth = authorization) =>
-    fetch(`${target.baseUrl}/api/settings/smtp/test`, {
+    idleFetch(15_000)(`${target.baseUrl}/api/settings/smtp/test`, {
       method: "POST",
       headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}) },
       body,
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
   assert.equal((await request("{}", "")).status, 403);
   const missing = await request("{}");

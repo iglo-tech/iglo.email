@@ -14,7 +14,7 @@ import {
   portZeroRootUrl,
   reportedPort,
   stderrDrained,
-  cpuProgress,
+  startProgress,
 } from "@/test/serve-port";
 import { assertOwnedMailpit, referenceMailpit } from "@/test/perf/runtime-compat/smtp-env";
 import { Mailpit } from "@/test/perf/runtime-compat/mailpit";
@@ -23,7 +23,7 @@ import { expectMessageId, header } from "@/test/perf/runtime-compat/smtp-expect"
 import { readJson } from "@/test/read-body";
 import { whileProgress } from "@/test/progress";
 import { untilState } from "@/test/wait";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 const sink = referenceMailpit(process.env);
 await assertOwnedMailpit(sink);
@@ -38,7 +38,7 @@ async function stop(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signal
   });
   child.kill(signal);
   // The drain of a held send takes 5 s (D104); one that hangs for 8 s of idle time has no bound.
-  const result = await whileProgress(done, { label: "the exit", idleMs: 8000 });
+  const result = await whileProgress(done, { label: "the exit", idleMs: 8000, cpuMs: 8000 });
   active.delete(child);
   return result;
 }
@@ -79,7 +79,7 @@ async function fixture(dataDir: string, smtpPort: number, clockOffset = 0) {
     value?: unknown,
     headers: Record<string, string> = {},
   ) => {
-    const response = await fetch(origin + path, {
+    const response = await idleFetch(10_000)(origin + path, {
       method,
       headers: {
         ...headers,
@@ -88,7 +88,6 @@ async function fixture(dataDir: string, smtpPort: number, clockOffset = 0) {
       ...(value === undefined
         ? {}
         : { body: typeof value === "string" ? value : JSON.stringify(value) }),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     assert.equal(response.status, 200, path);
     return (await readJson<{ data: Record<string, any> }>(response)).data;
@@ -208,14 +207,13 @@ async function production(dataDir: string) {
       const health = await fetch(`${origin}/health`).catch(() => null);
       return health?.status === 200 && child.pid !== undefined && listensOn(child.pid, port);
     },
-    { label: "Production readiness", progress: () => cpuProgress(child.pid), stallMs: 8000 },
+    { label: "Production readiness", progress: () => startProgress(child.pid), stallMs: 8000 },
   );
   return { child, origin };
 }
 async function api(origin: string, credentials: { user: string; token: string }, path: string) {
-  const response = await fetch(origin + path, {
+  const response = await idleFetch(5000)(origin + path, {
     headers: { authorization: `Basic ${btoa(`${credentials.user}:${credentials.token}`)}` },
-    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
   assert.equal(response.status, 200);
   return (await readJson<{ data: Record<string, any> }>(response)).data;

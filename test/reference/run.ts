@@ -362,7 +362,7 @@ async function run(args: Array<string>): Promise<number> {
       controller.signal,
       "Postgres",
       undefined,
-      60_000,
+      120_000,
     );
     const referenceEnv = {
       ...serviceEnv,

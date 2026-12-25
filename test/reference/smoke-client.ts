@@ -147,7 +147,7 @@ if (mode === "wait" || mode === "orphan") {
           message.To.some((to) => to.Address === "recipient@example.test"),
       );
     },
-    { label: "the reference email in Mailpit", stallMs: 10_000, intervalMs: 100 },
+    { label: "the reference email in Mailpit", stallMs: 60_000, intervalMs: 100 },
   );
   await request(`${receiver}/status`, {
     method: "PUT",

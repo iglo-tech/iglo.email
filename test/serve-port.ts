@@ -193,6 +193,24 @@ export function cpuProgress(pid: number | undefined): string {
   }
 }
 
+/**
+ * The CPU time a start may use: many times what a healthy one was seen to need. A start that spins
+ * moves its CPU time for ever, so that alone would never end the wait.
+ */
+const START_CPU_MS = 60_000;
+
+/** The progress of a start: the CPU time of `pid`. Throws once a start that is not ready has used too much. */
+export function startProgress(pid: number | undefined, limitMs = START_CPU_MS): string {
+  const used = cpuProgress(pid);
+  const [user, system] = used.split("+").map(Number);
+  // Ticks of 10 ms; macOS and a process that is gone give no such number.
+  const ms = ((user ?? Number.NaN) + (system ?? Number.NaN)) * 10;
+  if (ms >= limitMs) {
+    throw new Error(`The start spins: not ready after ${ms} ms of CPU time`);
+  }
+  return used;
+}
+
 /** The part of a spawned process that these helpers use: `Bun.spawn` returns it. */
 export interface Child {
   readonly pid?: number;
@@ -270,9 +288,14 @@ export function outputOf(child: PortReporter): CapturedOutput {
  * The port a child started on port 0 names on its stdout line (D144). The wait is a stall window on
  * the child's CPU time, as in `healthWhenReady` (B118g): a start that is slow but still working is
  * not cut off, and one that stops without naming its port fails by name once `stallMs` has passed
- * with no CPU time used. A child that exits first fails at once, when its stdout ends.
+ * with no CPU time used. One that spins fails once it has used `startCpuMs`. A child that exits first
+ * fails at once, when its stdout ends.
  */
-export async function reportedPort(child: PortReporter, stallMs = 15_000): Promise<number> {
+export async function reportedPort(
+  child: PortReporter,
+  stallMs = 15_000,
+  startCpuMs = START_CPU_MS,
+): Promise<number> {
   let port: number | undefined;
   let failure: unknown;
   outputOf(child).port.then(
@@ -295,7 +318,7 @@ export async function reportedPort(child: PortReporter, stallMs = 15_000): Promi
     },
     {
       label: `Server did not report its port within ${stallMs / 1000} s of no CPU progress`,
-      progress: () => cpuProgress(child.pid),
+      progress: () => startProgress(child.pid, startCpuMs),
       stallMs,
       intervalMs: 25,
     },
@@ -454,17 +477,18 @@ export async function stopChild(
 
 /**
  * Resolves once the process answers /health on `port` and listens on it, or throws with its stderr
- * when it exits first. Gives up after `timeoutMs` (fifteen seconds by default).
+ * when it exits first.
  *
  * The window is a stall window, not a total budget (B118g): the child's CPU time is the progress, so
  * a start on a loaded host that is still computing is not cut off, and one that hangs without CPU
- * fails once `timeoutMs` (fifteen seconds by default) has passed with no CPU time used. A start that
- * fails is seen at once through the exit code.
+ * fails once `timeoutMs` (fifteen seconds by default) has passed with no CPU time used. One that
+ * spins fails once it has used `startCpuMs`, and one that exits is seen at once.
  */
 export async function healthWhenReady(
   child: Child,
   port: number,
   timeoutMs = 15_000,
+  startCpuMs = START_CPU_MS,
 ): Promise<Response> {
   let response: Response | undefined;
   let last = "no answer yet";
@@ -498,7 +522,7 @@ export async function healthWhenReady(
     },
     {
       label: "Server ready",
-      progress: () => cpuProgress(child.pid),
+      progress: () => startProgress(child.pid, startCpuMs),
       stallMs: timeoutMs,
       intervalMs: 25,
       describe: () => last,

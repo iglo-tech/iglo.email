@@ -12,7 +12,7 @@ import type { Credentials } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 type SendRow = { id: number; uuid: string; status: string };
 
@@ -22,7 +22,7 @@ const check = (condition: unknown, label: string) => {
   }
 };
 const visit = (url: string, init: RequestInit = {}) =>
-  fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
+  idleFetch(20_000)(url, { redirect: "manual", ...init });
 
 export async function runUnsubscribeContract(target: {
   baseUrl: string;
@@ -35,14 +35,13 @@ export async function runUnsubscribeContract(target: {
   const mailpit = new Mailpit(sink, marker);
   const authorization = `Basic ${btoa(`${target.credentials.user}:${target.credentials.token}`)}`;
   const api = async (path: string, method = "GET", body?: unknown) => {
-    const response = await routedFetch(target)(`${target.baseUrl}${path}`, {
+    const response = await idleFetch(20_000, routedFetch(target))(`${target.baseUrl}${path}`, {
       method,
       headers: {
         authorization,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };

@@ -12,7 +12,7 @@ import { createServer, createConnection } from "node:net";
 import type { Socket } from "node:net";
 import { asBody, readJson } from "@/test/read-body";
 import { runDirectory } from "@/test/sends/run-directory";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 const sink = referenceMailpit(process.env);
 await assertOwnedMailpit(sink);
@@ -48,11 +48,10 @@ async function launch(dir: string, smtpPort = sink.port) {
     body?: string,
     headers: Record<string, string> = {},
   ) {
-    const response = await fetch(`${origin}${path}`, {
+    const response = await idleFetch(10_000)(`${origin}${path}`, {
       method,
       headers,
       ...(body === undefined ? {} : { body }),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`Fixture ${path} returned ${response.status}`);

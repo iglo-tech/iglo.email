@@ -12,7 +12,7 @@ import { Mailpit } from "@/test/perf/runtime-compat/mailpit";
 import { faultRelay } from "@/test/messaging/fault-relay";
 import { readJson } from "@/test/read-body";
 import { runDirectory } from "@/test/sends/run-directory";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 const sink = referenceMailpit(process.env);
 await assertOwnedMailpit(sink);
 const marker = `m08${sink.runId.replaceAll("-", "")}${randomBytes(4).toString("hex")}`;
@@ -157,11 +157,10 @@ async function start(port: number, auth: boolean, dir: string, offset = 0) {
     body?: string,
     headers: Record<string, string> = {},
   ) {
-    const response = await fetch(`${origin}${path}`, {
+    const response = await idleFetch(10_000)(`${origin}${path}`, {
       method,
       headers,
       ...(body === undefined ? {} : { body }),
-      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`Fixture ${path} failed: ${response.status}`);
