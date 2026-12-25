@@ -19,6 +19,8 @@
 import type { ChildProcess } from "node:child_process";
 import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { createServer } from "node:net";
+import { watchProgress, whileProgress } from "@/test/progress";
+import type { ProgressOptions } from "@/test/progress";
 import { untilState } from "@/test/wait";
 
 const attempts = 5;
@@ -346,8 +348,37 @@ export async function readyOnPortZero(
 }
 
 /**
- * Stops a child with `signal`, and with SIGKILL when it has not exited within `graceMs`. Resolves
- * with its exit code only after the process has exited, so it is reaped before the caller goes on.
+ * Kills `child` once it hangs or spins, so that what waits for its end goes on: a busy host only
+ * makes it take longer. Returns what ends the watch.
+ */
+export const killWhenStalled = (
+  child: Pick<Child, "pid" | "kill">,
+  label: string,
+  limits: Pick<ProgressOptions, "idleMs" | "cpuMs"> = {},
+) =>
+  watchProgress({
+    label,
+    pids: () => (child.pid === undefined ? [] : [child.pid]),
+    isOnlyPids: true,
+    ...limits,
+    onStall: () => child.kill("SIGKILL"),
+  });
+
+/** What a started fixture writes first, trimmed: the origin it listens on. */
+export async function firstOutput(stdout: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stdout.getReader();
+  try {
+    const { value } = await whileProgress(reader.read(), { label: "Fixture readiness" });
+    return new TextDecoder().decode(value).trim();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/**
+ * Stops a child with `signal`, and with SIGKILL when it was idle for `graceMs` without exiting, or
+ * spins. Resolves with its exit code only after the process has exited, so it is reaped before the
+ * caller goes on.
  */
 export async function stopChild(
   child: Child,
@@ -357,11 +388,11 @@ export async function stopChild(
   if (child.exitCode === null) {
     child.kill(signal);
   }
-  const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+  const settled = killWhenStalled(child, "the stop", { idleMs: graceMs });
   try {
     return await child.exited;
   } finally {
-    clearTimeout(timer);
+    settled();
   }
 }
 
@@ -372,8 +403,7 @@ export async function stopChild(
  * The window is a stall window, not a total budget (B118g): the child's CPU time is the progress, so
  * a start on a loaded host that is still computing is not cut off, and one that hangs without CPU
  * fails once `timeoutMs` (fifteen seconds by default) has passed with no CPU time used. A start that
- * fails is seen at once through the exit code. Fifteen seconds stays inside the 30-second per-test
- * limit, so a hung start still fails by name before the test does.
+ * fails is seen at once through the exit code.
  */
 export async function healthWhenReady(
   child: Child,
@@ -392,7 +422,6 @@ export async function healthWhenReady(
       try {
         const answer = await fetch(`http://127.0.0.1:${port}/health`, {
           headers: { Connection: "close" },
-          signal: AbortSignal.timeout(500),
         });
         // Another server can hold the port and answer first: ready only when this child listens on it.
         if (child.pid !== undefined && listensOn(child.pid, port)) {

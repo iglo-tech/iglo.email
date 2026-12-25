@@ -1,6 +1,6 @@
 // M1.9 webhook budget under live changes, with the real batch size and budget. The injected clock
 // holds an import between batches, so another administrator's change lands at a known row.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createImporter } from "@/subscribers/import/importer";
 import { registerImportRoutes } from "@/subscribers/import/routes";
 import { txFixture } from "@/test/tx/fixture";
@@ -9,9 +9,6 @@ import { startReceiver } from "@/test/webhooks/receiver";
 import { MAX_BULK_DELIVERIES } from "@/webhooks/effects";
 import { asBody } from "@/test/read-body";
 import { waitWall } from "@/test/wait";
-
-// As in `bun run test`: a wait that never gets there is told by name before that.
-setDefaultTimeout(30_000);
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {

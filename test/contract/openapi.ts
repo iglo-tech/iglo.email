@@ -13,6 +13,7 @@ import { startReceiver } from "@/test/webhooks/receiver";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const cookie = (response: Response, name: string) =>
   response.headers
@@ -163,7 +164,7 @@ export async function runOpenApiContract(target: {
             ? {}
             : { body: raw }
           : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       });
       const text = await response.text();
       const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim() ?? "";

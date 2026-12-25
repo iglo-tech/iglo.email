@@ -84,4 +84,4 @@ test("the compiled executable stores a production Argon2id hash even with the te
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
-}, 60_000);
+});

@@ -48,11 +48,8 @@ async function seed() {
   }
 }
 
-// The limit covers starting the child, which a loaded host (parallel test workers) can slow.
-const QUERY_TIMEOUT_MS = 4000;
-
 beforeAll(async () => {
-  f = await queryFixture({ timeoutMs: QUERY_TIMEOUT_MS });
+  f = await queryFixture({ timeoutMs: NO_TIME_LIMIT_MS });
   await seed();
 });
 afterAll(async () => {
@@ -225,13 +222,26 @@ describe("GET /api/subscribers", () => {
 
   test("a raw query has a real time limit that stops the SQLite work", async () => {
     const before = childPids().length;
-    const started = performance.now();
-    const response = await f.json(`/api/subscribers?query=${q(spin)}`);
-    const elapsed = performance.now() - started;
-    expect(response.status).toBe(500);
-    expect(response.body.message).toBe("Error fetching Subscribers: query timed out");
-    expect(elapsed).toBeLessThan(QUERY_TIMEOUT_MS + 3500);
-    expect(childPids().length).toBe(before);
+    const limited = await queryFixture({ timeoutMs: 1000 });
+    await closing(
+      async () => {
+        const reader = { email: "one@example.test", name: "One", status: "enabled" };
+        expect((await limited.json("/api/subscribers", "POST", reader)).status).toBe(200);
+        // The child computes until it is killed: past the limit it would use up this CPU time.
+        const response = await whileProgress(limited.json(`/api/subscribers?query=${q(spin)}`), {
+          label: "the time limit",
+          cpuMs: 5000,
+        });
+        expect(response.status).toBe(500);
+        expect(response.body.message).toBe("Error fetching Subscribers: query timed out");
+        const headers = limited.sessionHeaders;
+        const slow = limited.request(`/api/subscribers/export?query=${q(spin)}`, { headers });
+        const exported = await whileProgress(slow, { label: "the export's limit", cpuMs: 5000 });
+        expect(exported.status).toBe(500);
+        expect(childPids().length).toBe(before);
+      },
+      () => whileProgress(limited.close(), { label: "the close" }),
+    );
   });
 
   // The memory limit reads the child's use from /proc, which only Linux has. Nothing else ends this
@@ -379,8 +389,6 @@ describe("GET /api/subscribers/export", () => {
     expect(gzip.headers.get("content-encoding")).toBe("gzip");
     const raw = new Uint8Array(await gzip.arrayBuffer());
     expect(gunzipSync(raw).toString()).toStartWith("uuid,email,name");
-    const slow = await f.request(`/api/subscribers/export?query=${q(spin)}`, { headers: auth });
-    expect(slow.status).toBe(500);
     const forbidden = await f.request(`/api/subscribers/export?query=${q("1=1")}`, {
       headers: await f.apiUser("exporter3", ["subscribers:get_all"]),
     });

@@ -3,11 +3,8 @@
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { invalidSettingsReadEnd, upstreamLogSize } from "@/test/contract/settings-reference-fetch";
-
-// The refused case waits out its deadline, which the test shortens; the default test timeout is 5 s.
-setDefaultTimeout(30_000);
 
 const EXIT = "'batch_size' cannot parse value as 'int'";
 const cleanups: Array<() => void> = [];

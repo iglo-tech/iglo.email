@@ -3,7 +3,7 @@
 // migrations 36 to 38. `backup` of the stopped directory, `--verify` of its backup and
 // `--release-hold` on the restored directory each read the registry of an older instance.db, on the
 // compiled executable; and an instance.db with no schema is refused by name.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { cpSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,8 +17,6 @@ import {
   temporaryDirectory,
 } from "@/test/backup/fixture";
 
-setDefaultTimeout(60_000);
-
 // What v2.0.0 shipped: instance migrations 1 to 3 and production migrations 1 to 35.
 const V2_INSTANCE = 3;
 const V2_PROJECT = 35;
@@ -30,7 +28,7 @@ let base = "";
 beforeAll(async () => {
   build = temporaryDirectory();
   executable = await buildExecutable(build);
-}, 120_000);
+});
 afterAll(() => removeDirectory(build));
 afterEach(() => {
   if (base) {

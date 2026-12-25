@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,8 +7,6 @@ import { TestClock } from "@/test/server/fixture";
 import { ensureProductionBuild } from "@/test/production-build";
 import { expectSwapped, hasSwap, takeMemory } from "@/test/swapped-memory";
 
-// Each test starts processes, which takes long on a busy host. None of them asserts how long.
-setDefaultTimeout(120_000);
 const source = Buffer.from("Subject: Example\r\n\r\nOriginal body");
 const script = (code: string) => [process.execPath, "-e", code];
 const parser = 'import { runParser } from "@/inbox/parser"; await runParser();';

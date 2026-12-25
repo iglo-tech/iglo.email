@@ -7,7 +7,7 @@
 // clock: an external sequence's enrollment is held across days while the module is off, records
 // made meanwhile reach nothing, and turning it on catches them up exactly once and the held
 // enrollment goes on.
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
 import { TestClock } from "@/test/server/fixture";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
@@ -27,8 +27,7 @@ import { openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody, readJson } from "@/test/read-body";
 import { startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
-
-setDefaultTimeout(120_000);
+import { untilState } from "@/test/wait";
 
 const HOST = "127.0.0.1";
 const SOURCE_TOOLS = ["test_source_settings", "get_source_retries"];
@@ -41,16 +40,9 @@ afterAll(async () => {
   await pb?.close();
 });
 
-/** Polls (real time) until `check` holds. */
-async function eventually(check: () => Promise<boolean>, what: string, ms = 30_000) {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await Bun.sleep(100);
-  }
-}
+/** Polls until `check` holds; fails after 30 s of idle time. */
+const eventually = (check: () => Promise<boolean>, what: string) =>
+  untilState(check, { label: what, stallMs: 30_000, intervalMs: 100 });
 
 interface Answer {
   status: number;

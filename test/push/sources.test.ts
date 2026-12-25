@@ -163,6 +163,8 @@ test("a device that signs out with its session gets nothing more, and the others
   const before = push.service.at("phone").length;
   expect((await signOut(await signIn(), { push_subscription: own!.uuid })).status).toBe(200);
   resolve();
+  // The send the lookup held ends first: what the jump then finds is only the retry.
+  await push.pass(100);
   await push.pass(31_000);
   await push.until(() => push.service.at("tablet").length === 2);
   await push.pass();

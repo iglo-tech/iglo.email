@@ -14,6 +14,7 @@ import type { JsonObject } from "@/test/json-object";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 type Campaign = Record<string, any> & { id: number; uuid: string };
 const fields = [
@@ -89,7 +90,7 @@ export async function runCampaignsContract(target: {
       ...(body === undefined
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     let parsed: any = text;
@@ -799,7 +800,7 @@ export async function runCampaignsContract(target: {
       );
     }
     const listsBefore = JSON.stringify((await call(`/api/subscribers/${ada.id}`)).body.data.lists);
-    const page = await fetch(unsubscribeUrl, { signal: AbortSignal.timeout(20_000) });
+    const page = await fetch(unsubscribeUrl, { signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
     const pageText = await page.text();
     check(
       page.status === 200 && pageText.includes(reference ? "<form" : testSendText),
@@ -809,7 +810,7 @@ export async function runCampaignsContract(target: {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: "List-Unsubscribe=One-Click",
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     check(
       oneClick.status === 200 && (reference || (await oneClick.text()).includes(testSendText)),
@@ -1008,7 +1009,7 @@ export async function runCampaignsContract(target: {
       check(txLink, "tx-link-registered");
       const replay = await fetch(
         `${rootUrl}/link/${txLink}/${testCampaign.uuid}/00000000-0000-0000-0000-000000000000`,
-        { redirect: "manual", signal: AbortSignal.timeout(20_000) },
+        { redirect: "manual", signal: AbortSignal.timeout(TEST_TIMEOUT_MS) },
       );
       check(
         replay.status === 404 && replay.headers.get("location") === null,

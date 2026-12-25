@@ -1,6 +1,6 @@
 // B192c: what a client sends is counted as it arrives, so a body without a declared length, as a
 // reverse proxy may pass it on, is taken like any other and has the same limits.
-import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { MAX_WRITTEN, RENDER_WAIT_MS, SMALL_TEXT } from "@/inbox/renderer";
 import type { Draft, Mailbox, Message, Thread } from "@/inbox/types";
 import { mail, TEAM } from "@/test/inbox/mail";
@@ -12,7 +12,6 @@ import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 
-setDefaultTimeout(60_000);
 const MEBIBYTE = 2 ** 20;
 /** An attachment of 25 MiB, and 64 KiB for the form around it. */
 const MAX_UPLOAD = 25 * MEBIBYTE + 64 * 1024;

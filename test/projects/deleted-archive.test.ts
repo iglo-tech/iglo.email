@@ -6,7 +6,7 @@
 // Not tested here: a file of 8 GiB or more (a PAX `size` record). The archive copies every byte, so
 // even a sparse upload of that size writes 8 GiB to the disk; the size takes the same path as the
 // time, and the writer refuses any value its field cannot hold rather than spill it into the next.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempSync,
@@ -21,8 +21,6 @@ import { join } from "node:path";
 import { createRealClock } from "@/clock";
 import { createProject, deleteProject, openLifecycle } from "@/test/projects/lifecycle-fixture";
 import { asBody } from "@/test/read-body";
-
-setDefaultTimeout(60_000);
 
 // 1969-07-20T20:17:40Z, in seconds before the epoch.
 const BEFORE_EPOCH = -14_182_940;

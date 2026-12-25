@@ -6,6 +6,7 @@ import { HttpError } from "@/server/response";
 import { txFixture } from "@/test/tx/fixture";
 import type { TxFixture } from "@/test/tx/fixture";
 import { asBody } from "@/test/read-body";
+import { untilState } from "@/test/wait";
 
 const fixtures: Array<TxFixture> = [];
 afterEach(async () => {
@@ -13,18 +14,17 @@ afterEach(async () => {
     await f.close();
   }
 });
-const tick = () =>
-  new Promise<void>((resolve) => {
-    setTimeout(resolve, 10);
-  });
-async function until(condition: () => boolean, f: TxFixture) {
-  for (const end = performance.now() + 20_000; !condition(); await tick()) {
-    if (performance.now() > end) {
-      throw new Error("condition not reached");
-    }
-    f.clock.advance(1000);
-  }
-}
+const until = (condition: () => boolean, f: TxFixture) =>
+  untilState(
+    () => {
+      const isReached = condition();
+      if (!isReached) {
+        f.clock.advance(1000);
+      }
+      return isReached;
+    },
+    { label: "the send's state", stallMs: 20_000, intervalMs: 10 },
+  );
 const row = (f: TxFixture) =>
   asBody<{
     status: string;
@@ -65,7 +65,7 @@ test("a send refused by the restore hold goes back to queued, uncounted, and is 
   // Held: the loop claims nothing, however long it runs.
   for (let i = 0; i < 10; i++) {
     f.clock.advance(1000);
-    await tick();
+    await Bun.sleep(10);
   }
   expect(row(f)).toMatchObject({ status: "queued", attempts: 0n });
   expect(f.sink.messages).toHaveLength(0);

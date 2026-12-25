@@ -5,6 +5,7 @@ import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import type { Credentials } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const check = (condition: unknown, label: string) => {
   if (!condition) {
@@ -34,7 +35,7 @@ export async function runEventsContract(target: {
       ...(body === undefined
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };

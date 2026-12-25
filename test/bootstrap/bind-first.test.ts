@@ -4,7 +4,7 @@
 // stopped data directory, as test/retention/main-wiring.test.ts does, and read back once the
 // process has exited: a queued row has no API that shows it while no loop runs.
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import type { Server as NetServer } from "node:net";
 import { join } from "node:path";
@@ -16,8 +16,8 @@ import {
   temporaryDirectory,
 } from "@/test/backup/fixture";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(60_000);
+import { whileProgress } from "@/test/progress";
+import { killWhenStalled } from "@/test/serve-port";
 
 const SEND = "00000000-0000-4000-8000-0000000000b5";
 const CAMPAIGN = "00000000-0000-4000-8000-0000000000c5";
@@ -151,9 +151,9 @@ async function serveOn(dataDir: string, port: number) {
     [executable, "serve", "--host", "127.0.0.1", "--port", String(port), "--data-dir", dataDir],
     { env: { PATH: "" }, stdout: "pipe", stderr: "pipe" },
   );
-  const watchdog = setTimeout(() => child.kill("SIGKILL"), 20_000);
+  const ended = killWhenStalled(child, "the start");
   const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-  clearTimeout(watchdog);
+  ended();
   return { exitCode, stderr };
 }
 
@@ -216,7 +216,7 @@ test("a normal start after a failed bind serves /health and runs its loops", asy
 
   const server = await startServer(executable, dataDir);
   cleanup.push(() => server.kill());
-  const health = await fetch(server.health, { signal: AbortSignal.timeout(2000) });
+  const health = await whileProgress(fetch(server.health), { label: "/health" });
   expect(health.ok).toBe(true);
 
   // The loops start after the bind; the queued send and the due delivery are claimed at once.

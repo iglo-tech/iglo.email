@@ -23,7 +23,7 @@ describe("order takes any case on every endpoint that documents it (B80)", () =>
       authorization: `token ${creds.user}:${creds.token}`,
       "content-type": "application/json",
     };
-  }, 60_000);
+  });
 
   afterAll(async () => {
     if (production) {

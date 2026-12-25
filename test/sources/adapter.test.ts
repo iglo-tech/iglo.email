@@ -1,7 +1,7 @@
 // B150a (15-external-sources sections 1 and 9, D170): every PocketBase adapter operation against the
 // real 0.40.5 binary started by the harness. No protocol mock: the transport wrapper below only
 // counts and records the requests the adapter makes.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import type { Clock } from "@/clock";
 import { checkSource } from "@/sources/pocketbase-check";
@@ -13,8 +13,6 @@ import type { SourceError } from "@/sources/source";
 import { TestClock } from "@/test/server/fixture";
 import { sourceConfig, startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
-
-setDefaultTimeout(60_000);
 
 let pb: PocketBase;
 const open: Guard = { blockPrivate: () => false, privateHosts: () => [] };

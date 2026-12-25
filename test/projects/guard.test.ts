@@ -7,7 +7,7 @@
 // instance's stderr; the guard's campaign lease and the queued rows' claim are read from the
 // project's database, read-only, because no API shows a lease.
 import { Database } from "bun:sqlite";
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,8 +18,7 @@ import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import { adminCredentials, api, createApiUser, logIn } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
 import { startSink } from "@/test/tx/sink";
-
-setDefaultTimeout(60_000);
+import { waitWall } from "@/test/wait";
 
 const HOST = "127.0.0.1";
 const GUARD = "[instance] SES quota guard: ";
@@ -182,17 +181,22 @@ async function guarded(options: { setting: number; quota: Quota; credentials?: b
       await settle();
     }
   };
-  /** Steps the clock until `done`, or fails after 20 s of real time. */
-  const until = async (done: () => boolean | Promise<boolean>, step: number, what: string) => {
-    const end = Date.now() + 20_000;
-    while (!(await done())) {
-      if (Date.now() > end) {
-        throw new Error(`${what}: ${sink.messages.length} received`);
-      }
-      clock.advance(step);
-      await settle();
-    }
-  };
+  /** Steps the clock until `done`; fails when no message comes in 20 s of idle or CPU time. */
+  const until = (done: () => boolean | Promise<boolean>, step: number, what: string) =>
+    waitWall(
+      async () => {
+        await settle();
+        return done();
+      },
+      {
+        label: what,
+        advance: clock.advance.bind(clock),
+        step,
+        progress: () => sink.messages.length,
+        idleMs: 20_000,
+        cpuMs: 20_000,
+      },
+    );
 
   /** A single opt-in list with `count` confirmed members; their addresses. */
   const audience = async (name: string, count: number) => {

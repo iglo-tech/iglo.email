@@ -1,7 +1,7 @@
 // B159b (D183): what the compiled `backup` command prints when it fails. A whole backup that meets a
 // registry change reports the change and, on a line of its own, the failure of the step that met
 // it; `--verify /dev/stdin` on a pipe says there is no backup instead of a raw `stat` error.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -11,8 +11,8 @@ import {
   registerProjects,
   startInstance,
 } from "@/test/projects/fixture";
-
-setDefaultTimeout(60_000);
+import { untilState } from "@/test/wait";
+import { killWhenStalled } from "@/test/serve-port";
 
 let prepared: Awaited<ReturnType<typeof prepareExecutable>>;
 
@@ -24,51 +24,50 @@ afterAll(async () => {
   await prepared?.cleanup();
 });
 
-/** The compiled command with its exit code and both streams; killed past 30 s. */
+/** The compiled command with its exit code and both streams; killed once it hangs. */
 function spawnBackup(args: Array<string>, stdin: "pipe" | "ignore" = "ignore") {
   const child = Bun.spawn([prepared.executable, "backup", ...args], {
     env: { PATH: "" },
     stdin,
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 30_000,
-    killSignal: "SIGKILL",
   });
+  const ended = killWhenStalled(child, "the backup command", { idleMs: 30_000 });
   const result = Promise.all([
     child.exited,
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
-  ]).then(([exitCode, stdout, stderr]) => ({ exitCode, stdout, stderr }));
+  ])
+    .then(([exitCode, stdout, stderr]) => ({ exitCode, stdout, stderr }))
+    .finally(ended);
   return { child, result };
 }
 
+/** The files process `pid` has open; none once it has exited. */
+function openFiles(pid: number): Array<string> {
+  try {
+    return readdirSync(`/proc/${pid}/fd`).map((fd) => {
+      try {
+        return readlinkSync(`/proc/${pid}/fd/${fd}`);
+      } catch {
+        return "";
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
 /** Waits until process `pid` has `path` open. */
-async function opened(pid: number, path: string, limitMs: number): Promise<void> {
+async function opened(pid: number, path: string): Promise<void> {
   // `/proc/<pid>/fd` links name the resolved file, so a symlink anywhere in `path` (`TMPDIR`
   // included) is resolved before comparing.
   const target = realpathSync(path);
-  const start = Date.now();
-  for (;;) {
-    let links: Array<string> = [];
-    try {
-      links = readdirSync(`/proc/${pid}/fd`).map((fd) => {
-        try {
-          return readlinkSync(`/proc/${pid}/fd/${fd}`);
-        } catch {
-          return "";
-        }
-      });
-    } catch {
-      // The process has exited; the check below fails the wait.
-    }
-    if (links.includes(target)) {
-      return;
-    }
-    if (Date.now() - start > limitMs) {
-      throw new Error(`process ${pid} did not open ${path} within ${limitMs} ms`);
-    }
-    await Bun.sleep(10);
-  }
+  await untilState(() => openFiles(pid).includes(target), {
+    label: `process ${pid} opens ${path}`,
+    stallMs: 20_000,
+    intervalMs: 10,
+  });
 }
 
 test("a whole backup failing as the registry changes prints the step's own error as its cause", async () => {
@@ -98,7 +97,7 @@ test("a whole backup failing as the registry changes prints the step's own error
       "--output",
       join(prepared.directory, "whole"),
     ]);
-    await opened(child.pid, database, 20_000);
+    await opened(child.pid, database);
     registerProjects(dataDir, [{ slug: "c", name: "C", hostname: "c.example.test" }]);
     const { exitCode, stdout, stderr } = await result;
     expect(exitCode, stderr).toBe(1);

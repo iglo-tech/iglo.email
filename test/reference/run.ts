@@ -9,6 +9,8 @@ import type { GroupChild } from "@/test/reference/command";
 import { cache, prepare } from "@/test/reference/prepare";
 import { startReceiver } from "@/test/reference/webhook";
 import { asBody, readJson } from "@/test/read-body";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { untilState } from "@/test/wait";
 
 async function docker(args: Array<string>, timeout = 30_000) {
   const result = await command(["docker", ...args], { timeout });
@@ -78,24 +80,19 @@ async function ready(
   signal: AbortSignal,
   description: string,
   child?: GroupChild,
-  timeout = 30_000,
+  stallMs = 30_000,
 ) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    signal.throwIfAborted();
-    if (child && (child.exitCode !== null || child.signalCode !== null)) {
-      throw new Error(`${description} exited before readiness`);
-    }
-    try {
-      if (await check()) {
-        return;
+  await untilState(
+    async () => {
+      signal.throwIfAborted();
+      if (child && (child.exitCode !== null || child.signalCode !== null)) {
+        throw new Error(`${description} exited before readiness`);
       }
-    } catch {
-      /* Service is still starting. */
-    }
-    await Bun.sleep(100);
-  }
-  throw new Error(`${description} was not ready within ${timeout}ms`);
+      // A service that is still starting refuses.
+      return await check().catch(() => false);
+    },
+    { label: `${description} readiness`, stallMs, intervalMs: 100 },
+  );
 }
 
 async function healthy(url: string) {
@@ -411,7 +408,7 @@ async function run(args: Array<string>): Promise<number> {
     await ready(() => healthy(`${referenceUrl}/health`), controller.signal, "listmonk", listmonk);
     const settingsResponse = await fetch(`${referenceUrl}/api/settings`, {
       headers: { Authorization: authorization },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     if (!settingsResponse.ok) {
       throw new Error(`Authenticated settings read failed: HTTP ${settingsResponse.status}`);
@@ -485,7 +482,7 @@ async function run(args: Array<string>): Promise<number> {
     );
     const verified = await fetch(`${referenceUrl}/api/settings`, {
       headers: { Authorization: authorization },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     if (!verified.ok) {
       throw new Error(`Configured listmonk authentication failed: HTTP ${verified.status}`);

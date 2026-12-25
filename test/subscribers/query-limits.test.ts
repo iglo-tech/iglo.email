@@ -5,13 +5,14 @@ import { childPids } from "@/test/host-processes";
 import { untilState } from "@/test/wait";
 import { queryFixture } from "@/test/subscribers/fixture";
 import type { QueryFixture } from "@/test/subscribers/fixture";
+import { whileProgress } from "@/test/progress";
+import { NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 
 const q = (fragment: string) => encodeURIComponent(fragment);
 
 const get = (f: QueryFixture, path: string) => f.request(path, { headers: f.sessionHeaders });
-/** The response, or "pending" if it has not arrived within `ms`. */
-const within = <T>(promise: Promise<T>, ms: number) =>
-  Promise.race([promise, Bun.sleep(ms).then(() => "pending" as const)]);
+/** The response; a request that is queued instead of answered hangs, and fails by name. */
+const answered = <T>(promise: Promise<T>) => whileProgress(promise, { label: "the answer" });
 /**
  * Waits for the child processes to reach a count: real child processes are involved, not the test
  * clock. It is false when the count stays the same for `ms` (a stall, not a total limit).
@@ -29,7 +30,7 @@ describe("raw-query admission", () => {
     // A deadline far longer than this test: the children stay running while the test looks at them,
     // so the admission outcome does not depend on how fast the host is (B118a).
     f = await queryFixture({
-      timeoutMs: 60_000,
+      timeoutMs: NO_TIME_LIMIT_MS,
       admissionMs: 200,
       command: [process.execPath, join(import.meta.dir, "stall-child.ts")],
     });
@@ -45,7 +46,7 @@ describe("raw-query admission", () => {
       expect([first.status, second.status]).toEqual([200, 200]);
       // The slots are held for the whole test. The third query is refused, and the bound below
       // only checks that it is answered at all: a queued query would stay pending.
-      const third = await within(f.json(`/api/subscribers?query=${q("1=1")}`), 3000);
+      const third = await answered(f.json(`/api/subscribers?query=${q("1=1")}`));
       expect(third).toEqual({
         status: 429,
         body: { message: "Too many subscriber queries in progress.", code: "rate_limited" },
@@ -61,7 +62,7 @@ describe("raw-query deadline", () => {
   let f: QueryFixture;
   beforeAll(async () => {
     f = await queryFixture({
-      timeoutMs: 1000,
+      timeoutMs: 5000,
       admissionMs: 200,
       command: [process.execPath, join(import.meta.dir, "stall-child.ts")],
     });
@@ -74,11 +75,11 @@ describe("raw-query deadline", () => {
     const before = childPids().length;
     // Both exports start, then nobody reads them. No step below needs the deadline to come after
     // another step: the test waits for the outcome of the deadline, and does not race it. The wait
-    // is bounded far above the 1 s deadline, so a kill that never comes fails by name.
+    // is bounded far above the 5 s deadline, so a kill that never comes fails by name.
     const first = await get(f, `/api/subscribers/export?query=${q("1=1")}`);
     const second = await get(f, `/api/subscribers/export?query=${q("1=1")}`);
     try {
-      // Both exports must start within the 1 s deadline: a second start after the kill would show
+      // Both exports must start within the 5 s deadline: a second start after the kill would show
       // the deadline's outcome without the case it names (B118a r2). Mutation: cut the child slots
       // to one, and the second export is refused here.
       expect([first.status, second.status]).toEqual([200, 200]);
@@ -90,21 +91,19 @@ describe("raw-query deadline", () => {
         ),
       ).toBe(true);
       expect(
-        await within(
+        await answered(
           first.text().then(
             () => "ended",
             () => "failed",
           ),
-          3000,
         ),
       ).toBe("failed");
       expect(
-        await within(
+        await answered(
           second.text().then(
             () => "ended",
             () => "failed",
           ),
-          3000,
         ),
       ).toBe("failed");
       // Their large-selection slots were released too.
@@ -113,7 +112,7 @@ describe("raw-query deadline", () => {
       await first.body?.cancel().catch(() => {});
       await second.body?.cancel().catch(() => {});
     }
-  }, 30_000);
+  });
 });
 
 describe("large selections and unread responses", () => {
@@ -145,11 +144,11 @@ describe("large selections and unread responses", () => {
         ),
       ).toBe(true);
       // Child slots are free: a raw page query runs at once.
-      const page = await within(f.json(`/api/subscribers?query=${q("1=1")}`), 3000);
-      expect(page === "pending" ? page : [page.status, page.body.data.total]).toEqual([200, 3]);
+      const page = await answered(f.json(`/api/subscribers?query=${q("1=1")}`));
+      expect([page.status, page.body.data.total]).toEqual([200, 3]);
       // Large-selection slots are still held by the two unread exports.
-      const third = await within(get(f, `/api/subscribers/export?query=${q("1=1")}`), 3000);
-      expect(third === "pending" ? third : third.status).toBe(429);
+      const third = await answered(get(f, `/api/subscribers/export?query=${q("1=1")}`));
+      expect(third.status).toBe(429);
     } finally {
       await first.body?.cancel();
       await second.body?.cancel();

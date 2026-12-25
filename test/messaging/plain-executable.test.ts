@@ -1,6 +1,6 @@
 // B120 r1 (D118), through the compiled executable and its loopback SMTP sink: the reviewer's
 // reproductions. Each message is read as the sink received it, and its text part is decoded.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
   admin,
@@ -16,8 +16,7 @@ import { instanceClient } from "@/test/settings/instance-client";
 import { startSink } from "@/test/tx/sink";
 import { readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(120_000);
+import { whileProgress } from "@/test/progress";
 
 let build = "";
 let executable = "";
@@ -226,16 +225,15 @@ test("a 14 KB template that renders to 840 KB converts promptly, and /health ans
     });
     expect(template.status).toBe(200);
     const id = (await readJson<{ data: { id: number } }>(template)).data.id;
-    const started = performance.now();
-    const sent = await s.call("/api/tx", "POST", {
+    // Promptly: in at most this much CPU time, however long that takes on a busy host.
+    const limits = { label: "the nested template's send", cpuMs: 10_000 };
+    const sending = s.call("/api/tx", "POST", {
       subscriber_mode: "external",
       subscriber_emails: ["nested@example.test"],
       template_id: id,
     });
-    expect(sent.status).toBe(200);
-    const health = await s.call("/health");
-    expect(health.status).toBe(200);
-    expect(performance.now() - started).toBeLessThan(10_000);
+    expect((await whileProgress(sending, limits)).status).toBe(200);
+    expect((await whileProgress(s.call("/health"), limits)).status).toBe(200);
     // Past the 1024 cap on open elements (D118 r4): the message sends its HTML with no text part.
     expect(await textTo(s, "nested@example.test")).toBeUndefined();
   } finally {

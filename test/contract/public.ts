@@ -13,6 +13,7 @@ import type { AltchaChallenge } from "@/test/public/altcha-solver";
 import type { Credentials, Mode } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const uuidText = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const dummy = "00000000-0000-0000-0000-000000000000";
@@ -54,7 +55,7 @@ export async function runPublicContract(target: {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       },
       reference,
     );
@@ -71,7 +72,7 @@ export async function runPublicContract(target: {
   const visit = async (path: string, init: RequestInit = {}) => {
     const response = await settingsFetch(
       path.startsWith("http") ? path : `${target.baseUrl}${path}`,
-      { redirect: "manual", ...init, signal: AbortSignal.timeout(20_000) },
+      { redirect: "manual", ...init, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) },
       reference,
     );
     return {
@@ -91,7 +92,7 @@ export async function runPublicContract(target: {
   const mailpit = async (path: string, init: RequestInit = {}) => {
     const response = await fetch(`${sink.api}${path}`, {
       ...init,
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`FAIL public-mailpit-${response.status}`);

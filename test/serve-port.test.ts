@@ -1,7 +1,7 @@
 // Readiness of a child process is a stall window on its CPU time, not a total budget (B118g): a start
 // that is slow but still working keeps its window open, and one that hangs fails by name at the stall.
 // Each child binds port 0 and names its port on a line, as the executable does (D144).
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   captureOutput,
   healthWhenReady,
@@ -9,9 +9,6 @@ import {
   reportedPort,
   stopChild,
 } from "@/test/serve-port";
-
-// A stall of one second fails by name before this timeout; a busy start takes about three.
-setDefaultTimeout(30_000);
 
 /**
  * A child that binds port 0, names the port, and then does not answer for `ms`: it is busy (uses

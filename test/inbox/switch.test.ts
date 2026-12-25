@@ -1,6 +1,6 @@
 // B192c: with the inbox turned off no inbox route is there, on either mount, and nothing goes out.
 // What was stored is back when it is turned on again.
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { must } from "@/invariant";
 import type { Draft, Mailbox } from "@/inbox/types";
 import { mail, TEAM } from "@/test/inbox/mail";
@@ -9,7 +9,6 @@ import type { Wired } from "@/test/inbox/wired";
 import { asBody } from "@/test/read-body";
 import { waitWall } from "@/test/wait";
 
-setDefaultTimeout(60_000);
 let f: Wired;
 let team: Mailbox;
 beforeEach(async () => {

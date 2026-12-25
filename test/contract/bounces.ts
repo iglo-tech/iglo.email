@@ -9,6 +9,7 @@ import { signatureValid, startReceiver } from "@/test/webhooks/receiver";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 /** A page of bounces as GET /api/bounces returns it, read as the shape the checks use. */
 type BounceList = {
@@ -48,7 +49,7 @@ export async function runBouncesContract(target: {
       ...(body === undefined
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     let parsed: any = null;

@@ -12,6 +12,7 @@ import type { Credentials } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 type SendRow = { id: number; uuid: string; status: string };
 
@@ -21,7 +22,7 @@ const check = (condition: unknown, label: string) => {
   }
 };
 const visit = (url: string, init: RequestInit = {}) =>
-  fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(20_000) });
+  fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
 
 export async function runUnsubscribeContract(target: {
   baseUrl: string;
@@ -41,7 +42,7 @@ export async function runUnsubscribeContract(target: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };

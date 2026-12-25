@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { portZeroRootUrl, reportedPort, stderrDrained } from "@/test/serve-port";
 import { untilState } from "@/test/wait";
+import { whileProgress } from "@/test/progress";
 
 interface Sink {
   port: number;
@@ -110,24 +111,11 @@ function launch(dir: string, port: number, env: Record<string, string>) {
   });
   return { child, exited };
 }
-async function within<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 async function stop(child: ChildProcess, exited: Promise<unknown>) {
   if (child.exitCode === null && child.signalCode === null) {
     child.kill("SIGTERM");
   }
-  await within(exited, 15_000, "fixture stop").catch(async () => {
+  await whileProgress(exited, { label: "fixture stop" }).catch(async () => {
     child.kill("SIGKILL");
     // Reaped before the caller goes on: a process still running would outlive the test.
     await exited;
@@ -227,10 +215,10 @@ for (const point of ["claim", "insert", "advance", "commit", "smtp", "smtp-later
       ...(variants[point] ? { SCHEDULER_CRASH_STEPS: variants[point] } : {}),
     });
     if (smtp) {
-      await within(sink.held, 20_000, "held SMTP data");
+      await whileProgress(sink.held, { label: "held SMTP data" });
       first.child.kill("SIGKILL");
     }
-    const killed = await within(first.exited, 20_000, `${point} kill`);
+    const killed = await whileProgress(first.exited, { label: `${point} kill` });
     assert.equal(killed.signal, "SIGKILL", `${point}: fixture was killed at its barrier`);
     const before = state(dir);
     const atKill = [...sink.subjects];
@@ -350,11 +338,14 @@ async function launchProduction(dir: string) {
       SCHEDULER_CRASH_SEED: "1",
       SCHEDULER_CRASH_AT: "seed",
     });
-    assert.equal((await within(seeded.exited, 20_000, "seed")).code, 0);
+    assert.equal((await whileProgress(seeded.exited, { label: "seed" })).code, 0);
     const first = await production(dir, launched);
-    await within(sink.held, 20_000, "production held SMTP data");
+    await whileProgress(sink.held, { label: "production held SMTP data" });
     first.child.kill("SIGKILL");
-    assert.equal((await within(first.exited, 20_000, "production kill")).signal, "SIGKILL");
+    assert.equal(
+      (await whileProgress(first.exited, { label: "production kill" })).signal,
+      "SIGKILL",
+    );
     const before = state(project);
     const atKill = [...sink.subjects];
     const second = await production(dir, launched);

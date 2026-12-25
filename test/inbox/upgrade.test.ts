@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
 import { instanceMigrations, productionMigrations, runMigrations } from "@/db/migrations";
 import { createRoles, permissions } from "@/roles/roles";
@@ -15,9 +15,6 @@ import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import { waitWall } from "@/test/wait";
-
-// As in `bun run test`: a wait that never gets there is told by name before that.
-setDefaultTimeout(30_000);
 
 const hosts = [
   { slug: "main", hostname: PRIMARY, primary: true },
@@ -180,6 +177,5 @@ for (const interrupted of [false, true]) {
         await sink.close();
       }
     },
-    30_000,
   );
 }

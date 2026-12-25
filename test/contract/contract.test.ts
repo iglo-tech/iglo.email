@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
+import { killWhenStalled } from "@/test/serve-port";
 
 const good = () => ({
   data: {
@@ -43,7 +44,7 @@ async function cli(args: Array<string>, env: Record<string, string> = {}) {
     stdout: "pipe",
     stderr: "pipe",
   });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  const ended = killWhenStalled(child, "the contract run");
   try {
     const [code, stdout, stderr] = await Promise.all([
       child.exited,
@@ -52,7 +53,7 @@ async function cli(args: Array<string>, env: Record<string, string> = {}) {
     ]);
     return { code, output: stdout + stderr };
   } finally {
-    clearTimeout(timer);
+    ended();
   }
 }
 

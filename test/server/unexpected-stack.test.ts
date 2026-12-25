@@ -4,17 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-
-/** Whether the child exits within `ms`. A child still running after that is left for the caller. */
-async function exitedWithin(child: ReturnType<typeof Bun.spawn>, ms: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    child.exited.then(() => true),
-    new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
+import { firstOutput, stopChild } from "@/test/serve-port";
 
 test("an unexpected handler error prints its stack to stderr and answers a hidden 500", async () => {
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "iglo-email-stack-"));
@@ -50,34 +40,19 @@ test("an unexpected handler error prints its stack to stderr and answers a hidde
       stderr: "pipe",
     });
     child = started;
-    const reader = started.stdout.getReader();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const chunk = await Promise.race([
-      reader.read(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Fixture readiness timeout")), 5000);
-      }),
-    ]).finally(() => clearTimeout(timer));
-    const origin = new TextDecoder().decode(chunk.value).trim();
-    reader.releaseLock();
+    const origin = await firstOutput(started.stdout);
 
-    const response = await fetch(`${origin}/fixture/unexpected`, {
-      signal: AbortSignal.timeout(2000),
-    });
+    const response = await fetch(`${origin}/fixture/unexpected`);
     expect(response.status).toBe(500);
     const body = await response.text();
     expect(body).toBe('{"message":"Internal Server Error","code":"internal_error"}\n');
     expect(body).not.toContain("private");
 
-    // The stderr copy is read once the child has exited, so every line it wrote is there. The exit
-    // is waited for within a bound above the product's 5 s shutdown drain (D104); a child that
-    // ignores SIGTERM is killed and fails by name, not at the 30 s test timeout (B118j item 2).
-    child.kill("SIGTERM");
-    if (!(await exitedWithin(child, 8000))) {
-      child.kill("SIGKILL");
-      await child.exited;
-      throw new Error("The fixture ignored SIGTERM: it did not exit within 8 s and was killed.");
-    }
+    // The stderr copy is read once the child has exited, so every line it wrote is there. A child
+    // that ignores SIGTERM is killed after 8 s of idle time, above the product's 5 s shutdown drain
+    // (D104), and fails by name (B118j item 2).
+    await stopChild(started, "SIGTERM", 8000);
+    expect(started.signalCode, "the fixture ignored SIGTERM and was killed").not.toBe("SIGKILL");
     const stderr = await new Response(started.stderr).text();
     expect(stderr).toContain("Unexpected request error:");
     expect(stderr).toContain("private detail private-password");
@@ -90,4 +65,4 @@ test("an unexpected handler error prints its stack to stderr and answers a hidde
     }
     await rm(temporaryDirectory, { recursive: true, force: true });
   }
-}, 30_000);
+});

@@ -1,6 +1,6 @@
 // B191b (D207): project /admin/deliverability, instance /admin/instance/deliverability, and the
 // five ses.* fields on /admin/instance/settings.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { adminCredentials, logIn, request } from "@/test/projects/fixture";
 import {
   ALPHA,
@@ -12,8 +12,6 @@ import {
   sesFixture,
 } from "@/test/deliverability/fixture";
 import type { SesFixture } from "@/test/deliverability/fixture";
-
-setDefaultTimeout(30_000);
 
 let f: SesFixture;
 let projectCookie = "";

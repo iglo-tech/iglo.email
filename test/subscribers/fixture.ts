@@ -24,6 +24,7 @@ import { createAuthentication, defaultAuthPolicy } from "@/users/auth";
 import { bootstrapAdmin } from "@/users/bootstrap";
 import { registerUserRoutes } from "@/users/routes";
 import { createUserStore } from "@/users/store";
+import { NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 
 const history = () => [];
 
@@ -63,7 +64,7 @@ export async function queryFixture(
     readonly = openReadOnly(db.filename),
     runner = createQueryRunner({
       path: db.filename,
-      timeoutMs: options.timeoutMs ?? 10_000,
+      timeoutMs: options.timeoutMs ?? NO_TIME_LIMIT_MS,
       concurrency: 2,
       ...(options.admissionMs === undefined ? {} : { admissionMs: options.admissionMs }),
       ...(options.command === undefined ? {} : { command: options.command }),

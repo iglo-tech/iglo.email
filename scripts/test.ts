@@ -1,6 +1,6 @@
 // `bun run test` (D205): checks the production build once, then runs `bun test` over test/ in
-// parallel workers with a 30 s per-test timeout, ordered by test/timings.json. Extra arguments are
-// passed to `bun test` (for example `--changed=origin/main` or a path filter).
+// parallel workers with a last-resort timeout per test, ordered by test/timings.json. Extra arguments
+// are passed to `bun test` (for example `--changed=origin/main` or a path filter).
 //
 // - Workers: two thirds of the available CPU threads, rounded up, from 2 to 16 (8 on a 12-thread
 //   host); IGLO_TEST_PARALLEL overrides. Many tests start servers and executables of their own, so a
@@ -20,8 +20,12 @@ import { join, resolve } from "node:path";
 const repository = resolve(import.meta.dir, "..");
 const minShmBytes = 4 * 1024 ** 3;
 const prefix = "iglo-email-test-";
-/** The limit of a test that sets none, in ms. */
-export const TEST_TIMEOUT_MS = 30_000;
+/**
+ * The limit of a test that sets none, in ms, also in a bare `bun test` run (test/preload.ts). It is real
+ * time, which a busy host makes long, so it is only the last resort: a wait that hangs or spins ends
+ * by its own idle or CPU time and by name (test/progress.ts).
+ */
+export const TEST_TIMEOUT_MS = 600_000;
 
 export function workerCount(env: Record<string, string | undefined>, threads: number): number {
   const override = Number(env.IGLO_TEST_PARALLEL);

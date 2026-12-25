@@ -11,6 +11,7 @@ import type { Credentials, Mode } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const failed = async (response: Response, label: string, status = 400) => {
   check(response.status === status, `${label}-status`);
@@ -46,14 +47,14 @@ export async function runTxContract(target: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(70_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
   const tx = (body: unknown, auth = authorization) =>
     fetch(`${target.baseUrl}/api/tx`, {
       method: "POST",
       headers: { ...(auth ? { authorization: auth } : {}), "content-type": "application/json" },
       body: typeof body === "string" ? body : JSON.stringify(body),
-      signal: AbortSignal.timeout(70_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
   const form = (data: string | undefined, files: Array<File>) => {
     const body = new FormData();
@@ -67,7 +68,7 @@ export async function runTxContract(target: {
       method: "POST",
       headers: { authorization },
       body,
-      signal: AbortSignal.timeout(70_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
   };
   // Upstream queues asynchronously; bounded polling observes intake only.

@@ -31,7 +31,15 @@ import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { asBody } from "@/test/read-body";
 import type { PocketBase } from "@/test/sources/pocketbase";
-import { listensOn, restartOnPort, startOnFreePort, stderrDrained } from "@/test/serve-port";
+import {
+  listensOn,
+  restartOnPort,
+  startOnFreePort,
+  stderrDrained,
+  cpuProgress,
+} from "@/test/serve-port";
+import { untilState } from "@/test/wait";
+import { watchProgress } from "@/test/progress";
 
 export const SERVICE_IDENTITY = "iglo@example.com";
 export const SERVICE_PASSWORD = "service-password-1";
@@ -186,9 +194,8 @@ export async function command(label: string, binary: string, args: Array<string>
  */
 export async function stopped(label: string, pid: number): Promise<void> {
   const tasks = `/proc/${pid}/task`;
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const states = readdirSync(tasks).map((tid) => {
+  const states = () =>
+    readdirSync(tasks).map((tid) => {
       try {
         // The state follows the parenthesised command name, which may itself contain spaces.
         const stat = readFileSync(join(tasks, tid, "stat"), "utf-8");
@@ -197,22 +204,20 @@ export async function stopped(label: string, pid: number): Promise<void> {
         return "gone";
       }
     });
-    if (states.every((state) => ["T", "Z", "X", "gone"].includes(state))) {
-      return;
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`${label} threads not stopped: ${states.join("")}`);
-    }
-    await Bun.sleep(1);
-  }
+  await untilState(() => states().every((state) => ["T", "Z", "X", "gone"].includes(state)), {
+    label: `${label} threads stopped`,
+    stallMs: 10_000,
+    intervalMs: 1,
+    describe: () => states().join(""),
+  });
 }
 
-/** How long a stopped server may take to exit after SIGTERM before it is killed. */
+/** How long a stopped server may be idle after SIGTERM without exiting before it is killed. */
 export const STOP_DEADLINE_MS = 10_000;
 
 /**
- * Stops a server: SIGCONT (it may be paused) and SIGTERM, then waits for the exit. A server still
- * running `deadlineMs` later is killed with SIGKILL and reaped, and the stop throws, so a binary
+ * Stops a server: SIGCONT (it may be paused) and SIGTERM, then waits for the exit. A server
+ * that hangs for `deadlineMs`, or spins, is killed with SIGKILL and reaped, and the stop throws, so a binary
  * that hangs on shutdown fails the test at once instead of holding `afterAll` until its timeout.
  */
 export async function stopProcess(
@@ -226,20 +231,23 @@ export async function stopProcess(
   const exited = new Promise<void>((resolve) => {
     child.once("exit", () => resolve());
   });
+  let stalled = "";
+  const settled = watchProgress({
+    label: `${label} (pid ${child.pid}) after SIGTERM`,
+    pids: () => (child.pid === undefined ? [] : [child.pid]),
+    isOnlyPids: true,
+    idleMs: deadlineMs,
+    onStall: (message) => {
+      stalled = message;
+      child.kill("SIGKILL");
+    },
+  });
   child.kill("SIGCONT");
   child.kill("SIGTERM");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<"late">((resolve) => {
-    timer = setTimeout(() => resolve("late"), deadlineMs);
-  });
-  const outcome = await Promise.race([exited, late]);
-  clearTimeout(timer);
-  if (outcome === "late") {
-    child.kill("SIGKILL");
-    await exited;
-    throw new Error(
-      `${label} (pid ${child.pid}) did not exit within ${deadlineMs} ms of SIGTERM; killed with SIGKILL`,
-    );
+  await exited;
+  settled();
+  if (stalled) {
+    throw new Error(`${stalled}; killed with SIGKILL`);
   }
 }
 
@@ -266,28 +274,33 @@ async function serve(
   const exited = new Promise<number | null>((resolve) => {
     child.once("exit", resolve);
   });
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    const code = await Promise.race([exited, Bun.sleep(50).then(() => undefined)]);
-    if (code !== undefined) {
+  const answers = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) {
       await stderrDrained(child);
-      throw new Error(`${spec.label} exited (${code}): ${stderr}`);
+      throw new Error(`${spec.label} exited (${child.exitCode ?? child.signalCode}): ${stderr}`);
     }
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
-        signal: AbortSignal.timeout(500),
-      });
+      const response = await fetch(`http://127.0.0.1:${port}/api/health`);
       await response.body?.cancel();
-      if (response.ok && child.pid !== undefined && listensOn(child.pid, port)) {
-        return child;
-      }
+      return response.ok && child.pid !== undefined && listensOn(child.pid, port);
     } catch {
-      /* not listening yet, or no answer within the fetch timeout */
+      return false; // Not listening yet.
     }
+  };
+  try {
+    await untilState(answers, {
+      label: `${spec.label} start`,
+      progress: () => cpuProgress(child.pid),
+      stallMs: 15_000,
+      intervalMs: 50,
+      describe: () => stderr,
+    });
+    return child;
+  } catch (error) {
+    child.kill("SIGKILL");
+    await exited;
+    throw error;
   }
-  child.kill("SIGKILL");
-  await exited;
-  throw new Error(`${spec.label} did not start: ${stderr}`);
 }
 
 /** Starts a server of `spec` with the fixture schema and the service account. */

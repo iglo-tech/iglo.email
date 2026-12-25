@@ -8,6 +8,7 @@ import { imagePng, imagePngSize, imageGif, imageJpeg } from "@/test/media/images
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const check = (condition: unknown, label: string) => {
   if (!condition) {
@@ -44,7 +45,7 @@ export async function runMediaContract(target: {
         ...(body === undefined || form ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     let parsed: any = null;
@@ -356,7 +357,7 @@ export async function runMediaContract(target: {
         "content-type": "multipart/form-data; boundary=x",
       },
       body: new Blob([large, new Uint8Array(1024 * 1024)]).stream(),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     }).catch(() => null);
     check(chunked === null || chunked.status === 413, `chunked-${chunked?.status}`);
     const exact = await upload(`exact-${suffix}.bin`, new Uint8Array(25 * 1024 * 1024));

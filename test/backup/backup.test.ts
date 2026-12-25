@@ -1,7 +1,7 @@
 // `backup` through the compiled executable: snapshots of a live server, in temporary directories.
 import { Database } from "bun:sqlite";
 import { ascending } from "@/test/order";
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import {
   chmodSync,
   copyFileSync,
@@ -39,7 +39,6 @@ import { registerProjects } from "@/test/projects/fixture";
 import { asBody, readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 
-setDefaultTimeout(60_000);
 const HOLD_HEADER = "x-iglo-email-hold";
 const version = productionMigrations.length;
 let executable = "";
@@ -58,7 +57,7 @@ beforeAll(async () => {
   build = temporaryDirectory();
   executable = await buildExecutable(build);
   publishEntry = await buildPublishEntry(build);
-}, 120_000);
+});
 afterAll(() => removeDirectory(build));
 afterEach(async () => {
   await server?.stop();

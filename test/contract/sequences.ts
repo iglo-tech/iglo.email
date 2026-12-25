@@ -2,6 +2,7 @@
 // listmonk has no equivalent endpoint, so there is no reference run. Exercised through the
 // compiled executable's real HTTP, auth, migrations, restart and SQLite file.
 import type { Credentials } from "@/test/contract/types";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const check = (condition: unknown, label: string) => {
   if (!condition) {
@@ -30,7 +31,7 @@ export async function runSequencesContract(target: {
       ...(body === undefined
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };

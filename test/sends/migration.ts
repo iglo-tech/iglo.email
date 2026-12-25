@@ -5,12 +5,13 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { provisionApiUser, withProduction } from "@/test/contract/owned";
 import { readJson } from "@/test/read-body";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 const control = resolve("node_modules/.cache/m22-control/dist/iglo.email");
 const candidate = resolve("dist/iglo.email");
 const admin = { user: "fixture-admin", password: "fixture-admin-password" };
 await withProduction(
   control,
-  AbortSignal.timeout(30_000),
+  AbortSignal.timeout(TEST_TIMEOUT_MS),
   async (origin, _signal, restart, dataDir) => {
     const credentials = await provisionApiUser(origin, admin);
     const authorization = `Basic ${btoa(`${credentials.user}:${credentials.token}`)}`;

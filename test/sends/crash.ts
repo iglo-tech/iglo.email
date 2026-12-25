@@ -12,6 +12,7 @@ import { createServer, createConnection } from "node:net";
 import type { Socket } from "node:net";
 import { asBody, readJson } from "@/test/read-body";
 import { runDirectory } from "@/test/sends/run-directory";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const sink = referenceMailpit(process.env);
 await assertOwnedMailpit(sink);
@@ -51,7 +52,7 @@ async function launch(dir: string, smtpPort = sink.port) {
       method,
       headers,
       ...(body === undefined ? {} : { body }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`Fixture ${path} returned ${response.status}`);

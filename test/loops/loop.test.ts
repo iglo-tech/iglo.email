@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startLoopFixture } from "@/test/loops/fixture";
 import { readJson } from "@/test/read-body";
+import { whileProgress } from "@/test/progress";
 
 async function request(origin: string, input: unknown) {
-  const response = await fetch(origin, {
-    method: "POST",
-    body: JSON.stringify(input),
-    signal: AbortSignal.timeout(3000),
-  });
+  const response = await whileProgress(
+    fetch(origin, { method: "POST", body: JSON.stringify(input) }),
+    { label: `the loop fixture: ${JSON.stringify(input)}` },
+  );
   return {
     status: response.status,
     ...(await readJson<{ result?: any; error?: string }>(response)),

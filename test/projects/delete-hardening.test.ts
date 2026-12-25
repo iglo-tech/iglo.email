@@ -4,7 +4,7 @@
 // ends without harming the instance; and a create during shutdown is refused or finished cleanly.
 // In process, through the instance's own server and API, since each case needs a chosen moment.
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRealClock } from "@/clock";
@@ -23,8 +23,6 @@ import { request, sessionHeaders } from "@/test/projects/fixture";
 import { asBody, readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(60_000);
 
 /** The one subscriber email in a final snapshot. */
 function snapshotEmails(dataDir: string, database: string): Array<string> {

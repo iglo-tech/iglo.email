@@ -11,6 +11,7 @@ import { startReceiver } from "@/test/webhooks/receiver";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const invalid = (response: { status: number; body: any }, label: string) => {
   check(response.status === 400, `${label}-status-${response.status}`);
@@ -48,7 +49,7 @@ export async function runMaintenanceContract(target: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     const json = response.headers.get("content-type")?.startsWith("application/json");

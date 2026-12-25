@@ -1,5 +1,6 @@
 // Send exact request targets without fetch's URL normalization; each owns its connection.
 import { request } from "node:http";
+import { watchProgress } from "@/test/progress";
 
 interface RawOptions {
   method?: string;
@@ -62,8 +63,11 @@ export function rawRequest(origin: string, path: string, options: RawOptions = {
         );
       },
     );
-    const timer = setTimeout(() => call.destroy(new Error("Raw test request timed out")), 5000);
-    call.once("close", () => clearTimeout(timer));
+    const settled = watchProgress({
+      label: `Raw test request ${path}`,
+      onStall: (message) => call.destroy(new Error(message)),
+    });
+    call.once("close", settled);
     call.once("error", reject);
     call.end(options.body);
   });

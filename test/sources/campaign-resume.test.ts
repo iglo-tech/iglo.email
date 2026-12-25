@@ -2,7 +2,7 @@
 // two runner scans starts afresh, as one paused across a scan does: the resume does not wait out
 // the old backoff. Through the campaigns API on the injected clock, with a real PocketBase whose
 // recipients view the transport makes answer 503.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import { createEnrollments } from "@/sequences/enrollments";
 import { createPocketBaseSource } from "@/sources/pocketbase";
@@ -13,8 +13,6 @@ import { asBody } from "@/test/read-body";
 import { sourceConfig, startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
 import { openGuard } from "@/test/sources/stream-fixture";
-
-setDefaultTimeout(120_000);
 
 let pb: PocketBase;
 let f: RunnerFixture | undefined;

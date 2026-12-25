@@ -5,6 +5,7 @@ import { createTranslation, Translation } from "@/i18n/i18n";
 import { startFixture, TestClock } from "@/test/server/fixture";
 import { rawGet } from "@/test/server/raw-request";
 import { untilState } from "@/test/wait";
+import { whileProgress } from "@/test/progress";
 
 const fixtures: Array<ReturnType<typeof startFixture>> = [];
 function fixture(options: Parameters<typeof startFixture>[0] = {}) {
@@ -17,7 +18,7 @@ afterEach(async () => {
 });
 
 async function request(origin: string, path: string, init: RequestInit = {}) {
-  const response = await fetch(`${origin}${path}`, { ...init, signal: AbortSignal.timeout(2000) });
+  const response = await whileProgress(fetch(`${origin}${path}`, init), { label: path });
   return {
     status: response.status,
     contentType: response.headers.get("content-type"),

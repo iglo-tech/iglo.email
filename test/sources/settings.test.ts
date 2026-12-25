@@ -4,7 +4,7 @@
 // lets a listed host name reach PocketBase on loopback while `webhooks.block_private_addresses`
 // stays on, and nothing else: an unlisted host and a webhook to the listed host stay refused.
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import type { InstanceSession } from "@/test/projects/admin-fixture";
@@ -21,8 +21,6 @@ import { asBody, readJson } from "@/test/read-body";
 import { startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(60_000);
 
 const HOST = "127.0.0.1";
 let prepared: Awaited<ReturnType<typeof prepareExecutable>>;

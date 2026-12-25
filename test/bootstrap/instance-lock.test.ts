@@ -1,5 +1,5 @@
 // One process per data directory (D69), through the compiled executable and real processes.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { portZeroRootUrl } from "@/test/serve-port";
+import { portZeroRootUrl, killWhenStalled } from "@/test/serve-port";
 import {
   admin,
   apiClient,
@@ -24,8 +24,6 @@ import {
   temporaryDirectory,
 } from "@/test/backup/fixture";
 import type { Server } from "@/test/backup/fixture";
-
-setDefaultTimeout(60_000);
 
 let build = "";
 let executable = "";
@@ -62,13 +60,13 @@ async function run(args: Array<string>, options: { stdin?: string; cwd?: string 
     stdout: "pipe",
     stderr: "pipe",
   });
-  const watchdog = setTimeout(() => child.kill("SIGKILL"), 5000);
+  const ended = killWhenStalled(child, "the run", { idleMs: 5000 });
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]);
-  clearTimeout(watchdog);
+  ended();
   return { exitCode, stdout, stderr };
 }
 

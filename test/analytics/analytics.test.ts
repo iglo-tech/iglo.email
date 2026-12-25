@@ -484,19 +484,25 @@ test("a refresh that fails is logged, keeps the old rows and leaves the loop run
   broken.close();
 });
 
-test("reader limits: a timeout kills the child, a full queue is refused, failures are errors", async () => {
-  const slow = createAnalyticsReader({
+/** A reader of one slot whose child never answers. */
+const sleeping = (timeoutMs: number) =>
+  createAnalyticsReader({
     path: "x",
-    command: ["sleep", "30"],
-    timeoutMs: 50,
+    command: ["sleep", "3600"],
+    timeoutMs,
     concurrency: 1,
     admissionMs: 10,
   });
-  const first = slow.read("dashboardCounts", []);
-  await expect(slow.read("dashboardCounts", [])).rejects.toMatchObject({
+
+test("reader limits: a timeout kills the child, a full queue is refused, failures are errors", async () => {
+  const full = sleeping(NO_TIME_LIMIT_MS);
+  const slow = sleeping(50);
+  const client = new AbortController();
+  const held = full.read("dashboardCounts", [], client.signal).catch(() => {});
+  await expect(full.read("dashboardCounts", [])).rejects.toMatchObject({
     kind: "busy",
   });
-  await expect(first).rejects.toMatchObject({ kind: "timeout" });
+  await expect(slow.read("dashboardCounts", [])).rejects.toMatchObject({ kind: "timeout" });
   const failed = createAnalyticsReader({ path: "x", command: ["false"] });
   await expect(failed.read("dashboardCounts", [])).rejects.toMatchObject({
     kind: "failed",
@@ -523,10 +529,11 @@ test("reader limits: a timeout kills the child, a full queue is refused, failure
     );
   expect((await counts()).status).toBe(500);
   expect(f.errors).toHaveLength(1);
-  current = slow;
-  const held = slow.read("dashboardCounts", []).catch(() => {});
+  current = full;
   expect((await counts()).status).toBe(429);
+  client.abort();
   await held;
+  current = slow;
   expect((await counts()).status).toBe(500); // Timed out, with a slot free again.
 });
 
@@ -792,7 +799,7 @@ test("closing stops admission, refuses queued reads and awaits every child", asy
     path: "x",
     command: child.command,
     concurrency: 1,
-    timeoutMs: 300,
+    timeoutMs: NO_TIME_LIMIT_MS,
   });
   const running = owned.read("dashboardCounts", []);
   const queued = owned.read("dashboardCounts", []);
@@ -812,7 +819,7 @@ test("cancelling kills a running read and removes a queued one", async () => {
     path: "x",
     command: child.command,
     concurrency: 1,
-    timeoutMs: 300,
+    timeoutMs: NO_TIME_LIMIT_MS,
   });
   const client = new AbortController();
   const other = new AbortController();
@@ -836,7 +843,7 @@ test("a client that disconnects takes its read with it", async () => {
   const owned = createAnalyticsReader({
     path: "x",
     command: child.command,
-    timeoutMs: 2000,
+    timeoutMs: NO_TIME_LIMIT_MS,
   });
   const router = createRouter();
   registerAnalyticsRoutes(router, {
@@ -871,7 +878,7 @@ test("output over the cap is refused whole and the child is killed", async () =>
     path: "x",
     command: ["sh", "-c", "head -c 100000 /dev/zero; exec sleep 30"],
     maxOutputBytes: 1000,
-    timeoutMs: 300,
+    timeoutMs: NO_TIME_LIMIT_MS,
   });
   await expect(big.read("dashboardCounts", [])).rejects.toMatchObject({
     kind: "limit",

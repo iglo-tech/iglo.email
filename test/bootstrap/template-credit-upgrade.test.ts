@@ -6,7 +6,7 @@
 // (the sample transactional template takes the brand, B130), the edited copy keeps its body, and an
 // archived campaign on the migrated template renders with no credit and with the site's brand.
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,7 +15,6 @@ import { asBody, readJson } from "@/test/read-body";
 import { portZeroRootUrl, readyOnPortZero, stopChild } from "@/test/serve-port";
 
 const repository = resolve(import.meta.dir, "../..");
-setDefaultTimeout(60_000);
 const names = {
   campaign: "Default campaign template",
   archive: "Default archive template",
@@ -49,7 +48,7 @@ beforeAll(async () => {
   executable = join(temporaryDirectory, "iglo.email");
   await copyFile(join(repository, "dist", "iglo.email"), executable);
   await chmod(executable, 0o755);
-}, 60_000);
+});
 
 afterAll(async () => {
   if (temporaryDirectory) {

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { command } from "@/test/reference/command";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const root = resolve(import.meta.dir, "../..");
 const directory = await mkdtemp(join(tmpdir(), "iglo-template-compiled-"));
@@ -18,7 +19,7 @@ try {
       "--outfile",
       fixture,
     ],
-    { cwd: root, env: { ...process.env, TMPDIR: directory }, timeout: 60_000 },
+    { cwd: root, env: { ...process.env, TMPDIR: directory }, timeout: TEST_TIMEOUT_MS },
   );
   if (build.code !== 0) {
     throw new Error("Template fixture compilation failed");
@@ -53,7 +54,7 @@ try {
     {
       cwd: directory,
       env: { PATH: "", HOME: "/work", TMPDIR: "/work", TZ: "UTC" },
-      timeout: 30_000,
+      timeout: TEST_TIMEOUT_MS,
     },
   );
   if (result.code !== 0) {

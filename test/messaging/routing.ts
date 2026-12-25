@@ -8,6 +8,7 @@ import { assertOwnedMailpit, referenceMailpit } from "@/test/perf/runtime-compat
 import { Mailpit } from "@/test/perf/runtime-compat/mailpit";
 import { header } from "@/test/perf/runtime-compat/smtp-expect";
 import { untilState } from "@/test/wait";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 const sink = referenceMailpit(process.env);
 await assertOwnedMailpit(sink);
 const marker = `m08${sink.runId.replaceAll("-", "")}${randomBytes(4).toString("hex")}`;
@@ -19,7 +20,7 @@ async function request(path: string, body?: unknown, method = "POST") {
     method,
     headers: { authorization, "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
 }
 const initial = (await (await request("/api/settings", undefined, "GET")).json()).data.smtp[0];

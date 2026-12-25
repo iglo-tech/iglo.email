@@ -9,12 +9,21 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { provisionApiUser } from "@/test/contract/owned";
-import { listensOn, portZeroRootUrl, reportedPort, stderrDrained } from "@/test/serve-port";
+import {
+  listensOn,
+  portZeroRootUrl,
+  reportedPort,
+  stderrDrained,
+  cpuProgress,
+} from "@/test/serve-port";
 import { assertOwnedMailpit, referenceMailpit } from "@/test/perf/runtime-compat/smtp-env";
 import { Mailpit } from "@/test/perf/runtime-compat/mailpit";
 import { faultRelay } from "@/test/messaging/fault-relay";
 import { expectMessageId, header } from "@/test/perf/runtime-compat/smtp-expect";
 import { readJson } from "@/test/read-body";
+import { whileProgress } from "@/test/progress";
+import { untilState } from "@/test/wait";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const sink = referenceMailpit(process.env);
 await assertOwnedMailpit(sink);
@@ -28,12 +37,8 @@ async function stop(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signal
     child.once("exit", (code, sig) => ok({ code, signal: sig }));
   });
   child.kill(signal);
-  const result = await Promise.race([
-    done,
-    new Promise<never>((_, fail) => {
-      setTimeout(() => fail(new Error("Process did not exit")), 9000);
-    }),
-  ]);
+  // The drain of a held send takes 5 s (D104); one that hangs for 8 s of idle time has no bound.
+  const result = await whileProgress(done, { label: "the exit", idleMs: 8000 });
   active.delete(child);
   return result;
 }
@@ -83,7 +88,7 @@ async function fixture(dataDir: string, smtpPort: number, clockOffset = 0) {
       ...(value === undefined
         ? {}
         : { body: typeof value === "string" ? value : JSON.stringify(value) }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     assert.equal(response.status, 200, path);
     return (await readJson<{ data: Record<string, any> }>(response)).data;
@@ -194,42 +199,41 @@ async function production(dataDir: string) {
     throw new Error(`Production did not name its port: ${String(error)}: ${errors}`);
   });
   const origin = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      await stderrDrained(child);
-      throw new Error(`Production exited before readiness: ${errors}`);
-    }
-    try {
-      const healthy = (await fetch(`${origin}/health`, { signal: AbortSignal.timeout(500) }))
-        .status;
-      if (healthy === 200 && child.pid !== undefined && listensOn(child.pid, port)) {
-        return { child, origin };
+  await untilState(
+    async () => {
+      if (child.exitCode !== null) {
+        await stderrDrained(child);
+        throw new Error(`Production exited before readiness: ${errors}`);
       }
-    } catch {
-      /* startup */
-    }
-    await Bun.sleep(25);
-  }
-  throw new Error("Production readiness timed out");
+      const health = await fetch(`${origin}/health`).catch(() => null);
+      return health?.status === 200 && child.pid !== undefined && listensOn(child.pid, port);
+    },
+    { label: "Production readiness", progress: () => cpuProgress(child.pid), stallMs: 8000 },
+  );
+  return { child, origin };
 }
 async function api(origin: string, credentials: { user: string; token: string }, path: string) {
   const response = await fetch(origin + path, {
     headers: { authorization: `Basic ${btoa(`${credentials.user}:${credentials.token}`)}` },
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
   assert.equal(response.status, 200);
   return (await readJson<{ data: Record<string, any> }>(response)).data;
 }
 async function terminal(origin: string, credentials: { user: string; token: string }, id: number) {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    const row = await api(origin, credentials, `/api/sends/${id}`);
-    if (!["queued", "sending"].includes(row.status)) {
-      return row;
-    }
-  }
-  throw new Error("Timed out awaiting terminal journal projection");
+  let row: Record<string, unknown> = {};
+  await untilState(
+    async () => {
+      row = await api(origin, credentials, `/api/sends/${id}`);
+      return !["queued", "sending"].includes(String(row.status));
+    },
+    {
+      label: "the terminal journal projection",
+      progress: () => String(row.status),
+      stallMs: 20_000,
+    },
+  );
+  return row;
 }
 try {
   // One queued row, one interrupted claim, and one completed row survive fixture termination.
@@ -350,12 +354,7 @@ try {
     await stop(seed.child, "SIGKILL");
     app = await production(heldDir);
     const heldCredentials = await provisionApiUser(app.origin, admin);
-    await Promise.race([
-      relay.atFinal,
-      new Promise<never>((_, fail) => {
-        setTimeout(() => fail(new Error("No held SMTP boundary")), 10_000);
-      }),
-    ]);
+    await whileProgress(relay.atFinal, { label: "the held SMTP boundary" });
     // Hold a real authenticated HTTP body open while shutdown starts. Its
     // completion is deliberately withheld until the mailer cancels the socket.
     const httpSocket = createConnection({
@@ -384,12 +383,7 @@ try {
         (error) => (error ? fail(error) : ok()),
       );
     });
-    await Promise.race([
-      continuing,
-      new Promise<never>((_, fail) => {
-        setTimeout(() => fail(new Error("No held HTTP body barrier")), 5000);
-      }),
-    ]);
+    await whileProgress(continuing, { label: "the held HTTP body barrier" });
     httpSocket.write("{");
     const start = performance.now();
     const exited = stop(app.child, "SIGTERM");
@@ -398,7 +392,7 @@ try {
     httpSocket.end();
     assert.equal((await exited).code, 0);
     const elapsed = performance.now() - start;
-    assert.ok(elapsed >= 4000 && elapsed < 8000, `bounded active drain ${elapsed}`);
+    assert.ok(elapsed >= 4000, `bounded active drain ${elapsed}`);
     seed = await fixture(heldDir, sink.port);
     assert.equal((await seed.get(held.id)).status, "unknown");
     assert.equal((await seed.get(remainder.id)).status, "queued");

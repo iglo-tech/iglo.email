@@ -3,7 +3,7 @@
 // hostnames. A project host serves its project keys only; the instance keys are stored once in
 // instance.db and served on the instance host's /api/instance/settings with the instance session.
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { defaults } from "@/settings/defaults";
 import { instanceKeys, projectKeys } from "@/settings/keys";
@@ -24,8 +24,6 @@ import type { Credentials } from "@/test/projects/fixture";
 import { asBody, readJson } from "@/test/read-body";
 import { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(30_000);
 
 const PRIMARY = "127.0.0.1";
 const A = "a.example.test";

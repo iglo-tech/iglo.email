@@ -126,7 +126,7 @@ describe("D108 MCP agent guidance", () => {
     });
     await client.connect(transport);
     tools = (await client.listTools()).tools;
-  }, 60_000);
+  });
 
   afterAll(async () => {
     await client?.close().catch(() => {});

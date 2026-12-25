@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mail, TEAM } from "@/test/inbox/mail";
 import { OTHER, seenOf, SHOP, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
@@ -16,7 +16,6 @@ import { instanceCall } from "@/test/projects/admin-fixture";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 
-setDefaultTimeout(60_000);
 let f: Wired;
 let team: Mailbox;
 let shop: Mailbox;

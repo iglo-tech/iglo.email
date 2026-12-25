@@ -1,6 +1,6 @@
 // B140 (14-projects section 5; D153): a handoff token lives 60 s on the instance's injected clock.
 // The instance runs in this process with a test clock, so the expiry is reached by advancing it.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +11,6 @@ import { TestClock } from "@/test/server/fixture";
 import { instanceLogin } from "@/test/projects/admin-fixture";
 import type { InstanceSession } from "@/test/projects/admin-fixture";
 import { adminCredentials, request } from "@/test/projects/fixture";
-
-setDefaultTimeout(30_000);
 
 const clock = new TestClock();
 let dataDir = "";

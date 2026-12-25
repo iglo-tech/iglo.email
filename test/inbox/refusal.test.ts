@@ -1,6 +1,6 @@
 // B192c: what a 1:1 message carries and what its thread says afterwards, against an endpoint that
 // refuses, drops and bounces.
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { readdir, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -16,7 +16,6 @@ import type { Wired } from "@/test/inbox/wired";
 import { asBody } from "@/test/read-body";
 import { waitWall } from "@/test/wait";
 
-setDefaultTimeout(60_000);
 let f: Wired;
 let team: Mailbox;
 beforeEach(async () => {

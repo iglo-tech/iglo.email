@@ -2,7 +2,7 @@
 // executable, registered through src/projects before it starts: the primary on the instance host
 // (127.0.0.1), `a` and `b` on their own hostnames. Each project's credentials, rows, mail, logs and
 // health stay its own, and a host no project claims reaches only the primary.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { connect } from "node:net";
 import { join } from "node:path";
 import {
@@ -20,8 +20,6 @@ import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import { asBody } from "@/test/read-body";
 import { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(30_000);
 
 const PRIMARY = "127.0.0.1";
 const A = "a.example.test";

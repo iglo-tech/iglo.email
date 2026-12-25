@@ -26,6 +26,7 @@ import { createHash } from "node:crypto";
 import { createSends } from "@/messaging/sends";
 import { registerSendRoutes } from "@/messaging/routes";
 import { asBody } from "@/test/read-body";
+import { whileProgress } from "@/test/progress";
 
 const message = () => ({
   from: "sender@example.test",
@@ -357,21 +358,18 @@ async function refusingPort(): Promise<{ port: number; close(): void }> {
 
 /**
  * Resolves with the error code a direct connection to loopback `port` ends with. A loopback refusal
- * is immediate, so a connection with no answer for two seconds is reported, not waited on.
+ * is immediate; a connection with no answer fails by name.
  */
 function connectionResult(port: number): Promise<string> {
-  return new Promise((resolve) => {
+  const result = new Promise<string>((resolve) => {
     const socket = createConnection({ host: "127.0.0.1", port });
-    socket.setTimeout(2000, () => {
-      socket.destroy();
-      resolve("no answer within 2 s");
-    });
     socket.once("connect", () => {
       socket.destroy();
       resolve("connected");
     });
     socket.once("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? String(error)));
   });
+  return whileProgress(result, { label: `a connection to port ${port}` });
 }
 
 test("actual TCP refusal retries only at injected-clock deadlines and stops after five attempts", async () => {

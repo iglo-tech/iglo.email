@@ -1,5 +1,6 @@
 // Local test receiver for webhook deliveries; tests never call a real endpoint.
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { untilState } from "@/test/wait";
 
 export interface Received {
   path: string;
@@ -51,21 +52,12 @@ export function startReceiver(
     },
     /** Resolve once `count` requests have arrived. */
     async waitFor(count: number) {
-      const deadline = Date.now() + 10_000;
-      while (received.length < count) {
-        if (Date.now() > deadline) {
-          throw new Error(`Receiver got ${received.length} of ${count} requests`);
-        }
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 200);
-          const wake = () => {
-            clearTimeout(timer);
-            waiters.delete(wake);
-            resolve();
-          };
-          waiters.add(wake);
-        });
-      }
+      await untilState(() => received.length >= count, {
+        label: `${count} requests at the receiver`,
+        progress: () => String(received.length),
+        stallMs: 10_000,
+        intervalMs: 5,
+      });
       return received;
     },
     close: () => server.stop(true),

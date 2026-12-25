@@ -9,6 +9,7 @@ import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { startReceiver } from "@/test/webhooks/receiver";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const IDLE = { name: "", total: 0, imported: 0, status: "none" };
 
@@ -80,7 +81,7 @@ export async function runImportContract(target: {
         ...(body === undefined || form ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     const text = await response.text();
     let parsed: any = null;

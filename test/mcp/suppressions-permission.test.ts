@@ -3,7 +3,7 @@
 // nothing else is refused over REST and MCP and removes nothing; with the permission the same call
 // removes the suppression. The suppressions come from real self-wipes of a campaign's recipients,
 // on the compiled server, with the mailbox sink for the campaign's mail.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { ensureProductionBuild } from "@/test/production-build";
 import { admin, startMailbox, startProduction } from "@/test/worked-example/harness";
 import type { Mailbox, Production } from "@/test/worked-example/harness";
@@ -11,9 +11,6 @@ import { provisionApiUser } from "@/test/contract/owned";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { instanceClient } from "@/test/settings/instance-client";
-
-// A 15 s stall fails by name before this timeout, not after a single-file run's 5 s default.
-setDefaultTimeout(30_000);
 
 let production: Production;
 let mailbox: Mailbox;
@@ -32,7 +29,7 @@ beforeAll(async () => {
   await (
     await instanceClient(production.origin, admin)
   ).useSink(mailbox.port, { username: "", password: "", email_headers: [] });
-}, 60_000);
+});
 
 afterAll(async () => {
   await production?.stop().catch(() => {});

@@ -19,6 +19,7 @@ import { signatureValid, startReceiver } from "@/test/webhooks/receiver";
 import { readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { settingsRouter } from "@/test/contract/settings-split";
+import { whileProgress } from "@/test/progress";
 
 const admin = { user: "crash-admin", password: "crash-admin-password" };
 const executable = resolve(import.meta.dir, "../../dist/iglo.email");
@@ -159,8 +160,8 @@ try {
   await receiver.waitFor(before + 1);
   const started = Date.now();
   child!.kill("SIGTERM");
-  assert.equal(await exit(child!), 0, errors);
-  assert(Date.now() - started < 12_000, "bounded shutdown");
+  const ended = whileProgress(exit(child!), { label: "bounded shutdown", idleMs: 12_000 });
+  assert.equal(await ended, 0, errors);
   console.log(`SIGTERM with a hung receiver exited 0 after ${Date.now() - started} ms`);
 } finally {
   release();

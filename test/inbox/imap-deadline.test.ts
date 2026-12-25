@@ -99,4 +99,4 @@ test("source inactivity frees the next project without cancellation and does not
     }
     rmSync(root, { recursive: true, force: true });
   }
-}, 30_000);
+});

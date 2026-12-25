@@ -48,7 +48,7 @@ describe("B34 MCP endpoint tests", () => {
     await (
       await instanceClient(production.origin, admin)
     ).useSink(mailbox.port, { username: "", password: "", email_headers: [] });
-  }, 60_000);
+  });
 
   afterAll(async () => {
     if (production) {

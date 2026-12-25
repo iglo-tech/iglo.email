@@ -4,7 +4,7 @@
 // under a grant rule's event creates the subscriber with the grant, a users record matching the
 // leaving filter removes it, and clearing the source stops the stream. The private-address block
 // stays on; PocketBase is reached through `sources.private_hosts` (D169 amended).
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import {
   adminCredentials,
@@ -18,8 +18,7 @@ import {
 import { asBody, readJson } from "@/test/read-body";
 import { startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
-
-setDefaultTimeout(90_000);
+import { untilState } from "@/test/wait";
 
 const HOST = "127.0.0.1";
 let prepared: Awaited<ReturnType<typeof prepareExecutable>>;
@@ -36,16 +35,9 @@ const call = async (method: string, path: string, body?: unknown) => {
   };
 };
 
-/** Polls (real time, the server's clock is real) until `check` holds. */
-async function eventually(check: () => Promise<boolean>, what: string, ms = 30_000) {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await Bun.sleep(100);
-  }
-}
+/** Polls until `check` holds; fails after 30 s of idle time. */
+const eventually = (check: () => Promise<boolean>, what: string) =>
+  untilState(check, { label: what, stallMs: 30_000, intervalMs: 100 });
 
 beforeAll(async () => {
   const admin = await adminCredentials();

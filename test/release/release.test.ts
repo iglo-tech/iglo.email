@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,7 +7,6 @@ import { version } from "@/../package.json";
 
 const repository = resolve(import.meta.dir, "../..");
 const executable = join(repository, "dist/iglo.email");
-setDefaultTimeout(30_000);
 let temporaryDirectory = "";
 
 async function run(command: Array<string>, env: Record<string, string> = {}, cwd = repository) {
@@ -31,7 +30,7 @@ const script = (...args: Array<string>) => [process.execPath, "scripts/release.t
 beforeAll(async () => {
   await ensureProductionBuild();
   temporaryDirectory = await mkdtemp(join(tmpdir(), "iglo-email-release-test-"));
-}, 60_000);
+});
 
 afterAll(async () => {
   if (temporaryDirectory) {

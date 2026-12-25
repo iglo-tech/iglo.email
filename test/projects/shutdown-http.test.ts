@@ -3,7 +3,7 @@
 // longer holds the shutdown until Bun's own idle timeout, and a trickled one (which that timeout
 // never ends) no longer holds it at all. In process on a test clock for the bound, and on the
 // compiled executable for the signal path.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,8 +25,6 @@ import type { Credentials } from "@/test/projects/fixture";
 import { stopChild } from "@/test/serve-port";
 import { TestClock } from "@/test/server/fixture";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(60_000);
 
 /** Leaves an idle connection in fetch's pool, which `request` never does: it must not hold the stop. */
 const leaveIdle = async (port: number) =>
@@ -85,12 +83,14 @@ const trickledShutdown = (
     const admin = await adminCredentials();
     const instance = await startInstance(prepared.executable, dataDir, admin);
     let trickling = true;
+    let pulls = 0;
     try {
       const own = await headers(instance.port, admin);
       // A body that arrives one byte every 200 ms (1000 bytes, under the body limit): Bun's idle timeout never ends it.
       const encoder = new TextEncoder();
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
+          pulls++;
           await Bun.sleep(200);
           if (trickling) {
             controller.enqueue(encoder.encode("a"));
@@ -105,15 +105,16 @@ const trickledShutdown = (
         body,
       });
       trickled.catch(() => {});
+      // Its first bytes are sent, and a request sent after them is answered: the server has it.
+      await untilState(() => pulls > 3, { label: "the trickled body" });
       await leaveIdle(instance.port);
-      await Bun.sleep(500);
       const startedAt = performance.now();
-      // Without the bound this never exits on its own; the SIGKILL after 15 s would end it.
-      const code = await stopChild(instance.child, "SIGTERM", 15_000);
+      // Without the bound this never exits on its own. With it, it waits its 5 s and no more: the
+      // SIGKILL after 10 s of idle time gives another exit code.
+      const code = await stopChild(instance.child, "SIGTERM", 10_000);
       const elapsed = performance.now() - startedAt;
       expect(code).toBe(0);
       expect(elapsed).toBeGreaterThanOrEqual(4500);
-      expect(elapsed).toBeLessThan(10_000);
       const stderr = await new Response(instance.child.stderr).text();
       expect(stderr).toContain("[instance] Stopping: 1 request still running after 5 s was cut");
       // B155a item 6 (D176): the cut was intended, so nothing else is logged about it: no

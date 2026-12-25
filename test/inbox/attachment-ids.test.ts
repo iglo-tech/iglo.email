@@ -1,5 +1,5 @@
 // B192c: the client chooses an attachment's id, so an upload whose answer was lost can be repeated.
-import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Attachment, Draft, Mailbox } from "@/inbox/types";
@@ -12,7 +12,6 @@ import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody } from "@/test/read-body";
 
-setDefaultTimeout(60_000);
 const MEBIBYTE = 2 ** 20;
 let f: Wired;
 let team: Mailbox;

@@ -11,6 +11,7 @@ import { listmonkEnvelope } from "@/test/contract/envelope";
 import { asBody } from "@/test/read-body";
 import type { Credentials } from "@/test/contract/types";
 import { routedFetch } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 export async function runDKIMSettings(target: {
   baseUrl: string;
@@ -34,7 +35,7 @@ export async function runDKIMSettings(target: {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
       });
     const read = async () =>
       asBody<{ data: Record<string, any> }>(await (await request("/api/settings")).json()).data;

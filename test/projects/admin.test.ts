@@ -2,7 +2,7 @@
 // every project. The compiled executable serves a primary project on the instance host (127.0.0.1)
 // and projects `a` and `b` on their own hostnames. The tests share one process and run in order: each
 // password change carries into the next test, as one operator's day would.
-import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { createRealClock } from "@/clock";
 import { must } from "@/invariant";
@@ -31,8 +31,6 @@ import { device, payload } from "@/test/push/fixture";
 import { writeTransaction } from "@/db/transaction";
 import { enqueuePush } from "@/push/store";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(30_000);
 
 const PRIMARY = "127.0.0.1";
 const A = "a.example.test";

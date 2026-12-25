@@ -78,6 +78,7 @@ import { registerWebhookRoutes } from "@/webhooks/routes";
 import { createWebhookStore } from "@/webhooks/store";
 import type { Captcha } from "@/captcha/captcha";
 import { asBody } from "@/test/read-body";
+import { untilState } from "@/test/wait";
 
 const open: Middleware = (_context, next) => next();
 
@@ -634,6 +635,17 @@ export async function txFixture(
         testClock.advance(1000);
         await Bun.sleep(5);
         open = Number(openSends());
+      }
+      // A slow host may need more steps for the I/O; a send that never settles ends as a stall.
+      if (open > expectOpen) {
+        await untilState(
+          () => {
+            testClock.advance(1000);
+            open = Number(openSends());
+            return open <= expectOpen;
+          },
+          { label: `drain to ${expectOpen}`, progress: () => String(open), intervalMs: 5 },
+        );
       }
       if (open !== expectOpen) {
         throw new Error(
