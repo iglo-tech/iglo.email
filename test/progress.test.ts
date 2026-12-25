@@ -10,11 +10,9 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { childrenOf, untilProgress, watchProgress, whileProgress } from "@/test/progress";
-
-// Nothing else ends a test of the watch itself when it never tells.
-setDefaultTimeout(600_000);
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const children: Array<Bun.Subprocess> = [];
 afterEach(async () => {
@@ -24,7 +22,7 @@ afterEach(async () => {
   }
 });
 function start(...command: Array<string>) {
-  const child = Bun.spawn(command, { stdout: "pipe" });
+  const child = Bun.spawn(endsWithParent(...command), { stdout: "pipe" });
   children.push(child);
   return child;
 }

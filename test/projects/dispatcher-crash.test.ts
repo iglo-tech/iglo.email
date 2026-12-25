@@ -45,7 +45,7 @@ import { PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import { IDLE_SECONDS } from "@/server/server";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
 import { childCpuMs } from "@/test/cpu-time";
-import { LAST_RESORT_MS, untilProgress, whileProgress } from "@/test/progress";
+import { untilProgress, whileProgress } from "@/test/progress";
 import { asBody, readJson } from "@/test/read-body";
 import { outputOf } from "@/test/serve-port";
 import { instanceClient } from "@/test/settings/instance-client";
@@ -204,7 +204,7 @@ beforeAll(async () => {
   inEveryProject(template, (db) =>
     releaseRestoreHold(db, must(holdRecord(db), "a hold"), new Date().toISOString()),
   );
-}, LAST_RESORT_MS);
+});
 afterAll(async () => {
   await sink?.close();
   await prepared?.cleanup();
@@ -515,32 +515,24 @@ function expectNoneLostOrRepeated(lost: Array<string>, result: Result) {
   expect(lost.filter((email) => receivedLater.includes(email))).toEqual([]);
 }
 
-test(
-  "SIGKILL mid-wait: exactly what the process had claimed is unknown and never sent again; the rest is not lost or sent twice",
-  async () => {
-    const result = await stopMidWait("SIGKILL", "kill");
-    const { unanswered, stopped, interrupted } = result;
-    expect(unanswered.some((email) => stopped.sending.includes(email))).toBe(true);
-    const lost = [...stopped.sending, ...stopped.unknown];
-    expect(unanswered.filter((email) => !lost.includes(email))).toEqual([]);
-    expect(stopped.queued.length).toBeGreaterThan(0);
-    expect(interrupted).toEqual(stopped.sending);
-    expectNoneLostOrRepeated(lost, result);
-  },
-  LAST_RESORT_MS,
-);
+test("SIGKILL mid-wait: exactly what the process had claimed is unknown and never sent again; the rest is not lost or sent twice", async () => {
+  const result = await stopMidWait("SIGKILL", "kill");
+  const { unanswered, stopped, interrupted } = result;
+  expect(unanswered.some((email) => stopped.sending.includes(email))).toBe(true);
+  const lost = [...stopped.sending, ...stopped.unknown];
+  expect(unanswered.filter((email) => !lost.includes(email))).toEqual([]);
+  expect(stopped.queued.length).toBeGreaterThan(0);
+  expect(interrupted).toEqual(stopped.sending);
+  expectNoneLostOrRepeated(lost, result);
+});
 
-test(
-  "SIGTERM mid-wait: nothing stays claimed, and the message that never got its answer is unknown and never sent again; the rest is not lost or sent twice",
-  async () => {
-    const result = await stopMidWait("SIGTERM", "term");
-    const { unanswered, stopped, interrupted } = result;
-    expect(unanswered).not.toEqual([]);
-    expect(stopped.sending).toEqual([]);
-    expect(unanswered.filter((email) => !stopped.unknown.includes(email))).toEqual([]);
-    expect(stopped.queued.length).toBeGreaterThan(0);
-    expect(interrupted).toEqual([]);
-    expectNoneLostOrRepeated(stopped.unknown, result);
-  },
-  LAST_RESORT_MS,
-);
+test("SIGTERM mid-wait: nothing stays claimed, and the message that never got its answer is unknown and never sent again; the rest is not lost or sent twice", async () => {
+  const result = await stopMidWait("SIGTERM", "term");
+  const { unanswered, stopped, interrupted } = result;
+  expect(unanswered).not.toEqual([]);
+  expect(stopped.sending).toEqual([]);
+  expect(unanswered.filter((email) => !stopped.unknown.includes(email))).toEqual([]);
+  expect(stopped.queued.length).toBeGreaterThan(0);
+  expect(interrupted).toEqual([]);
+  expectNoneLostOrRepeated(stopped.unknown, result);
+});

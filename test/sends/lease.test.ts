@@ -1,6 +1,6 @@
 // B18 (D80): the `sends` lease, rejected pushes, and anonymized rows, through the outbox loop and
 // dispatch with the injected clock and a fake emailer. Only the journal's exported functions.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,9 +16,6 @@ import { createSubscriberStore } from "@/subscribers/store";
 import { TestClock } from "@/test/server/fixture";
 import { waitWall } from "@/test/wait";
 import { asBody } from "@/test/read-body";
-
-// As in `bun run test`: a wait that never gets there is told by name before that.
-setDefaultTimeout(30_000);
 
 const open: Array<() => Promise<void> | void> = [];
 afterEach(async () => {

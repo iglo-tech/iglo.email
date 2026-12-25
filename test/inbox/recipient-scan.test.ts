@@ -84,4 +84,4 @@ test("unmatched comment openers scale linearly through a 1 MiB header", async ()
   }
 
   expect(median(long)).toBeLessThan(10 * median(short));
-}, 30_000);
+});

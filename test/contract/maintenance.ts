@@ -11,6 +11,7 @@ import { startReceiver } from "@/test/webhooks/receiver";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { idleFetch } from "@/test/idle-fetch";
 
 const invalid = (response: { status: number; body: any }, label: string) => {
   check(response.status === 400, `${label}-status-${response.status}`);
@@ -40,7 +41,7 @@ export async function runMaintenanceContract(target: {
   const mailpit = new Mailpit(sink, marker);
   const authorization = `Basic ${btoa(`${target.credentials.user}:${target.credentials.token}`)}`;
   const call = async (path: string, method = "GET", body?: unknown, auth = authorization) => {
-    const response = await routedFetch(target)(`${target.baseUrl}${path}`, {
+    const response = await idleFetch(20_000, routedFetch(target))(`${target.baseUrl}${path}`, {
       method,
       redirect: "manual",
       headers: {
@@ -48,7 +49,6 @@ export async function runMaintenanceContract(target: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
     });
     const text = await response.text();
     const json = response.headers.get("content-type")?.startsWith("application/json");

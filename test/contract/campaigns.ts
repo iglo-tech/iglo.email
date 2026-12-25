@@ -14,6 +14,7 @@ import type { JsonObject } from "@/test/json-object";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { idleFetch } from "@/test/idle-fetch";
 
 type Campaign = Record<string, any> & { id: number; uuid: string };
 const fields = [
@@ -79,7 +80,7 @@ export async function runCampaignsContract(target: {
     auth: string = authorization,
     contentType = "application/json",
   ) => {
-    const response = await routedFetch(target)(`${target.baseUrl}${path}`, {
+    const response = await idleFetch(20_000, routedFetch(target))(`${target.baseUrl}${path}`, {
       method,
       redirect: "manual",
       headers: {
@@ -89,7 +90,6 @@ export async function runCampaignsContract(target: {
       ...(body === undefined
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
     });
     const text = await response.text();
     let parsed: any = text;
@@ -799,17 +799,16 @@ export async function runCampaignsContract(target: {
       );
     }
     const listsBefore = JSON.stringify((await call(`/api/subscribers/${ada.id}`)).body.data.lists);
-    const page = await fetch(unsubscribeUrl, { signal: AbortSignal.timeout(20_000) });
+    const page = await idleFetch(20_000)(unsubscribeUrl);
     const pageText = await page.text();
     check(
       page.status === 200 && pageText.includes(reference ? "<form" : testSendText),
       "unsubscribe-page",
     );
-    const oneClick = await fetch(unsubscribeUrl, {
+    const oneClick = await idleFetch(20_000)(unsubscribeUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: "List-Unsubscribe=One-Click",
-      signal: AbortSignal.timeout(20_000),
     });
     check(
       oneClick.status === 200 && (reference || (await oneClick.text()).includes(testSendText)),
@@ -1006,9 +1005,9 @@ export async function runCampaignsContract(target: {
       ).catch(() => undefined);
       const txLink = /\/link\/([0-9a-f-]{36})/.exec(txSubject ?? "")?.[1];
       check(txLink, "tx-link-registered");
-      const replay = await fetch(
+      const replay = await idleFetch(20_000)(
         `${rootUrl}/link/${txLink}/${testCampaign.uuid}/00000000-0000-0000-0000-000000000000`,
-        { redirect: "manual", signal: AbortSignal.timeout(20_000) },
+        { redirect: "manual" },
       );
       check(
         replay.status === 404 && replay.headers.get("location") === null,

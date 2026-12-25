@@ -103,7 +103,7 @@ test("compiled IMAP client, TLS, labels, sent replies, duplicate SES delivery an
     await f.stop();
     await f.cleanup();
   }
-}, 60_000);
+});
 
 test("cancel, restart and repeat, retained malformed mail, failed UID and 40 MiB source", async () => {
   const f = await fixture();
@@ -180,7 +180,7 @@ test("cancel, restart and repeat, retained malformed mail, failed UID and 40 MiB
     await f.stop();
     await f.cleanup();
   }
-}, 60_000);
+});
 
 test("access controls, generated MCP tools and untrusted certificate", async () => {
   const f = await fixture();
@@ -264,7 +264,7 @@ test("access controls, generated MCP tools and untrusted certificate", async () 
     await f.stop();
     await f.cleanup();
   }
-}, 60_000);
+});
 
 test("two simultaneous projects, mailbox protection, project removal and clean stop", async () => {
   const f = await fixture(true);
@@ -310,7 +310,7 @@ test("two simultaneous projects, mailbox protection, project removal and clean s
     await f.stop();
     await f.cleanup();
   }
-}, 60_000);
+});
 
 test("partial tagged OK batches retry gaps and retain the real missing UID", async () => {
   const f = await fixture();
@@ -343,7 +343,7 @@ test("partial tagged OK batches retry gaps and retain the real missing UID", asy
     await f.stop();
     await f.cleanup();
   }
-}, 60_000);
+});
 
 test("failed terminal update recovers on next request and older jobs remain addressable", async () => {
   const f = await fixture();
@@ -372,7 +372,7 @@ test("failed terminal update recovers on next request and older jobs remain addr
     await f.stop();
     await f.cleanup();
   }
-}, 60_000);
+});
 
 test("Gmail imports archived-only mail last, skips flagged mail and downloads a labeled message once", async () => {
   const f = await fixture();
@@ -462,7 +462,7 @@ test("Gmail imports archived-only mail last, skips flagged mail and downloads a 
     await f.stop();
     await f.cleanup();
   }
-}, 60_000);
+});
 
 test("turning the inbox off stops a running import and hides both mounts until re-enabled", async () => {
   const f = await fixture();
@@ -510,4 +510,4 @@ test("turning the inbox off stops a running import and hides both mounts until r
     await f.stop();
     await f.cleanup();
   }
-}, 60_000);
+});

@@ -4,7 +4,7 @@
 // the instance's own server, since the request's body has to be held open at a chosen moment. A
 // create of the same slug issued meanwhile waits for the delete to finish.
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +13,6 @@ import { openInstance } from "@/projects/instance";
 import { serveRouted } from "@/server/server";
 import { adminCredentials, logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(30_000);
 
 test("a delete drains a request in flight, then closes the database and keeps its write", async () => {
   const admin = await adminCredentials();

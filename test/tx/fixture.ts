@@ -78,6 +78,7 @@ import { registerWebhookRoutes } from "@/webhooks/routes";
 import { createWebhookStore } from "@/webhooks/store";
 import type { Captcha } from "@/captcha/captcha";
 import { asBody } from "@/test/read-body";
+import { untilState } from "@/test/wait";
 
 const open: Middleware = (_context, next) => next();
 
@@ -478,6 +479,15 @@ export async function txFixture(
   let delivery = startDelivery();
   // The loop's zero-length yields need no time to pass, only a turn of the injected clock.
   const pump = webhooks ? setInterval(() => testClock.advance(0), 1) : undefined;
+  /**
+   * After a drain that failed: moves the clock on until the fixture is closed, so that its close does
+   * not wait for ever for a batch that sleeps on it.
+   */
+  let late: ReturnType<typeof setInterval> | undefined;
+  const letGo = (error: unknown): never => {
+    late ??= setInterval(() => testClock.advance(60_000), 5);
+    throw error;
+  };
   const sessionHeaders = { cookie: `session=${session.id}`, "x-csrf-token": session.csrf };
   const request = (path: string, init: RequestInit = {}) =>
     router.handle(app, new Request(`http://fixture.test${path}`, init));
@@ -635,12 +645,29 @@ export async function txFixture(
         await Bun.sleep(5);
         open = Number(openSends());
       }
+      // A slow host may still be busy with the I/O. The clock stands still for it: a zero step only
+      // lets a loop go on after a batch. Work that needs more injected time ends as a stall.
+      if (open > expectOpen) {
+        await untilState(
+          () => {
+            testClock.advance(0);
+            open = Number(openSends());
+            return open <= expectOpen;
+          },
+          {
+            label: `drain to ${expectOpen} after 200 steps of the clock`,
+            progress: () => String(open),
+            intervalMs: 5,
+          },
+        ).catch(letGo);
+      }
       if (open !== expectOpen) {
         throw new Error(
           `drain: ${open} send(s) still queued or sending after 200 steps (expected ${expectOpen})`,
         );
       }
     },
+    letGo,
     async close() {
       await delivery?.halt();
       clearInterval(pump);
@@ -667,6 +694,7 @@ export async function txFixture(
       lists.close();
       db.close(true);
       await sink.close();
+      clearInterval(late);
       rmSync(directory, { recursive: true, force: true });
     },
   };

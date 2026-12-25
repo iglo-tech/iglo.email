@@ -10,7 +10,7 @@
 // meets a settings mismatch (a renamed events field) is `waiting`. That last case runs the instance
 // in this process on a `TestClock`, since the compiled executable's clock is real and the first
 // retry is a minute away.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import { openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { TestClock } from "@/test/server/fixture";
@@ -31,8 +31,7 @@ import { startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
 import { startCutProxy } from "@/test/sources/stream-proxy";
 import type { CutProxy } from "@/test/sources/stream-proxy";
-
-setDefaultTimeout(90_000);
+import { untilState } from "@/test/wait";
 
 const HOST = "127.0.0.1";
 const OTHER = "other.example.test";
@@ -80,25 +79,22 @@ const queueAt = async (at: number, host: string, auth: string) => {
 const queue = (host = HOST, auth = host === HOST ? key : otherKey) => queueAt(port, host, auth);
 
 /**
- * Polls (real time; only the in-process case's clock is a test clock) until `check` holds. A
- * timeout's message carries `dump`'s answer, by default the main project's queue.
+ * Polls until `check` holds; only the in-process case's clock is a test clock. It fails once nothing
+ * has moved for 30 s of idle time: `progress` tells what has. The message carries `dump`'s answer, by
+ * default the main project's queue.
  */
 async function eventually(
   check: () => Promise<boolean>,
   what: string,
-  { ms = 30_000, dump = (): Promise<unknown> => queue() } = {},
+  { progress = (): string => "", dump = (): Promise<unknown> => queue() } = {},
 ) {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      const state = await dump().then(
-        (value) => JSON.stringify(value),
-        (error: unknown) => `(no queue: ${String(error)})`,
-      );
-      throw new Error(`timed out waiting for ${what}: ${state}`);
-    }
-    await Bun.sleep(100);
-  }
+  await untilState(check, {
+    label: what,
+    progress,
+    stallMs: 30_000,
+    intervalMs: 100,
+    describe: async () => JSON.stringify(await dump()),
+  });
 }
 
 /** Makes `name` events for `user` in `source` until a row for one of them is in `read`'s queue. */
@@ -293,8 +289,9 @@ test("past 1000 rows the queue lists the oldest 1000 and says there are more", a
       }
     }),
   );
-  await eventually(async () => (await queue(OTHER)).more, "more than 1000 rows", {
-    ms: 60_000,
+  let last: Queue | undefined;
+  await eventually(async () => (last = await queue(OTHER)).more, "more than 1000 rows", {
+    progress: () => String(last?.results.length),
     // A thousand rows is too long for a message: their count and the newest.
     dump: async () => {
       const { stream, more, results } = await queue(OTHER);

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
+import { exitOf } from "@/test/serve-port";
 
 const good = () => ({
   data: {
@@ -43,17 +44,12 @@ async function cli(args: Array<string>, env: Record<string, string> = {}) {
     stdout: "pipe",
     stderr: "pipe",
   });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
-  try {
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { code, output: stdout + stderr };
-  } finally {
-    clearTimeout(timer);
-  }
+  const [code, stdout, stderr] = await Promise.all([
+    exitOf(child, "the contract run"),
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, output: stdout + stderr };
 }
 
 function options(origin: string, profile = "staged") {

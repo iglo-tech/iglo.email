@@ -10,14 +10,13 @@ import type { ProgressOptions } from "@/test/progress";
 
 /**
  * Idle time without progress. On a quiet host a hang is told after about 4 s, and after about 6 s in a
- * wait that steps a clock: there idle time counts only once a check has been open for this long. The
- * 5 s that a bare `bun test <path>` gives a test by default can end the latter first, without its name.
+ * wait that steps a clock: there idle time counts only once a check has been open for this long.
  */
 const IDLE_MS = 3000;
 /**
  * CPU time without progress in a wait that steps a clock: such a wait computes all the time, so this
  * is what ends one that never gets there. It is five times the most a wait here was seen to use
- * (docs/perf/B49-drive-bound.md) and well below the 30 s that `bun run test` gives a test.
+ * (docs/perf/B49-drive-bound.md).
  */
 const CLOCK_CPU_MS = 5000;
 /** The same for a state wait, which itself sleeps: only the work it waits for uses this. */
@@ -25,7 +24,7 @@ const STATE_CPU_MS = 20_000;
 
 /**
  * Real time after which a wait that is still open says so on stderr. It is not failed for that: it may
- * only be slow. But a test's own timeout, 30 s in `bun run test`, would end it without its name.
+ * only be slow. But a run that someone ends, or a test's own timeout, would leave no name.
  */
 const TELL_MS = 20_000;
 
@@ -76,7 +75,7 @@ export interface StateWaitOptions {
   /** Starts a failure message, so the wait is named by the test that owns it. */
   label: string;
   /** What moves while the work goes on, for example the rows' statuses. A change restarts the stall. */
-  progress: () => string | Promise<string>;
+  progress?: () => string | Promise<string>;
   /** Idle time that `progress` may stay the same before the wait fails. */
   stallMs?: number;
   /** Real time between checks. */
@@ -95,13 +94,28 @@ export async function untilState(
   done: () => boolean | Promise<boolean>,
   options: StateWaitOptions,
 ): Promise<void> {
-  const { label, progress, stallMs = IDLE_MS, intervalMs = 25, describe } = options;
+  const { label, progress = () => "", stallMs = IDLE_MS, intervalMs = 25, describe } = options;
   let mark = "";
   const poll = async (stalled: () => boolean) => {
     mark = await progress();
-    while (!stalled() && !(await done())) {
-      mark = await progress();
-      await Bun.sleep(intervalMs);
+    let reached = false;
+    while (!stalled() && !reached) {
+      let answer: boolean | undefined;
+      const check = (async () => {
+        answer = await done();
+      })();
+      await Promise.race([check, Bun.sleep(intervalMs)]);
+      // While a check is open, `progress` can still end the wait, as a start that spins does. What it
+      // gives is no progress then: the CPU time of an idle server moves now and then too.
+      while (answer === undefined && !stalled()) {
+        await progress();
+        await Promise.race([check, Bun.sleep(intervalMs)]);
+      }
+      reached = answer === true;
+      if (!reached) {
+        mark = await progress();
+        await Bun.sleep(intervalMs);
+      }
     }
   };
   const stall = await orStall(

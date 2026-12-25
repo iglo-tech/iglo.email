@@ -4,30 +4,19 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startDbFixture } from "@/test/db/fixture";
 import { readJson } from "@/test/read-body";
+import { whileProgress } from "@/test/progress";
+import { idleFetch } from "@/test/idle-fetch";
 
-async function bounded<T>(operation: Promise<T>, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      operation,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), 3000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+const bounded = <T>(operation: Promise<T>, label: string) => whileProgress(operation, { label });
 
 test("BEGIN IMMEDIATE serializes writers in separate processes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "iglo-writers-"));
   const fixture = startDbFixture(directory);
   const children: Array<ReturnType<typeof Bun.spawn>> = [];
   try {
-    await fetch(fixture.origin, {
+    await idleFetch(3000)(fixture.origin, {
       method: "POST",
       body: JSON.stringify({ action: "migrate", catalog: "first" }),
-      signal: AbortSignal.timeout(3000),
     });
     function spawn(mode: string) {
       return Bun.spawn([process.execPath, "run", "test/db/writer.ts", directory, mode], {
@@ -40,12 +29,12 @@ test("BEGIN IMMEDIATE serializes writers in separate processes", async () => {
     const locker = spawn("lock");
     children.push(locker);
     const locked = locker.stdout.getReader();
-    const first = await bounded(locked.read(), "Lock readiness timeout");
+    const first = await bounded(locked.read(), "Lock readiness");
     expect(new TextDecoder().decode(first.value)).toContain("locked");
     const writer = spawn("write");
     children.push(writer);
     const output = writer.stdout.getReader();
-    const attempt = await bounded(output.read(), "Writer readiness timeout");
+    const attempt = await bounded(output.read(), "Writer readiness");
     expect(new TextDecoder().decode(attempt.value)).toContain("attempt");
     // This bounded delay coordinates test processes; domain time remains injected.
     expect(
@@ -56,14 +45,13 @@ test("BEGIN IMMEDIATE serializes writers in separate processes", async () => {
     ).toBe("waiting");
     await locker.stdin.write("x");
     await locker.stdin.end();
-    expect(await bounded(locker.exited, "Lock release timeout")).toBe(0);
-    expect(await bounded(writer.exited, "Writer completion timeout")).toBe(0);
+    expect(await bounded(locker.exited, "Lock release")).toBe(0);
+    expect(await bounded(writer.exited, "Writer completion")).toBe(0);
     locked.releaseLock();
     output.releaseLock();
-    const response = await fetch(fixture.origin, {
+    const response = await idleFetch(3000)(fixture.origin, {
       method: "POST",
       body: JSON.stringify({ action: "get", id: "20" }),
-      signal: AbortSignal.timeout(3000),
     });
     expect((await readJson<{ result: { value: string } }>(response)).result.value).toBe("second");
   } finally {
@@ -76,4 +64,4 @@ test("BEGIN IMMEDIATE serializes writers in separate processes", async () => {
     await fixture.close();
     await rm(directory, { recursive: true, force: true });
   }
-}, 15_000);
+});

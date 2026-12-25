@@ -1,9 +1,7 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { fixture, message, minute, other, team, unknown, unrouted } from "@/test/intake/fixture";
-import { LAST_RESORT_MS } from "@/test/progress";
 
 // What hangs or spins is ended by the fixture's watch.
-setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 beforeEach(async () => {

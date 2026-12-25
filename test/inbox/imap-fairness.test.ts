@@ -7,7 +7,7 @@ import { productionMigrations, runMigrations } from "@/db/migrations";
 import { InboxStore } from "@/inbox/store";
 import type { Progress } from "@/inbox/imap-import";
 import { importImap, ImportDownloads } from "@/inbox/imap-import";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { whileProgress } from "@/test/progress";
 import { TestClock } from "@/test/server/fixture";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 
@@ -285,12 +285,8 @@ async function everyRecoveredMessage() {
   }
 }
 
-test(
-  "repeated runs cover every recovered message and name permanent failures",
-  () =>
-    whileProgress(everyRecoveredMessage(), {
-      label: "the imports",
-      progress: () => steps,
-    }).finally(() => cleanups.splice(0).forEach((close) => close())),
-  LAST_RESORT_MS,
-);
+test("repeated runs cover every recovered message and name permanent failures", () =>
+  whileProgress(everyRecoveredMessage(), {
+    label: "the imports",
+    progress: () => steps,
+  }).finally(() => cleanups.splice(0).forEach((close) => close())));

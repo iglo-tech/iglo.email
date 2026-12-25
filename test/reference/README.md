@@ -92,8 +92,8 @@ are in [`test/contract/fixtures.md`](../contract/fixtures.md). Its M0.5 coverage
 table is historical; the current public-page coverage is described below.
 
 ```sh
-bun test test/contract
-bun test test/users
+bun run test test/contract
+bun run test test/users
 bun run contract:normal
 bun run contract:auth
 bun run contract:roles
@@ -392,5 +392,5 @@ M2.3 adds `bun run contract:tx:reference` (pinned upstream `POST /api/tx`
 results observed in Mailpit) and `bun run contract:tx`, which runs the same
 corpus against compiled production with its declared differences, async,
 idempotency (including across restart), D58 marketing staging and atomicity.
-In-process behavior, limits and authorization are in `bun test test/tx`;
+In-process behavior, limits and authorization are in `bun run test test/tx`;
 `bun run tx:measure` records docs/perf/M2.3-tx.md.

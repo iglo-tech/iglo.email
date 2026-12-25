@@ -17,7 +17,7 @@ beforeAll(async () => {
   production = await startProduction();
   const creds = await provisionApiUser(production.origin, admin);
   adminAuth = `token ${creds.user}:${creds.token}`;
-}, 60_000);
+});
 
 afterAll(async () => {
   await production?.stop().catch(() => {});

@@ -4,7 +4,7 @@
 // to every connection used twice.
 import { createServer, connect } from "node:net";
 import type { AddressInfo } from "node:net";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import { openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody } from "@/test/read-body";
@@ -12,7 +12,6 @@ import { TestClock } from "@/test/server/fixture";
 import { instanceClient } from "@/test/settings/instance-client";
 import { watchEachTest } from "@/test/watch-test";
 
-setDefaultTimeout(60_000);
 const watch = watchEachTest();
 
 /** A port in front of `target` that resets a connection once a second request comes on it. */

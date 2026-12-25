@@ -34,4 +34,4 @@ test("decoding a 4 MiB attachment does not spike memory far above its size", asy
   expect(await child.exited).toBe(0);
   // A regex that repeats a four-character group kept a backtrack frame for each: ~140 MiB here.
   expect(growth).toBeLessThan(48 * 1024 * 1024);
-}, 30_000);
+});

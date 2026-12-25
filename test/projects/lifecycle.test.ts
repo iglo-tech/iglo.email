@@ -3,7 +3,7 @@
 // session, and the Projects and Logs pages. The primary project is the fresh install's `main` on the
 // instance host (127.0.0.1); every other project names its host in an explicit Host header.
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { handoff, instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
@@ -21,8 +21,6 @@ import type { Credentials, Session } from "@/test/projects/fixture";
 import { asBody, readJson } from "@/test/read-body";
 import { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(60_000);
 
 const PRIMARY = "127.0.0.1";
 

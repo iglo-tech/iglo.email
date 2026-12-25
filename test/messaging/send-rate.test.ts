@@ -1,5 +1,5 @@
 // B37: One shared send-rate cap for SES (D92).
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { BrandSite } from "@/public/brand";
 import { fixturePageSite } from "@/test/public/site";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -54,10 +54,6 @@ import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import { waitWall } from "@/test/wait";
 import { asBody } from "@/test/read-body";
-
-// The waits below go on for as long as the sends move, so the tests get the 30 s that `bun run test`
-// gives them. Without this, a single-file run stops each test at bun's 5 s default first.
-setDefaultTimeout(30_000);
 
 const admin = { user: "rate-admin", password: "rate-admin-password" };
 const root = "http://fixture.test";
@@ -779,7 +775,12 @@ describe("B37: send rate cap", () => {
         messenger: "email",
       });
 
-      // Drive clock until transactional message arrives
+      // Once the call has its row, drive the clock until the transactional message arrives.
+      await h.drive(
+        () =>
+          h.db.query("SELECT id FROM sends WHERE to_email = 'urgent@example.test'").get() !== null,
+        0,
+      );
       await h.drive(() => h.sink.messages.some((m) => m.to.includes("urgent@example.test")), 50);
       await txPromise;
 
@@ -870,12 +871,11 @@ describe("B37: send rate cap", () => {
         );
       }
 
-      await h.drive(() => h.sink.messages.length === 10, 10);
+      await h.drive(() => h.sink.messages.length === 10, 0);
       await Promise.all(txPromises);
 
-      // With no cap, all messages finish without waiting on the limiter (all under 1 second)
-      const maxElapsed = Math.max(...h.sink.messages.map((m) => m.at!)) - startTime;
-      expect(maxElapsed).toBeLessThan(1000);
+      // With no cap, all messages finish without waiting on the limiter: the clock stands still.
+      expect(h.clock.now().getTime()).toBe(startTime);
     } finally {
       await h.close();
     }
@@ -979,12 +979,12 @@ describe("B37: send rate cap", () => {
       // message 2 should be granted immediately on wake without waiting until t=1000
       await h.json("/api/instance/settings/messaging.max_send_rate", "PUT", 10);
 
-      await h.drive(() => h.sink.messages.length === 2, 10);
+      await h.drive(() => h.sink.messages.length === 2, 0);
       await p2;
 
       expect(h.sink.messages.length).toBe(2);
       expect(h.sink.messages[1]!.to).toContain("wake-2@example.test");
-      expect(h.clock.now().getTime() - startMs).toBeLessThan(500);
+      expect(h.clock.now().getTime() - startMs).toBe(100);
     } finally {
       await h.close();
     }

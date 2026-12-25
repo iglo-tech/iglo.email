@@ -7,7 +7,7 @@
 // transient error at an exact point of a batch that the binary cannot produce on demand. Every
 // source request also records whether a SQLite transaction was open when it was sent: none may be.
 import type { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import { createEnrollments } from "@/sequences/enrollments";
@@ -28,8 +28,6 @@ import type { SchedulerFixture } from "@/test/scheduler/fixture";
 import { sourceConfig, startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase, PocketBaseRecord } from "@/test/sources/pocketbase";
 import { openGuard } from "@/test/sources/stream-fixture";
-
-setDefaultTimeout(120_000);
 
 let pb: PocketBase;
 beforeAll(async () => {

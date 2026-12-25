@@ -2,7 +2,7 @@
 // evaluated against the real PocketBase 0.40.5 binary. The source's filter compares JSON loosely, so
 // every loose case of spec section 9 is checked to reach the strict re-check: the filter alone would
 // give the other answer.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { aggregateOnSource, evaluateOnSource, evaluateTriggerCondition } from "@/conditions/source";
@@ -15,8 +15,6 @@ import { SCAN_LIMIT } from "@/sources/source";
 import { adapter, enableBatch, manyEvents } from "@/test/conditions/source-fixture";
 import { startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
-
-setDefaultTimeout(120_000);
 
 let pb: PocketBase;
 const day = 86_400_000;

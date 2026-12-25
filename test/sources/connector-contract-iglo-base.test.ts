@@ -3,11 +3,8 @@
 // their own test there, met on this binary: a revoked token is answered `401` on reads and on the
 // realtime subscription, and a realtime connection whose reader falls 8 MiB behind is closed. (The
 // third, a stalled server, is the "paused server times out as transient" test.)
-import { setDefaultTimeout } from "bun:test";
 import { connectorContract } from "@/test/sources/connector-contract";
 import { startIgloBase } from "@/test/sources/iglo-base";
-
-setDefaultTimeout(120_000);
 
 connectorContract({
   connector: "iglo.base",

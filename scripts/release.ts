@@ -2,12 +2,15 @@
 // `package` by the gate and by scripts/release-publish.ts (D204).
 import { createHash } from "node:crypto";
 import { must } from "@/invariant";
-import { listensOn, reportedPort } from "@/test/serve-port";
+import { exitOf, listensOn, reportedPort, startProgress } from "@/test/serve-port";
+import { untilState } from "@/test/wait";
 import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { version } from "@/../package.json";
 import { aotRevision } from "@/../scripts/aot";
+import { withBody } from "@/test/idle-fetch";
+import { whileProgress } from "@/test/progress";
 
 const root = resolve(import.meta.dir, "..");
 // D89: Linux x86-64 and Linux arm64 only. The architecture of this process names the packaged file
@@ -55,8 +58,8 @@ async function startExecutable(
     stderr: "pipe",
   });
   try {
-    // A child that never names its port fails by name: a stall of ten seconds without CPU time, or
-    // its exit, ends the wait, so `verify` does not wait for the job's own timeout.
+    // A child that never names its port fails by name: a stall of ten seconds without CPU time, a
+    // spin, or its exit ends the wait, so `verify` does not wait for the job's own timeout.
     const port = await reportedPort(child, 10_000);
     const origin = `http://127.0.0.1:${port}`;
     return { child, origin, health: await healthWhenReady(child, port) };
@@ -80,31 +83,41 @@ async function startExecutable(
  * against that process.
  */
 async function healthWhenReady(child: Bun.Subprocess, port: number): Promise<Response> {
-  const origin = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`Server exited with ${child.exitCode}`);
-    }
-    let response: Response | undefined;
-    try {
-      response = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(500) });
-    } catch {
-      // A refused or unfinished request: the child is still starting.
-    }
-    if (response) {
-      if (listensOn(child.pid, port)) {
-        return response;
-      }
-      await response.body?.cancel();
+  let response: Response | undefined;
+  let hasExited = false;
+  void child.exited.then(() => {
+    hasExited = true;
+  });
+  /** The whole answer, or undefined while there is none. One that has begun and breaks off fails. */
+  const ask = async () => {
+    // A refused request: the child is still starting.
+    const answer = await fetch(`http://127.0.0.1:${port}/health`).catch(() => undefined);
+    if (answer && !listensOn(child.pid, port)) {
+      await answer.body?.cancel();
       throw new Error(
         `Server named port ${port}, but does not listen on it: another process answered there`,
       );
     }
-    // This delay is only for bounded process readiness.
-    await Bun.sleep(25);
-  }
-  throw new Error(`Server named port ${port}, but did not answer /health on it within ten seconds`);
+    return answer && withBody(answer);
+  };
+  await untilState(
+    async () => {
+      if (hasExited) {
+        throw new Error(`Server exited with ${child.exitCode ?? child.signalCode}`);
+      }
+      response = await whileProgress(ask(), {
+        label: `The whole answer to /health on port ${port}`,
+        idleMs: 2000,
+      });
+      return response !== undefined;
+    },
+    {
+      label: `Server named port ${port}, but did not answer /health on it`,
+      progress: () => startProgress(child.pid),
+      stallMs: 10_000,
+    },
+  );
+  return must(response, "health answer");
 }
 
 function expectEqual(name: string, actual: unknown, expected: unknown): void {
@@ -182,9 +195,8 @@ async function verify(source: string): Promise<void> {
     expectEqual("Embedded asset status", notices.status, 200);
 
     child.kill("SIGTERM");
-    const timer = setTimeout(() => child?.kill("SIGKILL"), 5000);
-    const exit = await child.exited;
-    clearTimeout(timer);
+    // Idle and CPU time, so a slow host does not fail a stop that goes on.
+    const exit = await exitOf(child, "The stop after SIGTERM", { idleMs: 5000, cpuMs: 5000 });
     expectEqual("Exit code after SIGTERM", exit, 0);
     expectEqual("Server stderr", await new Response(child.stderr).text(), "");
     console.log(`Verified ${basename(source)} ${expectedVersion()}`);

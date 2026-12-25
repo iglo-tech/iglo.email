@@ -25,6 +25,7 @@ import { createSourceStream } from "@/sources/stream";
 import type { SourceStreamOptions } from "@/sources/stream";
 import type { RecordCommit, RecordHandler, SourceUser } from "@/sources/stream-record";
 import { TestClock } from "@/test/server/fixture";
+import { untilState } from "@/test/wait";
 
 export const openGuard: Guard = { blockPrivate: () => false, privateHosts: () => [] };
 
@@ -175,40 +176,46 @@ export function startStream(options: StreamFixtureOptions) {
   });
   stream.start();
 
+  /** The stall of a wait here: idle time in which nothing was asked, answered or handled. */
+  const patience = {
+    progress: () => `${requests.length} ${answers.length} ${recorder.handled.length}`,
+    stallMs: 20_000,
+    intervalMs: 10,
+    describe: () => `stream ${JSON.stringify(stream.state())}`,
+  };
+
   /**
-   * Waits (real time, at most `timeoutMs`) until `check` holds. While the stream waits to
-   * reconnect, with no source request in flight, the clock moves on by the wait, so a reconnect
-   * needs no real second.
+   * Waits until `check` holds. While the stream waits to reconnect, with no source request in
+   * flight, the clock moves on by the wait, so a reconnect needs no real second. At most `maxSteps`
+   * such moves: a stream that reconnects for ever is no stall.
    */
-  async function until(check: () => boolean, what: string, timeoutMs = 20_000, stepMs = 1000) {
-    const deadline = Date.now() + timeoutMs;
-    while (!check()) {
-      if (Date.now() > deadline) {
-        throw new Error(`timed out waiting for ${what} (stream ${JSON.stringify(stream.state())})`);
-      }
-      if (stream.state().state === "waiting" && quiet()) {
-        clock.advance(stepMs);
-      }
-      await Bun.sleep(10);
-    }
+  async function until(check: () => boolean, what: string, stepMs = 1000, maxSteps = 2000) {
+    let steps = 0;
+    await untilState(
+      () => {
+        if (check()) {
+          return true;
+        }
+        if (stream.state().state === "waiting" && quiet()) {
+          if (steps++ === maxSteps) {
+            throw new Error(`${what}: not reached in ${maxSteps} steps (${patience.describe()})`);
+          }
+          clock.advance(stepMs);
+        }
+        return false;
+      },
+      { ...patience, label: what },
+    );
   }
   const live = (what = "the stream to be live") =>
     until(() => stream.state().state === "live", what);
 
   /**
-   * Waits (real time, at most `timeoutMs`) until `check` holds, with the clock still: for work in
-   * flight (a retry attempt), whose request time limits and next due time the clock must not move
-   * under (B153).
+   * Waits until `check` holds, with the clock still: for work in flight (a retry attempt), whose
+   * request time limits and next due time the clock must not move under (B153).
    */
-  async function settle(check: () => boolean, what: string, timeoutMs = 20_000) {
-    const deadline = Date.now() + timeoutMs;
-    while (!check()) {
-      if (Date.now() > deadline) {
-        throw new Error(`timed out waiting for ${what} (stream ${JSON.stringify(stream.state())})`);
-      }
-      await Bun.sleep(10);
-    }
-  }
+  const settle = (check: () => boolean, what: string) =>
+    untilState(check, { ...patience, label: what });
 
   /**
    * Moves the clock on by `ms`, wakes the retry queue and waits, with the clock still, until that
@@ -238,14 +245,10 @@ export function startStream(options: StreamFixtureOptions) {
    * after `settle` returns sends it back to waiting.
    */
   async function advance(ms: number) {
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-      await settle(quiet, "the source requests in flight", Math.max(0, deadline - Date.now()));
-      if (quiet()) {
-        clock.advance(ms);
-        return;
-      }
-    }
+    do {
+      await settle(quiet, "the source requests in flight");
+    } while (!quiet());
+    clock.advance(ms);
   }
 
   /** Handled event IDs (for "none lost, none twice"). */

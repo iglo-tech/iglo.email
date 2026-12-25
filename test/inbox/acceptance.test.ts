@@ -3,7 +3,7 @@
 // only the network they reach is a stand-in (test/inbox/internet.ts). It runs where nothing but
 // loopback exists (test/loopback-only.ts): a client that ignored the proxy reaches nobody. The sink is not an SES host, so
 // answers name the Message-ID we sent; SES's replacement ids are covered in send.test.ts.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { join } from "node:path";
 import PostalMime from "postal-mime";
 import { createRealClock } from "@/clock";
@@ -28,7 +28,6 @@ import { instanceClient } from "@/test/settings/instance-client";
 import { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
 
-setDefaultTimeout(180_000);
 const host = "127.0.0.1";
 const shopAddress = "shop@example.org";
 const teamAddress = "team@example.com";

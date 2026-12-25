@@ -1,14 +1,11 @@
 // M2.4 marketing consent, frequency cap, unsubscribe and tracking through POST /api/tx,
 // the public /m/:sendUUID pages and a loopback SMTP sink.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { permissions } from "@/roles/roles";
 import { txFixture } from "@/test/tx/fixture";
 import type { TxFixture } from "@/test/tx/fixture";
 import { asBody } from "@/test/read-body";
-
-// `until` waits up to 15 s of real time, so the tests get the 30 s that `bun run test` gives them. Without
-// this, a single-file run stops each test at bun's 5 s default first.
-setDefaultTimeout(30_000);
+import { untilState } from "@/test/wait";
 
 const fixtures: Array<TxFixture> = [];
 afterEach(async () => {
@@ -86,8 +83,8 @@ const membership = async (f: TxFixture, subscriber: number, list: number) =>
 /**
  * Waits until `check` holds, so a test reads a send after its outbox write, not at a fixed point. The
  * sink can hold a message before the send row is written (the row says `sending` until then), so a
- * single read after the sink count is not the settled state. The wait fails when nothing moves for 15 s:
- * the sink's message count and `progress` (the send's status) stay the same. Total time alone never
+ * single read after the sink count is not the settled state. The wait fails when nothing moves in 15 s of
+ * idle time: the sink's message count and `progress` (the send's status) stay the same. Total time alone never
  * fails it (B118c item 1: a total limit ends a wait that is still making progress).
  */
 async function until(
@@ -96,21 +93,22 @@ async function until(
   label: string,
   progress: () => Promise<string> = async () => "",
 ) {
-  const stallMs = 15_000;
-  let mark = "";
-  let movedAt = Date.now();
-  while (!(await check())) {
-    const now = `${f.sink.messages.length}|${await progress()}`;
-    if (now !== mark) {
-      mark = now;
-      movedAt = Date.now();
-    } else if (Date.now() - movedAt > stallMs) {
-      throw new Error(`timed out waiting for ${label}: no progress for 15 s (${mark})`);
-    }
-    // The outbox's pauses run on the injected clock.
-    f.clock.advance(0);
-    await Bun.sleep(5);
-  }
+  await untilState(
+    async () => {
+      if (await check()) {
+        return true;
+      }
+      // The outbox's pauses run on the injected clock.
+      f.clock.advance(0);
+      return false;
+    },
+    {
+      label,
+      progress: async () => `${f.sink.messages.length}|${await progress()}`,
+      stallMs: 15_000,
+      intervalMs: 5,
+    },
+  );
 }
 const settledStatus = async (f: TxFixture, id: number) =>
   asBody<{ status: string }>((await f.json(`/api/sends/${id}`)).body.data).status;

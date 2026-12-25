@@ -8,6 +8,7 @@ import { txFixture } from "@/test/tx/fixture";
 import type { JsonObject } from "@/test/json-object";
 import type { TxFixture } from "@/test/tx/fixture";
 import { asBody, readJson } from "@/test/read-body";
+import { untilState } from "@/test/wait";
 
 const noop = () => {};
 
@@ -24,16 +25,16 @@ async function open(options: Parameters<typeof txFixture>[0] = {}) {
 }
 /** Wait for `condition` by yielding to I/O, advancing the injected clock so its loops run. */
 async function until(condition: () => boolean, f?: TxFixture) {
-  const deadline = performance.now() + 20_000;
-  while (!condition()) {
-    if (performance.now() > deadline) {
-      throw new Error("condition not reached");
-    }
-    f?.clock.advance(0);
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-  }
+  await untilState(
+    () => {
+      if (condition()) {
+        return true;
+      }
+      f?.clock.advance(0);
+      return false;
+    },
+    { label: "the condition", stallMs: 20_000, intervalMs: 1 },
+  );
 }
 async function apiUser(f: TxFixture, permissions: Array<string>) {
   const role = await f.json("/api/roles/users", "POST", {
@@ -477,7 +478,7 @@ test("synchronous sends with an embedded image hold a bounded number of bytes", 
   expect((await unheld).status).toBe(200);
   expect((await Promise.all(held)).every((a) => a.status === 200)).toBe(true);
   expect((await send(98)).status).toBe(200);
-}, 30_000);
+});
 
 test("an embedded image counts toward what a durable send can hold", async () => {
   const f = await open();
@@ -805,7 +806,7 @@ test("synchronous multipart sends with attachments wait for room, then get a 429
   // claim and push `second` itself; its 200 may come before its SMTP delivery completes.
   await until(() => f.sink.messages.some((m) => m.to[0] === "second@example.test"), f);
   expect(f.sink.messages.map((m) => m.to[0])).toContain("second@example.test");
-}, 30_000);
+});
 
 test("a send to several recipients is charged for each recipient's copy (D87)", async () => {
   let release = noop;
@@ -838,7 +839,7 @@ test("a send to several recipients is charged for each recipient's copy (D87)", 
   expect(journaledSends(f)).toBe(3n);
   release();
   expect((await first).status).toBe(200);
-}, 30_000);
+});
 
 test("the largest sends the request cap allows fit the shipped budget on an idle server (D87)", async () => {
   const f = await open();
@@ -861,7 +862,7 @@ test("the largest sends the request cap allows fit the shipped budget on an idle
     expect((await postForm(f, form)).status).toBe(200);
   }
   expect(f.sink.messages).toHaveLength(5 + 3 + 15);
-}, 180_000);
+});
 
 test("a multipart request that waits is served when room frees", async () => {
   let release = noop;
@@ -891,7 +892,7 @@ test("a multipart request that waits is served when room frees", async () => {
     "first@example.test",
     "second@example.test",
   ]);
-}, 30_000);
+});
 
 test("a multipart body with no declared size is charged at the body cap", async () => {
   const f = await open({ limits: { maxBytes: 8 * 1024 * 1024 } });
@@ -941,7 +942,7 @@ test("a JSON send with an embedded image is not refused because an upload waits 
   expect((await small).status).toBe(200);
   expect((await first).status).toBe(200);
   expect((await second).status).toBe(200);
-}, 30_000);
+});
 
 test("a steady stream of small embedded-image sends cannot keep a waiting upload out (B12)", async () => {
   let release = noop;
@@ -1000,7 +1001,7 @@ test("a steady stream of small embedded-image sends cannot keep a waiting upload
   const delivered = (to: string) => f.sink.messages.some((m) => m.to[0] === to);
   await until(() => accepted.every(delivered), f);
   expect(f.sink.messages).toHaveLength(10);
-}, 30_000);
+});
 
 test("a multipart body over the cap is a 413 even while the budget is full (B10)", async () => {
   let release = noop;
@@ -1023,4 +1024,4 @@ test("a multipart body over the cap is a 413 even while the budget is full (B10)
   expect((await postForm(f, big)).status).toBe(413);
   release();
   expect((await first).status).toBe(200);
-}, 30_000);
+});

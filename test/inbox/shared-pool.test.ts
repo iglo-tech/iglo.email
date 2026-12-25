@@ -2,7 +2,7 @@
 // one message runs into the 60 s limit, the pool cancels what waits for a connection behind it. None
 // of that has left, so none may be reported as sent, and none may go out later.
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { must } from "@/invariant";
 import { projectDirectory } from "@/projects/layout";
@@ -10,7 +10,6 @@ import { TEAM } from "@/test/inbox/mail";
 import { read, wired } from "@/test/inbox/wired";
 import { waitWall } from "@/test/wait";
 
-setDefaultTimeout(60_000);
 test("mail cancelled behind a stalled 1:1 message is reported as not sent and never goes out", async () => {
   const f = await wired({ alone: true });
   try {

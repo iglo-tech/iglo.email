@@ -1,11 +1,4 @@
-import {
-  afterAll,
-  beforeAll,
-  describe,
-  expect,
-  setDefaultTimeout,
-  test as bunTest,
-} from "bun:test";
+import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { closeSync, constants, openSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { chmod, copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -25,10 +18,10 @@ import { startDbFixture } from "@/test/db/fixture";
 import { startSchemaFixture } from "@/test/schema/fixture";
 import { readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 const repository = resolve(import.meta.dir, "../..");
-const defaultTimeoutMs = 15_000;
-setDefaultTimeout(defaultTimeoutMs);
 let temporaryDirectory = "";
 let executable = "";
 let adminUser = "";
@@ -48,7 +41,7 @@ beforeAll(async () => {
   executable = join(temporaryDirectory, "iglo.email");
   await copyFile(join(repository, "dist", "iglo.email"), executable);
   await chmod(executable, 0o755);
-}, 30_000);
+});
 
 afterAll(async () => {
   if (temporaryDirectory) {
@@ -57,7 +50,7 @@ afterAll(async () => {
 });
 
 /**
- * A test's budget for its CLI runs and children: its timeout less 3 s, so it ends before Bun gives
+ * A test's budget for its CLI runs and children: its time limit less 3 s, so it ends before Bun gives
  * up on the body. Bun does not stop a timed-out body, so the body can go on after its test has
  * failed. Its budget ends with it: its next CLI run fails by name, and each child it started is
  * killed, so none runs under the next test (B118a). Each test has its own budget, held by the
@@ -65,36 +58,44 @@ afterAll(async () => {
  */
 interface Budget {
   readonly name: string;
-  readonly ends: number;
+  ends: number;
   readonly children: Set<ReturnType<typeof start>>;
   /** Set by the kill timer. A timer can fire a few ms before `performance.now()` reaches `ends`. */
   expired: boolean;
+  /** Ends the budget `ms` from now, whatever has passed of it. */
+  start(ms: number): void;
 }
 const budgets = new AsyncLocalStorage<Budget>();
 const budgetMarginMs = 3000;
-/** The budget of a test with a 12 s timeout: the budget tests at the end of this file. */
-const budgetMs = 12_000 - budgetMarginMs;
+/** The budget of the tests of the budget itself, at the end of this file. */
+const shortBudgetMs = 9000;
 
-function test(name: string, body: () => Promise<void>, timeoutMs = defaultTimeoutMs) {
-  bunTest(
-    name,
-    () => {
-      const budget: Budget = {
-        name,
-        ends: performance.now() + timeoutMs - budgetMarginMs,
-        children: new Set(),
-        expired: false,
-      };
-      const timer = setTimeout(() => {
-        budget.expired = true;
-        for (const child of budget.children) {
-          child.kill("SIGKILL");
-        }
-      }, timeoutMs - budgetMarginMs);
-      return budgets.run(budget, body).finally(() => clearTimeout(timer));
-    },
-    timeoutMs,
-  );
+function test(
+  name: string,
+  body: () => Promise<void>,
+  budgetMs = TEST_TIMEOUT_MS - budgetMarginMs,
+) {
+  bunTest(name, () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budget: Budget = {
+      name,
+      ends: 0,
+      children: new Set(),
+      expired: false,
+      start(ms) {
+        clearTimeout(timer);
+        budget.ends = performance.now() + ms;
+        timer = setTimeout(() => {
+          budget.expired = true;
+          for (const child of budget.children) {
+            child.kill("SIGKILL");
+          }
+        }, ms);
+      },
+    };
+    budget.start(budgetMs);
+    return budgets.run(budget, body).finally(() => clearTimeout(timer));
+  });
 }
 
 /**
@@ -241,7 +242,6 @@ async function startThroughCli(dataDir: string) {
       try {
         const response = await fetch(`http://127.0.0.1:${port}/health`, {
           headers: { Connection: "close" },
-          signal: AbortSignal.timeout(500),
         });
         // Another server can hold the port and answer first: ready only when this child listens on it.
         if (child.pid !== undefined && listensOn(child.pid, port)) {
@@ -324,8 +324,8 @@ function listeningPort(pid: number): number | undefined {
  * so a failure says why the process ended and not only its code.
  */
 async function shutDown(child: ReturnType<typeof start>, signal: "SIGTERM" | "SIGINT") {
-  // 7 s: above the product's 5 s shutdown drain (D104), so SIGKILL ends only a shutdown that has
-  // stopped, not one still draining. The test's budget still ends a child that outlives its test.
+  // 7 s of idle time: above the product's 5 s shutdown drain (D104), so SIGKILL ends only a shutdown
+  // that has stopped, not one still draining. The test's budget still ends a child that outlives its test.
   const code = await stopChild(child, signal, 7000);
   if (code !== 0) {
     const stderr = await new Response(child.stderr).text();
@@ -468,19 +468,14 @@ describe("compiled executable", () => {
       expect(body).toBe('{"data":true}\n');
       expect(body).not.toContain(adminUser);
       expect(body).not.toContain(adminPassword);
-      const wrongMethod = await fetch(`http://127.0.0.1:${port}/health`, {
+      const wrongMethod = await idleFetch(1000)(`http://127.0.0.1:${port}/health`, {
         method: "POST",
-        signal: AbortSignal.timeout(1000),
       });
       expect(wrongMethod.status).not.toBe(200);
-      const unknownPath = await fetch(`http://127.0.0.1:${port}/missing`, {
-        signal: AbortSignal.timeout(1000),
-      });
+      const unknownPath = await idleFetch(1000)(`http://127.0.0.1:${port}/missing`);
       expect(unknownPath.status).toBe(404);
       for (const path of ["/api/not-present", "/api/lang/en"]) {
-        const apiResponse = await fetch(`http://127.0.0.1:${port}${path}`, {
-          signal: AbortSignal.timeout(1000),
-        });
+        const apiResponse = await idleFetch(1000)(`http://127.0.0.1:${port}${path}`);
         expect(apiResponse.status).toBe(404);
         expect(apiResponse.headers.get("content-type")).toBe("application/json");
         expect(await apiResponse.text()).toBe(
@@ -575,10 +570,9 @@ describe("compiled executable", () => {
     }
     const fixture = startSchemaFixture(join(dataDir, "projects", "main"));
     try {
-      const response = await fetch(fixture.origin, {
+      const response = await idleFetch(3000)(fixture.origin, {
         method: "POST",
         body: JSON.stringify({ action: "status" }),
-        signal: AbortSignal.timeout(3000),
       });
       const { result } = await readJson<{
         result: {
@@ -640,10 +634,9 @@ describe("compiled executable", () => {
       expect(result.code).not.toBe(0);
       const fixture = startDbFixture(dataDir);
       try {
-        const response = await fetch(fixture.origin, {
+        const response = await idleFetch(3000)(fixture.origin, {
           method: "POST",
           body: JSON.stringify({ action: "status" }),
-          signal: AbortSignal.timeout(3000),
         });
         expect((await readJson<{ result: { integrity: string } }>(response)).result.integrity).toBe(
           "ok",
@@ -796,8 +789,8 @@ describe("compiled executable", () => {
     }
   });
 
-  // One test per case, each with its own budget (B118i item 4): seven starts in one test ran past the
-  // 12 s budget under load. Each case builds its environment from the token of its own test.
+  // One test per case, each with its own budget (B118i item 4). Each case builds its environment from
+  // the token of its own test.
   const partialCases: Array<
     [label: string, env: (token: string) => Record<string, string>, names: Array<string>]
   > = [
@@ -1073,7 +1066,7 @@ describe("compiled executable", () => {
       const host = suggestion === undefined ? null : new URL(suggestion).hostname;
       expect({ value, host }).toEqual({ value, host: intended });
     }
-  }, 25_000);
+  });
 
   test("the root URL suggestion for a bare host or a host with a port is accepted and is the host meant", async () => {
     const token = apiTokenValue();
@@ -1108,76 +1101,72 @@ describe("compiled executable", () => {
     }
   });
 
-  test("a body that outlives its budget fails its next CLI run by name and kills its children", async () => {
-    const name =
-      "a body that outlives its budget fails its next CLI run by name and kills its children";
-    // The budget ends 9 s after the test starts (the 12 s timeout less 3 s), and kills the child
-    // then. The wait is on that exit itself: when no kill comes, the test's own timeout ends it.
-    const child = start([
-      "--port",
-      "0",
-      "--root-url",
-      rootUrl,
-      "--data-dir",
-      join(temporaryDirectory, "outlives-budget"),
-    ]);
-    try {
-      await child.exited;
-      expect(child.signalCode).toBe("SIGKILL");
-      const next = await runCli(["--version"]).then(() => "ran", String);
-      expect(next).toContain(`The test "${name}" budget ended`);
-    } finally {
-      child.kill("SIGKILL");
-      await child.exited;
-    }
-  }, 12_000);
+  test(
+    "a body that outlives its budget fails its next CLI run by name and kills its children",
+    async () => {
+      const name =
+        "a body that outlives its budget fails its next CLI run by name and kills its children";
+      // The budget ends 9 s after the test starts and kills the child then. The wait is on that exit
+      // itself: when no kill comes, the test's own timeout ends it.
+      const child = start([
+        "--port",
+        "0",
+        "--root-url",
+        rootUrl,
+        "--data-dir",
+        join(temporaryDirectory, "outlives-budget"),
+      ]);
+      try {
+        await child.exited;
+        expect(child.signalCode).toBe("SIGKILL");
+        const next = await runCli(["--version"]).then(() => "ran", String);
+        expect(next).toContain(`The test "${name}" budget ended`);
+      } finally {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+    },
+    shortBudgetMs,
+  );
 
   // B118c item 2: runCli has no fixed kill timer. A server that runs past 3 s lives until its budget
-  // ends at 9 s. The sleep is the thing under test: the server must still run at 4 s. The server is
+  // ends. The sleep is the thing under test: the server must still run at 4 s. The server is
   // started through runCli, the path every other CLI run here takes, so a fixed timer in runCli is
   // what this test sees. The server picks its port (port 0, D144), so no start races another for it.
+  // The budget starts anew once the server is ready, so a slow start takes nothing of it, and the
+  // check's timer always comes before the budget's.
   // Mutation 1: main's 3 s SIGKILL timer in runCli; the server is then gone before the check at 4 s.
   // Mutation 2: the "did not exit before its budget ended" check removed from runCli; the run then
   // resolves, and the expectation on its rejection fails.
   test("a server that runs past 3 s is killed by its budget, not by a fixed timer", async () => {
-    const begun = performance.now();
     const { child, run } = await startThroughCli(join(temporaryDirectory, "past-3s"));
-    // B118c r3 item 8b: a start that takes 5 to 9 s would leave the check below to find the process
-    // already killed, with the same output as mutation 1. The start is measured to readiness (the
-    // helper returns once this process answers /health), and the 4 s check runs from that point.
-    // A late sleep can overshoot by up to 500 ms, so the check must come 500 ms before the kill
-    // (mutation 3: a 5 s sleep before the start fails with this message, not with "SIGKILL").
-    const readyMs = performance.now() - begun;
-    if (readyMs + 4000 + 500 > budgetMs) {
-      child.kill("SIGKILL");
-      await run.catch(() => undefined);
-      throw new Error(
-        `ready after ${Math.round(readyMs)} ms, too slow for the 4 s check with 500 ms of margin ` +
-          `within the ${budgetMs} ms budget`,
-      );
-    }
+    const outcome = run.then(() => "resolved", String);
+    budgets.getStore()?.start(shortBudgetMs);
     await Bun.sleep(4000);
     expect(child.exitCode).toBeNull();
     expect(child.signalCode).toBeNull();
-    // The budget, not a timer of the test, ends the server: SIGKILL at 9 s, and runCli says so.
-    const outcome = await run.then(() => "resolved", String);
-    expect(outcome).toContain("CLI did not exit before its budget ended");
+    // The budget, not a timer of the test, ends the server: SIGKILL, and runCli says so.
+    expect(await outcome).toContain("CLI did not exit before its budget ended");
     expect(child.signalCode).toBe("SIGKILL");
-  }, 12_000);
+  });
 
   // B118c r3 backlog: a retry that starts after its budget ended. The sleep is the thing under test:
   // the budget has to end in real time before the start. The start is refused by name, and the
   // refusal is the answer; before the fix the run's rejection went unhandled and the test saw
   // "runCli did not start the executable". Mutation: the `await run` in startThroughCli removed.
-  test("a start after its budget ended is refused with the budget message", async () => {
-    await Bun.sleep(budgetMs + 100);
-    const outcome = await startThroughCli(join(temporaryDirectory, "after-budget")).then(
-      () => "started",
-      String,
-    );
-    expect(outcome).toContain("budget ended before: --port 0 --root-url");
-    expect(outcome).not.toContain("did not start the executable");
-  }, 12_000);
+  test(
+    "a start after its budget ended is refused with the budget message",
+    async () => {
+      await Bun.sleep(shortBudgetMs + 100);
+      const outcome = await startThroughCli(join(temporaryDirectory, "after-budget")).then(
+        () => "started",
+        String,
+      );
+      expect(outcome).toContain("budget ended before: --port 0 --root-url");
+      expect(outcome).not.toContain("did not start the executable");
+    },
+    shortBudgetMs,
+  );
 });
 
 // D144: a port of 0 binds a port the OS chooses and names it on one stdout line. The root URL is set

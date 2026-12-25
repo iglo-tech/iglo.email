@@ -15,10 +15,11 @@ import { createRouter, startServer } from "@/server/server";
 import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { asBody, readJson } from "@/test/read-body";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { whileProgress } from "@/test/progress";
 import { closing } from "@/test/watch-test";
 import { hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { waitWall } from "@/test/wait";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const lists = async () =>
   (await data<{ lists: { total: number } }>("/api/dashboard/counts")).lists.total;
@@ -484,19 +485,25 @@ test("a refresh that fails is logged, keeps the old rows and leaves the loop run
   broken.close();
 });
 
-test("reader limits: a timeout kills the child, a full queue is refused, failures are errors", async () => {
-  const slow = createAnalyticsReader({
+/** A reader of one slot whose child never answers. */
+const sleeping = (timeoutMs: number) =>
+  createAnalyticsReader({
     path: "x",
-    command: ["sleep", "30"],
-    timeoutMs: 50,
+    command: endsWithParent("sleep", "3600"),
+    timeoutMs,
     concurrency: 1,
     admissionMs: 10,
   });
-  const first = slow.read("dashboardCounts", []);
-  await expect(slow.read("dashboardCounts", [])).rejects.toMatchObject({
+
+test("reader limits: a timeout kills the child, a full queue is refused, failures are errors", async () => {
+  const full = sleeping(NO_TIME_LIMIT_MS);
+  const slow = sleeping(50);
+  const client = new AbortController();
+  const held = full.read("dashboardCounts", [], client.signal).catch(() => {});
+  await expect(full.read("dashboardCounts", [])).rejects.toMatchObject({
     kind: "busy",
   });
-  await expect(first).rejects.toMatchObject({ kind: "timeout" });
+  await expect(slow.read("dashboardCounts", [])).rejects.toMatchObject({ kind: "timeout" });
   const failed = createAnalyticsReader({ path: "x", command: ["false"] });
   await expect(failed.read("dashboardCounts", [])).rejects.toMatchObject({
     kind: "failed",
@@ -523,10 +530,11 @@ test("reader limits: a timeout kills the child, a full queue is refused, failure
     );
   expect((await counts()).status).toBe(500);
   expect(f.errors).toHaveLength(1);
-  current = slow;
-  const held = slow.read("dashboardCounts", []).catch(() => {});
+  current = full;
   expect((await counts()).status).toBe(429);
+  client.abort();
   await held;
+  current = slow;
   expect((await counts()).status).toBe(500); // Timed out, with a slot free again.
 });
 
@@ -792,7 +800,7 @@ test("closing stops admission, refuses queued reads and awaits every child", asy
     path: "x",
     command: child.command,
     concurrency: 1,
-    timeoutMs: 300,
+    timeoutMs: NO_TIME_LIMIT_MS,
   });
   const running = owned.read("dashboardCounts", []);
   const queued = owned.read("dashboardCounts", []);
@@ -812,7 +820,7 @@ test("cancelling kills a running read and removes a queued one", async () => {
     path: "x",
     command: child.command,
     concurrency: 1,
-    timeoutMs: 300,
+    timeoutMs: NO_TIME_LIMIT_MS,
   });
   const client = new AbortController();
   const other = new AbortController();
@@ -836,7 +844,7 @@ test("a client that disconnects takes its read with it", async () => {
   const owned = createAnalyticsReader({
     path: "x",
     command: child.command,
-    timeoutMs: 2000,
+    timeoutMs: NO_TIME_LIMIT_MS,
   });
   const router = createRouter();
   registerAnalyticsRoutes(router, {
@@ -871,7 +879,7 @@ test("output over the cap is refused whole and the child is killed", async () =>
     path: "x",
     command: ["sh", "-c", "head -c 100000 /dev/zero; exec sleep 30"],
     maxOutputBytes: 1000,
-    timeoutMs: 300,
+    timeoutMs: NO_TIME_LIMIT_MS,
   });
   await expect(big.read("dashboardCounts", [])).rejects.toMatchObject({
     kind: "limit",
@@ -889,58 +897,50 @@ test("output over the cap is refused whole and the child is killed", async () =>
 
 // The memory limit reads the child's use from /proc, which only Linux has (src/analytics/reader.ts).
 // Nothing else ends this child, so the result does not depend on how fast it is.
-test.skipIf(process.platform !== "linux")(
-  "a child above the memory limit is killed",
-  async () => {
-    const hungry = createAnalyticsReader({
-      path: "x",
-      command: [
-        process.execPath,
-        "-e",
-        "const b = Buffer.alloc(120 * 1048576, 1); setInterval(() => b.length, 1000)",
-      ],
-      memoryBytes: 80 * 1_048_576,
-      timeoutMs: NO_TIME_LIMIT_MS,
-    });
-    const read = whileProgress(hungry.read("dashboardCounts", []), { label: "the memory limit" });
-    await closing(
-      async () => {
-        await expect(read).rejects.toMatchObject({ kind: "limit" });
-      },
-      () => whileProgress(hungry.close(), { label: "the close" }),
-    );
-  },
-  LAST_RESORT_MS,
-);
+test.skipIf(process.platform !== "linux")("a child above the memory limit is killed", async () => {
+  const hungry = createAnalyticsReader({
+    path: "x",
+    command: endsWithParent(
+      process.execPath,
+      "-e",
+      "const b = Buffer.alloc(120 * 1048576, 1); setInterval(() => b.length, 1000)",
+    ),
+    memoryBytes: 80 * 1_048_576,
+    timeoutMs: NO_TIME_LIMIT_MS,
+  });
+  const read = whileProgress(hungry.read("dashboardCounts", []), { label: "the memory limit" });
+  await closing(
+    async () => {
+      await expect(read).rejects.toMatchObject({ kind: "limit" });
+    },
+    () => whileProgress(hungry.close(), { label: "the close" }),
+  );
+});
 
-test.skipIf(!hasSwap(1024))(
-  "memory moved to swap counts for a read's limit",
-  async () => {
-    const directory = mkdtempSync(join(tmpdir(), "iglo-reader-swap-"));
-    try {
-      const answers = await swappedChild(
-        directory,
-        { size: 192, limit: 128, output: "{}" },
-        async (command, memoryBytes) => {
-          const reader = createAnalyticsReader({
-            path: "unused",
-            timeoutMs: NO_TIME_LIMIT_MS,
-            memoryBytes,
-            command,
-          });
-          return reader.read("dashboardCounts", []).then(
-            (body) => new TextDecoder().decode(body).trim(),
-            (error: unknown) => (error instanceof ReaderError ? error.kind : String(error)),
-          );
-        },
-      );
-      expect(answers).toEqual({ unlimited: "{}", limited: "limit" });
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  },
-  LAST_RESORT_MS,
-);
+test.skipIf(!hasSwap(1024))("memory moved to swap counts for a read's limit", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "iglo-reader-swap-"));
+  try {
+    const answers = await swappedChild(
+      directory,
+      { size: 192, limit: 128, output: "{}" },
+      async (command, memoryBytes) => {
+        const reader = createAnalyticsReader({
+          path: "unused",
+          timeoutMs: NO_TIME_LIMIT_MS,
+          memoryBytes,
+          command,
+        });
+        return reader.read("dashboardCounts", []).then(
+          (body) => new TextDecoder().decode(body).trim(),
+          (error: unknown) => (error instanceof ReaderError ? error.kind : String(error)),
+        );
+      },
+    );
+    expect(answers).toEqual({ unlimited: "{}", limited: "limit" });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("a queue past its bound is refused at once, without touching queued reads", async () => {
   const child = recorded();

@@ -59,6 +59,7 @@ import { registerUnsubscribeRoutes } from "@/unsubscribe/routes";
 import { createTracking } from "@/unsubscribe/tracking";
 import type { SourceProvider } from "@/sources/project";
 import { createSendTimeLookup } from "@/sources/send-time";
+import { untilState } from "@/test/wait";
 
 export const admin = {
   user: "fixture-admin",
@@ -444,16 +445,16 @@ export async function schedulerFixture(
   };
   /** Yield to I/O, releasing zero-length clock sleeps, until `check` holds. */
   async function until(check: () => boolean | Promise<boolean>, label = "condition") {
-    const deadline = Date.now() + 15_000;
-    while (!(await check())) {
-      if (Date.now() > deadline) {
-        throw new Error(`timed out waiting for ${label}`);
-      }
-      clock.advance(0);
-      await new Promise((resolve) => {
-        setImmediate(resolve);
-      });
-    }
+    await untilState(
+      async () => {
+        if (await check()) {
+          return true;
+        }
+        clock.advance(0);
+        return false;
+      },
+      { label, progress: () => String(passes), stallMs: 15_000, intervalMs: 0 },
+    );
   }
   /** Advance the clock (or wake the scheduler when 0) and wait for one complete pass. */
   async function pass(ms = SCHEDULER_INTERVAL_MS) {

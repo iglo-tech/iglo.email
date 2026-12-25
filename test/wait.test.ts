@@ -2,6 +2,7 @@
 // milliseconds: the stall windows are short on purpose.
 import { expect, spyOn, test } from "bun:test";
 import { untilState, waitWall } from "@/test/wait";
+import { stopwatch } from "@/test/cpu-time";
 
 test("a state reached while progress keeps moving resolves, however long that takes", async () => {
   let ticks = 0;
@@ -55,9 +56,9 @@ test("progress that stops fails by name, with the state the caller describes", a
 });
 
 test("a state that is already reached resolves at once", async () => {
-  const started = performance.now();
+  const elapsed = stopwatch();
   await untilState(() => true, { label: "done", progress: () => "", stallMs: 5000 });
-  expect(performance.now() - started).toBeLessThan(1000);
+  expect(elapsed()).toBeLessThan(1000);
 });
 
 const failureOf = (wait: Promise<void>) => wait.then(() => "resolved", String);

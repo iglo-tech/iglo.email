@@ -6,7 +6,7 @@
 // on-demand one a page or a forecast triggers (at most one a minute). Everything is read through
 // the rendered page, the project API and the stand-in's request count.
 import { Database } from "bun:sqlite";
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,8 +17,6 @@ import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import type { InstanceSession } from "@/test/projects/admin-fixture";
 import { adminCredentials, api, createApiUser, logIn, request } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
-
-setDefaultTimeout(60_000);
 
 const HOST = "127.0.0.1";
 const PAGE = "/admin/instance/sending";

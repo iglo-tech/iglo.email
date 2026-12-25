@@ -9,6 +9,7 @@ import { signatureValid, startReceiver } from "@/test/webhooks/receiver";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { idleFetch } from "@/test/idle-fetch";
 
 /** A page of bounces as GET /api/bounces returns it, read as the shape the checks use. */
 type BounceList = {
@@ -39,7 +40,7 @@ export async function runBouncesContract(target: {
     body?: unknown,
     headers: Record<string, string> = { authorization },
   ) => {
-    const response = await routedFetch(target)(`${target.baseUrl}${path}`, {
+    const response = await idleFetch(20_000, routedFetch(target))(`${target.baseUrl}${path}`, {
       method,
       headers: {
         ...headers,
@@ -48,7 +49,6 @@ export async function runBouncesContract(target: {
       ...(body === undefined
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
     });
     const text = await response.text();
     let parsed: any = null;

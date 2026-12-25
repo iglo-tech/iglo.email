@@ -30,6 +30,7 @@ import { runRolesContract } from "@/test/contract/roles";
 import { runAuthContract } from "@/test/contract/auth";
 import { runContract } from "@/test/contract/runner";
 import type { ContractTarget, Credentials, Mode, Profile, TargetName } from "@/test/contract/types";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const repository = resolve(import.meta.dir, "../..");
 
@@ -358,7 +359,7 @@ async function execute(): Promise<void> {
   try {
     await main(
       process.argv.slice(2),
-      AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]),
+      AbortSignal.any([controller.signal, AbortSignal.timeout(TEST_TIMEOUT_MS)]),
     );
   } catch (error: unknown) {
     // Validation errors never echo arguments, URLs, environment, or credentials.

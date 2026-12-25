@@ -137,5 +137,5 @@ describe("a query killed by its time limit", () => {
     } finally {
       await timed.close();
     }
-  }, 60_000);
+  });
 });

@@ -6,7 +6,7 @@
 // - A second run in the same checkout neither rebuilds an up-to-date build nor, when an input has
 //   changed, removes a file a run in progress reads (council round 1 on #233): a run that rebuilt
 //   `dist/assets` in place failed the other run's files with "Cannot find module".
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import {
   closeSync,
   cpSync,
@@ -23,7 +23,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { whileProgress } from "@/test/progress";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const repository = resolve(import.meta.dir, "..");
 /**
@@ -31,7 +32,6 @@ const repository = resolve(import.meta.dir, "..");
  * nothing until it ends; how long that takes is the host's business.
  */
 const BUILD_CPU_MS = 400_000;
-setDefaultTimeout(LAST_RESORT_MS);
 
 // Reads an embedded asset through the generated manifest (as the admin pages do), asks for the
 // executable, and prints the change times of both, which a rebuild would move.
@@ -103,6 +103,7 @@ function cleanCheckout(): string {
     "test/production-build.ts",
     "test/read-body.ts",
     // scripts/release.ts imports these.
+    "test/idle-fetch.ts",
     "test/progress.ts",
     "test/serve-port.ts",
     "test/wait.ts",
@@ -258,7 +259,11 @@ test("a builder holds the lock while it lives, and a killed one releases it", as
   mkdirSync(join(checkout, "dist/.test-build"), { recursive: true });
   writeFileSync(join(checkout, "holder.ts"), holder);
   const held = Bun.spawn(
-    [process.execPath, join(checkout, "holder.ts"), join(checkout, "dist/.test-build/build.lock")],
+    endsWithParent(
+      process.execPath,
+      join(checkout, "holder.ts"),
+      join(checkout, "dist/.test-build/build.lock"),
+    ),
     { cwd: checkout, stdout: "pipe", stderr: "inherit" },
   );
   try {

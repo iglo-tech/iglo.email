@@ -5,7 +5,7 @@
 // each instance's own HTTP server: the instance API, the project API and the stand-ins' request
 // counts. A module-level map of projects, a shared dispatcher or rate, a shared SES snapshot or
 // a shared clock would show one instance's state in the other's answers.
-import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,8 +16,6 @@ import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import type { InstanceSession } from "@/test/projects/admin-fixture";
 import { adminCredentials, api, createApiUser, logIn, request } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
-
-setDefaultTimeout(60_000);
 
 const HOST = "127.0.0.1";
 const DAY = 86_400_000;

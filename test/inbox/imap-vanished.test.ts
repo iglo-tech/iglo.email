@@ -40,44 +40,39 @@ for (const replacement of [false, true]) {
         });
       });
     },
-    60_000,
   );
 }
 
 for (const remaining of [0, 1]) {
-  test(
-    "SEARCH refused, deleted drafts with " + remaining + " remaining",
-    async () => {
-      const inbox = {
-        flag: "",
-        count: 3,
-        message: (uid: number) => mail(uid + 1),
-        metadata: () => String.raw` FLAGS (\Draft)`,
-      };
-      await runImport({ INBOX: inbox }, async (s, start) => {
-        s.uidNext = 4;
-        s.generic = true;
-        expect((await start()).skipped).toBe(3);
-        inbox.count = remaining;
-        s.offset = 3 - remaining;
-        expect(await start(["drafts"])).toMatchObject({
-          status: "completed",
-          imported: remaining,
-          duplicates: 0,
-          failed: 0,
-          folders: [{ processed: remaining, total: remaining }],
-        });
-        expect(await start()).toMatchObject({
-          status: "completed",
-          duplicates: remaining,
-          failed: 0,
-          skipped: 0,
-        });
-        expect(s.fetched).toEqual(remaining ? [3] : []);
+  test("SEARCH refused, deleted drafts with " + remaining + " remaining", async () => {
+    const inbox = {
+      flag: "",
+      count: 3,
+      message: (uid: number) => mail(uid + 1),
+      metadata: () => String.raw` FLAGS (\Draft)`,
+    };
+    await runImport({ INBOX: inbox }, async (s, start) => {
+      s.uidNext = 4;
+      s.generic = true;
+      expect((await start()).skipped).toBe(3);
+      inbox.count = remaining;
+      s.offset = 3 - remaining;
+      expect(await start(["drafts"])).toMatchObject({
+        status: "completed",
+        imported: remaining,
+        duplicates: 0,
+        failed: 0,
+        folders: [{ processed: remaining, total: remaining }],
       });
-    },
-    60_000,
-  );
+      expect(await start()).toMatchObject({
+        status: "completed",
+        duplicates: remaining,
+        failed: 0,
+        skipped: 0,
+      });
+      expect(s.fetched).toEqual(remaining ? [3] : []);
+    });
+  });
 }
 
 test("a missing FETCH row with SEARCH refused stays retryable when absence cannot be verified", async () => {
@@ -96,7 +91,7 @@ test("a missing FETCH row with SEARCH refused stays retryable when absence canno
     s.omitAlways = 0;
     expect(await start(["drafts"])).toMatchObject({ failed: 0, imported: 1 });
   });
-}, 60_000);
+});
 
 test("a draft deleted before opening leaves a previously imported message counted", async () => {
   const inbox = {
@@ -117,4 +112,4 @@ test("a draft deleted before opening leaves a previously imported message counte
       folders: [{ processed: 1, total: 1 }],
     });
   });
-}, 60_000);
+});

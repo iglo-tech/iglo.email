@@ -348,7 +348,7 @@ test(`the worst linear case has each 4x step of input under ${STEP_BOUND}x, and 
   expect(breakFour! / breakOne!).toBeLessThan(STEP_BOUND);
   const limit = four! / CAP_SHARE;
   expect(capped.flatMap((c, i) => (cappedTimes[i]! >= limit ? [c.name] : []))).toEqual([]);
-}, 120_000);
+});
 
 test("a message past the implied-end cap gives no text part, and its HTML is still converted by the caller", async () => {
   expect(await text("<p>x".repeat(4000))).toBe("");

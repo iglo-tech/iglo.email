@@ -9,6 +9,7 @@ import { asBody } from "@/test/read-body";
 import { EXCLUDED_OPERATIONS, HANDWRITTEN_COVERAGE } from "@/mcp/coverage";
 import { GENERATED } from "@/mcp/generated";
 import { instanceClient } from "@/test/settings/instance-client";
+import { untilState } from "@/test/wait";
 
 /** A tool as tools/list describes it. */
 type Tool = {
@@ -76,7 +77,7 @@ describe("B78 MCP covers every operation (D98)", () => {
     await instance.useSink(mailbox.port, { username: "", password: "", email_headers: [] });
     // B162a (D188): the source routes' tools exist only while the sources module is on.
     await instance.put("sources.enabled", true);
-  }, 60_000);
+  });
 
   afterAll(async () => {
     if (production) {
@@ -351,7 +352,7 @@ describe("B78 MCP covers every operation (D98)", () => {
       "The answer is larger than the 1048576-byte MCP limit, so it was not returned. Fetch it from the REST API instead: GET /api/subscribers/export",
     );
     expect(exported.structuredContent).toBeUndefined();
-  }, 120_000);
+  });
 
   test("a JSON answer over the MCP limit is refused with paging advice, and a small page still works", async () => {
     const big = (await callTool("create_list", { body: { name: "B78 big page", type: "private" } }))
@@ -407,7 +408,7 @@ describe("B78 MCP covers every operation (D98)", () => {
     expect(whole.isError).toBeFalsy();
     expect(whole.structuredContent.data.results).toHaveLength(2);
     expect(JSON.parse(whole.content[0]!.text)).toEqual(whole.structuredContent);
-  }, 120_000);
+  });
 
   // Round trip with an admin credential: the things an agent does day to day, through generated tools.
   test("round trip: list, subscriber, sequence, enrolment, setting, webhook, media and import all work through MCP", async () => {
@@ -519,22 +520,21 @@ describe("B78 MCP covers every operation (D98)", () => {
     });
     expect(imported.isError).toBeFalsy();
     let total = 0;
-    for (let attempt = 0; attempt < 100 && total < 3; attempt++) {
-      const listed = await callTool("get_subscribers", { list_id: [list.id] });
-      total = listed.structuredContent.data.total;
-      if (total < 3) {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 100);
-        });
-      }
-    }
+    await untilState(
+      async () => {
+        const listed = await callTool("get_subscribers", { list_id: [list.id] });
+        total = listed.structuredContent.data.total;
+        return total >= 3;
+      },
+      { label: "the import", progress: () => String(total), stallMs: 20_000, intervalMs: 100 },
+    );
     expect(total).toBe(3);
 
     // Export is text (CSV), not JSON, and it names the imported rows.
     const exported = await callTool("export_subscribers", { list_id: [list.id] });
     expect(exported.isError).toBeFalsy();
     expect(exported.content[0]!.text).toContain("b78-two@example.com");
-  }, 60_000);
+  });
 
   test("a restricted role gets the API's 403 as isError, and nothing is written", async () => {
     const role = await (

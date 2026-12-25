@@ -8,6 +8,8 @@ import type { GroupChild } from "@/test/reference/command";
 import { withProduction } from "@/test/contract/owned";
 import { runContract } from "@/test/contract/runner";
 import { rawRequest } from "@/test/server/raw-request";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { whileProgress } from "@/test/progress";
 
 const root = resolve(import.meta.dir, "../..");
 const directory = await mkdtemp(join(tmpdir(), "iglo-ui-verify-"));
@@ -26,7 +28,7 @@ try {
   ]) {
     const result = await command(
       [process.execPath, "build", "--compile", source!, "--outfile", output!],
-      { cwd: root, timeout: 30_000, signal: controller.signal },
+      { cwd: root, timeout: TEST_TIMEOUT_MS, signal: controller.signal },
     );
     if (result.code !== 0) {
       throw new Error(`Compile failed: ${result.stderr}`);
@@ -42,12 +44,10 @@ try {
     fixture!.once("close", (code) => resolveClose(code ?? 1));
   });
   void closed.catch(() => {});
-  const origin = await new Promise<string>((resolveReady, reject) => {
-    const timer = setTimeout(() => reject(new Error("Fixture readiness timeout")), 5000);
+  const ready = new Promise<string>((resolveReady, reject) => {
     const abort = () => reject(controller.signal.reason);
     controller.signal.addEventListener("abort", abort, { once: true });
     fixture!.stdout!.once("data", (chunk: Buffer) => {
-      clearTimeout(timer);
       controller.signal.removeEventListener("abort", abort);
       const value = chunk.toString().trim();
       if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(value)) {
@@ -59,6 +59,7 @@ try {
     fixture!.once("error", reject);
     fixture!.once("exit", () => reject(new Error("Fixture exited before readiness")));
   });
+  const origin = await whileProgress(ready, { label: "Fixture readiness" });
   const get = (path: string, method = "GET") =>
     rawRequest(origin, path, { method, signal: controller.signal });
   const page = await get("/");
@@ -121,7 +122,7 @@ try {
     ["/admin/static/favicon.png", "image/png", [0x89, 0x50, 0x4e, 0x47]],
   ] as const) {
     const response = await fetch(`${origin}${path}`, {
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(TEST_TIMEOUT_MS)]),
     });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type"), contentType);

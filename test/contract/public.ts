@@ -13,6 +13,8 @@ import type { AltchaChallenge } from "@/test/public/altcha-solver";
 import type { Credentials, Mode } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 const uuidText = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const dummy = "00000000-0000-0000-0000-000000000000";
@@ -45,7 +47,7 @@ export async function runPublicContract(target: {
   const marker = `m25${randomBytes(8).toString("hex")}`;
   const authorization = `Basic ${btoa(`${target.credentials.user}:${target.credentials.token}`)}`;
   const call = async (path: string, method = "GET", body?: unknown) => {
-    const response = await settingsFetch(
+    const response = await idleFetch(20_000, settingsFetch)(
       `${target.baseUrl}${path}`,
       {
         method,
@@ -54,7 +56,6 @@ export async function runPublicContract(target: {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(20_000),
       },
       reference,
     );
@@ -69,9 +70,9 @@ export async function runPublicContract(target: {
   };
   // Public pages are fetched like a browser or mail provider: no credentials.
   const visit = async (path: string, init: RequestInit = {}) => {
-    const response = await settingsFetch(
+    const response = await idleFetch(20_000, settingsFetch)(
       path.startsWith("http") ? path : `${target.baseUrl}${path}`,
-      { redirect: "manual", ...init, signal: AbortSignal.timeout(20_000) },
+      { redirect: "manual", ...init },
       reference,
     );
     return {
@@ -91,7 +92,7 @@ export async function runPublicContract(target: {
   const mailpit = async (path: string, init: RequestInit = {}) => {
     const response = await fetch(`${sink.api}${path}`, {
       ...init,
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
     });
     if (!response.ok) {
       throw new Error(`FAIL public-mailpit-${response.status}`);

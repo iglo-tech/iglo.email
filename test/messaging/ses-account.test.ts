@@ -24,6 +24,8 @@ interface Answer {
 
 const calls: Array<{ path: string; authorization: string; date: string }> = [];
 let answer: Answer = { status: 200, body: {} };
+/** What the endless answer has sent so far. */
+let sentBytes = 0;
 let server: ReturnType<typeof Bun.serve>;
 
 const quota = (max: number, sent: number, rate = 14) => ({
@@ -49,11 +51,13 @@ beforeAll(() => {
       await answer.gate;
       if (answer.endless) {
         const chunk = new TextEncoder().encode(" ".repeat(16 * 1024));
+        sentBytes = 0;
         const body = new ReadableStream({
           start(controller) {
             controller.enqueue(new TextEncoder().encode('{"SendQuota":'));
           },
           pull(controller) {
+            sentBytes += chunk.byteLength;
             controller.enqueue(chunk);
           },
         });
@@ -438,10 +442,9 @@ test("an answer longer than 64 KiB is read only to the limit and fails the read 
       endless: true,
       headers: status === 200 ? {} : { "x-amzn-errortype": "AccessDeniedException:" },
     };
-    const started = performance.now();
     const checked = await account.check();
-    // Well inside the 10-second timeout: the client stops reading, it does not wait it out.
-    expect(performance.now() - started).toBeLessThan(3000);
+    // The client stops reading, it does not read on until its timeout: only buffers were filled.
+    expect(sentBytes).toBeLessThan(64 * 1024 * 1024);
     expect(checked.error).toBe(
       status === 200
         ? "SES GetAccount answered more than 64 KiB"

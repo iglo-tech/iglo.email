@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { compile } from "@/conditions/compile";
 import { createConditionEvaluator } from "@/conditions/evaluate";
 import { createQueryRunner } from "@/subscribers/query-runner";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { whileProgress } from "@/test/progress";
 import { closing } from "@/test/watch-test";
 import { ENDLESS_MEMORY_SQL, NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 import type { ConditionContext } from "@/conditions/types";
@@ -12,6 +12,8 @@ import { validate } from "@/conditions/validate";
 import { childPids } from "@/test/host-processes";
 import { conditionsFixture } from "@/test/conditions/fixture";
 import type { ConditionsFixture, ModelSubscriber } from "@/test/conditions/fixture";
+import { untilState } from "@/test/wait";
+import { boundQueryChild } from "@/test/subscribers/fixture";
 
 const attr = (path: string, op: string, v?: unknown) =>
   v === undefined ? { attr: path, op } : { attr: path, op, value: v };
@@ -40,7 +42,7 @@ const failure = async (condition: unknown, ctx: ConditionContext) => {
 };
 
 beforeAll(async () => {
-  f = await conditionsFixture({ timeoutMs: 1500, memoryBytes: 128 * 1024 * 1024 });
+  f = await conditionsFixture({ memoryBytes: 128 * 1024 * 1024 });
   now = f.clock.now();
   listA = f.addList("a");
   listB = f.addList("b");
@@ -628,15 +630,26 @@ describe("the sql escape hatch", () => {
     const before = childPids().length;
     const spin =
       "(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c) > 0";
-    const started = performance.now();
-    expect(
-      await failure({ all: [{ attr: "plan", op: "exists" }, { sql: spin }] }, context(rich)),
-    ).toEqual({
-      kind: "timeout",
-      message: "query timed out",
+    const runner = createQueryRunner({
+      path: f.db.filename,
+      timeoutMs: 1500,
+      concurrency: 1,
+      command: boundQueryChild,
     });
-    expect(performance.now() - started).toBeLessThan(5000);
-    expect(childPids().length).toBe(before);
+    const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
+    const condition = { all: [{ attr: "plan", op: "exists" }, { sql: spin }] };
+    await closing(
+      async () => {
+        // The child computes until it is killed: past the limit it would use up this CPU time.
+        const work = evaluator.evaluate(condition, context(rich));
+        expect(await whileProgress(work, { label: "the time limit", cpuMs: 5000 })).toEqual({
+          ok: false,
+          error: { kind: "timeout", message: "query timed out" },
+        });
+        expect(childPids().length).toBe(before);
+      },
+      () => whileProgress(runner.close(), { label: "the close" }),
+    );
   });
 
   // The memory limit reads the child's use from /proc, which only Linux has. Nothing else ends this
@@ -650,6 +663,7 @@ describe("the sql escape hatch", () => {
         timeoutMs: NO_TIME_LIMIT_MS,
         concurrency: 1,
         memoryBytes: 128 * 1024 * 1024,
+        command: boundQueryChild,
       });
       const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
       await closing(
@@ -665,23 +679,33 @@ describe("the sql escape hatch", () => {
         () => whileProgress(runner.close(), { label: "the close" }),
       );
     },
-    LAST_RESORT_MS,
   );
 
   test("busy slots are a safe error", async () => {
     const spin =
       "(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c) > 0";
-    const running = [
-      f.evaluator.evaluate({ sql: spin }, context(rich)),
-      f.evaluator.evaluate({ sql: spin }, context(rich)),
-    ];
-    await Bun.sleep(50);
-    expect(await failure({ sql: "1 = 1" }, context(rich))).toEqual({
-      kind: "busy",
-      message: "too many queries in progress",
+    const before = childPids().length;
+    const runner = createQueryRunner({
+      path: f.db.filename,
+      timeoutMs: NO_TIME_LIMIT_MS,
+      concurrency: 2,
+      command: boundQueryChild,
     });
-    for (const result of await Promise.all(running)) {
-      expect(result).toEqual({ ok: false, error: { kind: "timeout", message: "query timed out" } });
-    }
+    const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
+    const running = [1, 2].map(() => evaluator.evaluate({ sql: spin }, context(rich)));
+    await closing(
+      async () => {
+        await untilState(() => childPids().length === before + 2, { label: "both queries run" });
+        const third = evaluator.evaluate({ sql: "1 = 1" }, context(rich));
+        expect(await whileProgress(third, { label: "the third query" })).toEqual({
+          ok: false,
+          error: { kind: "busy", message: "too many queries in progress" },
+        });
+      },
+      async () => {
+        await whileProgress(runner.close(), { label: "the close" });
+        await Promise.allSettled(running);
+      },
+    );
   });
 });

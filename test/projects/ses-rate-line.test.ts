@@ -3,7 +3,7 @@
 // a setting above SES's rate gets the warning; one at or below it gets neither. The page renders
 // the saved value's line (the field's Alpine binding follows edits; the browser pass checks that).
 // In process with a stand-in for SES v2 GetAccount; everything else through the instance's HTTP.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import { asBody } from "@/test/read-body";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -13,8 +13,6 @@ import { openInstance } from "@/projects/instance";
 import { serveRouted } from "@/server/server";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import { adminCredentials } from "@/test/projects/fixture";
-
-setDefaultTimeout(60_000);
 
 const HOST = "127.0.0.1";
 const cleanup: Array<() => Promise<void> | void> = [];
