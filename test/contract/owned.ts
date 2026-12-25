@@ -8,19 +8,34 @@ import { asBody } from "@/test/read-body";
 import { untilProgress, watchProgress } from "@/test/progress";
 import type { ProgressOptions } from "@/test/progress";
 
-async function stop(child: GroupChild, closed: Promise<number>): Promise<number> {
+/** Watches this server alone: what else its test runs at the same time says nothing about it. */
+const only = ({ pid }: GroupChild) => ({
+  pids: () => (pid === undefined ? [] : [pid]),
+  isOnlyPids: true,
+});
+
+type Limits = Pick<ProgressOptions, "idleMs" | "cpuMs">;
+
+/** Stops a server and answers its exit code. One that hangs or spins is killed, and `stall` says so. */
+export async function stop(child: GroupChild, closed: Promise<number>, limits: Limits = {}) {
+  let stall = "";
   if (child.exitCode === null && child.signalCode === null) {
     stopGroup(child);
   }
   // A stop that hangs or spins is ended; one that waits for a CPU or the disk only takes longer.
   const settled = watchProgress({
     label: "Compiled production process stop",
+    ...only(child),
     idleMs: 8000,
     cpuMs: 8000,
-    onStall: () => stopGroup(child, "SIGKILL"),
+    ...limits,
+    onStall: (message) => {
+      stall = message;
+      stopGroup(child, "SIGKILL");
+    },
   });
   try {
-    return await closed;
+    return { code: await closed, stall };
   } finally {
     settled();
   }
@@ -48,7 +63,7 @@ export async function untilHealthy(
   port: number,
   signal: AbortSignal,
   errors: () => string,
-  limits: Pick<ProgressOptions, "idleMs" | "cpuMs"> = {},
+  limits: Limits = {},
 ): Promise<void> {
   let observed = "starting";
   let answer = "no answer yet";
@@ -80,7 +95,12 @@ export async function untilHealthy(
         return false;
       }
     },
-    { label: "Compiled production process readiness", describe: () => observed, ...limits },
+    {
+      label: "Compiled production process readiness",
+      describe: () => observed,
+      ...only(child),
+      ...limits,
+    },
   );
 }
 
@@ -162,14 +182,17 @@ export async function withProduction<T>(
         await start(listenPort);
       } catch (error) {
         if (child && closed) {
-          await stop(child, closed).catch(() => 0);
+          await stop(child, closed).catch(() => undefined);
         }
         throw error;
       }
     };
     const restart = async () => {
-      if (!child || !closed || (await stop(child, closed)) !== 0) {
-        throw new Error("Compiled production restart shutdown failed");
+      const stopped = child && closed && (await stop(child, closed));
+      if (stopped?.code !== 0) {
+        throw new Error(
+          `Compiled production restart shutdown failed${stopped?.stall ? `: ${stopped.stall}` : ""}`,
+        );
       }
       await restartOnPort(port, launch);
     };
@@ -199,9 +222,11 @@ export async function withProduction<T>(
   } finally {
     try {
       if (child && closed) {
-        const code = await stop(child, closed);
+        const { code, stall } = await stop(child, closed);
         if (completed && code !== 0) {
-          shutdownFailure = new Error(`Compiled production process shutdown failed (exit ${code})`);
+          shutdownFailure = new Error(
+            `Compiled production process shutdown failed (exit ${code})${stall ? `: ${stall}` : ""}`,
+          );
         }
       }
     } finally {

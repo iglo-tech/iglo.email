@@ -31,6 +31,8 @@ export interface ProgressOptions {
   cpuMs?: number;
   /** Processes to watch, each with all below it, that this one has not started. */
   pids?: () => ReadonlyArray<number>;
+  /** Leaves out this process and what else it has started, so only `pids` are watched. */
+  isOnlyPids?: boolean;
   /** Time between two looks at the processes. One reads a few files for each of their threads. */
   sampleMs?: number;
   /** Adds the state a test is waiting on to the failure message. */
@@ -116,25 +118,25 @@ const hostMs = () => Number(text("/proc/uptime").split(" ")[0]) * 1000;
 const PAGING_SHARE = 1 / 4;
 
 /** Counts the idle and the CPU time of the watched processes from one `sample` to the next. */
-function createMeter(pids: () => ReadonlyArray<number>, sampleMs: number) {
+function createMeter(roots: () => ReadonlyArray<number>, sampleMs: number) {
   /** The last look at every process seen, by pid and start. */
   const seen = new Map<string, Usage>();
   /** When each root started: a pid that names a later process is no longer watched. */
-  const roots = new Map<number, number>();
+  const starts = new Map<number, number>();
   const key = (usage: Usage) => `${usage.pid} ${usage.started}`;
   const watched = (pid: number) => {
     const started = usageOf(pid)?.started;
     if (started === undefined) {
       return false;
     }
-    if (!roots.has(pid)) {
-      roots.set(pid, started);
+    if (!starts.has(pid)) {
+      starts.set(pid, started);
     }
-    return roots.get(pid) === started;
+    return starts.get(pid) === started;
   };
   const read = () => {
     const at = { at: performance.now(), host: hostMs(), own: ownMs() };
-    const all = [...new Set([process.pid, ...pids()].filter(watched).flatMap(processTree))];
+    const all = [...new Set(roots().filter(watched).flatMap(processTree))];
     return {
       ...at,
       busy: all.some(busy),
@@ -190,7 +192,11 @@ export function watchProgress(
 ): () => Unmoved {
   const { label, progress = () => "", idleMs = 20_000, cpuMs = 60_000, sampleMs = 250 } = options;
   const resting = options.resting ?? (() => false);
-  const sample = createMeter(options.pids ?? (() => []), sampleMs);
+  const others = options.pids ?? (() => []);
+  const sample = createMeter(
+    options.isOnlyPids ? others : () => [process.pid, ...others()],
+    sampleMs,
+  );
   const most = { idle: 0, cpu: 0 };
   let mark = progress();
   let used = { idle: 0, cpu: 0 };

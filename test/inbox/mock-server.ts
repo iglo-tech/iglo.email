@@ -549,8 +549,11 @@ const noLongerWaiting = "The message is no longer waiting or is being processed.
 
 const SIGN_IN_MS = 300;
 
+/** Where an import stays that goes on until it is cancelled: in its second folder. */
+const HELD_AT = 500;
+
 /** A running job as of now. One that will be refused already carries its `error`. */
-const advance = (job: ImportJob): ImportJob => {
+const advanced = (job: ImportJob, isHeld: boolean): ImportJob => {
   if (job.status !== "running") {
     return job;
   }
@@ -569,7 +572,7 @@ const advance = (job: ImportJob): ImportJob => {
   }
   const sizes = [420, 180, 1310];
   const all = sizes.reduce((sum, size) => sum + size, 0);
-  let budget = Math.floor(elapsed / 4);
+  let budget = Math.min(Math.floor(elapsed / 4), isHeld ? HELD_AT : all);
   const folders = job.folders.map((folder, index) => {
     if (folder.skip_reason !== undefined) {
       return { ...folder, total: 37 };
@@ -716,6 +719,9 @@ export function startMockServer(port = 0) {
       endpoint: "https://push.example/phone",
     },
   ];
+  let isNextImportHeld = false;
+  const heldImports = new Set<string>();
+  const advance = (job: ImportJob) => advanced(job, heldImports.has(job.uuid));
   const faults: Faults = { sends: [], fail: undefined, delay: 0 };
   let receiving = true;
   let signedIn = true;
@@ -1134,6 +1140,10 @@ export function startMockServer(port = 0) {
           created_at: new Date().toISOString(),
           finished_at: null,
         };
+        if (isNextImportHeld) {
+          heldImports.add(job.uuid);
+          isNextImportHeld = false;
+        }
         project.jobs = [job, ...project.jobs];
         return advance(job);
       }
@@ -1390,6 +1400,10 @@ export function startMockServer(port = 0) {
     /** Takes a message away behind the app's back, as when it is delivered meanwhile. */
     routed(input: { subject: string }) {
       unrouted = unrouted.filter((item) => item.subject !== input.subject);
+    },
+    /** The next import goes on until it is cancelled. */
+    holdImport() {
+      isNextImportHeld = true;
     },
     imports(input: { slug: string; jobs: ReadonlyArray<ImportJob> }) {
       projectOf(input.slug).jobs = [...input.jobs];
