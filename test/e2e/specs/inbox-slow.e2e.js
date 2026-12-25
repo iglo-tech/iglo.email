@@ -1,18 +1,18 @@
 // A message that doesn't go out, on the real server with a mail server that is stuck. The server's
-// clock is moved on by hand. Nothing here waits for a fixed time, so how fast the host is doesn't matter.
+// clock is moved on by hand. Only the app's own look for new mail takes a fixed time, and it is named.
 import {
   addRecipient,
   composer,
   conversation,
-  expect as withLimit,
+  expect,
   openInbox,
   PHONE,
   row,
   saved,
   test as base,
 } from "../inbox-helpers.js";
+import { productTimer } from "../watch.js";
 
-const expect = withLimit.configure({ timeout: 0 });
 const test = base.extend({
   script: ["test/inbox/real-server.ts", { option: true }],
   /** Opens the inbox app as the operator, on this device or on another one. */
@@ -34,8 +34,9 @@ const test = base.extend({
     });
   },
 });
-test.beforeEach(() => test.setTimeout(600_000));
 
+/** The app looks for new mail every 20 s (web/inbox/lib/queries.ts, POLL_MS). */
+const nextLook = (work) => productTimer("the app's next look for new mail", 20_000, work);
 const ANA = "ana@example.net";
 const STUCK = "stuck@example.net";
 async function write(page, to = [ANA]) {
@@ -146,7 +147,7 @@ for (const what of ["a new message", "a reply", "a reply that newer mail overtoo
         headers: ["In-Reply-To: <q@example.net>"],
         text: "One more thing",
       });
-      await expect(conversation(page).getByRole("article")).toHaveCount(3);
+      await nextLook(() => expect(conversation(page).getByRole("article")).toHaveCount(3));
       await expect.poll(() => server.mock("unread")).toBe(0);
     }
     await giveUp(server, subject, "failed");
@@ -438,7 +439,7 @@ test("mail that arrives under the editor on a phone stays unread until the edito
     headers: ["In-Reply-To: <q@example.net>"],
     text: "One more thing",
   });
-  await expect(page.locator("article[data-message]")).toHaveCount(2);
+  await nextLook(() => expect(page.locator("article[data-message]")).toHaveCount(2));
   await staysUnread(page, server, marks);
   const before = await page.evaluate(() => {
     const sent = window.readMarks;

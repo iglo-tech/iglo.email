@@ -138,6 +138,9 @@ const control = Bun.serve({
   },
 });
 process.once("SIGTERM", () => {
+  // Closing waits for the sends in progress, and their time limits are on a clock that stands still.
+  f.endpoint.hold = () => false;
+  f.sink.release();
   rmSync(certificates, { recursive: true });
   void Promise.all([control.stop(true), f.close(), ...old.map((server) => server.close())]).then(
     () => process.exit(0),

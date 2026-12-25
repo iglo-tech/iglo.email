@@ -8,7 +8,15 @@ file from a queue, longest first, and runs it serially with one Playwright proce
 a file keep their order and their shared setup. Specs change settings every user of a server shares
 (SMTP, captcha, tracking, trusted URLs, and `reset` in the subscribers files empties every list), so
 two files never share a server. Everything stops when the run ends. It needs no Docker and is not
-part of `bun run check`. The release gate runs it on two stacks before any tag (`bun run release:gate`, its `e2e` step; D96, D204); no workflow runs it. If Playwright cannot find its browser, `node_modules/.bin/playwright
+part of `bun run check`.
+
+The whole run happens in a network namespace with nothing but loopback, made by `bwrap` (the Linux
+package `bubblewrap`, no root and no changed settings). Chromium drops waiting requests with
+`ERR_NETWORK_CHANGED` whenever an interface of the host changes, as a starting container makes it,
+and in there none does. Without `bwrap`, or where the host refuses it, the run stops and says so.
+`E2E_HOST_NETWORK=1` runs on the host's network on purpose; the release gate ignores it.
+
+The release gate runs it on two stacks before any tag (`bun run release:gate`, its `e2e` step; D96, D204); no workflow runs it. If Playwright cannot find its browser, `node_modules/.bin/playwright
 install chromium` fetches the revision it pins. Failures leave a screenshot and trace in
 `dist/e2e-results/<spec file>`; the trace has DOM snapshots, network and console but no screencast
 frames, which cost a quarter of the CPU of a run. The run ends with the slowest spec files, and
@@ -25,6 +33,27 @@ blocks (`subscribers*.e2e.js`, with the shared steps in `subscribers-helpers.js`
 
 One file: `bun run e2e test/e2e/specs/login.e2e.js`. Arguments go to Playwright and run on one
 stack, in order.
+
+How long a test takes decides nothing. `watch.js`, from which every `test` is made, looks at the test's
+processes and the stack's servers, and ends the test at the step that waits once they were idle for
+20 s or used 60 s of CPU in the whole test (`test/progress.ts`). Waiting for a CPU, the disk or swap
+counts as neither. So a spec gives a step no time limit. Where time itself is what it tests, it does one
+of three things:
+
+- **It waits for a timer of the server** and names it at that wait:
+  `productTimer("the webhook's first retry", 30_000, () => …)`. Idle time doesn't count until then. CPU
+  time does, so a page that spins is still found.
+- **It moves the page's clock** (`page.clock`), after `dropRequestLimits`, because the app's own limits
+  for a request would otherwise pass with it. A stopped clock (`stopClock`) also stops animations and redrawing.
+- **It shows that nothing more comes** (`settledMail`): the mail has held still while the servers were idle.
+
+A walk over many screens wraps each in `part(name, …)`, which starts both counts anew once the screen's
+checks are done. The mail sink runs in `run.ts` itself and isn't watched, because that process serves
+every stack. It only stores what it gets, but time in which it alone works counts as idle.
+
+Playwright's own limit of an hour is the last resort, and `run.ts` ends a stack whose tests have
+written nothing for a long time. The report names the step that was waiting (`pending.js`).
+`watch.e2e.js` runs the tests in `stalls/`, which hang and spin on purpose.
 
 `bun run e2e:browser` makes one `agent-browser` pass over login, 2FA enrolment,
 password reset and the dashboard against the same servers and prints what each

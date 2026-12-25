@@ -2,14 +2,19 @@
 import {
   composer,
   conversation,
+  countAnswers,
+  dropRequestLimits,
   expect,
   hold,
+  keepNotices,
   openInbox,
+  passUntil,
   PHONE,
   row,
+  stopClock,
   test,
-  keepNotices,
 } from "../inbox-helpers.js";
+import { part } from "../watch.js";
 
 const folderOf = async (server, thread) =>
   (await server.mock("messages", { slug: "acme" })).find((item) => item.threadUuid === thread)
@@ -170,7 +175,10 @@ test.describe("a message that hasn't loaded", () => {
   const MISSING = "This message may not have loaded.";
   const isDocument = /\/document(\?|$)/;
   test.use({ violations: "expected" });
-  test.beforeEach(({ page }) => page.clock.install());
+  test.beforeEach(async ({ page }) => {
+    await page.clock.install();
+    await dropRequestLimits(page);
+  });
 
   test("says so when the connection was lost, and is loaded again alone", async ({ page }) => {
     await page.setViewportSize(PHONE);
@@ -644,23 +652,49 @@ for (const [what, isBroken] of Object.entries(halves)) {
   });
 }
 
+test.describe("with the app's own limit for a request", () => {
+  test.use({ requestLimit: "on" });
+
+  test("a change without an answer is given up after 30 s, and not before", async ({ page }) => {
+    await page.clock.install();
+    await openInbox(page, "/acme/inbox");
+    const move = await hold(page, "**/threads", (request) => request.method() === "PATCH");
+    const lost = page.waitForEvent("requestfailed", (request) => request.method() === "PATCH");
+    await expect(row(page, "Issue 48")).toBeVisible();
+    await stopClock(page);
+    await archive(page, "Issue 48");
+    await move.isAsked;
+    await page.clock.runFor(29_900);
+    await expect(row(page, "Issue 48")).toHaveCount(0);
+    await expect(page.getByText(UNKNOWN)).toHaveCount(0);
+    await page.clock.runFor(200);
+    await lost;
+    await expect(page.getByText(UNKNOWN)).toBeVisible();
+    move.release();
+  });
+});
+
 test("the notice that nobody answered stays for 20 s, and can be closed before", async ({
   page,
 }) => {
   await page.clock.install();
+  await dropRequestLimits(page);
+  const answers = await countAnswers(page);
   await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await stopClock(page);
   await loseAnswers(page, (request) => request.method() === "PATCH", false);
   await archive(page, "Issue 48");
   await expect(page.getByText(UNKNOWN)).toBeVisible();
   await page.clock.runFor(15_000);
   // Another lost answer starts the time again.
-  const lost = page.waitForEvent("requestfailed", (request) => request.method() === "PATCH");
+  const before = await answers();
   await archive(page, "New website for Fjord Hotel");
-  await lost;
-  await isIdle(page);
+  await expect.poll(answers).toBeGreaterThan(before);
   await page.clock.runFor(15_000);
   await expect(page.getByText(UNKNOWN)).toHaveCount(1);
   await page.clock.runFor(6000);
+  await page.clock.resume();
   await expect(page.getByText(UNKNOWN)).toHaveCount(0);
 
   await archive(page, "Issue 48");
@@ -676,7 +710,10 @@ test("the notice that nobody answered stays for 20 s, and can be closed before",
 
 test("a list that couldn't be read again is read with a later summary", async ({ page }) => {
   await page.clock.install();
+  await dropRequestLimits(page);
   await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await stopClock(page);
   await loseAnswers(page, (request) => folder(request) === "archive", true);
   let isRefused = true;
   await page.route("**/threads?*", (route) =>
@@ -688,8 +725,7 @@ test("a list that couldn't be read again is read with a later summary", async ({
   await page.clock.runFor(21_000);
   await expect(row(page, "Issue 48")).toBeVisible();
   isRefused = false;
-  await page.clock.runFor(21_000);
-  await expect(row(page, "Issue 48")).toHaveCount(0);
+  await passUntil(page, () => row(page, "Issue 48").count(), 0);
 });
 
 test("a lost move shows as soon as the connection is back", async ({ page, server }) => {
@@ -764,6 +800,7 @@ for (const isFresh of [true, false]) {
   const what = isFresh ? "after" : "without";
   test(`a refusal ${what} a newer summary leaves the unread count right`, async ({ page }) => {
     await page.clock.install();
+    await dropRequestLimits(page);
     await openInbox(page, "/acme/inbox");
     await expect(row(page, "Issue 48")).toBeVisible();
     const before = await unreadCounts(page);
@@ -799,7 +836,10 @@ test("a row that a refresh takes away is no longer selected, and the others are"
   page,
 }) => {
   await page.clock.install();
+  await dropRequestLimits(page);
   await openInbox(page, "/acme/inbox");
+  await expect(row(page, "Issue 48")).toBeVisible();
+  await stopClock(page);
   await loseAnswers(page, isArchive, true);
   let isRefused = true;
   await page.route("**/threads?*", (route) =>
@@ -812,8 +852,8 @@ test("a row that a refresh takes away is no longer selected, and the others are"
   }
   await expect(selection(page)).toContainText("2 selected");
   isRefused = false;
-  await page.clock.runFor(21_000);
-  await expect(row(page, "Issue 48")).toHaveCount(0);
+  await passUntil(page, () => row(page, "Issue 48").count(), 0);
+  await page.clock.resume();
   await expect(selection(page)).toContainText("1 selected");
   const sent = changes(page);
   await selection(page).getByRole("button", { name: "Move to trash" }).click();
@@ -873,7 +913,7 @@ test("a move that fails late leaves the undo of the next one", async ({ page, se
   await expect(page.getByText("That didn't work")).toBeVisible();
   await page.keyboard.press("z");
   await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
-  expect(await folderOf(server, "acme-redesign")).toBe("inbox");
+  await expect.poll(() => folderOf(server, "acme-redesign")).toBe("inbox");
 });
 
 test("no action claims a result when its answer is lost", async ({ page }) => {
@@ -1122,7 +1162,7 @@ test("new mail shows up when the app looks again", async ({ page, server }) => {
 test("a list that can't load says so and tries again", async ({ page, server }) => {
   await server.mock("fail", { path: "/threads", status: 500, times: 20 });
   await openInbox(page, "/acme/inbox");
-  await expect(page.getByText("Your mail didn't load")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Your mail didn't load")).toBeVisible();
   await server.mock("fail", { path: "/threads", status: 500, times: 0 });
   await page.getByRole("alert").getByRole("button", { name: "Try again" }).click();
   await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
@@ -1172,41 +1212,44 @@ test.describe("on a phone", () => {
       "/_/settings/unrouted",
       "/_/settings/notifications",
     ]) {
-      await page.goto(`/inbox${path}`);
-      await page.waitForLoadState("networkidle");
-      const found = await page.evaluate(() => {
-        const wide = [...document.querySelectorAll("main, main *")].filter(
-          (element) =>
-            element.checkVisibility() &&
-            element.getBoundingClientRect().right > innerWidth + 1 &&
-            !element.closest(".no-scrollbar, .truncate"),
-        ).length;
-        const small = document
-          .querySelectorAll(
-            "main button, main a, main [role=checkbox], main input:not([aria-hidden]), nav a",
-          )
-          .values()
-          .filter((element) => element.checkVisibility() && !element.closest("[inert]"))
-          .filter((element) => {
-            const box = (
-              element.closest("label, form.h-9, [data-field]") ?? element
-            ).getBoundingClientRect();
-            const before = getComputedStyle(element, "::before");
-            const extra = before.position === "absolute" ? -2 * Number.parseFloat(before.top) : 0;
-            const side = before.position === "absolute" ? -2 * Number.parseFloat(before.left) : 0;
-            const after = getComputedStyle(element, "::after");
-            const isWholeRow = after.position === "absolute" && after.inset === "0px";
-            return (
-              box.width > 0 &&
-              !isWholeRow &&
-              (box.height + Math.max(extra || 0, 0) < 44 || box.width + Math.max(side || 0, 0) < 44)
-            );
-          })
-          .map((element) => element.outerHTML.slice(0, 200))
-          .toArray();
-        return { wide, small, page: document.documentElement.scrollWidth };
+      await part(path, async () => {
+        await page.goto(`/inbox${path}`);
+        await page.waitForLoadState("networkidle");
+        const found = await page.evaluate(() => {
+          const wide = [...document.querySelectorAll("main, main *")].filter(
+            (element) =>
+              element.checkVisibility() &&
+              element.getBoundingClientRect().right > innerWidth + 1 &&
+              !element.closest(".no-scrollbar, .truncate"),
+          ).length;
+          const small = document
+            .querySelectorAll(
+              "main button, main a, main [role=checkbox], main input:not([aria-hidden]), nav a",
+            )
+            .values()
+            .filter((element) => element.checkVisibility() && !element.closest("[inert]"))
+            .filter((element) => {
+              const box = (
+                element.closest("label, form.h-9, [data-field]") ?? element
+              ).getBoundingClientRect();
+              const before = getComputedStyle(element, "::before");
+              const extra = before.position === "absolute" ? -2 * Number.parseFloat(before.top) : 0;
+              const side = before.position === "absolute" ? -2 * Number.parseFloat(before.left) : 0;
+              const after = getComputedStyle(element, "::after");
+              const isWholeRow = after.position === "absolute" && after.inset === "0px";
+              return (
+                box.width > 0 &&
+                !isWholeRow &&
+                (box.height + Math.max(extra || 0, 0) < 44 ||
+                  box.width + Math.max(side || 0, 0) < 44)
+              );
+            })
+            .map((element) => element.outerHTML.slice(0, 200))
+            .toArray();
+          return { wide, small, page: document.documentElement.scrollWidth };
+        });
+        expect.soft(found, path).toEqual({ wide: 0, small: [], page: PHONE.width });
       });
-      expect.soft(found, path).toEqual({ wide: 0, small: [], page: PHONE.width });
     }
   });
 

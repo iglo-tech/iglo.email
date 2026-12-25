@@ -933,6 +933,8 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
   env.TMPDIR = join(gate, "tmp");
   // D185: the gate's tests keep TMPDIR on disk; `bun run test` would otherwise move it to /dev/shm (D205).
   env.IGLO_TEST_TMPDIR = "system";
+  // The browser specs run in a network namespace of their own here, whoever starts the gate.
+  env.E2E_HOST_NETWORK = "0";
   const setupLog = join(gate, "logs", "00-setup.log");
   const note = (line: string) => appendFileSync(setupLog, `${line}\n`);
   const save = () => writeFileSync(progressPath, `${JSON.stringify(progress, null, 2)}\n`);

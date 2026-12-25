@@ -9,7 +9,6 @@ import { expect } from "@playwright/test";
 import { corpus } from "../hostile-html.js";
 import { api, makeList, mailFor, ok, requestAdmin, signIn, test, unique } from "../helpers.js";
 
-const FINISH = { timeout: 30_000 };
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 // The paths the mail's links take (src/campaigns/render.ts, src/campaigns/runner/runner.ts).
@@ -90,7 +89,7 @@ const create = (page, body) => ok(page, "/api/campaigns", "POST", body);
 async function send(page, made) {
   await ok(page, `/api/campaigns/${made.id}/status`, "PUT", { status: "running" });
   await expect
-    .poll(async () => (await ok(page, `/api/campaigns/${made.id}`)).status, FINISH)
+    .poll(async () => (await ok(page, `/api/campaigns/${made.id}`)).status)
     .toBe("finished");
 }
 
@@ -126,7 +125,7 @@ async function mailAbout(email, subject) {
   await expect(async () => {
     found = (await mailFor(email)).find((mail) => mail.subject === subject);
     expect(found, `a mail with the subject "${subject}"`).toBeTruthy();
-  }).toPass({ timeout: 15_000 });
+  }).toPass();
   return found;
 }
 

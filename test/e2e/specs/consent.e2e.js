@@ -4,17 +4,18 @@
 // then takes every link it follows from the mail the SMTP sink received for its own address: the
 // body a reader sees, or the List-Unsubscribe headers a mail client reads. No link is built from an
 // API UUID, except where a test swaps a UUID on purpose to show that a wrong one changes nothing.
+import { setTimeout as sleep } from "node:timers/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 import { api, ok, requestAdmin, settledMail, signIn, test, unique } from "../helpers.js";
+import { productTimer } from "../watch.js";
 
 const SUB_FORM = "/subscription/form";
-const FINISH = { timeout: 30_000 };
 // The scheduler's tick (src/scheduler/scheduler.ts, SCHEDULER_INTERVAL_MS).
 const SCHEDULER_TICK_MS = 15_000;
 // A sequence's second step is due this long after its first step runs. Long enough that an
 // unsubscribe or blocklist made after the first mail lands before the step is due on a loaded host;
-// short enough that the exit check, which waits past the due time, stays well under the timeout.
+// short enough that the exit check, which waits past the due time, stays short.
 const SECOND_STEP = "PT30S";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const OPTIN = new RegExp(`/subscription/optin/${UUID}$`, "i");
@@ -63,9 +64,7 @@ async function campaign(page, lists, overrides = {}) {
 
 async function sendCampaign(page, c) {
   await ok(page, `/api/campaigns/${c.id}/status`, "PUT", { status: "running" });
-  await expect
-    .poll(async () => (await ok(page, `/api/campaigns/${c.id}`)).status, FINISH)
-    .toBe("finished");
+  await expect.poll(async () => (await ok(page, `/api/campaigns/${c.id}`)).status).toBe("finished");
 }
 
 // A transactional template that a marketing send can use; its body carries the unsubscribe link
@@ -139,7 +138,7 @@ async function waitingOnSecondStep(page, started) {
     .poll(async () => {
       waiting = await ok(page, `/api/enrollments/${started.id}`);
       return waiting.step_id;
-    }, FINISH)
+    })
     .not.toBe(started.step_id);
   expect(waiting).toMatchObject({ status: "active" });
   expect(waiting.due_at, "the second step has a due time").toBeTruthy();
@@ -150,21 +149,18 @@ async function waitingOnSecondStep(page, started) {
 // scheduler has run on each. The wait is bounded by the step's own wait, which is `SECOND_STEP`.
 async function pastDueAndTwoTicks(...waiting) {
   const latest = Math.max(...waiting.map((item) => Date.parse(item.due_at)));
-  const until = latest + 2 * SCHEDULER_TICK_MS;
-  await new Promise((resolve) => {
-    setTimeout(resolve, Math.max(0, until - Date.now()));
-  });
+  const left = Math.max(0, latest + 2 * SCHEDULER_TICK_MS - Date.now());
+  await productTimer("a step's due time and two ticks", left, () => sleep(left));
 }
 
-// Mail the sink received for one address, waited for up to `timeout`. A sequence step waits for
-// the scheduler's next 15 s tick, so its wait is longer than `mailFor`'s.
-async function mailsFor(email, count = 1, timeout = 60_000) {
+// Mail the sink received for one address, waited for.
+async function mailsFor(email, count = 1) {
   let mails = [];
   await expect(async () => {
     const response = await fetch(`${process.env.E2E_MAIL}?to=${encodeURIComponent(email)}`);
     mails = await response.json();
     expect(mails.length).toBeGreaterThanOrEqual(count);
-  }).toPass({ timeout });
+  }).toPass();
   return mails;
 }
 
@@ -461,7 +457,6 @@ test("subscribing again through the form follows each list's opt-in rule", async
 test("a sequence's marketing step reaches a confirmed person on a double opt-in list", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
   const target = await list(page, { optin: "double" });
   const person = await reader(page, [target], { preconfirm: true });
   expect(await membership(page, person, target)).toBe("confirmed");
@@ -476,7 +471,6 @@ test("a sequence enrollment waiting on its next step exits when its person unsub
 }) => {
   // Two people, two enrollments, one wait: each exit lands before its own second step is due, and
   // the wait runs past the later of the two due times, so each person's later mail is checked too.
-  test.setTimeout(120_000);
   await shortenMarketingCap(page);
   const target = await list(page);
   const leaving = await reader(page, [target]);
