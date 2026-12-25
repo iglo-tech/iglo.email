@@ -228,6 +228,11 @@ Settings come in two kinds ([14-projects](design/14-projects.md) section 4, D154
   Settings in the project's admin, or `GET`/`PUT /api/settings` on its host with its API users.
   Naming an instance key there is a `400` that names it.
 
+<a id="sending-settings-back"></a>**Before you send settings back that you have read:** both APIs show a stored secret as `•••`. Send each one back **empty** to keep
+it. Some are otherwise replaced by the dots, with the answer `200`: an SMTP password, for example, or a project's hCaptcha secret. An SMTP server also needs
+its `uuid`, or its password is not kept, and an external source's password is kept only with the same URL and identity. To change one setting, write only that key
+(`PUT /api/instance/settings/<key>` or `PUT /api/settings/<key>`). The Settings pages do this right by themselves.
+
 listmonk's per-campaign pacing keys (`app.concurrency`, `app.message_rate`, `app.batch_size` and the
 `app.message_sliding_window*` keys) do not exist: the instance's send queue paces every message
 ([Sending capacity](#sending-capacity-rate-quota-guard-and-forecast)), and a write naming one is a
@@ -641,7 +646,7 @@ changed. Where the steps below say PocketBase, read your backend.
 
 **0. Turn the module on.** External sources are a module the instance turns on or off
 (`sources.enabled`, D188): on the instance Settings page under Security, "External sources", or the
-instance's `PUT /api/instance/settings`. A new instance starts with it off; an upgrade from a release
+instance's `PUT /api/instance/settings/sources.enabled` with the body `true`. A new instance starts with it off; an upgrade from a release
 before 2.3.0 turns it on when a project already names a source URL, so a running source keeps
 working. While it is off no project reads a source: there is no stream, catch-up or retry loop, the
 project Settings page has no Source tab, `source.*` keys are absent from `GET /api/settings` and a
@@ -725,7 +730,7 @@ for a user who came back under a new address, send the address they had when the
 one removes nothing (`{"removed": 0}`).
 
 **6. Settings.** On the project's Settings page, "Source" tab (or the `source.*` keys of
-`PUT /api/settings`): the connector (`source.connector`: `pocketbase` or `iglo.base`; none means no source), the URL (a direct internal URL is best, because a proxy that cuts quiet
+`PUT /api/settings`, [with every secret you don't change empty](#sending-settings-back)): the connector (`source.connector`: `pocketbase` or `iglo.base`; none means no source), the URL (a direct internal URL is best, because a proxy that cuts quiet
 streams makes the stream reconnect more often; it must use a host name, not an IP address, because
 `sources.private_hosts` takes only host names: use `http://localhost:8090`, not
 `http://127.0.0.1:8090`), the auth collection, identity and password, the
@@ -935,8 +940,8 @@ pages each step follows are listed under [References](#references); they were ch
 5. **Send through a configuration set (optional).** A configuration set carries the bounce,
    complaint and other event destinations for mail sent through SES. To assign one, add
    `X-SES-CONFIGURATION-SET: <name>` to the SMTP server's custom headers on the instance Settings
-   page under SMTP, or via `/api/instance/settings` as `[{"X-SES-CONFIGURATION-SET": "<name>"}]`
-   under `smtp[].email_headers`. The header goes
+   page under SMTP, or via `PUT /api/instance/settings/smtp` as `[{"X-SES-CONFIGURATION-SET": "<name>"}]`
+   under each server's `email_headers` ([send its password back empty](#sending-settings-back)). The header goes
    with every message sent through that server.
 
    **Engagement tracking adds a third party's tracking.** When Virtual Deliverability Manager
@@ -1007,42 +1012,10 @@ pages each step follows are listed under [References](#references); they were ch
 is not needed with SES Easy DKIM (step 1). SES already signs every message for the verified domain,
 so a key here only adds a second signature from the same domain. Do not set both. To sign here, add
 `dkim` to a server. The admin UI keeps it but does not show it, so this goes through the instance
-settings API, with the `instance` session of [Settings](#settings-instance-and-project). **Send
-every secret back empty to keep it.** The settings API shows secrets as `•••`, and if you send that back, it is stored as the new password (or refused, for a DKIM key). The key script below is for anyone who needs it.
-
-The private key passes through two files. Keep them in a private directory, created under a
-restrictive umask before either exists, and removed even if a command fails. Run this in a
-subshell so the umask and trap end with it:
-
-```sh
-(
-umask 077
-staging="$(mktemp -d)"
-trap 'rm -rf "$staging"' EXIT
-set -e
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$staging/dkim.pem"
-openssl pkey -in "$staging/dkim.pem" -pubout -outform DER | openssl base64 -A
-echo
-instance "$BASE/api/instance/settings" -o "$staging/settings.json"
-python3 - "$staging/settings.json" "$staging/dkim.pem" example.com mail <<'PY'
-import json, sys
-path, key, domain, selector = sys.argv[1:]
-settings = json.load(open(path))["data"]
-settings["smtp"][0]["dkim"] = {
-    "domain_name": domain,
-    "key_selector": selector,
-    "private_key": open(key).read(),
-}
-json.dump(settings, open(path, "w"))
-PY
-instance -X PUT -d @"$staging/settings.json" "$BASE/api/instance/settings"
-)
-```
-
-It prints the public key for the DNS record
-`mail._domainkey.example.com TXT "v=DKIM1; k=rsa; p=<key>"`. The trap removes the staging directory
-on success and on failure: the key now lives in the database. Exposing `$API` on a command line
-leaves it in `ps`, so use a file or netrc in a real environment.
+settings API, with the `instance` session of [Settings](#settings-instance-and-project). Write the
+whole list of servers with `PUT /api/instance/settings/smtp`, each with its `uuid`, and **send every SMTP password and every present
+DKIM key back empty to keep it**. An SMTP password sent back as `•••` is stored as the new password, and sending stops
+([Settings](#sending-settings-back)).
 
 ### References
 
@@ -1190,7 +1163,7 @@ and bounce provider (D89).
 2. **Send feedback to it.** In SES > Identities > your domain, open the Notifications tab and choose
    Edit under Feedback notifications. Set the Bounce and Complaint feedback to the topic, and tick
    "Include original email headers" under each so a bounce can be matched to the campaign (without
-   them it is matched by address). With a configuration
+   them it is matched by address, and only while the instance has had a single project that never started sending 1:1 mail). With a configuration
    set, add an event destination to the topic instead; to fill the deliverability statistics, give
    it every event type but Open and Click ([SES events and deliverability](#ses-events-and-deliverability)).
 
@@ -1254,8 +1227,8 @@ once; a repeated message is recorded once.
 
 **One topic for the whole account.** The topic, its subscription and the allowed ARNs belong to the
 instance, and every project's bounces arrive through them: do not create a topic per project. With
-one project that has never sent 1:1 mail, every notice goes to it, matched by its recipient address when its Message-ID names
-nothing. Once a project has sent its first 1:1 message, or the instance has served a second project, even if it was deleted since, the rules for
+one project that has never started sending 1:1 mail, every notice goes to it, matched by its recipient address when its Message-ID names
+nothing. Once a project has started its first 1:1 send, even one that failed, or the instance has served a second project, even if it was deleted since, the rules for
 several projects apply for good (deleting the only project and creating another counts too), so a late bounce of a deleted project's mail never acts on the
 subscriber of the same address in a project that is left. With several, a notice goes to the one
 project whose own sends, campaign deliveries or test sends the IDs in its Message-ID name. The Message-ID's domain
@@ -1327,11 +1300,19 @@ none.** Keep the order: the identity's own feedback goes off last, and only if y
    these domains in this region ([Sending with Amazon SES](#sending-with-amazon-ses), step 5). Mail sent without the
    header produces only the identity's bounce and complaint notifications. A campaign or a `POST /api/tx` request that brings its own
    `X-SES-CONFIGURATION-SET` header uses that set instead.
-6. **Check it**, through each of these servers: send to `success@simulator.amazonses.com`, `bounce@simulator.amazonses.com` and
-   `complaint@simulator.amazonses.com` with `POST /api/tx`. **None of these addresses may be a subscriber:** for a subscriber, Bounces stops adding rows at the
-   count set in the project's bounce actions, by default after one. Then `GET /api/deliverability/messages` must show `sent` and `delivered` for the first.
-   The other two also arrive through the identity's own feedback while that is on, so there a `bounced` or `complained` alone proves nothing. Look at **Bounces**: each of the two must have
-   **two rows**, one from each way. With only one row, leave step 7 out.
+6. **Check it**, through each of these servers. If the identity's own feedback reports to iglo.email too, first make sure that "Include original
+   email headers" is on for it. Then send to `success@simulator.amazonses.com`, `bounce@simulator.amazonses.com` and
+   `complaint@simulator.amazonses.com` with `POST /api/tx` and `"subscriber_mode": "external"`. That keeps the test apart from any subscriber with
+   that address, for whom Bounces stops adding rows at the count set in the project's bounce actions, by default after one.
+   - **Success:** find the message in `GET /api/deliverability/messages` and open `GET /api/deliverability/messages/<id>`. Its events must include
+     both `Send` and `Delivery`.
+   - **Bounce and complaint:** count the new rows that each message adds in **Bounces**. Give a second report a few minutes to arrive.
+
+     | What reports to iglo.email | Right result for each of the two |
+     |---|---|
+     | Only the configuration set | One new row. There is no identity feedback to turn off, so step 7 is not for you |
+     | The set and the identity's own feedback, with original headers | Two new rows. With only one, a report is missing: leave step 7 out |
+
    For another test use a new label, such as `bounce+2@simulator.amazonses.com`, because an address that bounced may be held back. If you can't
    tell which server a test went through, it doesn't count for that server.
 7. **Turn off the identity's own feedback notifications** (Identities > your domain > Notifications) only when all of this is true:
@@ -1339,8 +1320,8 @@ none.** Keep the order: the identity's own feedback goes off last, and only if y
    - No campaign and no program that calls `POST /api/tx` sets its own `X-SES-CONFIGURATION-SET` header.
    - Nothing outside iglo.email relies on these notifications.
 
-   **If you are not sure, leave them on.** SES then reports each bounce and complaint twice, as two SNS messages, and Bounces
-   counts it twice, which reaches a subscriber's bounce threshold sooner. But none is lost. The deliverability statistics count a
+   **If you are not sure, leave them on.** While both ways report here, SES sends each bounce and complaint twice, as two SNS messages. Bounces
+   counts both when each can be matched, as with original headers, which reaches a subscriber's bounce threshold sooner. But none is lost. The deliverability statistics count a
    message's bounce once either way.
 
 **What is counted.**
@@ -1598,7 +1579,7 @@ records of the MAIL FROM subdomain (`bounce.example.com`; that MX is not the one
 the configuration set, the `X-SES-CONFIGURATION-SET` header, the settings `bounce.ses_topic_arns`,
 `smtp` and `ses.*`, and any receipt rule you did not make.
 
-Two things do change once a project has sent its first 1:1 message:
+Two things do change once a project has started its first 1:1 send, even one that failed:
 
 - A bounce notice counts against a subscriber only when it names a message that iglo.email sent to
   that subscriber. It is never matched by address alone. Keep "Include original email headers" on
@@ -2970,7 +2951,7 @@ stays at its previous version, without a hold, and nothing is restored from the 
 
 ## Admin notifications
 
-Operators can receive notifications for campaign and import events by configuring `app.notify_emails` (a comma-separated list of email addresses on the General settings tab in the Admin UI, or an array of strings in `PUT /api/settings`). When configured, system notification emails are sent using listmonk's built-in templates from `app.from_email[0]`, with at most one notification per status change, sent after the change commits when:
+Operators can receive notifications for campaign and import events by configuring `app.notify_emails` (a comma-separated list of email addresses on the General settings tab in the Admin UI, or an array of strings in `PUT /api/settings/app.notify_emails`). When configured, system notification emails are sent using listmonk's built-in templates from `app.from_email[0]`, with at most one notification per status change, sent after the change commits when:
 - A campaign **finishes** (audience exhausted or zero recipients), is **cancelled** via the API, or **pauses automatically** upon reaching `app.max_send_errors`.
 - A subscriber CSV import **finishes** or **fails**.
 

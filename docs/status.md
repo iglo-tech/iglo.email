@@ -397,7 +397,7 @@ taskset -c 0 bun run e2e inbox- --repeat-each 10 -g "another sender's signature 
 
 ### Inbox follow-ups (B192)
 
-One of these loses mail: a message whose 60 s run out ends all others at its mail server, and what waited is never sent (under [Sending and showing mail](#inbox-follow-ups-b192), fixed by [B193](briefs/B193.md)). None of the others is known to. They come from the acceptance comments and reviews of #314 to #345.
+One of these loses mail: a message whose 60 s run out ends all others at its mail server, and what waited is never sent (under [Sending and showing mail](#inbox-follow-ups-b192), to be fixed by [B193](briefs/B193.md)). None of the others is known to. They come from the acceptance comments and reviews of #314 to #345.
 
 **Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check. Also not tried: a project hold that comes from restoring a backup, with late mail in the app, and the hour-long retry intervals in real time.
 

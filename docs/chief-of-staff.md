@@ -38,7 +38,7 @@ Tried on main at ffc97fd6, which is not the release commit: x64 and arm64 were e
 
 3. Compare both sums, x64 and arm64. **If one differs, stop** and find the reason. Nothing is public yet.
 4. On `agents-workhorse-01`, remove `src` from the work directory: the publisher refuses one that isn't empty and that it didn't mark.
-5. The draft run: `bun run release:publish --archive --notes <file> --dir "${work:?}"`, or without `--archive` when this machine can write to GHCR. **It pushes the tag**, and without `--archive` also the image `:<version>`.
+5. Go back to the clean checkout of the release commit: step 2 left the shell in `src`, which is gone now. Then the draft run: `bun run release:publish --archive --notes <file> --dir "${work:?}"`, or without `--archive` when this machine can write to GHCR. **It pushes the tag**, and without `--archive` also the image `:<version>`.
 6. Compare the sums of step 3 again, now with `release/SHA256SUMS` in the work directory. If one differs, stop: copy nothing to the registry and publish nothing.
 7. Only then the copy to the registry (with `--archive`, below), the checks of the draft, and `--publish`.
 
