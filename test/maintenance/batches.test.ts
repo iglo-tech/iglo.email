@@ -26,7 +26,6 @@ beforeEach(async () => {
     logs: createLogBuffer(f.clock),
     auth: f.owners.auth,
     clock: f.clock,
-    keepOpen: () => {},
     individualTracking: () => tracked,
   });
 });

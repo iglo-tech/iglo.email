@@ -656,9 +656,12 @@ export function createInboxApi(options: {
       const patient = () => options.idle(request, 0);
       const impatient = () => options.idle(request, IDLE_SECONDS);
       const held: Array<Room> = [];
-      /** The client may be silent only as long as anywhere else, except while it waits for room. */
+      /**
+       * The client may be silent only as long as anywhere else, except while it waits for room: the
+       * rest of a large body can't arrive then. A limit set once all of it has arrived would count
+       * the work that follows, so the last word is `patient`.
+       */
       const body = async (rules: BodyRules) => {
-        impatient();
         try {
           return await receive(
             request,
@@ -677,9 +680,6 @@ export function createInboxApi(options: {
           patient();
         }
       };
-      // It may wait for a renderer, for room or for a mail server, each for a limited time. A
-      // connection cut meanwhile would leave the user not knowing whether their mail went out.
-      patient();
       try {
         const response = await handler({
           request,
@@ -702,7 +702,6 @@ export function createInboxApi(options: {
         return response;
       } finally {
         held.forEach((room) => room.release());
-        impatient();
       }
     };
     options.router.route(

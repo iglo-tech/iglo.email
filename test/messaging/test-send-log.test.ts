@@ -49,7 +49,6 @@ async function open() {
     logs,
     auth: f.owners.auth,
     clock: f.clock,
-    keepOpen: () => {},
     individualTracking: () => false,
   });
   return f;

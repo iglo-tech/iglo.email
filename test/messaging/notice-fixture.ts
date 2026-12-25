@@ -93,7 +93,6 @@ export function wireNotices(
     logs,
     auth,
     clock,
-    keepOpen: () => {},
     individualTracking: () => false,
   });
   return {
