@@ -28,6 +28,10 @@ import { untilState } from "@/test/wait";
 
 setDefaultTimeout(60_000);
 
+/** Leaves an idle connection in fetch's pool, which `request` never does: it must not hold the stop. */
+const leaveIdle = async (port: number) =>
+  expect((await fetch(`http://${PRIMARY}:${port}/health`)).status).toBe(200);
+
 test("the HTTP stop waits at most 5 s of the instance clock for a request in flight, then cuts it", async () => {
   const clock = new TestClock();
   const f = await openLifecycle(clock);
@@ -38,6 +42,7 @@ test("the HTTP stop waits at most 5 s of the instance clock for a request in fli
       email: "held@main.example.test",
       name: "Held",
     });
+    await leaveIdle(f.port);
     await Bun.sleep(50);
     const startedAt = clock.now().getTime();
     let stopped = false;
@@ -100,6 +105,7 @@ const trickledShutdown = (
         body,
       });
       trickled.catch(() => {});
+      await leaveIdle(instance.port);
       await Bun.sleep(500);
       const startedAt = performance.now();
       // Without the bound this never exits on its own; the SIGKILL after 15 s would end it.
