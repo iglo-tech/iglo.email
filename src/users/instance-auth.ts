@@ -10,7 +10,7 @@ import { HttpError } from "@/server/response";
 import type { AdminAccountStore, AdminCredentials } from "@/users/account";
 import { cookie, defaultAuthPolicy, equal, PasswordWork } from "@/users/auth";
 import type { AuthPolicy } from "@/users/auth";
-import { hashPassword } from "@/users/password";
+import { hashPassword, verifyLogin } from "@/users/password";
 import { newSecret, verifyTOTP } from "@/users/totp";
 
 export const INSTANCE_SESSION = "instance_session";
@@ -120,25 +120,20 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
       current.count++;
     },
     checkOrigin,
-    /** A session, a TOTP challenge token, or null for anything else (no account included). */
+    /**
+     * A session, a TOTP challenge token, or null when the login is refused (no account included).
+     * `unreadable` is told of a stored hash that cannot be used. The server's own failure is thrown.
+     */
     async login(
       username: string,
       password: string,
+      unreadable?: (error: unknown) => void,
     ): Promise<(InstanceSession & { duration: number }) | { token: string } | null> {
       const current = account.get();
-      const candidate =
-        current && current.username === username && current.password.startsWith("$argon2id$")
-          ? current
-          : null;
-      let valid: boolean;
-      try {
-        valid = await work.run(() => Bun.password.verify(password, candidate?.password ?? dummy));
-      } catch (error) {
-        if (error instanceof HttpError) {
-          throw error;
-        }
-        return null;
-      }
+      const candidate = current && current.username === username ? current : null;
+      const valid = await work.run(() =>
+        verifyLogin(password, candidate?.password, dummy, unreadable),
+      );
       if (!valid || !candidate) {
         return null;
       }
