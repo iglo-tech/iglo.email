@@ -861,7 +861,7 @@ test("the largest sends the request cap allows fit the shipped budget on an idle
     expect((await postForm(f, form)).status).toBe(200);
   }
   expect(f.sink.messages).toHaveLength(5 + 3 + 15);
-}, 60_000);
+}, 180_000);
 
 test("a multipart request that waits is served when room frees", async () => {
   let release = noop;

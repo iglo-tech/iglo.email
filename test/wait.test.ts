@@ -96,17 +96,17 @@ test("a state that nothing brings about hangs, by name", async () => {
 });
 
 test("progress besides the clock starts the CPU time anew", async () => {
-  // Ten units of 200 ms of CPU time each are twice the limit.
+  // Ten units of 60 ms of CPU time each are twice the limit.
   let units = 0;
   await waitWall(
     () => {
       const from = process.cpuUsage();
-      while (process.cpuUsage(from).user + process.cpuUsage(from).system < 200_000) {
+      while (process.cpuUsage(from).user + process.cpuUsage(from).system < 60_000) {
         // Computes.
       }
       return ++units === 10;
     },
-    { label: "units", advance: () => {}, cpuMs: 1000, progress: () => units },
+    { label: "units", advance: () => {}, cpuMs: 300, progress: () => units },
   );
   expect(units).toBe(10);
 });

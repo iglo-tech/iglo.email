@@ -9,8 +9,9 @@ import { watchProgress } from "@/test/progress";
 import type { ProgressOptions } from "@/test/progress";
 
 /**
- * Idle time without progress. On a quiet host a hang is told after about 3 s, before the 5 s that
- * `bun test <path>` gives a test by default.
+ * Idle time without progress. On a quiet host a hang is told after about 4 s, and after about 6 s in a
+ * wait that steps a clock: there idle time counts only once a check has been open for this long. The
+ * 5 s that a bare `bun test <path>` gives a test by default can end the latter first, without its name.
  */
 const IDLE_MS = 3000;
 /**
