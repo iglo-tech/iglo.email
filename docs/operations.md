@@ -1007,8 +1007,8 @@ pages each step follows are listed under [References](#references); they were ch
 is not needed with SES Easy DKIM (step 1). SES already signs every message for the verified domain,
 so a key here only adds a second signature from the same domain. Do not set both. To sign here, add
 `dkim` to a server. The admin UI keeps it but does not show it, so this goes through the instance
-settings API, with the `instance` session of [Settings](#settings-instance-and-project). A masked
-password sent back unchanged is kept. The key script below is for anyone who needs it.
+settings API, with the `instance` session of [Settings](#settings-instance-and-project). **Send
+every secret back empty to keep it.** The settings API shows secrets as `•••`, and if you send that back, it is stored as the new password (or refused, for a DKIM key). The key script below is for anyone who needs it.
 
 The private key passes through two files. Keep them in a private directory, created under a
 restrictive umask before either exists, and removed even if a command fails. Run this in a
@@ -1072,7 +1072,8 @@ rate in force ([14-projects](design/14-projects.md) section 7, D155, D159, D161)
 who starts next; each project's queued mail and campaign progress stay in its own database.
 
 - **Order.** Transactional mail (receipts, password resets, opt-in mail, test sends) starts first
-  and never waits behind marketing work beyond about 2 seconds. Then marketing mail (marketing
+  and waits at most about 2 seconds for marketing work to start. With a slow mail server it can then still
+  [wait for a free connection](#messages-that-wait-too-long-for-a-connection), and fail. Then marketing mail (marketing
   sequence steps and marketing `POST /api/tx`), then campaigns. Within marketing, and within
   campaigns, projects take turns, so one project's large campaign does not hold back another's.
 - **Bounded loss.** Marketing and campaign work takes a message from its queue only for a start
@@ -1154,29 +1155,26 @@ and no admin page lists the readers. Signs of it:
 - stderr has the reader's number: `[main] error sending message in campaign News: subscriber 12: proven-not-accepted at local`.
   `ambiguous at …` is an `unknown` one, which may have been delivered.
 
-The database has them all. On the server, as the user that runs iglo.email, with the `sqlite3` tool (not part of iglo.email) and your own data directory, this lists the addresses
-that failed for campaign 7 of the project `main` and may still get its mail. It leaves out anyone who has unsubscribed or was blocklisted since:
+The database has them all. On the server, as the user that runs iglo.email, with the `sqlite3` tool (not part of iglo.email) and your own data directory,
+this shows who didn't get campaign 7 of the project `main` because its message ended as `failed`:
 
 ```sh
 sqlite3 -readonly /var/lib/iglo.email/projects/main/iglo-email.db "
 SELECT s.email FROM campaign_deliveries d
 JOIN subscribers s ON s.id = d.subscriber_id
-WHERE d.campaign_id = 7 AND d.status = 'failed' AND s.status = 'enabled'
-  AND EXISTS (SELECT 1 FROM campaign_lists c
-    JOIN subscriber_lists l ON l.list_id = c.list_id
-    WHERE c.campaign_id = d.campaign_id AND l.subscriber_id = s.id
-      AND l.status <> 'unsubscribed');"
+WHERE d.campaign_id = 7 AND d.status = 'failed';"
 ```
 
-`failed` also covers messages that the mail server refused or that could not be built; stderr tells them apart. To reach these readers
-after all, correct the cause first and send a new campaign to a list with only them. Don't include `unknown` ones: they may already have
-the message.
+`failed` also covers messages that the mail server refused or that could not be built; stderr tells them apart.
+
+**Use this list only to see what happened. Don't build a new list from it and send again.** The query doesn't check consent: someone on it may have
+unsubscribed since, or never have confirmed. For now there is no safe way to send the campaign to only these readers.
 
 Transactional and sequence mail that waits too long ends as `failed` too, but you find it on the project's **Send log** page (`/admin/sends`) with
 the status "failed". `POST /api/sends/<id>/resend` sends one again within 30 days.
 
-An email written in the inbox can end the same way. Its conversation says "Not sent", or "Maybe not sent" for an `unknown` one, which
-may have been delivered, and it comes to the Inbox as unread, so you see it also after closing the app. If only some recipients were
+An email written in the inbox can end the same way. The list of conversations says "Not sent", or "Maybe not sent" for an `unknown` one, which
+may have been delivered. Inside, [the message says what to do](#messages-and-what-to-do). The conversation comes to the Inbox as unread, so you see it also after closing the app. If only some recipients were
 refused, it says "Not sent to everyone". There is no push notification for these. For a message that only waited, the reason shown is "The mail server could not be reached.", although the server was only too slow.
 
 ## Amazon SES bounces
@@ -1197,8 +1195,8 @@ and bounce provider (D89).
    it every event type but Open and Click ([SES events and deliverability](#ses-events-and-deliverability)).
 
    **Another domain on the same topic.** This setting belongs to one identity, so a domain you add later needs it as
-   well, unless your SMTP server names a configuration set that reports bounces and complaints to your topic: that covers
-   every domain. **Look at the
+   well, unless **every** SMTP server that sends for it names a configuration set that reports bounces and complaints to your topic, and
+   nothing you send [brings its own](#ses-events-and-deliverability). **Look at the
    identity's Notifications tab first, and do not replace another app's topic.**
 
    - **It names no topic.** Look at the access policy of your topic. If the statement for `ses.amazonaws.com` has no
@@ -1256,8 +1254,8 @@ once; a repeated message is recorded once.
 
 **One topic for the whole account.** The topic, its subscription and the allowed ARNs belong to the
 instance, and every project's bounces arrive through them: do not create a topic per project. With
-one project, every notice goes to it, matched by its recipient address when its Message-ID names
-nothing. Once the instance has served a second project, even if it was deleted since, the rules for
+one project that has never sent 1:1 mail, every notice goes to it, matched by its recipient address when its Message-ID names
+nothing. Once a project has sent its first 1:1 message, or the instance has served a second project, even if it was deleted since, the rules for
 several projects apply for good (deleting the only project and creating another counts too), so a late bounce of a deleted project's mail never acts on the
 subscriber of the same address in a project that is left. With several, a notice goes to the one
 project whose own sends, campaign deliveries or test sends the IDs in its Message-ID name. The Message-ID's domain
@@ -1302,13 +1300,15 @@ Bounces and complaints are still recorded and acted on as in [Amazon SES bounces
 
 **What to set up in AWS** (one time, in the identity's region; this changes the AWS account, so the
 owner does it). **These steps are for an instance whose sending domains all report to iglo.email's own topic, or to
-none.** The set applies to all mail through the SMTP server, so step 5 is for each of those domains. A campaign with its own
-`X-SES-CONFIGURATION-SET` header uses that set instead: remove the header there first, or its bounces no longer arrive.
+none.** Keep the order: the identity's own feedback goes off last, and only if you are sure.
 
 1. **The topic and the endpoint** of [Amazon SES bounces](#amazon-ses-bounces), steps 1, 3 and 4.
    The same topic and subscription carry every event type; do not create a second one.
 2. **A configuration set** (SES > Configuration sets > Create set), for example `iglo-email`.
-3. **An event destination** on it (Event destinations > Add destination): destination type Amazon
+3. **Let the set publish to the topic.** Look at the topic's access policy. If the statement for `ses.amazonaws.com` has an
+   `AWS:SourceArn`, add the set to it, for example `arn:aws:ses:eu-west-1:123456789012:configuration-set/iglo-email`, and keep every
+   present value: the identities still need theirs. Without an `AWS:SourceArn`, change nothing.
+4. **An event destination** on the set (Event destinations > Add destination): destination type Amazon
    SNS, the topic of step 1, and the event types Sends, Deliveries, Hard bounces, Complaints,
    Rejects, Delivery delays, Rendering failures and Subscriptions. **Leave Opens and Clicks off**:
    they turn on SES's own link rewriting and pixel ([step 5 of Sending with Amazon SES](#sending-with-amazon-ses)),
@@ -1323,16 +1323,25 @@ none.** The set applies to all mail through the SMTP server, so step 5 is for ea
        "SnsDestination":{"TopicArn":"arn:aws:sns:eu-west-1:123456789012:ses-bounces"}}'
    ```
 
-4. **Send through it**: add `X-SES-CONFIGURATION-SET: iglo-email` to the SMTP server's custom
-   headers ([Sending with Amazon SES](#sending-with-amazon-ses), step 5). Mail sent without the
-   header produces only the identity's bounce and complaint notifications.
-5. **Turn off the identity's own feedback notifications** (Identities > your domain > Notifications)
-   once the event destination carries bounces and complaints. Otherwise SES sends each bounce and
-   complaint twice, as two SNS messages, and Bounces records it twice, which reaches a subscriber's
-   bounce threshold sooner. The deliverability statistics count a message's bounce once either way.
-6. **Check it**: send to `success@simulator.amazonses.com` and `bounce@simulator.amazonses.com`,
-   then `GET /api/deliverability/messages`: each message shows `sent`, then `delivered` or
-   `bounced`, and `GET /api/deliverability/ingestion` shows the time of the last event.
+5. **Send through it**: add `X-SES-CONFIGURATION-SET: iglo-email` to the custom headers of **every** SMTP server that sends for
+   these domains in this region ([Sending with Amazon SES](#sending-with-amazon-ses), step 5). Mail sent without the
+   header produces only the identity's bounce and complaint notifications. A campaign or a `POST /api/tx` request that brings its own
+   `X-SES-CONFIGURATION-SET` header uses that set instead.
+6. **Check it**, through each of these servers: send to `success@simulator.amazonses.com`, `bounce@simulator.amazonses.com` and
+   `complaint@simulator.amazonses.com` with `POST /api/tx`. **None of these addresses may be a subscriber:** for a subscriber, Bounces stops adding rows at the
+   count set in the project's bounce actions, by default after one. Then `GET /api/deliverability/messages` must show `sent` and `delivered` for the first.
+   The other two also arrive through the identity's own feedback while that is on, so there a `bounced` or `complained` alone proves nothing. Look at **Bounces**: each of the two must have
+   **two rows**, one from each way. With only one row, leave step 7 out.
+   For another test use a new label, such as `bounce+2@simulator.amazonses.com`, because an address that bounced may be held back. If you can't
+   tell which server a test went through, it doesn't count for that server.
+7. **Turn off the identity's own feedback notifications** (Identities > your domain > Notifications) only when all of this is true:
+   - Step 6 passed through every SMTP server that sends for this identity in this region, and each has the header.
+   - No campaign and no program that calls `POST /api/tx` sets its own `X-SES-CONFIGURATION-SET` header.
+   - Nothing outside iglo.email relies on these notifications.
+
+   **If you are not sure, leave them on.** SES then reports each bounce and complaint twice, as two SNS messages, and Bounces
+   counts it twice, which reaches a subscriber's bounce threshold sooner. But none is lost. The deliverability statistics count a
+   message's bounce once either way.
 
 **What is counted.**
 
@@ -1728,8 +1737,9 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
    - One address belongs to one project only. A mailbox's address cannot be changed later: add a new
      mailbox instead.
    - **Deleting a mailbox deletes all its conversations for good**, also those of its other addresses.
-   - When an address goes to another mailbox or project, mail that still waits for it is not handed over by itself: it
-     waits for [your decision](#10-every-day). An address that nobody had before gets its waiting mail by itself.
+   - When an address goes to another mailbox or project, mail that still waits for it waits for [your decision](#10-every-day), with
+     **[one exception](#mail-for-an-address-that-changed-hands)** that you should know before you move one. An address that nobody had before
+     usually gets its waiting mail by itself.
 
 ### 5. AWS: subscription and receipt rule
 
@@ -1911,7 +1921,8 @@ At Google Workspace, do what [step 8](#8-import-from-gmail) says instead of poin
    - It only reads. Nothing changes in the old account.
    - Sent mail stays sent mail. Read and starred marks are kept. The old inbox goes to the inbox and every
      other folder to Archive.
-   - **Trash and spam are never imported.** The command lists the folders it skipped. Move a message you want
+   - **Trash and spam are not imported.** iglo.email recognises them by the server's mark or by a common name, so a folder with another name
+     can come in. The command lists the folders it skipped. Move a message you want
      to keep to another folder in the old account, then import again.
    - Drafts are skipped too. With `--include drafts` they come in as **received** mail in Archive, not as
      drafts you can send.
@@ -1933,7 +1944,7 @@ At Google Workspace, do what [step 8](#8-import-from-gmail) says instead of poin
    anything else failed, see [An import that stopped](#messages-and-what-to-do). Then open a few old messages here,
    one with an attachment.
 
-**You can repeat an import at any time.** It continues where the last one ended and adds nothing twice, also
+**You can repeat an import at any time.** It continues where the last one ended and adds nothing twice, as a rule also
 when a message already arrived here through SES. Use the same `--host`, `--port`, `--user` and `--mailbox`
 each time. Two things to know:
 
@@ -2086,14 +2097,23 @@ warnings appear only when something needs you. You act on both in the app, under
   If the page offers **Try again** but not **Add this address**, the address changed hands after the message arrived,
   for example from one project to another. The page gives this reason too. The same happens when a notice was lost and you added the mailbox after the
   message arrived, or when a notice has no usable arrival time and the address, or a
-  catch-all for its domain, ever changed hands. iglo.email does not guess who may read it, so such a message always waits for you, also when a
-  mailbox takes the address. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
+  catch-all for its domain, ever changed hands. Such a message waits for you, also when a
+  mailbox takes the address, with the one exception below. Look at the recipients, check under **Settings > Mailboxes** that the right mailbox has
   the address, or add it there. Then press **Try again**. A late message whose address changed hands has the same button.
   If the attempt fails, it needs your decision again.
 
   **Delete** removes a message for good, from S3 too. What you leave there is deleted by the 60-day lifecycle rule.
 
+**Each of the two lists shows only the newest 100 messages** and doesn't say so. Older ones appear as you settle newer ones.
+
 A third line, "… delivered originals kept in S3.", is only a count. It needs nothing from you.
+
+<a id="mail-for-an-address-that-changed-hands"></a>**Mail for an address that changed hands: the one exception.** If SES's notice about a message never arrived, iglo.email knows only when the
+message was written to S3. SES can write it up to 36 hours after it received it. If the address moved in between, **the new owner gets the message
+without review**, and iglo.email can't tell you that it happened. A notice that comes later doesn't undo it.
+
+- If a new owner must never see mail meant for the old one, don't move the address. Give the new owner another one.
+- `PublishFailure` in CloudWatch around the time of a move (below) is a sign that SES may have stored mail late.
 
 **When a notice is lost.** At start, after a change of the inbox settings and every 5 minutes, iglo.email looks
 in the bucket for messages older than 70 minutes that it does not know. So after a long outage mail comes
@@ -2248,15 +2268,19 @@ object's name in the bucket:
 | `Could not save an SES inbound notice.` | Check disk space. SNS tries again, and the message is still in S3 |
 | `A push service refused a notification for device …` | On that device, turn notifications off and on again |
 
-**A message without a valid header** can be put right by hand:
+**A message without a valid header** can be put right by hand. The corrected copy is a **new** message for iglo.email: it knows neither when the
+original arrived nor whom SES received it for, so it can't notice that an address changed hands since.
 
 1. Download the object, and correct the copy so that it starts with a header line such as `From: …`.
-2. In the S3 console, upload it under `inbound/` with a **new** name of only ASCII letters, digits, `-` and `_`, at
+2. **Before you upload it, check who will get it.** Look up every address in its To and Cc lines, and any other it was meant for, under **Settings > Mailboxes**, also
+   the catch-all of the domain. **If one of them changed hands since the message arrived, don't upload it:** the new owner would get it without
+   review. Keep the file and give it to the right person another way.
+3. In the S3 console, upload it under `inbound/` with a **new** name of only ASCII letters, digits, `-` and `_`, at
    most 256 characters, for example `inbound/recovered-20261223-1`. **No file extension:** iglo.email ignores
    `corrected.eml` without a warning. It also ignores a name that it already knows.
-3. Wait about 75 minutes and find the message in the app. If it waits under **Settings > Undelivered mail**, deliver it
+4. Wait about 75 minutes and find the message in the app. If it waits under **Settings > Undelivered mail**, deliver it
    from there.
-4. Only when you have opened it there, press **Delete original from S3** on the warning.
+5. Only when you have opened it there, press **Delete original from S3** on the warning.
 
 **Nothing arrives.** Check in this order:
 
@@ -2351,8 +2375,9 @@ needs. No role but the built-in Super Admin has these permissions until you add 
 | `inbox:manage` | Changing a mailbox's name and signature, deleting mailboxes and conversations for good, imports |
 
 A token sees private correspondence, so treat it like a password. No project token can add a mailbox or
-change which addresses receive mail, because it could take over another project's address. Only the
-instance admin does that, in the app. The instance settings refuse API tokens too.
+add or change an address, because it could take over another project's address. Only the
+instance admin does that, in the app. **Deleting a mailbox does change where later mail goes:** a token with `inbox:manage` can do it, and mail to its
+addresses then goes to the catch-all of the domain, which can belong to another project, or waits for you. The instance settings refuse API tokens too.
 
 ### AWS and provider references
 
