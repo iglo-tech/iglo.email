@@ -134,13 +134,13 @@ For development, install Bun 1.4 or newer, then run the local checks:
 ```sh
 bun install --frozen-lockfile
 bun run assets:build
-bun test test/jsx test/ui
+bun run test test/jsx test/ui
 bun run ui:verify
 bun run format:check
 bun run lint
 bun run typecheck
 bun run check
-bun test test/server test/contract
+bun run test test/server test/contract
 bun run contract:normal
 bun run contract:fixture
 ```

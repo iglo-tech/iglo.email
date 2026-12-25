@@ -7,7 +7,12 @@
 // It also turns on the test-only password hashing seam (D205, src/users/password.ts): in-process
 // code hashes with Argon2id m=1024,t=1 instead of the production m=65536,t=2. The compiled
 // executable ignores the flag; test/users/password-cost.test.ts checks both.
+//
+// And it sets the last-resort time limit of every test that sets none (scripts/test.ts).
+import { setDefaultTimeout } from "bun:test";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 import { ensureProductionBuild } from "@/test/production-build";
 
 process.env.IGLO_TEST_FAST_PASSWORD_HASH = "1";
+setDefaultTimeout(TEST_TIMEOUT_MS);
 await ensureProductionBuild();

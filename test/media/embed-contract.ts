@@ -12,6 +12,7 @@ import { provisionApiUser, withProduction } from "@/test/contract/owned";
 import { imagePng } from "@/test/media/images";
 import { untilState } from "@/test/wait";
 import { settingsRouter } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const repository = resolve(import.meta.dir, "../..");
 const fixtures = await readFile(resolve(repository, "test/users/fixtures.md"), "utf-8");
@@ -112,7 +113,7 @@ const executable = resolve(repository, "dist/iglo.email");
 try {
   await withProduction(
     executable,
-    AbortSignal.timeout(120_000),
+    AbortSignal.timeout(TEST_TIMEOUT_MS),
     async (origin) => {
       const credentials = await provisionApiUser(origin, admin);
       const authorization = `Basic ${btoa(`${credentials.user}:${credentials.token}`)}`;
@@ -264,7 +265,6 @@ try {
       process.stdout.write("PASS data-embed and attachment compiled contract\n");
     },
     admin,
-    120_000,
   );
 } finally {
   await sink.close();

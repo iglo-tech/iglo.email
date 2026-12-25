@@ -4,7 +4,7 @@
 // instance's stop runs on the test clock past the 5 s close deadlines (the project sender's and the
 // emailer's). The held message is unknown and never resent; the waiting one stays queued and is sent
 // once after a reopen. Before B141a the sender's deadline, which fires first, made it unknown too. Through POST /api/tx, the send log and the SMTP sink.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,8 +17,6 @@ import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(60_000);
 
 const HOST = "127.0.0.1";
 const HELD = "held@example.test";

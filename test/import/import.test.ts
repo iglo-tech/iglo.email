@@ -1,14 +1,6 @@
 // M1.9 behavior through HTTP on a real server process: CSV corners, limits, and what a stop, a
 // shutdown or a crash leaves. The corpus shared with upstream is in test/contract/import.ts.
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  setDefaultTimeout,
-  test,
-} from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,11 +9,6 @@ import { childCpuMs } from "@/test/cpu-time";
 import { cpuProgress, portZeroRootUrl, readyOnPortZero } from "@/test/serve-port";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
-
-// A stall fails by name before this timeout, not after a single-file run's 5 s default. A file-level
-// setDefaultTimeout overrides `bun run test`'s --timeout too, so this file gets 180 s there as well
-// (B118e).
-setDefaultTimeout(180_000);
 
 /**
  * The server's CPU time until the first rows count. It checks the whole file before it stores a row,

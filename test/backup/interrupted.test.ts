@@ -1,6 +1,6 @@
 // A `backup` killed midway through a large snapshot: nothing that looks complete is left. Its own
 // file so that the slow cases run in a parallel worker beside the rest of test/backup/backup.test.ts.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { commandLines } from "@/test/host-processes";
@@ -15,7 +15,6 @@ import {
 import type { Server } from "@/test/backup/fixture";
 import { untilState } from "@/test/wait";
 
-setDefaultTimeout(60_000);
 const PARTIAL = ".iglo-email-backup-partial-";
 let executable = "";
 let build = "";
@@ -27,7 +26,7 @@ let server: Server | undefined;
 beforeAll(async () => {
   build = temporaryDirectory();
   executable = await buildExecutable(build);
-}, 120_000);
+});
 // The 300k rows are seeded once, in a data directory that is stopped cleanly. Each case copies it
 // into its own base directory, so every case still owns its data and kills its backup midway.
 beforeAll(async () => {
@@ -37,7 +36,7 @@ beforeAll(async () => {
   mkdirSync(join(template, "projects", "main", "uploads"), { recursive: true });
   await (await startServer(executable, template)).stop();
   seedSubscribers(template, 300_000);
-}, 120_000);
+});
 afterAll(() => {
   removeDirectory(build);
   removeDirectory(seeded);

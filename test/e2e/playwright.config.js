@@ -1,7 +1,6 @@
 // Adapted from listmonk tests/playwright.config.js at 6fcd95f. test/e2e/run.ts starts the servers
 // and supplies their addresses. Spec files end in .e2e.js because `bun test` claims .spec.js.
 import { defineConfig, devices } from "@playwright/test";
-import { LAST_RESORT_MS } from "../progress.ts";
 
 export default defineConfig({
   testDir: "./specs",
@@ -12,7 +11,7 @@ export default defineConfig({
   forbidOnly: true,
   retries: 0,
   // Neither decides a test: test/e2e/watch.js ends one that hangs or spins. This is the last resort.
-  timeout: LAST_RESORT_MS,
+  timeout: 3_600_000,
   expect: { timeout: 0 },
   reporter: [["list"], [new URL("pending.js", import.meta.url).pathname]],
   use: {

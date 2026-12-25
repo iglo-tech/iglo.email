@@ -1,7 +1,7 @@
 // B150c (15-external-sources section 6, D172): sequences on a project's source, observed through the
 // sequences and enrollments APIs, the scheduler loop with an injected clock, the SMTP sink and the
 // real PocketBase 0.40.5 binary.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { must } from "@/invariant";
 import type { ExternalSource } from "@/sources/source";
 import { adapter, enableBatch } from "@/test/conditions/source-fixture";
@@ -11,8 +11,6 @@ import { day, hour, schedulerFixture } from "@/test/scheduler/fixture";
 import type { SchedulerFixture } from "@/test/scheduler/fixture";
 import { startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
-
-setDefaultTimeout(120_000);
 
 let pb: PocketBase;
 beforeAll(async () => {

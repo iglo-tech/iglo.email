@@ -5,12 +5,13 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { startSpikeFixture } from "@/test/perf/sqlite-write-load/fixture";
 import { readJson } from "@/test/read-body";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 async function request(origin: string, input: unknown) {
   const response = await fetch(`${origin}/synthetic/write-load`, {
     method: "POST",
     body: JSON.stringify(input),
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
   return {
     status: response.status,

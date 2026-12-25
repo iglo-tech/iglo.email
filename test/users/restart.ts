@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { resolve } from "node:path";
 import { withProduction } from "@/test/contract/owned";
 import { readJson } from "@/test/read-body";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const admin = { user: "restart-admin", password: "restart-synthetic-password" };
 const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -29,7 +30,7 @@ function cookie(response: Response, name: string) {
 }
 await withProduction(
   resolve(import.meta.dir, "../../dist/iglo.email"),
-  AbortSignal.timeout(60_000),
+  AbortSignal.timeout(TEST_TIMEOUT_MS),
   async (origin, _signal, restart) => {
     const notices = [
       "qrcode@1.5.4",

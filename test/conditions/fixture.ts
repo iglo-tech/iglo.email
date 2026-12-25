@@ -9,6 +9,7 @@ import { productionMigrations, runMigrations } from "@/db/migrations";
 import { createQueryRunner, openReadOnly } from "@/subscribers/query-runner";
 import { TestClock } from "@/test/server/fixture";
 import { asBody } from "@/test/read-body";
+import { NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 
 export interface ModelEvent {
   name: string;
@@ -33,7 +34,7 @@ export async function conditionsFixture(
   const readonly = openReadOnly(db.filename);
   const runner = createQueryRunner({
     path: db.filename,
-    timeoutMs: options.timeoutMs ?? 5000,
+    timeoutMs: options.timeoutMs ?? NO_TIME_LIMIT_MS,
     concurrency: 2,
     ...(options.memoryBytes ? { memoryBytes: options.memoryBytes } : {}),
   });

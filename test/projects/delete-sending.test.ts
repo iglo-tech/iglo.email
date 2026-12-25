@@ -4,7 +4,7 @@
 // the final snapshot as the record. In process on a test clock, so the send rate and the deadline
 // move only when the test advances it; another project keeps sending through the same pools.
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,8 +19,6 @@ import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(60_000);
 
 const PRIMARY = "127.0.0.1";
 const GONE = "gone.example.test";

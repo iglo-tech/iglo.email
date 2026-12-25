@@ -3,6 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readJson } from "@/test/read-body";
+import { firstOutput, stopChild } from "@/test/serve-port";
+import { idleFetch } from "@/test/idle-fetch";
 
 test("compiled fixture embeds migration and named SQL outside the checkout with empty PATH", async () => {
   const directory = await mkdtemp(join(tmpdir(), "iglo-embedded-db-"));
@@ -24,20 +26,11 @@ test("compiled fixture embeds migration and named SQL outside the checkout with 
       stderr: "pipe",
     });
     child = started;
-    const reader = started.stdout.getReader();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const chunk = await Promise.race([
-      reader.read(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Fixture readiness timeout")), 5000);
-      }),
-    ]).finally(() => clearTimeout(timer));
-    const origin = new TextDecoder().decode(chunk.value).trim();
+    const origin = await firstOutput(started);
     async function request(input: unknown) {
-      const response = await fetch(origin, {
+      const response = await idleFetch(3000)(origin, {
         method: "POST",
         body: JSON.stringify(input),
-        signal: AbortSignal.timeout(3000),
       });
       return { status: response.status, ...(await readJson<{ result?: any }>(response)) };
     }
@@ -49,17 +42,10 @@ test("compiled fixture embeds migration and named SQL outside the checkout with 
     expect((await request({ action: "named", literal: true })).result.literal.value).toBe(
       "; -- name: not-a-header",
     );
-    reader.releaseLock();
   } finally {
-    if (child && child.exitCode === null) {
-      child.kill("SIGTERM");
-      const timer = setTimeout(() => child?.kill("SIGKILL"), 3000);
-      try {
-        await child.exited;
-      } finally {
-        clearTimeout(timer);
-      }
+    if (child) {
+      await stopChild(child);
     }
     await rm(directory, { recursive: true, force: true });
   }
-}, 30_000);
+});

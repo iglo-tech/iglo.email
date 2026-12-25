@@ -2,7 +2,7 @@
 import { fixturePageSite } from "@/test/public/site";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createApp } from "@/app";
 import { createCampaignListReferences } from "@/campaigns/list-references";
 import { openDatabase } from "@/db/connection";
@@ -24,8 +24,16 @@ import { createAuthentication, defaultAuthPolicy } from "@/users/auth";
 import { bootstrapAdmin } from "@/users/bootstrap";
 import { registerUserRoutes } from "@/users/routes";
 import { createUserStore } from "@/users/store";
+import { NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 const history = () => [];
+
+/** The runner's own child, for a query that ends only when it is killed. */
+export const boundQueryChild = endsWithParent(
+  process.execPath,
+  resolve(import.meta.dir, "../../src/subscribers/query-child.ts"),
+);
 
 export const admin = { user: "fixture-admin", password: "fixture-admin-password" };
 
@@ -63,7 +71,7 @@ export async function queryFixture(
     readonly = openReadOnly(db.filename),
     runner = createQueryRunner({
       path: db.filename,
-      timeoutMs: options.timeoutMs ?? 10_000,
+      timeoutMs: options.timeoutMs ?? NO_TIME_LIMIT_MS,
       concurrency: 2,
       ...(options.admissionMs === undefined ? {} : { admissionMs: options.admissionMs }),
       ...(options.command === undefined ? {} : { command: options.command }),

@@ -3,7 +3,7 @@
 // placed in the data directory before the start, as a restore leaves it; everything after goes
 // through HTTP: `/health`'s hold header, the SMTP test's answer and the loopback sink.
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { createRealClock } from "@/clock";
 import { openInstanceDatabase } from "@/projects/instance";
@@ -12,8 +12,6 @@ import { PRIMARY, createProject, openLifecycle } from "@/test/projects/lifecycle
 import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
 import { request } from "@/test/projects/fixture";
 import { startSink } from "@/test/tx/sink";
-
-setDefaultTimeout(60_000);
 
 const SINCE = "2026-11-20T00:00:00.000Z";
 

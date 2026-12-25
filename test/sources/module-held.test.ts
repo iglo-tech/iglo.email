@@ -10,7 +10,7 @@
 // And the scheduler's claim hold (D188, `claim-due ?4`) on its own, without the decide-time release
 // guard: more held external enrollments than one claim batch, all due before a pushed enrollment,
 // do not keep the pushed one from running within the pass.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import { createPocketBaseSource } from "@/sources/pocketbase";
 import type { ExternalSource } from "@/sources/source";
@@ -25,8 +25,7 @@ import type { PocketBase, PocketBaseRecord } from "@/test/sources/pocketbase";
 import { openGuard } from "@/test/sources/stream-fixture";
 import { startCutProxy } from "@/test/sources/stream-proxy";
 import { startSink } from "@/test/tx/sink";
-
-setDefaultTimeout(120_000);
+import { untilState } from "@/test/wait";
 
 let pb: PocketBase;
 let sink: Awaited<ReturnType<typeof startSink>>;
@@ -46,22 +45,22 @@ interface Answer {
 const emailOf = (user: PocketBaseRecord) => asBody<string>(user.email);
 const mailTo = (address: string) => sink.messages.filter((m) => m.to.includes(address)).length;
 
-/** Polls (real time) until `check` holds, running `step` (a clock advance) between tries. */
-async function eventually(
+/** Polls until `check` holds, running `step` (a clock advance) between tries. */
+const eventually = (
   check: () => Promise<boolean> | boolean,
   what: string,
   step: () => void = () => {},
-  ms = 30_000,
-) {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    step();
-    await Bun.sleep(20);
-  }
-}
+) =>
+  untilState(
+    async () => {
+      if (await check()) {
+        return true;
+      }
+      step();
+      return false;
+    },
+    { label: what, progress: () => String(sink.messages.length), stallMs: 30_000, intervalMs: 20 },
+  );
 
 interface Held {
   f: LifecycleFixture;

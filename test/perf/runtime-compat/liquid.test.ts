@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { startLiquidFixture } from "@/test/perf/runtime-compat/liquid-http";
 import { readJson } from "@/test/read-body";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 async function withRenderer(run: (origin: string) => Promise<void>) {
   const fixture = startLiquidFixture();
@@ -16,7 +17,7 @@ async function render(origin: string, input: unknown) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
   return {
     status: response.status,

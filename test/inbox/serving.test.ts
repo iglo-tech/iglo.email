@@ -1,6 +1,6 @@
 // B192f: `/inbox/` from the instance (docs/design/16-inbox.md, section 8): who gets the app, who is
 // sent elsewhere, and the compressed files.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { must } from "@/invariant";
 import { takesGzip } from "@/server/assets";
 import { instanceLogin } from "@/test/projects/admin-fixture";
@@ -9,7 +9,6 @@ import { createProject, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { OTHER, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
 
-setDefaultTimeout(60_000);
 let f: Wired;
 beforeAll(async () => {
   f = await wired();

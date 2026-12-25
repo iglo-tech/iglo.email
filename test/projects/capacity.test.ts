@@ -3,7 +3,7 @@
 // stand-in for SES v2 GetAccount. History and campaigns are seeded into each project's database;
 // every expected number below is worked out by hand from section 7's rules.
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,8 +18,6 @@ import { asBody } from "@/test/read-body";
 import { buildDocument } from "@/openapi/document";
 import { validate } from "@/test/openapi/schema";
 import type { Document } from "@/test/openapi/schema";
-
-setDefaultTimeout(30_000);
 
 const PRIMARY = "127.0.0.1";
 const A = "alpha.example.test";

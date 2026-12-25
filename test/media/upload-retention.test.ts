@@ -98,4 +98,4 @@ test("uploads over HTTP leave no bytes reachable after a forced collection", asy
   if (base.memfd !== null && held.memfd !== null) {
     expect(held.memfd - base.memfd).toBeLessThan(RETAINED_LIMIT);
   }
-}, 30_000);
+});

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { copyFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
@@ -13,12 +13,10 @@ import {
   unrouted,
   shuffle,
 } from "@/test/intake/fixture";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { createProject, deleteProject } from "@/test/projects/lifecycle-fixture";
 import { readJson } from "@/test/read-body";
 
 // What hangs or spins is ended by the fixture's watch.
-setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 const kept = "/api/instance/inbox/kept";

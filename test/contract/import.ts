@@ -9,6 +9,7 @@ import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { startReceiver } from "@/test/webhooks/receiver";
 import { routedFetch } from "@/test/contract/settings-split";
+import { idleFetch } from "@/test/idle-fetch";
 
 const IDLE = { name: "", total: 0, imported: 0, status: "none" };
 
@@ -73,14 +74,13 @@ export async function runImportContract(target: {
     headers: Record<string, string> = { authorization },
   ) => {
     const form = body instanceof FormData;
-    const response = await routedFetch(target)(`${target.baseUrl}${path}`, {
+    const response = await idleFetch(60_000, routedFetch(target))(`${target.baseUrl}${path}`, {
       method,
       headers: {
         ...headers,
         ...(body === undefined || form ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(60_000),
     });
     const text = await response.text();
     let parsed: any = null;

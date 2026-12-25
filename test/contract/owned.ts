@@ -7,6 +7,7 @@ import { listensOn, restartOnPort, startOnFreePort, stderrDrained } from "@/test
 import { asBody } from "@/test/read-body";
 import { untilProgress, watchProgress } from "@/test/progress";
 import type { ProgressOptions } from "@/test/progress";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 /** Watches this server alone: what else its test runs at the same time says nothing about it. */
 const only = ({ pid }: GroupChild) => ({
@@ -45,13 +46,14 @@ export async function stop(child: GroupChild, closed: Promise<number>, limits: L
 const stopBudgetMs = 9000;
 
 /**
- * The lifetime of a `withProduction` call inside a bun test (`bun run test` gives each test 30 s).
+ * The lifetime of a `withProduction` call inside a bun test, which has `TEST_TIMEOUT_MS`
+ * (scripts/test.ts).
  * It ends before the test's own deadline, counted from `testStart` (the test body's `Date.now()`),
  * less the stop budget, so a child that outlives its run is stopped by that run and not after bun
  * has timed the test out. Its late abort would surface as an error that no test owns (B118c item 1).
  */
-export function lifetimeWithinTest(testStart: number, testTimeoutMs = 30_000): number {
-  return Math.max(1, testStart + testTimeoutMs - stopBudgetMs - Date.now());
+export function lifetimeWithinTest(testStart: number): number {
+  return Math.max(1, testStart + TEST_TIMEOUT_MS - stopBudgetMs - Date.now());
 }
 
 /**
@@ -116,7 +118,7 @@ export async function withProduction<T>(
   admin?: { user: string; password: string },
   // The lifetime of the run, `Infinity` for a caller that ends it itself. A bun test passes
   // `lifetimeWithinTest`; scripts keep the default.
-  timeoutMs = 30_000,
+  timeoutMs = TEST_TIMEOUT_MS,
   environment: Record<string, string> = {},
 ): Promise<T> {
   const directory = await mkdtemp(join(tmpdir(), "iglo-contract-production-"));

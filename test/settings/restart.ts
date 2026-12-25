@@ -4,6 +4,7 @@
 import { resolve } from "node:path";
 import { provisionApiUser, withProduction } from "@/test/contract/owned";
 import { settingsRouter } from "@/test/contract/settings-split";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const admin = { user: "empty-values-admin", password: "empty-values-synthetic-password" };
 function check(value: unknown, name: string): asserts value {
@@ -14,7 +15,7 @@ function check(value: unknown, name: string): asserts value {
 }
 await withProduction(
   resolve(process.argv[2] ?? "dist/iglo.email"),
-  AbortSignal.timeout(90_000),
+  AbortSignal.timeout(TEST_TIMEOUT_MS),
   async (origin, _signal, restart) => {
     const credential = await provisionApiUser(origin, admin);
     const headers = {

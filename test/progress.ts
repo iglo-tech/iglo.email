@@ -40,8 +40,6 @@ export interface ProgressOptions {
   describe?: () => string;
 }
 
-/** For a test whose waits all go through this file: far beyond what a slow host needs. */
-export const LAST_RESORT_MS = 3_600_000;
 const GONE = new Set(["ENOENT", "ESRCH"]);
 
 /** What `read` gives, or `gone` when the process has ended, which can also happen while reading. */

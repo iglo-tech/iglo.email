@@ -1,15 +1,14 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stop, untilHealthy } from "@/test/contract/owned";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
 import { captureOutput } from "@/test/serve-port";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 // Every wait here ends by itself, and on a small part of a CPU each takes long.
-setDefaultTimeout(LAST_RESORT_MS);
 
 const SERVE = (answer: string) => `
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => ${answer} });
@@ -24,7 +23,8 @@ async function withServer<T>(
   const directory = mkdtempSync(join(tmpdir(), "iglo-readiness-"));
   const script = join(directory, "server.ts");
   writeFileSync(script, source);
-  const child = spawnGroup(process.execPath, [script], {
+  const [command, ...args] = endsWithParent(process.execPath, script);
+  const child = spawnGroup(command, args, {
     cwd: directory,
     env: {},
     stdio: ["ignore", "pipe", "ignore"],
@@ -79,7 +79,9 @@ test("a server whose answers keep changing is given up", async () => {
 
 /** Four processes of this test that compute all the while `work` runs. */
 async function besideBusyOnes<T>(work: () => Promise<T>): Promise<T> {
-  const busy = Array.from({ length: 4 }, () => Bun.spawn(["sh", "-c", "while :; do :; done"]));
+  const busy = Array.from({ length: 4 }, () =>
+    Bun.spawn(endsWithParent("sh", "-c", "while :; do :; done")),
+  );
   try {
     return await work();
   } finally {

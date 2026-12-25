@@ -3,7 +3,7 @@
 // and idle closes, resets, refused connects, topic split and re-subscribe, the retry queue,
 // restart and a new source. The one transport fault the binary cannot produce on demand, a
 // connection reset, comes from `stream-proxy.ts`, which forwards bytes unchanged.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { openDatabase } from "@/db/connection";
 import { createPocketBaseSource } from "@/sources/pocketbase";
@@ -17,8 +17,6 @@ import { openGuard, startStream } from "@/test/sources/stream-fixture";
 import type { StreamFixture } from "@/test/sources/stream-fixture";
 import { startCutProxy } from "@/test/sources/stream-proxy";
 import type { CutProxy } from "@/test/sources/stream-proxy";
-
-setDefaultTimeout(60_000);
 
 let pb: PocketBase;
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -232,7 +230,7 @@ test("a reset mid-catch-up: the catch-up starts over, none lost, none twice, no 
   for (let i = 0; i < 23; i++) {
     meanwhile.push((await pb.event(user.id, name)).id);
   }
-  await s.until(() => s.eventIds().length === 24, "every event", 40_000);
+  await s.until(() => s.eventIds().length === 24, "every event");
   await s.live();
   expect(pages).toBeGreaterThan(3);
   expect(sorted(s.eventIds())).toEqual(sorted([first.id, ...meanwhile]));
@@ -298,9 +296,9 @@ test("15 minutes of refused connects write one attention line; connecting again 
   cut.cutWhen(() => true);
   const s = stream({ config: eventsOnly(cut.url), names: () => [name] });
   const minutes = () => (s.clock.now().getTime() - Date.parse("2026-01-02T03:04:05Z")) / 60_000;
-  await s.until(() => minutes() >= 14, "14 minutes of failed connects", 30_000, 10_000);
+  await s.until(() => minutes() >= 14, "14 minutes of failed connects", 10_000);
   expect(s.attention).toEqual([]);
-  await s.until(() => minutes() >= 30, "30 minutes of failed connects", 30_000, 10_000);
+  await s.until(() => minutes() >= 30, "30 minutes of failed connects", 10_000);
   expect(s.attention).toHaveLength(1);
   expect(linesOf(s, CANNOT_CONNECT)).toHaveLength(1);
   cut.cutWhen(undefined);
@@ -341,7 +339,7 @@ test("a catch-up refused after a subscription writes one line until the stream g
   await pb.renameField(events.name, "name", "label");
   const s = stream({ config: events.settings, names: () => [unique("field")] });
   const start = s.clock.now().getTime();
-  await s.until(() => minutesSince(s, start) >= 25, "25 minutes of refusals", 30_000, 60_000);
+  await s.until(() => minutesSince(s, start) >= 25, "25 minutes of refusals", 60_000);
   expect(s.requests.filter((line) => line.startsWith("POST /api/realtime")).length).toBeGreaterThan(
     4,
   );
@@ -349,13 +347,13 @@ test("a catch-up refused after a subscription writes one line until the stream g
   expect(linesOf(s, REFUSED)).toHaveLength(1);
   // Fixed: the stream gets live, and its warnings start over.
   await pb.renameField(events.name, "label", "name");
-  await s.until(() => s.stream.state().state === "live", "live once fixed", 30_000, 60_000);
+  await s.until(() => s.stream.state().state === "live", "live once fixed", 60_000);
   // A later failure (the field goes again; the 30-minute close reconnects) writes one line again.
   await pb.renameField(events.name, "name", "label");
   await s.advance(30 * 60_000);
-  await s.until(() => s.attention.length === 2, "the second refusal", 30_000, 60_000);
+  await s.until(() => s.attention.length === 2, "the second refusal", 60_000);
   const again = s.clock.now().getTime();
-  await s.until(() => minutesSince(s, again) >= 25, "25 more minutes", 30_000, 60_000);
+  await s.until(() => minutesSince(s, again) >= 25, "25 more minutes", 60_000);
   expect(s.attention).toHaveLength(2);
   expect(linesOf(s, REFUSED)).toHaveLength(2);
 });
@@ -379,7 +377,7 @@ test("a record lacking a configured field refuses the stream: nothing consumed, 
   }
   await s.until(() => s.attention.length === 1, "the refusal");
   const start = s.clock.now().getTime();
-  await s.until(() => minutesSince(s, start) >= 20, "20 minutes of refusals", 30_000, 60_000);
+  await s.until(() => minutesSince(s, start) >= 20, "20 minutes of refusals", 60_000);
   expect(s.attention).toHaveLength(1);
   expect(linesOf(s, REFUSED)).toEqual([expect.stringContaining('no field "data"')]);
   expect(s.attempts.size).toBe(0);
@@ -387,8 +385,8 @@ test("a record lacking a configured field refuses the stream: nothing consumed, 
   expect(s.stream.seenCount()).toBe(0);
   // The mapping fits again: every record arrives, once.
   await pb.renameField(events.name, "payload", "data");
-  await s.until(() => s.eventIds().length === 5, "every record", 30_000, 60_000);
-  await s.until(() => s.stream.state().state === "live", "live", 30_000, 60_000);
+  await s.until(() => s.eventIds().length === 5, "every record", 60_000);
+  await s.until(() => s.stream.state().state === "live", "live", 60_000);
   expect(sorted(s.eventIds())).toEqual(sorted(ids));
   expect(s.attention).toHaveLength(1);
 });

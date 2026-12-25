@@ -29,7 +29,7 @@ describe("D105 step preview and test send through MCP", () => {
     await (
       await instanceClient(production.origin, admin)
     ).useSink(mailbox.port, { username: "", password: "", email_headers: [] });
-  }, 60_000);
+  });
 
   afterAll(async () => {
     if (production) {

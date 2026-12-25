@@ -1,5 +1,5 @@
 // B192c: the client chooses an attachment's id, so an upload whose answer was lost can be repeated.
-import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Attachment, Draft, Mailbox } from "@/inbox/types";
@@ -11,8 +11,8 @@ import type { Wired } from "@/test/inbox/wired";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody } from "@/test/read-body";
+import { endsWithParent } from "@/test/ends-with-parent";
 
-setDefaultTimeout(60_000);
 const MEBIBYTE = 2 ** 20;
 let f: Wired;
 let team: Mailbox;
@@ -215,7 +215,7 @@ test("a forward or an answer is of the message that was there when it was asked 
         (command: Array<string>, options: Parameters<typeof Bun.spawn>[1]) => {
           cleaning.resolve();
           const wait = `until [ -e "$0" ]; do /bin/sleep 0.02; done; exec "$@"`;
-          return spawn(["/bin/sh", "-c", wait, open, ...command], options);
+          return spawn(endsWithParent("/bin/sh", "-c", wait, open, ...command), options);
         },
       ),
     );

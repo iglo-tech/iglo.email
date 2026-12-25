@@ -11,6 +11,7 @@ import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { untilState } from "@/test/wait";
+import { whileProgress } from "@/test/progress";
 
 const COUNT = 25;
 interface Sink {
@@ -138,19 +139,6 @@ function launch(dir: string, port: number, mode: "seed" | "run") {
   });
   return { child, exited };
 }
-async function within<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 function rows(dir: string) {
   const db = new Database(join(dir, "iglo-email.db"), { readonly: true });
   try {
@@ -174,7 +162,7 @@ for (const point of ["claimed", "mid-batch"] as const) {
   try {
     const seeded = launch(dir, sink.port, "seed");
     children.push(seeded);
-    assert.equal((await within(seeded.exited, 60_000, "seed")).code, 0);
+    assert.equal((await whileProgress(seeded.exited, { label: "seed" })).code, 0);
     assert.ok(rows(dir).every((r) => r.status === "queued"));
 
     const first = launch(dir, sink.port, "run");
@@ -182,12 +170,12 @@ for (const point of ["claimed", "mid-batch"] as const) {
     // `claimed`: the outbox connected, but no SMTP command was exchanged.
     // `mid-batch`: three messages were accepted and the next final dot is held.
     if (point === "claimed") {
-      await within(sink.connected, 30_000, "first connection");
+      await whileProgress(sink.connected, { label: "first connection" });
     } else {
-      await within(sink.held, 30_000, "held data");
+      await whileProgress(sink.held, { label: "held data" });
     }
     first.child.kill("SIGKILL");
-    assert.equal((await within(first.exited, 20_000, "kill")).signal, "SIGKILL");
+    assert.equal((await whileProgress(first.exited, { label: "kill" })).signal, "SIGKILL");
     const before = rows(dir);
     const claimed = before.filter((r) => r.status === "sending").map((r) => r.to_email);
     assert.equal(claimed.length, 10, `${point}: one full batch was claimed before SMTP`);
@@ -217,7 +205,7 @@ for (const point of ["claimed", "mid-batch"] as const) {
       },
     );
     second.child.kill("SIGTERM");
-    await within(second.exited, 15_000, "stop");
+    await whileProgress(second.exited, { label: "stop" });
 
     assert.equal(after.length, COUNT);
     for (const row of after) {

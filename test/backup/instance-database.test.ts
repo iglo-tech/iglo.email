@@ -3,7 +3,7 @@
 // checked against the instance schema version and printed with the instance wording and no uploads
 // line. A whole backup whose instance.db lacks its projects table is refused by name. On the
 // compiled executable.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { copyFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -18,8 +18,6 @@ import {
   temporaryDirectory,
 } from "@/test/backup/fixture";
 
-setDefaultTimeout(60_000);
-
 const INSTANCE_HOLD = "a restored instance sends nothing in any project until released";
 const PROJECT_HOLD = "a restored server sends nothing until released";
 
@@ -30,7 +28,7 @@ let base = "";
 beforeAll(async () => {
   build = temporaryDirectory();
   executable = await buildExecutable(build);
-}, 120_000);
+});
 afterAll(() => removeDirectory(build));
 afterEach(() => {
   if (base) {

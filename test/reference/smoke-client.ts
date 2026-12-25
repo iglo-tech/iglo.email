@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { asBody, readJson } from "@/test/read-body";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { untilState } from "@/test/wait";
 
 function required(name: string) {
   const value = process.env[name];
@@ -15,7 +17,7 @@ function assert(condition: unknown, message: string): asserts condition {
   }
 }
 async function request(url: string, init: RequestInit = {}) {
-  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(5000) });
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`${url} returned HTTP ${response.status}: ${await response.text()}`);
   }
@@ -134,23 +136,19 @@ if (mode === "wait" || mode === "orphan") {
       data: { order_id: "fixture-123", shipping_date: "2026-01-01" },
     }),
   });
-  const deadline = Date.now() + 10_000;
-  let found = false;
-  while (Date.now() < deadline) {
-    const messages = await readJson<{
-      messages: Array<{ Subject: string; To: Array<{ Address: string }> }>;
-    }>(await request(`${mailpit}/api/v1/messages`));
-    found = messages.messages.some(
-      (message) =>
-        message.Subject === "Reference smoke message" &&
-        message.To.some((to) => to.Address === "recipient@example.test"),
-    );
-    if (found) {
-      break;
-    }
-    await Bun.sleep(100);
-  }
-  assert(found, "Mailpit did not receive the reference email");
+  await untilState(
+    async () => {
+      const { messages } = await readJson<{
+        messages: Array<{ Subject: string; To: Array<{ Address: string }> }>;
+      }>(await request(`${mailpit}/api/v1/messages`));
+      return messages.some(
+        (message) =>
+          message.Subject === "Reference smoke message" &&
+          message.To.some((to) => to.Address === "recipient@example.test"),
+      );
+    },
+    { label: "the reference email in Mailpit", stallMs: 60_000, intervalMs: 100 },
+  );
   await request(`${receiver}/status`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -161,7 +159,7 @@ if (mode === "wait" || mode === "orphan") {
     method: "POST",
     headers: { "X-Reference-Fixture": "synthetic" },
     body: payload,
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
   assert(delivery.status === 503, "webhook response status was not applied");
   const captured = await readJson<

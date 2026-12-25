@@ -3,7 +3,7 @@
 // the setup is the same.
 import { Database } from "bun:sqlite";
 import { ascending } from "@/test/order";
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -34,7 +34,6 @@ import type { Server } from "@/test/backup/fixture";
 import { registerProjects } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
 
-setDefaultTimeout(60_000);
 const version = productionMigrations.length;
 let executable = "";
 let build = "";
@@ -50,7 +49,7 @@ let server: Server | undefined;
 beforeAll(async () => {
   build = temporaryDirectory();
   executable = await buildExecutable(build);
-}, 120_000);
+});
 afterAll(() => removeDirectory(build));
 afterEach(async () => {
   await server?.stop();

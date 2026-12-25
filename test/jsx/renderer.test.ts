@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { firstOutput, stopChild } from "@/test/serve-port";
+import { idleFetch } from "@/test/idle-fetch";
 
 // Compile actual TSX and observe only its loopback HTTP surface.
 test("compiled TSX escapes by default and rejects malformed values", async () => {
@@ -24,19 +26,9 @@ test("compiled TSX escapes by default and rejects malformed values", async () =>
       stderr: "pipe",
     });
     child = started;
-    const reader = started.stdout.getReader();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const chunk = await Promise.race([
-      reader.read(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Fixture readiness timeout")), 5000);
-      }),
-    ]).finally(() => clearTimeout(timer));
-    const origin = new TextDecoder().decode(chunk.value).trim();
-    reader.releaseLock();
+    const origin = await firstOutput(started);
     expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:[0-9]+$/);
-    const request = (path: string) =>
-      fetch(`${origin}/${path}`, { signal: AbortSignal.timeout(2000) });
+    const request = (path: string) => idleFetch(2000)(`${origin}/${path}`);
     const response = await request("document");
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(
@@ -58,15 +50,9 @@ test("compiled TSX escapes by default and rejects malformed values", async () =>
       expect(await invalid.text()).toBe("rejected");
     }
   } finally {
-    if (child && child.exitCode === null) {
-      child.kill("SIGTERM");
-      const timer = setTimeout(() => child?.kill("SIGKILL"), 3000);
-      try {
-        await child.exited;
-      } finally {
-        clearTimeout(timer);
-      }
+    if (child) {
+      await stopChild(child);
     }
     await rm(directory, { recursive: true, force: true });
   }
-}, 30_000);
+});

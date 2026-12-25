@@ -1,5 +1,5 @@
 // Public-boundary tests for admin notification mails (task B38).
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { BrandSite } from "@/public/brand";
 import { fixturePageSite } from "@/test/public/site";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -55,9 +55,6 @@ import { createSubscriberTracking } from "@/analytics/subscriber";
 import { startReceiver } from "@/test/webhooks/receiver";
 import { waitWall } from "@/test/wait";
 import { asBody } from "@/test/read-body";
-
-// As in `bun run test`: a wait that never gets there is told by name before that.
-setDefaultTimeout(30_000);
 
 const admin = { user: "fixture-admin", password: "fixture-admin-password" };
 const root = "http://fixture.test";

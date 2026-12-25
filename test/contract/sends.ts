@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { provisionApiUser, withProduction } from "@/test/contract/owned";
 import { asBody } from "@/test/read-body";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const admin = { user: "fixture-admin", password: "fixture-admin-password" };
 await withProduction(
   resolve("dist/iglo.email"),
-  AbortSignal.timeout(30_000),
+  AbortSignal.timeout(TEST_TIMEOUT_MS),
   async (origin, _signal, restart) => {
     const credentials = await provisionApiUser(origin, admin);
     const authorization = `Basic ${btoa(`${credentials.user}:${credentials.token}`)}`;

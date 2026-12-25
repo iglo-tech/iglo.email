@@ -4,15 +4,13 @@
 // Nothing here waits for a fixed time. The clock stands still until what has to happen first can be
 // seen, and then moves once. A message that reads as `sending` is already in the queue for a
 // connection, with its own 60 s running.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { must } from "@/invariant";
 import type { Message, ThreadSummary } from "@/inbox/types";
 import { TEAM } from "@/test/inbox/mail";
 import { read, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
 
-// Only ends a test that hangs.
-setDefaultTimeout(600_000);
 async function until(done: () => boolean | Promise<boolean>) {
   while (!(await done())) {
     await Bun.sleep(10);

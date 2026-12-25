@@ -2,7 +2,7 @@
 // exit, what is not a backup: a database with no schema or a negative schema version (bare, as a
 // project's backup or in a whole backup), a whole backup whose project is a file, and a database at a version that has the
 // settings table but lacks it. A valid backup still verifies. On the compiled executable.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { copyFileSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -16,8 +16,6 @@ import {
   temporaryDirectory,
 } from "@/test/backup/fixture";
 
-setDefaultTimeout(60_000);
-
 const DATABASE = "iglo-email.db";
 
 let build = "";
@@ -27,7 +25,7 @@ let base = "";
 beforeAll(async () => {
   build = temporaryDirectory();
   executable = await buildExecutable(build);
-}, 120_000);
+});
 afterAll(() => removeDirectory(build));
 afterEach(() => {
   if (base) {

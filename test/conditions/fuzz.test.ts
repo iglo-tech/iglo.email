@@ -308,7 +308,7 @@ test(`generated conditions agree with the reference evaluator (seed ${seed}, ${c
     expect([feature, (featured[feature]?.true ?? 0) >= cases / 1000]).toEqual([feature, true]);
     expect([feature, (featured[feature]?.false ?? 0) >= cases / 1000]).toEqual([feature, true]);
   }
-}, 120_000);
+});
 
 test(`generated conditions with sql leaves agree (seed ${seed})`, async () => {
   const fragments: Record<string, (s: ModelSubscriber) => boolean> = {
@@ -330,4 +330,4 @@ test(`generated conditions with sql leaves agree (seed ${seed})`, async () => {
     const actual = await f.evaluator.evaluate(condition, context);
     expect([i, condition, actual]).toEqual([i, condition, { ok: true, value: expected }]);
   }
-}, 60_000);
+});

@@ -101,7 +101,7 @@ test("a webhook enabled and disabled during a delete cannot carry it over the bu
   expect(finished.body.data).toEqual({ count: 31 });
   expect(count("subscribers")).toBe(0);
   expect(count("webhook_deliveries")).toBe(49_500 + 31 * 19);
-}, 60_000);
+});
 
 test("a selection over the budget is refused whole, before any write", async () => {
   const { setExtra, remove, count } = await open(async () => {});
@@ -111,4 +111,4 @@ test("a selection over the budget is refused whole, before any write", async () 
   expect(refused.body.message).toContain("52,620");
   expect(count("subscribers")).toBe(SELECTED);
   expect(count("webhook_deliveries")).toBe(0);
-}, 60_000);
+});

@@ -14,6 +14,7 @@ import { mailpitBinaryPath } from "@/test/reference/prepare";
 import { assertOwnedMailpit, referenceMailpit } from "@/test/perf/runtime-compat/smtp-env";
 import { readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 const reference = referenceMailpit(process.env);
 await assertOwnedMailpit(reference);
@@ -210,7 +211,7 @@ try {
           });
         }
         const response = await fetch(`${sink.api}/api/v1/messages`, {
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
         });
         const list = await readJson<{ messages: Array<{ Subject: string }> }>(response);
         assert.equal(list.messages.filter((entry) => entry.Subject === message.subject).length, 1);

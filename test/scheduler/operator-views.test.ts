@@ -86,7 +86,7 @@ test("a sequence send names its subject, its sequence and its step, and the send
   const row: Record<string, unknown> = (await f.json(`/api/sends/${log[0]!.id}`)).body.data;
   expect(Object.keys(row)).not.toContain("payload");
   expect(Object.keys(row)).not.toContain("body");
-}, 60_000);
+});
 
 // B117d (D139): a send names its sequence as it was when the send was queued. A rename afterwards does not
 // rewrite the log, and a send queued after it names the new name.
@@ -164,7 +164,7 @@ test("an event names the sequences it started and exited, past the first hundred
   expect(begun.started.length).toBe(count);
   expect(begun.started.map((link) => link.sequence_name)).toContain("Seq 101");
   expect(begun.exited.length).toBe(0);
-}, 60_000);
+});
 
 test("a marketing wait the frequency cap holds names the cap and when it frees the step; a transactional wait names none", async () => {
   const f = await open();
@@ -231,7 +231,7 @@ test("a marketing wait the frequency cap holds names the cap and when it frees t
     (e) => e.type === "waiting",
   );
   expect(after).toBeUndefined();
-}, 60_000);
+});
 
 // B127 r2: a step condition that ends an enrollment keeps its text, so the timeline and the subscriber's
 // Enrollments tab name it. A manual cancel is not a condition exit and keeps none.
@@ -273,7 +273,7 @@ test("an enrollment a step condition exited keeps the condition's text, on its t
   const cancelledRow = await f.enrollment(other);
   expect(cancelledRow).toMatchObject({ status: "canceled", exit_reason: "manual" });
   expect(cancelledRow.exit_condition).toBeNull();
-}, 60_000);
+});
 
 // B127 r3: a step condition edited after it exited an enrollment leaves the stored text of that exit as
 // it was. The current condition is different after the edit, so a read of it fails this test.
@@ -325,7 +325,7 @@ test("a step condition edited after its exit leaves the exit's stored condition 
     (await f.json(`/api/subscribers/${gated.subscriber_id}/enrollments`)).body.data.results,
   ).find((r) => r.id === id);
   expect(listed?.exit_condition).toBe(row.exit_condition);
-}, 60_000);
+});
 
 // B127 r2: an enrollment an event exited (exit_on) names that event on its timeline and in the
 // subscriber's Enrollments list, and the event's row names the sequence it exited.
@@ -390,4 +390,4 @@ test("an enrollment an event exited (exit_on) names the event, and the event nam
   expect(rows.find((r) => r.name === "exit_start")!.started).toEqual([
     expect.objectContaining({ sequence_name: "Exit path" }),
   ]);
-}, 60_000);
+});
