@@ -164,6 +164,23 @@ describe.skipIf(process.platform !== "linux")("release verify", () => {
     }
   });
 
+  // Mutation: an error in the body counts as no answer yet, and the checks go on with the second one.
+  test("fails when the first answer to /health breaks off in its body", async () => {
+    const fake = join(temporaryDirectory, "truncated-health");
+    const server = join(repository, "test/truncated-health.ts");
+    await writeFile(
+      fake,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then printf '%s\\n' '${version}'; exit 0; fi\nexec '${process.execPath}' '${server}'\n`,
+    );
+    await chmod(fake, 0o755);
+    const result = await run(script("verify", fake), {
+      GITHUB_REF_TYPE: "branch",
+      GITHUB_REF_NAME: "main",
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(/Start failed: .*closed unexpectedly/);
+  });
+
   // A child that stays alive and never names its port must not hold `verify` until the job's own
   // timeout. The fake uses no CPU, so the wait ends at its ten-second stall. Mutation: the port
   // read without a bound, and the test fails at its own timeout instead.

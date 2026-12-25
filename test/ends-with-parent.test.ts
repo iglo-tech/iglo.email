@@ -15,7 +15,7 @@ function runs(pid: number) {
 // Mutation: the commands without `endsWithParent`, and all three children stay.
 test("a child that hangs, spins or ignores SIGTERM ends when its parent is killed", async () => {
   const parent = Bun.spawn(
-    [
+    endsWithParent(
       process.execPath,
       "-e",
       `import { endsWithParent } from ${helper};
@@ -27,7 +27,7 @@ test("a child that hangs, spins or ignores SIGTERM ends when its parent is kille
         Bun.spawn(endsWithParent(process.execPath, "-e", code), { stdout: "inherit" });
       }
       setInterval(() => {}, 1000);`,
-    ],
+    ),
     { stdout: "pipe" },
   );
   let pids: Array<number> = [];

@@ -2,6 +2,7 @@
 // that is slow but still working keeps its window open, and one that hangs fails by name at the stall.
 // Each child binds port 0 and names its port on a line, as the executable does (D144).
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import {
   captureOutput,
   exitOf,
@@ -51,6 +52,23 @@ test("a child that hangs without work fails at the stall window, by name", async
     const port = await reportedPort(started);
     const failure = await healthWhenReady(started, port, 1000).then(() => "ready", String);
     expect(failure).toMatch(/Server ready: hangs, no progress in/);
+  } finally {
+    await stopChild(started, "SIGKILL");
+  }
+});
+
+// Mutation: an error in the body counts as no answer yet, and the second answer is taken.
+test("a first answer that breaks off in its body fails, though the next would be good", async () => {
+  const started = Bun.spawn(
+    endsWithParent(process.execPath, join(import.meta.dir, "truncated-health.ts")),
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  try {
+    const port = await reportedPort(started);
+    const failure = await healthWhenReady(started, port).then(() => "ready", String);
+    expect(failure).toContain("closed unexpectedly");
+    const next = await healthWhenReady(started, port);
+    expect(await next.text()).toBe('{"data":true}\n');
   } finally {
     await stopChild(started, "SIGKILL");
   }

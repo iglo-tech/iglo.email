@@ -11,7 +11,7 @@ import { whileProgress } from "@/test/progress";
 import { closing } from "@/test/watch-test";
 import { ENDLESS_MEMORY_SQL, hasSwap, NO_TIME_LIMIT_MS, swappedChild } from "@/test/swapped-memory";
 import { childPids } from "@/test/host-processes";
-import { queryFixture } from "@/test/subscribers/fixture";
+import { boundQueryChild, queryFixture } from "@/test/subscribers/fixture";
 import type { QueryFixture } from "@/test/subscribers/fixture";
 import { asBody } from "@/test/read-body";
 
@@ -222,7 +222,7 @@ describe("GET /api/subscribers", () => {
 
   test("a raw query has a real time limit that stops the SQLite work", async () => {
     const before = childPids().length;
-    const limited = await queryFixture({ timeoutMs: 1000 });
+    const limited = await queryFixture({ timeoutMs: 1000, command: boundQueryChild });
     await closing(
       async () => {
         const reader = { email: "one@example.test", name: "One", status: "enabled" };
@@ -250,9 +250,12 @@ describe("GET /api/subscribers", () => {
     "a raw query has a memory limit that stops the SQLite allocations",
     async () => {
       const before = childPids().length;
-      const patient = await whileProgress(queryFixture({ timeoutMs: NO_TIME_LIMIT_MS }), {
-        label: "the fixture",
-      });
+      const patient = await whileProgress(
+        queryFixture({ timeoutMs: NO_TIME_LIMIT_MS, command: boundQueryChild }),
+        {
+          label: "the fixture",
+        },
+      );
       await closing(
         async () => {
           const reader = { email: "one@example.test", name: "One", status: "enabled" };

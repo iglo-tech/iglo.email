@@ -88,23 +88,27 @@ async function healthWhenReady(child: Bun.Subprocess, port: number): Promise<Res
   void child.exited.then(() => {
     hasExited = true;
   });
+  /** The whole answer, or undefined while there is none. One that has begun and breaks off fails. */
+  const ask = async () => {
+    // A refused request: the child is still starting.
+    const answer = await fetch(`http://127.0.0.1:${port}/health`).catch(() => undefined);
+    if (answer && !listensOn(child.pid, port)) {
+      await answer.body?.cancel();
+      throw new Error(
+        `Server named port ${port}, but does not listen on it: another process answered there`,
+      );
+    }
+    return answer && withBody(answer);
+  };
   await untilState(
     async () => {
       if (hasExited) {
         throw new Error(`Server exited with ${child.exitCode ?? child.signalCode}`);
       }
-      const answer = fetch(`http://127.0.0.1:${port}/health`).then(withBody);
-      // A refused request: the child is still starting.
-      response = await whileProgress(
-        answer.catch(() => undefined),
-        { label: `The whole answer to /health on port ${port}`, idleMs: 2000 },
-      );
-      if (response && !listensOn(child.pid, port)) {
-        await response.body?.cancel();
-        throw new Error(
-          `Server named port ${port}, but does not listen on it: another process answered there`,
-        );
-      }
+      response = await whileProgress(ask(), {
+        label: `The whole answer to /health on port ${port}`,
+        idleMs: 2000,
+      });
       return response !== undefined;
     },
     {

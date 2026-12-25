@@ -520,21 +520,21 @@ export async function healthWhenReady(
       if (hasExited) {
         throw new Error(`Server exited before it became ready: ${await lastWords(child.stderr)}`);
       }
-      try {
-        const answer = await fetch(`http://127.0.0.1:${port}/health`, {
-          headers: { Connection: "close" },
-        });
-        // Another server can hold the port and answer first: ready only when this child listens on it.
-        if (child.pid !== undefined && listensOn(child.pid, port)) {
-          response = await withBody(answer);
-          return true;
-        }
-        last = `answered ${answer.status} but this process is not listening`;
-      } catch {
-        // This delay is only for bounded process readiness, not application time.
+      const answer = await fetch(`http://127.0.0.1:${port}/health`, {
+        headers: { Connection: "close" },
+      }).catch(() => undefined);
+      if (!answer) {
         last = "no answer";
+        return false;
       }
-      return false;
+      // Another server can hold the port and answer first: ready only when this child listens on it.
+      if (child.pid === undefined || !listensOn(child.pid, port)) {
+        last = `answered ${answer.status} but this process is not listening`;
+        return false;
+      }
+      // An answer that has begun and breaks off is a fault, not a start that goes on.
+      response = await withBody(answer);
+      return true;
     },
     {
       label: "Server ready",

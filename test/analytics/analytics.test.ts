@@ -900,11 +900,11 @@ test("output over the cap is refused whole and the child is killed", async () =>
 test.skipIf(process.platform !== "linux")("a child above the memory limit is killed", async () => {
   const hungry = createAnalyticsReader({
     path: "x",
-    command: [
+    command: endsWithParent(
       process.execPath,
       "-e",
       "const b = Buffer.alloc(120 * 1048576, 1); setInterval(() => b.length, 1000)",
-    ],
+    ),
     memoryBytes: 80 * 1_048_576,
     timeoutMs: NO_TIME_LIMIT_MS,
   });

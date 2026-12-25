@@ -13,6 +13,7 @@ import { childPids } from "@/test/host-processes";
 import { conditionsFixture } from "@/test/conditions/fixture";
 import type { ConditionsFixture, ModelSubscriber } from "@/test/conditions/fixture";
 import { untilState } from "@/test/wait";
+import { boundQueryChild } from "@/test/subscribers/fixture";
 
 const attr = (path: string, op: string, v?: unknown) =>
   v === undefined ? { attr: path, op } : { attr: path, op, value: v };
@@ -629,7 +630,12 @@ describe("the sql escape hatch", () => {
     const before = childPids().length;
     const spin =
       "(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c) > 0";
-    const runner = createQueryRunner({ path: f.db.filename, timeoutMs: 1500, concurrency: 1 });
+    const runner = createQueryRunner({
+      path: f.db.filename,
+      timeoutMs: 1500,
+      concurrency: 1,
+      command: boundQueryChild,
+    });
     const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
     const condition = { all: [{ attr: "plan", op: "exists" }, { sql: spin }] };
     await closing(
@@ -657,6 +663,7 @@ describe("the sql escape hatch", () => {
         timeoutMs: NO_TIME_LIMIT_MS,
         concurrency: 1,
         memoryBytes: 128 * 1024 * 1024,
+        command: boundQueryChild,
       });
       const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
       await closing(
@@ -682,6 +689,7 @@ describe("the sql escape hatch", () => {
       path: f.db.filename,
       timeoutMs: NO_TIME_LIMIT_MS,
       concurrency: 2,
+      command: boundQueryChild,
     });
     const evaluator = createConditionEvaluator({ readonly: f.readonly, runner });
     const running = [1, 2].map(() => evaluator.evaluate({ sql: spin }, context(rich)));
