@@ -277,7 +277,7 @@ A 429 and a 503 always send `Retry-After` in seconds, on the HTML pages too: the
 
 ## Authentication and permissions
 
-- **Admin users:** username and password (hashed with `Bun.password`, argon2id), sessions in SQLite, `HttpOnly` + `SameSite=Lax` cookies, and CSRF tokens on state-changing cookie requests. TOTP uses a bounded, single-use password challenge and the functional second-factor form under D30.
+- **Admin users:** username and password (hashed with `Bun.password`, argon2id), sessions in SQLite, `HttpOnly` + `SameSite=Lax` cookies, and CSRF tokens on state-changing cookie requests. TOTP uses a bounded, single-use password challenge and the functional second-factor form under D30. A login that the server itself cannot check (no memory for the hash, say) is logged and answers `500`, whether or not the account exists, never as a wrong password. A stored hash that cannot be read is logged too, but answers as a wrong password, so the answer does not tell that the account exists.
 - **API users:** same model as listmonk (`type = 'api'`, token per user).
 - **One project per credential** ([Projects](14-projects.md) section 6): users, API users, roles and sessions live in a project's database and are checked only against the project whose host a request reaches. The one admin account lives in `instance.db`, with a copy in every project as a Super Admin user, and signs in to the instance pages with its own `instance_session` cookie (D153).
 - **Roles:** listmonk's user roles and list roles, with the same permission names. New permissions:

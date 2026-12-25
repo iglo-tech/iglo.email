@@ -146,7 +146,9 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
         context.app.i18n.Ts("globals.messages.invalidFields", "name", "password"),
       );
     }
-    const session = await auth.login(username, password);
+    const session = await auth.login(username, password, (error) =>
+      context.app.logger.error(error),
+    );
     if (!session) {
       return page(context, auth, site(), next, context.app.i18n.T("users.invalidLogin"));
     }

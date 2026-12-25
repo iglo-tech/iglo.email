@@ -431,7 +431,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         i18n.Ts("globals.messages.invalidFields", "name", "password"),
       );
     }
-    const result = await auth.login(username, password);
+    const result = await auth.login(username, password, (error) => context.app.logger.error(error));
     if (!result) {
       return loginPage(context, next, i18n.T("users.invalidLogin"));
     }
