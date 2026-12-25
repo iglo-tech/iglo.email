@@ -124,7 +124,7 @@ test("a send that was still being prepared leaves its draft", async () => {
   let done = false;
   void pending.then(() => (done = true));
   await turn(false);
-  await waitWall(() => done, { wallMs: 20_000 });
+  await waitWall(() => done);
   expect([(await pending).status, (await pending).message]).toEqual([404, UNKNOWN]);
   expect(f.sink.messages).toEqual([]);
   await turn(true);

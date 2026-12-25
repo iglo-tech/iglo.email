@@ -46,7 +46,7 @@ test("a child that hangs without work fails at the stall window, by name", async
   try {
     const port = await reportedPort(started);
     const failure = await healthWhenReady(started, port, 1000).then(() => "ready", String);
-    expect(failure).toMatch(/Server ready: no progress for 1000 ms/);
+    expect(failure).toMatch(/Server ready: hangs, no progress in/);
   } finally {
     await stopChild(started, "SIGKILL");
   }

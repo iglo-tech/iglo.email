@@ -12,7 +12,7 @@ import type { Clock } from "@/clock";
 import { createCampaignRecipients } from "@/subscribers/campaign-recipients";
 import type { Message, Outcome } from "@/messaging/email";
 import type { Grant, GrantClass, SenderDelivery } from "@/messaging/dispatcher";
-import { WAIT_WALL_MS, waitWall } from "@/test/wait";
+import { waitWall } from "@/test/wait";
 import { asBody } from "@/test/read-body";
 import { fixtureGrant } from "@/test/messaging/sender";
 
@@ -182,14 +182,14 @@ export async function runnerFixture(
   }
   /**
    * Lets I/O and microtasks run, then advances the clock by `step`, until `done()`. The wait is
-   * bounded by real time (`wallMs`, default WAIT_WALL_MS) and by `limit` iterations, and it fails
-   * with the stuck state (docs/perf/B49-drive-bound.md, test/wait.ts).
+   * bounded by `limit` iterations and by the idle and CPU time used without a new push, and it
+   * fails with the stuck state (docs/perf/B49-drive-bound.md, test/wait.ts).
    */
   const drive = async (
     done: () => boolean | Promise<boolean>,
     step = 50,
-    limit = 10_000_000,
-    wallMs = WAIT_WALL_MS,
+    limit?: number,
+    cpuMs?: number,
   ) => {
     const clockStart = f.clock.now().getTime();
     await waitWall(done, {
@@ -197,7 +197,8 @@ export async function runnerFixture(
       advance: (ms) => f.clock.advance(ms),
       step,
       limit,
-      wallMs,
+      cpuMs,
+      progress: () => pushes.length,
       describe: async () =>
         `clock ${f.clock.now().toISOString()} (+${f.clock.now().getTime() - clockStart} ms); ` +
         `pushes ${pushes.length}, pending sends ${inFlight}, ` +

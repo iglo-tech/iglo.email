@@ -103,6 +103,7 @@ function cleanCheckout(): string {
     "test/production-build.ts",
     "test/read-body.ts",
     // scripts/release.ts imports these.
+    "test/progress.ts",
     "test/serve-port.ts",
     "test/wait.ts",
   ]) {

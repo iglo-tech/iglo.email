@@ -76,7 +76,7 @@ test("a campaign paused and resumed between two scans while it waits for its sou
   expect((await fixture.status(c.id, "running")).status).toBe(200);
   // Up to the 5-minute wait: the ninth read is followed by another 300 s wait.
   const step = 250;
-  await fixture.drive(() => reads.count >= 9, step, 10_000_000, 30_000);
+  await fixture.drive(() => reads.count >= 9, step);
   expect(attention()).toBe(1);
   // Paused and resumed at once, with no scan between: the campaign never leaves the due list.
   expect((await fixture.status(c.id, "paused")).status).toBe(200);
@@ -85,7 +85,7 @@ test("a campaign paused and resumed between two scans while it waits for its sou
   const before = reads.count;
   // The next read comes at the next scan, not after the rest of the old 300 s wait, and the
   // outage after the resume writes its own attention line.
-  await fixture.drive(() => reads.count > before, step, 10_000_000, 30_000);
+  await fixture.drive(() => reads.count > before, step);
   const waited = fixture.clock.now().getTime() - resumed;
   expect({ waited, within: waited <= 5000 + 4 * step }).toEqual({ waited, within: true });
   expect(attention()).toBe(2);

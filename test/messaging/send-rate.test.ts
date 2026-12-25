@@ -53,11 +53,10 @@ import { startScheduler } from "@/scheduler/scheduler";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import { waitWall } from "@/test/wait";
-import type { WaitOptions } from "@/test/wait";
 import { asBody } from "@/test/read-body";
 
-// The progress waits below run up to 25 s of real time (untilProgress), so the tests get the 30 s that
-// `bun run test` gives them. Without this, a single-file run stops each test at bun's 5 s default first.
+// The waits below go on for as long as the sends move, so the tests get the 30 s that `bun run test`
+// gives them. Without this, a single-file run stops each test at bun's 5 s default first.
 setDefaultTimeout(30_000);
 
 const admin = { user: "rate-admin", password: "rate-admin-password" };
@@ -451,37 +450,21 @@ async function createRateHarness(initialSettings: Record<string, unknown> = {}) 
       clock.advance(ms);
     }
   };
-  // The real-time budget of a wait (WAIT_WALL_MS) is spent without progress, not over the whole
-  // wait. The 70 requests of test 1b share this process's event loop with the sink, so one wait
-  // iteration can take seconds of real time while the sends still move. A stall (a wait budget with
-  // no grant, receipt or send-status change) still fails it, with the same message.
-  const progressMark = () => `${grants}|${cleared + sink.messages.length}|${sendRows()}`;
-  // The stall is the limit: one wait budget (WAIT_WALL_MS) with no change in progressMark fails the wait with
-  // its state. There is no total deadline, so a wait on a slow host that keeps moving is not cut off by
-  // time alone (B118c item 1); the test's own timeout still bounds a body that never ends.
-  const untilProgress = async (done: () => boolean | Promise<boolean>, options: WaitOptions) => {
-    for (;;) {
-      const before = progressMark();
-      try {
-        await waitWall(done, options);
-        return;
-      } catch (error) {
-        if (progressMark() === before) {
-          throw error;
-        }
-      }
-    }
-  };
+  // The 70 requests of test 1b share this process's event loop with the sink, so one wait iteration
+  // can take seconds while the sends still move. So a grant, a receipt or a change of a send's status
+  // is progress, and only a stall fails a wait, with its state (B118c item 1).
+  const progress = () => `${grants}|${cleared + sink.messages.length}|${sendRows()}`;
   const drive = (done: () => boolean | Promise<boolean>, step = 50) =>
-    untilProgress(done, {
+    waitWall(done, {
       label: "drive",
+      progress,
       advance: moveClock,
       step,
       describe: describeState,
     });
   // For a test that steps the clock itself: the step waits for the sink to catch up first.
   const advance = async (ms: number) => {
-    await untilProgress(() => inFlight() === 0, { label: "advance", describe: describeState });
+    await waitWall(() => inFlight() === 0, { label: "advance", progress, describe: describeState });
     clock.advance(ms);
   };
   const resetSink = () => {

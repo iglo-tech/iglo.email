@@ -31,8 +31,8 @@ line by line. The two drain sleeps are two of those lines. The counts are `git g
 ## Helpers
 
 - `test/wait.ts` `untilState(done, { label, progress, stallMs?, intervalMs?, describe? })`: a wait on
-  real I/O. It fails by name when `progress()` has not changed for `stallMs` (default 3 s, the
-  `WAIT_WALL_MS`). There is no total deadline: a slow host that keeps moving is not cut off by time
+  real I/O. It fails by name when `progress()` has not changed for `stallMs` (default 3 s). Since
+  2026-12-25 that is idle time, not wall time ([limits](B49-drive-bound.md#limits-since-then)). There is no total deadline: a slow host that keeps moving is not cut off by time
   alone, and the test's own timeout still bounds a body that never ends (B118c item 1). The wait's
   own test is `test/wait.test.ts` (four cases, two mutants shown).
 - Stall windows of 10 s and 15 s (and 30 s in `import.test.ts`) would outlast a single-file run's

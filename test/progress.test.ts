@@ -1,5 +1,14 @@
 // The shared wait on processes that hang, spin and only wait for their turn.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  fsyncSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { childrenOf, untilProgress, watchProgress, whileProgress } from "@/test/progress";
@@ -240,6 +249,26 @@ test("a hang beside a process that keeps reading a page from the disk is told, o
     expect(faults()).toBeLessThan(from + 1000);
     expect(performance.now() - at).toBeGreaterThan(3000);
   } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a main thread that keeps waiting for the disk is not idle all that time", async () => {
+  // On a disk, as in the test above.
+  const directory = mkdtempSync("/var/tmp/iglo-commits-");
+  const file = openSync(join(directory, "log"), "w");
+  try {
+    const stop = watchProgress({ label: "commits", onStall: () => {} });
+    const from = performance.now();
+    while (performance.now() - from < 3000) {
+      writeSync(file, new Uint8Array(4096));
+      fsyncSync(file);
+      await Bun.sleep(20);
+    }
+    // A quarter is 750 ms; all of it would be close to 3 s on a quiet host.
+    expect(stop().idle).toBeLessThan(1000);
+  } finally {
+    closeSync(file);
     rmSync(directory, { recursive: true, force: true });
   }
 });
