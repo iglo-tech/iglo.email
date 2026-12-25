@@ -22,6 +22,17 @@ Owner, 2026-11-24, amended by D204 (2026-12-03): the lead releases itself once t
 
 Use a new or empty work directory for the first draft run. To resume, reuse the directory marked by the publisher. A nonempty directory from an older publisher without a marker needs a fresh work directory.
 
+**Reproducible builds.** For 2.6.0 the executables are built on two machines and published only if they are byte-identical. The path they are built in ends up inside them, so it must be the same on both. The publisher builds in `src` under its work directory, not in the checkout, and the default work directory is under the home directory. So give `--dir` an absolute path without symlinks that is free on both machines. Checked for x64 on 22c8f0ae and 090f733d; arm64 is not checked yet. On the second machine, with the same Bun, run this in a checkout that has the release commit:
+
+```sh
+work=/path/given/as/--dir commit=<release commit>
+mkdir -p "${work:?}/src" && git archive "${commit:?}" | tar -x -C "$work/src" && cd "$work/src" &&
+bun install --frozen-lockfile && bun run build && bun scripts/aot.ts arm64 &&
+sha256sum dist/iglo.email dist/iglo.email-arm64
+```
+
+Compare both sums with `release/SHA256SUMS` in the work directory of the draft run, before the image is copied to a registry and before `--publish`. If they differ, stop: publish nothing and find the reason. The draft run pushes the tag, and without `--archive` also the image `:<version>`, before you can compare. To know earlier, run the block above on both machines before the draft run. Then remove `src` on the publishing machine: the publisher refuses a work directory that isn't empty and that it didn't mark.
+
 When only a separate registry host has GHCR write access (D212), use `bun run release:publish --archive --notes <file> --dir "${work:?}"` on the gated host. If any draft run fails, repeat it until it succeeds, transfer and verify that successful run’s image, and only then run `--publish --archive`. Keep the printed index digest and archive SHA-256 on the gated host. Copy `${work:?}/image.tar` to an empty directory on the registry host. From that directory, set `sha` from the gated host's record and `version` to the version without the v. The command requires the GHCR login in `$HOME/.docker/config.json` itself. A credential helper on the host is unavailable inside the container. Stop on any error.
 
 ```sh
