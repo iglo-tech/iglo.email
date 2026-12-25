@@ -147,9 +147,10 @@ these is used up without progress:
 | `untilState` | `stallMs`, 3 s by default | twice `stallMs`, at least 20 s | — |
 
 - **Time spent waiting for a CPU counts as neither.** Nor does most of a wait for the disk: an
-  interval in which this process, if it is watched, used the disk counts a quarter of its idle time. The main thread
-  that takes the look never finds itself waiting, so before this a loop of commits looked idle
-  (2.2 s of 4 s, almost all of them in `fsync`).
+  interval in which this process, if it is watched, used the disk counts a quarter of its idle time.
+  The main thread that takes the look never finds itself waiting, so before this a loop of commits
+  looked idle (2.2 s of 4 s, almost all of them in `fsync`). Where a server is watched alone, what
+  this process computes or writes leaves the server's idle time as it is.
 - **A step of the clock is no progress.** A clock wait polls without a pause (see "Rejected" above),
   so it uses CPU time all along, and that ends one that never gets there. Over the files that use
   `waitWall`, at a load of 20 to 50, the most one wait used was 0.93 s. A wait whose steps are few

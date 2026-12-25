@@ -95,15 +95,21 @@ test("a healthy server isn't blamed for what runs beside it while it starts", as
   expect(await besideBusyOnes(() => waitFor(SERVE(healthy), 10_000))).toBe("healthy");
 });
 
-/** How a server that does `work` when it is told to stop comes to its end. */
-async function stopping(work: string, limits?: Parameters<typeof stop>[2]) {
+/** How a server that does `work` when it is told to stop comes to its end; `meanwhile` runs once it is told. */
+async function stopping(
+  work: string,
+  limits?: Parameters<typeof stop>[2],
+  meanwhile: () => void = () => {},
+) {
   return withServer(
     `process.on("SIGTERM", () => { ${work} });${SERVE('new Response("")')}`,
     (child) => {
       const closed = new Promise<number>((resolve) => {
         child.once("close", (code) => resolve(code ?? 1));
       });
-      return stop(child, closed, limits);
+      const stopped = stop(child, closed, limits);
+      meanwhile();
+      return stopped;
     },
   );
 }
@@ -136,6 +142,34 @@ test("a stop that hangs is ended for being idle also while this process writes t
     clearInterval(writing);
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+/** Computes in this process's main thread for `ms`. */
+function compute(ms: number) {
+  let now = performance.now();
+  const end = now + ms;
+  while (now < end) {
+    now = performance.now();
+  }
+}
+
+test("a stop that hangs is ended for being idle also while this process computes", async () => {
+  // Nine tenths of the time. Were they left out, the server would end by itself first.
+  const computing = setInterval(() => compute(45), 50);
+  try {
+    const late = "setTimeout(() => process.exit(0), 3500)";
+    const { code, stall } = await stopping(late, { idleMs: 1000 });
+    expect(code).not.toBe(0);
+    expect(stall).toContain("stop: hangs, ");
+  } finally {
+    clearInterval(computing);
+  }
+});
+
+test("a server that stops while this process is held up isn't blamed for the late look", async () => {
+  const slow = "setTimeout(() => process.exit(0), 2000)";
+  const stopped = stopping(slow, { idleMs: 1000 }, () => compute(1900));
+  expect(await stopped).toEqual({ code: 0, stall: "" });
 });
 
 test("a stop that spins is ended for its CPU time", async () => {
