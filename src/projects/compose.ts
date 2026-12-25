@@ -260,7 +260,7 @@ export interface Project {
   hasSourceUrl(): boolean;
   /** The hard bounces and complaints this project recorded for an address (D206). */
   addressHistory(address: string): AddressHistory;
-  /** The bound server, read by the maintenance routes' keep-open and stopped by main(). */
+  /** The bound server, read by the inbox's uploads and stopped by main(). */
   attach(server: ProjectServer): void;
   /**
    * Subscribes each loop's failure to `fail` and starts the loops in their wiring order. Call it
@@ -1267,7 +1267,6 @@ export async function createProject(
       logs: buffer,
       auth,
       clock,
-      keepOpen: (request) => serverRef.server?.timeout(request, 0),
       individualTracking: () => must(settings, "settings").read()["privacy.individual_tracking"],
     });
     registerAdminRoutes(router, {

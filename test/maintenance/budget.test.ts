@@ -42,7 +42,6 @@ async function open(afterBatch: (left: number) => Promise<void>) {
         await Bun.sleep(0);
       },
     },
-    keepOpen: () => {},
     individualTracking: () => true,
   });
   cleanups.push(() => routes.close());

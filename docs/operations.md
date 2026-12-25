@@ -525,6 +525,16 @@ server {
 }
 ```
 
+**A proxy that reuses its connections to iglo.email must drop idle ones first.** iglo.email closes a
+connection about 10 seconds after its last answer. A request that a proxy sends on it at that moment
+is lost, and the visitor gets a `502`. The example above opens a new connection for each request, so
+it needs nothing. If you point `proxy_pass` at a named `upstream` block instead, nginx reuses
+connections (by default since 1.29.7, before that with `keepalive`) and keeps idle ones for 60
+seconds. Add `keepalive_timeout 5s;` to that block. In Caddy, set `keepalive 5s` in the `http`
+transport of `reverse_proxy` (default 2 minutes). In Traefik, set
+`forwardingTimeouts.idleConnTimeout` to `5s` in the `serversTransport` the service uses (default 90
+seconds). For any other proxy, set its idle timeout towards iglo.email to less than 10 seconds.
+
 **The proxy must pass `Host` through** (`proxy_set_header Host $host;` above). The server picks the
 project a request belongs to by its `Host` header alone, lowercased and without the port; it ignores
 `X-Forwarded-Host`. A host that no project claims, including the address a health check calls, is

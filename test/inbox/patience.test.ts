@@ -1,6 +1,6 @@
 // B192c: over real HTTP, a request that waits in line, for a mail server or for a push service gets
-// its answer. Bun cuts a connection that is silent for 10 s unless the server asked for longer; Bun
-// 1.5.0 spares requests with a body, which a send and a saved draft are.
+// its answer. Bun would cut a connection that is silent for 10 s; the server stops that clock while
+// it works on a request (test/server/slow-request.test.ts has every kind of request).
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -13,7 +13,14 @@ import { TEAM } from "@/test/inbox/mail";
 import { fixture as intake } from "@/test/intake/fixture";
 import { LAST_RESORT_MS } from "@/test/progress";
 import { draftOf, read, seenOf, wired } from "@/test/inbox/wired";
-import { adminCredentials, prepareExecutable, spawnInstance } from "@/test/projects/fixture";
+import {
+  adminCredentials,
+  logIn,
+  prepareExecutable,
+  request,
+  sessionHeaders,
+  spawnInstance,
+} from "@/test/projects/fixture";
 import { openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { device } from "@/test/push/fixture";
 import { asBody } from "@/test/read-body";
@@ -88,26 +95,35 @@ test("the executable answers all who wait behind messages that take as long as t
   const { data: box } = await call<Mailbox>("POST", "/mailboxes", { address: TEAM });
   const { data: draft } = await call<Draft>("POST", "/drafts", draftOf(box));
   const html = hostileShapes(1_900_000).find(({ name }) => name === "many attributes")?.html;
+  const project = await watch.named("the project's login", () => logIn(port, PRIMARY, admin));
   // Each takes a place for its whole 4 s, two at a time.
   let written = 0;
-  const request = post("/drafts", client.credentials(), JSON.stringify({ ...draftOf(box), html }));
+  const message = post("/drafts", client.credentials(), JSON.stringify({ ...draftOf(box), html }));
   const hostile = Array.from({ length: 8 }, () =>
-    watch.named("a hostile draft", () => raw(port, request, () => written++)),
+    watch.named("a hostile draft", () => raw(port, message, () => written++)),
   );
   // They are in line first: the server has read them all, and answered something since.
   await watch.until("the hostile drafts to arrive", () => written === 8 && !inTransit(port));
   await call("GET", "/mailboxes");
-  const [page, quote, saved] = await Promise.all([
+  const [page, onProject, quote, saved] = await Promise.all([
     timed(call("GET", `/messages/${draft.uuid}/document`)),
+    timed(
+      watch.named("the page on the project's host", () =>
+        request(port, PRIMARY, `/api/inbox/messages/${draft.uuid}/document`, {
+          headers: sessionHeaders(project),
+        }),
+      ),
+    ),
     timed(call<{ html: string }>("GET", `/messages/${draft.uuid}/quote`)),
     timed(call<Draft>("POST", "/drafts", { ...draftOf(box), html: "<p>Late</p>" })),
   ]);
   expect((await Promise.all(hostile)).map((answer) => answer.slice(9, 12))).toEqual(
     hostile.map(() => "422"),
   );
-  for (const { ms } of [page, quote, saved]) {
+  for (const { ms } of [page, onProject, quote, saved]) {
     expect(ms).toBeGreaterThan(LONG);
   }
+  expect(onProject.answer.status).toBe(200);
   expect(page.answer.text).toMatch(/<p>Hello<\/p>|Reload to try again/);
   expect(quote.answer.data.html).toBe("<p>Hello</p>");
   expect(saved.answer.data.html).toBe("<p>Late</p>");

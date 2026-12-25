@@ -23,7 +23,7 @@ import type {
 } from "@/inbox/types";
 import type { Sender } from "@/messaging/dispatcher";
 import type { RequestContext } from "@/server/context";
-import { HttpError, ok } from "@/server/response";
+import { HttpError, ok, StreamedResponse } from "@/server/response";
 import { Router } from "@/server/router";
 import { bindJSON } from "@/server/validation";
 import { sanitizeEmail } from "@/subscribers/email";
@@ -269,7 +269,7 @@ function threadQuery(params: URLSearchParams): ThreadQuery {
 
 /** One file for saving, never for showing: whatever it is, it is not a page of this origin. */
 function download(
-  body: ReadableStream,
+  body: ReadableStream<Uint8Array>,
   file: { filename: string; content_type: string; size?: number },
 ) {
   const ascii = file.filename.replaceAll(/[^ -~]|["\\%]/g, "_");
@@ -287,7 +287,7 @@ function download(
   if (file.size !== undefined) {
     headers.set("Content-Length", String(file.size));
   }
-  return new Response(body, { headers });
+  return new StreamedResponse(body, { headers });
 }
 
 async function uploadedFile(body: Uint8Array<ArrayBuffer>, type: string) {
@@ -656,9 +656,12 @@ export function createInboxApi(options: {
       const patient = () => options.idle(request, 0);
       const impatient = () => options.idle(request, IDLE_SECONDS);
       const held: Array<Room> = [];
-      /** The client may be silent only as long as anywhere else, except while it waits for room. */
+      /**
+       * The client may be silent only as long as anywhere else, except while it waits for room: the
+       * rest of a large body can't arrive then. A limit set once all of it has arrived would count
+       * the work that follows, so the last word is `patient`.
+       */
       const body = async (rules: BodyRules) => {
-        impatient();
         try {
           return await receive(
             request,
@@ -677,9 +680,6 @@ export function createInboxApi(options: {
           patient();
         }
       };
-      // It may wait for a renderer, for room or for a mail server, each for a limited time. A
-      // connection cut meanwhile would leave the user not knowing whether their mail went out.
-      patient();
       try {
         const response = await handler({
           request,
@@ -702,7 +702,6 @@ export function createInboxApi(options: {
         return response;
       } finally {
         held.forEach((room) => room.release());
-        impatient();
       }
     };
     options.router.route(
