@@ -3088,3 +3088,9 @@ The release coordinator needs to build and verify a release on a replacement hos
 A second draft run can produce a new index digest. When it does, copy the new archive and repeat the checksum, digest and smoke checks before publication.
 
 The gated host verifies the public image by digest. Before publishing the draft it checks the version tag against the recorded index again. Only for GitHub's latest stable release does it print the digest-bound command for the registry host to move `:latest`. The two hosts need no shared login. See the [release procedure](../chief-of-staff.md).
+
+## D213. The lead merges and releases without asking (owner, 2026-12-26)
+
+- **Decision:** the lead merges and releases without asking the owner when the reviews and the release gate have passed. This replaces the one-time rule that the 2.6.0 tag waited for the owner's yes.
+- **Unexplained test failures:** a failure without a known cause is still investigated and recorded, and the lead decides with the coordinator whether to release with it on record.
+- **Still the owner's approval:** changes to AWS, DNS or running instances, spending money, deleting data, and messages to people.
