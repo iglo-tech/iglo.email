@@ -21,9 +21,20 @@ bun run check
 checked before extracting its executable; cached archives, executables, and the
 source checkout are checked on every invocation. A wrong or modified cache fails
 without overwriting it. To repair one, inspect and remove only the offending
-entry in the ignored `upstream/reference/` directory, then prepare again.
-The source lives in `.listmonk-source` so Bun's ordinary test discovery does not
-run the upstream Playwright specs.
+entry in the cache directory, then prepare again.
+
+The cache is one per-user directory outside the checkout, shared by every
+worktree: `$IGLO_REFERENCE_CACHE` if set (an absolute path), otherwise
+`$XDG_CACHE_HOME/iglo.email/reference`, otherwise
+`~/.cache/iglo.email/reference`. The source checkout is
+`listmonk-source-<commit>`; the archives and executables are named by version
+and platform. Each entry is created under a temporary name and renamed into
+place, so worktrees preparing at the same time share it safely. Keeping it out
+of the checkout means a worktree never contains a nested Git repository (which
+worktree cleanup would refuse to remove) and does not download about 70 MB
+again. Bun's test discovery never sees the upstream Playwright specs.
+Per-checkout run state (run directories, kept failure logs and smoke scratch
+files) stays in the ignored `upstream/reference/` directory.
 Under D47, preparation also checksum-caches Go 1.27.2's `lib/time/zoneinfo.zip`
 (IANA 2026c, SHA-256
 `b2d18a7c8fa8142097a48c99609fb3c92db5ee98bc740294e57eab8ae9f94779`).
