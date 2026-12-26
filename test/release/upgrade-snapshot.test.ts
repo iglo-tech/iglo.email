@@ -3,13 +3,24 @@
 import { expect, test } from "bun:test";
 import { uuidOf, whole } from "@/test/release/upgrade-check";
 import { readPaths, sameSnapshot, snapshot } from "@/test/release/upgrade-snapshot";
+import type { Known } from "@/test/release/upgrade-snapshot";
 
-const known = { from: "2026-01-01", to: "2026-01-03", email: "a@example.net", externalId: "a" };
+const known: Known = {
+  from: "2026-01-01",
+  to: "2026-01-03",
+  email: "a@example.net",
+  externalId: "a",
+  inbox: null,
+};
 const id = { name: "id", in: "path", required: true };
 const lists = "/api/lists?per_page=100";
 
 /** Crawls an API described by `paths`, answering `answers` and 404 to everything else. */
-async function crawl(paths: Record<string, Array<object>>, answers: Record<string, unknown>) {
+async function crawl(
+  paths: Record<string, Array<object>>,
+  answers: Record<string, unknown>,
+  inbox: Known["inbox"] = null,
+) {
   const document = Object.fromEntries(
     Object.entries(paths).map(([path, parameters]) => [path, { get: { parameters } }]),
   );
@@ -19,10 +30,18 @@ async function crawl(paths: Record<string, Array<object>>, answers: Record<strin
     }
     return path in answers
       ? Response.json({ data: answers[path] })
-      : new Response("no", { status: 404 });
+      : new Response("no", { status: path.includes("/worm") ? 403 : 404 });
   };
-  return snapshot(get, await readPaths(get), known);
+  return snapshot(get, await readPaths(get), { ...known, inbox });
 }
+
+/** A message in a thread's answer, with one file. */
+const received = (uuid: string, virus = false) => ({
+  uuid,
+  status: "received",
+  has_virus: virus,
+  attachments: [{ uuid: `${uuid}-file` }],
+});
 
 /** Why it failed, or nothing. */
 const failure = (run: Promise<unknown>) => run.then(() => "", String);
@@ -46,11 +65,62 @@ test("every operation is read, or the crawl fails", async () => {
   expect(await failure(crawl(page, { [lists]: { results: [{ id: 7 }], total: 2 } }))).toContain(
     "rows read",
   );
-  const off = { "/api/inbox/threads/{uuid}": [{ name: "uuid", in: "path", required: true }] };
-  expect(await crawl(off, {})).toEqual({ "/api/inbox/threads/1": "no" });
-  expect(await failure(crawl(off, { "/api/inbox/threads/1": {} }))).toContain("200 !== 404");
   const unknown = { "/api/new": [{ name: "kind", in: "query", required: true }] };
   expect(await failure(crawl(unknown, {}))).toContain("no value for the required kind");
+});
+
+test("an inbox is read down to its files, and one without a mailbox is empty", async () => {
+  const uuid = { name: "uuid", in: "path", required: true };
+  const threads = "/api/inbox/threads";
+  const paths = {
+    [threads]: [{ name: "view", in: "query", schema: { enum: ["inbox"] } }],
+    [`${threads}/{uuid}`]: [uuid],
+    "/api/inbox/messages/{uuid}/raw": [uuid],
+    "/api/inbox/attachments/{uuid}": [uuid],
+  };
+  const views = (word: string, rows: Array<object>, next: string | null = null) =>
+    Object.fromEntries(
+      [`view=inbox`, `q=${word}`].map((query) => [
+        `${threads}?${query}&limit=100`,
+        { threads: rows, next },
+      ]),
+    );
+  const filled = {
+    ...views("Letter", [{ uuid: "t" }]),
+    [`${threads}/t`]: { messages: [received("m"), received("worm", true)] },
+    [`${threads}/old`]: { messages: [received("m")] },
+    "/api/inbox/messages/m/raw": "source",
+    "/api/inbox/attachments/m-file": "bytes",
+  };
+  const inbox = { word: "Letter", merged: ["old"] };
+  const read = await crawl(paths, filled, inbox);
+  expect(Object.keys(read).sort()).toEqual(
+    [
+      ...Object.keys(filled),
+      "/api/inbox/messages/worm/raw",
+      "/api/inbox/attachments/worm-file",
+    ].sort(),
+  );
+  const other = await crawl(paths, { ...filled, "/api/inbox/attachments/m-file": "byte" }, inbox);
+  expect(() => sameSnapshot(read, other, { superAdmin: [], settings: {} }, "main")).toThrow(
+    "main: /api/inbox/attachments/m-file",
+  );
+  const { "/api/inbox/attachments/m-file": _, ...lost } = filled;
+  expect(await failure(crawl(paths, lost, inbox))).toContain("404 !== 200");
+  const more = { ...filled, ...views("Letter", [{ uuid: "t" }], "cursor") };
+  expect(await failure(crawl(paths, more, inbox))).toContain("more threads than one page");
+  const served = {
+    "/api/inbox/messages/worm/raw": "a virus",
+    ...filled,
+  };
+  expect(await failure(crawl(paths, served, inbox))).toContain("200 !== 403");
+
+  expect(await failure(crawl(paths, views("word", [])))).toBe("");
+  expect(await failure(crawl(paths, views("word", [{ uuid: "t" }])))).toContain(
+    "whether it has rows",
+  );
+  const nobody = { [`${threads}/00000000-0000-4000-8000-000000000000`]: {} };
+  expect(await failure(crawl(paths, { ...views("word", []), ...nobody }))).toContain("200 !== 404");
 });
 
 test("the built-in role gains exactly the allowed permissions, once each", () => {
