@@ -1,7 +1,7 @@
 // D210: the instance Settings page's SMTP test logs in with the password a send would use. A masked or
 // blank password of a saved server is the stored one, for the server it was stored for; a project's
 // own SMTP test reads no instance secret. The sink records the login it receives.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
@@ -14,8 +14,10 @@ import {
 } from "@/test/projects/lifecycle-fixture";
 import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
 import { asBody, readJson } from "@/test/read-body";
+import { undoAll, watchEachTest, watchTest } from "@/test/watch-test";
+import type { Cleanup } from "@/test/watch-test";
 
-setDefaultTimeout(60_000);
+watchEachTest();
 
 const USER = "synthetic-user";
 const SECRET = "synthetic-smtp-password";
@@ -31,7 +33,7 @@ const dkim = { domain_name: "example.test", key_selector: "synthetic", private_k
  * A loopback server that takes AUTH PLAIN for USER and SECRET only, and records each login and the
  * DKIM selector of each message ("" for an unsigned one).
  */
-async function authSink() {
+async function authSink(cleanup: Cleanup) {
   const logins: Array<string> = [];
   const selectors: Array<string> = [];
   const sockets = new Set<Socket>();
@@ -79,7 +81,16 @@ async function authSink() {
       }
     });
   });
-  await new Promise<void>((resolve) => {
+  cleanup("the sink's close", async () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
   });
   const address = server.address();
@@ -92,14 +103,6 @@ async function authSink() {
     logins: () => logins.splice(0),
     /** The DKIM selectors of the messages received since the last call. */
     selectors: () => selectors.splice(0),
-    async close() {
-      for (const socket of sockets) {
-        socket.destroy();
-      }
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
-    },
   };
 }
 
@@ -108,11 +111,15 @@ let f: LifecycleFixture;
 let sink: Awaited<ReturnType<typeof authSink>>;
 let other: Awaited<ReturnType<typeof authSink>>;
 let server: Server;
+const cleanups: Parameters<typeof undoAll>[1] = [];
+const cleanup: Cleanup = (label, undo) => {
+  cleanups.push({ label, undo });
+};
 
-beforeAll(async () => {
-  sink = await authSink();
-  other = await authSink();
-  f = await openLifecycle(createRealClock());
+async function setUp() {
+  sink = await authSink(cleanup);
+  other = await authSink(cleanup);
+  f = await openLifecycle(createRealClock(), { cleanup });
   const read = async () =>
     (
       await readJson<{ data: { smtp: Array<Server> } }>(
@@ -136,11 +143,21 @@ beforeAll(async () => {
   expect(saved.status).toBe(200);
   server = (await read())[0]!;
   expect(server.password).toBe("•".repeat(SECRET.length));
+}
+
+beforeAll(async () => {
+  const watch = watchTest();
+  await watch.named("the setup", setUp).finally(() => watch.stop());
 });
 afterAll(async () => {
-  await f?.close();
-  await sink?.close();
-  await other?.close();
+  const watch = watchTest();
+  await undoAll(watch, cleanups).finally(() => watch.stop());
+});
+beforeEach(() => {
+  for (const { logins, selectors } of [sink, other]) {
+    logins();
+    selectors();
+  }
 });
 
 async function check(change: Server) {
@@ -160,7 +177,6 @@ test("a saved server tested as read logs in with its stored password, and so doe
 });
 
 test("a masked or blank DKIM key signs with the stored one, and a key of another type is refused", async () => {
-  sink.selectors();
   for (const private_key of ["•", "•".repeat(privateKey.length), ""]) {
     expect((await check({ dkim: { ...dkim, private_key } })).status).toBe(200);
     expect(sink.selectors()).toEqual([dkim.key_selector]);
@@ -173,7 +189,6 @@ test("a masked or blank DKIM key signs with the stored one, and a key of another
   }
   expect((await check({ uuid: "", password: SECRET })).status).toBe(400);
   expect(sink.selectors()).toEqual([]);
-  sink.logins();
 });
 
 test("a typed password is the one tested, right or wrong", async () => {

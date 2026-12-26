@@ -282,7 +282,7 @@ providers' keys, the media and inbox S3, SES, OIDC and captcha secrets, and the 
 - **Set:** send the new value. Any value that holds a character other than `•` is a new secret and is
   stored as sent (the SES key, the inbox S3 key and a DKIM key are also checked for their format). A
   secret made only of `•` cannot be set.
-- **Clear:** an SMTP server or bounce mailbox with auth `none`, `"dkim": null` on an SMTP server, an
+- **Clear:** an SMTP server or bounce mailbox with auth `none`, an SMTP server with an empty `auth_protocol`, `"dkim": null` on an SMTP server, an
   empty SES or inbox S3 key ID or an empty source URL. Removing a server, mailbox or messenger removes its secret.
   The other secrets can be replaced, not cleared.
 - **Refused (`400`):** a mask with no stored secret behind it, such as an item copied without its
@@ -292,7 +292,9 @@ The instance Settings page's SMTP test (`POST /api/instance/settings/smtp/test`)
 empty password the same way: it logs in with the saved server's password, found by `uuid`. It does so
 only while the host, port, username, auth protocol and TLS settings are the saved ones; otherwise it
 answers `400` and asks for the password. A project's `POST /api/settings/smtp/test` does not read the
-instance's password: it refuses a mask and tests an empty password as it is.
+instance's password: it refuses a mask with `400` and tests an empty password as it is. With
+`auth_protocol` empty or `none`, both tests ignore the password, masked or not, and send without a
+login. A test sent without `dkim` goes out unsigned, also when the saved server has a key.
 
 Before this rule (D210), a client that read the settings and saved them back stored the mask as the secret, and
 every later login with it failed. The original is gone, so enter such a secret again after the upgrade.
@@ -769,7 +771,7 @@ for a user who came back under a new address, send the address they had when the
 one removes nothing (`{"removed": 0}`).
 
 **6. Settings.** On the project's Settings page, "Source" tab (or the `source.*` keys of
-`PUT /api/settings`, [with every secret you don't change empty](#sending-settings-back)): the connector (`source.connector`: `pocketbase` or `iglo.base`; none means no source), the URL (a direct internal URL is best, because a proxy that cuts quiet
+`PUT /api/settings`, [with every secret you don't change masked or empty](#sending-settings-back)): the connector (`source.connector`: `pocketbase` or `iglo.base`; none means no source), the URL (a direct internal URL is best, because a proxy that cuts quiet
 streams makes the stream reconnect more often; it must use a host name, not an IP address, because
 `sources.private_hosts` takes only host names: use `http://localhost:8090`, not
 `http://127.0.0.1:8090`), the auth collection, identity and password, the
@@ -980,7 +982,7 @@ pages each step follows are listed under [References](#references); they were ch
    complaint and other event destinations for mail sent through SES. To assign one, add
    `X-SES-CONFIGURATION-SET: <name>` to the SMTP server's custom headers on the instance Settings
    page under SMTP, or via `PUT /api/instance/settings/smtp` as `[{"X-SES-CONFIGURATION-SET": "<name>"}]`
-   under each server's `email_headers` ([send its password back empty](#sending-settings-back)). The header goes
+   under each server's `email_headers` ([send its password back masked or empty](#sending-settings-back)). The header goes
    with every message sent through that server.
 
    **Engagement tracking adds a third party's tracking.** When Virtual Deliverability Manager

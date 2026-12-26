@@ -408,7 +408,7 @@ export const differences: Array<Difference> = [
   {
     area: "Settings SMTP test",
     summary:
-      "Authorized sends return data:[] on SMTP acceptance, safe error categories on failure, and 429 at capacity. A masked password is refused with 400: the test uses the posted password, and a project does not read the instance's stored one (D210).",
+      "Authorized sends return data:[] on SMTP acceptance, safe error categories on failure, and 429 at capacity. A masked password is refused with 400: the test uses the posted password, and a project does not read the instance's stored one (D210). With an empty auth protocol or none the password is ignored.",
     applies: ["POST /api/settings/smtp/test"],
   },
   {
