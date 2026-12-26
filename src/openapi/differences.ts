@@ -400,9 +400,15 @@ export const differences: Array<Difference> = [
     applies: ["PUT /api/settings", "PUT /api/settings/{key}"],
   },
   {
+    area: "Masked secrets sent back (D210)",
+    summary:
+      "A secret that is only `•` characters is the mask a read serves and keeps the stored secret, as an empty one does, so a read saved back unchanged changes nothing; a value that holds any other character is a new secret. A mask with no stored secret behind it is refused with 400. Upstream stores the mask as the new secret.",
+    applies: ["PUT /api/settings", "PUT /api/settings/{key}"],
+  },
+  {
     area: "Settings SMTP test",
     summary:
-      "Authorized sends return data:[] on SMTP acceptance, safe error categories on failure, and 429 at capacity.",
+      "Authorized sends return data:[] on SMTP acceptance, safe error categories on failure, and 429 at capacity. A masked password is refused with 400: the test uses the posted password, and a project does not read the instance's stored one (D210). With an empty auth protocol or none the password is ignored.",
     applies: ["POST /api/settings/smtp/test"],
   },
   {

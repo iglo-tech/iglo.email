@@ -58,6 +58,7 @@ import { hasSourceUrl, sourceHeld, sourceSetup, sourcesEnabled } from "@/sources
 import { refuseWhileHeld, restoreHold } from "@/settings/hold";
 import type { Dispatcher, Sender } from "@/messaging/dispatcher";
 import { createSMTPTest } from "@/messaging/test";
+import type { SavedServers } from "@/messaging/test";
 import { addressBlocklisted, createSends } from "@/messaging/sends";
 import { createSendAnonymizer, createUnlinkedSends } from "@/messaging/anonymize";
 import { createOutbox } from "@/messaging/outbox";
@@ -291,7 +292,7 @@ export interface Project {
    * Sends the SMTP test mail of the instance settings page through this project's sender, with its
    * default from address and brand (B139, D154). Only the primary project's is used.
    */
-  smtpTest(body: unknown, revalidate: () => void): Promise<void>;
+  smtpTest(body: unknown, revalidate: () => void, stored: SavedServers): Promise<void>;
   /** This project's log lines, as its `GET /api/logs` serves them (the instance Logs page). */
   logs(): ReadonlyArray<string>;
   /** Counts only, for the instance Projects page (B143a): queued, running, sent since `since`. */
@@ -1446,9 +1447,9 @@ export async function createProject(
       syncAdmin(account: AdminAccount) {
         must(users, "users").syncCopy(account);
       },
-      smtpTest(body: unknown, revalidate: () => void) {
+      smtpTest(body: unknown, revalidate: () => void, stored: SavedServers) {
         refuseWhileHeld(db);
-        return smtpTest(body, revalidate);
+        return smtpTest(body, revalidate, stored);
       },
       logs: () => must(logs, "logs").lines(),
       activity: (since: Date) => must(activity, "activity").read(since),

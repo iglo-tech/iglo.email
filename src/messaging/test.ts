@@ -10,9 +10,51 @@ import { validServer } from "@/messaging/email";
 import type { Sender } from "@/messaging/dispatcher";
 import { HttpError } from "@/server/response";
 import { validateDKIM } from "@/settings/dkim";
+import { isMask } from "@/settings/secret";
 import { mailBrand } from "@/public/brand";
 
-function parse(value: unknown) {
+/** The saved SMTP servers, as the instance settings hold them. */
+export type SavedServers = ReadonlyArray<SMTPServer>;
+
+/** What decides where a login goes and how it travels: a stored password is used only if all match. */
+const loginFields = [
+  "host",
+  "port",
+  "username",
+  "auth_protocol",
+  "tls_type",
+  "tls_skip_verify",
+] as const;
+
+/**
+ * The password to test (D210): the typed one, or for a blank or a mask the one a save would keep, that
+ * of the saved server with this uuid. A stored password is never sent to a server, or under a login,
+ * it was not stored for.
+ */
+function testPassword(server: SMTPServer, saved: SMTPServer | undefined): string {
+  const typed = server.password ?? "";
+  if (server.auth_protocol === "" || server.auth_protocol === "none") {
+    return "";
+  }
+  if (typed && !isMask(typed)) {
+    return typed;
+  }
+  if (!saved?.password) {
+    if (typed) {
+      throw new HttpError(400, "Enter the password to test: this server has no saved one to use.");
+    }
+    return "";
+  }
+  if (loginFields.some((field) => server[field] !== saved[field])) {
+    throw new HttpError(
+      400,
+      "Enter the password to test: the saved one is used only with the saved host, port, username, auth protocol and TLS settings.",
+    );
+  }
+  return saved.password;
+}
+
+function parse(value: unknown, stored: SavedServers) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new HttpError(400, "Invalid data.");
   }
@@ -109,14 +151,18 @@ function parse(value: unknown) {
       (item.email_headers as Array<Record<string, string> | null> | null | undefined) ?? [],
     from_addresses: [],
   };
+  const saved = item.uuid ? stored.findLast((entry) => entry.uuid === item.uuid) : undefined;
+  server.password = testPassword(server, saved);
   if (item.dkim !== undefined && item.dkim !== null) {
     if (typeof item.dkim !== "object" || Array.isArray(item.dkim)) {
       throw new HttpError(400, "Invalid SMTP configuration.");
     }
     try {
-      server.dkim = validateDKIM(
-        item.dkim as { domain_name: string; key_selector: string; private_key: string },
-      );
+      const dkim = item.dkim as { domain_name: string; key_selector: string; private_key: string };
+      // Only text stands for the saved key; validateDKIM refuses any other type.
+      const key: unknown = dkim.private_key;
+      const kept = typeof key === "string" && (!key || isMask(key)) ? saved?.dkim : undefined;
+      server.dkim = validateDKIM(kept ? { ...dkim, private_key: kept.private_key } : dkim);
     } catch {
       throw new HttpError(400, "Invalid SMTP configuration.");
     }
@@ -140,14 +186,22 @@ export function createSMTPTest(
   renderer: TemplateRenderer,
 ) {
   let active = 0;
-  return async (body: unknown, revalidate: () => void): Promise<void> => {
-    const input = parse(body);
+  /**
+   * `stored` holds the saved servers, whose secrets a blank or masked one stands for. Only the instance
+   * passes them: they are its own, so a project's test uses what was posted.
+   */
+  return async (
+    body: unknown,
+    revalidate: () => void,
+    stored: SavedServers = [],
+  ): Promise<void> => {
+    revalidate();
+    const input = parse(body, stored);
     if (active >= 4) {
       throw new HttpError(429, "Too many SMTP tests in progress.");
     }
     active++;
     try {
-      revalidate();
       const current = settings.read();
       let html: string;
       let text: string;

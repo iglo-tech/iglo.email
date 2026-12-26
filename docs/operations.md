@@ -228,10 +228,10 @@ Settings come in two kinds ([14-projects](design/14-projects.md) section 4, D154
   Settings in the project's admin, or `GET`/`PUT /api/settings` on its host with its API users.
   Naming an instance key there is a `400` that names it.
 
-<a id="sending-settings-back"></a>**Before you send settings back that you have read:** both APIs show a stored secret as `•••`. Send each one back **empty** to keep
-it. Some are otherwise replaced by the dots, with the answer `200`: an SMTP password, for example, or a project's hCaptcha secret. An SMTP server also needs
+<a id="sending-settings-back"></a>**Sending settings back that you have read:** both APIs show a stored secret as `•••`. Sent back like that, or **empty**, it is
+kept ([Secrets in the settings](#secrets-in-the-settings)). An SMTP server also needs
 its `uuid`, or its password is not kept, and an external source's password is kept only with the same URL and identity. To change one setting, write only that key
-(`PUT /api/instance/settings/<key>` or `PUT /api/settings/<key>`). The Settings pages do this right by themselves.
+(`PUT /api/instance/settings/<key>` or `PUT /api/settings/<key>`).
 
 listmonk's per-campaign pacing keys (`app.concurrency`, `app.message_rate`, `app.batch_size` and the
 `app.message_sliding_window*` keys) do not exist: the instance's send queue paces every message
@@ -267,6 +267,37 @@ the primary project has no users; each pair is both or neither. The API token mu
 generated token. Like one, it is stored only as a SHA-256 digest, and the server never prints it.
 The API user's name follows the admin's username rule and must differ from the admin's. A value that
 breaks a rule stops the server at startup, and the message names the variable without the value.
+
+### Secrets in the settings
+
+A read serves each stored secret as a mask: one `•` per character. This holds for both settings APIs
+and every secret in them: SMTP, bounce mailbox and messenger passwords, DKIM keys, the bounce
+providers' keys, the media and inbox S3, SES, OIDC and captcha secrets, and the source password
+([D210](design/09-decisions.md#d210-a-masked-secret-sent-back-keeps-the-stored-one-2026-12-22)).
+
+- **Keep:** send the mask back, or an empty value. A read saved back unchanged changes no secret. The
+  source password is kept only for the same source URL and identity. An SMTP server, bounce mailbox or
+  messenger keeps its password by `uuid`, also when its host or username changes in the same save: to
+  move one to another provider, send that provider's password.
+- **Set:** send the new value. Any value that holds a character other than `•` is a new secret and is
+  stored as sent (the SES key, the inbox S3 key and a DKIM key are also checked for their format). A
+  secret made only of `•` cannot be set.
+- **Clear:** an SMTP server or bounce mailbox with auth `none`, an SMTP server with an empty `auth_protocol`, `"dkim": null` on an SMTP server, an
+  empty SES or inbox S3 key ID or an empty source URL. Removing a server, mailbox or messenger removes its secret.
+  The other secrets can be replaced, not cleared.
+- **Refused (`400`):** a mask with no stored secret behind it, such as an item copied without its
+  `uuid`. Send the secret itself. A save that clears the secret ignores the mask instead.
+
+The instance Settings page's SMTP test (`POST /api/instance/settings/smtp/test`) reads a masked or
+empty password the same way: it logs in with the saved server's password, found by `uuid`. It does so
+only while the host, port, username, auth protocol and TLS settings are the saved ones; otherwise it
+answers `400` and asks for the password. A project's `POST /api/settings/smtp/test` does not read the
+instance's password: it refuses a mask with `400` and tests an empty password as it is. With
+`auth_protocol` empty or `none`, both tests ignore the password, masked or not, and send without a
+login. A test sent without `dkim` goes out unsigned, also when the saved server has a key.
+
+Before this rule (D210), a client that read the settings and saved them back stored the mask as the secret, and
+every later login with it failed. The original is gone, so enter such a secret again after the upgrade.
 
 ## Data directory
 
@@ -740,7 +771,7 @@ for a user who came back under a new address, send the address they had when the
 one removes nothing (`{"removed": 0}`).
 
 **6. Settings.** On the project's Settings page, "Source" tab (or the `source.*` keys of
-`PUT /api/settings`, [with every secret you don't change empty](#sending-settings-back)): the connector (`source.connector`: `pocketbase` or `iglo.base`; none means no source), the URL (a direct internal URL is best, because a proxy that cuts quiet
+`PUT /api/settings`, [with every secret you don't change masked or empty](#sending-settings-back)): the connector (`source.connector`: `pocketbase` or `iglo.base`; none means no source), the URL (a direct internal URL is best, because a proxy that cuts quiet
 streams makes the stream reconnect more often; it must use a host name, not an IP address, because
 `sources.private_hosts` takes only host names: use `http://localhost:8090`, not
 `http://127.0.0.1:8090`), the auth collection, identity and password, the
@@ -951,7 +982,7 @@ pages each step follows are listed under [References](#references); they were ch
    complaint and other event destinations for mail sent through SES. To assign one, add
    `X-SES-CONFIGURATION-SET: <name>` to the SMTP server's custom headers on the instance Settings
    page under SMTP, or via `PUT /api/instance/settings/smtp` as `[{"X-SES-CONFIGURATION-SET": "<name>"}]`
-   under each server's `email_headers` ([send its password back empty](#sending-settings-back)). The header goes
+   under each server's `email_headers` ([send its password back masked or empty](#sending-settings-back)). The header goes
    with every message sent through that server.
 
    **Engagement tracking adds a third party's tracking.** When Virtual Deliverability Manager
@@ -1023,9 +1054,8 @@ is not needed with SES Easy DKIM (step 1). SES already signs every message for t
 so a key here only adds a second signature from the same domain. Do not set both. To sign here, add
 `dkim` to a server. The admin UI keeps it but does not show it, so this goes through the instance
 settings API, with the `instance` session of [Settings](#settings-instance-and-project). Write the
-whole list of servers with `PUT /api/instance/settings/smtp`, each with its `uuid`, and **send every SMTP password and every present
-DKIM key back empty to keep it**. An SMTP password sent back as `•••` is stored as the new password, and sending stops
-([Settings](#sending-settings-back)).
+whole list of servers with `PUT /api/instance/settings/smtp`, each with its `uuid`. A password or DKIM key sent back masked or empty
+[is kept](#secrets-in-the-settings).
 
 ### References
 

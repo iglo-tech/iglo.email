@@ -1,5 +1,6 @@
 // Representative HTTP binding cases shared with the pinned reference.
 import type { Credentials, Mode } from "@/test/contract/types";
+import { withBlankPasswords } from "@/test/contract/settings-candidate";
 import { acceptedWrite, settingsFetch } from "@/test/contract/settings-reference-fetch";
 import { asBody } from "@/test/read-body";
 
@@ -31,7 +32,18 @@ export async function runSettingsBinding(target: {
         body,
       }),
     );
-  const original = await get();
+  // Blanked: the XML writes below replace the SMTP servers, so a mask would have no secret behind it.
+  const original = withBlankPasswords(await get());
+  // D210 deliberate difference (07-api-and-ui.md): a mask sent back keeps the stored secret, where
+  // upstream stores the mask. A shorter mask shows which: the served one keeps the secret's length.
+  const secretKey = "bounce.sendgrid_key";
+  const secret = "synthetic-sendgrid-key";
+  for (const value of [secret, "•"]) {
+    const body = JSON.stringify({ ...original, [secretKey]: value });
+    check((await put("masked-secret", body)).status === 200, "masked-secret");
+  }
+  const kept = target.mode === "reference" ? 1 : secret.length;
+  check((await get())[secretKey] === "•".repeat(kept), "masked-secret-projection");
   // AppLang, UploadProvider and the SMTP pool fields stay set: upstream stores a missing one as "" and exits on the next reload
   // (app.lang panic at cmd/main.go:211, "unknown provider" fatal at cmd/init.go:852, invalid duration at cmd/init.go:747, MaxConns at cmd/init.go:777).
   const base = `<Settings><AppLang>en</AppLang><UploadProvider>filesystem</UploadProvider><AppFromEmail>a@example.invalid</AppFromEmail><SMTP><Enabled>true</Enabled><MaxConns>1</MaxConns><IdleTimeout>15s</IdleTimeout><WaitTimeout>5s</WaitTimeout></SMTP><SecuritySessionDuration>7d</SecuritySessionDuration>`;

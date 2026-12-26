@@ -486,6 +486,78 @@ test("a provider template on a saved server asks for its password before a save"
   expect(stored.password).toBe("•".repeat("gmail-new-secret".length));
 });
 
+/** A mail server that refuses every client in its greeting and counts them. */
+async function refusingPeer() {
+  const sockets = new Set();
+  let connections = 0;
+  const server = createServer((socket) => {
+    connections++;
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.on("close", () => sockets.delete(socket));
+    socket.end("554 no service here\r\n");
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    port: server.address().port,
+    connections: () => connections,
+    async close() {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+    },
+  };
+}
+
+test("a saved server is tested with its masked password, and a changed host asks for it", async ({
+  page,
+}) => {
+  await onInstance(page);
+  const seeded = await settings(page);
+  const peer = await refusingPeer();
+  try {
+    const res = await api(page, "/api/settings/smtp", "PUT", [
+      {
+        ...seeded.smtp[0],
+        host: "127.0.0.1",
+        port: peer.port,
+        auth_protocol: "login",
+        username: "old-user",
+        password: "stored-smtp-secret",
+        enabled: true,
+      },
+    ]);
+    expect(res.status).toBe(200);
+    await page.reload();
+    await tab(page, "SMTP").click();
+    const server = smtpServers(page);
+    await server.locator("summary").click();
+    await server.getByRole("button", { name: "Test connection", exact: true }).click();
+    await server.getByPlaceholder("email@site.com").fill("recipient@example.test");
+    const send = async () => {
+      const answered = page.waitForResponse((r) => r.url().endsWith("/settings/smtp/test"));
+      await server.getByRole("button", { name: "Send e-mail", exact: true }).click();
+      return (await answered).status();
+    };
+    expect(await send()).toBe(500);
+    expect(peer.connections()).toBe(1);
+    await expect(server.getByLabel(/Password/)).toHaveValue(/^•+$/);
+
+    await server.getByPlaceholder("smtp.yourmailserver.net").fill("localhost");
+    expect(await send()).toBe(400);
+    await expect(server.locator("textarea[readonly]")).toHaveValue(/Enter the password to test/);
+    expect(peer.connections()).toBe(1);
+  } finally {
+    await peer.close();
+  }
+});
+
 test("a provider template on a saved server with auth none saves without a password", async ({
   page,
 }) => {

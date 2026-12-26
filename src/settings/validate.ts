@@ -2,6 +2,7 @@ import { prefixHint, validPrefix } from "@/intake/keys";
 import { isIP } from "node:net";
 import { validateAbsoluteUrl } from "@/config/bootstrap";
 import { validateDKIM } from "@/settings/dkim";
+import { isMask, keptSecret, mask } from "@/settings/secret";
 import { validTrustedURL } from "@/settings/url";
 // Settings model and transformations adapted from listmonk models/settings.go and cmd/settings.go at 6fcd95f.
 import { defaults } from "@/settings/defaults";
@@ -384,15 +385,16 @@ export function bindKey(current: Settings, key: string, value: unknown): Setting
 // a server with no authentication has no use for one, and switching back to login needs a new one.
 // B57: for an SMTP server, an empty auth protocol is no authentication too (email.ts makeTransport), so
 // it is treated as none. A bounce mailbox with "" still logs in (upstream pop.go), so it keeps its password.
-function preserve(item: Settings, old: Array<Settings>, smtp: boolean) {
+// D210: the mask a read serves keeps the stored password as a blank does (src/settings/secret.ts).
+function preserve(item: Settings, old: Array<Settings>, smtp: boolean, label: string) {
   const previous = item.uuid ? old.findLast((v) => v.uuid === item.uuid) : undefined;
   if (!item.uuid) {
     item.uuid = crypto.randomUUID();
   }
   if (item.auth_protocol === "none" || (smtp && item.auth_protocol === "")) {
     delete item.password;
-  } else if (!item.password && previous) {
-    item.password = previous.password;
+  } else {
+    item.password = keptSecret(item.password, previous?.password, `${label} password`);
   }
   if (!item.password) {
     delete item.password;
@@ -524,12 +526,15 @@ export function normalizeProject(next: Settings, current: Settings, now: number)
       return fail("Bounce action must be none, unsubscribe, blocklist or delete.");
     }
   }
-  if (!next["security.captcha"]?.hcaptcha?.secret) {
-    if (!next["security.captcha"]?.hcaptcha) {
-      return fail();
-    }
-    next["security.captcha"].hcaptcha.secret = current["security.captcha"].hcaptcha.secret;
+  const hcaptcha = next["security.captcha"]?.hcaptcha;
+  if (!hcaptcha) {
+    return fail();
   }
+  hcaptcha.secret = keptSecret(
+    hcaptcha.secret,
+    current["security.captcha"].hcaptcha.secret,
+    "security.captcha hcaptcha.secret",
+  );
   next["marketing.min_interval"] = trimSpace(next["marketing.min_interval"] ?? "");
   if (intervalStart(next["marketing.min_interval"], new Date(now)) === undefined) {
     return fail("Invalid marketing.min_interval: use an ISO 8601 duration such as P7D.");
@@ -606,7 +611,7 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
     const prior = server.uuid
       ? current.smtp.findLast((item: Settings) => item.uuid === server.uuid)
       : undefined;
-    preserve(server, current.smtp, true);
+    preserve(server, current.smtp, true, "SMTP server");
     // B117a (D136): the sender reads an idle timeout from 1 s to 5 min and replaces any other with its
     // default, and no sender reads the retry delay yet, so a value that is not a duration is refused.
     // An empty value is the default, as at send time. A stored value that is kept is not checked again.
@@ -629,7 +634,7 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
       server.dkim = cloneJson(prior.dkim);
     }
     if (server.dkim) {
-      if (!server.dkim.private_key && prior?.dkim) {
+      if ((!server.dkim.private_key || isMask(server.dkim.private_key)) && prior?.dkim) {
         server.dkim.private_key = prior.dkim.private_key;
       }
       validateDKIM(server.dkim);
@@ -655,13 +660,13 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
     if (!(goDuration(box.scan_interval) >= 60_000)) {
       return fail("Bounce scan interval should be minimum 1 minute.");
     }
-    preserve(box, current["bounce.mailboxes"], false);
+    preserve(box, current["bounce.mailboxes"], false, "bounce mailbox");
   }
   for (const item of next.messengers) {
     if (!item || typeof item !== "object") {
       return fail();
     }
-    preserve(item, current.messengers, false);
+    preserve(item, current.messengers, false, "messenger");
     const name = simpleLower(item.name).replaceAll(/[^a-z0-9-]/g, "");
     if (names.has(name)) {
       return fail(`Duplicate messenger name: ${name}`);
@@ -673,9 +678,7 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
     names.add(name);
   }
   for (const key of ["upload.s3.aws_secret_access_key", "bounce.sendgrid_key"]) {
-    if (!next[key]) {
-      next[key] = current[key];
-    }
+    next[key] = keptSecret(next[key], current[key], key);
   }
   for (const [key, field] of [
     ["bounce.azure", "shared_secret"],
@@ -684,12 +687,10 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
     ["bounce.lettermint", "key"],
     ["security.oidc", "client_secret"],
   ] as const) {
-    if (!next[key]?.[field]) {
-      if (!next[key]) {
-        return fail();
-      }
-      next[key][field] = current[key][field];
+    if (!next[key]) {
+      return fail();
     }
+    next[key][field] = keptSecret(next[key][field], current[key][field], `${key} ${field}`);
   }
   const sendRate = next["messaging.max_send_rate"];
   if (
@@ -715,7 +716,7 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   } else if (
     !next["ses.api_secret_access_key"] ||
     (typeof next["ses.api_secret_access_key"] === "string" &&
-      /^•+$/.test(next["ses.api_secret_access_key"]))
+      isMask(next["ses.api_secret_access_key"]))
   ) {
     next["ses.api_secret_access_key"] = current["ses.api_secret_access_key"] ?? "";
   }
@@ -780,7 +781,7 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   const secret = next["inbox.s3_secret_key"];
   if (!access) {
     next["inbox.s3_secret_key"] = "";
-  } else if (!secret || /^•+$/.test(secret)) {
+  } else if (!secret || isMask(secret)) {
     next["inbox.s3_secret_key"] = current["inbox.s3_secret_key"] ?? "";
   }
   if (access && !sesKeyId.test(access)) {
@@ -879,7 +880,6 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   next["app.check_updates"] = false;
   return next;
 }
-const mask = (value: string | undefined) => "•".repeat(Array.from(value ?? "").length);
 /** One side's settings with every secret masked; a key the object does not hold is skipped. */
 export function masked(settings: Settings): Settings {
   const out = cloneJson(settings);
