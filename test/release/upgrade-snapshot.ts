@@ -19,8 +19,16 @@ const LIVE: Record<string, string> = {
   "/api/users/{id}/twofa/totp": "a new secret for each request",
   "/api/sending/capacity": "a forecast from the current time",
 };
-/** Operations of modules the check leaves off, by path prefix: each must answer 404. */
-const OFF: Record<string, string> = { "/api/inbox/": "the inbox is off until it is configured" };
+const INBOX = "/api/inbox/";
+const THREADS = "/api/inbox/threads";
+const THREAD = "/api/inbox/threads/{uuid}";
+const MESSAGES = "/api/inbox/messages/{uuid}/";
+const RAW = "/api/inbox/messages/{uuid}/raw";
+const ATTACHMENT = "/api/inbox/attachments/{uuid}";
+const DRAFT = "/api/inbox/drafts/{uuid}";
+/** Read as bytes: their checksum is compared. */
+const FILES = new Set([RAW, ATTACHMENT]);
+const NOBODY = "00000000-0000-4000-8000-000000000000";
 /** Every use of an account moves these. */
 const TIMES = new Set(["loggedin_at"]);
 /** The one report without dates to ask for: its week ends at the request. */
@@ -34,6 +42,13 @@ export interface Known {
   readonly to: string;
   readonly email: string;
   readonly externalId: string;
+  /** Null for a project without a mailbox: its inbox must be empty. */
+  readonly inbox: {
+    /** A word that mail in the inbox has. */
+    readonly word: string;
+    /** Threads that were merged into another one, which they still open. */
+    readonly merged: ReadonlyArray<string>;
+  } | null;
 }
 const COUNTS = ["views", "clicks", "total_views", "total_clicks", "bounces"];
 /** Path values that a document describes only as text. */
@@ -74,6 +89,10 @@ export function parse(text: string, left = TIMES): Json {
 /** The rows of a collection's answer, whether a page or a plain array. */
 function rowsIn(answer: Json, path: string): Array<Json> {
   const data = isObject(answer) ? answer.data : undefined;
+  if (isObject(data) && Array.isArray(data.threads)) {
+    equal(data.next, null, `${path}: more threads than one page`);
+    return data.threads;
+  }
   if (!isObject(data)) {
     return Array.isArray(data) ? data : [];
   }
@@ -84,12 +103,11 @@ function rowsIn(answer: Json, path: string): Array<Json> {
   return rows;
 }
 
-const idsIn = (rows: Array<Json>) =>
-  rows.flatMap((row) =>
-    isObject(row) && (typeof row.id === "number" || typeof row.id === "string")
-      ? [String(row.id)]
-      : [],
-  );
+const idsIn = (rows: Array<Json>, name = "id") =>
+  rows.flatMap((row) => {
+    const id = isObject(row) ? row[name] : undefined;
+    return typeof id === "number" || typeof id === "string" ? [String(id)] : [];
+  });
 
 /** The GET paths of a release's OpenAPI document, as [path, parameters]. */
 export async function readPaths(get: Get): Promise<Array<[string, Array<Parameter>]>> {
@@ -108,7 +126,17 @@ export async function readPaths(get: Get): Promise<Array<[string, Array<Paramete
   );
 }
 
-const deep = (path: string) => Number(path.includes("{") || path in ROWS);
+/** Threads name the messages, files and drafts of the paths after them. */
+const deep = (path: string) => (path === THREAD ? 1 : path.includes("{") || path in ROWS ? 2 : 0);
+
+const digest = async (response: Response) =>
+  parse(
+    JSON.stringify({
+      type: response.headers.get("content-type"),
+      name: response.headers.get("content-disposition"),
+      sha256: new Bun.CryptoHasher("sha256").update(await response.bytes()).digest("hex"),
+    }),
+  );
 
 export async function snapshot(
   get: Get,
@@ -117,6 +145,10 @@ export async function snapshot(
 ): Promise<Snapshot> {
   const answers: Snapshot = {};
   const ids = new Map<string, Array<string>>();
+  /** What the threads hold, with the status that asking for its bytes must answer. */
+  const messages = new Map<string, number>();
+  const attachments = new Map<string, number>();
+  const drafts = new Set<string>();
   const values: Record<string, string> = {
     per_page: "100",
     from: known.from,
@@ -128,7 +160,7 @@ export async function snapshot(
   const query = (path: string, parameters: Array<Parameter>) => {
     const search = new URLSearchParams();
     for (const { name, in: place, required } of parameters) {
-      const value = values[name];
+      const value = name === "limit" && path.startsWith(INBOX) ? "100" : values[name];
       if (place !== "query") {
         continue;
       }
@@ -142,23 +174,97 @@ export async function snapshot(
     }
     return search.size ? `?${search}` : "";
   };
-  const read = async (path: string, expected = 200) => {
+  const read = async (path: string, expected = 200, file = false) => {
     const response = await get(path);
-    const text = await response.text();
+    if (file && response.status === expected && expected === 200) {
+      answers[path] = await digest(response);
+      return [];
+    }
+    // A message's page has a new nonce each time.
+    const text = (await response.text()).replaceAll(/nonce="[^"]*"/g, "nonce");
     equal(response.status, expected, `${path}: ${text}`);
     const answer = parse(text, path === WEEK ? WINDOW : TIMES);
     answers[path] = answer;
     return rowsIn(answer, path);
   };
+  /** Every view of the threads that the document names, and a search. */
+  const threads = async (parameters: Array<Parameter>) => {
+    const views = parameters.find(({ name }) => name === "view")?.schema?.enum ?? [];
+    ok(views.length, `${THREADS}: no views`);
+    const found = new Set<string>(known.inbox?.merged);
+    for (const view of [...views, ""]) {
+      const search = new URLSearchParams(view ? { view } : { q: known.inbox?.word ?? "word" });
+      search.set("limit", "100");
+      const rows = await read(`${THREADS}?${search}`);
+      equal(rows.length > 0, known.inbox !== null, `${THREADS}?${search}: whether it has rows`);
+      idsIn(rows, "uuid").forEach((uuid) => found.add(uuid));
+    }
+    return [...found];
+  };
+  const thread = async (uuid: string) => {
+    await read(`${THREADS}/${uuid}`);
+    const { data } = asBody<{
+      data: {
+        messages: Array<{
+          uuid: string;
+          status: string;
+          has_virus: boolean;
+          attachments: Array<{ uuid: string }>;
+        }>;
+      };
+    }>(answers[`${THREADS}/${uuid}`]);
+    for (const message of data.messages) {
+      const draft = message.status === "draft";
+      messages.set(message.uuid, draft ? 404 : message.has_virus ? 403 : 200);
+      message.attachments.forEach((file) =>
+        attachments.set(file.uuid, message.has_virus ? 403 : 200),
+      );
+      if (draft) {
+        drafts.add(message.uuid);
+      }
+    }
+  };
+  /** The uuids an inbox path is read with, each with the status it must answer. */
+  const inInbox = (path: string): Array<[string, number]> => {
+    if (!known.inbox) {
+      return [[NOBODY, 404]];
+    }
+    if (path === RAW) {
+      return [...messages];
+    }
+    if (path === ATTACHMENT) {
+      return [...attachments];
+    }
+    const uuids = path.startsWith(MESSAGES)
+      ? [...messages.keys()]
+      : path === DRAFT
+        ? [...drafts]
+        : (ids.get(path.slice(0, path.indexOf("/{"))) ?? []);
+    return uuids.map((uuid) => [uuid, 200]);
+  };
   // The collections first: the other paths name their rows.
   for (const [path, parameters] of paths.toSorted(([a], [b]) => deep(a) - deep(b))) {
-    if (Object.keys(OFF).some((prefix) => path.startsWith(prefix))) {
-      await read(path.replaceAll(/\{\w+\}/g, "1"), 404);
+    if (path === THREADS) {
+      ids.set(path, await threads(parameters));
+      continue;
+    }
+    if (path.startsWith(INBOX) && path.includes("{")) {
+      const found = inInbox(path);
+      ok(found.length, `${path}: nothing stored to read it with`);
+      for (const [uuid, status] of found) {
+        await (path === THREAD && known.inbox
+          ? thread(uuid)
+          : read(path.replace("{uuid}", uuid), status, FILES.has(path)));
+      }
       continue;
     }
     const name = /\{(\w+)\}/.exec(path)?.[1];
     if (!name) {
-      ids.set(path, idsIn(await read(path + query(path, parameters))));
+      const rows = await read(path + query(path, parameters));
+      if (path.startsWith(INBOX)) {
+        equal(rows.length > 0, known.inbox !== null, `${path}: whether it has rows`);
+      }
+      ids.set(path, idsIn(rows, path.startsWith(INBOX) ? "uuid" : "id"));
       continue;
     }
     const found =
