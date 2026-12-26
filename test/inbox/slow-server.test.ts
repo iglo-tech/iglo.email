@@ -5,75 +5,12 @@
 // seen, and then moves once. A message that reads as `sending` is already in the queue for a
 // connection, with its own 60 s running.
 import { expect, test } from "bun:test";
-import { must } from "@/invariant";
 import type { Message, ThreadSummary } from "@/inbox/types";
-import { TEAM } from "@/test/inbox/mail";
-import { read, wired } from "@/test/inbox/wired";
+import { ANA, slowServer, STUCK, until } from "@/test/inbox/slow-fixture";
 import type { Wired } from "@/test/inbox/wired";
 
-async function until(done: () => boolean | Promise<boolean>) {
-  while (!(await done())) {
-    await Bun.sleep(10);
-  }
-}
-const ANA = "ana@example.net";
-const STUCK = "stuck@example.net";
-
-async function slow(
-  smtp: Record<string, unknown>,
-  more: Record<string, unknown> = {},
-  socketLimit = false,
-) {
-  const f = await wired({ alone: true, socketLimit });
-  const { data } = await read<{ smtp: Array<Record<string, unknown>> }>(
-    await f.call("GET", "/api/instance/settings"),
-  );
-  await f.settings({ smtp: [{ ...data.smtp[0], password: "", ...smtp }], ...more });
-  const team = await f.mailbox("main", TEAM);
-  const call = async <T = { id: number }>(method: string, path: string, body?: unknown) => {
-    const answer = await f.project<T>("main", method, path, body);
-    expect([path, answer.status, answer.message]).toEqual([path, 200, ""]);
-    return answer.data;
-  };
-  /** Presses Send on a new message, and goes on once it is claimed. It may be sent by then. */
-  const send = async (to = ANA) => {
-    const { data: draft } = await f.draft("main", team, { to: [{ name: "", address: to }] });
-    const answer = f.send("main", draft.uuid);
-    const stored = async () =>
-      must(
-        (await f.thread("main", draft.thread_uuid)).messages.find((m) => m.uuid === draft.uuid),
-        "message",
-      );
-    await until(async () => (await stored()).status !== "draft");
-    return { draft, answer, stored };
-  };
-  /** A campaign to `count` people, started. */
-  const campaign = async (count: number) => {
-    const list = await call("POST", "/api/lists", {
-      name: "News",
-      type: "private",
-      optin: "single",
-    });
-    for (let n = 0; n < count; n++) {
-      await call("POST", "/api/subscribers", {
-        email: `reader${n}@example.net`,
-        name: "Reader",
-        status: "enabled",
-        lists: [list.id],
-        preconfirm_subscriptions: true,
-      });
-    }
-    const { id } = await call("POST", "/api/campaigns", {
-      name: "News",
-      subject: "News",
-      lists: [list.id],
-      content_type: "html",
-      body: "<p>Hi</p>",
-    });
-    await call("PUT", `/api/campaigns/${id}/status`, { status: "running" });
-  };
-  return { f, team, call, send, campaign };
-}
+// One of the tests waits for the SMTP client's own 30 s, in real time.
+const slow = slowServer(45_000);
 const UNREACHED = "The mail server could not be reached.";
 const labelled = (problem: ThreadSummary["send_problem"]) => ({
   inbox: problem,
@@ -90,15 +27,19 @@ const lists = async (f: Wired, uuid: string) => {
     archive: await label("archive"),
   };
 };
-test("1 and 2: waits behind a message that is stuck: stored as not sent, and never goes out", async () => {
+test("1 and 2: waits behind messages that are stuck until its own 60 s are over: stored as not sent, and never goes out", async () => {
   const { f, send } = await slow({ max_conns: 1 });
   try {
     f.endpoint.hold = (to) => to.includes(STUCK);
     await send(STUCK);
     await until(() => f.sink.heldOpen() === 1);
     f.clock.advance(20_000);
+    // It gets the connection of the first, and has it for as long as this one can wait.
+    await send(STUCK);
     const { draft, answer, stored } = await send();
-    f.clock.advance(39_000);
+    f.clock.advance(40_000);
+    await until(() => f.sink.heldOpen() === 1);
+    f.clock.advance(19_000);
     expect((await stored()).status).toBe("sending");
     f.clock.advance(1000);
     const { data } = await answer;
@@ -142,7 +83,7 @@ for (const [what, hasAll] of [
   ["the server has the whole message", true],
   ["the server has only the sender", false],
 ] as const) {
-  test(`3: on a second connection when the pool ends, and ${what}`, async () => {
+  test(`3: on a second connection when another message is cut, it keeps its own 60 s, and ${what}`, async () => {
     const { f, send } = await slow({ max_conns: 2 });
     try {
       let isIgnoring = false;
@@ -151,9 +92,13 @@ for (const [what, hasAll] of [
       await until(() => f.sink.heldOpen() === 1);
       f.clock.advance(30_000);
       f.endpoint.ignore = (verb) => !hasAll && verb === "RCPT" && (isIgnoring = true);
-      const { draft, answer } = await send();
+      const { draft, answer, stored } = await send();
       await until(() => (hasAll ? f.sink.heldOpen() === 2 : isIgnoring));
-      f.clock.advance(31_000);
+      f.clock.advance(30_000);
+      await until(() => f.sink.heldOpen() === (hasAll ? 1 : 0));
+      f.clock.advance(29_000);
+      expect((await stored()).status).toBe("sending");
+      f.clock.advance(1000);
       const { data } = await answer;
       expect(data.status).toBe("unknown");
       expect(await lists(f, draft.thread_uuid)).toEqual(labelled("unknown"));

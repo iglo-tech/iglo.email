@@ -440,6 +440,7 @@ Decided by agents on 2026-10-29, for owner review, before M2.1.
 - **Scope:** the lead authorizes only the settings SMTP-handler callback and concrete main/shutdown wiring seam plus the messaging owner and tests. A request authorized when SMTP dispatch begins is an admitted operation; later revocation cannot promise to undo an already-started SMTP transaction. Held-body/capacity-denial cases must not dispatch. No sender/outbox/transactional API or background loop is introduced in M2.1.
 
 - **2026-10-29 deadline clarification:** an inactivity timeout alone cannot bound a peer that keeps sending data. The production messaging owner imposes an absolute 60-second lifetime from dispatch, including queue time, and 10 seconds for a temporary SMTP test. Shutdown stops new admission immediately, drains for at most five seconds, then cancels outstanding owned operations and closes their sockets/transports. Start this shutdown before awaiting HTTP drainage, so a held SMTP-test response cannot prevent the deadline from starting. Use the injected clock for owner deadlines; tests advance it at protocol barriers. Deadline expiry or forced closure is ambiguous unless independent evidence already proves non-acceptance; preserve the predetermined Message-ID and available recipient/stage evidence, never requeue, and do not claim that local cancellation undoes remote acceptance. Merely racing a promise without cancelling owned work is insufficient. These finite limits bound resources and shutdown; they are not a provider delivery guarantee or a new configurable settings/API field.
+- **Amended by [D214](#d214-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26) (2026-12-26):** a message whose 60 seconds run out ends alone. Its connection is closed, not the pool.
 
 ## D50: Configure optional DKIM through SMTP settings
 
@@ -3094,3 +3095,23 @@ The gated host verifies the public image by digest. Before publishing the draft 
 - **Decision:** the lead merges and releases without asking the owner when the reviews and the release gate have passed. This replaces the one-time rule that the 2.6.0 tag waited for the owner's yes.
 - **Unexplained test failures:** a failure without a known cause is still investigated and recorded, and the lead decides with the coordinator whether to release with it on record.
 - **Still the owner's approval:** changes to AWS, DNS or running instances, spending money, deleting data, and messages to people.
+
+## D214. A message ends only through its own time or outcome (B193, 2026-12-26)
+
+Brief [B193](../briefs/B193.md). Amends [D49](#d49-activate-bounded-smtp-tests-without-global-log-disclosure). B193a and B193b share this record: the part below is B193a's, and B193b adds its own.
+
+### One stuck message ends only itself (B193a)
+
+When a message's 60 s ran out on a connection, the emailer closed every connection of the pool and ended every message in it. Messages being sent beside it ended `unknown`, and those that waited ended `failed`, all with time left.
+
+- **Decision:** only the connection of that message is closed. The message ends `unknown` and is never sent again (D12, D24). Messages on other connections and those that wait keep their own 60 s. This holds for campaign, sequence, transactional and 1:1 mail, and for test sends in their own pool (D109).
+- **One transport per connection.** Nodemailer's pool doesn't tell which of its connections has a message, so none could be closed for one message. A pool now has up to `max_conns` transports of one connection each, and each has one message at a time. Only public nodemailer API is used.
+- **Replacement.** The place of a closed connection is free once its socket has closed, and the next waiting message then opens a new one. The pool counts its sockets, the closing ones included, so there are never more than `max_conns`, also when several messages run out together. Until the place is free, the next message counts as waiting: it has not started, and if its own time runs out then, it ends `failed`, not `unknown`.
+- **Which connection takes the next message:** one that is ready. A connection that hasn't answered the reset after a refusal, or that has been idle for `idle_timeout` and may be closing, is passed over while there is room for another. Otherwise one silent connection could hold up a message for 30 s, which the library's own pool avoided.
+- **Bounds that stay:** the 60 s from the send slot, 10 s for the SMTP settings test, 30 s of silence, and 5 s for a stop, which still ends the whole pool. A changed SMTP setting lets the old pool finish; each message in it now has its own 60 s, and before, the first one to run out ended all. A deleted project's messages end for it after 5 s (D157), and a stuck one's connection closes at that message's 60 s.
+- **Not solved here:** a message that waits for its whole 60 s still ends `failed` and isn't sent. One that gets its connection with only seconds left can still end `unknown`. Both belong to B193b.
+- **Considered:**
+  - Moving waiting messages to a new pool and letting the old one end: it still cuts the messages being sent on the other connections, and both pools together can exceed `max_conns`.
+  - Finding a message's connection through nodemailer's private fields: any update can break that without an error.
+  - An SMTP pool of our own on nodemailer's `SMTPConnection`: it would repeat the library's handling of login, reset, reuse and errors, on which the outcomes of D24 rest.
+- **Tests:** `test/messaging/stuck-message.test.ts`, `test/inbox/shared-pool.test.ts`, `test/inbox/slow-server.test.ts`. Measurements: [B193a](../perf/B193a-stuck-message.md).

@@ -2,7 +2,7 @@
 
 ## SMTP
 
-- `nodemailer` SMTP transports, one pool per configured SMTP server (listmonk's "messengers"). Settings: host, port, TLS mode, auth, max connections, idle timeout, retries, custom `HELO` name, custom headers. Campaign and sequence-step test sends use a second pool per server, keyed apart from the real-send pool, with the same 60 s cut-off, so a stalled test cannot cut a real send ([D109](09-decisions.md#d109-test-sends-run-on-their-own-smtp-pool-and-an-undelivered-test-is-logged-lead-2026-11-17)).
+- `nodemailer` SMTP transports, one pool per configured SMTP server (listmonk's "messengers"). Settings: host, port, TLS mode, auth, max connections, idle timeout, retries, custom `HELO` name, custom headers. Campaign and sequence-step test sends use a second pool per server, keyed apart from the real-send pool, with the same 60 s cut-off, so a stalled test takes no connection from a real send ([D109](09-decisions.md#d109-test-sends-run-on-their-own-smtp-pool-and-an-undelivered-test-is-logged-lead-2026-11-17)).
 - Multiple servers can be enabled. Campaigns pick one by name (`messenger` column, as in listmonk). Individual sends use the default unless the API call names one.
 - DKIM signing is supported through nodemailer when configured; most providers sign for you.
 - An HTML message without an explicit alt body is sent as `multipart/alternative`, with a `text/plain` part generated from its HTML by `plainText` (`src/messaging/plain.ts`, [D118](09-decisions.md#d118-mail-without-an-alt-body-gets-a-generated-text-part-lead-2026-11-20)). Every path that builds an HTML message calls it before it is queued or pushed, so the part is stored with the send. A link reads `text <URL>`, or `<URL>` alone when the text is the URL (D118). An explicit alt body is sent unchanged.
@@ -19,7 +19,14 @@ bounded evidence.
 
 The D49 owner deadlines are absolute: 60 seconds from ordinary dispatch,
 10 seconds for a temporary SMTP test, and five seconds to drain after shutdown
-starts. Forced cancellation closes owned work and remains ambiguous unless
+starts. A message whose own deadline passes ends alone
+([D214](09-decisions.md#d214-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)):
+only its connection is closed, and a new one takes its place once it has closed.
+What is being sent on other connections and what waits for one keep their own 60
+seconds. A pool never has more than `max_conns` connections open, the closing
+ones included. Only the shutdown deadline ends a whole pool; a changed SMTP
+setting lets the old pool finish, each message within its own 60 seconds.
+Forced cancellation closes owned work and remains ambiguous unless
 non-acceptance was independently established. HTTP drainage must not postpone
 the messaging shutdown deadline. Injected-clock connection and queue tests,
 and a compiled-process held SMTP-test shutdown, exercise these bounds. The

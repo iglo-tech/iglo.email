@@ -1,0 +1,302 @@
+// B193a: a message whose 60 s run out on a connection ends alone. Its connection is closed and
+// replaced; what is being sent beside it keeps its own time, and what waits keeps waiting. Through the
+// dispatcher's senders and the SMTP sink, on a test clock: only the clock ends a message here.
+import { expect, test } from "bun:test";
+import { createDispatcher } from "@/messaging/dispatcher";
+import type { Dispatch, SMTPServer } from "@/messaging/email";
+import { connectionsTo } from "@/test/messaging/connections";
+import { sinkMessage, sinkServer } from "@/test/messaging/sender";
+import { TestClock } from "@/test/server/fixture";
+import { withoutSocketLimits } from "@/test/tx/patient";
+import { startSink } from "@/test/tx/sink";
+import { waitWall } from "@/test/wait";
+import { watchEachTest } from "@/test/watch-test";
+
+let clock = new TestClock();
+const watch = watchEachTest({
+  // While the test closes, the clock runs, so what a server still holds is cut.
+  ending: () => {
+    const running = setInterval(() => clock.advance(60_000), 100);
+    return () => clearInterval(running);
+  },
+  idleMs: 5000,
+});
+
+/** A mail server that keeps back its final reply to every address starting with `held`. */
+async function mailServer(options: { ignore?: (verb: string) => boolean; reject?: string } = {}) {
+  const seen = { connections: 0, most: 0, verbs: [] as Array<string> };
+  let port = 0;
+  const sink = await startSink({
+    hold: (to) => to.some((address) => address.startsWith("held")),
+    reject: (to) => to === options.reject,
+    ignore: (verb) => options.ignore?.(verb) ?? false,
+    answer(verb) {
+      seen.verbs.push(verb);
+      if (verb === "CONN") {
+        seen.connections += 1;
+        seen.most = Math.max(seen.most, connectionsTo(port));
+      }
+      return undefined;
+    },
+  });
+  port = sink.port;
+  watch.cleanup("the mail server", () => sink.close());
+  watch.cleanup("the sockets", withoutSocketLimits(port));
+  return {
+    ...sink,
+    seen,
+    held: (count: number) =>
+      waitWall(() => sink.heldOpen() === count, { label: `${count} held messages` }),
+    /** Every address it has taken a message for, sorted. */
+    received: () => sink.messages.flatMap(({ to }) => to).sort(),
+  };
+}
+
+function sending(servers: () => Array<SMTPServer>) {
+  clock = new TestClock();
+  const dispatcher = createDispatcher({ clock, smtp: servers, rate: () => 0 });
+  watch.cleanup("the dispatcher", () => dispatcher.close());
+  const project = () =>
+    dispatcher.sender({
+      rootUrl: () => "https://example.test",
+      copyAllowed: () => true,
+      refuse: () => {},
+    });
+  const sender = project();
+  return {
+    clock,
+    dispatcher,
+    project,
+    send: (name: string, from = sender) => from.push(sinkMessage(`${name}@example.test`)),
+  };
+}
+const patient = (port: number, max_conns: number): SMTPServer => ({
+  ...sinkServer(port),
+  max_conns,
+  idle_timeout: "5m",
+  wait_timeout: "5m",
+});
+/** `stage` of each, once all have ended. */
+const stages = async (sends: Array<Dispatch>) =>
+  (await Promise.all(sends.map(({ result }) => result))).map(({ stage }) => stage);
+/** What each has ended as, or `pending`, after the turns of the event loop in which an end would show. */
+async function now(...sends: Array<Dispatch>) {
+  const ended = sends.map(() => "pending");
+  sends.forEach(({ result }, i) => void result.then(({ stage }) => (ended[i] = stage)));
+  await Bun.sleep(100);
+  return ended;
+}
+
+test("two connections: the stuck message ends alone, the one beside it and those that wait are sent", async () => {
+  const server = await mailServer();
+  const { clock, send } = sending(() => [patient(server.port, 2)]);
+  const stuck = send("held-stuck");
+  await server.held(1);
+  clock.advance(30_000);
+  const beside = send("held-beside");
+  await server.held(2);
+  const waiting = ["a", "b", "c"].map((name) => send(name));
+  clock.advance(29_999);
+  expect(await now(stuck, beside, ...waiting)).toEqual(Array(5).fill("pending"));
+  clock.advance(1);
+  expect(await stuck.result).toMatchObject({ status: "ambiguous", stage: "unknown" });
+  expect(await stages(waiting)).toEqual(Array(3).fill("smtp-complete"));
+  // It has all of its own 60 s.
+  clock.advance(29_999);
+  expect(await now(beside)).toEqual(["pending"]);
+  server.release();
+  expect((await beside.result).stage).toBe("smtp-complete");
+  expect(server.received()).toEqual(
+    ["a", "b", "c", "held-beside", "held-stuck"].map((name) => `${name}@example.test`),
+  );
+  expect(server.seen).toMatchObject({ connections: 3, most: 2 });
+});
+
+test("one connection: those that wait go out over a new one", async () => {
+  const server = await mailServer();
+  const { clock, send } = sending(() => [patient(server.port, 1)]);
+  const stuck = send("held-stuck");
+  await server.held(1);
+  clock.advance(30_000);
+  const waiting = ["a", "b", "c"].map((name) => send(name));
+  clock.advance(30_000);
+  expect((await stuck.result).stage).toBe("unknown");
+  expect(await stages(waiting)).toEqual(Array(3).fill("smtp-complete"));
+  expect(server.received()).toEqual(["a@example.test", "b@example.test", "c@example.test"]);
+  expect(server.seen).toMatchObject({ connections: 2, most: 1 });
+});
+
+test("several run out together: every connection is replaced and there are never more than max_conns", async () => {
+  const server = await mailServer();
+  const { clock, send } = sending(() => [patient(server.port, 4)]);
+  const stuck = ["held-1", "held-2", "held-3"].map((name) => send(name));
+  await server.held(3);
+  clock.advance(30_000);
+  const beside = send("held-beside");
+  await server.held(4);
+  // Three of these fill the replaced connections, so all of them are needed at once.
+  const next = ["held-4", "held-5", "held-6"].map((name) => send(name));
+  const last = ["a", "b"].map((name) => send(name));
+  clock.advance(30_000);
+  expect(await stages(stuck)).toEqual(Array(3).fill("unknown"));
+  await server.held(4);
+  expect(await now(beside, ...next, ...last)).toEqual(Array(6).fill("pending"));
+  expect(connectionsTo(server.port)).toBe(4);
+  server.release();
+  expect(await stages([beside, ...next, ...last])).toEqual(Array(6).fill("smtp-complete"));
+  expect(server.seen).toMatchObject({ connections: 7, most: 4 });
+});
+
+test("a server that is stuck for good: connections are replaced each time, and every message ends at its own 60 s", async () => {
+  const server = await mailServer();
+  const { clock, send } = sending(() => [patient(server.port, 2)]);
+  const sends = [];
+  for (let round = 0; round < 6; round++) {
+    sends.push(send(`held-${round}`));
+    await Bun.sleep(20);
+    clock.advance(10_000);
+  }
+  // At 60 s the first is over and the third gets its place, at 70 s the second and the fourth, which
+  // then have 20 s left, and so on: all six have been on a connection.
+  for (let round = 0; round < 6; round++) {
+    expect(await now(...sends)).toEqual(sends.map((_, i) => (i <= round ? "unknown" : "pending")));
+    clock.advance(10_000);
+  }
+  expect(server.seen).toMatchObject({ connections: 6, most: 2 });
+  const after = send("after");
+  expect((await after.result).stage).toBe("smtp-complete");
+});
+
+test("messages whose time runs out together with a stuck one's have failed: they never had a connection", async () => {
+  const server = await mailServer();
+  const { clock, send } = sending(() => [patient(server.port, 2)]);
+  const sends = ["held-1", "held-2", "a", "b", "c"].map((name) => send(name));
+  await server.held(2);
+  clock.advance(60_000);
+  expect(await stages(sends)).toEqual(["unknown", "unknown", "local", "local", "local"]);
+  expect(server.received()).toEqual([]);
+});
+
+test("a changed SMTP setting: what the old one has is sent or ends at its own 60 s, and its connections close", async () => {
+  const [old, next] = [await mailServer(), await mailServer()];
+  let current = patient(old.port, 2);
+  const { clock, send } = sending(() => [current]);
+  const stuck = send("held-stuck");
+  await old.held(1);
+  clock.advance(30_000);
+  const beside = send("held-beside");
+  await old.held(2);
+  const waiting = send("waiting");
+  current = patient(next.port, 2);
+  expect((await send("new").result).stage).toBe("smtp-complete");
+  clock.advance(30_000);
+  expect((await stuck.result).stage).toBe("unknown");
+  expect((await waiting.result).stage).toBe("smtp-complete");
+  expect(await now(beside)).toEqual(["pending"]);
+  clock.advance(30_000);
+  expect((await beside.result).stage).toBe("unknown");
+  await waitWall(() => connectionsTo(old.port) === 0, { label: "the old connections" });
+  expect(old.received()).toEqual(["waiting@example.test"]);
+  expect(next.received()).toEqual(["new@example.test"]);
+  expect(old.seen).toMatchObject({ connections: 3, most: 2 });
+});
+
+test("a stop after a connection was replaced ends everything in 5 s and leaves no connection", async () => {
+  const server = await mailServer();
+  const { clock, dispatcher, send } = sending(() => [patient(server.port, 2)]);
+  const stuck = send("held-stuck");
+  await server.held(1);
+  clock.advance(30_000);
+  const beside = send("held-beside");
+  await server.held(2);
+  const replacement = send("held-replacement");
+  const waiting = send("waiting");
+  clock.advance(30_000);
+  expect((await stuck.result).stage).toBe("unknown");
+  await server.held(2);
+  const closing = dispatcher.close();
+  clock.advance(4999);
+  expect(await now(beside, replacement, waiting)).toEqual(Array(3).fill("pending"));
+  clock.advance(1);
+  await closing;
+  expect(await stages([beside, replacement, waiting])).toEqual([
+    "unknown",
+    "unknown",
+    "not-started",
+  ]);
+  expect(connectionsTo(server.port)).toBe(0);
+  expect(server.received()).toEqual([]);
+});
+
+test("a stop at the moment a stuck connection is replaced still ends everything", async () => {
+  const server = await mailServer();
+  const { clock, dispatcher, send } = sending(() => [patient(server.port, 1)]);
+  const stuck = send("held-stuck");
+  await server.held(1);
+  clock.advance(30_000);
+  const waiting = send("held-waiting");
+  clock.advance(30_000);
+  // No turn of the event loop in between: the old connection has not finished closing.
+  const closing = dispatcher.close();
+  clock.advance(5000);
+  await closing;
+  const [first, second] = await stages([stuck, waiting]);
+  expect(first).toBe("unknown");
+  expect(["unknown", "not-started"]).toContain(second!);
+  expect(connectionsTo(server.port)).toBe(0);
+});
+
+test("a deleted project's stuck message ends for it in 5 s, and its connection is replaced at its 60 s", async () => {
+  const server = await mailServer();
+  const { clock, project, send } = sending(() => [patient(server.port, 2)]);
+  const deleted = project();
+  const stuck = send("held-stuck", deleted);
+  await server.held(1);
+  clock.advance(30_000);
+  const beside = send("held-beside");
+  await server.held(2);
+  const handedBack = send("deleted-waiting", deleted);
+  const waiting = send("waiting");
+  const closing = deleted.close();
+  clock.advance(5000);
+  await closing;
+  expect(await stages([stuck, handedBack])).toEqual(["unknown", "not-started"]);
+  expect(await now(beside, waiting)).toEqual(["pending", "pending"]);
+  clock.advance(25_000);
+  expect((await waiting.result).stage).toBe("smtp-complete");
+  server.release();
+  expect((await beside.result).stage).toBe("smtp-complete");
+  expect(server.received()).not.toContain("deleted-waiting@example.test");
+  expect(server.seen).toMatchObject({ connections: 3, most: 2 });
+});
+
+test("a connection that never answers the reset after a refusal holds nobody up", async () => {
+  const server = await mailServer({
+    reject: "refused@example.test",
+    ignore: (verb) => verb === "RSET",
+  });
+  const { send } = sending(() => [patient(server.port, 2)]);
+  expect((await send("refused").result).stage).toBe("recipients");
+  // No time passes, so only another connection can take it.
+  expect((await send("next").result).stage).toBe("smtp-complete");
+  expect(server.seen).toMatchObject({ connections: 2, most: 2 });
+});
+
+test("a connection that never answers the goodbye when it was idle holds nobody up", async () => {
+  const server = await mailServer({ ignore: (verb) => verb === "QUIT" });
+  const { clock, send } = sending(() => [{ ...patient(server.port, 2), idle_timeout: "1s" }]);
+  expect((await send("first").result).stage).toBe("smtp-complete");
+  await waitWall(() => server.seen.verbs.includes("QUIT"), { label: "the goodbye" });
+  clock.advance(1000);
+  expect((await send("next").result).stage).toBe("smtp-complete");
+  expect(server.seen).toMatchObject({ connections: 2, most: 2 });
+});
+
+test("one after the other, messages share one connection", async () => {
+  const server = await mailServer({ reject: "refused@example.test" });
+  const { send } = sending(() => [patient(server.port, 5)]);
+  for (let i = 0; i < 20; i++) {
+    expect((await send(`reader-${i}`).result).stage).toBe("smtp-complete");
+  }
+  expect(server.seen.connections).toBe(1);
+});
