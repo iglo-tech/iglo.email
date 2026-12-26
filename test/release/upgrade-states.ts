@@ -2,7 +2,7 @@
 // and kind the earlier release's schema allows, made through its API, or named in UNSTORED with the
 // reason it is not. `missingStates` reads the schema, so a new value cannot be forgotten.
 import { Database } from "bun:sqlite";
-import { deepStrictEqual, equal } from "node:assert/strict";
+import { deepStrictEqual, equal, notDeepStrictEqual } from "node:assert/strict";
 import { join } from "node:path";
 import { must } from "@/invariant";
 import { untilState } from "@/test/wait";
@@ -50,6 +50,17 @@ export const mailServers = (open: () => boolean) => ({
   reply: ({ to }: { to: Array<string> }) =>
     to.some((address) => is(address, "lost")) ? null : "250 queued",
 });
+
+/** What is filled must differ from the settings of a new install: a lost value comes back as those. */
+export function otherThan(fresh: Record<string, unknown>, filled: Record<string, unknown>) {
+  for (const [key, value] of Object.entries(filled)) {
+    notDeepStrictEqual(
+      value,
+      fresh[key],
+      `${key} is filled with its default, so losing it is unseen`,
+    );
+  }
+}
 
 export type Request = <T = { id: number; uuid: string }>(
   method: string,

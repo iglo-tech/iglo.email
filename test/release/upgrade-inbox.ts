@@ -27,7 +27,7 @@ import { device, PUBLIC_ADDRESS, vapid } from "@/test/push/fixture";
 import { asBody } from "@/test/read-body";
 import { announce, INBOX_SETTINGS, PREFIX } from "@/test/release/upgrade-outside";
 import type { Outside, Verdicts } from "@/test/release/upgrade-outside";
-import { person } from "@/test/release/upgrade-states";
+import { otherThan, person } from "@/test/release/upgrade-states";
 import { instanceClient } from "@/test/settings/instance-client";
 import type { AdminCredentials } from "@/test/settings/instance-client";
 import type { startSink } from "@/test/tx/sink";
@@ -38,6 +38,7 @@ type Sink = Awaited<ReturnType<typeof startSink>>;
 export const WITH_INBOX = ["main", "shop"] as const;
 /** In every message, for the search. */
 export const WORD = "Letter";
+const BODY = `<p>${WORD}</p>`;
 /** A change that shows the settings can still be saved, their secret as its mask. */
 const KEEP_DAYS = 20;
 const IMAP_PASSWORD = "fixture-secret";
@@ -118,7 +119,10 @@ export async function openInbox({ port, admin, outside, sink }: InboxAccess) {
     untilState(done, {
       label,
       // Bounded: a release that asks for ever must not look busy.
-      progress: () => String(Math.min(outside.seen() + sink.messages.length, 5000)),
+      progress: () => {
+        const requests = Object.values(outside.seen()).reduce((sum, count) => sum + count, 0);
+        return String(Math.min(requests + sink.messages.length, 5000));
+      },
       stallMs,
       describe: () => outside.s3.calls.slice(-10).join(", "),
     });
@@ -161,7 +165,7 @@ export async function openInbox({ port, admin, outside, sink }: InboxAccess) {
     waiting: () => call<Array<WaitingMessage>>("GET", "/api/instance/inbox/waiting"),
     notice,
     async receive(id: string, to: ReadonlyArray<string>, raw: string, verdicts?: Verdicts) {
-      outside.s3.put(id, raw);
+      outside.put(id, raw);
       equal(await notice(id, to, verdicts), 200, `the notice of ${id}`);
     },
     /** Waits until a message without a mailbox is listed, and returns its number. */
@@ -181,7 +185,7 @@ export async function openInbox({ port, admin, outside, sink }: InboxAccess) {
         cc: [],
         bcc: [],
         subject: "",
-        html: `<p>${WORD}</p>`,
+        html: BODY,
         ...more,
       });
     },
@@ -301,9 +305,12 @@ export async function startInbox(inbox: Inbox) {
       "X-SES-Virus-Verdict: PASS",
       letter(`${slug}-swept`, desk(slug), `Swept ${slug}`),
     ].join("\r\n");
-    outside.s3.put(`${slug}-swept`, raw, 120);
+    outside.put(`${slug}-swept`, raw, 120);
   }
-  await client.update((current) => ({ ...current, ...INBOX_SETTINGS }));
+  await client.update((current) => {
+    otherThan(current, INBOX_SETTINGS);
+    return { ...current, ...INBOX_SETTINGS };
+  });
   await call("POST", DEVICES, phone.subscription);
   for (const slug of WITH_INBOX) {
     await inbox.strays(`Swept ${slug}`);
@@ -645,7 +652,7 @@ export async function useInbox(inbox: Inbox, filled: ReadonlyArray<FilledInbox>,
   outside.s3.errors.clear();
   for (const { slug } of filled) {
     const raw = letter(`${slug}-missing`, desk(slug), `Missing ${slug}`);
-    outside.s3.put(`${slug}-missing`, raw, 120);
+    outside.put(`${slug}-missing`, raw, 120);
   }
   // All of the settings, the secret as the mask the API shows: the stored one must stay.
   await client.update((current) => ({ ...current, "inbox.s3_keep_days": KEEP_DAYS }));
@@ -723,16 +730,18 @@ async function usesProject(inbox: Inbox, project: FilledInbox) {
       .map(({ data }) => PostalMime.parse(data)),
   );
   deepStrictEqual(
-    mails.map(({ subject, from, attachments }) => [
+    mails.map(({ subject, from, html, text: plain, attachments }) => [
       subject,
       from?.name,
+      html,
+      plain,
       attachments
         .filter((file) => file.disposition === "attachment")
         .map((file) => [file.filename, Buffer.from(asBody<ArrayBuffer>(file.content)).equals(PDF)]),
     ]),
     [
-      ["Re: Invoice", `Desk ${slug}`, []],
-      ["Fwd: Invoice", `Desk ${slug}`, [["offer.pdf", true]]],
+      ["Re: Invoice", `Desk ${slug}`, `<div>${BODY}</div>`, WORD, []],
+      ["Fwd: Invoice", `Desk ${slug}`, `<div>${BODY}</div>`, WORD, [["offer.pdf", true]]],
     ],
     "the drafts as they were sent",
   );

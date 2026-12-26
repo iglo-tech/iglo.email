@@ -100,6 +100,7 @@ import {
   addSequences,
   everyStateStored,
   mailServers,
+  otherThan,
   PEOPLE,
   person,
   switchOff,
@@ -145,6 +146,8 @@ const INSTANCE_SETTINGS = {
   "bounce.postmark": { enabled: false, username: "postmark", password: "synthetic-secret" },
   "ses.cost_per_1000": 0.12,
   "ses.warning_bounce_rate": 3.5,
+  "ses.warning_complaint_rate": 0.07,
+  "ses.events_stale_hours": 12,
   "ses.events_retention_days": 60,
   // The webhook receiver is on loopback.
   "webhooks.block_private_addresses": false,
@@ -157,6 +160,12 @@ const INSTANCE_SETTINGS = {
   "security.session_duration": "5d",
   "appearance.admin.custom_css": "body { color: teal; }",
 };
+/** Of the project settings below, those the check itself needs at their default. */
+const USED = new Set([
+  "app.enable_public_archive",
+  "privacy.allow_wipe",
+  "privacy.unsubscribe_header",
+]);
 const sender = (slug: string) => `letters@${slug}.example.org`;
 const projectSettings = (slug: string) => ({
   "app.site_name": `Letters ${slug}`,
@@ -412,17 +421,23 @@ const MOVES = [
   "/api/dashboard/counts",
   "/api/dashboard/campaigns",
 ].map((path) => new RegExp(`^${path.replaceAll(/\{\w+\}/g, "[^/?]+")}(?:\\?|$)`));
-const moves = (path: string) => MOVES.some((operation) => operation.test(path));
+/** Campaigns that neither run nor come due stand still, though others in the list do not. */
+const moves = (path: string, { draft, finished, scheduled, paused, cancelled, scoped }: Filled) =>
+  MOVES.some((operation) => operation.test(path)) &&
+  ![draft, finished, scheduled, paused, cancelled, scoped].some(
+    (id) => path === `/api/campaigns/${id}`,
+  );
 const MAIL_COUNTS = new Set(["sent_24h", "running_campaigns", "queued_marketing"]);
 const rows = (answer: Snapshot[string]) =>
   asBody<{ data: { total: number; results: Array<Record<string, unknown>> } }>(answer).data;
 /** This and the switched-off webhook's deliveries change in one row only. */
 const ARCHIVE = /^\/api\/public\/archive\?/;
 /** What such an install must answer as before: all but MOVES, and those two without that row. */
-function standingStill(all: Snapshot, { slug, down }: Filled): Snapshot {
+function standingStill(all: Snapshot, project: Filled): Snapshot {
+  const { slug, down } = project;
   return Object.fromEntries(
     Object.entries(all)
-      .filter(([path]) => !moves(path))
+      .filter(([path]) => !moves(path, project))
       .map(([path, answer]) => {
         if (ARCHIVE.test(path)) {
           // The campaign that comes due joins the archive when it starts.
@@ -991,10 +1006,9 @@ async function fill(
     "GET",
     "/api/settings",
   );
-  await call(server, host, session, "PUT", "/api/settings", {
-    ...settings,
-    ...projectSettings(slug),
-  });
+  const wanted = projectSettings(slug);
+  otherThan(settings, Object.fromEntries(Object.entries(wanted).filter(([key]) => !USED.has(key))));
+  await call(server, host, session, "PUT", "/api/settings", { ...settings, ...wanted });
   const list = await post("/api/lists", { name: "News", type: "public", optin: "single" });
   const other = await post("/api/lists", { name: "Staff", type: "private", optin: "single" });
   const emails = readers(slug);
@@ -1398,21 +1412,29 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
   await mkdir(dataDir, { recursive: true });
   const admin = { user: "upgrade-admin", password: crypto.randomUUID() };
   let upgraded = false;
-  const sink = await startSink(mailServers(() => upgraded));
+  let connections = 0;
+  const sink = await startSink({
+    ...mailServers(() => upgraded),
+    answer(verb) {
+      connections += Number(verb === "CONN");
+      return undefined;
+    },
+  });
   const outside = await startOutside(directory);
   const inboxOf = ({ port }: Server) => openInbox({ port, admin, outside, sink });
   const names = new Map<string, string>();
   const hooks = hookReceiver();
+  /** Every request an install made of anyone, also one that was refused. */
+  const asked = () => ({ ...outside.seen(), smtp: connections, webhooks: hooks.got.length });
   let server: Server | undefined;
   try {
     server = await serve(previous, dataDir, outside.environment, admin);
     const old = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
     await old.useSink(sink.port, { username: "", password: "", email_headers: [] });
-    await old.update((current) => ({
-      ...current,
-      ...INSTANCE_SETTINGS,
-      "messaging.max_send_rate": 0,
-    }));
+    await old.update((current) => {
+      otherThan(current, INSTANCE_SETTINGS);
+      return { ...current, ...INSTANCE_SETTINGS, "messaging.max_send_rate": 0 };
+    });
     const made: Array<Filled> = [];
     for (const place of PROJECTS) {
       if (place.slug !== "main") {
@@ -1672,7 +1694,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     await cp(backup, restored, { recursive: true, preserveTimestamps: true });
     const held = sink.messages.length;
     bucketAsBefore();
-    const asked = outside.seen();
+    const quiet = asked();
     server = await serve(current, restored, outside.environment);
     for (const project of projects) {
       const health = await send(server, project.host, {}, "GET", "/health");
@@ -1687,8 +1709,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     await kept(server);
     await server.stop();
     server = undefined;
-    equal(sink.messages.length, held, "a held restore sent mail");
-    equal(outside.seen(), asked, "a held restore asked S3 or a push service for something");
+    deepStrictEqual(asked(), quiet, "requests of a held restore, by who got them");
     const release = (...args: Array<string>) =>
       command(current, [
         "backup",
@@ -1704,6 +1725,8 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     equal((await release()).code, 0, "release of instance.db");
     pushed = outside.push.received.length;
     server = await serve(current, restored, outside.environment);
+    // Releasing the hold changed nothing that was stored.
+    await kept(server, true);
     await useInbox(await inboxOf(server), inboxes, pushed);
     await (
       await instanceClient(`http://127.0.0.1:${server.port}`, admin)

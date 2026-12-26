@@ -15,9 +15,9 @@ import { PUBLIC_ADDRESS, pushService } from "@/test/push/fixture";
 const clock = createRealClock();
 const S3_HOST = "s3.eu-west-1.amazonaws.com";
 export const BUCKET = "example-mail";
-export const PREFIX = "inbound/";
+export const PREFIX = "received-mail/";
 export const INBOX_TOPIC = "arn:aws:sns:eu-west-1:123456789012:received";
-/** Other than the defaults. The bucket answers only what these keys signed. */
+/** The bucket answers only what these keys signed. */
 export const INBOX_SETTINGS = {
   "inbox.enabled": true,
   "inbox.ses_topic_arns": [INBOX_TOPIC],
@@ -114,14 +114,18 @@ export async function startOutside(parent: string) {
   const s3 = await fakeS3(clock);
   const push = pushService();
   let pushing = true;
-  let pushes = 0;
+  /** Counted on arrival, so a request that is refused or badly signed is one too. */
+  const requests = { sns: 0, s3: 0, push: 0 };
   const { hostname, pathname } = new URL(CERT);
   const internet = await startInternet(directory, {
-    [hostname]: (request) =>
-      new URL(request.url).pathname === pathname
+    [hostname]: (request) => {
+      requests.sns++;
+      return new URL(request.url).pathname === pathname
         ? new Response(good.pem)
-        : new Response(null, { status: 404 }),
+        : new Response(null, { status: 404 });
+    },
     [S3_HOST]: (request) => {
+      requests.s3++;
       if (!signed(request)) {
         return new Response("<Error><Code>SignatureDoesNotMatch</Code></Error>", { status: 403 });
       }
@@ -136,7 +140,7 @@ export async function startOutside(parent: string) {
       return fetch(s3.endpoint + path + search, { method: request.method, headers });
     },
     [PUBLIC_ADDRESS]: async (request) => {
-      pushes++;
+      requests.push++;
       return pushing
         ? must(push.transport.fetch, "push fetch")(new URL(request.url), {
             method: request.method,
@@ -159,6 +163,11 @@ export async function startOutside(parent: string) {
     refused: internet.refused,
     s3,
     push,
+    /** An original in the bucket, `age` minutes old. */
+    put(id: string, raw: string, age = 0) {
+      const time = new Date(clock.now().getTime() - age * 60_000).toISOString();
+      s3.objects.set(PREFIX + id, { headers: {}, data: Buffer.from(raw), time });
+    },
     /** S3 refuses one operation on one object, such as `GET <id>`, as for a missing permission. */
     refuse: (method: "GET" | "DELETE", id: string) =>
       s3.errors.set(`${method} ${PREFIX}${id}`, "AccessDenied"),
@@ -177,8 +186,12 @@ export async function startOutside(parent: string) {
         errors.forEach(([key, error]) => s3.errors.set(key, error));
       };
     },
-    /** How many requests the bucket and the push service got, answered or refused. */
-    seen: () => s3.calls.length + pushes,
+    /** How many requests each stand-in got so far, and how many went to a host without one. */
+    seen: () => ({
+      ...requests,
+      imap: mailHosts.reduce((sum, host) => sum + host.state.connections, 0),
+      elsewhere: internet.refused.length,
+    }),
     async close() {
       mailHosts.forEach((host) => host.close());
       await internet.close();
