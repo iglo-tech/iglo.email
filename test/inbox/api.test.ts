@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mail, TEAM } from "@/test/inbox/mail";
 import { OTHER, seenOf, SHOP, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
@@ -16,7 +16,6 @@ import { instanceCall } from "@/test/projects/admin-fixture";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 
-setDefaultTimeout(60_000);
 let f: Wired;
 let team: Mailbox;
 let shop: Mailbox;
@@ -394,6 +393,19 @@ test("drafts, quotes and what an attachment downloads as", async () => {
   expect(svg.headers.get("content-disposition")).toStartWith("attachment");
   expect(svg.headers.get("cache-control")).toBe("no-store");
   expect(svg.headers.get("content-security-policy")).toBe("sandbox");
+  // A browser shows how much is left of a file that takes several reads.
+  const size = 3_000_000;
+  const large = await f.upload(
+    "other",
+    t.draft.uuid,
+    "a.bin",
+    "text/plain",
+    Buffer.alloc(size, 97),
+  );
+  const whole = await f.app("other", "GET", `/attachments/${large.data.uuid}`);
+  expect(whole.text).toHaveLength(size);
+  expect(whole.headers.get("content-length")).toBe(String(size));
+  expect(whole.headers.get("transfer-encoding")).toBeNull();
   const text = await f.deliver("other", shop.uuid, mail({ text: "1 < 2\r\n<b>x</b>", to: SHOP }));
   const plain = await f.app<Quote>("other", "GET", `/messages/${text.message}/quote`);
   expect(plain.data.html).toBe("<p>1 &lt; 2<br>&lt;b&gt;x&lt;/b&gt;</p>");

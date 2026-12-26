@@ -1,15 +1,14 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stop, untilHealthy } from "@/test/contract/owned";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { spawnGroup, stopGroup } from "@/test/reference/command";
 import type { GroupChild } from "@/test/reference/command";
 import { captureOutput } from "@/test/serve-port";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 // Every wait here ends by itself, and on a small part of a CPU each takes long.
-setDefaultTimeout(LAST_RESORT_MS);
 
 const SERVE = (answer: string) => `
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => ${answer} });
@@ -24,7 +23,8 @@ async function withServer<T>(
   const directory = mkdtempSync(join(tmpdir(), "iglo-readiness-"));
   const script = join(directory, "server.ts");
   writeFileSync(script, source);
-  const child = spawnGroup(process.execPath, [script], {
+  const [command, ...args] = endsWithParent(process.execPath, script);
+  const child = spawnGroup(command, args, {
     cwd: directory,
     env: {},
     stdio: ["ignore", "pipe", "ignore"],
@@ -79,7 +79,9 @@ test("a server whose answers keep changing is given up", async () => {
 
 /** Four processes of this test that compute all the while `work` runs. */
 async function besideBusyOnes<T>(work: () => Promise<T>): Promise<T> {
-  const busy = Array.from({ length: 4 }, () => Bun.spawn(["sh", "-c", "while :; do :; done"]));
+  const busy = Array.from({ length: 4 }, () =>
+    Bun.spawn(endsWithParent("sh", "-c", "while :; do :; done")),
+  );
   try {
     return await work();
   } finally {
@@ -95,15 +97,21 @@ test("a healthy server isn't blamed for what runs beside it while it starts", as
   expect(await besideBusyOnes(() => waitFor(SERVE(healthy), 10_000))).toBe("healthy");
 });
 
-/** How a server that does `work` when it is told to stop comes to its end. */
-async function stopping(work: string, limits?: Parameters<typeof stop>[2]) {
+/** How a server that does `work` when it is told to stop comes to its end; `meanwhile` runs once it is told. */
+async function stopping(
+  work: string,
+  limits?: Parameters<typeof stop>[2],
+  meanwhile: () => void = () => {},
+) {
   return withServer(
     `process.on("SIGTERM", () => { ${work} });${SERVE('new Response("")')}`,
     (child) => {
       const closed = new Promise<number>((resolve) => {
         child.once("close", (code) => resolve(code ?? 1));
       });
-      return stop(child, closed, limits);
+      const stopped = stop(child, closed, limits);
+      meanwhile();
+      return stopped;
     },
   );
 }
@@ -117,6 +125,53 @@ test("a stop that hangs is ended for being idle", async () => {
   const { code, stall } = await stopping("", { idleMs: 1000 });
   expect(code).not.toBe(0);
   expect(stall).toContain("stop: hangs, ");
+});
+
+test("a stop that hangs is ended for being idle also while this process writes to the disk", async () => {
+  // On a disk: a file in memory takes no blocks. A quarter of the idle time would let it end by itself.
+  const directory = mkdtempSync("/var/tmp/iglo-stop-");
+  let written = 0;
+  const writing = setInterval(() => {
+    writeFileSync(join(directory, String(written++)), new Uint8Array(4096));
+  }, 50);
+  try {
+    const late = "setTimeout(() => process.exit(0), 3500)";
+    const { code, stall } = await stopping(late, { idleMs: 1000 });
+    expect(code).not.toBe(0);
+    expect(stall).toContain("stop: hangs, ");
+    expect(written).toBeGreaterThan(5);
+  } finally {
+    clearInterval(writing);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** Computes in this process's main thread for `ms`. */
+function compute(ms: number) {
+  let now = performance.now();
+  const end = now + ms;
+  while (now < end) {
+    now = performance.now();
+  }
+}
+
+test("a stop that hangs is ended for being idle also while this process computes", async () => {
+  // Nine tenths of the time. Were they left out, the server would end by itself first.
+  const computing = setInterval(() => compute(45), 50);
+  try {
+    const late = "setTimeout(() => process.exit(0), 3500)";
+    const { code, stall } = await stopping(late, { idleMs: 1000 });
+    expect(code).not.toBe(0);
+    expect(stall).toContain("stop: hangs, ");
+  } finally {
+    clearInterval(computing);
+  }
+});
+
+test("a server that stops while this process is held up isn't blamed for the late look", async () => {
+  const slow = "setTimeout(() => process.exit(0), 2000)";
+  const stopped = stopping(slow, { idleMs: 1000 }, () => compute(1900));
+  expect(await stopped).toEqual({ code: 0, stall: "" });
 });
 
 test("a stop that spins is ended for its CPU time", async () => {

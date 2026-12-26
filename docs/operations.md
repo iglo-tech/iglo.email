@@ -145,7 +145,7 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
   -e IGLO_EMAIL_API_USER=provisioning \
   -e IGLO_EMAIL_API_TOKEN='a-48-character-token-of-letters-and-digits-only' \
-  ghcr.io/iglo-tech/iglo.email:2.5.2
+  ghcr.io/iglo-tech/iglo.email:2.6.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
@@ -553,6 +553,16 @@ server {
     }
 }
 ```
+
+**A proxy that reuses its connections to iglo.email must drop idle ones first.** iglo.email closes a
+connection about 10 seconds after its last answer. A request that a proxy sends on it at that moment
+is lost, and the visitor may get a `502`. The example above opens a new connection for each request, so
+it needs nothing. If you point `proxy_pass` at a named `upstream` block instead, nginx reuses
+connections (by default since 1.29.7, before that with `keepalive`) and keeps idle ones for 60
+seconds. Add `keepalive_timeout 5s;` to that block. In Caddy, set `keepalive 5s` in the `http`
+transport of `reverse_proxy` (default 2 minutes). In Traefik, set
+`forwardingTimeouts.idleConnTimeout` to `5s` in the `serversTransport` the service uses (default 90
+seconds). For any other proxy, set its idle timeout towards iglo.email to less than 10 seconds.
 
 **The proxy must pass `Host` through** (`proxy_set_header Host $host;` above). The server picks the
 project a request belongs to by its `Host` header alone, lowercased and without the port; it ignores

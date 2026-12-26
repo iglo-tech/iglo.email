@@ -15,7 +15,6 @@ import { createVapid } from "@/push/vapid";
 import type { RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
 import { Router } from "@/server/router";
-import { IDLE_SECONDS } from "@/server/server";
 import { refuseWhileHeld } from "@/settings/hold";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
@@ -124,8 +123,6 @@ export function createPush(options: {
   projects: () => Array<RoutedInbox>;
   counts: () => { waiting: number; unrouted: number; kept: number };
   transport?: PushTransport | undefined;
-  /** How long a request's connection may stay silent, in seconds. */
-  idle: (request: Request, seconds: number) => void;
 }) {
   const { app, auth, settings } = options;
   const { clock, db, logger } = app;
@@ -167,8 +164,6 @@ export function createPush(options: {
     if (!target.current) {
       return ok({ accepted: false, error: OTHER_KEY } satisfies PushTest);
     }
-    // The push service has as long to answer as a silent connection has here by default.
-    options.idle(context.request, 3 * IDLE_SECONDS);
     const id = crypto.randomUUID();
     const payload: PushPayload = {
       id,

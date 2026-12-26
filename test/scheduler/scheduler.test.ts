@@ -904,4 +904,4 @@ test("enrollments whose condition keeps failing do not starve healthy due work",
   // The retry delay leaves the original due time, which max_late measures from.
   expect((await f.enrollment(first.id)).due_at).toBe(first.due_at);
   f.onCondition = null;
-}, 60_000);
+});

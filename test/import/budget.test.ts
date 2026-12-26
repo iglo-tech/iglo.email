@@ -90,7 +90,7 @@ async function release(f: TxFixture, imported = Infinity) {
       label: "Import did not reach the row",
       advance: (ms) => f.clock.advance(ms),
       step: 1,
-      wallMs: 20_000,
+      progress: () => current?.imported ?? 0,
     },
   );
   if (!current) {

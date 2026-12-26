@@ -1,8 +1,11 @@
+import { connect } from "node:net";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import { createTranslation, Translation } from "@/i18n/i18n";
 import { startFixture, TestClock } from "@/test/server/fixture";
 import { rawGet } from "@/test/server/raw-request";
+import { untilState } from "@/test/wait";
+import { idleFetch } from "@/test/idle-fetch";
 
 const fixtures: Array<ReturnType<typeof startFixture>> = [];
 function fixture(options: Parameters<typeof startFixture>[0] = {}) {
@@ -15,7 +18,7 @@ afterEach(async () => {
 });
 
 async function request(origin: string, path: string, init: RequestInit = {}) {
-  const response = await fetch(`${origin}${path}`, { ...init, signal: AbortSignal.timeout(2000) });
+  const response = await idleFetch(2000)(`${origin}${path}`, init);
   return {
     status: response.status,
     contentType: response.headers.get("content-type"),
@@ -62,6 +65,37 @@ describe("shared HTTP contracts", () => {
   // B118b deferred: a bare router (no public not-found registered) answers an unknown page with the
   // public 404's status and type and no body, for GET and HEAD. Mutation: give the fallback a body
   // ("404 page not found") and the body check fails.
+  // The clients of most tests take a new connection for each request (test/projects/fixture.ts), so
+  // here is what a browser does: one request after another on a connection that is not idle for long.
+  test("a connection stays usable from one request to the next", async () => {
+    const { origin } = fixture();
+    const socket = connect(Number(new URL(origin).port), "127.0.0.1");
+    const ended: Array<string> = [];
+    socket.on("close", () => ended.push("close")).on("error", (error) => ended.push(String(error)));
+    let received = "";
+    socket.on("data", (chunk) => {
+      received += String(chunk);
+    });
+    const statuses = () => [...received.matchAll(/^HTTP\/1\.1 (\d+)/gm)].map((match) => match[1]);
+    try {
+      const sent = ["GET /health", "POST /api/not-present", "GET /health", "POST /api/not-present"];
+      for (const [index, line] of sent.entries()) {
+        const body = line.startsWith("POST") ? "{}" : "";
+        socket.write(
+          `${line} HTTP/1.1\r\nHost: fixture.test\r\nContent-Length: ${body.length}\r\n\r\n${body}`,
+        );
+        await untilState(() => statuses().length > index || ended.length > 0, {
+          label: `the answer to request ${index + 1}`,
+          progress: () => received,
+        });
+      }
+      expect(statuses()).toEqual(["200", "404", "200", "404"]);
+      expect(ended).toEqual([]);
+    } finally {
+      socket.destroy();
+    }
+  });
+
   test("a bare router answers an unknown page with a bodyless HTML 404", async () => {
     const { origin } = fixture({ routePaths: [], bare: true });
     for (const method of ["GET", "HEAD"]) {

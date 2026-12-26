@@ -4,7 +4,7 @@
 // whole backup of the projects that remain. The backup runs in a worker thread (createBackup is
 // synchronous, as the command runs it) paused at its free-space check; the delete goes through the
 // instance API; the result is read back with the same check `backup --verify` makes.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,8 +19,6 @@ import {
   projectCall,
   projectSession,
 } from "@/test/projects/lifecycle-fixture";
-
-setDefaultTimeout(60_000);
 
 type Outcome = { done: true; path: string } | { done: false; error: string };
 

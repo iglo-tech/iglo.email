@@ -20,7 +20,7 @@
 // answers every recipients read by ID with a 404 and the view's collection probe with a 200 `{}`.
 // Every source request also records whether a SQLite
 // transaction was open when it was sent: none may be (no network call inside a transaction).
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { writeTransaction } from "@/db/transaction";
 import type { Guard } from "@/sources/connect";
 import type { PocketBaseConfig } from "@/sources/pocketbase";
@@ -37,8 +37,7 @@ import type { SchedulerFixture } from "@/test/scheduler/fixture";
 import { sourceConfig, startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase, PocketBaseRecord } from "@/test/sources/pocketbase";
 import { openGuard } from "@/test/sources/stream-fixture";
-
-setDefaultTimeout(120_000);
+import { untilState } from "@/test/wait";
 
 let pb: PocketBase;
 beforeAll(async () => {
@@ -289,18 +288,23 @@ async function start(
 
 /** Waits (real time) for `check`; while the stream waits to reconnect, the clock moves on. */
 async function until(h: Harness, check: () => boolean | Promise<boolean>, what: string) {
-  const deadline = Date.now() + 30_000;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      throw new Error(
-        `timed out waiting for ${what} (stream ${JSON.stringify(h.records.stream()?.state())})`,
-      );
-    }
-    if (h.records.stream()?.state().state === "waiting") {
-      h.f.clock.advance(1000);
-    }
-    await Bun.sleep(10);
-  }
+  await untilState(
+    async () => {
+      if (await check()) {
+        return true;
+      }
+      if (h.records.stream()?.state().state === "waiting") {
+        h.f.clock.advance(1000);
+      }
+      return false;
+    },
+    {
+      label: what,
+      stallMs: 30_000,
+      intervalMs: 10,
+      describe: () => `stream ${JSON.stringify(h.records.stream()?.state())}`,
+    },
+  );
 }
 const live = (h: Harness) =>
   until(h, () => h.records.stream()?.state().state === "live", "the stream to be live");

@@ -7,7 +7,7 @@ import type { AnalyticsKind, AnalyticsPurge, ExportRow, Position } from "@/analy
 import type { Clock } from "@/clock";
 import type { LogBuffer } from "@/maintenance/log-buffer";
 import type { Handler, RequestContext } from "@/server/context";
-import { HttpError, ok } from "@/server/response";
+import { HttpError, ok, StreamedResponse } from "@/server/response";
 import type { Router } from "@/server/router";
 import { csvRecord } from "@/subscribers/export";
 import type { MaintenanceType, SubscriberStore } from "@/subscribers/store";
@@ -54,12 +54,10 @@ export function registerMaintenanceRoutes(
     logs: LogBuffer;
     auth: Authentication;
     clock: Clock;
-    /** Keeps the HTTP server from closing this request as idle while the work goes on. */
-    keepOpen: (request: Request) => void;
     individualTracking: () => boolean;
   },
 ) {
-  const { subscribers, analytics, logs, auth, clock, keepOpen, individualTracking } = deps;
+  const { subscribers, analytics, logs, auth, clock, individualTracking } = deps;
   let running: Promise<unknown> | undefined;
   let closed = false;
   let exporting = 0;
@@ -76,7 +74,6 @@ export function registerMaintenanceRoutes(
     if (running) {
       throw new HttpError(429, "A maintenance operation is already running.");
     }
-    keepOpen(c.request);
     const run = (async () => {
       await prepare();
       let total = 0;
@@ -271,7 +268,7 @@ export function registerMaintenanceRoutes(
       },
       cancel: release,
     });
-    return new Response(body, {
+    return new StreamedResponse(body, {
       headers: {
         "Content-Type": "text/csv",
         "Content-Disposition": `attachment; filename=campaign_${type}.csv`,

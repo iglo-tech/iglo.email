@@ -66,4 +66,4 @@ test("a marketing send to a server that never greets ends failed, and is not res
     await f.close();
     await silent.close();
   }
-}, 30_000);
+});

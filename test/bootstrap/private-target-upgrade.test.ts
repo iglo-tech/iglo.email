@@ -4,7 +4,7 @@
 // and host. Through the compiled executable, with the data directory seeded as an earlier release
 // left it. No receiver and no DNS: the targets are IP literals, and the check only tests them.
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,7 +15,6 @@ import { untilState } from "@/test/wait";
 import { instanceClient } from "@/test/settings/instance-client";
 
 const repository = resolve(import.meta.dir, "../..");
-setDefaultTimeout(60_000);
 const key = "webhooks.block_private_addresses";
 /** The buffer's fixed text for the notice (src/webhooks/delivery.ts REFUSED_NOTICE). */
 const fixed = "A webhook target is refused by the private-address block";
@@ -44,7 +43,7 @@ beforeAll(async () => {
   executable = join(temporaryDirectory, "iglo.email");
   await copyFile(join(repository, "dist", "iglo.email"), executable);
   await chmod(executable, 0o755);
-}, 60_000);
+});
 
 afterAll(async () => {
   if (temporaryDirectory) {

@@ -13,6 +13,7 @@ import { startReceiver } from "@/test/webhooks/receiver";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { routedFetch } from "@/test/contract/settings-split";
+import { idleFetch } from "@/test/idle-fetch";
 
 const cookie = (response: Response, name: string) =>
   response.headers
@@ -150,7 +151,7 @@ export async function runOpenApiContract(target: {
       path: string,
       { query = "", body, raw, headers = {}, auth = basic }: Options = {},
     ): Promise<Reply> => {
-      const response = await fetcher(`${target.baseUrl}${path}${query}`, {
+      const response = await idleFetch(20_000, fetcher)(`${target.baseUrl}${path}${query}`, {
         method,
         redirect: "manual",
         headers: {
@@ -163,7 +164,6 @@ export async function runOpenApiContract(target: {
             ? {}
             : { body: raw }
           : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(20_000),
       });
       const text = await response.text();
       const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim() ?? "";

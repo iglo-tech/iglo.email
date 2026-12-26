@@ -1,7 +1,8 @@
 // The shared state wait (B118d). Progress is observed in real time, so these tests take real
 // milliseconds: the stall windows are short on purpose.
-import { expect, test } from "bun:test";
-import { untilState } from "@/test/wait";
+import { expect, spyOn, test } from "bun:test";
+import { untilState, waitWall } from "@/test/wait";
+import { stopwatch } from "@/test/cpu-time";
 
 test("a state reached while progress keeps moving resolves, however long that takes", async () => {
   let ticks = 0;
@@ -50,12 +51,88 @@ test("progress that stops fails by name, with the state the caller describes", a
     stallMs: 100,
     describe: () => "3 rows still sending",
   }).then(() => "resolved", String);
-  expect(error).toContain("rows settle: no progress for 100 ms (rows: 3 sending)");
-  expect(error).toContain("3 rows still sending");
+  expect(error).toContain("rows settle: hangs, no progress in");
+  expect(error).toContain("(rows: 3 sending); 3 rows still sending");
 });
 
 test("a state that is already reached resolves at once", async () => {
-  const started = performance.now();
+  const elapsed = stopwatch();
   await untilState(() => true, { label: "done", progress: () => "", stallMs: 5000 });
-  expect(performance.now() - started).toBeLessThan(1000);
+  expect(elapsed()).toBeLessThan(1000);
+});
+
+const failureOf = (wait: Promise<void>) => wait.then(() => "resolved", String);
+
+test("a clock that never gets there ends at the CPU time it may use, by name", async () => {
+  let clock = 0;
+  const error = await failureOf(
+    waitWall(() => false, {
+      label: "never due",
+      advance: (ms) => (clock += ms),
+      step: 1000,
+      cpuMs: 300,
+      describe: () => "1 row left",
+    }),
+  );
+  expect(error).toContain("never due: spins, no progress in");
+  expect(error).toMatch(/condition not reached after \d+ iterations, step 1000 ms; .*; 1 row left/);
+  const stopped = clock;
+  await Bun.sleep(50);
+  expect(clock).toBe(stopped);
+});
+
+const never = () => new Promise<boolean>(() => {});
+test("a check that never answers hangs, by name, with a clock and without", async () => {
+  for (const advance of [() => {}, undefined]) {
+    const error = await failureOf(
+      waitWall(never, { label: "no answer", idleMs: 300, ...(advance ? { advance } : {}) }),
+    );
+    expect(error).toContain("no answer: hangs, no progress in");
+  }
+});
+
+test("a state that nothing brings about hangs, by name", async () => {
+  const error = await failureOf(waitWall(() => false, { label: "no mail", idleMs: 300 }));
+  expect(error).toContain("no mail: hangs, no progress in");
+});
+
+test("progress besides the clock starts the CPU time anew", async () => {
+  // Ten units of 60 ms of CPU time each are twice the limit.
+  let units = 0;
+  await waitWall(
+    () => {
+      const from = process.cpuUsage();
+      while (process.cpuUsage(from).user + process.cpuUsage(from).system < 60_000) {
+        // Computes.
+      }
+      return ++units === 10;
+    },
+    { label: "units", advance: () => {}, cpuMs: 300, progress: () => units },
+  );
+  expect(units).toBe(10);
+});
+
+test("the iteration limit ends a wait whose steps are known", async () => {
+  const error = await failureOf(
+    waitWall(() => false, { label: "ten steps", advance: () => {}, limit: 10 }),
+  );
+  expect(error).toContain(
+    "ten steps: iteration limit 10: condition not reached after 10 iterations",
+  );
+});
+
+test("a wait that is open for long names itself and goes on", async () => {
+  const lines: Array<string> = [];
+  const errors = spyOn(console, "error").mockImplementation((line) => lines.push(String(line)));
+  try {
+    await waitWall(() => lines.length > 0, {
+      label: "held campaign",
+      advance: () => {},
+      tellMs: 50,
+      describe: () => "1 send pending",
+    });
+  } finally {
+    errors.mockRestore();
+  }
+  expect(lines).toEqual(["held campaign: still waiting after 0.05 s; 1 send pending"]);
 });

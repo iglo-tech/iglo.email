@@ -50,7 +50,7 @@ describe("MCP template default fallback for a user without templates:get (B82)",
       await userResponse.json(),
     ).data;
     writerAuth = `token ${writer.username}:${writer.password}`;
-  }, 60_000);
+  });
 
   afterAll(async () => {
     if (production) {

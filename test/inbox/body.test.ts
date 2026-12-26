@@ -1,18 +1,17 @@
 // B192c: what a client sends is counted as it arrives, so a body without a declared length, as a
 // reverse proxy may pass it on, is taken like any other and has the same limits.
-import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { MAX_WRITTEN, RENDER_WAIT_MS, SMALL_TEXT } from "@/inbox/renderer";
 import type { Draft, Mailbox, Message, Thread } from "@/inbox/types";
 import { mail, TEAM } from "@/test/inbox/mail";
 import { draftOf, read, seenOf, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
-import { LAST_RESORT_MS, whileProgress } from "@/test/progress";
+import { whileProgress } from "@/test/progress";
 import { request } from "@/test/projects/fixture";
 import { PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 
-setDefaultTimeout(60_000);
 const MEBIBYTE = 2 ** 20;
 /** An attachment of 25 MiB, and 64 KiB for the form around it. */
 const MAX_UPLOAD = 25 * MEBIBYTE + 64 * 1024;
@@ -192,25 +191,21 @@ test("the undeclared bodies here have no length", async () => {
   expect(await Promise.all(lengths)).toEqual(['"100000"', "null"]);
 });
 
-test(
-  "a body that has not ended is refused with its first byte past the limit",
-  async () => {
-    const { data: draft } = await f.draft("main", team);
-    for (const [method, path, type, limit] of [
-      ["POST", "/drafts", JSON_TYPE, MAX_WRITTEN],
-      ["PUT", newFile(draft.uuid), FORM, MAX_UPLOAD],
-    ] as const) {
-      // Nothing follows until the answer is there, so a server that waits for more never gives one.
-      const { stream, finish } = stalled(limit + 1);
-      const refusing = raw(method, path, stream, type);
-      const { status } = await whileProgress(refusing, { label: `the answer to ${path}` }).finally(
-        finish,
-      );
-      expect([path, status]).toEqual([path, 413]);
-    }
-  },
-  LAST_RESORT_MS,
-);
+test("a body that has not ended is refused with its first byte past the limit", async () => {
+  const { data: draft } = await f.draft("main", team);
+  for (const [method, path, type, limit] of [
+    ["POST", "/drafts", JSON_TYPE, MAX_WRITTEN],
+    ["PUT", newFile(draft.uuid), FORM, MAX_UPLOAD],
+  ] as const) {
+    // Nothing follows until the answer is there, so a server that waits for more never gives one.
+    const { stream, finish } = stalled(limit + 1);
+    const refusing = raw(method, path, stream, type);
+    const { status } = await whileProgress(refusing, { label: `the answer to ${path}` }).finally(
+      finish,
+    );
+    expect([path, status]).toEqual([path, 413]);
+  }
+});
 
 test("a body takes the room it has filled, and ordinary drafts never wait for any", async () => {
   // Together they leave less room than any large text asks for; neither says how long it is.

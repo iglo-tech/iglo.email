@@ -2,7 +2,7 @@
 // earlier layout, an instance without a primary project, and the routing table changing while it
 // runs. The layout and no-primary cases run the compiled executable on port 0; the routing table is
 // changed through the instance's own function in process, since nothing outside it changes it yet.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,8 +23,6 @@ import {
   startInstance,
 } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
-
-setDefaultTimeout(30_000);
 
 let prepared: Awaited<ReturnType<typeof prepareExecutable>>;
 let admin: Credentials;

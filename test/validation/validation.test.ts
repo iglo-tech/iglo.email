@@ -3,7 +3,7 @@
 // Covers the owner's verdicts (a valid Gmail address, a burner domain, a domain that does not
 // exist, a blocked address, a blocked domain, an address that hard-bounced in another project), the
 // rules API and MCP tool, and the one policy at subscriber create, import, tx and campaign sends.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import {
@@ -20,8 +20,7 @@ import type { Credentials } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
 import { startDnsServer } from "@/test/validation/dns-server";
 import type { Zone } from "@/test/validation/dns-server";
-
-setDefaultTimeout(120_000);
+import { untilState } from "@/test/wait";
 
 const PRIMARY = "127.0.0.1";
 const TWO = "two.example.test";
@@ -67,23 +66,15 @@ const must = <T>(value: T | undefined | null): T => {
   }
   return value;
 };
-/** Polls `check` in real time until it answers a value, failing after `wallMs`. */
-async function eventually<T>(
-  label: string,
-  check: () => Promise<T | undefined>,
-  wallMs: number,
-): Promise<T> {
-  const started = performance.now();
-  for (;;) {
-    const value = await check();
-    if (value !== undefined) {
-      return value;
-    }
-    if (performance.now() - started > wallMs) {
-      throw new Error(`${label}: not reached in ${wallMs} ms`);
-    }
-    await Bun.sleep(50);
-  }
+/** Polls `check` until it answers a value; fails after 20 s of idle time. */
+async function eventually<T>(label: string, check: () => Promise<T | undefined>): Promise<T> {
+  let value: T | undefined;
+  await untilState(async () => (value = await check()) !== undefined, {
+    label,
+    stallMs: 20_000,
+    intervalMs: 50,
+  });
+  return value!;
 }
 async function call<T>(host: string, method: string, path: string, body?: unknown) {
   const response = await api(port, host, must(keys.get(host)), method, path, body);
@@ -153,7 +144,6 @@ beforeAll(async () => {
     "disposable lists fetched",
     async () =>
       (await validate(PRIMARY, "x@burner.test")).reasons.includes("disposable") || undefined,
-    20_000,
   );
 });
 
@@ -424,18 +414,14 @@ test("one policy everywhere: subscriber create, import, tx and campaign sends", 
     body: "Body",
   });
   await call(PRIMARY, "PUT", `/api/campaigns/${campaign.id}/status`, { status: "running" });
-  const skipped = await eventually(
-    "campaign skip recorded",
-    async () => {
-      const page = await call<{ results: Array<{ subscriber_id: number; reason: string }> }>(
-        PRIMARY,
-        "GET",
-        `/api/campaigns/${campaign.id}/skipped`,
-      );
-      return page.results.length ? page.results : undefined;
-    },
-    30_000,
-  );
+  const skipped = await eventually("campaign skip recorded", async () => {
+    const page = await call<{ results: Array<{ subscriber_id: number; reason: string }> }>(
+      PRIMARY,
+      "GET",
+      `/api/campaigns/${campaign.id}/skipped`,
+    );
+    return page.results.length ? page.results : undefined;
+  });
   expect(skipped).toEqual([
     expect.objectContaining({ subscriber_id: later.id, reason: "address_rejected:blocked" }),
   ]);
@@ -458,14 +444,10 @@ test("an import skips refused lines and names why", async () => {
     body: form,
   });
   expect(started.status).toBe(200);
-  await eventually(
-    "import finished",
-    async () => {
-      const state = await call<{ status: string }>(PRIMARY, "GET", "/api/import/subscribers");
-      return state.status === "finished" || state.status === "failed" ? state : undefined;
-    },
-    30_000,
-  );
+  await eventually("import finished", async () => {
+    const state = await call<{ status: string }>(PRIMARY, "GET", "/api/import/subscribers");
+    return state.status === "finished" || state.status === "failed" ? state : undefined;
+  });
   const log = await call<string>(PRIMARY, "GET", "/api/import/subscribers/logs");
   expect(log).toContain("skipping line 2: The e-mail address is not accepted (disposable).");
   expect(log).toContain("skipping line 3: The e-mail address is not accepted (blocked).");
@@ -558,14 +540,10 @@ test("the public form hides address rules and history; a blocklist import record
     body: form,
   });
   expect(started.status).toBe(200);
-  await eventually(
-    "blocklist import finished",
-    async () => {
-      const state = await call<{ status: string }>(PRIMARY, "GET", "/api/import/subscribers");
-      return state.status === "finished" || state.status === "failed" ? state : undefined;
-    },
-    30_000,
-  );
+  await eventually("blocklist import finished", async () => {
+    const state = await call<{ status: string }>(PRIMARY, "GET", "/api/import/subscribers");
+    return state.status === "finished" || state.status === "failed" ? state : undefined;
+  });
   const blocklisted = (await emails()).filter((row) => row.status === "blocklisted");
   expect(blocklisted.map((row) => row.email)).toEqual(
     expect.arrayContaining(["suppress@burner.test", "hidden@good.test"]),

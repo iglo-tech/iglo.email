@@ -6,7 +6,7 @@
 // the notices are signed with the real time, as the route checks their age against the real clock.
 // The instance runs in four phases over one data directory: one project, three, an ambiguous copy,
 // and no primary project.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
 import { createRealClock } from "@/clock";
@@ -28,8 +28,6 @@ import {
 } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
-
-setDefaultTimeout(60_000);
 
 const PRIMARY = "127.0.0.1";
 const A = "a.example.test";

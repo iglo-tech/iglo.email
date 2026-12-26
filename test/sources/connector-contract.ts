@@ -53,6 +53,7 @@ import type { PocketBase, PocketBaseRecord } from "@/test/sources/pocketbase";
 import { openGuard, startStream } from "@/test/sources/stream-fixture";
 import type { StreamFixture } from "@/test/sources/stream-fixture";
 import { startCutProxy } from "@/test/sources/stream-proxy";
+import { untilState } from "@/test/wait";
 
 /** One connector and its binary, with what the binary does differently (D189), per binary. */
 export interface ContractTarget {
@@ -100,34 +101,32 @@ async function revokeTokens(base: PocketBase) {
 /**
  * The proxy port of a connection behind the stopped proxy that is full, as the kernel shows it: the
  * binary's end holds bytes it wrote that the proxy's end took and has not read, so the binary's
- * further messages pile up in the binary. Throws, with what the kernel showed, after 30 s.
+ * further messages pile up in the binary. Throws, with what the kernel showed, after 30 s of
+ * idle time without a change.
  */
 async function filled(proxy: StallProxy): Promise<number> {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const upstreams = proxy.upstreams();
-    const full = upstreams.find((up) => up.unread > 0 && (up.binary?.unsent ?? 0) > 0);
-    if (full) {
-      return full.port;
-    }
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for a full connection: ${JSON.stringify(upstreams)}`);
-    }
-    await Bun.sleep(20);
-  }
+  let full: ReturnType<StallProxy["upstreams"]>[number] | undefined;
+  await untilState(
+    () => {
+      full = proxy.upstreams().find((up) => up.unread > 0 && (up.binary?.unsent ?? 0) > 0);
+      return full !== undefined;
+    },
+    {
+      label: "a full connection",
+      progress: () => JSON.stringify(proxy.upstreams()),
+      stallMs: 30_000,
+    },
+  );
+  return full!.port;
 }
 
-/** Settles once the proxy saw the binary close the connection on `port`; throws after 30 s. */
+/** Settles once the proxy saw the binary close the connection on `port`; throws after 30 s of idle time. */
 async function closedByBinary(proxy: StallProxy, port: number): Promise<void> {
-  const deadline = Date.now() + 30_000;
-  while (!proxy.closedByBinary(port)) {
-    if (Date.now() > deadline) {
-      throw new Error(
-        `timed out waiting for the binary to close the full connection (proxy port ${port}): ${JSON.stringify(proxy.upstreams())}`,
-      );
-    }
-    await Bun.sleep(20);
-  }
+  await untilState(() => proxy.closedByBinary(port), {
+    label: `the binary closes the full connection (proxy port ${port})`,
+    progress: () => JSON.stringify(proxy.upstreams()),
+    stallMs: 30_000,
+  });
 }
 
 const stepsOf = (answer: { body: { data: { steps: unknown } } }) =>
@@ -726,18 +725,23 @@ export function connectorContract(target: ContractTarget) {
     });
 
     async function until(h: Records, check: () => boolean | Promise<boolean>, what: string) {
-      const deadline = Date.now() + 30_000;
-      while (!(await check())) {
-        if (Date.now() > deadline) {
-          throw new Error(
-            `timed out waiting for ${what} (stream ${JSON.stringify(h.records.stream()?.state())})`,
-          );
-        }
-        if (h.records.stream()?.state().state === "waiting") {
-          h.f.clock.advance(1000);
-        }
-        await Bun.sleep(10);
-      }
+      await untilState(
+        async () => {
+          if (await check()) {
+            return true;
+          }
+          if (h.records.stream()?.state().state === "waiting") {
+            h.f.clock.advance(1000);
+          }
+          return false;
+        },
+        {
+          label: what,
+          stallMs: 30_000,
+          intervalMs: 10,
+          describe: () => `stream ${JSON.stringify(h.records.stream()?.state())}`,
+        },
+      );
     }
 
     async function records(): Promise<Records> {

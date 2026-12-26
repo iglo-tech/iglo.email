@@ -135,7 +135,7 @@ test("2. Upgraded database drops stored bounce.mailgun row, GET /api/settings om
   const after = openDatabase(project);
   expect(after.query("SELECT key FROM settings WHERE key = 'bounce.mailgun'").get()).toBeNull();
   after.close(true);
-}, 120_000);
+});
 
 test("3. Existing source='mailgun' bounce row still shows in GET /api/bounces and wipes with subscriber", async () => {
   const f = await txFixture({ webhooks: {} });

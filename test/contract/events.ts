@@ -5,6 +5,7 @@ import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import type { Credentials } from "@/test/contract/types";
 import { asBody } from "@/test/read-body";
+import { idleFetch } from "@/test/idle-fetch";
 
 const check = (condition: unknown, label: string) => {
   if (!condition) {
@@ -25,7 +26,7 @@ export async function runEventsContract(target: {
     body?: unknown,
     headers: Record<string, string> = { authorization },
   ) => {
-    const response = await fetch(`${target.baseUrl}${path}`, {
+    const response = await idleFetch(20_000)(`${target.baseUrl}${path}`, {
       method,
       headers: {
         ...headers,
@@ -34,7 +35,6 @@ export async function runEventsContract(target: {
       ...(body === undefined
         ? {}
         : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-      signal: AbortSignal.timeout(20_000),
     });
     const text = await response.text();
     return { status: response.status, body: text ? JSON.parse(text) : null };

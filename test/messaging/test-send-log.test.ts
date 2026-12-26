@@ -1,7 +1,7 @@
 // A test send that is not delivered leaves one attention line (B101), through HTTP: the send
 // answers `true` at once, a refused recipient leaves a line in GET /api/logs, and a delivered one
 // leaves none. The buffer keeps a fixed text with no address; stderr keeps the recipient and stage.
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createAnalyticsPurge } from "@/analytics/purge";
 import { createErrorLogger } from "@/app";
 import { createLogBuffer } from "@/maintenance/log-buffer";
@@ -11,9 +11,6 @@ import { campaignsFixture } from "@/test/campaigns/fixture";
 import type { CampaignsFixture } from "@/test/campaigns/fixture";
 import { asBody } from "@/test/read-body";
 import { untilState } from "@/test/wait";
-
-// A 10 s stall fails by name before this timeout, not after a single-file run's 5 s default.
-setDefaultTimeout(30_000);
 
 const REFUSED = "refused@example.test";
 const DELIVERED = "delivered@example.test";
@@ -49,7 +46,6 @@ async function open() {
     logs,
     auth: f.owners.auth,
     clock: f.clock,
-    keepOpen: () => {},
     individualTracking: () => false,
   });
   return f;
@@ -120,9 +116,7 @@ test("a refused test send answers true, then one attention line in the log", asy
 test("a delivered test send logs nothing", async () => {
   const f = await open();
   await testCampaign(f, DELIVERED);
-  for (let i = 0; i < 400 && (await f.mail(1)).length === 0; i++) {
-    await Bun.sleep(5);
-  }
+  await untilState(async () => (await f.mail(1)).length > 0, { label: "the test message" });
   expect(f.sink.messages).toHaveLength(1);
   // The outcome is settled once the message is in the sink; nothing is logged for it.
   await Bun.sleep(20);

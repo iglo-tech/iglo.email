@@ -48,6 +48,7 @@ import { createMarketingPolicy } from "@/unsubscribe/policy";
 import type { MarketingSettings } from "@/unsubscribe/policy";
 import { registerUnsubscribeRoutes } from "@/unsubscribe/routes";
 import { createTracking } from "@/unsubscribe/tracking";
+import { NO_TIME_LIMIT_MS } from "@/test/swapped-memory";
 
 export const admin = {
   user: "fixture-admin",
@@ -97,7 +98,7 @@ export async function sequencesFixture(
   const readonly = openReadOnly(db.filename);
   const runner = createQueryRunner({
     path: db.filename,
-    timeoutMs: 10_000,
+    timeoutMs: NO_TIME_LIMIT_MS,
     concurrency: 2,
   });
   const query = createSubscriberQuery({

@@ -4,7 +4,7 @@
 // (GetPermittedListIDs, GetPermittedLists, FilterListsByPerm) and cmd/handlers.go at 6fcd95f.
 import type { Roles } from "@/roles/roles";
 import type { Handler, RequestContext } from "@/server/context";
-import { HttpError, ok } from "@/server/response";
+import { HttpError, ok, StreamedResponse } from "@/server/response";
 import type { Router } from "@/server/router";
 import { readBodyBytes } from "@/users/input";
 import type { Authentication } from "@/users/auth";
@@ -394,7 +394,7 @@ export function registerSubscriberQueryRoutes(
     sqlPermission(c, filter.fragment);
     validate(c, filter);
     const admitted = query.admitLarge() ?? throwTooMany();
-    let output: ReadableStreamDefaultController<BufferSource> | undefined;
+    let output: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>> | undefined;
     const finish = () => {
       admitted();
       void batches.return(undefined);
@@ -418,7 +418,7 @@ export function registerSubscriberQueryRoutes(
     }
     const text = new TextEncoder();
     let started = false;
-    const csv = new ReadableStream<BufferSource>({
+    const csv = new ReadableStream<Uint8Array<ArrayBuffer>>({
       start(controller) {
         output = controller;
       },
@@ -448,7 +448,7 @@ export function registerSubscriberQueryRoutes(
       cancel: finish,
     });
     const gzip = (c.request.headers.get("accept-encoding") ?? "").includes("gzip");
-    return new Response(gzip ? csv.pipeThrough(new CompressionStream("gzip")) : csv, {
+    return new StreamedResponse(gzip ? csv.pipeThrough(new CompressionStream("gzip")) : csv, {
       headers: {
         "Content-Type": "text/csv",
         "Content-Disposition": "attachment; filename=subscribers.csv",

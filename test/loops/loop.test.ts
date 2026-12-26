@@ -4,13 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startLoopFixture } from "@/test/loops/fixture";
 import { readJson } from "@/test/read-body";
+import { idleFetch } from "@/test/idle-fetch";
 
 async function request(origin: string, input: unknown) {
-  const response = await fetch(origin, {
-    method: "POST",
-    body: JSON.stringify(input),
-    signal: AbortSignal.timeout(3000),
-  });
+  const response = await idleFetch(3000)(origin, { method: "POST", body: JSON.stringify(input) });
   return {
     status: response.status,
     ...(await readJson<{ result?: any; error?: string }>(response)),

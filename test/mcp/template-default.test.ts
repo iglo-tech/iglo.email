@@ -19,7 +19,7 @@ describe("create_template and update_template take is_default (B80)", () => {
     const creds = await provisionApiUser(production.origin, admin);
     adminAuth = `token ${creds.user}:${creds.token}`;
     adminHeaders = { authorization: adminAuth, "content-type": "application/json" };
-  }, 60_000);
+  });
 
   afterAll(async () => {
     if (production) {

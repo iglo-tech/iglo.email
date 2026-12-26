@@ -117,8 +117,8 @@ instance's HTTP API and the SMTP sink (`test/sequences/external.test.ts`, `modul
 No Playwright e2e spec reaches a source. This exception covers the connector contract suite and the
 source adapter tests only, not new tests elsewhere.
 
-`harness.ts`'s `stop()` (both binaries) sends SIGTERM and waits at most 10 s
-(`STOP_DEADLINE_MS`); a server still running then is killed with SIGKILL and the stop throws, so a
+`harness.ts`'s `stop()` (both binaries) sends SIGTERM and waits until the server exits or was idle for 10 s
+(`STOP_DEADLINE_MS`); one that hangs is killed with SIGKILL and the stop throws, so a
 binary hanging on shutdown fails the test instead of holding `afterAll` until its timeout.
 
 ## Files

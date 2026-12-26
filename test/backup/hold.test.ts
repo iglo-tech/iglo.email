@@ -2,7 +2,7 @@
 // restored database has lost later deliveries and later opt-outs, so it must send nothing, by any
 // path, until an operator says so. docs/design/09-decisions.md (D67) names the paths.
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -33,7 +33,6 @@ const refused = async (response: Response) => {
   expect(body.code).toBe("held");
 };
 
-setDefaultTimeout(120_000);
 /** Longer than the campaign runner's scan and every sending loop's poll. */
 const QUIET_MS = 6500;
 const ACKNOWLEDGE = "--consent-reconciled";
@@ -50,7 +49,7 @@ let hooks: Array<string> = [];
 beforeAll(async () => {
   build = temporaryDirectory();
   executable = await buildExecutable(build);
-}, 120_000);
+});
 afterAll(() => removeDirectory(build));
 afterEach(async () => {
   await server?.stop();
@@ -205,16 +204,31 @@ test("a restored install sends nothing to someone who opted out after the backup
   const { authorization, client, list, subscriber } = await stack();
   const alice = await subscriber("alice");
   await subscriber("bob");
-  const sendAt = new Date(Date.now() + 4000).toISOString();
-  const scheduled = await campaign(client, list.id, "Once only", sendAt);
-  await data(await client(`/api/campaigns/${scheduled.id}/status`, put({ status: "scheduled" })));
-  const output = join(base, "backup");
-  await backupTo(output);
+  // The real clock decides when it is due, and the backup must be made before that. When a slow host
+  // made it later, another campaign gets twice as much; a refused request fails at once.
+  const schedule = async (delayMs: number) => {
+    const sendAt = Date.now() + delayMs;
+    const subject = `Once only ${delayMs}`;
+    const output = join(base, `backup-${delayMs}`);
+    const { id, uuid } = await campaign(client, list.id, subject, new Date(sendAt).toISOString());
+    await data(await client(`/api/campaigns/${id}/status`, put({ status: "scheduled" })));
+    await backupTo(output);
+    return { id, subject, output, uuid, sendAt, isInTime: Date.now() < sendAt };
+  };
+  let delayMs = 4000;
+  let scheduled = await schedule(delayMs);
+  while (!scheduled.isInTime) {
+    delayMs *= 2;
+    scheduled = await schedule(delayMs);
+  }
+  const { subject, output, sendAt } = scheduled;
 
+  // Until it is due the server is rightly idle; only then does idle time tell a hang.
+  await Bun.sleep(Math.max(0, sendAt - Date.now()));
   await until(
-    () => recipients("Once only").length === 2,
+    () => recipients(subject).length === 2,
     "the campaign",
-    () => recipients("Once only").join(),
+    () => recipients(subject).join(),
   );
   const unsubscribe = () =>
     fetch(`${server!.origin}/subscription/${scheduled.uuid}/${alice.uuid}`, {
@@ -228,7 +242,7 @@ test("a restored install sends nothing to someone who opted out after the backup
   restoreInto(output, dataDir);
   await restart(authorization);
   await Bun.sleep(QUIET_MS);
-  expect(recipients("Once only")).toEqual(["alice@example.test", "bob@example.test"]);
+  expect(recipients(subject)).toEqual(["alice@example.test", "bob@example.test"]);
 
   // The hold does not stop the operator putting the lost opt-out back. The restored backup predates
   // the campaign's delivery, so the campaign's link cannot pair (D126): the operator uses the API.
@@ -271,11 +285,11 @@ test("a restored install sends nothing to someone who opted out after the backup
     },
     {
       label: "Timed out waiting for the released campaign to finish",
-      progress: () => `${status} ${recipients("Once only").join()}`,
+      progress: () => `${status} ${recipients(subject).join()}`,
       stallMs: 30_000,
     },
   );
-  expect(recipients("Once only")).toEqual([
+  expect(recipients(subject)).toEqual([
     "alice@example.test",
     "bob@example.test",
     "bob@example.test",

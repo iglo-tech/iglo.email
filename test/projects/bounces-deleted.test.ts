@@ -2,7 +2,7 @@
 // served more than one project. After a project is deleted, the one project left must not act on
 // its own subscriber for a late notice about mail the deleted project sent. An instance that has
 // only ever served one project keeps the lookup. Compiled executable, signed SNS through the tunnel.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRealClock } from "@/clock";
@@ -26,8 +26,6 @@ import {
 } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
-
-setDefaultTimeout(120_000);
 
 const PRIMARY = "127.0.0.1";
 const B = "b.example.test";

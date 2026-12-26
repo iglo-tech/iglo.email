@@ -907,7 +907,6 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     auth: instanceAuth,
     settings: instanceSettings.reader,
     projects: inboxes,
-    idle: (request: Request, seconds: number) => server?.timeout(request, seconds),
   };
   // The bounce table's own peers: no project's slug is empty. The floor, or the largest
   // project's setting, so one install's budget is unchanged.

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,11 +8,7 @@ import { adminLogin, lifetimeWithinTest, withProduction } from "@/test/contract/
 import { rawRequest } from "@/test/server/raw-request";
 import { totp } from "@/test/e2e/totp";
 import { readJson } from "@/test/read-body";
-
-/** A start takes seconds on a busy host; one that stands still fails by name well before this. */
-const LIMIT_MS = 90_000;
-setDefaultTimeout(LIMIT_MS);
-const ANSWER_MS = 20_000;
+import { idleFetch } from "@/test/idle-fetch";
 
 let directory = "";
 let executable = "";
@@ -27,13 +23,12 @@ beforeAll(async () => {
   if (code !== 0) {
     throw new Error(`Production build failed: ${error}`);
   }
-}, 90_000);
+});
 /** A request that names itself when it fails or gets no answer. */
 async function ask(url: string, init: RequestInit = {}): Promise<Response> {
-  return fetch(url, { ...init, signal: AbortSignal.timeout(ANSWER_MS) }).catch((error: unknown) => {
-    throw new Error(`${init.method ?? "GET"} ${new URL(url).pathname}: ${String(error)}`, {
-      cause: error,
-    });
+  const label = `${init.method ?? "GET"} ${new URL(url).pathname}`;
+  return idleFetch(20_000)(url, init).catch((error: unknown) => {
+    throw new Error(`${label}: ${String(error)}`, { cause: error });
   });
 }
 afterAll(async () => {
@@ -62,7 +57,7 @@ test("compiled executable includes the vendored editor theme MIT notice", async 
       expect(notice).toContain('THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND');
     },
     undefined,
-    lifetimeWithinTest(started, LIMIT_MS),
+    lifetimeWithinTest(started),
   );
 });
 
@@ -71,34 +66,30 @@ test.each([
   "/public/static/style%2ecss",
   "/public/static//style.css",
   "/admin/static/fonts/Geist%2dVariable.woff2",
-])(
-  "compiled asset lookup accepts canonical spelling %s",
-  async (path) => {
-    const started = Date.now();
-    await withProduction(
-      executable,
-      new AbortController().signal,
-      async (origin) => {
-        const response = await ask(origin + path);
-        expect(response.status).toBe(200);
-        expect(response.headers.get("content-type")).toBe(
-          path.endsWith("woff2") ? "font/woff2" : "text/css; charset=utf-8",
-        );
-        if (path.endsWith("woff2")) {
-          expect(new TextDecoder().decode((await response.arrayBuffer()).slice(0, 4))).toBe("wOF2");
-        } else {
-          expect(await response.text()).toContain("box-sizing");
-        }
-        const head = await ask(origin + path, { method: "HEAD" });
-        expect(head.status).toBe(200);
-        expect(await head.text()).toBe("");
-      },
-      undefined,
-      lifetimeWithinTest(started, LIMIT_MS),
-    );
-  },
-  LIMIT_MS,
-);
+])("compiled asset lookup accepts canonical spelling %s", async (path) => {
+  const started = Date.now();
+  await withProduction(
+    executable,
+    new AbortController().signal,
+    async (origin) => {
+      const response = await ask(origin + path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe(
+        path.endsWith("woff2") ? "font/woff2" : "text/css; charset=utf-8",
+      );
+      if (path.endsWith("woff2")) {
+        expect(new TextDecoder().decode((await response.arrayBuffer()).slice(0, 4))).toBe("wOF2");
+      } else {
+        expect(await response.text()).toContain("box-sizing");
+      }
+      const head = await ask(origin + path, { method: "HEAD" });
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe("");
+    },
+    undefined,
+    lifetimeWithinTest(started),
+  );
+});
 
 test.each(["OPTIONS", "POST", "HEAD"])(
   "embedded assets handle %s with the declared methods",
@@ -130,10 +121,9 @@ test.each(["OPTIONS", "POST", "HEAD"])(
         }
       },
       undefined,
-      lifetimeWithinTest(started, LIMIT_MS),
+      lifetimeWithinTest(started),
     );
   },
-  LIMIT_MS,
 );
 
 test("compiled production serves the public message page and asset boundaries", async () => {
@@ -199,7 +189,7 @@ test("compiled production serves the public message page and asset boundaries", 
       expect(traversal.body).toContain("<h2>Page not found</h2>");
     },
     undefined,
-    lifetimeWithinTest(started, LIMIT_MS),
+    lifetimeWithinTest(started),
   );
 });
 
@@ -255,7 +245,7 @@ test("admin and API paths keep their own answers; only other paths get the publi
       expect(html).toMatch(/href="\/public\/custom\.css\?v=[a-f0-9]{10}"/);
     },
     admin,
-    lifetimeWithinTest(started, LIMIT_MS),
+    lifetimeWithinTest(started),
   );
 });
 
@@ -284,7 +274,7 @@ test("the sign-in, forgot-password and reset pages show the site's logo", async 
       }
     },
     admin,
-    lifetimeWithinTest(started, LIMIT_MS),
+    lifetimeWithinTest(started),
   );
 });
 
@@ -419,6 +409,6 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(previewHtml).not.toContain("/admin/static/oat.min.css");
     },
     admin,
-    lifetimeWithinTest(started, LIMIT_MS),
+    lifetimeWithinTest(started),
   );
 });

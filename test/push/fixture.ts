@@ -22,6 +22,7 @@ import { createProject, openLifecycle } from "@/test/projects/lifecycle-fixture"
 import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
 import { TestClock } from "@/test/server/fixture";
 import { asBody } from "@/test/read-body";
+import { untilState } from "@/test/wait";
 
 export const PUSH_HOST = "push.example.net";
 /** Resolves to a private address. */
@@ -267,16 +268,17 @@ async function open(
 ): Promise<PushFixture> {
   const f = await openLifecycle(clock, { dataDir, pushTransport: service.transport });
   async function until(done: () => boolean | Promise<boolean>, step = 1000) {
-    const started = performance.now();
-    while (!(await done())) {
-      // Real time: generous for a busy machine, and short of the 30 s test timeout.
-      if (performance.now() - started > 25_000) {
-        throw new Error("The expected state was not reached");
-      }
-      await service.still();
-      clock.advance(step);
-      await Bun.sleep(20);
-    }
+    await untilState(
+      async () => {
+        if (await done()) {
+          return true;
+        }
+        await service.still();
+        clock.advance(step);
+        return false;
+      },
+      { label: "the expected state", stallMs: 20_000, intervalMs: 20 },
+    );
     await service.still();
   }
   async function stop() {

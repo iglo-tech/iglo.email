@@ -7,7 +7,7 @@
 // transient error at an exact point of a batch that the binary cannot produce on demand. Every
 // source request also records whether a SQLite transaction was open when it was sent: none may be.
 import type { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import { createEnrollments } from "@/sequences/enrollments";
@@ -28,8 +28,6 @@ import type { SchedulerFixture } from "@/test/scheduler/fixture";
 import { sourceConfig, startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase, PocketBaseRecord } from "@/test/sources/pocketbase";
 import { openGuard } from "@/test/sources/stream-fixture";
-
-setDefaultTimeout(120_000);
 
 let pb: PocketBase;
 beforeAll(async () => {
@@ -736,7 +734,7 @@ test("a campaign waiting for its source retries after 5 s, doubling to a 5-minut
   let last = f.clock.now().getTime();
   const gaps: Array<number> = [];
   for (let n = 2; n <= waits.length + 1; n++) {
-    await f.drive(() => o.reads.count >= n, step, 10_000_000, 30_000);
+    await f.drive(() => o.reads.count >= n, step);
     const now = f.clock.now().getTime();
     gaps.push(now - last);
     last = now;
@@ -771,7 +769,7 @@ test("a campaign paused while it waits for its source starts afresh on resume: n
   expect((await f.status(c.id, "running")).status).toBe(200);
   // Up to the 5-minute wait: the ninth read is followed by another 300 s wait.
   const step = 250;
-  await f.drive(() => o.reads.count >= 9, step, 10_000_000, 30_000);
+  await f.drive(() => o.reads.count >= 9, step);
   expect(messages(f, "could not be read")).toBe(1);
   // Paused right after that read, past a scan, then resumed with the source still down.
   expect((await f.status(c.id, "paused")).status).toBe(200);

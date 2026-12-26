@@ -1,6 +1,6 @@
 // B118a item 3, through the compiled executable's HTTP API: a transactional send to an SMTP server
 // that never greets is proven not sent, so the send answers `queued` for a retry, not `unknown`.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
   admin,
@@ -14,8 +14,6 @@ import {
 import { silentServer } from "@/test/messaging/silent-server";
 import { readJson } from "@/test/read-body";
 import { instanceClient } from "@/test/settings/instance-client";
-
-setDefaultTimeout(120_000);
 
 let build = "";
 let executable = "";

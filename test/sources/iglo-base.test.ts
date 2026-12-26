@@ -2,7 +2,7 @@
 // section 9 facts measured side by side on PocketBase 0.40.5 and iglo.base 1.3.0 (a port of
 // PocketBase 0.42.3). Each fact is one test per binary; where the two differ, the expected value is
 // named per binary so the difference stays visible. Both run as real release binaries, no mock.
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import { createPocketBaseSource } from "@/sources/pocketbase";
 import { asBody, readJson } from "@/test/read-body";
@@ -12,8 +12,7 @@ import { pocketBaseBinary } from "@/test/sources/pocketbase-binary";
 import { SERVICE_IDENTITY, SERVICE_PASSWORD } from "@/test/sources/harness";
 import { sourceConfig, startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
-
-setDefaultTimeout(60_000);
+import { untilState } from "@/test/wait";
 
 type Binary = "pocketbase" | "iglo.base";
 type Item = { id: string; name?: string; email?: string };
@@ -144,13 +143,13 @@ async function realtime(base: PocketBase, token: string, topics: Array<string>, 
   return {
     messages,
     async until(match: (message: Message) => boolean) {
-      const deadline = Date.now() + 10_000;
-      while (!messages.some(match)) {
-        if (Date.now() > deadline) {
-          throw new Error(`no realtime message matched: ${JSON.stringify(messages)}`);
-        }
-        await Bun.sleep(10);
-      }
+      await untilState(() => messages.some(match), {
+        label: "a realtime message",
+        progress: () => String(messages.length),
+        stallMs: 10_000,
+        intervalMs: 10,
+        describe: () => JSON.stringify(messages),
+      });
     },
     async close() {
       controller.abort();

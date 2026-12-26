@@ -1,5 +1,5 @@
 // B37: One shared send-rate cap for SES (D92).
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { BrandSite } from "@/public/brand";
 import { fixturePageSite } from "@/test/public/site";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -53,12 +53,7 @@ import { startScheduler } from "@/scheduler/scheduler";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import { waitWall } from "@/test/wait";
-import type { WaitOptions } from "@/test/wait";
 import { asBody } from "@/test/read-body";
-
-// The progress waits below run up to 25 s of real time (untilProgress), so the tests get the 30 s that
-// `bun run test` gives them. Without this, a single-file run stops each test at bun's 5 s default first.
-setDefaultTimeout(30_000);
 
 const admin = { user: "rate-admin", password: "rate-admin-password" };
 const root = "http://fixture.test";
@@ -451,37 +446,21 @@ async function createRateHarness(initialSettings: Record<string, unknown> = {}) 
       clock.advance(ms);
     }
   };
-  // The real-time budget of a wait (WAIT_WALL_MS) is spent without progress, not over the whole
-  // wait. The 70 requests of test 1b share this process's event loop with the sink, so one wait
-  // iteration can take seconds of real time while the sends still move. A stall (a wait budget with
-  // no grant, receipt or send-status change) still fails it, with the same message.
-  const progressMark = () => `${grants}|${cleared + sink.messages.length}|${sendRows()}`;
-  // The stall is the limit: one wait budget (WAIT_WALL_MS) with no change in progressMark fails the wait with
-  // its state. There is no total deadline, so a wait on a slow host that keeps moving is not cut off by
-  // time alone (B118c item 1); the test's own timeout still bounds a body that never ends.
-  const untilProgress = async (done: () => boolean | Promise<boolean>, options: WaitOptions) => {
-    for (;;) {
-      const before = progressMark();
-      try {
-        await waitWall(done, options);
-        return;
-      } catch (error) {
-        if (progressMark() === before) {
-          throw error;
-        }
-      }
-    }
-  };
+  // The 70 requests of test 1b share this process's event loop with the sink, so one wait iteration
+  // can take seconds while the sends still move. So a grant, a receipt or a change of a send's status
+  // is progress, and only a stall fails a wait, with its state (B118c item 1).
+  const progress = () => `${grants}|${cleared + sink.messages.length}|${sendRows()}`;
   const drive = (done: () => boolean | Promise<boolean>, step = 50) =>
-    untilProgress(done, {
+    waitWall(done, {
       label: "drive",
+      progress,
       advance: moveClock,
       step,
       describe: describeState,
     });
   // For a test that steps the clock itself: the step waits for the sink to catch up first.
   const advance = async (ms: number) => {
-    await untilProgress(() => inFlight() === 0, { label: "advance", describe: describeState });
+    await waitWall(() => inFlight() === 0, { label: "advance", progress, describe: describeState });
     clock.advance(ms);
   };
   const resetSink = () => {
@@ -796,7 +775,12 @@ describe("B37: send rate cap", () => {
         messenger: "email",
       });
 
-      // Drive clock until transactional message arrives
+      // Once the call has its row, drive the clock until the transactional message arrives.
+      await h.drive(
+        () =>
+          h.db.query("SELECT id FROM sends WHERE to_email = 'urgent@example.test'").get() !== null,
+        0,
+      );
       await h.drive(() => h.sink.messages.some((m) => m.to.includes("urgent@example.test")), 50);
       await txPromise;
 
@@ -887,12 +871,11 @@ describe("B37: send rate cap", () => {
         );
       }
 
-      await h.drive(() => h.sink.messages.length === 10, 10);
+      await h.drive(() => h.sink.messages.length === 10, 0);
       await Promise.all(txPromises);
 
-      // With no cap, all messages finish without waiting on the limiter (all under 1 second)
-      const maxElapsed = Math.max(...h.sink.messages.map((m) => m.at!)) - startTime;
-      expect(maxElapsed).toBeLessThan(1000);
+      // With no cap, all messages finish without waiting on the limiter: the clock stands still.
+      expect(h.clock.now().getTime()).toBe(startTime);
     } finally {
       await h.close();
     }
@@ -996,12 +979,12 @@ describe("B37: send rate cap", () => {
       // message 2 should be granted immediately on wake without waiting until t=1000
       await h.json("/api/instance/settings/messaging.max_send_rate", "PUT", 10);
 
-      await h.drive(() => h.sink.messages.length === 2, 10);
+      await h.drive(() => h.sink.messages.length === 2, 0);
       await p2;
 
       expect(h.sink.messages.length).toBe(2);
       expect(h.sink.messages[1]!.to).toContain("wake-2@example.test");
-      expect(h.clock.now().getTime() - startMs).toBeLessThan(500);
+      expect(h.clock.now().getTime() - startMs).toBe(100);
     } finally {
       await h.close();
     }

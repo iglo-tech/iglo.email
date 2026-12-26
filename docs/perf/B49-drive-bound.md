@@ -1,5 +1,11 @@
 # B49: `drive` bound covers real I/O
 
+> **The 3 s wall limit is gone (2026-12-25).** A release gate run failed on it: at a load of 80 on 12
+> CPU threads the retention wait in `test/deliverability/ses-events.test.ts` had made 49 of its 50
+> steps when the 3 s were over. The waits in `test/wait.ts` now end on what the processes do, not on
+> real time. See [Limits since then](#limits-since-then). The rest of this page is the history: the
+> evidence against a small iteration cap and against a pause per check still holds.
+
 Test-harness change in `test/campaigns/runner/fixture.ts`. It affects only how long a test waits
 for the runner, not the runner itself. Measured on this host (6 cores, 16 GiB RAM), serially,
 under `flock ~/.local/state/iglo-email-cos/verify.lock`.
@@ -128,6 +134,41 @@ the disk.
   `send-rate.test.ts` ("paces campaign and tx sends together").
 - Single `Bun.sleep(0)` yields elsewhere (`test/events`, `test/tx/gate`, `test/analytics`,
   `test/import`, `test/maintenance`) are single steps, not waits, so they are unaffected.
+
+## Limits since then
+
+`waitWall` and `untilState` use the meter of `test/progress.ts`. A wait fails, by name, when one of
+these is used up without progress:
+
+| Wait | Idle time | CPU time | Other end |
+| --- | --- | --- | --- |
+| `waitWall` with a clock (`advance`) | 3 s, once one check has been open for 3 s | 5 s | `limit` iterations |
+| `waitWall` without one | 3 s | 5 s | `limit` iterations |
+| `untilState` | `stallMs`, 3 s by default | twice `stallMs`, at least 20 s | — |
+
+- **Time spent waiting for a CPU counts as neither.** Nor does most of a wait for the disk: an
+  interval in which this process, if it is watched, used the disk counts a quarter of its idle time.
+  The main thread that takes the look never finds itself waiting, so before this a loop of commits
+  looked idle (2.2 s of 4 s, almost all of them in `fsync`). Where a server is watched alone, what
+  this process computes or writes leaves the server's idle time as it is.
+- **A step of the clock is no progress.** A clock wait polls without a pause (see "Rejected" above),
+  so it uses CPU time all along, and that ends one that never gets there. Over the files that use
+  `waitWall`, at a load of 20 to 50, the most one wait used was 0.93 s. A wait whose steps are few
+  and known has a `limit` too.
+- **Other progress** (`progress`: pushes, receipts, imported rows) starts both counts anew. It
+  replaces the loops that `send-rate`, `lease` and `runner` tests had around the wait.
+- **A wait without a clock** pauses 2 ms between checks after its first 250 ms, so a hang shows as
+  idle time and its polling does not count against work it waits for.
+- **`untilState` had the same fault**: 3 s without a visible change is also what a starved host looks
+  like. It sleeps between checks, so CPU time there is only that of the work, and the limit is wide.
+
+What a busy host can still do: a test's own timeout is real time. A spin at a small share of a CPU can
+reach it before its 5 s of CPU time are used, and so can a clock wait whose steps mostly wait for the
+disk, such as a held campaign. So a wait still open after 20 s prints its name and state on stderr. It
+does not fail for that, as it may only be slow.
+
+Proof on the retention case, alone, under a CPU quota on that process: with the 3 s wall limit it
+failed 2 of 3 runs at 6 % of a CPU and 3 of 3 at 4 %; with these limits it passed 3 of 3 at both.
 
 ## See also
 

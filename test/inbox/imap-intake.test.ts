@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,11 +8,9 @@ import type { InboxStore } from "@/inbox/store";
 import { readJson } from "@/test/read-body";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 import { fixture, message } from "@/test/intake/fixture";
-import { LAST_RESORT_MS } from "@/test/progress";
 import { projectDirectory } from "@/projects/layout";
 
 // What hangs or spins is ended by the fixture's watch.
-setDefaultTimeout(LAST_RESORT_MS);
 
 let f: Awaited<ReturnType<typeof fixture>>;
 /** A directory of the test's own, and what a test opens in it. */

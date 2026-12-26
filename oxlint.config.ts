@@ -68,6 +68,7 @@ export default defineConfig({
         "src/messaging/payload.ts",
         "src/public/routes.tsx",
         "src/sequences/routes.ts",
+        "src/server/server.ts",
         "src/settings/validate.ts",
         "src/subscribers/import/routes.ts",
         "src/templates/renderer.ts",

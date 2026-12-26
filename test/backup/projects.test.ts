@@ -2,7 +2,7 @@
 // `backup --project <slug>`, and the restore hold per database, on the compiled executable with
 // three projects: the primary on the instance host (127.0.0.1), `a` and `b` on their own hostnames.
 // Every request names its project by an explicit Host header.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   cpSync,
@@ -26,8 +26,6 @@ import {
   startInstance,
 } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
-
-setDefaultTimeout(60_000);
 
 const PRIMARY = "127.0.0.1";
 const A = "a.example.test";

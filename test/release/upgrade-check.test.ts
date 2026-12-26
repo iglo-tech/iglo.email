@@ -23,4 +23,4 @@ test("a populated install and its backup are taken over by the next executable",
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}, 300_000);
+});

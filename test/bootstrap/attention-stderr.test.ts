@@ -3,7 +3,7 @@
 // text. Through HTTP, the SNS certificate tunnel, the SES fixture's signed notices and a loopback
 // SMTP sink, so no real mail server or AWS endpoint is reached.
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,7 +19,6 @@ import { untilState } from "@/test/wait";
 import { instanceClient } from "@/test/settings/instance-client";
 
 const repository = resolve(import.meta.dir, "../..");
-setDefaultTimeout(30_000);
 const TEST_EMAIL = "test@example.com";
 const tokenAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const apiUser = "attention-api";
@@ -44,7 +43,7 @@ beforeAll(async () => {
   executable = join(temporaryDirectory, "iglo.email");
   await copyFile(join(repository, "dist", "iglo.email"), executable);
   await chmod(executable, 0o755);
-}, 30_000);
+});
 
 afterAll(async () => {
   if (temporaryDirectory) {

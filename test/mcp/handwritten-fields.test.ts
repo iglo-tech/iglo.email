@@ -110,7 +110,7 @@ describe("B79 hand-written MCP tools take every field of their operations (D98)"
     await (
       await instanceClient(production.origin, admin)
     ).useSink(mailbox.port, { username: "", password: "", email_headers: [] });
-  }, 60_000);
+  });
 
   afterAll(async () => {
     if (production) {
@@ -364,5 +364,5 @@ describe("B79 hand-written MCP tools take every field of their operations (D98)"
     const mail = await mailbox.one(email, "[Test] B79 Test Send Subject");
     expect(mail.body).toContain("B79-LAYOUT-CHOSEN");
     expect(mail.body).not.toContain("B79-LAYOUT-STORED");
-  }, 60_000);
+  });
 });

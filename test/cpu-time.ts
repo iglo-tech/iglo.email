@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { whileProgress } from "@/test/progress";
 import { cpuProgress } from "@/test/serve-port";
 
 /**
@@ -8,6 +9,25 @@ import { cpuProgress } from "@/test/serve-port";
 export function cpuMs(started: NodeJS.CpuUsage): number {
   const { user, system } = process.cpuUsage(started);
   return (user + system) / 1000;
+}
+
+/**
+ * The result of `work`, which may use `limitMs` of CPU time in this process and its children. Work
+ * that holds up this process's own thread is only seen once it is over, and fails then.
+ */
+export async function withinCpu<T>(
+  label: string,
+  limitMs: number,
+  work: () => T | Promise<T>,
+): Promise<T> {
+  const started = process.cpuUsage();
+  const running = (async () => work())();
+  const result = await whileProgress(running, { label, cpuMs: limitMs });
+  const used = Math.round(cpuMs(started));
+  if (used >= limitMs) {
+    throw new Error(`${label}: spins, took ${used} ms of CPU time, the limit is ${limitMs}`);
+  }
+  return result;
 }
 
 /** The CPU time a running child has used, in ms: Linux counts it in ticks of 10 ms. */

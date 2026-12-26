@@ -1,7 +1,7 @@
 // Admin notifications as the compiled server sends them. src/main.ts passes app.logo_url into the
 // notifier; this test saves a logo through the API, finishes a campaign, and reads the notification
 // the server actually sends to a loopback SMTP sink. Public boundaries only: the HTTP API and the mail.
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
   admin,
@@ -16,8 +16,6 @@ import { startSink } from "@/test/tx/sink";
 import { readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 import { instanceClient } from "@/test/settings/instance-client";
-
-setDefaultTimeout(120_000);
 
 const logo = "https://example.test/logo.png";
 let build = "";

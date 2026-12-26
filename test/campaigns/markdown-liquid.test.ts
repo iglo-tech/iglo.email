@@ -177,4 +177,4 @@ test("five concurrent 128 KiB Liquid previews of the slowest forms leave a read 
     await child.exited;
     expect(await logged, "served fixture stderr").toBe("");
   }
-}, 120_000);
+});

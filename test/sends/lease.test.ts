@@ -24,28 +24,12 @@ afterEach(async () => {
   }
 });
 
-/**
- * Advances the injected clock until `done`. A wait budget (WAIT_WALL_MS) with no change in
- * `progress` fails the wait with its own message. A budget in which the rows or the ended sends
- * moved starts another, so a slow host that keeps moving is not cut off by time alone (B118c item 7).
- */
-async function untilProgress(
+/** Advances the injected clock until `done`; rows or ended sends that move are progress. */
+const untilProgress = (
   done: () => boolean,
   progress: () => string,
   options: { label: string; advance: (ms: number) => void },
-): Promise<void> {
-  for (;;) {
-    const before = progress();
-    try {
-      await waitWall(done, { ...options, step: 1000 });
-      return;
-    } catch (error) {
-      if (progress() === before) {
-        throw error;
-      }
-    }
-  }
-}
+): Promise<void> => waitWall(done, { ...options, progress, step: 1000 });
 
 const accepted: Outcome = {
   messageId: "<m@example.test>",

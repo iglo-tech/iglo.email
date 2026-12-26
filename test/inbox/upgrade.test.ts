@@ -177,6 +177,5 @@ for (const interrupted of [false, true]) {
         await sink.close();
       }
     },
-    30_000,
   );
 }

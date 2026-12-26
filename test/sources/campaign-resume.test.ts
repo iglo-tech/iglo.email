@@ -2,7 +2,7 @@
 // two runner scans starts afresh, as one paused across a scan does: the resume does not wait out
 // the old backoff. Through the campaigns API on the injected clock, with a real PocketBase whose
 // recipients view the transport makes answer 503.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createRealClock } from "@/clock";
 import { createEnrollments } from "@/sequences/enrollments";
 import { createPocketBaseSource } from "@/sources/pocketbase";
@@ -13,8 +13,6 @@ import { asBody } from "@/test/read-body";
 import { sourceConfig, startPocketBase } from "@/test/sources/pocketbase";
 import type { PocketBase } from "@/test/sources/pocketbase";
 import { openGuard } from "@/test/sources/stream-fixture";
-
-setDefaultTimeout(120_000);
 
 let pb: PocketBase;
 let f: RunnerFixture | undefined;
@@ -76,7 +74,7 @@ test("a campaign paused and resumed between two scans while it waits for its sou
   expect((await fixture.status(c.id, "running")).status).toBe(200);
   // Up to the 5-minute wait: the ninth read is followed by another 300 s wait.
   const step = 250;
-  await fixture.drive(() => reads.count >= 9, step, 10_000_000, 30_000);
+  await fixture.drive(() => reads.count >= 9, step);
   expect(attention()).toBe(1);
   // Paused and resumed at once, with no scan between: the campaign never leaves the due list.
   expect((await fixture.status(c.id, "paused")).status).toBe(200);
@@ -85,7 +83,7 @@ test("a campaign paused and resumed between two scans while it waits for its sou
   const before = reads.count;
   // The next read comes at the next scan, not after the rest of the old 300 s wait, and the
   // outage after the resume writes its own attention line.
-  await fixture.drive(() => reads.count > before, step, 10_000_000, 30_000);
+  await fixture.drive(() => reads.count > before, step);
   const waited = fixture.clock.now().getTime() - resumed;
   expect({ waited, within: waited <= 5000 + 4 * step }).toEqual({ waited, within: true });
   expect(attention()).toBe(2);

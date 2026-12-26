@@ -188,7 +188,7 @@ try {
   global.gc?.();
   const started = performance.now();
   await f.status(c.id, "running");
-  await f.drive(async () => (await f.read(c.id)).status === "finished", 50, 10_000_000, 600_000);
+  await f.drive(async () => (await f.read(c.id)).status === "finished", 50, undefined, 600_000);
   const seconds = (performance.now() - started) / 1000;
   closeBatch();
   const sent = Number((await f.read(c.id)).sent);

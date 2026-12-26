@@ -3,6 +3,7 @@ import { asBody } from "@/test/read-body";
 import type { Mode } from "@/test/contract/types";
 import { upstreamSetting } from "@/test/reference/upstream-db";
 import { settingsRouter } from "@/test/contract/settings-split";
+import { untilState } from "@/test/wait";
 
 // Go's time.ParseDuration grammar: "0", or signed runs of number and unit (ns, us, \u00b5s, \u03bcs, ms, s, m, h).
 const GO_DURATION = /^(?:[-+]?(?:(?:\d+\.?\d*|\.\d+)(?:ns|us|\u00b5s|\u03bcs|ms|s|m|h))+|0)$/;
@@ -10,7 +11,8 @@ const GO_DURATION = /^(?:[-+]?(?:(?:\d+\.?\d*|\.\d+)(?:ns|us|\u00b5s|\u03bcs|ms|
 // The build string that every listmonk process logs first, in init() (cmd/main.go:109, log flag
 // file:line). A settings reload execs a new process, so this line marks it in the reference log.
 const RELOAD_BANNER = "main.go:109: v7.0.0-beta.1 (";
-const RELOAD_TIMEOUT_MS = 20_000;
+/** Generous: the reference is no child of this process, so its own work counts as idle time here. */
+const RELOAD_IDLE_MS = 120_000;
 
 /**
  * After an accepted settings write, upstream's stored SMTP items must reload. An enabled item whose
@@ -60,37 +62,29 @@ export async function acceptedWrite(
 }
 
 async function awaitUpstreamReload(baseUrl: string, from: number, label: string): Promise<void> {
-  const deadline = Date.now() + RELOAD_TIMEOUT_MS;
   // The new process logs its banner only after the old listener has closed and exec has run.
-  while (!upstreamLogHas(RELOAD_BANNER, from)) {
-    if (Date.now() >= deadline) {
-      throw new Error(`FAIL settings-reload-${label} (no reload banner${upstreamLogTail()})`);
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
+  await untilState(() => upstreamLogHas(RELOAD_BANNER, from), {
+    label: `FAIL settings-reload-${label} (no reload banner)`,
+    stallMs: RELOAD_IDLE_MS,
+    describe: upstreamLogTail,
+  });
   // The new listener binds after its banner; poll its health on a fresh connection until it answers.
-  for (;;) {
-    try {
-      const response = await fetch(`${baseUrl}/health`, {
-        headers: { Connection: "close" },
-        signal: AbortSignal.timeout(1000),
-      });
-      await response.text();
-      if (response.ok) {
-        return;
+  await untilState(
+    async () => {
+      try {
+        const response = await fetch(`${baseUrl}/health`, {
+          headers: { Connection: "close" },
+          signal: AbortSignal.timeout(1000),
+        });
+        await response.text();
+        return response.ok;
+      } catch {
+        // Refused until the new listener binds.
+        return false;
       }
-    } catch {
-      // Refused until the new listener binds.
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`FAIL settings-reload-${label} (health)`);
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
+    },
+    { label: `FAIL settings-reload-${label} (health)`, stallMs: RELOAD_IDLE_MS },
+  );
 }
 
 // Last lines of the reference's own log, on one printable line, without credentials.
@@ -223,13 +217,13 @@ export type InvalidSettingsReadEnd = "500" | "exited" | "unexpected";
 
 /**
  * `logFrom` is `upstreamLogSize()` taken before the invalid write, so only the log written after it
- * can show the failed boot (B114). `deadlineMs` bounds the wait for that line.
+ * can show the failed boot (B114). `stallMs` is the idle time after which that line is given up.
  */
 export async function invalidSettingsReadEnd(
   url: string,
   init: RequestInit,
   logFrom: number,
-  deadlineMs = 10_000,
+  stallMs = 10_000,
 ): Promise<InvalidSettingsReadEnd> {
   let status: number | undefined;
   try {
@@ -247,14 +241,11 @@ export async function invalidSettingsReadEnd(
   }
   // Upstream's awaitReload waits up to 3 s for shutdown before it respawns, and the
   // respawned process must then fail to boot, so the exit line can trail the refusal.
-  const deadline = Date.now() + deadlineMs;
-  while (!upstreamLogHas(INVALID_BATCH_SIZE_EXIT, logFrom)) {
-    if (Date.now() >= deadline) {
-      return "unexpected";
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
-  return "exited";
+  return untilState(() => upstreamLogHas(INVALID_BATCH_SIZE_EXIT, logFrom), {
+    label: "the exit line",
+    stallMs,
+  }).then(
+    () => "exited",
+    () => "unexpected",
+  );
 }

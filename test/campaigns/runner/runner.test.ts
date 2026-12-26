@@ -653,8 +653,6 @@ test("a runner whose heartbeat stalled keeps its campaign from a second pipe in 
 });
 
 test("tracked links personalized per subscriber do not accumulate across batches", async () => {
-  // The test's own start, setup included: the backstop below counts from here.
-  const started = Date.now();
   // This test's own fixture. The module's `f` is replaced by the next test, and a wait that outlives
   // this test must keep driving this test's campaign, not the next one's.
   const fx = await runnerFixture({ hold: true });
@@ -707,26 +705,9 @@ test("tracked links personalized per subscriber do not accumulate across batches
     }
     return false;
   };
-  // A wait ends when every message is pushed. It fails when no push comes for STALL_MS, with its state,
-  // the same shape as the scheduler's progress wait: total time alone never fails it, so a campaign that is
-  // slow on a loaded host keeps pushing and is not cut off. The backstop is not the failure criterion: it
-  // ends the drive at 140 s after the test started, under the test's 150 s timeout, because bun does not stop
-  // a timed-out body and a drive that outlived the timeout would keep driving this fixture after the test
-  // had failed. A run of this size takes seconds, so reaching the backstop means a stuck campaign.
-  const STALL_MS = 20_000;
-  const backstop = started + 140_000;
-  for (;;) {
-    const pushed = fx.pushes.length;
-    const remaining = backstop - Date.now();
-    try {
-      await fx.drive(done, 0, undefined, Math.max(1, Math.min(STALL_MS, remaining)));
-      break;
-    } catch (error) {
-      if (fx.pushes.length === pushed || Date.now() >= backstop) {
-        throw error;
-      }
-    }
-  }
+  // The wait ends when every message is pushed, and fails when no push comes, however long all of them
+  // take.
+  await fx.drive(done, 0);
   const last = heap();
   // 50 messages after the first measurement, each with 8 links of about 7 KB: about 2.8 MB of URLs
   // (50 × 8 × 7 KB). A cache that kept them across batches grew the heap by about 3.2 MB in the
@@ -741,7 +722,7 @@ test("tracked links personalized per subscriber do not accumulate across batches
   const body = Buffer.from(fx.pushes.at(-1)!.message.body).toString();
   const link = /http:\/\/fixture\.test(\/link\/[^"]+)/.exec(body)![1]!;
   expect((await fx.request(link)).status).toBe(307);
-}, 150_000);
+});
 
 test("a wait that never completes fails with the stuck state, not at the test timeout", async () => {
   f = await runnerFixture({ hold: true });
@@ -761,22 +742,20 @@ test("a wait that never completes fails with the stuck state, not at the test ti
       },
     );
   expect(error).toContain("condition not reached after 50 iterations");
-  expect(error).toContain("last condition value false");
   expect(error).toContain("pending sends 1");
   expect(error).toContain(`campaign ${c.id} status running`);
   expect(error).toContain("lease held");
 });
 
-test("a wait with no iteration limit ends at the wall bound and names it", async () => {
+test("a wait with no iteration limit ends at the CPU time it may use and names it", async () => {
   f = await runnerFixture({ hold: true });
   const list = await f.list("l");
   await f.member("a@x.test", [list]);
   const c = await f.campaign({ name: "stuck wall", subject: "s", lists: [list] });
   await f.status(c.id, "running");
   f.start();
-  // No iteration limit (undefined takes the default cap), so only the wall budget can end the
-  // wait. The budget is 200 ms here instead of the 3 s default, which keeps the test fast.
-  const started = performance.now();
+  // No iteration limit (undefined is none), so only the CPU time can end the
+  // wait: 200 ms here instead of the default, which keeps the test fast.
   const error = await f
     .drive(() => false, 50, undefined, 200)
     .then(
@@ -786,10 +765,8 @@ test("a wait with no iteration limit ends at the wall bound and names it", async
         return error_ instanceof Error ? error_.message : String(error_);
       },
     );
-  expect(performance.now() - started).toBeLessThan(2000);
-  expect(error).toContain("wall limit 200 ms");
+  expect(error).toContain("drive: spins, no progress in");
   expect(error).not.toContain("iteration limit");
-  expect(error).toContain("last condition value false");
   expect(error).toContain(`campaign ${c.id} status running`);
 });
 
@@ -808,10 +785,16 @@ test("a due scheduled campaign sends its first batch on the first scan that find
   f.start();
   await f.drive(() => f.clock.now().getTime() >= Date.parse(sendAt) - 1000, 1000);
   expect(f.pushes.length).toBe(0);
-  await f.drive(() => f.pushes.length > 0, 100, 200);
-  // One scan interval (5 s) later would mean the first pickup sent nothing.
-  expect(f.pushes[0]!.at - Date.parse(sendAt)).toBeLessThan(5000);
+  await f.drive(() => f.clock.now().getTime() >= Date.parse(sendAt), 100);
+  // The clock stands still now: a first pickup that sent nothing would need the next scan, 5 s later.
+  await f.drive(() => f.pushes.length > 0, 0);
 });
+
+/** The first message goes out while the clock stands still: without the wake it waits for the next scan. */
+async function pushedByWake(requested: number) {
+  await f.drive(() => f.pushes.length > 0, 0);
+  expect(f.pushes[0]!.at).toBe(requested);
+}
 
 /** Starts an idle runner and lets 100 ms of injected time pass, so the next scan is 4.9 s away. */
 async function idleRunner(): Promise<number> {
@@ -829,9 +812,7 @@ test("a start wakes the runner: the first message goes out without waiting for t
   await idleRunner();
   const requested = f.clock.now().getTime();
   expect((await f.status(c.id, "running")).status).toBe(200);
-  await f.drive(() => f.pushes.length > 0, 50, 200);
-  // The scan interval is 5 s; without the wake the first push waits for it.
-  expect(f.pushes[0]!.at - requested).toBeLessThan(1000);
+  await pushedByWake(requested);
 });
 
 test("a resume from paused wakes the runner", async () => {
@@ -845,8 +826,7 @@ test("a resume from paused wakes the runner", async () => {
   expect(f.pushes.length).toBe(0);
   const requested = f.clock.now().getTime();
   expect((await f.status(c.id, "running")).status).toBe(200);
-  await f.drive(() => f.pushes.length > 0, 50, 200);
-  expect(f.pushes[0]!.at - requested).toBeLessThan(1000);
+  await pushedByWake(requested);
 });
 
 test("a draft whose send_at has passed wakes the runner when it is scheduled", async () => {
@@ -860,8 +840,7 @@ test("a draft whose send_at has passed wakes the runner when it is scheduled", a
   expect(f.pushes.length).toBe(0);
   const requested = f.clock.now().getTime();
   expect((await f.status(c.id, "scheduled")).status).toBe(200);
-  await f.drive(() => f.pushes.length > 0, 50, 200);
-  expect(f.pushes[0]!.at - requested).toBeLessThan(1000);
+  await pushedByWake(requested);
 });
 
 test("a schedule with a future send_at does not send before it is due, even after the wake", async () => {

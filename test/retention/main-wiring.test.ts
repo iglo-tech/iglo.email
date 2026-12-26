@@ -2,7 +2,7 @@
 // Old rows are written into a stopped data directory, the compiled executable starts on it, and
 // the first pass must remove the expired rows of each owner and leave the live ones.
 import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
   apiClient,
@@ -15,8 +15,6 @@ import {
 } from "@/test/backup/fixture";
 import { readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
-
-setDefaultTimeout(120_000);
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;

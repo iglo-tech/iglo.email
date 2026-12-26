@@ -4,7 +4,7 @@
 // push each in its slot, return the rest. The sink stamps each receipt with the injected clock, and
 // the clock moves only once every started message has reached the sink and every loop has settled,
 // so a receipt's stamp is its start and nothing waits on real time.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { createDispatcher, HORIZON_MS, UNPACED_BOUND } from "@/messaging/dispatcher";
@@ -13,8 +13,7 @@ import type { SMTPServer } from "@/messaging/email";
 import { TestClock } from "@/test/server/fixture";
 import { startSink } from "@/test/tx/sink";
 import { sinkMessage, sinkServer } from "@/test/messaging/sender";
-
-setDefaultTimeout(60_000);
+import { untilState, waitWall } from "@/test/wait";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -112,37 +111,42 @@ async function harness(rate: number, smtp?: () => Array<SMTPServer>) {
     });
   }
   const received = () => sink.messages.map((message) => projectOf(message.to[0] ?? ""));
+  const isSettled = () => sink.messages.length >= starts.length && finished >= starts.length;
   /** Every started message reached the sink, and every loop has answered its batch. */
   const settled = async () => {
-    const end = Date.now() + 20_000;
-    for (;;) {
-      await turns();
-      if (sink.messages.length >= starts.length && finished >= starts.length) {
+    await untilState(
+      async () => {
         await turns();
-        if (sink.messages.length >= starts.length && finished >= starts.length) {
-          return;
+        if (isSettled()) {
+          await turns();
         }
-      }
-      if (Date.now() > end) {
-        throw new Error(`stuck: ${starts.length} starts, ${sink.messages.length} received`);
-      }
-      await Bun.sleep(1);
-    }
+        return isSettled();
+      },
+      {
+        label: "the started messages",
+        progress: () => `${starts.length} started, ${sink.messages.length} received`,
+        stallMs: 20_000,
+        intervalMs: 1,
+      },
+    );
   };
   /** Steps the injected clock by `step` until `done`, each step once everything has settled. */
   const drive = async (done: () => boolean, step: number) => {
-    const end = Date.now() + 50_000;
-    while (!done()) {
-      if (Date.now() > end) {
-        throw new Error(`drive: ${starts.length} starts, ${received().join(",").slice(-200)}`);
-      }
-      await settled();
-      if (done()) {
-        return;
-      }
-      clock.advance(step);
-    }
-    await settled();
+    await waitWall(
+      async () => {
+        await settled();
+        return done();
+      },
+      {
+        label: "drive",
+        advance: clock.advance.bind(clock),
+        step,
+        progress: () => sink.messages.length,
+        idleMs: 20_000,
+        cpuMs: 20_000,
+        describe: () => `${starts.length} starts, ${received().join(",").slice(-200)}`,
+      },
+    );
   };
   return { clock, sink, dispatcher, starts, project, loop, track, received, settled, drive };
 }

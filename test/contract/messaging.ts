@@ -6,6 +6,9 @@ import { faultRelay } from "@/test/messaging/fault-relay";
 import { listmonkEnvelope } from "@/test/contract/envelope";
 import { asBody } from "@/test/read-body";
 import type { Credentials, Mode } from "@/test/contract/types";
+import { whileProgress } from "@/test/progress";
+import { TEST_TIMEOUT_MS } from "@/../scripts/test";
+import { idleFetch } from "@/test/idle-fetch";
 
 export async function runMessagingContract(target: {
   mode: Mode;
@@ -18,11 +21,10 @@ export async function runMessagingContract(target: {
   const recipient = `m21-${sink.runId}@example.test`;
   const authorization = `Basic ${btoa(`${target.credentials.user}:${target.credentials.token}`)}`;
   const request = (body: string, auth = authorization) =>
-    fetch(`${target.baseUrl}/api/settings/smtp/test`, {
+    idleFetch(15_000)(`${target.baseUrl}/api/settings/smtp/test`, {
       method: "POST",
       headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}) },
       body,
-      signal: AbortSignal.timeout(15_000),
     });
   assert.equal((await request("{}", "")).status, 403);
   const missing = await request("{}");
@@ -48,14 +50,14 @@ export async function runMessagingContract(target: {
   } // D49
   const query = new URLSearchParams({ query: `to:${recipient}`, limit: "100" });
   const list = await fetch(`${sink.api}/api/v1/search?${query}`, {
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
   assert.equal(list.status, 200);
   const found = asBody<{ messages: Array<{ ID: string; Subject: string }> }>(await list.json());
   assert.equal(found.messages.length, 1);
   assert.equal(found.messages[0]!.Subject, "Test connection");
   const message = await fetch(`${sink.api}/api/v1/message/${found.messages[0]!.ID}`, {
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
   });
   const captured = asBody<{ To: Array<{ Address: string }>; HTML: string }>(await message.json());
   assert.deepEqual(
@@ -368,12 +370,7 @@ export async function runMessagingContract(target: {
         tls_type: "none",
       });
       const held = Array.from({ length: 4 }, () => request(body));
-      await Promise.race([
-        relay.entered,
-        new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error("Held SMTP tests did not connect")), 4000);
-        }),
-      ]);
+      await whileProgress(relay.entered, { label: "Held SMTP tests did not connect" });
       const overflow = await request(body);
       assert.equal(overflow.status, 429);
       assert.deepEqual(listmonkEnvelope(await overflow.json(), target.mode, overflow.status), {
@@ -401,12 +398,7 @@ export async function runMessagingContract(target: {
             tls_type: "none",
           }),
         );
-        await Promise.race([
-          heldFinal.atFinal,
-          new Promise<never>((_, reject) => {
-            setTimeout(() => reject(new Error("SMTP final barrier failed")), 4000);
-          }),
-        ]);
+        await whileProgress(heldFinal.atFinal, { label: "SMTP final barrier failed" });
         const restarting = target.restart();
         const outcome = await pending;
         assert.equal(outcome.status, 500);

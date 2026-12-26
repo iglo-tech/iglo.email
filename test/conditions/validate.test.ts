@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { limits } from "@/conditions/types";
 import { validate } from "@/conditions/validate";
 import { asBody } from "@/test/read-body";
+import { cpuMs } from "@/test/cpu-time";
 
 const wide = (base: Record<string, unknown>, prefix: string) => {
   const values = new Map<string | symbol, unknown>(Object.entries(base));
@@ -41,6 +42,15 @@ const errors = (condition: unknown, canUseSql = false, field?: string) => {
 };
 const fields = (condition: unknown, canUseSql = false) =>
   errors(condition, canUseSql).map((e) => e.field);
+
+/** The CPU time of ten runs of `work`. */
+const cost = (work: () => void) => {
+  const started = process.cpuUsage();
+  for (let i = 0; i < 10; i++) {
+    work();
+  }
+  return cpuMs(started);
+};
 
 describe("accepted shapes", () => {
   test("every documented example validates and is returned as a copy", () => {
@@ -334,13 +344,12 @@ describe("hostile input stays bounded", () => {
   test("huge paths are refused by length before they are split", () => {
     const path = ".".repeat(4_000_000);
     const where = { [`data.${path}`]: 1 };
-    const started = performance.now();
-    for (let i = 0; i < 10; i++) {
+    const refusing = cost(() => {
       expect(fields({ attr: path, op: "exists" })).toEqual(["condition.attr"]);
       expect(fields({ event: "e", where })).toEqual(["condition.where"]);
-    }
-    // Splitting these paths took over a second; the length check takes microseconds.
-    expect(performance.now() - started).toBeLessThan(100);
+    });
+    // Splitting these paths takes over a second; the length check takes microseconds.
+    expect(refusing).toBeLessThan(cost(() => path.split(".")) / 4);
     const longest = Array(limits.pathSegments).fill("ż".repeat(limits.segmentLength)).join(".");
     ok({ attr: longest, op: "exists" });
     ok({ event: "e", where: { [`data.${longest}`]: 1 } });

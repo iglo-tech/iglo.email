@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,6 @@ import type { Draft, DraftCreate, Mailbox } from "@/inbox/types";
 import { asBody } from "@/test/read-body";
 import { waitWall } from "@/test/wait";
 
-setDefaultTimeout(60_000);
 let f: Wired;
 let team: Mailbox;
 beforeEach(async () => {

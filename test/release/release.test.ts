@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,7 +7,6 @@ import { version } from "@/../package.json";
 
 const repository = resolve(import.meta.dir, "../..");
 const executable = join(repository, "dist/iglo.email");
-setDefaultTimeout(30_000);
 let temporaryDirectory = "";
 
 async function run(command: Array<string>, env: Record<string, string> = {}, cwd = repository) {
@@ -31,7 +30,7 @@ const script = (...args: Array<string>) => [process.execPath, "scripts/release.t
 beforeAll(async () => {
   await ensureProductionBuild();
   temporaryDirectory = await mkdtemp(join(tmpdir(), "iglo-email-release-test-"));
-}, 60_000);
+});
 
 afterAll(async () => {
   if (temporaryDirectory) {
@@ -163,6 +162,23 @@ describe.skipIf(process.platform !== "linux")("release verify", () => {
     } finally {
       await holder.stop(true);
     }
+  });
+
+  // Mutation: an error in the body counts as no answer yet, and the checks go on with the second one.
+  test("fails when the first answer to /health breaks off in its body", async () => {
+    const fake = join(temporaryDirectory, "truncated-health");
+    const server = join(repository, "test/truncated-health.ts");
+    await writeFile(
+      fake,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then printf '%s\\n' '${version}'; exit 0; fi\nexec '${process.execPath}' '${server}'\n`,
+    );
+    await chmod(fake, 0o755);
+    const result = await run(script("verify", fake), {
+      GITHUB_REF_TYPE: "branch",
+      GITHUB_REF_NAME: "main",
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(/Start failed: .*closed unexpectedly/);
   });
 
   // A child that stays alive and never names its port must not hold `verify` until the job's own

@@ -17,6 +17,8 @@ import { ensureProductionBuild } from "@/test/production-build";
 import { childrenOf } from "@/test/progress";
 import { cpuProgress } from "@/test/serve-port";
 import { untilState, waitWall } from "@/test/wait";
+import { stopwatch, withinCpu } from "@/test/cpu-time";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 type Renderer = ReturnType<typeof createRenderer>;
 const open = (renderer: Renderer, message: DocumentInput) =>
@@ -32,7 +34,11 @@ const setup = (command?: Array<string>) => {
   const slots = createRenderSlots(clock);
   return { clock, slots, renderer: createRenderer({ clock, slots, command }) };
 };
-const never = [process.execPath, "-e", "await new Promise((done) => setTimeout(done, 600_000))"];
+const never = endsWithParent(
+  process.execPath,
+  "-e",
+  "await new Promise((done) => setTimeout(done, 600_000))",
+);
 const FLOOD = "const held = []; while (held.length < 4000) held.push(Buffer.alloc(1 << 20, 1));";
 const error = (caught: unknown) => caught;
 
@@ -85,7 +91,7 @@ const ENDLESS =
   "const { writeSync } = require('node:fs'); const block = Buffer.alloc(1 << 20, 97); let on = true; while (on) { try { writeSync(1, block); } catch (e) { on = e.code === 'EAGAIN'; } }";
 test("a child that never stops writing is ended before the server grows with it", async () => {
   // The clock never moves, so only the limit ends these.
-  const command = [process.execPath, "-e", ENDLESS];
+  const command = endsWithParent(process.execPath, "-e", ENDLESS);
   const { clock, renderer } = setup(command);
   const before = process.memoryUsage().rss;
   let peak = 0;
@@ -96,7 +102,7 @@ test("a child that never stops writing is ended before the server grows with it"
   );
   clearInterval(watch);
   expect((peak - before) / 2 ** 20).toBeLessThan(600);
-}, 20_000);
+});
 
 test("sixty messages opened at once are all shown, and wait without their contents", async () => {
   const { renderer, slots } = setup([
@@ -121,7 +127,7 @@ test("sixty messages opened at once are all shown, and wait without their conten
   for (const page of await Promise.all(pages)) {
     expect(await page.text()).toContain("<p>shown</p>");
   }
-}, 40_000);
+});
 
 /** What the kernel says of a process after its name; empty once it is gone, also while asking. */
 function status(pid: string) {
@@ -177,23 +183,25 @@ test("the children end with a server that is killed", async () => {
     await server.exited;
     await waitWall(() => ![...children].some(running), {
       label: "the children to end",
-      wallMs: 15_000,
       describe: () => [...children].map((pid) => status(pid).slice(0, 1) || "gone").join(),
     });
   } finally {
     server.kill("SIGKILL");
     [...children].filter(running).forEach((pid) => process.kill(Number(pid), "SIGKILL"));
   }
-}, 120_000);
+});
 
 test("hostile shapes leave the server responsive", async () => {
   const { clock, renderer } = setup();
   for (const { name, html, text } of hostileShapes(1024 * 1024)) {
     let longest = 0;
-    let last = performance.now();
+    let last = 0;
+    // Without the time the host kept this thread waiting for a CPU.
+    const elapsed = stopwatch();
     const tick = setInterval(() => {
-      longest = Math.max(longest, performance.now() - last);
-      last = performance.now();
+      const now = elapsed();
+      longest = Math.max(longest, now - last);
+      last = now;
     }, 1);
     let done = false;
     const work = Promise.all([
@@ -208,18 +216,28 @@ test("hostile shapes leave the server responsive", async () => {
     expect({ name, status: response.status }).toEqual({ name, status: 200 });
     expect({ name, longest: longest < 1000 }).toEqual({ name, longest: true });
   }
-}, 60_000);
+});
 
+// Each takes about 0.1 s of CPU time, and minutes once its pattern is quadratic. Mutation: "(" allowed
+// in the cid pattern of src/inbox/render.ts.
 test("the two patterns a sender could blow up are linear", async () => {
-  const { renderer } = setup();
+  const { clock, renderer } = setup();
   const shapes = hostileShapes(1024 * 1024);
   for (const name of ["punctuation", "nested cid"]) {
     const shape = shapes.find((item) => item.name === name);
-    // The clock never moves, so only an answer ends this.
-    const page = await open(renderer, input(shape?.html ?? "", shape?.text));
-    expect(await page.text()).not.toContain("could not be shown");
+    const message = input(shape?.html ?? "", shape?.text);
+    try {
+      // The clock does not move meanwhile, so the renderer's own deadline does not end this.
+      const page = await withinCpu(name, 10_000, async () =>
+        (await open(renderer, message)).text(),
+      );
+      expect(page).not.toContain("could not be shown");
+    } finally {
+      // Ends a child that still computes.
+      clock.advance(RENDER_DEADLINE_MS);
+    }
   }
-}, 20_000);
+});
 
 test("the production executable renders", async () => {
   await ensureProductionBuild();

@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { childrenOf, untilProgress, whileProgress } from "@/test/progress";
+import { endsWithParent } from "@/test/ends-with-parent";
 
 /** A field of a /proc file, in MiB. */
 const field = (text: string, name: string) =>
@@ -90,9 +91,11 @@ export async function swappedChild<T>(
       console.log(${JSON.stringify(options.output)});`;
     let ended = false;
     const before = new Set(childrenOf(process.pid));
-    const answer = run([process.execPath, "-e", code], limit * 1024 * 1024).finally(() => {
-      ended = true;
-    });
+    const answer = run(endsWithParent(process.execPath, "-e", code), limit * 1024 * 1024).finally(
+      () => {
+        ended = true;
+      },
+    );
     try {
       await untilProgress(() => ended || existsSync(taken), {
         label: `memory of the ${name} child`,
