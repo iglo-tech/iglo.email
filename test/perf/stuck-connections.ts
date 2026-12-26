@@ -5,7 +5,8 @@
 // Usage: bun test/perf/stuck-connections.ts <label>=<executable> [<label>=<executable> ...]
 //
 // Every scenario runs for every executable at the same time, each with an instance and a mail server of
-// its own: they wait nearly all the time. It takes about 100 s. One JSON line per run goes to stdout.
+// its own: they wait nearly all the time. It takes about two minutes, the time two batches need on a server that
+// never answers. One JSON line per run goes to stdout.
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
@@ -24,16 +25,18 @@ const READERS = 150;
 const token = "Measure0123456789Measure0123456789Measure0123456";
 const admin = { user: "measure-admin", password: "measure-admin-password" };
 
+const STUCK = "stuck@measure.test";
 /** The time until the reply to a message; `never`, or `stuck`: a line every 10 s and no end. */
-type Pace = (nth: number) => number | "never" | "stuck";
+type Pace = (to: string) => number | "never" | "stuck";
 const scenarios: Record<string, { rate: number; connections: number; pace: Pace }> = {
   "1.5 s per message, 100/s, 2 connections": { rate: 100, connections: 2, pace: () => 1500 },
   "1.5 s per message, 14/s, 10 connections": { rate: 14, connections: 10, pace: () => 1500 },
   "never answers, 100/s, 2 connections": { rate: 100, connections: 2, pace: () => "never" },
-  "first message stuck, 0.5 s for the others, 5/s, 2 connections": {
-    rate: 5,
+  // The transactional message is on a connection for 30 s when the campaign starts.
+  "a stuck transactional message, 0.5 s for the others, 100/s, 2 connections": {
+    rate: 100,
     connections: 2,
-    pace: (nth) => (nth === 0 ? "stuck" : 500),
+    pace: (to) => (to === STUCK ? "stuck" : 500),
   },
 };
 
@@ -42,7 +45,6 @@ async function mailServer(pace: Pace) {
   const sockets = new Set<Socket>();
   const seen = { connections: 0, most: 0 };
   let port = 0;
-  let count = 0;
   const server = createServer((socket) => {
     seen.connections += 1;
     seen.most = Math.max(seen.most, connectionsTo(port));
@@ -67,8 +69,8 @@ async function mailServer(pace: Pace) {
     };
     const taken = () => {
       isData = false;
-      const time = pace(count++);
       const reader = to;
+      const time = pace(reader);
       if (time === "stuck") {
         timer = setInterval(() => socket.write("250-still working\r\n"), 10_000);
       } else if (time !== "never") {
@@ -177,14 +179,23 @@ async function run(label: string, executable: string, name: string) {
       content_type: "plain",
       body: "Hello",
     });
+    if (pace(STUCK) === "stuck") {
+      const templates = await call<Array<{ id: number; type: string }>>("GET", "/api/templates");
+      await call("POST", "/api/tx", {
+        subscriber_email: STUCK,
+        template_id: templates.find((template) => template.type === "tx")?.id,
+        async: true,
+      });
+      await Bun.sleep(30_000);
+    }
     const started = performance.now();
     await call("PUT", `/api/campaigns/${id}/status`, { status: "running" });
     const state = () =>
       call<{ status: string; sent: number; to_send: number }>("GET", `/api/campaigns/${id}`);
     await untilState(async () => (await state()).status !== "running", {
       label: `${label}: ${name}`,
-      // The longest a server is silent here is until the 60 s of a message are over.
-      stallMs: 90_000,
+      // Nothing is sent to a server that never answers: two batches of the campaign take 60 s each.
+      stallMs: 150_000,
       intervalMs: 500,
       progress: async () => String((await state()).sent),
     });
@@ -202,9 +213,11 @@ async function run(label: string, executable: string, name: string) {
         .map((row) => [row.status, row.n]),
     );
     db.close();
+    const { results } = await call<{ results: Array<{ status: string }> }>("GET", "/api/sends");
     return {
       label,
       scenario: name,
+      ...(results[0] ? { transactional: results[0].status } : {}),
       seconds: +seconds.toFixed(1),
       status,
       sent,

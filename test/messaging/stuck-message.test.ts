@@ -177,6 +177,32 @@ test("messages whose time runs out together with a stuck one's have failed: they
   expect(server.received()).toEqual([]);
 });
 
+test("a new connection goes to a message with time to use it; one with too little left takes a ready one or has failed", async () => {
+  const server = await mailServer();
+  const { clock, send } = sending(() => [patient(server.port, 1)]);
+  const stuck = send("held-stuck");
+  await server.held(1);
+  clock.advance(500);
+  const [late, later] = [send("late"), send("later")];
+  clock.advance(400);
+  const last = send("last");
+  clock.advance(9100);
+  const next = send("held-next");
+  // At 60 s these have 0.5, 0.5, 0.9 and 10 s left.
+  clock.advance(50_000);
+  expect((await stuck.result).stage).toBe("unknown");
+  await server.held(1);
+  expect(await now(late, later, last, next)).toEqual(Array(4).fill("pending"));
+  clock.advance(500);
+  expect(await stages([late, later])).toEqual(["local", "local"]);
+  server.release();
+  expect(await stages([next, last])).toEqual(["smtp-complete", "smtp-complete"]);
+  expect(server.received()).toEqual(
+    ["held-next", "held-stuck", "last"].map((name) => `${name}@example.test`),
+  );
+  expect(server.seen).toMatchObject({ connections: 2, most: 1 });
+});
+
 test("a changed SMTP setting: what the old one has is sent or ends at its own 60 s, and its connections close", async () => {
   const [old, next] = [await mailServer(), await mailServer()];
   let current = patient(old.port, 2);

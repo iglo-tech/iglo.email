@@ -1137,8 +1137,8 @@ only: SES then refuses mail itself.
 
 A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server. A campaign
 message that is still waiting then ends as `failed`. **It never reached the mail server and is not sent again.** A message
-whose 60 seconds run out while it is being sent ends as `unknown`. **It also ends everything else at that SMTP server at once,**
-even with time left: messages being sent on the other connections as `unknown`, and waiting ones as `failed`.
+whose 60 seconds run out while it is being sent ends as `unknown`, and is not sent again either. That ends only this one message:
+its connection is closed, and a new one takes its place. Messages on the other connections and those that wait keep their own 60 seconds.
 
 A mail server that goes completely silent is cut after 30 seconds. That ends only the message on that connection, as `unknown`; the
 next one goes out over a new connection.

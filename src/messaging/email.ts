@@ -209,9 +209,17 @@ function resumeLane(sockets: PoolSockets, lane: LaneSockets) {
   sockets.waiting.delete(lane);
   resume?.();
 }
+/**
+ * What a waiting message must have left of its time to get a new connection. With less it would most
+ * likely be cut while it is being sent, and nobody could tell whether it was delivered. Behind a stuck
+ * message those come one after the other, each with a few milliseconds left.
+ */
+const NEW_CONNECTION_MS = 1000;
 type Operation = {
   started: boolean;
-  start(): void;
+  /** When its time runs out. */
+  readonly deadline: number;
+  start(lane: Lane): void;
   cancel(): void;
 };
 
@@ -693,8 +701,13 @@ export function createEmailer(options: {
       if (pool.active + pool.sockets.closing.size >= pool.sockets.limit) {
         break;
       }
-      if (!operation.started) {
-        operation.start();
+      if (operation.started) {
+        continue;
+      }
+      const lane = takeLane(pool);
+      const left = operation.deadline - options.clock.now().getTime();
+      if (lane.sockets.open.size > 0 || left >= NEW_CONNECTION_MS) {
+        operation.start(lane);
       }
     }
   }
@@ -892,6 +905,7 @@ export function createEmailer(options: {
       const queuedPool = pool;
       const queued: Operation = {
         started: false,
+        deadline: options.clock.now().getTime() + remaining,
         cancel() {
           // One that started ends with its connection, and with nothing else of the pool (B193a).
           if (lane) {
@@ -914,7 +928,7 @@ export function createEmailer(options: {
                 : localOutcome(),
           );
         },
-        start() {
+        start(taken) {
           // A 1:1 message can have waited here for long, and its permission to go may have ended.
           if (composed && !permitted(context)) {
             complete(localOutcome());
@@ -922,8 +936,9 @@ export function createEmailer(options: {
           }
           queued.started = true;
           queuedPool.active++;
-          const { transport } = (lane = takeLane(queuedPool));
+          lane = taken;
           lane.busy = true;
+          const { transport } = lane;
           // The executor turns a synchronous throw from the transport into a rejection, so
           // nothing after the hand-off to a pool can throw out of `push`.
           void new Promise<{
