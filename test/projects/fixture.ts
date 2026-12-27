@@ -136,6 +136,7 @@ export async function logIn(
   host: string,
   credentials: Credentials,
   signal?: AbortSignal,
+  prior?: Session,
 ): Promise<Session> {
   const limit = signal ? { signal } : {};
   const page = await request(port, host, "/_/admin/login", limit);
@@ -144,7 +145,10 @@ export async function logIn(
   const response = await request(port, host, "/_/admin/login", {
     ...limit,
     method: "POST",
-    headers: { cookie: nonceCookie, "content-type": "application/x-www-form-urlencoded" },
+    headers: {
+      cookie: prior ? `${prior.cookie}; ${nonceCookie}` : nonceCookie,
+      "content-type": "application/x-www-form-urlencoded",
+    },
     body: new URLSearchParams({
       nonce,
       username: credentials.user,

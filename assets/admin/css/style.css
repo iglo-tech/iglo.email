@@ -2421,6 +2421,16 @@ section.deliverability {
     }
 }
 
+@media (min-width: 770px) {
+    .main-bar:has(.app-tabs) {
+        padding-block: 10px;
+    }
+
+    aside[data-sidebar]:has(+ main .app-tabs) > .sidebar-branding {
+        padding-block: 20px;
+    }
+}
+
 .main-bar .app-tabs {
     margin-inline-end: auto;
 }
@@ -2432,7 +2442,7 @@ section.deliverability {
     text-overflow: ellipsis;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 769px) {
     .main-bar:has(.app-tabs) {
         .app-tabs {
             margin-inline: auto;
@@ -2445,8 +2455,7 @@ section.deliverability {
     }
 }
 
-
-@media (min-width: 370px) and (max-width: 640px) {
+@media (min-width: 370px) and (max-width: 769px) {
     .main-bar .app-tabs {
         position: absolute;
         left: 50%;

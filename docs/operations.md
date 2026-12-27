@@ -245,11 +245,11 @@ URL's), this signs in and defines `instance` for the calls below; `ADMIN_USER` a
 ```sh
 BASE=https://news.example.com
 jar="$(mktemp)"
-nonce="$(curl -fsS -c "$jar" "$BASE/admin/instance/login" |
+nonce="$(curl -fsS -c "$jar" "$BASE/_/admin/instance/login" |
   sed -n 's/.*name="nonce" value="\([^"]*\)".*/\1/p')"
 curl -fsS -b "$jar" -c "$jar" -o /dev/null --data-urlencode "nonce=$nonce" \
   --data-urlencode "username=$ADMIN_USER" --data-urlencode "password=$ADMIN_PASSWORD" \
-  --data-urlencode "next=" "$BASE/admin/instance/login"
+  --data-urlencode "next=" "$BASE/_/admin/instance/login"
 csrf="$(awk '$6 == "instance_csrf" { print $7 }' "$jar")"
 instance() { curl -fsS -b "$jar" -H "X-CSRF-Token: $csrf" -H 'content-type: application/json' "$@"; }
 ```

@@ -273,8 +273,16 @@ test("the Projects page lists every project and the switcher opens each through 
     }),
   });
   expect(other.status).toBe(200);
-  const editor = await logIn(port, PRIMARY, { user: "editor", password: "editor-password-1" });
+  const editorCredentials = { user: "editor", password: "editor-password-1" };
+  const editor = await logIn(port, PRIMARY, editorCredentials);
   expect(editor.cookie).not.toContain("instance_session=");
+  const prior = await logIn(port, PRIMARY, admin);
+  const account = () =>
+    request(port, PRIMARY, "/api/instance/account", { headers: { cookie: prior.cookie } });
+  expect((await account()).status).toBe(200);
+  const switched = await logIn(port, PRIMARY, editorCredentials, undefined, prior);
+  expect(switched.cookie.split("; ")).toContain("instance_session=");
+  expect((await account()).status).toBe(401);
   const editorPage = await request(port, PRIMARY, "/_/admin", {
     headers: { cookie: editor.cookie },
   });
