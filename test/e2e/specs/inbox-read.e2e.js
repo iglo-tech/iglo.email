@@ -56,8 +56,8 @@ test("the app follows the device's light or dark setting", async ({ page }) => {
   await openInbox(page);
   const background = () =>
     page
-      .locator("header")
-      .first()
+      .getByRole("main")
+      .locator("header:visible")
       .evaluate((element) => getComputedStyle(element).backgroundColor);
   await page.emulateMedia({ colorScheme: "light" });
   const light = await background();
@@ -589,7 +589,10 @@ for (const isLost of [false, true]) {
       .click();
     await page.getByRole("alertdialog").getByRole("button", forever).click();
     await expect(page.getByText(isLost ? UNKNOWN : "Conversation deleted")).toBeVisible();
-    await page.getByRole("link", { name: /^Inbox/ }).click();
+    await page
+      .getByRole("navigation", { name: "Mail" })
+      .getByRole("link", { name: /^Inbox/ })
+      .click();
     await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
     await expect(row(page, "Issue 48")).toHaveCount(0);
     // Nothing the server says from now on could take the row away again.
@@ -1176,7 +1179,7 @@ test("an empty mailbox and a session that ended say what to do", async ({ page, 
   const dialog = page.getByRole("alertdialog", { name: "You've been signed out" });
   await expect(dialog.getByRole("link", { name: "Sign in" })).toHaveAttribute(
     "href",
-    "/_/admin/instance/login?next=%2F_%2Finbox%2Fkite%2F_%2Finbox",
+    "/_/admin/instance/login?next=%2F_%2Finbox%2Fkite%2Finbox",
   );
 });
 

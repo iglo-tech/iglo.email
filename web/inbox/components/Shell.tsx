@@ -404,6 +404,8 @@ export function Shell() {
   useLeftovers();
   useUnloadWarning();
   const isSettings = pathname.startsWith("/_/");
+  const { compose } = usePlace();
+  const showMobileTabs = isSettings || compose === null;
   const isSigningOut = useUI((state) => state.signOut !== "no");
 
   const unread = summary.data?.unread;
@@ -429,17 +431,25 @@ export function Shell() {
     <div
       inert={isSigningOut}
       className={cn(
-        "app-viewport flex flex-col max-md:[&>p]:[--safe-top:0px] bg-kumo-base text-kumo-default",
+        "app-viewport flex flex-col bg-kumo-base text-kumo-default",
+        showMobileTabs && "max-md:[&>p]:[--safe-top:0px]",
         isSigningOut && "opacity-60",
       )}
     >
-      <header className="safe-top safe-x flex shrink-0 justify-center md:hidden border-b border-kumo-line pb-2 [--edge:0.5rem]">
-        <AppTabs />
-      </header>
+      {showMobileTabs && (
+        <header className="safe-top safe-x flex shrink-0 justify-center md:hidden border-b border-kumo-line pb-2 [--edge:0.5rem]">
+          <AppTabs />
+        </header>
+      )}
       <ReleaseBanner />
       <Banners />
       <StorageNotice />
-      <div className="flex min-h-0 flex-1 max-md:[--safe-top:0px] [p+&]:[--safe-top:0px]">
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 [p+&]:[--safe-top:0px]",
+          showMobileTabs && "max-md:[--safe-top:0px]",
+        )}
+      >
         <SidebarSlot />
         <main className="flex min-w-0 flex-1 flex-col">
           {isSettings ? (
