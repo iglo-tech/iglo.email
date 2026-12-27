@@ -254,7 +254,7 @@ function component() {
     },
 
     statusFilter(s) {
-      const base = config.list_id ? `/admin/subscribers/lists/${config.list_id}` : '/admin/subscribers';
+      const base = config.list_id ? `/_/admin/subscribers/lists/${config.list_id}` : '/_/admin/subscribers';
       return `${base}?status=${s.status}`;
     },
 

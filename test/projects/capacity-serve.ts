@@ -112,10 +112,10 @@ if (saved.status !== 200) {
 }
 
 console.log(
-  `admin:            http://127.0.0.1:${port}/admin  (${admin.user} / ${admin.password})`,
+  `admin:            http://127.0.0.1:${port}/_/admin  (${admin.user} / ${admin.password})`,
 );
-console.log(`instance settings: http://127.0.0.1:${port}/admin/instance/settings`);
-console.log(`sending page:     http://127.0.0.1:${port}/admin/instance/sending`);
+console.log(`instance settings: http://127.0.0.1:${port}/_/admin/instance/settings`);
+console.log(`sending page:     http://127.0.0.1:${port}/_/admin/instance/sending`);
 console.log(
   `SES stand-in:     http://127.0.0.1:${ses.port}/?quota=2000 sets a small quota (also ?sent=, ?sandbox=1, ?disabled=1, ?fail=1)`,
 );

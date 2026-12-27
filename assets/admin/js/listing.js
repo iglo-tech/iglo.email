@@ -46,7 +46,7 @@ export function initials(name) {
 }
 
 export function iconHref(name) {
-  return `/admin/static/icons.svg#icon-${name}`;
+  return `/_/admin/static/icons.svg#icon-${name}`;
 }
 
 export function statusIcon(status) {

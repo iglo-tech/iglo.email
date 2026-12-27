@@ -42,7 +42,7 @@ test("deletes orphan and blocklisted subscribers", async ({ page }) => {
   const member = await makeSub(page, [list.id]);
   const blocked = await makeSub(page, [list.id], "blocklisted");
   const orphan = await makeSub(page, []);
-  await page.goto("/admin/settings/maintenance");
+  await page.goto("/_/admin/settings/maintenance");
   const subscribers = page.getByRole("group", { name: "Subscribers", exact: true });
   for (const type of ["blocklisted", "orphan"]) {
     await subscribers.getByRole("combobox", { name: "Data", exact: true }).selectOption(type);
@@ -63,7 +63,7 @@ test("deletes unconfirmed opt-ins older than a date", async ({ page }) => {
   const single = await makeList(page);
   const double = await makeList(page, "double");
   const waiting = await makeSub(page, [single.id, double.id]);
-  await page.goto("/admin/settings/maintenance");
+  await page.goto("/_/admin/settings/maintenance");
   const box = page.getByRole("group", { name: "Subscriptions", exact: true });
   await box.locator("input[type=date]").fill("2099-01-01");
   await box.getByRole("button", { name: "Delete", exact: true }).click();
@@ -78,7 +78,7 @@ test("deletes unconfirmed opt-ins older than a date", async ({ page }) => {
 test("the export link follows the type and the date, and a bad date is refused", async ({
   page,
 }) => {
-  await page.goto("/admin/settings/maintenance");
+  await page.goto("/_/admin/settings/maintenance");
   const box = page.getByRole("group", { name: "Analytics", exact: true });
   await box.locator("select").nth(1).selectOption("clicks");
   await box.locator("input[type=date]").nth(1).fill("2026-01-02");
@@ -107,7 +107,7 @@ test("over the webhook budget the page shows the API's message and deletes nothi
   await page.route("**/api/maintenance/subscribers/orphan", (route) =>
     route.fulfill({ status: 400, json: { message: "This action would queue too many." } }),
   );
-  await page.goto("/admin/settings/maintenance");
+  await page.goto("/_/admin/settings/maintenance");
   const box = page.getByRole("group", { name: "Subscribers", exact: true });
   await expect(box).toContainText("webhook deliveries");
   await box.getByRole("button", { name: "Delete", exact: true }).click();
@@ -119,9 +119,9 @@ test("the screens need their permissions", async ({ page }) => {
   const reader = await createUser(page, ["settings:get"]);
   await logout(page);
   await signIn(page, reader.username, PASSWORD);
-  await page.goto("/admin/settings/logs");
+  await page.goto("/_/admin/settings/logs");
   await expect(page.locator(".logs .page-title")).toHaveText("Logs");
-  const denied = await page.goto("/admin/settings/maintenance");
+  const denied = await page.goto("/_/admin/settings/maintenance");
   expect(denied.status()).toBe(403);
 });
 
@@ -136,7 +136,7 @@ test("logs show as text and a refused read shows its message", async ({ page }) 
       },
     }),
   );
-  await page.goto("/admin/settings/logs");
+  await page.goto("/_/admin/settings/logs");
   const lines = page.locator(".log-view .line");
   await expect(lines).toHaveCount(2);
   await expect(lines.first().locator(".timestamp")).toHaveText("2026/01/02 03:04:05.000000");
@@ -169,7 +169,7 @@ test("a real failure shows what failed, without what a campaign held", async ({ 
     ...input,
     subscribers: [subscriber.email],
   });
-  await page.goto("/admin/settings/logs");
+  await page.goto("/_/admin/settings/logs");
   await expect(page.getByTestId("logs-help")).toContainText("full error");
   await expect(page.locator(".log-view .line").last().locator(".log-message")).toHaveText(
     "inline image not embedded: no such media",
@@ -179,7 +179,7 @@ test("a real failure shows what failed, without what a campaign held", async ({ 
 
 test("an empty log says so", async ({ page }) => {
   await page.route("**/api/logs", (route) => route.fulfill({ json: { data: [] } }));
-  await page.goto("/admin/settings/logs");
+  await page.goto("/_/admin/settings/logs");
   await expect(page.getByTestId("no-logs")).toBeVisible();
 });
 
@@ -216,7 +216,7 @@ test("campaign analytics reads its charts, with a real view", async ({ page }) =
     .toBe("finished");
   const mail = await mailAbout(sub.email, campaign.subject);
   await page.request.get(linkTo(mail, TRACKED.pixel, "the open pixel"));
-  await page.goto(`/admin/campaigns/analytics?id=${campaign.id}&from=2020-01-01&to=2099-01-01`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${campaign.id}&from=2020-01-01&to=2099-01-01`);
   const views = page.getByTestId("chart-views");
   await expect(views.locator(".title")).toContainText("(1)");
   await expect(views.locator("canvas").first()).toBeVisible();
@@ -236,7 +236,7 @@ test("list analytics has the subscription chart, and a preset keeps the selectio
 }) => {
   const list = await makeList(page);
   await makeSub(page, [list.id]);
-  await page.goto(`/admin/lists/analytics?id=${list.id}&from=2020-01-01&to=2099-01-01`);
+  await page.goto(`/_/admin/lists/analytics?id=${list.id}&from=2020-01-01&to=2099-01-01`);
   await expect(page.getByTestId("chart-subscriptions").locator(".title")).toContainText("(1)");
   await page.locator('[popovertarget="analytics-dates"]').click();
   await Promise.all([
@@ -252,7 +252,7 @@ test("a month preset counts from today, when the rounded end falls in the next m
 }) => {
   const list = await makeList(page);
   await page.clock.setFixedTime(new Date("2026-10-31T23:59:30Z"));
-  await page.goto(`/admin/lists/analytics?id=${list.id}`);
+  await page.goto(`/_/admin/lists/analytics?id=${list.id}`);
   await page.locator('[popovertarget="analytics-dates"]').click();
   await Promise.all([
     page.waitForURL(/interval=/),
@@ -274,7 +274,7 @@ for (const [status, message] of [
     await page.route("**/api/campaigns/analytics/views*", (route) =>
       route.fulfill({ status, json: { message } }),
     );
-    await page.goto(`/admin/campaigns/analytics?id=${campaign.id}`);
+    await page.goto(`/_/admin/campaigns/analytics?id=${campaign.id}`);
     await expect(page.getByTestId("chart-views").getByRole("alert")).toHaveText(message);
     await expect(page.getByTestId("chart-clicks").getByRole("alert")).toBeHidden();
   });
@@ -285,13 +285,13 @@ test("the selector suggests from the API and a missing item shows its message", 
 }) => {
   const list = await makeList(page);
   const campaign = await makeCampaign(page, list.id);
-  await page.goto("/admin/campaigns/analytics");
+  await page.goto("/_/admin/campaigns/analytics");
   await expect(page.getByRole("button", { name: "Search" })).toBeDisabled();
   const input = page.getByTestId("items");
   await input.click();
   await input.pressSequentially(campaign.name.slice(-12));
   await expect(page.locator("#analytics-items option").first()).toContainText(`#${campaign.id}:`);
-  await page.goto("/admin/campaigns/analytics?id=999999999");
+  await page.goto("/_/admin/campaigns/analytics?id=999999999");
   await expect(page.getByTestId("error")).not.toBeEmpty();
-  expect((await page.goto("/admin/campaigns/analytics?id=x")).status()).toBe(400);
+  expect((await page.goto("/_/admin/campaigns/analytics?id=x")).status()).toBe(400);
 });

@@ -11,6 +11,9 @@ import type { UserStore } from "@/users/store";
 import { verifyTOTP } from "@/users/totp";
 
 export interface AuthPolicy {
+  readonly instanceCookies?:
+    | ((request: Request, login: UserRow | null) => Array<string>)
+    | undefined;
   readonly sessionDurationMs: number;
   readonly loginWindowMs: number;
   readonly loginAttempts: number;
@@ -405,6 +408,21 @@ export async function createAuthentication(
     },
     nonceCookie(value: string): string {
       return setCookie("nonce", value, true);
+    },
+    loginCookies(
+      request: Request,
+      session: { id: string; csrf: string; duration: number },
+    ): Array<string> {
+      this.replaceSession(request);
+      const cookies = this.sessionCookies(session.id, session.csrf, session.duration);
+      if (policy.instanceCookies) {
+        const user = store.session(session.id)?.user;
+        cookies.push(...policy.instanceCookies(request, user ?? null));
+      }
+      return cookies;
+    },
+    logoutCookies(request: Request): Array<string> {
+      return [...this.clearCookies(), ...(policy.instanceCookies?.(request, null) ?? [])];
     },
     sessionCookies(id: string, csrf: string, duration: number): Array<string> {
       const age = Math.floor(duration / 1000);

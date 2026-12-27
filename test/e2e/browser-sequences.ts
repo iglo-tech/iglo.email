@@ -36,7 +36,7 @@ process.exitCode = await withStack(async ({ origin, mailbox }) => {
     }
   };
   try {
-    browser("open", `${origin}/admin/login`);
+    browser("open", `${origin}/_/admin/login`);
     browser("fill", "#username", admin.user);
     browser("fill", "#password", admin.password);
     browser("click", "button[type=submit]");
@@ -68,11 +68,11 @@ process.exitCode = await withStack(async ({ origin, mailbox }) => {
     const { sequence, real, enrollment, test } = typeof made === "string" ? JSON.parse(made) : made;
     await Bun.sleep(1500);
 
-    visit("/admin/sequences", "list");
+    visit("/_/admin/sequences", "list");
     see("list row", text('[data-testid="sequence-row"]'));
     see("list note", text(".sequences .table-wrapper > p"));
 
-    visit(`/admin/sequences/${sequence}`, "editor");
+    visit(`/_/admin/sequences/${sequence}`, "editor");
     see("live warning", text('[data-testid="live-warning"]'));
     see(
       "editor",
@@ -84,25 +84,25 @@ process.exitCode = await withStack(async ({ origin, mailbox }) => {
     see("test dialog", text('[data-testid="test-dialog"] .dialog-body'));
     browser("click", '[data-testid="test-dialog"] button.outline');
 
-    visit(`/admin/sequences/enrollments?sequence_id=${sequence}`, "explorer");
+    visit(`/_/admin/sequences/enrollments?sequence_id=${sequence}`, "explorer");
     see(
       "explorer rows",
       value(`[...document.querySelectorAll('[data-testid="enrollment-row"]')]
         .map((row) => row.innerText.replace(/\\s+/g, " "))`),
     );
 
-    visit(`/admin/sequences/enrollments/${enrollment}`, "timeline");
+    visit(`/_/admin/sequences/enrollments/${enrollment}`, "timeline");
     see("real timeline", text('[data-testid="timeline"]'));
-    visit(`/admin/sequences/enrollments/${test}`, "test-timeline");
+    visit(`/_/admin/sequences/enrollments/${test}`, "test-timeline");
     see("test timeline", text('[data-testid="timeline"]'));
     see("test badge", text('[data-testid="test-badge"]'));
     see("test mail subjects", [...new Set(mailbox.mails.map((mail) => mail.subject))]);
 
-    visit(`/admin/subscribers/${real}/events`, "subscriber-events");
+    visit(`/_/admin/subscribers/${real}/events`, "subscriber-events");
     see("events tab", text('[data-testid="event-row"]'));
-    visit(`/admin/subscribers/${real}/enrollments`, "subscriber-enrollments");
+    visit(`/_/admin/subscribers/${real}/enrollments`, "subscriber-enrollments");
     see("enrollments tab", text('[data-testid="enrollment-row"]'));
-    visit(`/admin/subscribers/${real}/sends`, "subscriber-sends");
+    visit(`/_/admin/subscribers/${real}/sends`, "subscriber-sends");
     see("sends tab", text('[data-testid="send-row"]'));
     see("hostile text ran", value("window.pwned === undefined ? 'no' : 'YES'"));
     return 0;

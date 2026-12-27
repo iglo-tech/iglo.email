@@ -42,8 +42,8 @@ for (let repetition = 1; repetition <= 3; repetition++) {
     AbortSignal.timeout(60_000),
     async (origin) => {
       async function login() {
-        const page = await fetch(`${origin}/admin/login`);
-        const response = await fetch(`${origin}/admin/login`, {
+        const page = await fetch(`${origin}/_/admin/login`);
+        const response = await fetch(`${origin}/_/admin/login`, {
           method: "POST",
           redirect: "manual",
           headers: {
@@ -110,12 +110,12 @@ for (let repetition = 1; repetition <= 3; repetition++) {
         const loginStart = performance.now();
         const primary = await login();
         const location = primary.headers.get("location") ?? "";
-        if (!location.startsWith("/admin/login/twofa?")) {
+        if (!location.startsWith("/_/admin/login/twofa?")) {
           throw new Error("Challenge missing");
         }
         const page = await fetch(`${origin}${location}`);
         const parsed = new URL(location, origin);
-        const response = await fetch(`${origin}/admin/login/twofa`, {
+        const response = await fetch(`${origin}/_/admin/login/twofa`, {
           method: "POST",
           redirect: "manual",
           headers: {

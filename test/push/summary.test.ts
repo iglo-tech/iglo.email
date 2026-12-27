@@ -43,7 +43,7 @@ VALUES(?,'bucket',?,'sns',?,?,?,?,?)`,
   }
   db.close();
 };
-const row = async () => (await push.f.call("GET", "/admin/instance/projects")).text();
+const row = async () => (await push.f.call("GET", "/_/admin/instance/projects")).text();
 
 test("the summary totals every project and merges the newest unread threads", async () => {
   expect(await summary()).toMatchObject({
@@ -122,13 +122,13 @@ test("the Projects page shows mail counts only while the inbox is on", async () 
   await push.f.call("PUT", "/api/instance/settings/inbox.enabled", false);
   const off = await row();
   expect(off).not.toContain("Unread mail");
-  expect(off).not.toContain('href="/inbox/');
+  expect(off).not.toContain('href="/_/inbox/');
   expect(off).not.toContain("are waiting for you to decide where they go");
   await push.f.call("PUT", "/api/instance/settings/inbox.enabled", true);
   const on = await row();
   expect(on).toContain("Unread mail");
-  expect(on).toContain('href="/inbox/other/" aria-label="Unread mail in Other: 1"');
+  expect(on).toContain('href="/_/inbox/other/" aria-label="Unread mail in Other: 1"');
   expect(on).toContain("1 message is late and not delivered yet.");
   expect(on).toContain("2 messages are waiting for you to decide where they go.");
-  expect(on).toContain('href="/inbox/"');
+  expect(on).toContain('href="/_/inbox/"');
 });

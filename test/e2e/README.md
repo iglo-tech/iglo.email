@@ -100,7 +100,7 @@ outside world: arriving mail, the mail server's answers and what it received.
    which posts the login form's request without drawing any page (about 0.3 s, against 0.7 s and
    a dashboard render for the form), then `page.goto` the screen. Use `login(page)`, the form itself,
    only where logging in is what is tested (login, two-factor, password reset, a role's first
-   screen). `logout` opens `/admin` when the page is not on an admin screen.
+   screen). `logout` opens `/_/admin` when the page is not on an admin screen.
 3. Replace `resetDB` with data of your own: `createUser`, `api` and `unique`
    instead of a clean database. Upstream's `psql` has no equivalent; assert
    through the API or the screen.

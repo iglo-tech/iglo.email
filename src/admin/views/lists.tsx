@@ -58,7 +58,7 @@ function Menu(props: { t: Translation; campaigns: boolean; canImport: boolean })
       </button>
       <menu popover="" x-bind:id="'list-actions-' + l.id">
         <a
-          x-bind:href="'/admin/lists/' + l.id"
+          x-bind:href="'/_/admin/lists/' + l.id"
           role="menuitem"
           class="button ghost"
           data-testid="btn-view"
@@ -76,7 +76,7 @@ function Menu(props: { t: Translation; campaigns: boolean; canImport: boolean })
         {campaigns || canImport ? <hr /> : null}
         <template x-if="canManage(l.id)">
           <a
-            x-bind:href="'/admin/lists/' + l.id + '/edit'"
+            x-bind:href="'/_/admin/lists/' + l.id + '/edit'"
             role="menuitem"
             class="button ghost"
             data-testid="btn-edit"
@@ -86,7 +86,7 @@ function Menu(props: { t: Translation; campaigns: boolean; canImport: boolean })
         </template>
         {canImport ? (
           <a
-            x-bind:href="'/admin/subscribers/import?list_id=' + l.id"
+            x-bind:href="'/_/admin/subscribers/import?list_id=' + l.id"
             role="menuitem"
             class="button ghost"
             data-testid="btn-import"
@@ -111,7 +111,7 @@ function Menu(props: { t: Translation; campaigns: boolean; canImport: boolean })
           <>
             <hr />
             <a
-              x-bind:href="'/admin/campaigns/new?list_id=' + l.id"
+              x-bind:href="'/_/admin/campaigns/new?list_id=' + l.id"
               role="menuitem"
               class="button ghost"
               data-testid="btn-campaign"
@@ -143,7 +143,7 @@ function Counts({ t, subscribers }: { t: Translation; subscribers: boolean }) {
       {subscribers ? (
         <a
           class="subscriber-total"
-          x-bind:href="'/admin/subscribers/lists/' + l.id"
+          x-bind:href="'/_/admin/subscribers/lists/' + l.id"
           title={`${t.T("globals.buttons.view")} ${total}`}
           x-text="formatNumber(l.subscriber_count)"
         ></a>
@@ -170,7 +170,7 @@ function Counts({ t, subscribers }: { t: Translation; subscribers: boolean }) {
           <template x-for="m in stats(l)" x-bind:key="m.status">
             <a
               class="unstyled text-grey"
-              x-bind:href="'/admin/subscribers/lists/' + l.id + '?subscription_status=' + m.status"
+              x-bind:href="'/_/admin/subscribers/lists/' + l.id + '?subscription_status=' + m.status"
               x-bind:title="m.title"
               x-bind:aria-label="m.title"
             >
@@ -209,11 +209,11 @@ function Row(props: {
           <AvatarLink
             kind="list"
             name="l.name"
-            href="'/admin/lists/' + l.id"
+            href="'/_/admin/lists/' + l.id"
             title="viewTitle(l.name)"
           />
           <div class="avatar-label">
-            <a x-bind:href="'/admin/lists/' + l.id" class="unstyled" x-text="l.name"></a>
+            <a x-bind:href="'/_/admin/lists/' + l.id" class="unstyled" x-text="l.name"></a>
             <template x-if="l.description">
               <div
                 class="description text-light text-8"
@@ -236,7 +236,7 @@ function Row(props: {
       <td>
         <div class="hstack">
           <a
-            x-bind:href="'/admin/lists?type=' + l.type"
+            x-bind:href="'/_/admin/lists?type=' + l.type"
             x-bind:title="filterTitle(typeLabel(l.type))"
           >
             <span class="badge enum" x-bind:class="'type-' + l.type">
@@ -247,7 +247,7 @@ function Row(props: {
             </span>
           </a>
           <a
-            x-bind:href="'/admin/lists?optin=' + l.optin"
+            x-bind:href="'/_/admin/lists?optin=' + l.optin"
             x-bind:title="filterTitle(optinLabel(l.optin))"
           >
             <span class="badge enum">
@@ -274,7 +274,7 @@ function Row(props: {
 
 export const listsView: AdminView = ({ context, site, can, listScope }) => {
   const t = context.app.i18n;
-  const base = "/admin/lists";
+  const base = "/_/admin/lists";
   const params = context.url.searchParams;
   const status = params.get("status") ?? "";
   const type = params.get("type") ?? "";
@@ -371,7 +371,7 @@ export const listsView: AdminView = ({ context, site, can, listScope }) => {
             </form>
             {can("lists:manage_all") ? (
               <a
-                href="/admin/lists/new"
+                href="/_/admin/lists/new"
                 class="button"
                 data-variant="primary"
                 data-testid="btn-new"

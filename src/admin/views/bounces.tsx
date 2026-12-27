@@ -51,12 +51,12 @@ function Row({ t, canManage }: { t: Translation; canManage: boolean }) {
             <AvatarLink
               kind="subscriber"
               name="b.email || ''"
-              href="'/admin/subscribers/' + b.subscriber_id"
+              href="'/_/admin/subscribers/' + b.subscriber_id"
               title="viewTitle(b.email || '')"
             />
             <div class="avatar-label">
               <a
-                x-bind:href="'/admin/subscribers/' + b.subscriber_id"
+                x-bind:href="'/_/admin/subscribers/' + b.subscriber_id"
                 class="unstyled"
                 x-bind:class="{ blocklisted: b.subscriber_status === 'blocklisted' }"
                 x-text="b.email"
@@ -79,7 +79,7 @@ function Row({ t, canManage }: { t: Translation; canManage: boolean }) {
             <AvatarLink
               kind="campaign"
               name="b.campaign.name"
-              href="'/admin/campaigns/' + b.campaign.id"
+              href="'/_/admin/campaigns/' + b.campaign.id"
               title="viewTitle(b.campaign.name)"
             />
             <a
@@ -226,7 +226,7 @@ function BulkActions({ t, canManage }: { t: Translation; canManage: boolean }) {
 
 export const bouncesView: AdminView = ({ context, can }) => {
   const t = context.app.i18n;
-  const base = "/admin/subscribers/bounces";
+  const base = "/_/admin/subscribers/bounces";
   const params = context.url.searchParams;
   const source = params.get("source") ?? "";
   const type = params.get("type") ?? "";
@@ -245,7 +245,7 @@ export const bouncesView: AdminView = ({ context, can }) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.subscribers")}
-          href={can("subscribers:get", "subscribers:get_all") ? "/admin/subscribers" : null}
+          href={can("subscribers:get", "subscribers:get_all") ? "/_/admin/subscribers" : null}
           current={t.T("globals.terms.bounces")}
         />
         <section class="bounces" x-data="bouncesView">

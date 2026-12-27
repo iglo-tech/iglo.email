@@ -36,7 +36,7 @@ process.exitCode = await withStack(async ({ origin }) => {
     }
   };
   try {
-    browser("open", `${origin}/admin/login`);
+    browser("open", `${origin}/_/admin/login`);
     browser("fill", "#username", admin.user);
     browser("fill", "#password", admin.password);
     browser("click", "button[type=submit]");
@@ -61,7 +61,7 @@ process.exitCode = await withStack(async ({ origin }) => {
         `({ pwned: window.pwned ?? null, images: document.querySelectorAll("main img").length })`,
       );
 
-    visit("/admin/settings", "settings");
+    visit("/_/admin/settings", "settings");
     see("settings heading", text(".page-title"));
     see(
       "settings tabs",
@@ -85,7 +85,7 @@ process.exitCode = await withStack(async ({ origin }) => {
     tabs("settings", ["performance", "privacy", "security", "media", "bounces", "appearance"]);
 
     // B139 (D154): the instance keys, on the instance Settings page with the instance login.
-    visit("/admin/instance/login?next=%2Fadmin%2Finstance%2Fsettings", "instance-login");
+    visit("/_/admin/instance/login?next=%2F_%2Fadmin%2Finstance%2Fsettings", "instance-login");
     browser("fill", "#username", admin.user);
     browser("fill", "#password", admin.password);
     browser("click", "button[type=submit]");
@@ -105,9 +105,9 @@ process.exitCode = await withStack(async ({ origin }) => {
     see("instance bounces", text(".settings-tabs > [role=tabpanel]:not([hidden])").slice(0, 200));
     tabs("instance", ["appearance"]);
     see("nothing ran", safe());
-    visit("/admin/settings", "settings-again");
+    visit("/_/admin/settings", "settings-again");
 
-    visit("/admin/users", "users");
+    visit("/_/admin/users", "users");
     see("users heading", text(".page-title"));
     see(
       "user rows",
@@ -116,7 +116,7 @@ process.exitCode = await withStack(async ({ origin }) => {
       ),
     );
     see("nothing ran", safe());
-    visit(`/admin/users/${made.user}`, "user");
+    visit(`/_/admin/users/${made.user}`, "user");
     see("user heading", text("h1.page-title"));
     see(
       "user form",
@@ -124,19 +124,19 @@ process.exitCode = await withStack(async ({ origin }) => {
         role: document.querySelector("[name=user_role]").selectedOptions[0].text })`),
     );
     see("nothing ran", safe());
-    visit("/admin/users/1", "own-user");
+    visit("/_/admin/users/1", "own-user");
     see(
       "own record",
       value(`({ roles: document.querySelector("[data-testid=user-roles]").disabled,
         password: document.querySelector("[data-testid=password-login]").disabled })`),
     );
-    visit("/admin/users/new", "user-new");
+    visit("/_/admin/users/new", "user-new");
     see(
       "new user fields",
       value(`[...document.querySelectorAll("section.users form [name]")].map((e) => e.name)`),
     );
 
-    visit("/admin/users/roles", "roles");
+    visit("/_/admin/users/roles", "roles");
     see(
       "role rows",
       value(
@@ -144,26 +144,26 @@ process.exitCode = await withStack(async ({ origin }) => {
       ),
     );
     see("nothing ran", safe());
-    visit(`/admin/users/roles/${made.role}`, "role");
+    visit(`/_/admin/users/roles/${made.role}`, "role");
     see("role heading", text("h1.page-title"));
     see(
       "role boxes",
       value(`({ boxes: document.querySelectorAll("form input[type=checkbox]").length,
         checked: [...document.querySelectorAll("form input:checked")].map((b) => b.value) })`),
     );
-    visit("/admin/users/roles/1", "role-super");
+    visit("/_/admin/users/roles/1", "role-super");
     see(
       "super admin role",
       value(`({ disabled: document.querySelector("form input[type=checkbox]").disabled,
         save: getComputedStyle(document.querySelector("[data-testid=btn-save]")).display })`),
     );
-    visit("/admin/users/roles/lists", "list-roles");
+    visit("/_/admin/users/roles/lists", "list-roles");
     see("list roles heading", text(".page-title"));
-    visit(`/admin/users/roles/lists/${made.listRole}`, "list-role");
+    visit(`/_/admin/users/roles/lists/${made.listRole}`, "list-role");
     see("list role heading", text("h1.page-title"));
     see("nothing ran", safe());
 
-    visit("/admin/user/profile", "profile");
+    visit("/_/admin/user/profile", "profile");
     see("profile heading", text("h1.page-title"));
     see(
       "profile",

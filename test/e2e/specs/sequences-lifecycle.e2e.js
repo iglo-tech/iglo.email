@@ -508,7 +508,7 @@ test("the timeline shows a sent step, a skipped step and a failed step", async (
   await expect.poll(() => stepEntries(failed.body.data.id)).toEqual([["failed", null]]);
 
   // The page shows the same three step entries, and the refused one as failed.
-  await page.goto(`/admin/sequences/enrollments/${sent.body.data.id}`);
+  await page.goto(`/_/admin/sequences/enrollments/${sent.body.data.id}`);
   const steps = page.locator('[data-testid="timeline-entry"][data-type="step"]');
   await expect(steps).toHaveCount(3);
   // B127: a step names its decision as the send log does, and a skip names its reason in words.
@@ -516,7 +516,7 @@ test("the timeline shows a sent step, a skipped step and a failed step", async (
   await expect(steps.nth(1)).toContainText("Skipped (frequency cap)");
   await expect(steps.nth(1)).toHaveAttribute("data-variant", "warning");
   await expect(steps.nth(2)).toContainText("Sent");
-  await page.goto(`/admin/sequences/enrollments/${failed.body.data.id}`);
+  await page.goto(`/_/admin/sequences/enrollments/${failed.body.data.id}`);
   await expect(page.locator('[data-testid="timeline-entry"][data-type="step"]')).toContainText(
     "Failed",
   );

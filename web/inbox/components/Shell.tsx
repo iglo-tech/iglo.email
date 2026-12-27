@@ -57,7 +57,7 @@ function useWorker(): void {
     } else if (data.type === "open" && "url" in data) {
       const path = appPath(data.url, location.origin);
       if (path) {
-        void navigate(path.slice("/inbox".length));
+        void navigate(path.slice("/_/inbox".length));
       }
     }
   });
@@ -222,7 +222,7 @@ function SignedOutDialog() {
   const { isSignedOut, setSignedOut } = useUI();
   const isStoring = useIsStorageWorking();
   const { pathname, search } = useLocation();
-  const next = encodeURIComponent(`/inbox${pathname}${search}`);
+  const next = encodeURIComponent(`/_/inbox${pathname}${search}`);
   return (
     <Dialog.Root open={isSignedOut} role="alertdialog">
       <Dialog size="sm" className="p-6">
@@ -233,7 +233,7 @@ function SignedOutDialog() {
             : "What you were writing is only in this window. Sign in in another one, then come back here."}
         </Dialog.Description>
         <a
-          href={`/admin/instance/login?next=${next}`}
+          href={`/_/admin/instance/login?next=${next}`}
           target={isStoring ? undefined : "_blank"}
           rel="noreferrer"
           className="flex h-11 items-center justify-center rounded-md bg-kumo-brand text-sm font-medium text-white no-underline"
@@ -428,14 +428,22 @@ export function Shell() {
     <div
       inert={isSigningOut}
       className={cn(
-        "app-viewport flex flex-col bg-kumo-base text-kumo-default",
+        "app-viewport flex flex-col [&>p]:[--safe-top:0px] bg-kumo-base text-kumo-default",
         isSigningOut && "opacity-60",
       )}
     >
+      <header className="safe-top safe-x flex shrink-0 justify-center border-b border-kumo-line pb-2 [--edge:0.5rem]">
+        <nav className="app-tabs" aria-label="Applications">
+          <a href="/_/admin">Admin</a>
+          <a href="/_/inbox/" aria-current="true">
+            Inbox
+          </a>
+        </nav>
+      </header>
       <ReleaseBanner />
       <Banners />
       <StorageNotice />
-      <div className="flex min-h-0 flex-1 [p+&]:[--safe-top:0px]">
+      <div className="flex min-h-0 flex-1 [--safe-top:0px]">
         <SidebarSlot />
         <main className="flex min-w-0 flex-1 flex-col">
           {isSettings ? (

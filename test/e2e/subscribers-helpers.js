@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { api, confirm, selectList, test, signIn } from "./helpers.js";
 
-export const SUBSCRIBERS = "/admin/subscribers";
+export const SUBSCRIBERS = "/_/admin/subscribers";
 export const SUB_NAMES = { john: "john@example.com", anon: "anon@example.com" };
 
 export function subRow(page, text) {

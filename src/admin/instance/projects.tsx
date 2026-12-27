@@ -8,8 +8,8 @@ import type { InboxOverview } from "@/push/summary";
 import type { NewProject, ProjectChange, ProjectRecord } from "@/projects/registry";
 import type { CustomCode, CustomCodeChange } from "@/settings/routes";
 
-export const PROJECTS_PATH = "/admin/instance/projects";
-export const LOGS_PATH = "/admin/instance/logs";
+export const PROJECTS_PATH = "/_/admin/instance/projects";
+export const LOGS_PATH = "/_/admin/instance/logs";
 
 /**
  * One project, its root URL and its activity counts. A delete that stopped part way (B149a, D164)
@@ -120,7 +120,7 @@ function HeldMail(props: { inbox: InboxOverview }) {
             )}{" "}
           </span>
         ) : null}
-        <a href="/inbox/">Open the inbox</a>
+        <a href="/_/inbox/">Open the inbox</a>
       </p>
     </div>
   );
@@ -178,7 +178,7 @@ export function ProjectsBody(props: {
                       <div class="project-name">
                         {project.deleteError === null ? (
                           <a
-                            href={`/admin/instance/open/${encodeURIComponent(project.slug)}?next=%2Fadmin`}
+                            href={`/_/admin/instance/open/${encodeURIComponent(project.slug)}?next=%2F_%2Fadmin`}
                             data-testid="project-open"
                           >
                             {project.name}
@@ -198,7 +198,7 @@ export function ProjectsBody(props: {
                             {" · "}
                             {typeof unread.get(project.slug) === "number" ? (
                               <a
-                                href={`/inbox/${encodeURIComponent(project.slug)}/`}
+                                href={`/_/inbox/${encodeURIComponent(project.slug)}/`}
                                 aria-label={`Unread mail in ${project.name}: ${unread.get(project.slug)}`}
                               >
                                 {String(unread.get(project.slug))} unread

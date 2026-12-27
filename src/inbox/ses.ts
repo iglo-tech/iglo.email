@@ -68,7 +68,7 @@ export function claimSesNotice(
         id: `bounce:${bounced.uuid}`,
         title: `Not delivered: ${bounced.subject || "(no subject)"}`,
         body: notes.join("; ").slice(0, 200),
-        url: `/inbox/${inbox.slug}/t/${bounced.thread_uuid}`,
+        url: `/_/inbox/${inbox.slug}/t/${bounced.thread_uuid}`,
         tag: bounced.uuid,
         badge: inboxes.reduce((sum, item) => sum + item.unread(), 0),
       });

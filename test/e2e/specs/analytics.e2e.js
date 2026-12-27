@@ -173,7 +173,7 @@ test("campaign clicks and the links chart count real clicks, per link URL", asyn
     { url: first, count: 2 },
     { url: second, count: 1 },
   ]);
-  await page.goto(`/admin/campaigns/analytics?id=${made.id}&${RANGE}`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${made.id}&${RANGE}`);
   await expect(page.getByTestId("chart-clicks").locator(".title")).toContainText("(3)");
   await expect(page.getByTestId("chart-links").locator("canvas")).toBeVisible();
   expect(errors).toEqual([]);
@@ -196,9 +196,9 @@ test("the bounces chart counts a bounce the webhook takes for that campaign, and
 
   expect(total(await read(page, "campaigns", "bounces", [named.id], DAILY))).toBe(1);
   expect(await read(page, "campaigns", "bounces", [other.id], DAILY)).toEqual([]);
-  await page.goto(`/admin/campaigns/analytics?id=${named.id}&${RANGE}`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${named.id}&${RANGE}`);
   await expect(page.getByTestId("chart-bounces").locator(".title")).toContainText("(1)");
-  await page.goto(`/admin/campaigns/analytics?id=${other.id}&${RANGE}`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${other.id}&${RANGE}`);
   await expect(page.getByTestId("chart-bounces")).toContainText("Nothing here");
   expect(errors).toEqual([]);
 });
@@ -228,7 +228,7 @@ test("the unique toggle with individual tracking on: two readers, one opening tw
   expect(total(await read(page, "campaigns", "views", [made.id], DAILY))).toBe(3);
   expect(total(await read(page, "campaigns", "views", [made.id], `${DAILY}&unique=true`))).toBe(2);
   // The page's own toggle: it is offered only with individual tracking on.
-  await page.goto(`/admin/campaigns/analytics?id=${made.id}&${RANGE}`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${made.id}&${RANGE}`);
   await expect(page.getByTestId("chart-views").locator(".title")).toContainText("(3)");
   await expect(page.getByTestId("chart-unique_views")).toHaveCount(0);
   await page.getByLabel("Show unique counts?").check();
@@ -325,11 +325,11 @@ test("a range that excludes today shows nothing, and one that includes it shows 
 
   const past = "from=2020-01-01&to=2020-01-02&interval=day";
   expect(await read(page, "campaigns", "views", [made.id], past)).toEqual([]);
-  await page.goto(`/admin/campaigns/analytics?id=${made.id}&from=2020-01-01&to=2020-01-02`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${made.id}&from=2020-01-01&to=2020-01-02`);
   await expect(page.getByTestId("chart-views").getByText("Nothing here")).toBeVisible();
   await expect(page.getByTestId("chart-clicks").getByText("Nothing here")).toBeVisible();
 
-  await page.goto(`/admin/campaigns/analytics?id=${made.id}&${RANGE}`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${made.id}&${RANGE}`);
   await expect(page.getByTestId("chart-views").locator(".title")).toContainText("(1)");
   await expect(page.getByTestId("chart-clicks").locator(".title")).toContainText("(1)");
   expect(errors).toEqual([]);
@@ -359,7 +359,7 @@ test("the list's unsubscriptions chart counts a reader who unsubscribes through 
   await expect(page.locator("body")).toContainText(/unsubscribed/i);
 
   expect(total(await read(page, "lists", "unsubscriptions", [list.id], DAILY))).toBe(1);
-  await page.goto(`/admin/lists/analytics?id=${list.id}&${RANGE}`);
+  await page.goto(`/_/admin/lists/analytics?id=${list.id}&${RANGE}`);
   await expect(page.getByTestId("chart-subscriptions")).toContainText("(Unsubscribed: 1)");
   expect(errors).toEqual([]);
 });
@@ -385,7 +385,7 @@ test("the dashboard's counts and charts move after a real view and click", async
   expect(sum(after.charts.campaign_views) - sum(before.charts.campaign_views)).toBe(1);
   expect(sum(after.charts.link_clicks) - sum(before.charts.link_clicks)).toBe(1);
 
-  await page.goto("/admin");
+  await page.goto("/_/admin");
   await expectShownCount(page.getByTestId("stat-campaigns"), after.counts.campaigns.total);
   await expectShownCount(page.getByTestId("stat-messages"), after.counts.messages ?? 0);
   await expect(page.locator(".chart-box").nth(0).locator("canvas")).toBeVisible();
@@ -419,7 +419,7 @@ test("two campaigns selected together show both series, each with its own count"
   const rows = await read(page, "campaigns", "views", [first.id, second.id], DAILY);
   expect(total(rows)).toBe(3);
   const views = page.getByTestId("chart-views");
-  await page.goto(`/admin/campaigns/analytics?id=${first.id}&id=${second.id}&${RANGE}`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${first.id}&id=${second.id}&${RANGE}`);
   await expect(views.locator(".title")).toContainText("(3)");
   await expect(views).toContainText(first.name);
   await expect(views).toContainText(second.name);
@@ -468,15 +468,15 @@ test("the analytics screens and the dashboard render with real data, with no pag
   await page.request.get(linkTo(mail, TRACKED.pixel, "the open pixel"));
   await follow(page, linkTo(mail, TRACKED.click, "a tracked link"));
 
-  await page.goto(`/admin/campaigns/analytics?id=${made.id}&${RANGE}`);
+  await page.goto(`/_/admin/campaigns/analytics?id=${made.id}&${RANGE}`);
   await expect(page.getByTestId("chart-views").locator(".title")).toContainText("(1)");
   await expect(page.locator(".analytics [role=alert]:visible")).toHaveCount(0);
 
-  await page.goto(`/admin/lists/analytics?id=${list.id}&${RANGE}`);
+  await page.goto(`/_/admin/lists/analytics?id=${list.id}&${RANGE}`);
   await expect(page.getByTestId("chart-subscriptions").locator(".title")).toContainText("(1)");
   await expect(page.locator(".analytics [role=alert]:visible")).toHaveCount(0);
 
-  await page.goto("/admin");
+  await page.goto("/_/admin");
   await expect(page.getByTestId("stat-messages")).not.toHaveText("0");
   await expect(page.locator("[role=alert]:visible")).toHaveCount(0);
   expect(errors).toEqual([]);

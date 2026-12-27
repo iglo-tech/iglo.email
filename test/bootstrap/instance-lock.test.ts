@@ -93,10 +93,10 @@ const fileBytes = (dataDir: string) =>
   );
 
 async function logIn(origin: string, password: string) {
-  const page = await fetch(`${origin}/admin/login`);
+  const page = await fetch(`${origin}/_/admin/login`);
   const cookie = page.headers.getSetCookie()[0]!.split(";")[0]!;
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())![1]!;
-  const entered = await fetch(`${origin}/admin/login`, {
+  const entered = await fetch(`${origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
@@ -104,7 +104,7 @@ async function logIn(origin: string, password: string) {
       nonce,
       username: admin.user,
       password,
-      next: "/admin",
+      next: "/_/admin",
     }).toString(),
   });
   return entered.headers.get("location");
@@ -288,14 +288,14 @@ test("commands that write refuse beside a server, then work without one", async 
     expect(refused.stdout).toBe("");
   }
   expect(fileBytes(data)).toEqual(before);
-  expect(await logIn(server.origin, admin.password)).toBe("/admin");
+  expect(await logIn(server.origin, admin.password)).toBe("/_/admin");
 
   forget(server);
   await server.stop();
   expect((await run(reset, { stdin: password })).exitCode).toBe(0);
   expect((await run(release)).exitCode).toBe(0);
   const restarted = await serve();
-  expect(await logIn(restarted.origin, password)).toBe("/admin");
+  expect(await logIn(restarted.origin, password)).toBe("/_/admin");
 });
 
 test("a command leaves a directory without a database as it found it", async () => {

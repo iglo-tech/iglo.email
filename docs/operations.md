@@ -64,9 +64,9 @@ is no public first-account form. Without them `/health` works and login is denie
 
 **One admin account (B140).** The account lives in `instance.db` and every project holds a copy of
 it: a Super Admin user with the same name, password and TOTP. Log in on any project's
-`/admin/login` with it, or on the instance host's `/admin/instance/login`, which leads to the
-Projects page ([Projects](#projects)); `/admin/instance/account` changes the password and TOTP for
-every project at once, and `/admin/instance/open/<slug>` opens a project without a second sign-in. A password or TOTP change made anywhere (a
+`/_/admin/login` with it, or on the instance host's `/_/admin/instance/login`, which leads to the
+Projects page ([Projects](#projects)); `/_/admin/instance/account` changes the password and TOTP for
+every project at once, and `/_/admin/instance/open/<slug>` opens a project without a second sign-in. A password or TOTP change made anywhere (a
 project's profile or 2FA, the reset mail, the Account page, the CLI) reaches the instance and every
 project, and ends the admin's other sessions. A project's Users page cannot delete, disable, rename
 or re-role the copy (`403`), and no other project user may take its name (`409`). The instance
@@ -220,7 +220,7 @@ Settings come in two kinds ([14-projects](design/14-projects.md) section 4, D154
   `ses.api_secret_access_key`), bounce processing and its providers, receiving mail (`inbox.*`), `security.trusted_proxies`,
   `security.session_duration`, `webhooks.block_private_addresses`, maintenance, slow-query caching,
   the media provider and the admin appearance. They are stored once, in `instance.db`, and every project uses them. Only the instance
-  admin changes them: the instance Settings page at `<root URL>/admin/instance/settings`, or
+  admin changes them: the instance Settings page at `<root URL>/_/admin/instance/settings`, or
   `/api/instance/settings` with the instance session. An API credential is refused there (`401`).
 - **Project settings** describe one project's audience and brand: the site name and URLs, the
   sender addresses, consent and privacy, public pages, bounce actions, CAPTCHA, trusted URLs,
@@ -402,7 +402,7 @@ database, subscribers, lists, campaigns, templates, users and API credentials, a
 SMTP, the send rate and the SES account are the instance's ([Settings](#settings-instance-and-project)).
 A fresh install has one, the primary project `main`, on the root URL's host.
 
-**Adding a project** needs no restart. On the instance host, `/admin/instance/projects` (the
+**Adding a project** needs no restart. On the instance host, `/_/admin/instance/projects` (the
 Projects page, after the instance login) lists every project with its hostnames and its queued
 marketing mail, running campaigns and messages sent in the last 24 hours; **New project** takes:
 
@@ -429,15 +429,15 @@ identity in the instance's SES account ([Sending with Amazon SES](#sending-with-
 one for the whole account ([Amazon SES bounces](#amazon-ses-bounces)).
 
 **What is the instance's and what is a project's.** The instance host (the root URL's) serves the
-instance pages after their own login, `/admin/instance/login`:
+instance pages after their own login, `/_/admin/instance/login`:
 
 | Page | Path | What |
 |---|---|---|
-| Projects | `/admin/instance/projects` | Every project, create, rename, extra hostnames, delete |
-| Sending | `/admin/instance/sending` | The effective rate, the SES account, the quota guard and the 24-hour forecast ([Sending capacity](#sending-capacity-rate-quota-guard-and-forecast)) |
-| Settings | `/admin/instance/settings` | The instance settings ([Settings](#settings-instance-and-project)) |
-| Logs | `/admin/instance/logs` | The instance's lines and every project's ([Logs](#logs)) |
-| Account | `/admin/instance/account` | The admin's password and TOTP, for every project at once |
+| Projects | `/_/admin/instance/projects` | Every project, create, rename, extra hostnames, delete |
+| Sending | `/_/admin/instance/sending` | The effective rate, the SES account, the quota guard and the 24-hour forecast ([Sending capacity](#sending-capacity-rate-quota-guard-and-forecast)) |
+| Settings | `/_/admin/instance/settings` | The instance settings ([Settings](#settings-instance-and-project)) |
+| Logs | `/_/admin/instance/logs` | The instance's lines and every project's ([Logs](#logs)) |
+| Account | `/_/admin/instance/account` | The admin's password and TOTP, for every project at once |
 
 Everything else (subscribers, lists, campaigns, templates, sequences, sends, webhooks, media, users,
 roles, the project's settings and its API and MCP) belongs to one project and is on its host.
@@ -505,7 +505,7 @@ Omit the tar step only if deletion had no files to archive. GNU `tar` warns abou
 before 1970 and restores them. Start the server again and check the restored project.
 
 Deleting the primary project leaves the instance without one: hosts no
-project claims answer `404`, `/health` still answers, and `/admin` leads to the Projects page; a
+project claims answer `404`, `/health` still answers, and `/_/admin` leads to the Projects page; a
 restart does not recreate `main`.
 
 The same actions are JSON routes for a script with the instance session
@@ -530,7 +530,7 @@ directory whose name could be a project's slug (lowercase letters, digits and `-
 `backups/deleted` is a copy a delete stopped by a crash left; it is never a snapshot, and the next
 delete of that slug removes it (it is safe to delete by hand).
 
-**Logs.** `/admin/instance/logs` shows the instance's own lines and the latest lines of every
+**Logs.** `/_/admin/instance/logs` shows the instance's own lines and the latest lines of every
 project, each labelled with its slug; a project's Logs page still shows only its own.
 
 ## Reverse proxy and TLS
@@ -571,7 +571,7 @@ project a request belongs to by its `Host` header alone, lowercased and without 
 `X-Forwarded-Host`. A host that no project claims, including the address a health check calls, is
 served by the primary project, so a single install behaves as before whatever host reaches it.
 Without a primary project such a host serves only the instance (its pages, the SES webhook and
-`/health`), sends `/admin` to the Projects page, and gives every other path a plain
+`/health`), sends `/_/admin` to the Projects page, and gives every other path a plain
 `404 page not found`. A proxy that rewrites `Host` to the
 upstream's address sends every request to the primary project; one that passes `Host` for some
 `server_name`s only must cover every project's hostname and extra hostname.
@@ -1126,7 +1126,7 @@ hour, and never stops sending. The values are held in memory only.
 - **Without the keys** the setting alone sets the rate, and there is no forecast and no guard.
   `GET /api/sending/capacity` then answers `available: false`.
 
-**The Sending page** (`/admin/instance/sending`) shows all of this at once: the rate in force and
+**The Sending page** (`/_/admin/instance/sending`) shows all of this at once: the rate in force and
 which input sets it, the account's last read (quota, sent in 24 hours, what is left, sandbox,
 whether AWS has paused sending) with its age, or "Stale" with AWS's error while reads fail, whether
 the guard is holding with the line it holds at, and the forecast for the 24 hours up to now. It is
@@ -1183,7 +1183,7 @@ WHERE d.campaign_id = 7 AND d.status = 'failed';"
 **Use this list only to see what happened. Don't build a new list from it and send again.** The query doesn't check consent: someone on it may have
 unsubscribed since, or never have confirmed. For now there is no safe way to send the campaign to only these readers.
 
-Transactional and sequence mail that waits too long ends as `failed` too, but you find it on the project's **Send log** page (`/admin/sends`) with
+Transactional and sequence mail that waits too long ends as `failed` too, but you find it on the project's **Send log** page (`/_/admin/sends`) with
 the status "failed". `POST /api/sends/<id>/resend` sends one again within 30 days.
 
 An email written in the inbox can end the same way. The list of conversations says "Not sent", or "Maybe not sent" for an `unknown` one, which
@@ -1725,7 +1725,7 @@ Work in the AWS console, in the receiving region.
 
 Do this before you subscribe the topic, because a confirmation from an unlisted topic is refused.
 
-1. Open the instance Settings page, `https://news.example.com/admin/instance/settings`, and its
+1. Open the instance Settings page, `https://news.example.com/_/admin/instance/settings`, and its
    **Inbox** tab. These settings belong to the instance; every project shares them, and a project has
    no inbox settings of its own.
 
@@ -1746,7 +1746,7 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
 2. **Save**, then press **Check connection**. It tests the saved values. No mail is waiting
    yet, so the right answer now is "S3 listed the prefix but found no mail to test read access. If it
    looks empty, check the prefix (for example inbound/)." The other answers are under [Messages and what to do](#messages-and-what-to-do).
-3. Open the app at `https://news.example.com/inbox/` and sign in with the instance admin account.
+3. Open the app at `https://news.example.com/_/inbox/` and sign in with the instance admin account.
    Under **Settings > Mailboxes**, choose **Add mailbox** beside the project the address belongs to.
    Enter `hello@trial.example.com` under **Address** and press **Add mailbox**.
 
@@ -2075,7 +2075,7 @@ There is nothing to get from a store.
 
 **iPhone and iPad** (iOS or iPadOS 16.4 or newer):
 
-1. In **Safari**, open `https://news.example.com/inbox/` and sign in.
+1. In **Safari**, open `https://news.example.com/_/inbox/` and sign in.
 2. Tap Share, then **Add to Home Screen**. Keep "Open as Web App" on if it is shown, and tap Add.
    ([Apple's steps](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/ios))
 3. Open the app **from the Home Screen** and sign in again if it asks. Notifications work only there. In a
@@ -2102,7 +2102,7 @@ Notifications page says so: allow it in the settings of the phone or browser fir
 
 ### 10. Every day
 
-**Look at the instance Projects page** (`/admin/instance/projects`). Each project shows its unread count, and two
+**Look at the instance Projects page** (`/_/admin/instance/projects`). Each project shows its unread count, and two
 warnings appear only when something needs you. You act on both in the app, under **Settings > Undelivered mail**:
 
 - **"… late and not delivered yet"**: messages that were not delivered within 10 minutes or failed once.
@@ -2267,7 +2267,7 @@ last three for [turning the inbox off](#messages-and-what-to-do):
 | No complete scan of S3 yet since the start or the last settings change. | Wait a few minutes and press it again. If it stays, look for `Could not sweep the S3 inbox` in the Logs |
 | … outstanding in addition to the messages under Undelivered mail. | Nothing: this work is in progress. If the number does not go down, read the Logs |
 
-**The instance Logs page** (`/admin/instance/logs`) and stderr. `<id>` is the message's SES ID, which is also its
+**The instance Logs page** (`/_/admin/instance/logs`) and stderr. `<id>` is the message's SES ID, which is also its
 object's name in the bucket:
 
 | Line | What to do |
@@ -2581,7 +2581,7 @@ is complete, the command syncs many files at a time before publication, as many 
 CPU threads and at most 32, so a small host takes longer. Both backup and
 `--verify` check every source and attachment against its SHA-256 in the project database.
 Missing or altered mail stops the command. The error names the project, the file under
-`inbox/` and the conversation at `/inbox/<slug>/t/<thread-uuid>`. While a whole backup is
+`inbox/` and the conversation at `/_/inbox/<slug>/t/<thread-uuid>`. While a whole backup is
 blocked, use `backup --project <slug>` for each healthy project. That leaves `instance.db`
 (the admin account, instance settings and project registry) without a new backup, so repair the
 file soon and take a whole backup.
@@ -3159,7 +3159,7 @@ Each project keeps the last 5,000 of its own lines in memory, for its `GET /api/
 screen, each only a time and either a fixed message (an attention line) or, for an unexpected
 error, its class, because that project's `settings:get` readers see them. The instance keeps its own
 5,000, with the whole text of its attention lines, since only the admin reads them. The instance
-Logs page (`/admin/instance/logs`) merges the instance's lines and every project's by time, each
+Logs page (`/_/admin/instance/logs`) merges the instance's lines and every project's by time, each
 labelled with its source, newest 5,000; it is rendered when opened. For the detail, go to stderr.
 
 ## Sizes and capacity
@@ -3261,7 +3261,7 @@ subscribers' privacy rules out that request.
 
 **Source offer.** iglo.email is licensed under AGPL-3.0. Section 13 asks that a modified version
 offers its source to all users who interact with it remotely, and a subscriber who uses its public
-pages (subscribe, confirm, manage, unsubscribe) is one of them. The admin's sidebar links the upstream
+pages (subscribe, confirm, manage, unsubscribe) is one of them. The admin profile links the upstream
 repository, `https://github.com/iglo-tech/iglo.email`, which is the built-in offer for operators.
 An operator who modifies iglo.email must keep offering its source to every such user, not only to
 the admins: the admin link does not discharge that for subscribers. Offer the modified source from
@@ -3356,11 +3356,11 @@ before anything is journaled, so retrying it is safe. A caller that sees this of
 
 ## Admin Content-Security-Policy
 
-Every HTML page under `/admin` has a Content-Security-Policy
+Every HTML page under `/_/admin` has a Content-Security-Policy
 ([D71](design/09-decisions.md#d71-admin-pages-have-a-content-security-policy-and-the-editor-stays-in-the-page)).
 Do not replace or weaken it at the proxy, and do not add a second one there: browsers enforce both.
 
-- `appearance.admin.custom_js` runs, as `/admin/custom.js`, but cannot use `eval` or inline handlers,
+- `appearance.admin.custom_js` runs, as `/_/admin/custom.js`, but cannot use `eval` or inline handlers,
   load a script from another origin, or call another origin. Custom CSS cannot load fonts or images
   from another origin.
 - Images load from this address, the root URL's origin and the favicon's. Set `app.root_url` to the

@@ -13,31 +13,31 @@ afterAll(() => f.close());
 
 test("each screen arrives with its module", async () => {
   for (const [path, script, marker] of [
-    ["/admin/sequences", "sequences", 'x-data="sequencesView"'],
-    ["/admin/sequences/new", "sequences", 'x-data="sequenceForm"'],
-    ["/admin/sequences/7", "sequences", 'data-testid="btn-test-mode"'],
-    ["/admin/sequences/enrollments", "enrollments", 'x-data="enrollmentsView"'],
-    ["/admin/sequences/enrollments/7", "enrollments", 'data-testid="timeline"'],
-    ["/admin/subscribers/7/events", "subscribers", "event-row"],
-    ["/admin/subscribers/7/enrollments", "subscribers", "enrollment-row"],
-    ["/admin/subscribers/7/sends", "subscribers", "send-row"],
+    ["/_/admin/sequences", "sequences", 'x-data="sequencesView"'],
+    ["/_/admin/sequences/new", "sequences", 'x-data="sequenceForm"'],
+    ["/_/admin/sequences/7", "sequences", 'data-testid="btn-test-mode"'],
+    ["/_/admin/sequences/enrollments", "enrollments", 'x-data="enrollmentsView"'],
+    ["/_/admin/sequences/enrollments/7", "enrollments", 'data-testid="timeline"'],
+    ["/_/admin/subscribers/7/events", "subscribers", "event-row"],
+    ["/_/admin/subscribers/7/enrollments", "subscribers", "enrollment-row"],
+    ["/_/admin/subscribers/7/sends", "subscribers", "send-row"],
   ] as const) {
     const response = await get(f, path, cookie);
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain(`/admin/static/js/views/${script}.js?v=`);
+    expect(html).toContain(`/_/admin/static/js/views/${script}.js?v=`);
     expect(html).toContain(marker);
   }
 });
 
 test("the test dialog says it sends real mail and what it needs", async () => {
-  const html = await (await get(f, "/admin/sequences/7", cookie)).text();
+  const html = await (await get(f, "/_/admin/sequences/7", cookie)).text();
   expect(html).toContain("sends real mail to this subscriber");
   expect(html).toContain("not blocklisted");
 });
 
 test("the timeline says why a step without a send is not listed", async () => {
-  const html = await (await get(f, "/admin/sequences/enrollments/7", cookie)).text();
+  const html = await (await get(f, "/_/admin/sequences/enrollments/7", cookie)).text();
   expect(html).toContain("Only sends are recorded");
   expect(html).toContain("its outcome is unknown");
   expect(html).not.toContain("its condition was false");
@@ -46,60 +46,60 @@ test("the timeline says why a step without a send is not listed", async () => {
 test("each route asks for its endpoint's permission", async () => {
   const none = await userWith(f, cookie, "m55-nothing", ["lists:get_all"]);
   for (const path of [
-    "/admin/sequences",
-    "/admin/sequences/new",
-    "/admin/sequences/7",
-    "/admin/sequences/enrollments",
-    "/admin/sequences/enrollments/7",
-    "/admin/subscribers/7/events",
-    "/admin/subscribers/7/enrollments",
-    "/admin/subscribers/7/sends",
+    "/_/admin/sequences",
+    "/_/admin/sequences/new",
+    "/_/admin/sequences/7",
+    "/_/admin/sequences/enrollments",
+    "/_/admin/sequences/enrollments/7",
+    "/_/admin/subscribers/7/events",
+    "/_/admin/subscribers/7/enrollments",
+    "/_/admin/subscribers/7/sends",
   ]) {
     expect((await get(f, path, none)).status).toBe(403);
   }
 
   const reader = await userWith(f, cookie, "m55-reader", ["sequences:get"]);
-  const screen = await get(f, "/admin/sequences", reader);
+  const screen = await get(f, "/_/admin/sequences", reader);
   expect(screen.status).toBe(200);
   const html = await screen.text();
-  expect(html).toContain('href="/admin/sequences/enrollments"');
+  expect(html).toContain('href="/_/admin/sequences/enrollments"');
   expect(html).not.toContain('data-testid="btn-new"');
-  expect((await get(f, "/admin/sequences/new", reader)).status).toBe(403);
-  const editor = await (await get(f, "/admin/sequences/7", reader)).text();
+  expect((await get(f, "/_/admin/sequences/new", reader)).status).toBe(403);
+  const editor = await (await get(f, "/_/admin/sequences/7", reader)).text();
   expect(editor).not.toContain('data-testid="btn-save"');
   expect(editor).not.toContain('data-testid="btn-test-mode"');
 
   // A subscriber reader reaches only the tabs its other permissions allow.
   const subscribers = await userWith(f, cookie, "m55-subs", ["subscribers:get_all"]);
-  expect((await get(f, "/admin/subscribers/7/events", subscribers)).status).toBe(200);
-  expect((await get(f, "/admin/subscribers/7/enrollments", subscribers)).status).toBe(403);
-  expect((await get(f, "/admin/subscribers/7/sends", subscribers)).status).toBe(403);
-  const tabs = await (await get(f, "/admin/subscribers/7", subscribers)).text();
-  expect(tabs).toContain('href="/admin/subscribers/7/events"');
-  expect(tabs).not.toContain('href="/admin/subscribers/7/sends"');
+  expect((await get(f, "/_/admin/subscribers/7/events", subscribers)).status).toBe(200);
+  expect((await get(f, "/_/admin/subscribers/7/enrollments", subscribers)).status).toBe(403);
+  expect((await get(f, "/_/admin/subscribers/7/sends", subscribers)).status).toBe(403);
+  const tabs = await (await get(f, "/_/admin/subscribers/7", subscribers)).text();
+  expect(tabs).toContain('href="/_/admin/subscribers/7/events"');
+  expect(tabs).not.toContain('href="/_/admin/subscribers/7/sends"');
   // The navigation offers nothing without the permission.
-  expect(tabs).not.toContain("/admin/sequences");
+  expect(tabs).not.toContain("/_/admin/sequences");
 });
 
 test("raw SQL examples appear only for those who may save them", async () => {
   const manager = await userWith(f, cookie, "m55-manager", ["sequences:get", "sequences:manage"]);
-  expect(await (await get(f, "/admin/sequences/7", manager)).text()).toContain(
+  expect(await (await get(f, "/_/admin/sequences/7", manager)).text()).toContain(
     "subscribers:sql_query permission",
   );
-  expect(await (await get(f, "/admin/sequences/7", cookie)).text()).toContain("Raw SQL");
+  expect(await (await get(f, "/_/admin/sequences/7", cookie)).text()).toContain("Raw SQL");
 });
 
 test("a filter in the URL arrives escaped", async () => {
   const hostile = encodeURIComponent(`"><img src=x onerror=alert(1)>`);
   const html = await (
-    await get(f, `/admin/sequences?status=${hostile}&page=${hostile}`, cookie)
+    await get(f, `/_/admin/sequences?status=${hostile}&page=${hostile}`, cookie)
   ).text();
   expect(html).not.toContain("<img src=x");
-  expect((await get(f, "/admin/sequences/enrollments/x", cookie)).status).toBe(400);
+  expect((await get(f, "/_/admin/sequences/enrollments/x", cookie)).status).toBe(400);
 });
 
 test("the editor chooses the activity source and offers a history condition for an external one (D172)", async () => {
-  const html = await (await get(f, "/admin/sequences/new", cookie)).text();
+  const html = await (await get(f, "/_/admin/sequences/new", cookie)).text();
   expect(html).toContain('data-testid="sequence-source"');
   expect(html).toContain("Pushed events (/api/events)");
   expect(html).toContain("The project&#39;s source");
@@ -114,7 +114,7 @@ test("the editor chooses the activity source and offers a history condition for 
   expect(html).toContain('data-testid="trigger-condition"');
   expect(html).toContain("counts include the trigger");
   // The enrollment filter offers an external sequence's endings.
-  const list = await (await get(f, "/admin/sequences/enrollments", cookie)).text();
+  const list = await (await get(f, "/_/admin/sequences/enrollments", cookie)).text();
   expect(list).toContain('<option value="source_error">');
   expect(list).toContain('<option value="trigger_missing">');
 });
@@ -122,13 +122,13 @@ test("the editor chooses the activity source and offers a history condition for 
 test("the step editor offers aggregates beside the condition, for those who may save", async () => {
   const manager = await userWith(f, cookie, "b85-manager", ["sequences:get", "sequences:manage"]);
   for (const user of [cookie, manager]) {
-    const html = await (await get(f, "/admin/sequences/new", user)).text();
+    const html = await (await get(f, "/_/admin/sequences/new", user)).text();
     expect(html).toContain('data-testid="step-aggregates"');
     expect(html).toContain("Aggregates");
     expect(html).toContain("the template reads as aggregates.NAME");
   }
   // A reader sees the editor disabled, like the condition.
   const reader = await userWith(f, cookie, "b85-reader", ["sequences:get"]);
-  const html = await (await get(f, "/admin/sequences/7", reader)).text();
+  const html = await (await get(f, "/_/admin/sequences/7", reader)).text();
   expect(html).toContain('data-testid="step-aggregates"');
 });

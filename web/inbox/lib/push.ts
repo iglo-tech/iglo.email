@@ -7,7 +7,7 @@ import { api, hasStatus } from "@/web/inbox/lib/api";
 import { deviceLabel } from "@/web/inbox/lib/device";
 import { forget, recall, remember } from "@/web/inbox/lib/storage";
 
-const SCOPE = "/inbox/";
+const SCOPE = "/_/inbox/";
 
 const isApple = () =>
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -29,7 +29,7 @@ export const supportsPush = (): boolean =>
 
 export async function registerWorker(): Promise<ServiceWorkerRegistration | undefined> {
   return "serviceWorker" in navigator
-    ? navigator.serviceWorker.register("/inbox/sw.js", { scope: SCOPE, updateViaCache: "none" })
+    ? navigator.serviceWorker.register("/_/inbox/sw.js", { scope: SCOPE, updateViaCache: "none" })
     : undefined;
 }
 

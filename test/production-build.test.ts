@@ -41,13 +41,13 @@ import { assets } from "@/server/asset-manifest";
 import { ensureProductionBuild } from "@/test/production-build";
 
 test("assets and executable are ready", async () => {
-  const favicon = assets["/admin/static/favicon.png"];
+  const favicon = assets["/_/admin/static/favicon.png"];
   expect(favicon && statSync(favicon.path).size).toBeGreaterThan(0);
   await ensureProductionBuild();
   const executable = statSync("dist/iglo.email", { bigint: true });
   const asset = statSync("dist/assets/admin/favicon.png", { bigint: true });
   console.log(\`BUILD \${asset.ctimeNs}:\${executable.ctimeNs}\`);
-  console.log(\`ADDED \${"/admin/static/added.txt" in assets}\`);
+  console.log(\`ADDED \${"/_/admin/static/added.txt" in assets}\`);
 });
 `;
 
@@ -359,7 +359,7 @@ test("release:package lists the licenses the build embedded, not files earlier b
   expect(notices).toContain("----- Geist fonts -----");
   // Every license the manifest names is there.
   const manifest = readFileSync(join(checkout, "src/server/asset-manifest.ts"), "utf-8");
-  const named = [...manifest.matchAll(/"\/admin\/static\/licenses\/([^"]+)\.txt"/g)].flatMap(
+  const named = [...manifest.matchAll(/"\/_\/admin\/static\/licenses\/([^"]+)\.txt"/g)].flatMap(
     ([, name]) => (name === undefined || name === "listmonk-AGPL-3.0" ? [] : [name]),
   );
   expect(named.length).toBeGreaterThan(10);

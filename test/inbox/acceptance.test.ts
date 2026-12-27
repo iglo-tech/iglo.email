@@ -291,7 +291,7 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     expect(phone.payload(first)).toMatchObject({
       title: "Ana",
       body: expect.stringContaining("Opening hours"),
-      url: `/inbox/shop/t/${uuid}`,
+      url: `/_/inbox/shop/t/${uuid}`,
       tag: must(received, "message").uuid,
       badge: 1,
     });
@@ -446,7 +446,7 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     expect(announced.find(({ tag }) => tag === last.uuid)).toMatchObject({
       title: "Ana",
       body: expect.stringContaining("Thanks"),
-      url: `/inbox/shop/t/${uuid}`,
+      url: `/_/inbox/shop/t/${uuid}`,
     });
     expect(announced.map(({ tag }) => tag).sort(), "one push for each received message").toEqual(
       [must(received, "message").uuid, last.uuid, before, after].sort(),

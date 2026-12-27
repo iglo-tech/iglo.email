@@ -158,7 +158,7 @@ export const sendsView: AdminView = ({ context }) => {
                       <template x-if="s.subscriber_id">
                         <a
                           class="unstyled"
-                          x-bind:href="'/admin/subscribers/' + s.subscriber_id"
+                          x-bind:href="'/_/admin/subscribers/' + s.subscriber_id"
                           x-text="s.to_email || ('#' + s.subscriber_id)"
                         ></a>
                       </template>

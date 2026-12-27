@@ -63,7 +63,7 @@ export async function runSettingsLive(target: {
   const get = async () =>
     (await readJson<{ data: Record<string, any> }>(await request("/api/settings"))).data;
   const key = (name: string, body: unknown) => request(`/api/settings/${name}`, "PUT", body);
-  const notice = await fetch(`${base}/admin/static/licenses/gdgvda-cron-0.7.0-MIT.txt`);
+  const notice = await fetch(`${base}/_/admin/static/licenses/gdgvda-cron-0.7.0-MIT.txt`);
   const noticeText = await notice.text();
   check(
     notice.status === 200 &&
@@ -284,7 +284,7 @@ export async function runSettingsLive(target: {
       (await request("/api/settings", "GET", undefined, "token invalid:invalid")).status === 403,
       "invalid-credential",
     );
-    const page = await fetch(base + "/admin/login");
+    const page = await fetch(base + "/_/admin/login");
     const html = await page.text(),
       nonce = /name="nonce"\s+value="([^"]+)"/.exec(html)?.[1];
     const nonceCookie = page.headers
@@ -292,7 +292,7 @@ export async function runSettingsLive(target: {
       .find((c) => c.startsWith("nonce="))
       ?.split(";", 1)[0];
     check(nonce && nonceCookie, "login-form");
-    const login = await fetch(base + "/admin/login", {
+    const login = await fetch(base + "/_/admin/login", {
       method: "POST",
       redirect: "manual",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: nonceCookie },
@@ -338,14 +338,14 @@ export async function runSettingsLive(target: {
       });
       check(userResponse.status === 200, "human-create");
       users.push((await readJson<{ data: { id: number } }>(userResponse)).data.id);
-      const page = await fetch(base + "/admin/login");
+      const page = await fetch(base + "/_/admin/login");
       const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1];
       const nc = page.headers
         .getSetCookie()
         .find((c) => c.startsWith("nonce="))
         ?.split(";", 1)[0];
       check(nonce && nc, "human-login-form");
-      const response = await fetch(base + "/admin/login", {
+      const response = await fetch(base + "/_/admin/login", {
         method: "POST",
         redirect: "manual",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: nc },

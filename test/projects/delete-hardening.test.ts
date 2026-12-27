@@ -123,7 +123,7 @@ test("a delete that stops part way keeps the project listed with its error and o
       )
     ).data.find((project) => project.slug === "stuck");
     expect(listed?.delete_error).toContain("its registry rows");
-    const page = await (await f.call("GET", "/admin/instance/projects")).text();
+    const page = await (await f.call("GET", "/_/admin/instance/projects")).text();
     expect(page).toContain('data-testid="project-delete-failed"');
     expect(page).not.toContain('data-testid="project-leftovers"');
     expect(await serving(f.port, host, session)).toBe(false);

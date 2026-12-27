@@ -302,7 +302,7 @@ function sequenceView(isNew: boolean): AdminView {
           <section class="sequences" x-data="sequenceForm">
             <Breadcrumbs
               parent={t.T("globals.terms.sequences")}
-              href="/admin/sequences"
+              href="/_/admin/sequences"
               current={isNew ? heading : <span x-text="saved.name"></span>}
             />
             <header class="row page-header">
@@ -315,7 +315,7 @@ function sequenceView(isNew: boolean): AdminView {
                       <AvatarLink
                         kind="list"
                         name="saved.name"
-                        href="'/admin/sequences/' + saved.id"
+                        href="'/_/admin/sequences/' + saved.id"
                         title="saved.name"
                       />
                       <h1 class="page-title avatar-label">
@@ -590,7 +590,7 @@ function sequenceView(isNew: boolean): AdminView {
           </section>
           <script
             type="module"
-            src={`/admin/static/js/code-editor.js?v=${assetVersion}`}
+            src={`/_/admin/static/js/code-editor.js?v=${assetVersion}`}
             defer
           ></script>
         </>

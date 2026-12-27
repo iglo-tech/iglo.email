@@ -24,7 +24,7 @@ const architecture = architectures.get(process.arch);
 if (process.platform !== "linux" || architecture === undefined) {
   throw new Error(`Unsupported platform ${process.platform}/${process.arch}: Linux x64 and arm64`);
 }
-const licensePrefix = "/admin/static/licenses/";
+const licensePrefix = "/_/admin/static/licenses/";
 const projectLicense = "listmonk-AGPL-3.0.txt";
 
 // A tag decides the expected version. A dry run has no tag and uses package.json.
@@ -127,20 +127,20 @@ function expectEqual(name: string, actual: unknown, expected: unknown): void {
 }
 
 async function login(origin: string, username: string, password: string): Promise<string> {
-  const page = await fetch(`${origin}/admin/login`);
+  const page = await fetch(`${origin}/_/admin/login`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1];
   const cookie = page.headers.getSetCookie().find((item) => item.startsWith("nonce="));
   if (!nonce || !cookie) {
     throw new Error("Login form is missing its nonce");
   }
-  const response = await fetch(`${origin}/admin/login`, {
+  const response = await fetch(`${origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
       cookie: must(cookie.split(";", 1)[0], "session cookie"),
     },
-    body: new URLSearchParams({ username, password, nonce, next: "/admin" }),
+    body: new URLSearchParams({ username, password, nonce, next: "/_/admin" }),
   });
   expectEqual("Login status", response.status, 302);
   const session = response.headers.getSetCookie().find((item) => item.startsWith("session="));
@@ -191,7 +191,7 @@ async function verify(source: string): Promise<void> {
     expectEqual("/api/profile status", profile.status, 200);
     const body = (await profile.json()) as { data: { username: string } };
     expectEqual("/api/profile username", body.data.username, username);
-    const notices = await fetch(`${origin}/admin/static/licenses/${projectLicense}`);
+    const notices = await fetch(`${origin}/_/admin/static/licenses/${projectLicense}`);
     expectEqual("Embedded asset status", notices.status, 200);
 
     child.kill("SIGTERM");
@@ -274,7 +274,7 @@ modified compiler directly for the final step to bypass the project's pinned com
     sections.push(`----- ${name.replace(/\.txt$/, "")} -----\n\n${text}`);
   }
   const fonts = await Bun.file(
-    must(assets["/admin/static/fonts/LICENSE.txt"], "fonts license").path,
+    must(assets["/_/admin/static/fonts/LICENSE.txt"], "fonts license").path,
   ).text();
   sections.push(`----- Geist fonts -----\n\n${fonts}`);
   return sections.join("\n");

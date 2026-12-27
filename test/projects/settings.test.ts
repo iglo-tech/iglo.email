@@ -10,6 +10,7 @@ import { instanceKeys, projectKeys } from "@/settings/keys";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import type { InstanceSession } from "@/test/projects/admin-fixture";
 import {
+  projectOnly,
   adminCredentials,
   api,
   createApiUser,
@@ -233,7 +234,7 @@ test("the instance settings API takes the instance session and CSRF, never an AP
   // A project session is not an instance session.
   const project = await logIn(port, PRIMARY, admin);
   const withProject = await request(port, PRIMARY, "/api/instance/settings", {
-    headers: sessionHeaders(project),
+    headers: sessionHeaders(projectOnly(project)),
   });
   expect(withProject.status).toBe(401);
   // A change needs the CSRF token.
@@ -442,10 +443,10 @@ test("the SES API keys are checked, stored and masked, and the secret round-trip
 });
 
 test("the instance Settings page needs the instance session; a project's page links to it", async () => {
-  const anonymous = await request(port, PRIMARY, "/admin/instance/settings");
+  const anonymous = await request(port, PRIMARY, "/_/admin/instance/settings");
   expect(anonymous.status).toBe(307);
-  expect(anonymous.headers.get("location")).toStartWith("/admin/instance/login?");
-  const page = await request(port, PRIMARY, "/admin/instance/settings", {
+  expect(anonymous.headers.get("location")).toStartWith("/_/admin/instance/login?");
+  const page = await request(port, PRIMARY, "/_/admin/instance/settings", {
     headers: { cookie: operator.cookie },
   });
   expect(page.status).toBe(200);
@@ -455,10 +456,10 @@ test("the instance Settings page needs the instance session; a project's page li
   expect(html).not.toContain('name="app.from_email"');
   const session = await logIn(port, A, admin);
   const project = await (
-    await request(port, A, "/admin/settings", { headers: { cookie: session.cookie } })
+    await request(port, A, "/_/admin/settings", { headers: { cookie: session.cookie } })
   ).text();
   expect(project).toContain('data-testid="settings-project"');
-  expect(project).toContain('href="http://127.0.0.1/admin/instance/settings"');
+  expect(project).toContain('href="http://127.0.0.1/_/admin/instance/settings"');
   expect(project).not.toContain("messaging.max_send_rate");
   expect(project).not.toContain("form.smtp");
 });

@@ -15,7 +15,7 @@ import {
   signIn,
 } from "../helpers.js";
 
-const IMPORT = "/admin/subscribers/import";
+const IMPORT = "/_/admin/subscribers/import";
 const STATUS = "**/api/import/subscribers";
 const LOGS = "**/api/import/subscribers/logs";
 
@@ -96,7 +96,7 @@ test("imports subscribers across modes and statuses", async ({ page }) => {
     // Wait for the import to finish, then clear it. Clearing reloads the page back to the form.
     await finishImport(page);
 
-    await page.goto("/admin/subscribers");
+    await page.goto("/_/admin/subscribers");
     expect(await countOf(page, domain)).toBe(100);
   }
 });

@@ -80,11 +80,12 @@ export async function runRolesContract(target: AuthTarget): Promise<void> {
     owned.push(data.id);
     return data.id;
   }
+  const loginPath = target.mode === "reference" ? "/admin/login" : "/_/admin/login";
   async function login(username: string, password: string) {
-    const page = await fetch(`${target.baseUrl}/admin/login`);
+    const page = await fetch(`${target.baseUrl}${loginPath}`);
     const html = await page.text();
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(html)?.[1] ?? "";
-    return fetch(`${target.baseUrl}/admin/login`, {
+    return fetch(`${target.baseUrl}${loginPath}`, {
       method: "POST",
       redirect: "manual",
       headers: {
@@ -496,7 +497,7 @@ export async function runRolesContract(target: AuthTarget): Promise<void> {
     check(
       secondLogin.status === 302 &&
         !responseCookie(secondLogin, "session") &&
-        location.startsWith("/admin/login/twofa?"),
+        location.startsWith(`${loginPath}/twofa?`),
       "factor-password-challenge",
     );
     const factorPage = await fetch(`${target.baseUrl}${location}`);
@@ -508,7 +509,7 @@ export async function runRolesContract(target: AuthTarget): Promise<void> {
       factorPage.status === 200 && !!token && factorHtml.includes('name="totp_code"'),
       "factor-form",
     );
-    const verify = await fetch(`${target.baseUrl}/admin/login/twofa`, {
+    const verify = await fetch(`${target.baseUrl}${loginPath}/twofa`, {
       method: "POST",
       redirect: "manual",
       headers: {

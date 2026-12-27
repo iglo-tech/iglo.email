@@ -28,7 +28,7 @@ onSignedOut(() => {
 
 createRoot(must(document.querySelector("#root"), "root element")).render(
   <QueryClientProvider client={client}>
-    <BrowserRouter basename="/inbox">
+    <BrowserRouter basename="/_/inbox">
       <TooltipProvider>
         <Toasty>
           <ErrorBoundary>

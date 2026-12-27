@@ -65,7 +65,7 @@ export const maintenanceView: AdminView = ({ context }) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.settings")}
-          href="/admin/settings"
+          href="/_/admin/settings"
           current={title}
         />
         <section class="maintenance" x-data="maintenanceView">

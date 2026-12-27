@@ -138,10 +138,10 @@ export async function logIn(
   signal?: AbortSignal,
 ): Promise<Session> {
   const limit = signal ? { signal } : {};
-  const page = await request(port, host, "/admin/login", limit);
+  const page = await request(port, host, "/_/admin/login", limit);
   const nonceCookie = page.headers.getSetCookie()[0]?.split(";")[0] ?? "";
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-  const response = await request(port, host, "/admin/login", {
+  const response = await request(port, host, "/_/admin/login", {
     ...limit,
     method: "POST",
     headers: { cookie: nonceCookie, "content-type": "application/x-www-form-urlencoded" },
@@ -149,7 +149,7 @@ export async function logIn(
       nonce,
       username: credentials.user,
       password: credentials.password,
-      next: "/admin",
+      next: "/_/admin",
     }).toString(),
   });
   if (response.status !== 302) {
@@ -158,6 +158,15 @@ export async function logIn(
   const cookies = response.headers.getSetCookie().map((value) => value.split(";")[0] ?? "");
   const csrf = cookies.find((value) => value.startsWith("csrf="))?.slice("csrf=".length) ?? "";
   return { cookie: cookies.filter((value) => value.includes("=")).join("; "), csrf };
+}
+
+/** Present only the project session even if this login also signed into the instance. */
+export function projectOnly(session: Session): Session {
+  const cookie = session.cookie
+    .split("; ")
+    .filter((part) => !part.startsWith("instance_"))
+    .join("; ");
+  return { cookie, csrf: session.csrf };
 }
 
 /** Session headers for an API call: the cookies, the CSRF token and a JSON body type. */

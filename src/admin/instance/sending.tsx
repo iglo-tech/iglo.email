@@ -6,7 +6,7 @@ import type { CapacityAnswer } from "@/messaging/capacity";
 import { holdLine } from "@/messaging/ses-account";
 import type { SesSnapshot } from "@/messaging/ses-account";
 
-export const SENDING_PATH = "/admin/instance/sending";
+export const SENDING_PATH = "/_/admin/instance/sending";
 
 /** What the page shows, read once per request. */
 export interface SendingState {

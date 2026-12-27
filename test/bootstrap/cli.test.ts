@@ -343,7 +343,7 @@ async function login(
   headers: Record<string, string> = {},
 ) {
   const base = `http://127.0.0.1:${port}`;
-  const page = await fetch(`${base}/admin/login?next=%2Fapi%2Fprofile`, { headers });
+  const page = await fetch(`${base}/_/admin/login?next=%2Fapi%2Fprofile`, { headers });
   const html = await page.text();
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(html)?.[1];
   const cookie = page.headers
@@ -353,7 +353,7 @@ async function login(
   if (!nonce || !cookie) {
     throw new Error("Login form is missing its nonce");
   }
-  return fetch(`${base}/admin/login`, {
+  return fetch(`${base}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { ...headers, "content-type": "application/x-www-form-urlencoded", cookie },

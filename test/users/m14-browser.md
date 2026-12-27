@@ -20,7 +20,7 @@ cookie or generated secret needs to be printed.
    enabled 200, csrfDenied 403, logout 200.
 4. Repeat step 2. Avoid `wait --url`, snapshots or printing location: the
    factor URL contains a short-lived token. Instead use
-   `agent-browser --session m14fix eval '({factor:location.pathname==="/admin/login/twofa",form:!!document.querySelector("#totp_code")})'`;
+   `agent-browser --session m14fix eval '({factor:location.pathname==="/_/admin/login/twofa",form:!!document.querySelector("#totp_code")})'`;
    both values are true. Run `agent-browser --session m14fix fill '#totp_code' '000000'`
    and `agent-browser --session m14fix click 'button[type=submit]'`. The redacted
    assertion `agent-browser --session m14fix eval '({error:!!document.querySelector(".error"),form:!!document.querySelector("#totp_code")})'`
@@ -32,7 +32,7 @@ cookie or generated secret needs to be printed.
    `agent-browser --session m14fix eval '(async()=>{const csrf=document.cookie.split("; ").find(v=>v.startsWith("csrf="))?.slice(5);const r=await fetch("/api/logout",{method:"POST",headers:{"x-csrf-token":csrf}});return {logout:r.status}})()'`;
    observed 200.
 6. Open `ORIGIN/admin/login?next=%2F%3Cscript%3Ealert(1)%3C%2Fscript%3E`
-   and run `agent-browser --session m14fix eval '(async()=>{const r=await fetch("/admin/login/twofa",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:"nonce=wrong&token=wrong&totp_code=000000"});return {nonceDenied:r.status,injectedScript:!!document.querySelector("script:not([src])"),escapedValue:document.querySelector("input[name=next]").value.includes("%3Cscript%3E")}})()'`.
+   and run `agent-browser --session m14fix eval '(async()=>{const r=await fetch("/_/admin/login/twofa",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:"nonce=wrong&token=wrong&totp_code=000000"});return {nonceDenied:r.status,injectedScript:!!document.querySelector("script:not([src])"),escapedValue:document.querySelector("input[name=next]").value.includes("%3Cscript%3E")}})()'`.
    Observed nonceDenied 403, injectedScript false and escapedValue true.
 7. Run `agent-browser --session m14fix close` and stop the server with Ctrl-C.
 

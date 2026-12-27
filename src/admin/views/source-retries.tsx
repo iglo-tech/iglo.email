@@ -28,7 +28,7 @@ export const sourceRetriesView: AdminView = ({ context, site }) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.settings")}
-          href="/admin/settings"
+          href="/_/admin/settings"
           current={t.T("sources.retries.title")}
         />
         <section class="source-retries relative" x-data="sourceRetriesView">

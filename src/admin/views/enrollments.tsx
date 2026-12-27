@@ -239,7 +239,7 @@ export const enrollmentsView: AdminView = ({ context, can }) => {
                   <tr data-testid="enrollment-row" x-bind:data-id="e.id">
                     <td>
                       <a
-                        x-bind:href="'/admin/sequences/enrollments/' + e.id"
+                        x-bind:href="'/_/admin/sequences/enrollments/' + e.id"
                         x-text="'#' + e.id"
                       ></a>{" "}
                       <TestBadge t={t} />
@@ -308,7 +308,7 @@ export const enrollmentView: AdminView = ({ context, can }) => {
       <section class="sequences enrollments" x-data="enrollmentView">
         <Breadcrumbs
           parent={parent}
-          href="/admin/sequences/enrollments"
+          href="/_/admin/sequences/enrollments"
           current={<span x-text="'#' + (e.id || '')"></span>}
         />
         <Alert name="error" />
@@ -322,7 +322,7 @@ export const enrollmentView: AdminView = ({ context, can }) => {
               <div class="text-light">
                 <template x-if="e.subscriber_email">
                   <a
-                    x-bind:href="'/admin/subscribers/' + e.subscriber_id"
+                    x-bind:href="'/_/admin/subscribers/' + e.subscriber_id"
                     x-text="e.subscriber_email"
                   ></a>
                 </template>

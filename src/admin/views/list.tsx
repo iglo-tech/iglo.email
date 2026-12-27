@@ -113,14 +113,14 @@ function Overview({ t, subscribers }: { t: Translation; subscribers: boolean }) 
       <strong>{label}</strong> <span x-text={`form.${field}`}></span>
     </button>
   );
-  const link = "'/admin/subscribers/lists/' + form.id";
+  const link = "'/_/admin/subscribers/lists/' + form.id";
   return (
     <div class="vstack gap-6">
       <div class="card">
         <div class="row">
           <div class="col-3">
             <div class="hstack gap-2">
-              <a x-bind:href="'/admin/lists?type=' + form.type">
+              <a x-bind:href="'/_/admin/lists?type=' + form.type">
                 <span class="badge enum" x-bind:class="'type-' + form.type">
                   <svg class="icon">
                     <use x-bind:href="typeIcon(form.type)"></use>
@@ -128,7 +128,7 @@ function Overview({ t, subscribers }: { t: Translation; subscribers: boolean }) 
                   <span x-text="typeLabel(form.type)"></span>
                 </span>
               </a>
-              <a x-bind:href="'/admin/lists?optin=' + form.optin">
+              <a x-bind:href="'/_/admin/lists?optin=' + form.optin">
                 <span class="badge enum">
                   <svg class="icon">
                     <use x-bind:href="optinIcon(form.optin)"></use>
@@ -148,7 +148,7 @@ function Overview({ t, subscribers }: { t: Translation; subscribers: boolean }) 
               <template x-for="tag in form.tags" x-bind:key="tag">
                 <span>
                   <a
-                    x-bind:href="'/admin/lists?tag=' + asParam(tag)"
+                    x-bind:href="'/_/admin/lists?tag=' + asParam(tag)"
                     class="tag"
                     x-bind:title="filterTitle(tag)"
                     x-text="'#' + tag"
@@ -204,7 +204,7 @@ export const newListView: AdminView = ({ context, can }) => {
     config: { is_new: true },
     body: (
       <>
-        <Breadcrumbs parent={t.T("globals.terms.lists")} href="/admin/lists" current={title} />
+        <Breadcrumbs parent={t.T("globals.terms.lists")} href="/_/admin/lists" current={title} />
         <section class="lists" x-data="listsView">
           <header class="page-header">
             <div class="hstack gap-3">
@@ -231,7 +231,7 @@ export function listView(tab: "list" | "edit"): AdminView {
     if (!allowed("list:get")) {
       throw new HttpError(403, t.Ts("globals.messages.permissionDenied", "name", "lists"));
     }
-    const base = `/admin/lists/${id}`;
+    const base = `/_/admin/lists/${id}`;
     const selected = (name: string) => (tab === name ? { "aria-selected": "true" } : {});
     return {
       title: t.T("globals.terms.lists"),
@@ -243,7 +243,7 @@ export function listView(tab: "list" | "edit"): AdminView {
         <section class="lists" x-data="listsView">
           <Breadcrumbs
             parent={t.T("globals.terms.lists")}
-            href="/admin/lists"
+            href="/_/admin/lists"
             current={<span x-text="form.name"></span>}
           />
           <Alert name="error" />
@@ -254,7 +254,7 @@ export function listView(tab: "list" | "edit"): AdminView {
                   <AvatarLink
                     kind="list"
                     name="form.name"
-                    href="'/admin/lists/' + form.id"
+                    href="'/_/admin/lists/' + form.id"
                     title="viewTitle(form.name)"
                   />
                   <h1 class="page-title avatar-label" x-text="form.name"></h1>

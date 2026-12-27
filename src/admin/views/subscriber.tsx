@@ -194,7 +194,7 @@ function Overview({
                     <template x-if="row.id">
                       <a
                         class="unstyled"
-                        x-bind:href="'/admin/campaigns/' + row.id"
+                        x-bind:href="'/_/admin/campaigns/' + row.id"
                         x-text="row.name"
                       ></a>
                     </template>
@@ -239,7 +239,7 @@ function Overview({
                     <template x-if="row.campaign_id">
                       <a
                         class="unstyled"
-                        x-bind:href="'/admin/campaigns/' + row.campaign_id"
+                        x-bind:href="'/_/admin/campaigns/' + row.campaign_id"
                         x-text="row.campaign_name"
                       ></a>
                     </template>
@@ -346,12 +346,12 @@ function Subscriptions({ t, canSave }: { t: Translation; canSave: boolean }) {
                       <AvatarLink
                         kind="list"
                         name="l.name"
-                        href="'/admin/lists/' + l.id"
+                        href="'/_/admin/lists/' + l.id"
                         title="viewTitle(l.name)"
                       />
                       <div class="avatar-label">
                         <a
-                          x-bind:href="'/admin/lists/' + l.id"
+                          x-bind:href="'/_/admin/lists/' + l.id"
                           class="unstyled"
                           x-text="l.name"
                         ></a>
@@ -528,7 +528,7 @@ function SequenceName({ item }: { item: string }) {
     <>
       <template x-if="canSequences">
         <a
-          x-bind:href={`'/admin/sequences/' + ${item}.sequence_id`}
+          x-bind:href={`'/_/admin/sequences/' + ${item}.sequence_id`}
           x-text={`sequenceLabel(${item})`}
         ></a>
       </template>
@@ -629,7 +629,7 @@ function Enrollments({ t }: { t: Translation }) {
               <tr data-testid="enrollment-row">
                 <td>
                   <a
-                    x-bind:href="'/admin/sequences/enrollments/' + row.id"
+                    x-bind:href="'/_/admin/sequences/enrollments/' + row.id"
                     x-text="'#' + row.id"
                   ></a>{" "}
                   <template x-if="row.test">
@@ -674,7 +674,7 @@ function Sends({ t, id }: { t: Translation; id: string }) {
           role="button"
           class="outline"
           data-testid="link-all-sends"
-          href={`/admin/sends?subscriber_id=${id}`}
+          href={`/_/admin/sends?subscriber_id=${id}`}
         >
           {t.T("subscribers.allSends")}
         </a>
@@ -736,7 +736,7 @@ function Tabs({
   t: Translation;
   can: AdminRequest["can"];
 }) {
-  const base = `/admin/subscribers/${id}`;
+  const base = `/_/admin/subscribers/${id}`;
   const selected = (name: SubscriberTab) => (tab === name ? { "aria-selected": "true" } : {});
   return (
     <div role="tablist" data-variant="primary">
@@ -802,7 +802,7 @@ export const newSubscriberView: AdminView = ({ context, can }) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.subscribers")}
-          href={can(...anySubscribers) ? "/admin/subscribers" : null}
+          href={can(...anySubscribers) ? "/_/admin/subscribers" : null}
           current={title}
         />
         <section class="subscribers" x-data="subscribersView">
@@ -846,7 +846,7 @@ export function subscriberView(tab: SubscriberTab): AdminView {
         <section class="subscribers" x-data="subscribersView">
           <Breadcrumbs
             parent={t.T("globals.terms.subscribers")}
-            href="/admin/subscribers"
+            href="/_/admin/subscribers"
             current={<span x-text="form.email"></span>}
           />
           <Alert name="error" />
@@ -861,7 +861,7 @@ export function subscriberView(tab: SubscriberTab): AdminView {
                     <AvatarLink
                       kind="subscriber"
                       name="form.name || form.email"
-                      href="'/admin/subscribers/' + form.id"
+                      href="'/_/admin/subscribers/' + form.id"
                       title="viewTitle(form.name || form.email)"
                     />
                     <h1 class="page-title avatar-label">

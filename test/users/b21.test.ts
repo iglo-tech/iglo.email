@@ -23,13 +23,13 @@ async function fixture() {
   return f;
 }
 async function admin(f: Fixture) {
-  const page = await fetch(`${f.origin}/admin/login`);
+  const page = await fetch(`${f.origin}/_/admin/login`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
   const nonceCookie = page.headers
     .getSetCookie()
     .find((v) => v.startsWith("nonce="))!
     .split(";")[0]!;
-  const r = await fetch(`${f.origin}/admin/login`, {
+  const r = await fetch(`${f.origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: {

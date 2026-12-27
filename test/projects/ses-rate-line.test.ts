@@ -77,7 +77,7 @@ async function settingsPage(setting: number): Promise<string> {
     {},
   );
   expect(check.status).toBe(200);
-  return (await instanceCall(port, HOST, operator, "GET", "/admin/instance/settings")).text();
+  return (await instanceCall(port, HOST, operator, "GET", "/_/admin/instance/settings")).text();
 }
 
 /** The opening tag of the element with `testid`, and whether it is shown as rendered. */

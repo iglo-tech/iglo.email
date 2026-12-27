@@ -41,7 +41,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterEach(async ({ page }) => {
-  await page.goto("/admin");
+  await page.goto("/_/admin");
   await ok(page, "/api/settings/security.captcha", "PUT", {
     ...before,
     hcaptcha: { ...before.hcaptcha, secret: "" },
@@ -123,7 +123,7 @@ test("the forms snippet carries the widget, as upstream's", async ({ page }) => 
     type: "public",
     optin: "single",
   });
-  await page.goto("/admin/lists/forms");
+  await page.goto("/_/admin/lists/forms");
   await page
     .locator("ul[data-testid=lists] li")
     .filter({ hasText: list.name })
@@ -146,7 +146,7 @@ test("a snippet pasted on a trusted site loads the widget, solves and subscribes
     type: "public",
     optin: "single",
   });
-  await page.goto("/admin/lists/forms");
+  await page.goto("/_/admin/lists/forms");
   await page
     .locator("ul[data-testid=lists] li")
     .filter({ hasText: list.name })
@@ -210,7 +210,7 @@ test("a snippet pasted on a trusted site loads the widget, solves and subscribes
     }
   } finally {
     site.close();
-    await page.goto("/admin");
+    await page.goto("/_/admin");
     await ok(page, "/api/settings/security.trusted_urls", "PUT", urls);
   }
 });

@@ -135,6 +135,6 @@ trickledShutdown("a project route", "/api/subscribers", async (port, admin) =>
 );
 // B155a r2 (D176): an instance route goes through the instance's own logger. Unauthenticated: the
 // login form is read before anything is checked.
-trickledShutdown("the instance login", "/admin/instance/login", async () => ({
+trickledShutdown("the instance login", "/_/admin/instance/login", async () => ({
   "content-type": "application/x-www-form-urlencoded",
 }));
