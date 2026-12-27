@@ -169,7 +169,7 @@ export function createPush(options: {
       id,
       title: "iglo.email",
       body: "Notifications work on this device.",
-      url: "/inbox/",
+      url: "/_/inbox/",
       tag: id,
       badge: overview.counts().unread,
     };

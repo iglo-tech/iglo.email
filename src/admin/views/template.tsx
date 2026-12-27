@@ -131,10 +131,10 @@ function templateView(isNew: boolean): AdminView {
             <Breadcrumbs
               root={{
                 label: t.T("globals.terms.campaigns"),
-                href: can("campaigns:get", "campaigns:get_all") ? "/admin/campaigns" : null,
+                href: can("campaigns:get", "campaigns:get_all") ? "/_/admin/campaigns" : null,
               }}
               parent={list}
-              href="/admin/templates"
+              href="/_/admin/templates"
               current={isNew ? heading : <span x-text="form.name"></span>}
             />
             <header class="row page-header">
@@ -148,7 +148,7 @@ function templateView(isNew: boolean): AdminView {
                         <AvatarLink
                           kind="campaign-template"
                           name="saved.name"
-                          href="'/admin/templates/' + form.id"
+                          href="'/_/admin/templates/' + form.id"
                           title="viewTitle(saved.name)"
                         />
                         <h1 class="page-title avatar-label" x-text="saved.name"></h1>
@@ -180,7 +180,7 @@ function templateView(isNew: boolean): AdminView {
           </section>
           <script
             type="module"
-            src={`/admin/static/js/code-editor.js?v=${assetVersion}`}
+            src={`/_/admin/static/js/code-editor.js?v=${assetVersion}`}
             defer
           ></script>
         </>

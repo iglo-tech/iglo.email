@@ -3,6 +3,7 @@
 /* Kumo comes first: after Tailwind, its light colors would win over the ones that follow the device. */
 @import "@cloudflare/kumo/styles";
 @import "tailwindcss" source(none);
+@import "../../assets/admin/static/app-tabs.css";
 /* Named one by one, so the same commit gives the same file wherever it is built. */
 @source "../../node_modules/@cloudflare/kumo/dist/**/*.js";
 @source "./**/*.tsx";

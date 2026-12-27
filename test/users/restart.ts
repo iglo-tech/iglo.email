@@ -67,7 +67,7 @@ await withProduction(
       "nodemailer@10.2.1",
     ];
     for (const notice of notices) {
-      const response = await fetch(`${origin}/admin/static/licenses/${notice}.txt`);
+      const response = await fetch(`${origin}/_/admin/static/licenses/${notice}.txt`);
       const text = await response.text();
       check(
         response.status === 200 &&
@@ -78,9 +78,9 @@ await withProduction(
       );
     }
     async function passwordLogin() {
-      const page = await fetch(`${origin}/admin/login`);
+      const page = await fetch(`${origin}/_/admin/login`);
       const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-      return fetch(`${origin}/admin/login`, {
+      return fetch(`${origin}/_/admin/login`, {
         method: "POST",
         redirect: "manual",
         headers: {
@@ -101,7 +101,7 @@ await withProduction(
         return page;
       }
       const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-      return fetch(`${origin}/admin/login/twofa`, {
+      return fetch(`${origin}/_/admin/login/twofa`, {
         method: "POST",
         redirect: "manual",
         headers: {
@@ -137,7 +137,7 @@ await withProduction(
     const completedSession = cookie(completed, "session");
     check(completed.status === 302 && !!completedSession, "restart-completed-session");
     const pendingLocation = (await passwordLogin()).headers.get("location") ?? "";
-    check(pendingLocation.startsWith("/admin/login/twofa?"), "restart-pending-challenge");
+    check(pendingLocation.startsWith("/_/admin/login/twofa?"), "restart-pending-challenge");
     await restart();
     const after = await fetch(`${origin}/api/profile`, { headers: { cookie: completedSession } });
     check(

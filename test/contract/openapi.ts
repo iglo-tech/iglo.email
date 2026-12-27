@@ -83,9 +83,9 @@ interface Options {
 
 /** A real password login; the cookies and CSRF header a browser would send. */
 async function session(origin: string, admin: { user: string; password: string }) {
-  const page = await fetch(`${origin}/admin/login`);
+  const page = await fetch(`${origin}/_/admin/login`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-  const login = await fetch(`${origin}/admin/login`, {
+  const login = await fetch(`${origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: {

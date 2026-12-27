@@ -4,7 +4,7 @@ import type { InstanceSettingsReader } from "@/settings/instance";
 import { routingPath } from "@/server/router";
 import { HttpError } from "@/server/response";
 
-const INBOX = /^\/(?:inbox|api\/inbox|api\/instance\/(?:inbox|push))(?:\/|$)/;
+const INBOX = /^\/(?:_\/inbox|api\/inbox|api\/instance\/(?:inbox|push))(?:\/|$)/;
 const INTAKE = "/webhooks/service/ses/inbound";
 /** "Check connection" is how the inbox is set up before it is turned on. */
 const CHECK = "/api/instance/inbox/check";

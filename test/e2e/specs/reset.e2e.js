@@ -6,11 +6,11 @@ import { PASSWORD, createUser, login, logout, mailFor, totp, api, test } from ".
 const sent = "If the account is active, you will receive a password reset email.";
 
 function link(mail) {
-  const href = /href="([^"]+\/admin\/reset\?[^"]+)"/.exec(mail.body)[1];
+  const href = /href="([^"]+\/_\/admin\/reset\?[^"]+)"/.exec(mail.body)[1];
   return new URL(href.replaceAll("&amp;", "&"));
 }
 async function request(page, email) {
-  await page.goto("/admin/login");
+  await page.goto("/_/admin/login");
   await page.getByRole("link", { name: "Forgot password?" }).click();
   await page.getByLabel("E-mail").fill(email);
   await page.getByRole("button", { name: "Continue" }).click();
@@ -43,14 +43,14 @@ test("the mailed link sets a new password and logs in, once", async ({ page }) =
   await page.getByLabel("New password").fill("e2e-new-password");
   await page.getByLabel("Repeat password").fill("e2e-new-password");
   await page.getByRole("button", { name: "Reset password" }).click();
-  await page.waitForURL("**/admin");
+  await page.waitForURL("**/_/admin");
   await expect(page.locator(".user-label")).toHaveText(user.username);
   await logout(page);
 
   await page.goto(target.pathname + target.search);
   await expect(page.getByText("Invalid or expired reset link")).toBeVisible();
 
-  await page.goto("/admin/login");
+  await page.goto("/_/admin/login");
   await page.getByLabel("Username").fill(user.username);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Login" }).click();
@@ -70,7 +70,7 @@ test("a reset does not skip the second factor", async ({ page }) => {
     code,
   });
   expect(enabled.status).toBe(200);
-  await page.goto("/admin");
+  await page.goto("/_/admin");
   await logout(page);
 
   await request(page, user.email);
@@ -80,9 +80,9 @@ test("a reset does not skip the second factor", async ({ page }) => {
   await page.getByLabel("New password").fill("e2e-new-password");
   await page.getByLabel("Repeat password").fill("e2e-new-password");
   await page.getByRole("button", { name: "Reset password" }).click();
-  await page.waitForURL("**/admin/login/twofa?**");
+  await page.waitForURL("**/_/admin/login/twofa?**");
   await page.locator("#totp_code").fill(totp(body.data.secret));
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.waitForURL("**/admin");
+  await page.waitForURL("**/_/admin");
   await expect(page.locator(".user-label")).toHaveText(user.username);
 });

@@ -335,22 +335,24 @@ test("the queue and its page need settings:manage", async () => {
   });
   const asReader = await request(port, HOST, RETRIES, { headers: sessionHeaders(readerSession) });
   expect(asReader.status).toBe(403);
-  const readerPage = await request(port, HOST, "/admin/settings/source-retries", {
+  const readerPage = await request(port, HOST, "/_/admin/settings/source-retries", {
     headers: { cookie: readerSession.cookie },
   });
   expect(readerPage.status).toBe(403);
   // The settings reader's menu has no link to it; an admin's has, and the page renders.
   const readerMenu = await (
-    await request(port, HOST, "/admin/settings/logs", { headers: { cookie: readerSession.cookie } })
+    await request(port, HOST, "/_/admin/settings/logs", {
+      headers: { cookie: readerSession.cookie },
+    })
   ).text();
-  expect(readerMenu).not.toContain('href="/admin/settings/source-retries"');
-  const page = await request(port, HOST, "/admin/settings/source-retries", {
+  expect(readerMenu).not.toContain('href="/_/admin/settings/source-retries"');
+  const page = await request(port, HOST, "/_/admin/settings/source-retries", {
     headers: { cookie: session.cookie },
   });
   expect(page.status).toBe(200);
   const html = await page.text();
   expect(html).toContain("Source retry queue");
-  expect(html).toContain('href="/admin/settings/source-retries"');
+  expect(html).toContain('href="/_/admin/settings/source-retries"');
   // No session: refused before anything is read.
   expect((await request(port, HOST, RETRIES)).status).toBe(403);
 });

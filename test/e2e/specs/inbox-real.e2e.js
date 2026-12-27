@@ -45,20 +45,25 @@ test("a link in a notification leads through the sign-in to its conversation", a
   server,
 }) => {
   const { thread } = await server.mock("deliver", { slug: "main", id: "a@example.net" });
-  await page.goto(`/inbox/main/t/${thread}`);
-  await expect(page).toHaveURL(/\/admin\/instance\/login\?next=/);
+  await page.goto(`/_/inbox/main/t/${thread}`);
+  await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=/);
   const { user, password } = await server.mock("admin");
   await page.locator("input[name=username]").fill(user);
   await page.locator("input[name=password]").fill(password);
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(`${server.origin}/inbox/main/t/${thread}`);
+  await expect(page).toHaveURL(`${server.origin}/_/inbox/main/t/${thread}`);
   await expect(conversation(page).getByRole("heading", { name: "Question" })).toBeVisible();
   await expect(conversation(page).frameLocator("iframe").getByText("Hi there")).toBeVisible();
 
+  const apps = page.getByRole("navigation", { name: "Applications" });
+  await apps.getByRole("link", { name: "Admin" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/admin`);
+  await page.goto("/_/admin/instance");
+  await apps.getByRole("link", { name: "Inbox" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page).toHaveURL(/\/admin\/instance\/login\?next=%2Finbox%2F$/);
-  await page.goto("/inbox/");
-  await expect(page).toHaveURL(/\/admin\/instance\/login\?next=/);
+  await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=%2F_%2Finbox%2F$/);
+  await page.goto("/_/inbox/");
+  await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=/);
 });
 
 test("a reply with a file reaches the mail server in its conversation", async ({
@@ -85,7 +90,7 @@ test("a reply with a file reaches the mail server in its conversation", async ({
   expect(message.data).toContain("Yes, on Monday");
   expect(message.data).toContain("plan.txt");
   expect(message.data).toContain(base64("a plan"));
-  await page.goto(`/inbox/main/t/${thread}`);
+  await page.goto(`/_/inbox/main/t/${thread}`);
   await expect(conversation(page).getByText("plan.txt")).toBeVisible();
 });
 
@@ -98,7 +103,7 @@ test("a file removed in another tab is not sent", async ({ page, context, server
   ]);
   await saved(panel);
   const other = await context.newPage();
-  await other.goto("/inbox/main/drafts");
+  await other.goto("/_/inbox/main/drafts");
   await row(other, "Plans").getByRole("link").click();
   const there = other.getByRole("region", { name: "New message" });
   await there.getByRole("button", { name: "Remove old.txt" }).click();
@@ -351,14 +356,14 @@ for (const colorScheme of ["light", "dark"]) {
         '<body style="margin:0;padding:0"><div style="line-height:32px">One line</div></body>',
       );
       const hint = conversation(page).getByText("This message can't be shown here.");
-      await page.goto(`/inbox/main/t/${fixed.thread}`);
+      await page.goto(`/_/inbox/main/t/${fixed.thread}`);
       await expect(hint).toBeVisible();
       await expect(conversation(page).locator("iframe")).toBeHidden();
       await conversation(page).getByRole("button", { name: "Show original" }).click();
       await expect(page.getByRole("dialog")).toContainText("Pinned words");
       // As high as an empty document in one of the two color schemes.
       for (const { thread } of [plain, bare]) {
-        await page.goto(`/inbox/main/t/${thread}`);
+        await page.goto(`/_/inbox/main/t/${thread}`);
         const frame = conversation(page).frameLocator("iframe");
         await expect(frame.getByText("One line")).toBeVisible();
         await expect

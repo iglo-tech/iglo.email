@@ -95,7 +95,7 @@
 <table width="100%">
     <tr>
         <td width="30%"><strong>{{ "globals.fields.file" | t }}</strong></td>
-        <td><a href="{{ root_url }}/admin/subscribers/import">{{ name }}</a></td>
+        <td><a href="{{ root_url }}/_/admin/subscribers/import">{{ name }}</a></td>
     </tr>
     <tr>
         <td width="30%"><strong>{{ "globals.fields.status" | t }}</strong></td>

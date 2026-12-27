@@ -333,7 +333,7 @@ async function form(server: Server, host: string, path: string, fields: Record<s
     server,
     host,
     pathname,
-    { nonce: own("nonce"), token: own("token"), next: "/admin", ...fields },
+    { nonce: own("nonce"), token: own("token"), next: "/_/admin", ...fields },
     cookie,
   );
 }
@@ -346,11 +346,11 @@ async function logIn(
   password: string,
   factor?: string,
 ) {
-  let login = await form(server, host, "/admin/login", { username: user, password });
+  let login = await form(server, host, "/_/admin/login", { username: user, password });
   equal(login.status, 302, `login of ${user} on ${host}`);
   if (factor) {
     const next = login.headers.get("location") ?? "";
-    match(next, /^\/admin\/login\/twofa\?/, `the second factor of ${user} on ${host}`);
+    match(next, /^\/_\/admin\/login\/twofa\?/, `the second factor of ${user} on ${host}`);
     login = await form(server, host, next, { totp_code: totp(factor) });
     equal(login.status, 302, `the second factor of ${user} on ${host}`);
   }
@@ -1541,14 +1541,14 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       await permissions(server, project);
       await logIn(server, project.host, "reader", admin.password);
       await logIn(server, project.host, "guarded", admin.password, project.factor);
-      const former = await form(server, project.host, "/admin/login", {
+      const former = await form(server, project.host, "/_/admin/login", {
         username: "former",
         password: admin.password,
       });
       notEqual(former.status, 302, "the login of a disabled user");
     }
     for (const { slug, host } of projects.slice(1)) {
-      const extra = await status(server, extraHost(host), {}, "GET", "/admin/login");
+      const extra = await status(server, extraHost(host), {}, "GET", "/_/admin/login");
       equal(extra, 200, `the second hostname of ${slug}`);
     }
     await inboxIsOff(server, admin, projects);

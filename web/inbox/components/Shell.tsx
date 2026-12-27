@@ -13,6 +13,7 @@ import { useLocation, useNavigate } from "react-router";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { part } from "@/web/inbox/lib/part";
 import { appPath } from "@/web/inbox/lib/app-path";
+import { AppTabs } from "@/web/inbox/components/AppTabs";
 import { Header } from "@/web/inbox/components/Header";
 import { HelpDialog } from "@/web/inbox/components/HelpDialog";
 import { IconButton } from "@/web/inbox/components/IconButton";
@@ -57,7 +58,7 @@ function useWorker(): void {
     } else if (data.type === "open" && "url" in data) {
       const path = appPath(data.url, location.origin);
       if (path) {
-        void navigate(path.slice("/inbox".length));
+        void navigate(path.slice("/_/inbox".length));
       }
     }
   });
@@ -222,7 +223,7 @@ function SignedOutDialog() {
   const { isSignedOut, setSignedOut } = useUI();
   const isStoring = useIsStorageWorking();
   const { pathname, search } = useLocation();
-  const next = encodeURIComponent(`/inbox${pathname}${search}`);
+  const next = encodeURIComponent(`/_/inbox${pathname}${search}`);
   return (
     <Dialog.Root open={isSignedOut} role="alertdialog">
       <Dialog size="sm" className="p-6">
@@ -233,7 +234,7 @@ function SignedOutDialog() {
             : "What you were writing is only in this window. Sign in in another one, then come back here."}
         </Dialog.Description>
         <a
-          href={`/admin/instance/login?next=${next}`}
+          href={`/_/admin/instance/login?next=${next}`}
           target={isStoring ? undefined : "_blank"}
           rel="noreferrer"
           className="flex h-11 items-center justify-center rounded-md bg-kumo-brand text-sm font-medium text-white no-underline"
@@ -281,7 +282,7 @@ function SidebarSlot() {
         aria-label="Menu"
         inert={isPhone && !isShown}
         className={cn(
-          "w-64 shrink-0 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-72 max-md:transition-transform",
+          "w-60 shrink-0 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-72 max-md:transition-transform",
           !isShown && "max-md:-translate-x-full",
         )}
         onKeyDown={(event) => {
@@ -428,14 +429,17 @@ export function Shell() {
     <div
       inert={isSigningOut}
       className={cn(
-        "app-viewport flex flex-col bg-kumo-base text-kumo-default",
+        "app-viewport flex flex-col max-md:[&>p]:[--safe-top:0px] bg-kumo-base text-kumo-default",
         isSigningOut && "opacity-60",
       )}
     >
+      <header className="safe-top safe-x flex shrink-0 justify-center md:hidden border-b border-kumo-line pb-2 [--edge:0.5rem]">
+        <AppTabs />
+      </header>
       <ReleaseBanner />
       <Banners />
       <StorageNotice />
-      <div className="flex min-h-0 flex-1 [p+&]:[--safe-top:0px]">
+      <div className="flex min-h-0 flex-1 max-md:[--safe-top:0px] [p+&]:[--safe-top:0px]">
         <SidebarSlot />
         <main className="flex min-w-0 flex-1 flex-col">
           {isSettings ? (

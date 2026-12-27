@@ -41,7 +41,7 @@ process.exitCode = await withStack(async ({ origin }) => {
     }
   };
   try {
-    browser("open", `${origin}/admin/login`);
+    browser("open", `${origin}/_/admin/login`);
     browser("fill", "#username", admin.user);
     browser("fill", "#password", admin.password);
     browser("click", "button[type=submit]");
@@ -71,7 +71,7 @@ process.exitCode = await withStack(async ({ origin }) => {
         `({ pwned: window.pwned ?? null, images: document.querySelectorAll("section img").length })`,
       );
 
-    visit("/admin/subscribers/bounces", "bounces");
+    visit("/_/admin/subscribers/bounces", "bounces");
     see("bounces heading", text(".page-title"));
     see("bounce row", text("[data-testid=bounce-row]"));
     browser("eval", `document.querySelector("[data-testid=btn-meta]").click()`);
@@ -81,12 +81,12 @@ process.exitCode = await withStack(async ({ origin }) => {
     see("bounce meta", text("dialog[open] pre"));
     see("bounces safe", safe());
 
-    visit("/admin/campaigns/media", "media");
+    visit("/_/admin/campaigns/media", "media");
     see("media heading", text(".page-title"));
     see("media caption", text(".gallery figcaption"));
     see("media safe", safe());
 
-    visit(`/admin/subscribers/import?list_id=${made.list}`, "import");
+    visit(`/_/admin/subscribers/import?list_id=${made.list}`, "import");
     see("import heading", text(".page-title"));
     see("import list", text("ot-taginput .badge"));
     const started = value(`(async () => {
@@ -101,11 +101,11 @@ process.exitCode = await withStack(async ({ origin }) => {
       return response.status;
     })()`);
     see("import started", started);
-    visit("/admin/subscribers/import", "import-status");
+    visit("/_/admin/subscribers/import", "import-status");
     see("import status", text(".status"));
     see("import log", text("[data-testid=import-logs]"));
 
-    visit("/admin/lists/forms", "forms");
+    visit("/_/admin/lists/forms", "forms");
     see("forms heading", text(".page-title"));
     browser("eval", `document.querySelector("[data-testid=lists] input").click()`);
     settle();

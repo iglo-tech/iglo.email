@@ -42,7 +42,7 @@ async function loginLogout(
   origin: string,
 ): Promise<{ page: number; login: number; logout: number }> {
   let started = performance.now();
-  const page = await fetch(`${origin}/admin/login`);
+  const page = await fetch(`${origin}/_/admin/login`);
   const text = await page.text();
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(text)?.[1];
   const nonceCookie = page.headers
@@ -54,7 +54,7 @@ async function loginLogout(
     throw new Error("Login page measurement failed");
   }
   started = performance.now();
-  const response = await fetch(`${origin}/admin/login`, {
+  const response = await fetch(`${origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },

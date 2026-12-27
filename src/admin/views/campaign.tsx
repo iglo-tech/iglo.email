@@ -742,7 +742,7 @@ function Header(props: { t: Translation; isNew: boolean; canManage: boolean }) {
                 <AvatarLink
                   kind="campaign"
                   name="saved.name"
-                  href="'/admin/campaigns/' + form.id"
+                  href="'/_/admin/campaigns/' + form.id"
                   title="viewTitle(saved.name)"
                 />
                 <h1 class="page-title avatar-label" x-text="saved.name"></h1>
@@ -779,7 +779,7 @@ function Header(props: { t: Translation; isNew: boolean; canManage: boolean }) {
   );
 }
 
-const asset = (name: string) => `/admin/static/${name}?v=${assetVersion}`;
+const asset = (name: string) => `/_/admin/static/${name}?v=${assetVersion}`;
 function view(isNew: boolean): AdminView {
   return (request) => {
     const { context, can, site } = request;
@@ -789,7 +789,7 @@ function view(isNew: boolean): AdminView {
     if (tab === "content" || tab === "attribs" || tab === "archive") {
       return new Response(null, {
         status: 302,
-        headers: { Location: `/admin/campaigns/${id}#tab=${tab}`, "Cache-Control": "no-store" },
+        headers: { Location: `/_/admin/campaigns/${id}#tab=${tab}`, "Cache-Control": "no-store" },
       });
     }
     const canManage = can("campaigns:manage", "campaigns:manage_all");
@@ -830,7 +830,7 @@ function view(isNew: boolean): AdminView {
           <section class="campaign" x-data="campaignView" {...keys}>
             <Breadcrumbs
               parent={t.T("globals.terms.campaigns")}
-              href={can("campaigns:get", "campaigns:get_all") ? "/admin/campaigns" : null}
+              href={can("campaigns:get", "campaigns:get_all") ? "/_/admin/campaigns" : null}
               current={isNew ? t.T("campaigns.newCampaign") : <span x-text="saved.name"></span>}
             />
             <Header t={t} isNew={isNew} canManage={canManage} />

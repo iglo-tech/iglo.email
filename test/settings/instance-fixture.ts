@@ -56,7 +56,7 @@ export function registerFixtureInstanceSettingsRoutes(
   router.route("GET", "/api/instance/settings", handlers.get, auth.middleware("settings:get"));
   router.route(
     "GET",
-    "/admin/instance/settings",
+    "/_/admin/instance/settings",
     (context) =>
       new Response(instanceSettingsPage(context.app.i18n, "http://fixture.test"), {
         headers: { "Content-Type": "text/html; charset=UTF-8" },

@@ -74,77 +74,77 @@ export function registerAdminRoutes(router: Router, deps: AdminDeps): void {
 
   // Appearance settings as authored: only pages behind this session check load them.
   page(
-    "/admin/custom.css",
+    "/_/admin/custom.css",
     custom("text/css", (current) => current.customCss),
   );
   page(
-    "/admin/custom.js",
+    "/_/admin/custom.js",
     custom("application/javascript", (current) => current.customJs),
   );
-  page("/admin", dashboardView);
-  page("/admin/user/profile", profileView);
+  page("/_/admin", dashboardView);
+  page("/_/admin/user/profile", profileView);
 
-  page("/admin/lists", listsView);
-  page("/admin/lists/new", newListView, "lists:manage_all");
-  withID("/admin/lists/:id", listView("list"));
-  withID("/admin/lists/:id/edit", listView("edit"));
+  page("/_/admin/lists", listsView);
+  page("/_/admin/lists/new", newListView, "lists:manage_all");
+  withID("/_/admin/lists/:id", listView("list"));
+  withID("/_/admin/lists/:id/edit", listView("edit"));
 
-  page("/admin/lists/analytics", analyticsView("lists"));
-  page("/admin/lists/forms", formsView);
+  page("/_/admin/lists/analytics", analyticsView("lists"));
+  page("/_/admin/lists/forms", formsView);
   const anySubscribers = ["subscribers:get_all", "subscribers:get"];
-  page("/admin/subscribers", subscribersView, ...anySubscribers);
-  page("/admin/subscribers/new", newSubscriberView, "subscribers:manage");
-  withID("/admin/subscribers/lists/:id", subscribersView, ...anySubscribers);
-  withID("/admin/subscribers/:id", subscriberView("activity"), ...anySubscribers);
-  withID("/admin/subscribers/:id/edit", subscriberView("edit"), ...anySubscribers);
-  withID("/admin/subscribers/:id/lists", subscriberView("lists"), ...anySubscribers);
-  withID("/admin/subscribers/:id/bounces", subscriberView("bounces"), ...anySubscribers);
-  withID("/admin/subscribers/:id/events", subscriberView("events"), ...anySubscribers);
-  withID("/admin/subscribers/:id/enrollments", subscriberView("enrollments"), ...anySubscribers);
-  withID("/admin/subscribers/:id/sends", subscriberView("sends"), ...anySubscribers);
-  page("/admin/subscribers/import", importView, "subscribers:import");
-  page("/admin/subscribers/bounces", bouncesView, "bounces:get");
-  page("/admin/subscribers/address-rules", addressRulesView, "address_rules:get");
+  page("/_/admin/subscribers", subscribersView, ...anySubscribers);
+  page("/_/admin/subscribers/new", newSubscriberView, "subscribers:manage");
+  withID("/_/admin/subscribers/lists/:id", subscribersView, ...anySubscribers);
+  withID("/_/admin/subscribers/:id", subscriberView("activity"), ...anySubscribers);
+  withID("/_/admin/subscribers/:id/edit", subscriberView("edit"), ...anySubscribers);
+  withID("/_/admin/subscribers/:id/lists", subscriberView("lists"), ...anySubscribers);
+  withID("/_/admin/subscribers/:id/bounces", subscriberView("bounces"), ...anySubscribers);
+  withID("/_/admin/subscribers/:id/events", subscriberView("events"), ...anySubscribers);
+  withID("/_/admin/subscribers/:id/enrollments", subscriberView("enrollments"), ...anySubscribers);
+  withID("/_/admin/subscribers/:id/sends", subscriberView("sends"), ...anySubscribers);
+  page("/_/admin/subscribers/import", importView, "subscribers:import");
+  page("/_/admin/subscribers/bounces", bouncesView, "bounces:get");
+  page("/_/admin/subscribers/address-rules", addressRulesView, "address_rules:get");
   const anyCampaigns = ["campaigns:get_all", "campaigns:get"];
-  page("/admin/campaigns", campaignsView, ...anyCampaigns);
-  page("/admin/campaigns/new", newCampaignView, "campaigns:manage_all", "campaigns:manage");
-  withID("/admin/campaigns/:id", campaignView, ...anyCampaigns);
-  withID("/admin/campaigns/:id/:tab", campaignView, ...anyCampaigns);
-  page("/admin/campaigns/media", mediaView, "media:get");
-  page("/admin/campaigns/media/fragment", mediaFragmentView, "media:get");
-  page("/admin/campaigns/analytics", analyticsView("campaigns"), "campaigns:get_analytics");
-  page("/admin/templates", templatesView, "templates:get");
-  page("/admin/templates/new", newTemplateView, "templates:manage");
-  withID("/admin/templates/:id", editTemplateView, "templates:get");
-  page("/admin/sends", sendsView, "sends:get");
-  page("/admin/deliverability", deliverabilityView, "bounces:get");
-  page("/admin/sequences", sequencesView, "sequences:get");
-  page("/admin/sequences/new", newSequenceView, "sequences:manage");
-  page("/admin/sequences/enrollments", enrollmentsView, "sequences:get");
-  withID("/admin/sequences/enrollments/:id", enrollmentView, "sequences:get");
-  withID("/admin/sequences/:id", editSequenceView, "sequences:get");
-  page("/admin/users", usersView(roles), "users:get");
-  page("/admin/users/new", userView(roles, true), "users:manage");
-  page("/admin/users/roles", rolesView("user"), "roles:get");
-  page("/admin/users/roles/new", userRoleView(roles, true), "roles:manage");
-  page("/admin/users/roles/lists", rolesView("list"), "roles:get");
-  page("/admin/users/roles/lists/new", listRoleView(roles, true), "roles:manage");
-  withID("/admin/users/roles/lists/:id", listRoleView(roles, false), "roles:get");
-  withID("/admin/users/roles/:id", userRoleView(roles, false), "roles:get");
-  withID("/admin/users/:id", userView(roles, false), "users:get");
-  page("/admin/settings", settingsView, "settings:get");
-  page("/admin/settings/logs", logsView, "settings:get");
-  page("/admin/settings/source-retries", sourceRetriesView, "settings:manage");
-  page("/admin/settings/maintenance", maintenanceView, "settings:maintain");
+  page("/_/admin/campaigns", campaignsView, ...anyCampaigns);
+  page("/_/admin/campaigns/new", newCampaignView, "campaigns:manage_all", "campaigns:manage");
+  withID("/_/admin/campaigns/:id", campaignView, ...anyCampaigns);
+  withID("/_/admin/campaigns/:id/:tab", campaignView, ...anyCampaigns);
+  page("/_/admin/campaigns/media", mediaView, "media:get");
+  page("/_/admin/campaigns/media/fragment", mediaFragmentView, "media:get");
+  page("/_/admin/campaigns/analytics", analyticsView("campaigns"), "campaigns:get_analytics");
+  page("/_/admin/templates", templatesView, "templates:get");
+  page("/_/admin/templates/new", newTemplateView, "templates:manage");
+  withID("/_/admin/templates/:id", editTemplateView, "templates:get");
+  page("/_/admin/sends", sendsView, "sends:get");
+  page("/_/admin/deliverability", deliverabilityView, "bounces:get");
+  page("/_/admin/sequences", sequencesView, "sequences:get");
+  page("/_/admin/sequences/new", newSequenceView, "sequences:manage");
+  page("/_/admin/sequences/enrollments", enrollmentsView, "sequences:get");
+  withID("/_/admin/sequences/enrollments/:id", enrollmentView, "sequences:get");
+  withID("/_/admin/sequences/:id", editSequenceView, "sequences:get");
+  page("/_/admin/users", usersView(roles), "users:get");
+  page("/_/admin/users/new", userView(roles, true), "users:manage");
+  page("/_/admin/users/roles", rolesView("user"), "roles:get");
+  page("/_/admin/users/roles/new", userRoleView(roles, true), "roles:manage");
+  page("/_/admin/users/roles/lists", rolesView("list"), "roles:get");
+  page("/_/admin/users/roles/lists/new", listRoleView(roles, true), "roles:manage");
+  withID("/_/admin/users/roles/lists/:id", listRoleView(roles, false), "roles:get");
+  withID("/_/admin/users/roles/:id", userRoleView(roles, false), "roles:get");
+  withID("/_/admin/users/:id", userView(roles, false), "users:get");
+  page("/_/admin/settings", settingsView, "settings:get");
+  page("/_/admin/settings/logs", logsView, "settings:get");
+  page("/_/admin/settings/source-retries", sourceRetriesView, "settings:manage");
+  page("/_/admin/settings/maintenance", maintenanceView, "settings:maintain");
 
   const reset = createPasswordReset(deps);
-  router.route("GET", "/admin/forgot", reset.getForgot);
-  router.route("POST", "/admin/forgot", reset.postForgot);
-  router.route("GET", "/admin/reset", reset.getReset);
-  router.route("POST", "/admin/reset", reset.postReset);
+  router.route("GET", "/_/admin/forgot", reset.getForgot);
+  router.route("POST", "/_/admin/forgot", reset.postForgot);
+  router.route("GET", "/_/admin/reset", reset.getReset);
+  router.route("POST", "/_/admin/reset", reset.postReset);
 
   router.notFound(
-    "/admin/",
+    "/_/admin/",
     adminPage(() => {
       throw new HttpError(404, "404 page not found");
     }),

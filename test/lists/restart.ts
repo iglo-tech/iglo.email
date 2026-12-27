@@ -11,7 +11,7 @@ test("compiled lists and grants persist across restart", async () => {
     AbortSignal.timeout(TEST_TIMEOUT_MS),
     async (origin, _signal, restart) => {
       for (const notice of ["saxes@6.0.0", "xmlchars@2.2.0"]) {
-        const path = `/admin/static/licenses/${notice}.txt`;
+        const path = `/_/admin/static/licenses/${notice}.txt`;
         const response = await fetch(`${origin}${path}`);
         const text = await response.text();
         expect(response.status).toBe(200);
@@ -27,7 +27,7 @@ test("compiled lists and grants persist across restart", async () => {
         expect(options.headers.get("allow")).toBe("OPTIONS, GET, HEAD");
       }
       for (const absent of ["not-a-notice", "fast-xml-parser@5.11.2", "@nodable_entities@3.1.0"]) {
-        expect((await fetch(`${origin}/admin/static/licenses/${absent}.txt`)).status).toBe(404);
+        expect((await fetch(`${origin}/_/admin/static/licenses/${absent}.txt`)).status).toBe(404);
       }
       const credentials = await provisionApiUser(origin, admin);
       const auth = `Basic ${btoa(`${credentials.user}:${credentials.token}`)}`;

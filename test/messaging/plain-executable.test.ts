@@ -98,14 +98,14 @@ test("the password reset link in the text part decodes &amp; to & (the reviewer'
       user_role_id: 1,
     });
     expect(created.status).toBe(200);
-    const forgot = await fetch(`${s.origin}/admin/forgot`, {
+    const forgot = await fetch(`${s.origin}/_/admin/forgot`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ email: address }),
     });
     expect(forgot.status).toBe(200);
     const text = await textTo(s, address);
-    const link = /https?:\/\/\S+\/admin\/reset\?\S+/.exec(text ?? "")?.[0] ?? "";
+    const link = /https?:\/\/\S+\/_\/admin\/reset\?\S+/.exec(text ?? "")?.[0] ?? "";
     expect(link).toContain("?token=");
     expect(link).toContain("&email=reset-user%40example.test");
     expect(link).not.toContain("&amp;");

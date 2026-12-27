@@ -59,9 +59,9 @@ export async function instanceClient(
       ...init,
       ...(limit ? { signal: limit() } : {}),
     });
-  const page = await ask("/admin/instance/login", { headers });
+  const page = await ask("/_/admin/instance/login", { headers });
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-  const login = await ask("/admin/instance/login", {
+  const login = await ask("/_/admin/instance/login", {
     method: "POST",
     redirect: "manual",
     headers: {

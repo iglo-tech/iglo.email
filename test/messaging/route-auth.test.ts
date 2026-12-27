@@ -19,7 +19,7 @@ afterEach(async () => {
   }
 });
 async function login(f: Fixture, username: string, password: string) {
-  const page = await fetch(`${f.origin}/admin/login`);
+  const page = await fetch(`${f.origin}/_/admin/login`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1];
   const cookie = page.headers
     .getSetCookie()
@@ -28,7 +28,7 @@ async function login(f: Fixture, username: string, password: string) {
   if (!nonce || !cookie) {
     throw new Error("missing login nonce");
   }
-  const response = await fetch(`${f.origin}/admin/login`, {
+  const response = await fetch(`${f.origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { cookie, "content-type": "application/x-www-form-urlencoded" },

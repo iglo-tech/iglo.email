@@ -101,7 +101,7 @@ export function createPasswordReset(deps: ResetDeps) {
         body: systemTemplates.forgotPassword,
         mode: "html",
         data: JSON.stringify({
-          reset_url: `${current.rootUrl}/admin/reset?${query}`,
+          reset_url: `${current.rootUrl}/_/admin/reset?${query}`,
           ...mailBrand(current),
         }),
       },
@@ -127,7 +127,7 @@ export function createPasswordReset(deps: ResetDeps) {
     return form(
       context,
       t.T("users.forgotPassword"),
-      <form method="post" action="/admin/forgot" class="form">
+      <form method="post" action="/_/admin/forgot" class="form">
         <div>
           <p>
             <label for="email">{t.T("globals.fields.email")}</label>
@@ -139,7 +139,7 @@ export function createPasswordReset(deps: ResetDeps) {
             </button>
           </p>
           <p class="small">
-            <a href="/admin/login">← {t.T("globals.buttons.login")}</a>
+            <a href="/_/admin/login">← {t.T("globals.buttons.login")}</a>
           </p>
         </div>
       </form>,
@@ -165,7 +165,7 @@ export function createPasswordReset(deps: ResetDeps) {
     return form(
       context,
       t.T("users.resetPassword"),
-      <form method="post" action={`/admin/reset?${query}`} class="form">
+      <form method="post" action={`/_/admin/reset?${query}`} class="form">
         <div>
           <p>
             <label for="password">{t.T("globals.fields.newPassword")}</label>
@@ -220,15 +220,14 @@ export function createPasswordReset(deps: ResetDeps) {
       return invalidLink(context);
     }
     if ("token" in session) {
-      const params = new URLSearchParams({ token: session.token, next: "/admin" });
+      const params = new URLSearchParams({ token: session.token, next: "/_/admin" });
       return new Response(null, {
         status: 302,
-        headers: { Location: `/admin/login/twofa?${params}`, ...pageHeaders },
+        headers: { Location: `/_/admin/login/twofa?${params}`, ...pageHeaders },
       });
     }
-    auth.replaceSession(context.request);
-    const headers = new Headers({ Location: "/admin", ...pageHeaders });
-    for (const value of auth.sessionCookies(session.id, session.csrf, session.duration)) {
+    const headers = new Headers({ Location: "/_/admin", ...pageHeaders });
+    for (const value of auth.loginCookies(context.request, session)) {
       headers.append("Set-Cookie", value);
     }
     return new Response(null, { status: 302, headers });

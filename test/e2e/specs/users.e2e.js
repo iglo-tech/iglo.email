@@ -17,9 +17,9 @@ import {
   signIn,
 } from "../helpers.js";
 
-const USERS = "/admin/users";
-const USER_ROLES = "/admin/users/roles";
-const LIST_ROLES = "/admin/users/roles/lists";
+const USERS = "/_/admin/users";
+const USER_ROLES = "/_/admin/users/roles";
+const LIST_ROLES = "/_/admin/users/roles/lists";
 
 function roleRow(page, name) {
   const rows = page.getByTestId("role-row");
@@ -45,7 +45,7 @@ async function gotoUserEdit(page, name) {
   await page.goto(`${USERS}/${id}`);
 }
 
-async function signedIn(page, username, password, next = "/admin/lists") {
+async function signedIn(page, username, password, next = "/_/admin/lists") {
   const context = await page.context().browser().newContext({ baseURL: ORIGIN });
   const other = await context.newPage();
   await other.setExtraHTTPHeaders({
@@ -145,7 +145,7 @@ test.describe("Users, roles & login", () => {
   });
 
   test("adds list roles", async ({ page }) => {
-    await page.goto("/admin/lists");
+    await page.goto("/_/admin/lists");
     for (const name of [unique("role list"), unique("role list")]) {
       const made = await api(page, "/api/lists", "POST", {
         name,
@@ -248,7 +248,7 @@ test.describe("Users, roles & login", () => {
       await page.locator("select[name=user_role]").selectOption({ label: c.userRole });
       await page.locator("select[name=list_role]").selectOption({ label: c.listRole });
       await Promise.all([
-        page.waitForURL((url) => url.pathname.endsWith("/admin/users")),
+        page.waitForURL((url) => url.pathname.endsWith("/_/admin/users")),
         page.getByTestId("btn-save").click(),
       ]);
     }
@@ -259,7 +259,7 @@ test.describe("Users, roles & login", () => {
     // roles match (usernames and role names overlap, so match on the username link).
     const found = await userRow(page).evaluateAll((els) =>
       els.map((el) => ({
-        username: el.querySelector('.avatar-label > a[href*="/admin/users/"]').textContent.trim(),
+        username: el.querySelector('.avatar-label > a[href*="/_/admin/users/"]').textContent.trim(),
         userRole: el.querySelector('a[href*="user_role_id"]')?.textContent.trim(),
         listRole: el.querySelector('a[href*="list_role_id"]')?.textContent.trim(),
       })),
@@ -446,7 +446,7 @@ test.describe("Your own account", () => {
       USER_ROLES,
       `${USER_ROLES}/new`,
       LIST_ROLES,
-      "/admin/settings",
+      "/_/admin/settings",
     ]) {
       expect((await other.goto(path)).status(), path).toBe(403);
     }
@@ -473,7 +473,7 @@ test.describe("API users", () => {
     });
     expect(check.status).toBe(200);
     await page.getByRole("button", { name: "Close" }).click();
-    await page.waitForURL("**/admin/users");
+    await page.waitForURL("**/_/admin/users");
     await gotoUserEdit(page, name);
     await expect(page.locator("input[name=username]")).toHaveValue(name);
     expect(await page.content()).not.toContain(value);
@@ -524,7 +524,7 @@ test.describe("Profile", () => {
   test("edits name, email and password, and ends the other sessions", async ({ page }) => {
     await page.goto(USERS);
     const user = await createUser(page, ["lists:get_all"]);
-    const profile = "/admin/user/profile";
+    const profile = "/_/admin/user/profile";
     const here = await signedIn(page, user.username, PASSWORD, profile);
     const elsewhere = await signedIn(page, user.username, PASSWORD, profile);
 
@@ -547,7 +547,7 @@ test.describe("Profile", () => {
     await here.reload();
     await expect(here.locator("input[name=name]")).toHaveValue("New name");
     await elsewhere.reload();
-    await expect(elsewhere).toHaveURL(/\/admin\/login/);
+    await expect(elsewhere).toHaveURL(/\/_\/admin\/login/);
     await here.context().close();
     await elsewhere.context().close();
 

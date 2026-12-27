@@ -1682,7 +1682,7 @@ export async function runPublicContract(target: {
           body: "{}",
         });
       const login = (client: string) =>
-        visit("/admin/login", {
+        visit("/_/admin/login", {
           method: "POST",
           headers: {
             "content-type": "application/x-www-form-urlencoded",

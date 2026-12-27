@@ -35,11 +35,12 @@ export interface AdminSite {
   readonly trustedUrls: ReadonlyArray<string>;
   /** security.captcha: the active provider and the hCaptcha site key, for the forms snippet. */
   readonly captcha: { readonly provider: "" | "altcha" | "hcaptcha"; readonly key: string };
-  /** appearance.admin.*: what /admin/custom.css and /admin/custom.js answer. */
+  /** appearance.admin.*: what /_/admin/custom.css and /_/admin/custom.js answer. */
   readonly customCss: string;
   readonly customJs: string;
   /** D188: the instance's sources module is on: the Settings page shows the source tab. */
   readonly sourcesEnabled?: boolean;
+  readonly inboxEnabled?: boolean;
   /** The instance host's root URL, for the Settings page's link to the instance settings (B139). */
   readonly instanceUrl?: string;
   /** This project's slug and every served project, for the admin's switcher (B143a, D157). */
@@ -66,10 +67,10 @@ function switcherFor(identity: Identity, site: AdminSite): ProjectSwitcher | und
     name: current?.name ?? switcher.current,
     projects: switcher.projects.map((project) => ({
       name: project.name,
-      href: `${base}/admin/instance/open/${encodeURIComponent(project.slug)}?next=%2Fadmin`,
+      href: `${base}/_/admin/instance/open/${encodeURIComponent(project.slug)}?next=%2F_%2Fadmin`,
       current: project.slug === switcher.current,
     })),
-    instance: `${base}/admin/instance/projects`,
+    instance: `${base}/_/admin/instance/projects`,
   };
 }
 export interface AdminPage {
@@ -106,7 +107,7 @@ export type AdminView = (
 const htmlHeaders = { "Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-store" };
 
 function adminMessage(status: number, title: string, description: string, home: string): Response {
-  const base = "/admin/static";
+  const base = "/_/admin/static";
   const body = render(
     <html>
       <head>
@@ -126,7 +127,7 @@ function adminMessage(status: number, title: string, description: string, home: 
               </header>
               <div>{description}</div>
               <footer class="mt-6">
-                <a class="button" href="/admin">
+                <a class="button" href="/_/admin">
                   ← {home}
                 </a>
               </footer>
@@ -173,7 +174,6 @@ export function createAdminPages(deps: {
   const adminPage =
     (view: AdminView, ...permissions: Array<string>): Handler =>
     async (context) => {
-      const started = performance.now();
       let identity: Identity;
       try {
         identity = auth.authorize(context);
@@ -184,7 +184,7 @@ export function createAdminPages(deps: {
         const next = new URLSearchParams({ next: context.url.pathname + context.url.search });
         return new Response(null, {
           status: 307,
-          headers: { Location: `/admin/login?${next}`, "Cache-Control": "no-store" },
+          headers: { Location: `/_/admin/login?${next}`, "Cache-Control": "no-store" },
         });
       }
       context.identity = identity;
@@ -224,7 +224,7 @@ export function createAdminPages(deps: {
           ...(page.script ? { script: page.script } : {}),
           ...(page.bare ? { bare: true } : {}),
           ...(hold ? { hold: hold.reason } : {}),
-          duration: `${Math.round(performance.now() - started)}ms`,
+          showInbox: !!switcher && current.inboxEnabled === true,
           children: page.body,
         });
         return new Response(html, {

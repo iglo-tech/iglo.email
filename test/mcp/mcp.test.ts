@@ -970,7 +970,7 @@ describe("B34 MCP endpoint tests", () => {
   // 8. Cookie session authentication: write tool succeeds with cookie + CSRF token, and fails without/invalid CSRF token
   test("8. Cookie session authentication: write tool succeeds with cookie + CSRF token, and fails without/invalid CSRF token", async () => {
     // 1. Log in through real login flow
-    const loginPage = await fetch(`${production.origin}/admin/login`);
+    const loginPage = await fetch(`${production.origin}/_/admin/login`);
     const loginHtml = await loginPage.text();
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(loginHtml)![1]!;
     const nonceCookie = loginPage.headers
@@ -978,7 +978,7 @@ describe("B34 MCP endpoint tests", () => {
       .find((v) => v.startsWith("nonce="))!
       .split(";", 1)[0]!;
 
-    const loginRes = await fetch(`${production.origin}/admin/login`, {
+    const loginRes = await fetch(`${production.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: {
@@ -1144,13 +1144,13 @@ describe("B34 MCP endpoint tests", () => {
   }
 
   async function loginCookies() {
-    const loginPage = await fetch(`${production.origin}/admin/login`);
+    const loginPage = await fetch(`${production.origin}/_/admin/login`);
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await loginPage.text())![1]!;
     const nonceCookie = loginPage.headers
       .getSetCookie()
       .find((v) => v.startsWith("nonce="))!
       .split(";", 1)[0]!;
-    const loginRes = await fetch(`${production.origin}/admin/login`, {
+    const loginRes = await fetch(`${production.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },

@@ -95,7 +95,7 @@
 <table width="100%">
     <tr>
         <td width="30%"><strong>{{ "globals.terms.campaign" | t }}</strong></td>
-        <td><a href="{{ root_url }}/admin/campaigns/{{ id }}">{{ name }}</a></td>
+        <td><a href="{{ root_url }}/_/admin/campaigns/{{ id }}">{{ name }}</a></td>
     </tr>
     <tr>
         <td width="30%"><strong>{{ "globals.fields.status" | t }}</strong></td>

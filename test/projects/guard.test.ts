@@ -284,7 +284,7 @@ async function guarded(options: { setting: number; quota: Quota; credentials?: b
     check: () => instanceCall(port, HOST, operator, "POST", "/api/instance/settings/ses/check", {}),
     /** The instance Settings page as the admin gets it. */
     settingsPage: async () =>
-      (await instanceCall(port, HOST, operator, "GET", "/admin/instance/settings")).text(),
+      (await instanceCall(port, HOST, operator, "GET", "/_/admin/instance/settings")).text(),
   };
 }
 type Guarded = Awaited<ReturnType<typeof guarded>>;

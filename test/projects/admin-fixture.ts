@@ -34,10 +34,10 @@ export async function instanceLogin(
   options: { next?: string; secret?: string; peer?: string } = {},
 ): Promise<{ response: Response; session?: InstanceSession; body: string }> {
   const forwarded: Record<string, string> = options.peer ? { "x-forwarded-for": options.peer } : {};
-  const page = await request(port, host, "/admin/instance/login", { headers: forwarded });
+  const page = await request(port, host, "/_/admin/instance/login", { headers: forwarded });
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
   const nonceCookie = `instance_nonce=${setCookies(page).get("instance_nonce") ?? ""}`;
-  let response = await request(port, host, "/admin/instance/login", {
+  let response = await request(port, host, "/_/admin/instance/login", {
     method: "POST",
     headers: {
       ...forwarded,
@@ -52,7 +52,7 @@ export async function instanceLogin(
     }).toString(),
   });
   const location = response.headers.get("location") ?? "";
-  if (response.status === 302 && location.startsWith("/admin/instance/login/twofa?")) {
+  if (response.status === 302 && location.startsWith("/_/admin/instance/login/twofa?")) {
     const step = await request(port, host, location, { headers: forwarded });
     const html = await step.text();
     const stepNonce = /name="nonce" value="([^"]+)"/.exec(html)?.[1] ?? "";
@@ -61,7 +61,7 @@ export async function instanceLogin(
     if (!options.secret) {
       return { response, body: html };
     }
-    response = await request(port, host, "/admin/instance/login/twofa", {
+    response = await request(port, host, "/_/admin/instance/login/twofa", {
       method: "POST",
       headers: {
         ...forwarded,
@@ -112,12 +112,12 @@ export async function handoff(
   instanceHost: string,
   session: InstanceSession,
   slug: string,
-  next = "/admin",
+  next = "/_/admin",
 ) {
   const open = await request(
     port,
     instanceHost,
-    `/admin/instance/open/${slug}?${new URLSearchParams({ next })}`,
+    `/_/admin/instance/open/${slug}?${new URLSearchParams({ next })}`,
     { headers: { cookie: session.cookie } },
   );
   const target = new URL(open.headers.get("location") ?? "http://invalid/");

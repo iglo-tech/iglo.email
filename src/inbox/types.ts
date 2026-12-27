@@ -470,7 +470,7 @@ export interface PushPayload {
   readonly id: string;
   readonly title: string;
   readonly body: string;
-  /** A path on the instance host: `/inbox/<slug>/t/<thread uuid>`. */
+  /** A path on the instance host: `/_/inbox/<slug>/t/<thread uuid>`. */
   readonly url: string;
   /** The message uuid: a repeat replaces the notification. */
   readonly tag: string;

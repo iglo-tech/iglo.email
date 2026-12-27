@@ -144,7 +144,7 @@ function Menu(props: {
         </button>
         {canSend ? <StatusControls t={t} /> : null}
         <hr />
-        <a x-bind:href="'/admin/campaigns/' + c.id" role="menuitem" class="button ghost">
+        <a x-bind:href="'/_/admin/campaigns/' + c.id" role="menuitem" class="button ghost">
           <Icon name="edit-2" /> {t.T("globals.buttons.edit")}
         </a>
         {canManage ? (
@@ -188,12 +188,12 @@ function NameCell({ t }: { t: Translation }) {
         <AvatarLink
           kind="campaign"
           name="c.name"
-          href="'/admin/campaigns/' + c.id"
+          href="'/_/admin/campaigns/' + c.id"
           title="viewTitle(c.name)"
         />
         <div class="avatar-label vstack gap-1">
           <div>
-            <a x-bind:href="'/admin/campaigns/' + c.id" class="unstyled" x-text="c.name"></a>{" "}
+            <a x-bind:href="'/_/admin/campaigns/' + c.id" class="unstyled" x-text="c.name"></a>{" "}
             <template x-if="c.type === 'optin'">
               <a
                 x-bind:href="filterLink('type', 'optin')"
@@ -205,7 +205,7 @@ function NameCell({ t }: { t: Translation }) {
               </a>
             </template>
             <div class="subject text-8 text-light">
-              <a x-bind:href="'/admin/campaigns/' + c.id" class="unstyled" x-text="c.subject"></a>
+              <a x-bind:href="'/_/admin/campaigns/' + c.id" class="unstyled" x-text="c.subject"></a>
             </div>
           </div>
           <template x-if="c.tags.length">
@@ -227,12 +227,12 @@ function NameCell({ t }: { t: Translation }) {
                   <AvatarLink
                     kind="list"
                     name="l.name"
-                    href="'/admin/lists/' + l.id"
+                    href="'/_/admin/lists/' + l.id"
                     title="viewTitle(l.name)"
                   />
                   <a
                     class="unstyled text-light avatar-label"
-                    x-bind:href="'/admin/subscribers/lists/' + l.id"
+                    x-bind:href="'/_/admin/subscribers/lists/' + l.id"
                     x-bind:title="filterTitle(l.name)"
                     x-text="l.name"
                   ></a>
@@ -253,7 +253,7 @@ function NameCell({ t }: { t: Translation }) {
                       <a
                         role="menuitem"
                         class="button ghost"
-                        x-bind:href="'/admin/subscribers/lists/' + l.id"
+                        x-bind:href="'/_/admin/subscribers/lists/' + l.id"
                         x-bind:title="filterTitle(l.name)"
                       >
                         <span class="avatar-label text-light" x-text="l.name"></span>
@@ -290,7 +290,7 @@ function StatsCells({ t }: { t: Translation }) {
             </span>
           </div>
           <div>
-            <a class="unstyled" x-bind:href="'/admin/subscribers/bounces?campaign_id=' + c.id">
+            <a class="unstyled" x-bind:href="'/_/admin/subscribers/bounces?campaign_id=' + c.id">
               <span x-text="formatNumber(c.bounces)"></span>{" "}
               <span class="text-8 text-light">{lower("globals.terms.bounces")}</span>
             </a>
@@ -481,7 +481,7 @@ function TimestampHeading(props: {
 export const campaignsView: AdminView = (request) => {
   const { context, can, site } = request;
   const t = context.app.i18n;
-  const base = "/admin/campaigns";
+  const base = "/_/admin/campaigns";
   const params = context.url.searchParams;
   const canManage = can("campaigns:manage", "campaigns:manage_all");
   const canSend = can("campaigns:send");

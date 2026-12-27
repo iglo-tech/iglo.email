@@ -118,7 +118,7 @@ function Gallery({ request, picker }: { request: AdminRequest; picker: boolean }
   const { context, can } = request;
   const t = context.app.i18n;
   const params = context.url.searchParams;
-  const action = `/admin/campaigns/media${picker ? "/fragment" : ""}`;
+  const action = `/_/admin/campaigns/media${picker ? "/fragment" : ""}`;
   const canManage = can("media:manage");
   return (
     <section class="media-files" x-data={`mediaView('${picker ? "picker" : "manage"}')`}>
@@ -194,7 +194,7 @@ export const mediaView: AdminView = (request) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.campaigns")}
-          href={can("campaigns:get", "campaigns:get_all") ? "/admin/campaigns" : null}
+          href={can("campaigns:get", "campaigns:get_all") ? "/_/admin/campaigns" : null}
           current={t.T("globals.terms.media")}
         />
         <Gallery request={request} picker={false} />

@@ -19,7 +19,7 @@ import {
 } from "../helpers.js";
 import { productTimer } from "../watch.js";
 
-const CAMPAIGNS = "/admin/campaigns";
+const CAMPAIGNS = "/_/admin/campaigns";
 const rows = (page) => page.locator("tbody tr[data-campaign-id]");
 const row = (page, name) =>
   rows(page).filter({ has: page.getByRole("link", { name, exact: true }) });
@@ -97,7 +97,7 @@ test("a campaign started from its page sends one mail to each subscriber, and th
   await page.goto(`${CAMPAIGNS}/${c.id}`);
   await button(page, "Start campaign").click();
   await confirm(page);
-  await expect(page).toHaveURL(/\/admin\/campaigns$/);
+  await expect(page).toHaveURL(/\/_\/admin\/campaigns$/);
   await expect.poll(() => status(page, c.id)).toBe("finished");
   expect(await settledMail(emails)).toEqual([1, 1, 1]);
   await page.goto(`${CAMPAIGNS}?query=${c.name}`);
@@ -213,7 +213,7 @@ test("a scheduled campaign sends nothing before its send_at, and then fires by i
   await sendAt.fill(localInput(tomorrow));
   await button(page, "Schedule campaign").click();
   await confirm(page);
-  await expect(page).toHaveURL(/\/admin\/campaigns$/);
+  await expect(page).toHaveURL(/\/_\/admin\/campaigns$/);
   const scheduled = await ok(page, `/api/campaigns/${c.id}`);
   expect(scheduled).toMatchObject({ status: "scheduled" });
   expect(new Date(scheduled.send_at).getTime()).toBe(tomorrow.getTime());

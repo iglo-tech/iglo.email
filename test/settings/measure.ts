@@ -114,7 +114,7 @@ for (let repetition = 1; repetition <= 3; repetition++) {
       });
       let sessionCookie = "";
       const sessionLogin = await measure(10, 2, async () => {
-        const page = await fetch(origin + "/admin/login");
+        const page = await fetch(origin + "/_/admin/login");
         const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1];
         const cookie = page.headers
           .getSetCookie()
@@ -123,7 +123,7 @@ for (let repetition = 1; repetition <= 3; repetition++) {
         if (!nonce || !cookie) {
           throw new Error("Missing synthetic login nonce");
         }
-        const response = await fetch(origin + "/admin/login", {
+        const response = await fetch(origin + "/_/admin/login", {
           method: "POST",
           redirect: "manual",
           headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie },

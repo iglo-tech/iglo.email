@@ -1774,7 +1774,7 @@ export function settingsPage(
         </form>
         <script
           type="module"
-          src={`/admin/static/js/code-editor.js?v=${assetVersion}`}
+          src={`/_/admin/static/js/code-editor.js?v=${assetVersion}`}
           defer
         ></script>
       </>
@@ -1789,7 +1789,7 @@ export const settingsView: AdminView = ({ context, can, site }) => {
     sourcesEnabled: site.sourcesEnabled === true,
   };
   if (site.instanceUrl) {
-    options.instanceSettingsUrl = `${site.instanceUrl.replace(/\/+$/, "")}/admin/instance/settings`;
+    options.instanceSettingsUrl = `${site.instanceUrl.replace(/\/+$/, "")}/_/admin/instance/settings`;
   }
   const page = settingsPage(context.app.i18n, "project", options);
   return { ...page, pageId: "settings.all", translationKeys: [...page.translationKeys] };

@@ -63,7 +63,7 @@ function Chart(props: { id: string; title: string; empty: string }) {
     <div class="col-6">
       <article class="card float">
         <h5 class="title">
-          <a href="/admin/campaigns/analytics" class="unstyled">
+          <a href="/_/admin/campaigns/analytics" class="unstyled">
             {props.title}
           </a>
         </h5>
@@ -165,16 +165,16 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
               icon="list"
               label={term("lists")}
               name="lists"
-              href="/admin/lists"
+              href="/_/admin/lists"
               value="count('lists.total')"
             >
               <StatMeta
-                href="/admin/lists?type=public"
+                href="/_/admin/lists?type=public"
                 value="count('lists.public')"
                 label={term("public")}
               />
               <StatMeta
-                href="/admin/lists?type=private"
+                href="/_/admin/lists?type=private"
                 value="count('lists.private')"
                 label={term("private")}
               />
@@ -183,16 +183,16 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
               icon="at-sign"
               label={term("subscribers")}
               name="subscribers"
-              href="/admin/subscribers"
+              href="/_/admin/subscribers"
               value="count('subscribers.total')"
             >
               <StatMeta
-                href="/admin/subscribers?subscription_status=none"
+                href="/_/admin/subscribers?subscription_status=none"
                 value="count('subscribers.orphans')"
                 label={t.T("dashboard.orphanSubs")}
               />
               <StatMeta
-                href="/admin/subscribers?status=blocklisted"
+                href="/_/admin/subscribers?status=blocklisted"
                 value="count('subscribers.blocklisted')"
                 label={term("blocklisted")}
               />
@@ -201,16 +201,16 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
               icon="send"
               label={term("campaigns")}
               name="campaigns"
-              href="/admin/campaigns"
+              href="/_/admin/campaigns"
               value="count('campaigns.total')"
             >
               <StatMeta
-                href="/admin/campaigns?status=scheduled"
+                href="/_/admin/campaigns?status=scheduled"
                 value="count('campaigns.by_status.scheduled')"
                 label={term("scheduled")}
               />
               <StatMeta
-                href="/admin/campaigns?status=finished"
+                href="/_/admin/campaigns?status=finished"
                 value="count('campaigns.by_status.finished')"
                 label={term("finished")}
               />
@@ -223,7 +223,7 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
             >
               {can("sends:get") ? (
                 <StatMeta
-                  href="/admin/sends?status=sent"
+                  href="/_/admin/sends?status=sent"
                   value="sendsSent"
                   label={t.T("dashboard.sendsSent")}
                 />
@@ -260,7 +260,7 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
                             >
                               <a
                                 class="unstyled avatar-icon avatar-campaign"
-                                x-bind:href="'/admin/campaigns/' + c.id"
+                                x-bind:href="'/_/admin/campaigns/' + c.id"
                                 x-bind:title="viewTitle(c)"
                                 x-bind:aria-label="viewTitle(c)"
                               >
@@ -273,7 +273,7 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
                               <div class="avatar-label">
                                 <a
                                   class="unstyled"
-                                  x-bind:href="'/admin/campaigns/' + c.id"
+                                  x-bind:href="'/_/admin/campaigns/' + c.id"
                                   x-text="c.name"
                                 ></a>
                               </div>
@@ -281,7 +281,7 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
                           </td>
                           <td width="20%">
                             <a
-                              x-bind:href="'/admin/campaigns?status=' + c.status"
+                              x-bind:href="'/_/admin/campaigns?status=' + c.status"
                               x-bind:title="filterTitle(c)"
                             >
                               <span class="badge enum" x-bind:class="'status-' + c.status">

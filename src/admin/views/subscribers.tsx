@@ -51,7 +51,7 @@ function RowLists() {
         <div class="avatar xsmall">
           <a
             class="unstyled avatar-icon avatar-list"
-            x-bind:href="'/admin/lists/' + l.id"
+            x-bind:href="'/_/admin/lists/' + l.id"
             x-bind:title="listTitle(l)"
             x-bind:aria-label="listTitle(l)"
           >
@@ -72,7 +72,7 @@ function RowLists() {
           </a>
           <a
             class="unstyled text-light avatar-label"
-            x-bind:href="'/admin/subscribers/lists/' + l.id"
+            x-bind:href="'/_/admin/subscribers/lists/' + l.id"
             x-bind:title="filterTitle(l.name)"
             x-text="l.name"
           ></a>
@@ -80,7 +80,7 @@ function RowLists() {
       </template>
       <template x-if="s.lists.length > 3">
         <a
-          x-bind:href="'/admin/subscribers/' + s.id + '/lists'"
+          x-bind:href="'/_/admin/subscribers/' + s.id + '/lists'"
           x-bind:title="listNames(s.lists.slice(3))"
           x-text="moreLists(s)"
         ></a>
@@ -104,7 +104,7 @@ function RowMenu({ t, manage, bounces }: { t: Translation; manage: boolean; boun
       <menu popover="" x-bind:id="'sub-actions-' + s.id">
         {manage ? (
           <a
-            x-bind:href="'/admin/subscribers/' + s.id + '/edit'"
+            x-bind:href="'/_/admin/subscribers/' + s.id + '/edit'"
             role="menuitem"
             class="button ghost"
             data-testid="btn-edit"
@@ -114,18 +114,18 @@ function RowMenu({ t, manage, bounces }: { t: Translation; manage: boolean; boun
         ) : null}
         <hr />
         <a
-          x-bind:href="'/admin/subscribers/' + s.id + '/lists'"
+          x-bind:href="'/_/admin/subscribers/' + s.id + '/lists'"
           role="menuitem"
           class="button ghost"
         >
           <Icon name="list" /> {t.Tc("globals.terms.lists", 2)}
         </a>
-        <a x-bind:href="'/admin/subscribers/' + s.id" role="menuitem" class="button ghost">
+        <a x-bind:href="'/_/admin/subscribers/' + s.id" role="menuitem" class="button ghost">
           <Icon name="activity" /> {t.T("globals.terms.activity")}
         </a>
         {bounces ? (
           <a
-            x-bind:href="'/admin/subscribers/' + s.id + '/bounces'"
+            x-bind:href="'/_/admin/subscribers/' + s.id + '/bounces'"
             role="menuitem"
             class="button ghost"
           >
@@ -175,11 +175,11 @@ function Row({ t, manage, bounces }: { t: Translation; manage: boolean; bounces:
           <AvatarLink
             kind="subscriber"
             name="s.name || s.email"
-            href="'/admin/subscribers/' + s.id"
+            href="'/_/admin/subscribers/' + s.id"
             title="viewTitle(s.name || s.email)"
           />
           <div class="avatar-label">
-            <a class="unstyled" x-bind:href="'/admin/subscribers/' + s.id" x-text="s.email"></a>
+            <a class="unstyled" x-bind:href="'/_/admin/subscribers/' + s.id" x-text="s.email"></a>
             <template x-if="s.status !== 'enabled'">
               <a
                 x-bind:href="statusFilter(s)"
@@ -198,7 +198,7 @@ function Row({ t, manage, bounces }: { t: Translation; manage: boolean; bounces:
         </div>
       </td>
       <td class="name" data-label={t.T("globals.fields.name")}>
-        <a class="unstyled" x-bind:href="'/admin/subscribers/' + s.id" x-text="s.name"></a>
+        <a class="unstyled" x-bind:href="'/_/admin/subscribers/' + s.id" x-text="s.name"></a>
       </td>
       <td data-label={t.T("globals.fields.createdAt")} x-text="niceDate(s.created_at)"></td>
       <td data-label={t.T("globals.fields.updatedAt")} x-text="niceDate(s.updated_at)"></td>
@@ -360,7 +360,7 @@ export const subscribersView: AdminView = ({ context, can, listScope }) => {
       throw new HttpError(403, t.Ts("globals.messages.permissionDenied", "name", "lists"));
     }
   }
-  const base = listID === null ? "/admin/subscribers" : `/admin/subscribers/lists/${listID}`;
+  const base = listID === null ? "/_/admin/subscribers" : `/_/admin/subscribers/lists/${listID}`;
   const subStatus = params.get("subscription_status") ?? "";
   const status = params.get("status") ?? "";
   const pageNumber = Number(params.get("page") ?? 1);
@@ -385,10 +385,10 @@ export const subscribersView: AdminView = ({ context, can, listScope }) => {
             {listID !== null ? (
               <FilterBadge
                 t={t}
-                url="/admin/subscribers"
+                url="/_/admin/subscribers"
                 class="badge-avatar"
                 label={
-                  <a href={`/admin/lists/${listID}`} class="unstyled">
+                  <a href={`/_/admin/lists/${listID}`} class="unstyled">
                     <span
                       class="avatar xsmall"
                       x-bind:class="{ disabled: currentList && currentList.archived }"
@@ -437,7 +437,7 @@ export const subscribersView: AdminView = ({ context, can, listScope }) => {
             <SearchForm base={base} params={params} t={t} />
             {manage ? (
               <a
-                href="/admin/subscribers/new"
+                href="/_/admin/subscribers/new"
                 class="button"
                 data-variant="primary"
                 data-testid="btn-new"

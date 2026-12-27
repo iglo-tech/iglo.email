@@ -81,6 +81,7 @@ export function PublicShell({
   if (!/^[a-f0-9]{10}$/.test(assetVersion)) {
     throw new TypeError("Invalid asset version");
   }
+  const staticRoot = customAssets ? "/public/static" : "/_/admin/static/auth";
   const siteName = site.siteName;
   // The brand values are validated when saved (D127), so they go into the style attribute as they are.
   const accent = site.accent || defaultAccent;
@@ -122,11 +123,7 @@ export function PublicShell({
           />
         ) : null}
         {fontUrl ? <link rel="stylesheet" href={fontUrl} /> : null}
-        <link
-          href={`/public/static/style.css?v=${assetVersion}`}
-          rel="stylesheet"
-          type="text/css"
-        />
+        <link href={`${staticRoot}/style.css?v=${assetVersion}`} rel="stylesheet" type="text/css" />
         {customAssets ? (
           <>
             <link href={`/public/custom.css?v=${assetVersion}`} rel="stylesheet" type="text/css" />
@@ -136,7 +133,7 @@ export function PublicShell({
         {customAssets && site.faviconUrl ? (
           <link rel="icon" href={site.faviconUrl} type="image/x-icon" />
         ) : (
-          <link href={`/public/static/favicon.png?v=${assetVersion}`} rel="icon" type="image/png" />
+          <link href={`${staticRoot}/favicon.png?v=${assetVersion}`} rel="icon" type="image/png" />
         )}
       </head>
       <body>

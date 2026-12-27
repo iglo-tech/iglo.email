@@ -28,7 +28,7 @@ export async function runExternalContract(target: {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   try {
-    const goNotice = await fetch(`${target.baseUrl}/admin/static/licenses/go-1.27.2-BSD.txt`);
+    const goNotice = await fetch(`${target.baseUrl}/_/admin/static/licenses/go-1.27.2-BSD.txt`);
     const notice = await goNotice.text();
     check(
       goNotice.status === 200 &&

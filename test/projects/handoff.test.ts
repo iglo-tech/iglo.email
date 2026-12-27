@@ -48,7 +48,7 @@ afterAll(async () => {
 });
 
 async function mint(): Promise<URL> {
-  const open = await request(port, "127.0.0.1", "/admin/instance/open/a?next=/admin/lists", {
+  const open = await request(port, "127.0.0.1", "/_/admin/instance/open/a?next=/_/admin/lists", {
     headers: { cookie: session.cookie },
   });
   expect(open.status).toBe(303);
@@ -60,7 +60,7 @@ test("a token redeemed within 60 s signs in; one redeemed after 60 s is 403 with
   clock.advance(59_000);
   const inTime = await request(port, "a.example.test", fresh.pathname + fresh.search);
   expect(inTime.status).toBe(303);
-  expect(inTime.headers.get("location")).toBe("/admin/lists");
+  expect(inTime.headers.get("location")).toBe("/_/admin/lists");
 
   const stale = await mint();
   clock.advance(60_000);

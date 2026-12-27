@@ -50,7 +50,8 @@ async function form(
   includeNonce = true,
   next = "/api/profile",
 ): Promise<Login> {
-  const page = await fetch(`${target.baseUrl}/admin/login?${new URLSearchParams({ next })}`, {
+  const loginPath = target.mode === "reference" ? "/admin/login" : "/_/admin/login";
+  const page = await fetch(`${target.baseUrl}${loginPath}?${new URLSearchParams({ next })}`, {
     redirect: "manual",
   });
   const html = await page.text();
@@ -59,7 +60,7 @@ async function form(
   if (page.status !== 200 || !nonce || !nonceCookie) {
     throw new Error("FAIL login-form");
   }
-  const response = await fetch(`${target.baseUrl}/admin/login`, {
+  const response = await fetch(`${target.baseUrl}${loginPath}`, {
     method: "POST",
     redirect: "manual",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: nonceCookie },

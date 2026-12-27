@@ -7,7 +7,7 @@ import { api, confirm, openMenu, test, unique, signIn } from "../helpers.js";
 const removeFilter = (page, text) =>
   page.locator(".filter-tag").filter({ hasText: text }).getByTestId("btn-remove-filter").click();
 
-const LISTS = "/admin/lists";
+const LISTS = "/_/admin/lists";
 
 function listRow(page, name) {
   const rows = page.getByTestId("list-row");
@@ -115,7 +115,7 @@ test.describe("Lists", () => {
     await openMenu(row);
     await expect(row.getByTestId("btn-campaign")).toHaveAttribute(
       "href",
-      /\/admin\/campaigns\/new\?list_id=\d+$/,
+      /\/_\/admin\/campaigns\/new\?list_id=\d+$/,
     );
   });
 
@@ -126,7 +126,7 @@ test.describe("Lists", () => {
     await row.getByTestId("btn-send-optin-campaign").click();
     await confirm(page);
 
-    await page.waitForURL(/\/admin\/campaigns\/\d+/);
+    await page.waitForURL(/\/_\/admin\/campaigns\/\d+/);
     expect(page.url()).toContain("#tab=content");
   });
 
@@ -140,7 +140,7 @@ test.describe("Lists", () => {
       await page.goto(here);
       await listRow(page, c.list).locator(".subscriber-total").click();
 
-      await expect(page).toHaveURL(/\/admin\/subscribers\/lists\/\d+/);
+      await expect(page).toHaveURL(/\/_\/admin\/subscribers\/lists\/\d+/);
       await expect(page.getByTestId("sub-row")).toHaveCount(1);
       await expect(page.locator("td.email")).toContainText(c.email);
     }
@@ -225,7 +225,7 @@ test.describe("Lists: filters and sorting", () => {
       await page.goto(LISTS);
       await page.getByTestId("btn-new").click();
 
-      await expect(page).toHaveURL(/\/admin\/lists\/new$/);
+      await expect(page).toHaveURL(/\/_\/admin\/lists\/new$/);
       const form = page.locator("section.lists form");
       await fillListForm(form, {
         name: name(c.type, c.optin, n),
@@ -237,7 +237,7 @@ test.describe("Lists: filters and sorting", () => {
       await form.locator('input[name="tags"]').fill(`tag${n}${run}`);
       await form.locator('input[name="tags"]').press("Enter");
       await withListAPI(page, "POST", () => form.getByTestId("btn-save").click());
-      await expect(page).toHaveURL(/\/admin\/lists\/\d+$/);
+      await expect(page).toHaveURL(/\/_\/admin\/lists\/\d+$/);
       await expect(
         page.getByRole("heading", { name: name(c.type, c.optin, n), exact: true }),
       ).toBeVisible();

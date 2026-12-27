@@ -177,16 +177,16 @@ async function unsubscribeInBrowser(page, url, { blocklist = false } = {}) {
 // Signs in on an origin other than the page's base URL, through the login form's own requests.
 async function signInAt(page, origin, client) {
   const headers = { "X-Forwarded-For": client };
-  const form = await page.request.get(`${origin}/admin/login?next=%2Fadmin`, { headers });
+  const form = await page.request.get(`${origin}/_/admin/login?next=%2F_%2Fadmin`, { headers });
   const nonce = /name="nonce" value="([^"]+)"/.exec(await form.text())?.[1];
   expect(nonce, "the login page carries a nonce").toBeTruthy();
-  const posted = await page.request.post(`${origin}/admin/login`, {
+  const posted = await page.request.post(`${origin}/_/admin/login`, {
     headers,
-    form: { username: ADMIN.user, password: ADMIN.password, next: "/admin", nonce },
+    form: { username: ADMIN.user, password: ADMIN.password, next: "/_/admin", nonce },
     maxRedirects: 0,
   });
   expect(posted.status(), "the login form redirects to the admin").toBe(302);
-  await page.goto(`${origin}/admin`);
+  await page.goto(`${origin}/_/admin`);
 }
 
 // Changes to the settings page's General tab, saved. The save answers with a toast.
@@ -241,7 +241,7 @@ test("the admin notification list refuses a bad entry on save, and saves a list 
   const second = address("ops");
   // The form saves this setting, not `change`, so record what the server had for `afterEach`.
   remember(await ok(page, "/api/settings"), "app.notify_emails");
-  await page.goto("/admin/settings");
+  await page.goto("/_/admin/settings");
   await page.getByRole("tab", { name: "General", exact: true }).click();
   const field = page.locator('input[name="app.notify_emails"]');
 
@@ -439,7 +439,7 @@ test("a restored snapshot sends nothing until an operator releases it", async ({
     expect(released.stdout).toContain("Hold released");
     await restored.start();
 
-    await held.goto(`${restored.origin}/admin`);
+    await held.goto(`${restored.origin}/_/admin`);
     await expect(held.getByTestId("restore-hold")).toHaveCount(0);
 
     // A campaign started now sends to the reader who stayed, and not to the one who left.

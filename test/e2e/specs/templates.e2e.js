@@ -4,7 +4,7 @@
 import { expect } from "@playwright/test";
 import { api, confirm, openMenu, test, unique, signIn } from "../helpers.js";
 
-const TEMPLATES = "/admin/templates";
+const TEMPLATES = "/_/admin/templates";
 const DEFAULT = "Default campaign template";
 const TX = "Sample transactional template";
 

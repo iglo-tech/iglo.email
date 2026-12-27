@@ -13,51 +13,51 @@ import { startUserFixture } from "@/test/users/fixture";
 import { asBody } from "@/test/read-body";
 
 const screens = [
-  "/admin",
-  "/admin/user/profile",
-  "/admin/lists",
-  "/admin/lists/new",
-  "/admin/lists/1",
-  "/admin/lists/1/edit",
-  "/admin/lists/analytics",
-  "/admin/lists/forms",
-  "/admin/subscribers",
-  "/admin/subscribers/new",
-  "/admin/subscribers/lists/1",
-  "/admin/subscribers/1",
-  "/admin/subscribers/1/edit",
-  "/admin/subscribers/1/lists",
-  "/admin/subscribers/1/bounces",
-  "/admin/subscribers/1/events",
-  "/admin/subscribers/1/enrollments",
-  "/admin/subscribers/1/sends",
-  "/admin/subscribers/import",
-  "/admin/subscribers/bounces",
-  "/admin/campaigns",
-  "/admin/campaigns/new",
-  "/admin/campaigns/1",
-  "/admin/campaigns/media",
-  "/admin/campaigns/media/fragment",
-  "/admin/campaigns/analytics",
-  "/admin/templates",
-  "/admin/templates/new",
-  "/admin/templates/1",
-  "/admin/sequences",
-  "/admin/sequences/new",
-  "/admin/sequences/enrollments",
-  "/admin/sequences/enrollments/1",
-  "/admin/sequences/1",
-  "/admin/users",
-  "/admin/users/new",
-  "/admin/users/roles",
-  "/admin/users/roles/new",
-  "/admin/users/roles/lists",
-  "/admin/users/roles/lists/new",
-  "/admin/users/roles/1",
-  "/admin/users/1",
-  "/admin/settings",
-  "/admin/settings/logs",
-  "/admin/settings/maintenance",
+  "/_/admin",
+  "/_/admin/user/profile",
+  "/_/admin/lists",
+  "/_/admin/lists/new",
+  "/_/admin/lists/1",
+  "/_/admin/lists/1/edit",
+  "/_/admin/lists/analytics",
+  "/_/admin/lists/forms",
+  "/_/admin/subscribers",
+  "/_/admin/subscribers/new",
+  "/_/admin/subscribers/lists/1",
+  "/_/admin/subscribers/1",
+  "/_/admin/subscribers/1/edit",
+  "/_/admin/subscribers/1/lists",
+  "/_/admin/subscribers/1/bounces",
+  "/_/admin/subscribers/1/events",
+  "/_/admin/subscribers/1/enrollments",
+  "/_/admin/subscribers/1/sends",
+  "/_/admin/subscribers/import",
+  "/_/admin/subscribers/bounces",
+  "/_/admin/campaigns",
+  "/_/admin/campaigns/new",
+  "/_/admin/campaigns/1",
+  "/_/admin/campaigns/media",
+  "/_/admin/campaigns/media/fragment",
+  "/_/admin/campaigns/analytics",
+  "/_/admin/templates",
+  "/_/admin/templates/new",
+  "/_/admin/templates/1",
+  "/_/admin/sequences",
+  "/_/admin/sequences/new",
+  "/_/admin/sequences/enrollments",
+  "/_/admin/sequences/enrollments/1",
+  "/_/admin/sequences/1",
+  "/_/admin/users",
+  "/_/admin/users/new",
+  "/_/admin/users/roles",
+  "/_/admin/users/roles/new",
+  "/_/admin/users/roles/lists",
+  "/_/admin/users/roles/lists/new",
+  "/_/admin/users/roles/1",
+  "/_/admin/users/1",
+  "/_/admin/settings",
+  "/_/admin/settings/logs",
+  "/_/admin/settings/maintenance",
 ];
 
 const policy = (images: string) =>
@@ -81,7 +81,7 @@ let strict = "";
 beforeAll(async () => {
   f = await startUserFixture();
   cookie = (await login(f, admin.user, admin.password)).cookie;
-  strict = (await get(f, "/admin/lists", cookie)).headers.get("content-security-policy") ?? "";
+  strict = (await get(f, "/_/admin/lists", cookie)).headers.get("content-security-policy") ?? "";
 });
 /** D201: an authentication page's policy is the same, except that no frame may hold it. */
 const signIn = () => strict.replace("frame-ancestors 'self'", "frame-ancestors 'none'");
@@ -127,11 +127,11 @@ test("every screen carries it, and loads no inline script", async () => {
 
 test("pages outside the session check and error pages carry it", async () => {
   for (const [path, status, session, expected] of [
-    ["/admin/login", 200, "", signIn()],
-    ["/admin/forgot", 200, "", signIn()],
-    ["/admin/reset?token=missing", 400, "", signIn()],
-    ["/admin/no-such-page", 404, cookie, strict],
-    ["/admin/lists/not-a-number", 400, cookie, strict],
+    ["/_/admin/login", 200, "", signIn()],
+    ["/_/admin/forgot", 200, "", signIn()],
+    ["/_/admin/reset?token=missing", 400, "", signIn()],
+    ["/_/admin/no-such-page", 404, cookie, strict],
+    ["/_/admin/lists/not-a-number", 400, cookie, strict],
   ] as const) {
     const response = await get(f, path, session);
     expect([path, response.status]).toEqual([path, status]);
@@ -146,28 +146,28 @@ test("remote images are allowed on the one screen that asks, for that response o
       redirect: "manual",
       headers: { cookie, "sec-fetch-site": "same-origin" },
     });
-  const asked = await own("/admin/campaigns/1?remote_images=1");
+  const asked = await own("/_/admin/campaigns/1?remote_images=1");
   const header = asked.headers.get("content-security-policy") ?? "";
   expect(/img-src ([^;]+)/.exec(header)?.[1]).toEndWith(" http: https:");
   expect(header).not.toContain("unsafe-eval");
   expect(await asked.text()).toContain('"remote_images":true');
   // A crafted link from another site, a typed address or a client that sends no origin hint.
   for (const site of ["cross-site", "same-site", "none"]) {
-    const crafted = await fetch(`${f.origin}/admin/campaigns/1?remote_images=1`, {
+    const crafted = await fetch(`${f.origin}/_/admin/campaigns/1?remote_images=1`, {
       headers: { cookie, "sec-fetch-site": site },
     });
     expect(crafted.headers.get("content-security-policy")).toBe(strict);
     expect(await crafted.text()).toContain('"remote_images":false');
   }
   // No header at all: a plain-HTTP admin reached by a network address, where browsers send none.
-  const bare = await get(f, "/admin/campaigns/1?remote_images=1", cookie);
+  const bare = await get(f, "/_/admin/campaigns/1?remote_images=1", cookie);
   expect(/img-src ([^;]+)/.exec(bare.headers.get("content-security-policy") ?? "")?.[1]).toEndWith(
     " http: https:",
   );
   expect(await bare.text()).toContain('"remote_images":true');
-  const other = await own("/admin/lists?remote_images=1");
+  const other = await own("/_/admin/lists?remote_images=1");
   expect(other.headers.get("content-security-policy")).toBe(strict);
-  const plain = await get(f, "/admin/campaigns/1", cookie);
+  const plain = await get(f, "/_/admin/campaigns/1", cookie);
   expect(plain.headers.get("content-security-policy")).toBe(strict);
   expect(await plain.text()).toContain('"remote_images":false');
 });
@@ -176,12 +176,12 @@ test("every kind of response has nosniff", async () => {
   const session = { cookie };
   for (const [path, headers] of [
     ["/", {}],
-    ["/admin/login", {}],
-    ["/admin/lists", session],
-    ["/admin/no-such-page", session],
-    ["/admin/custom.js", session],
-    ["/admin/static/js/main.js", {}],
-    ["/admin/static/no-such-asset.js", {}],
+    ["/_/admin/login", {}],
+    ["/_/admin/lists", session],
+    ["/_/admin/no-such-page", session],
+    ["/_/admin/custom.js", session],
+    ["/_/admin/static/js/main.js", {}],
+    ["/_/admin/static/no-such-asset.js", {}],
     ["/api/lists", session],
     ["/api/no-such-route", session],
     ["/api/health", {}],
@@ -193,7 +193,7 @@ test("every kind of response has nosniff", async () => {
 });
 
 test("assets and the session's custom files are not pages", async () => {
-  const script = await get(f, "/admin/custom.js", cookie);
+  const script = await get(f, "/_/admin/custom.js", cookie);
   expect(script.headers.get("content-type")).toStartWith("application/javascript");
   expect(script.headers.has("content-security-policy")).toBe(false);
 });

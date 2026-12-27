@@ -2420,3 +2420,49 @@ section.deliverability {
         white-space: pre-wrap;
     }
 }
+
+@media (min-width: 770px) {
+    .main-bar:has(.app-tabs) {
+        padding-block: 10px;
+    }
+
+    aside[data-sidebar]:has(+ main .app-tabs) > .sidebar-branding {
+        padding-block: 20px;
+    }
+}
+
+.main-bar .app-tabs {
+    margin-inline-end: auto;
+}
+
+.main-bar .project-switcher > button span {
+    max-width: 24vw;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+@media (max-width: 769px) {
+    .main-bar:has(.app-tabs) {
+        .app-tabs {
+            margin-inline: auto;
+        }
+
+        .project-switcher > button span,
+        .mobile-branding a {
+            display: none;
+        }
+    }
+}
+
+@media (min-width: 370px) and (max-width: 769px) {
+    .main-bar .app-tabs {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+    }
+
+    .main-bar:has(.app-tabs) .mobile-branding {
+        margin-inline-end: auto;
+    }
+}
