@@ -14,6 +14,7 @@ import { expect, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { logIn, request, sessionHeaders } from "@/test/projects/fixture";
 import type { Credentials } from "@/test/projects/fixture";
@@ -82,7 +83,13 @@ async function stoppedAtHorizon() {
   let holding = true;
   const root = mkdtempSync(join(tmpdir(), "iglo-horizon-"));
   watch.cleanup("the data", () => rmSync(root, { recursive: true, force: true }));
-  const sink = await startSink({ hold: () => holding });
+  let arrived = 0;
+  const sink = await startSink({
+    hold: () => {
+      arrived++;
+      return holding;
+    },
+  });
   watch.cleanup("the mail server", () => sink.close());
   watch.cleanup("the sockets", withoutSocketLimits(sink.port));
   const [stopped, crashed] = [join(root, "stopped"), join(root, "crashed")];
@@ -173,7 +180,19 @@ async function stoppedAtHorizon() {
   // No row was claimed or settled between that look and the copy: the slots are taken, and no time
   // has passed.
   expect((await statuses(call))("sending")).toEqual(claimed);
-  return { f, sink, claimed, answer, hold, until, reopen, recover, stopped, crashed };
+  return {
+    f,
+    sink,
+    arrived: () => arrived,
+    claimed,
+    answer,
+    hold,
+    until,
+    reopen,
+    recover,
+    stopped,
+    crashed,
+  };
 }
 
 const all = hosts
@@ -313,6 +332,34 @@ test("a stop that runs out of time hands back what waits for a connection; only 
  * shorter limits are off here, so only the product's deadline can end one.
  */
 const DEADLINE_MS = 60_000;
+
+test("one start per second across projects: the oldest times out alone and the next two keep their slots", async () => {
+  const { f, sink, arrived, answer, until, recover, stopped } = await stoppedAtHorizon();
+  clock.advance(1000);
+  await until("both connections in use", () => sink.heldOpen() === CONNECTIONS);
+  clock.advance(1000);
+  await setImmediate();
+  expect(arrived()).toBe(2);
+  clock.advance(DEADLINE_MS - 2000);
+  await until(
+    "the oldest to time out and its connection to be replaced",
+    () => arrived() === 3 && sink.heldOpen() === CONNECTIONS,
+  );
+  const closing = f.close(true);
+  const accepted = answer();
+  expect(accepted).toHaveLength(3);
+  await watch.named("the stop after the first deadline", () => closing);
+  // The slot granted at the deadline can drain too, after the two replies.
+  const sent = receivedBy(sink.messages.slice(1));
+  expect(sent).toEqual(expect.arrayContaining(accepted.slice(1)));
+  const { found, final } = await recover(stopped);
+  expect(found("unknown")).toEqual([accepted[0]!]);
+  expect(found("sent")).toEqual(sent);
+  expect(found("failed")).toEqual([]);
+  expect(final("unknown")).toEqual([accepted[0]!]);
+  expect(final("sent")).toEqual(all.filter((email) => email !== accepted[0]));
+  expect(receivedBy(sink.messages)).toEqual(all);
+});
 
 /** Many messages under way, the oldest of them for a millisecond less than it has. */
 async function almostOverdue() {

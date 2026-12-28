@@ -7,7 +7,6 @@ import type { Readable } from "node:stream";
 import type { Clock } from "@/clock";
 import { goDuration } from "@/settings/duration";
 import { requiredAuth } from "@/messaging/auth";
-import { must } from "@/invariant";
 import { parseAddress } from "@/settings/mail";
 import { simpleLower } from "@/subscribers/unicode-lower";
 import { trimSpace } from "@/lists/store";
@@ -129,21 +128,12 @@ export interface PushContext {
  */
 export type StartWait = () => Promise<void>;
 
-/** The sockets of one lane: at most one in use, and earlier ones that are still closing. */
-type LaneSockets = {
-  readonly open: Set<Socket>;
-  /** Set while its connection waits for another socket of the pool to close. */
+/** A transport holds its place in the pool until its TCP socket has closed. */
+type SocketState = {
+  socket?: Socket | undefined;
+  /** Nodemailer can request a new connection before the previous socket finishes closing. */
   resume?: (() => void) | undefined;
   stopped: boolean;
-};
-/** The sockets of a pool, which are never more than `limit`, those that are closing included. */
-type PoolSockets = {
-  readonly limit: number;
-  readonly open: Set<Socket>;
-  /** Those of lanes that are gone. Each keeps its place until it has closed. */
-  readonly closing: Set<Socket>;
-  /** Lanes whose connection waits for one of them to close. */
-  readonly waiting: Set<LaneSockets>;
   onClose: () => void;
 };
 type Transport = ReturnType<typeof makeTransport>;
@@ -154,21 +144,20 @@ type Transport = ReturnType<typeof makeTransport>;
  */
 type Lane = {
   readonly transport: Transport;
-  readonly sockets: LaneSockets;
+  readonly state: SocketState;
   busy: boolean;
-  /** Its last message was accepted, so the connection takes the next one at once. */
+  /** After an acceptance the transport releases or retires the connection on its next turn. */
   accepted: boolean;
   freeSince: number;
 };
 type Pool = {
-  key: string;
-  createTransport: (lane: LaneSockets) => Transport;
+  createTransport: (state: SocketState) => Transport;
   /** After this long without a message the library says goodbye on a connection. */
   idleMs: number;
   lanes: Set<Lane>;
+  limit: number;
   active: number;
   operations: Set<Operation>;
-  sockets: PoolSockets;
   retired: boolean;
   stopped: boolean;
   done: Promise<void>;
@@ -203,10 +192,9 @@ export function validServer(s: SMTPServer): boolean {
 const idleTimeout = (s: SMTPServer, test: boolean) =>
   test ? 2000 : duration(s.idle_timeout, 15_000);
 /** Lets a lane that waits for a socket try again: to connect, or to fail once it is stopped. */
-function resumeLane(sockets: PoolSockets, lane: LaneSockets) {
-  const { resume } = lane;
-  lane.resume = undefined;
-  sockets.waiting.delete(lane);
+function resumeLane(state: SocketState) {
+  const { resume } = state;
+  state.resume = undefined;
   resume?.();
 }
 /**
@@ -216,14 +204,14 @@ function resumeLane(sockets: PoolSockets, lane: LaneSockets) {
  */
 const NEW_CONNECTION_MS = 1000;
 type Operation = {
-  started: boolean;
+  readonly started: boolean;
   /** When its time runs out. */
   readonly deadline: number;
   start(lane: Lane): void;
   cancel(): void;
 };
 
-function makeTransport(s: SMTPServer, test: boolean, sockets: PoolSockets, lane: LaneSockets) {
+function makeTransport(s: SMTPServer, test: boolean, state: SocketState) {
   const wait = test ? 2000 : duration(s.wait_timeout, 5000);
   const method = s.auth_protocol === "cram" ? "CRAM-MD5" : s.auth_protocol.toUpperCase();
   const transport = nodemailer.createTransport({
@@ -235,20 +223,16 @@ function makeTransport(s: SMTPServer, test: boolean, sockets: PoolSockets, lane:
       callback: (error: Error | null, socket: false | { connection: Socket }) => void,
     ) {
       const connect = () => {
-        if (lane.stopped) {
+        if (state.stopped) {
           callback(new Error("Transport closed"), false);
           return;
         }
-        // A connection may be replaced before its previous TCP socket has
-        // completed closing. Count the sockets themselves, including teardown.
-        if (sockets.open.size >= sockets.limit) {
-          lane.resume = connect;
-          sockets.waiting.add(lane);
+        if (state.socket) {
+          state.resume = connect;
           return;
         }
         const socket = createConnection({ host: s.host, port: s.port });
-        sockets.open.add(socket);
-        lane.open.add(socket);
+        state.socket = socket;
         let pending = true;
         const fail = (error: NodeJS.ErrnoException) => {
           if (!pending) {
@@ -267,17 +251,12 @@ function makeTransport(s: SMTPServer, test: boolean, sockets: PoolSockets, lane:
         };
         socket.once("error", fail);
         socket.once("close", () => {
-          sockets.open.delete(socket);
-          sockets.closing.delete(socket);
-          lane.open.delete(socket);
+          state.socket = undefined;
           if (pending) {
             fail(new Error("Connection closed"));
           }
-          const [next] = sockets.waiting;
-          if (next) {
-            resumeLane(sockets, next);
-          }
-          sockets.onClose();
+          resumeLane(state);
+          state.onClose();
         });
         socket.setTimeout(wait, () => fail(new Error("Connection timed out")));
         socket.once("connect", () => {
@@ -563,6 +542,25 @@ function suppliedId(
   }
   return m.messageId || result || undefined;
 }
+function createPool(server: SMTPServer, temporary = false): Pool {
+  let resolve!: () => void;
+  const done = new Promise<void>((finish) => {
+    resolve = finish;
+  });
+  return {
+    limit: temporary ? 1 : server.max_conns,
+    createTransport: (state) => makeTransport(server, temporary, state),
+    idleMs: idleTimeout(server, temporary),
+    lanes: new Set(),
+    active: 0,
+    operations: new Set(),
+    retired: false,
+    stopped: false,
+    done,
+    resolve,
+  };
+}
+
 /** What a push is given besides its message: its context, and its wait for a start slot. */
 export interface PushDelivery {
   readonly context: PushContext;
@@ -597,67 +595,87 @@ export function createEmailer(options: {
   let closed = false;
   let closing: Promise<void> | undefined;
   function createLane(pool: Pool): Lane {
-    const sockets: LaneSockets = { open: new Set(), stopped: false };
+    const state: SocketState = {
+      stopped: false,
+      onClose() {
+        if (state.stopped || !lane.busy) {
+          dropLane(pool, lane, false);
+        }
+        finishPool(pool);
+        pump(pool);
+      },
+    };
     const lane: Lane = {
-      sockets,
-      transport: pool.createTransport(sockets),
+      state,
+      transport: pool.createTransport(state),
       busy: false,
       accepted: false,
       freeSince: 0,
     };
+    lane.transport.on("idle", () => {
+      if (!lane.busy && !state.stopped) {
+        pump(pool);
+      }
+    });
     pool.lanes.add(lane);
     return lane;
   }
   /**
-   * The lane for the next message, which `pump` has made sure has a place. A lane whose connection may
-   * be saying goodbye, or still resets itself after a refusal, would hold the message up, so another
-   * one is taken as long as there is room.
+   * Hand mail only to a ready connection. After a successful send Nodemailer may still retire the
+   * connection at its message limit. Wait for its idle event or the socket close before choosing.
+   * A reset after a refusal can take much longer: use a spare connection in the meantime.
    */
-  function takeLane(pool: Pool): Lane {
-    const now = options.clock.now().getTime();
-    for (const lane of Array.from(pool.lanes)) {
-      if (!lane.busy && now - lane.freeSince >= pool.idleMs) {
-        dropLane(pool, lane);
+  function takeLane(pool: Pool, now: number, canConnect: boolean): Lane | undefined {
+    let releasing = false;
+    for (const lane of pool.lanes) {
+      if (lane.busy || lane.state.stopped) {
+        continue;
+      }
+      if (
+        !lane.state.socket ||
+        lane.state.socket.destroyed ||
+        now - lane.freeSince >= pool.idleMs
+      ) {
+        // A peer may leave QUIT unanswered even when this is the only connection.
+        dropLane(pool, lane, true);
+      } else if (lane.transport.isIdle()) {
+        return lane;
+      } else if (lane.accepted) {
+        releasing = true;
       }
     }
-    const free = Array.from(pool.lanes).filter((lane) => !lane.busy);
-    const ready = free.filter((lane) => lane.accepted || lane.transport.isIdle());
-    return (
-      ready.find((lane) => lane.sockets.open.size > 0) ??
-      ready[0] ??
-      (pool.lanes.size < pool.sockets.limit ? createLane(pool) : must(free[0], "free lane"))
-    );
-  }
-  /** Takes a lane out of its pool. Its transport takes nothing more and closes an idle connection. */
-  function dropLane(pool: Pool, lane: Lane) {
-    pool.lanes.delete(lane);
-    for (const socket of lane.sockets.open) {
-      pool.sockets.closing.add(socket);
-    }
-    lane.sockets.stopped = true;
-    resumeLane(pool.sockets, lane.sockets);
-    lane.transport.close();
-  }
-  /** Ends a lane with the message on it. Nothing is resubmitted. */
-  function cutLane(pool: Pool, lane: Lane) {
-    // Stop the library queue before destroying the socket.
-    dropLane(pool, lane);
-    for (const socket of lane.sockets.open) {
-      socket.destroy();
+    if (canConnect && !releasing && pool.lanes.size < pool.limit) {
+      return createLane(pool);
     }
   }
-  function stopPool(pool: Pool) {
+  /** Stop the library queue first. Even a closing socket still counts towards max_conns. */
+  function dropLane(pool: Pool, lane: Lane, force: boolean) {
+    if (!lane.state.stopped) {
+      lane.state.stopped = true;
+      resumeLane(lane.state);
+      lane.transport.close();
+    }
+    if (!lane.state.socket) {
+      pool.lanes.delete(lane);
+    } else if (force) {
+      lane.state.socket.destroy();
+    }
+  }
+  function stopPool(pool: Pool, force: boolean) {
     pool.stopped = true;
-    for (const lane of Array.from(pool.lanes)) {
-      dropLane(pool, lane);
+    for (const lane of pool.lanes) {
+      dropLane(pool, lane, force);
     }
   }
   function finishPool(pool: Pool) {
     if (!pool.retired || pool.operations.size !== 0) {
       return;
     }
-    stopPool(pool);
-    if (pool.sockets.open.size === 0) {
+    if (!pool.stopped) {
+      // An obsolete configuration has no more users. Shutdown has its own five-second drain.
+      stopPool(pool, !closed);
+    }
+    if (pool.lanes.size === 0) {
       retired.delete(pool);
       pool.resolve();
     }
@@ -671,20 +689,7 @@ export function createEmailer(options: {
     finishPool(pool);
   }
   function cancelPool(pool: Pool) {
-    if (!pool.retired) {
-      retire(pool);
-    }
-    if (pools.get(pool.key) === pool) {
-      pools.delete(pool.key);
-    }
-    if (testPools.get(pool.key) === pool) {
-      testPools.delete(pool.key);
-    }
-    // Stop the library queues before destroying sockets; no work is resubmitted.
-    stopPool(pool);
-    for (const socket of pool.sockets.open) {
-      socket.destroy();
-    }
+    stopPool(pool, true);
     for (const operation of Array.from(pool.operations)) {
       operation.cancel();
     }
@@ -696,51 +701,25 @@ export function createEmailer(options: {
       return;
     }
     for (const operation of pool.operations) {
-      // The place of a cut connection is free once that has closed. Until then the message that
-      // gets it still waits, and has not started.
-      if (pool.active + pool.sockets.closing.size >= pool.sockets.limit) {
+      if (pool.active >= pool.limit) {
         break;
       }
       if (operation.started) {
         continue;
       }
-      const lane = takeLane(pool);
-      const left = operation.deadline - options.clock.now().getTime();
-      if (lane.sockets.open.size > 0 || left >= NEW_CONNECTION_MS) {
+      const now = options.clock.now().getTime();
+      const left = operation.deadline - now;
+      if (left <= 0) {
+        continue;
+      }
+      const canConnect = left >= NEW_CONNECTION_MS;
+      const lane = takeLane(pool, now, canConnect);
+      if (lane) {
         operation.start(lane);
+      } else if (canConnect) {
+        break;
       }
     }
-  }
-  function createPool(key: string, server: SMTPServer, temporary = false): Pool {
-    let resolve!: () => void;
-    const done = new Promise<void>((finish) => {
-      resolve = finish;
-    });
-    const sockets: PoolSockets = {
-      limit: temporary ? 1 : server.max_conns,
-      open: new Set(),
-      closing: new Set(),
-      waiting: new Set(),
-      onClose: () => {},
-    };
-    const pool: Pool = {
-      key,
-      sockets,
-      createTransport: (lane) => makeTransport(server, temporary, sockets, lane),
-      idleMs: idleTimeout(server, temporary),
-      lanes: new Set(),
-      active: 0,
-      operations: new Set(),
-      retired: false,
-      stopped: false,
-      done,
-      resolve,
-    };
-    sockets.onClose = () => {
-      finishPool(pool);
-      pump(pool);
-    };
-    return pool;
   }
   function reconcile(servers: Array<SMTPServer>) {
     const keys = new Set(servers.map((s) => JSON.stringify(s)));
@@ -839,7 +818,9 @@ export function createEmailer(options: {
           lane.freeSince = options.clock.now().getTime();
         }
         finishPool(pool);
-        pump(pool);
+        if (lane) {
+          pump(pool);
+        }
       }
       resolve(outcome);
     };
@@ -869,6 +850,7 @@ export function createEmailer(options: {
       }
 
       const remaining = temporary ? 10_000 : 60_000;
+      const deadline = options.clock.now().getTime() + remaining;
       const timeout = new AbortController();
       timer = timeout;
       void new Promise<void>((resolve) => {
@@ -888,11 +870,11 @@ export function createEmailer(options: {
       );
 
       if (temporary) {
-        pool = createPool("", server, true);
+        pool = createPool(server, true);
       } else {
         const key = JSON.stringify(server);
         const table = testPool ? testPools : pools;
-        pool = table.get(key) ?? createPool(key, server);
+        pool = table.get(key) ?? createPool(server);
         table.set(key, pool);
       }
       if (temporary) {
@@ -904,12 +886,13 @@ export function createEmailer(options: {
       // both are assigned once above, before any method can run.
       const queuedPool = pool;
       const queued: Operation = {
-        started: false,
-        deadline: options.clock.now().getTime() + remaining,
+        get started() {
+          return lane !== undefined;
+        },
+        deadline,
         cancel() {
-          // One that started ends with its connection, and with nothing else of the pool (B193a).
-          if (lane) {
-            cutLane(queuedPool, lane);
+          if (lane && !queuedPool.stopped) {
+            dropLane(queuedPool, lane, true);
           }
           // A queued operation that never started has not touched SMTP. Once close() has begun,
           // it is handed back as not-started, so its row stays queued instead of failing (B92).
@@ -934,7 +917,6 @@ export function createEmailer(options: {
             complete(localOutcome());
             return;
           }
-          queued.started = true;
           queuedPool.active++;
           lane = taken;
           lane.busy = true;

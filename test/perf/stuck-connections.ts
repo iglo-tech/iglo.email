@@ -31,7 +31,7 @@ type Pace = (to: string) => number | "never" | "stuck";
 const scenarios: Record<string, { rate: number; connections: number; pace: Pace }> = {
   "1.5 s per message, 100/s, 2 connections": { rate: 100, connections: 2, pace: () => 1500 },
   "1.5 s per message, 14/s, 10 connections": { rate: 14, connections: 10, pace: () => 1500 },
-  "never answers, 100/s, 2 connections": { rate: 100, connections: 2, pace: () => "never" },
+  "silent after DATA, 100/s, 2 connections": { rate: 100, connections: 2, pace: () => "never" },
   // The transactional message is on a connection for 30 s when the campaign starts.
   "a stuck transactional message, 0.5 s for the others, 100/s, 2 connections": {
     rate: 100,
@@ -41,7 +41,9 @@ const scenarios: Record<string, { rate: number; connections: number; pace: Pace 
 };
 
 async function mailServer(pace: Pace) {
+  const received: Array<string> = [];
   const accepted: Array<string> = [];
+  const replies = new Set<ReturnType<typeof setTimeout>>();
   const sockets = new Set<Socket>();
   const seen = { connections: 0, most: 0 };
   let port = 0;
@@ -70,14 +72,19 @@ async function mailServer(pace: Pace) {
     const taken = () => {
       isData = false;
       const reader = to;
+      received.push(reader);
       const time = pace(reader);
       if (time === "stuck") {
         timer = setInterval(() => socket.write("250-still working\r\n"), 10_000);
       } else if (time !== "never") {
-        setTimeout(() => {
+        const reply = setTimeout(() => {
+          replies.delete(reply);
           accepted.push(reader);
-          socket.write("250 queued\r\n");
+          if (!socket.destroyed) {
+            socket.write("250 queued\r\n");
+          }
         }, time);
+        replies.add(reply);
       }
     };
     socket.on("data", (chunk: string) => {
@@ -99,9 +106,12 @@ async function mailServer(pace: Pace) {
   ({ port } = asBody<{ port: number }>(server.address()));
   return {
     port,
+    received,
     accepted,
+    pending: () => replies.size,
     seen,
     async close() {
+      replies.forEach((reply) => clearTimeout(reply));
       sockets.forEach((socket) => socket.destroy());
       await new Promise<void>((done) => {
         server.close(() => done());
@@ -186,6 +196,9 @@ async function run(label: string, executable: string, name: string) {
         template_id: templates.find((template) => template.type === "tx")?.id,
         async: true,
       });
+      await untilState(() => mail.received.includes(STUCK), {
+        label: `${label}: transactional DATA`,
+      });
       await Bun.sleep(30_000);
     }
     const started = performance.now();
@@ -201,6 +214,12 @@ async function run(label: string, executable: string, name: string) {
     });
     const seconds = (performance.now() - started) / 1000;
     const { status, sent } = await state();
+    // Count acceptances even when the client has already given up on the final reply.
+    await untilState(() => mail.pending() === 0, {
+      label: `${label}: late replies`,
+      progress: () => String(mail.pending()),
+    });
+    const readers = mail.received.filter((to) => to !== STUCK);
     const db = new Database(join(projectDirectory(dataDir, "main"), "iglo-email.db"), {
       readonly: true,
     });
@@ -217,14 +236,17 @@ async function run(label: string, executable: string, name: string) {
     return {
       label,
       scenario: name,
-      ...(results[0] ? { transactional: results[0].status } : {}),
+      ...(results[0]
+        ? { transactional: results[0].status, txAttempts: mail.received.length - readers.length }
+        : {}),
       seconds: +seconds.toFixed(1),
       status,
       sent,
       failed: ended.failed ?? 0,
       unknown: ended.unknown ?? 0,
+      reachedData: readers.length,
       acceptedByServer: mail.accepted.length,
-      twice: mail.accepted.length - new Set(mail.accepted).size,
+      twice: readers.length - new Set(readers).size,
       connectionsOpened: mail.seen.connections,
       mostOpen: mail.seen.most,
     };

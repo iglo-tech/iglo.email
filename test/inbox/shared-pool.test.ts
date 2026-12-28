@@ -1,34 +1,43 @@
-// 1:1 mail shares the mail server's connections with campaigns and transactional mail. A message that
+// 1:1 mail shares the mail server's connections with campaigns, sequences and transactional mail. A message that
 // runs into the 60 s limit ends alone, whichever kind it is: what is being sent beside it and what
 // waits behind it goes out, once (B193a).
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { must } from "@/invariant";
 import { projectDirectory } from "@/projects/layout";
 import { ANA, slowServer, STUCK, until } from "@/test/inbox/slow-fixture";
 
 const slow = slowServer();
 const BUYER = "buyer@example.net";
+const READER = "onboarding@example.net";
 
 async function shared(max_conns: number) {
   const { f, call, send, campaign } = await slow({ max_conns });
-  /** Sends transactional mail in the background, and goes on once it is claimed. */
-  const transact = async () => {
+  const template = async () => {
     const templates = await call<Array<{ id: number; type: string }>>("GET", "/api/templates");
     const { id } = must(
       templates.find((item) => item.type === "tx"),
       "template",
     );
-    await call("POST", "/api/tx", { subscriber_email: BUYER, template_id: id, async: true });
-    await until(async () => (await transacted()) !== "queued");
+    return id;
   };
-  const transacted = async () => {
+  const status = async (address: string) => {
     const { results } = await call<{ results: Array<{ to_email: string; status: string }> }>(
       "GET",
       "/api/sends?per_page=100",
     );
-    return results.find((row) => row.to_email === BUYER)?.status;
+    return results.find((row) => row.to_email === address)?.status;
+  };
+  const transact = async () => {
+    const result = await call("POST", "/api/tx", {
+      subscriber_email: BUYER,
+      template_id: await template(),
+      async: true,
+    });
+    expect(result).toMatchObject({ sends: [{ status: "queued" }] });
+    await until(async () => (await status(BUYER)) === "sending");
   };
   /** How the campaign's messages ended. No page or API lists them (B193c). */
   const deliveries = () => {
@@ -50,11 +59,11 @@ async function shared(max_conns: number) {
   const aDayLater = async () => {
     for (let hour = 0; hour < 24; hour++) {
       f.clock.advance(3_600_000);
-      await Bun.sleep(20);
+      await setImmediate();
     }
   };
   const received = () => f.sink.messages.flatMap(({ to }) => to).sort();
-  return { f, call, send, campaign, transact, transacted, deliveries, aDayLater, received };
+  return { f, call, send, campaign, template, transact, status, deliveries, aDayLater, received };
 }
 
 test("one connection: campaign and transactional mail behind a stuck 1:1 message goes out", async () => {
@@ -72,7 +81,7 @@ test("one connection: campaign and transactional mail behind a stuck 1:1 message
   expect(s.received()).toEqual([]);
   f.clock.advance(1);
   expect((await stuck.answer).data.status).toBe("unknown");
-  await until(async () => (await s.transacted()) === "sent" && s.deliveries()[0] === "sent");
+  await until(async () => (await s.status(BUYER)) === "sent" && s.deliveries()[0] === "sent");
   await s.aDayLater();
   expect(s.received()).toEqual([BUYER, "reader0@example.net"]);
   expect((await stuck.stored()).status).toBe("unknown");
@@ -90,7 +99,7 @@ test("two connections: a stuck 1:1 message ends alone, beside a campaign that is
   await s.transact();
   f.clock.advance(30_000);
   expect((await stuck.answer).data.status).toBe("unknown");
-  await until(async () => (await s.transacted()) === "sent");
+  await until(async () => (await s.status(BUYER)) === "sent");
   await until(() => s.received().length === 2);
   f.clock.advance(29_000);
   expect(f.sink.heldOpen()).toBe(1);
@@ -130,3 +139,56 @@ test("two connections: a stuck campaign message ends alone, beside a 1:1 message
   expect(s.deliveries()).toEqual(["unknown"]);
   expect(s.received()).toEqual([ANA, "later@example.net", "reader0@example.net"]);
 });
+
+for (const beside of [BUYER, READER]) {
+  const what = beside === BUYER ? "transactional mail" : "a sequence step";
+  test(`two connections: ${what} beside a stuck 1:1 message and the send waiting behind them both finish`, async () => {
+    const { f, call, send, status, template, received, aDayLater } = await shared(2);
+    const template_id = await template();
+    const { id } = await call("POST", "/api/lists", {
+      name: "News",
+      type: "private",
+      optin: "single",
+    });
+    await call("POST", "/api/sequences", {
+      name: "Welcome",
+      status: "active",
+      trigger: { event: "signup" },
+      reentry: "never",
+      list_id: id,
+      steps: [{ wait: "PT0S", kind: "marketing", template_id }],
+    });
+    const enroll = () =>
+      call("POST", "/api/subscriber-events", {
+        name: "signup",
+        subscriber: { email: READER, name: "Reader", grant_lists: [id] },
+      });
+    const transact = () => call("POST", "/api/tx", { subscriber_email: BUYER, template_id });
+    f.endpoint.hold = (to) => to.includes(STUCK) || to.includes(beside);
+    const stuck = await send(STUCK);
+    await until(() => f.sink.heldOpen() === 1);
+    f.clock.advance(30_000);
+    const waiting = beside === BUYER ? READER : BUYER;
+    const connected = beside === BUYER ? transact() : enroll();
+    await until(() => f.sink.heldOpen() === 2);
+    const queued = beside === BUYER ? enroll() : transact();
+    await until(async () => (await status(waiting)) === "sending");
+    expect(received()).toEqual([]);
+    f.clock.advance(30_000);
+    expect((await stuck.answer).data.status).toBe("unknown");
+    await until(async () => (await status(waiting)) === "sent");
+    expect(received()).toEqual([waiting]);
+    f.clock.advance(29_999);
+    expect(await status(beside)).toBe("sending");
+    f.sink.release();
+    const results = await Promise.all([connected, queued]);
+    expect(results[beside === BUYER ? 0 : 1]).toMatchObject({ sends: [{ status: "sent" }] });
+    await until(async () => (await status(beside)) === "sent");
+    await aDayLater();
+    expect(await call("GET", "/api/sends?source=sequence")).toMatchObject({
+      results: [{ to_email: READER, kind: "marketing", status: "sent" }],
+    });
+    expect(received()).toEqual([BUYER, READER, STUCK]);
+    expect((await stuck.stored()).status).toBe("unknown");
+  });
+}

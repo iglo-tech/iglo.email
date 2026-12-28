@@ -4,6 +4,7 @@ import type { Socket } from "node:net";
 import { fixtureEmailer } from "@/test/messaging/sender";
 import type { SMTPServer } from "@/messaging/email";
 import { TestClock } from "@/test/server/fixture";
+import { waitWall } from "@/test/wait";
 
 const message = {
   from: "sender@example.test",
@@ -139,6 +140,32 @@ describe("messaging absolute deadlines", () => {
       stage: "local",
     });
     expect(sink.connections()).toBe(0);
+    await emailer.close();
+  });
+
+  test("a trickling greeting ends at 60 s and a waiter with exactly 1 s left gets the next connection", async () => {
+    const sink = await peer();
+    cleanup.push(sink.close);
+    const clock = new TestClock();
+    const emailer = fixtureEmailer({
+      settings: () => ({ smtp: [sink.server], rootUrl: "https://example.test" }),
+      clock,
+    });
+    const stuck = emailer.push(message);
+    await waitWall(() => sink.connections() === 1, { label: "the first connection" });
+    sink.trickle();
+    clock.advance(999);
+    const late = emailer.push(message);
+    clock.advance(1);
+    const next = emailer.push(message);
+    clock.advance(59_000);
+    expect(await stuck.result).toMatchObject({ status: "ambiguous", stage: "unknown" });
+    await waitWall(() => sink.connections() === 2, { label: "the replacement connection" });
+    clock.advance(999);
+    expect(await late.result).toMatchObject({ status: "proven-not-accepted", stage: "local" });
+    clock.advance(1);
+    expect(await next.result).toMatchObject({ status: "ambiguous", stage: "unknown" });
+    expect(sink.connections()).toBe(2);
     await emailer.close();
   });
 

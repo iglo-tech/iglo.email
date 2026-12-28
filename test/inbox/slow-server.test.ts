@@ -30,7 +30,14 @@ const lists = async (f: Wired, uuid: string) => {
 test("1 and 2: waits behind messages that are stuck until its own 60 s are over: stored as not sent, and never goes out", async () => {
   const { f, send } = await slow({ max_conns: 1 });
   try {
-    f.endpoint.hold = (to) => to.includes(STUCK);
+    let held = 0;
+    f.endpoint.hold = (to) => {
+      if (to.includes(STUCK)) {
+        held++;
+        return true;
+      }
+      return false;
+    };
     await send(STUCK);
     await until(() => f.sink.heldOpen() === 1);
     f.clock.advance(20_000);
@@ -38,7 +45,7 @@ test("1 and 2: waits behind messages that are stuck until its own 60 s are over:
     await send(STUCK);
     const { draft, answer, stored } = await send();
     f.clock.advance(40_000);
-    await until(() => f.sink.heldOpen() === 1);
+    await until(() => held === 2 && f.sink.heldOpen() === 1);
     f.clock.advance(19_000);
     expect((await stored()).status).toBe("sending");
     f.clock.advance(1000);
