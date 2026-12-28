@@ -164,7 +164,7 @@ test.describe("Subscribers: create, edit & delete", () => {
     await page.goto(SUBSCRIBERS);
     await page.getByTestId("btn-new").click();
 
-    await expect(page).toHaveURL(/\/admin\/subscribers\/new$/);
+    await expect(page).toHaveURL(/\/_\/admin\/subscribers\/new$/);
     const form = page.locator("section.subscribers form");
     await form.locator("input[name=email]").fill("created@example.com");
     await form.locator("input[name=name]").fill("Created");
@@ -176,7 +176,7 @@ test.describe("Subscribers: create, edit & delete", () => {
       form.getByTestId("btn-save").click(),
     ]);
     // The page moves on to the list by itself; a goto during that move is aborted.
-    await page.waitForURL(/\/admin\/subscribers$/);
+    await page.waitForURL(/\/_\/admin\/subscribers$/);
 
     await page.goto(SUBSCRIBERS);
     const row = subRow(page, "created@example.com");
@@ -189,7 +189,7 @@ test.describe("Subscribers: create, edit & delete", () => {
     await page.goto(SUBSCRIBERS);
     await page.getByTestId("btn-new").click();
 
-    await expect(page).toHaveURL(/\/admin\/subscribers\/new$/);
+    await expect(page).toHaveURL(/\/_\/admin\/subscribers\/new$/);
     const form = page.locator("section.subscribers form");
     await form.locator("input[name=email]").fill("confirmed@example.com");
     await form.locator("input[name=name]").fill("Confirmed");
@@ -203,7 +203,7 @@ test.describe("Subscribers: create, edit & delete", () => {
       form.getByTestId("btn-save").click(),
     ]);
     // The page moves on to the list by itself; a goto during that move is aborted.
-    await page.waitForURL(/\/admin\/subscribers$/);
+    await page.waitForURL(/\/_\/admin\/subscribers$/);
 
     await page.goto(SUBSCRIBERS);
     const row = subRow(page, "confirmed@example.com");
@@ -309,7 +309,7 @@ test.describe("Subscribers: filters & pagination", () => {
     await expect(page.locator(".page-heading")).toContainText("Opt-in list");
 
     await Promise.all([
-      page.waitForURL(/\/admin\/subscribers$/),
+      page.waitForURL(/\/_\/admin\/subscribers$/),
       page.getByTestId("btn-remove-filter").click(),
     ]);
   });
@@ -619,7 +619,7 @@ test.describe("Subscribers: bulk scope safeguards", () => {
     try {
       await scoped.setExtraHTTPHeaders({ "X-Forwarded-For": "203.0.113.200" });
       await login(scoped, name, "e2e-user-password");
-      await scoped.goto("/admin/lists");
+      await scoped.goto("/_/admin/lists");
       await expect(scoped.getByTestId("list-row")).toHaveCount(1);
       await expect(scoped.getByTestId("list-row")).toContainText("Default list");
       await expect(scoped.getByTestId("btn-new")).toHaveCount(0);
@@ -628,7 +628,7 @@ test.describe("Subscribers: bulk scope safeguards", () => {
       await expect(subRow(scoped)).toHaveCount(1);
       await expect(subRow(scoped)).toContainText(SUB_NAMES.john);
 
-      const denied = await scoped.goto(`/admin/lists/${LIST_OPTIN}`);
+      const denied = await scoped.goto(`/_/admin/lists/${LIST_OPTIN}`);
       expect(denied.status()).toBe(403);
       expect((await scoped.goto(`${SUBSCRIBERS}/lists/${LIST_OPTIN}`)).status()).toBe(403);
       await scoped.goto(`${SUBSCRIBERS}/${ANON}/edit`);

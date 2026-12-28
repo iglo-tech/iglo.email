@@ -15,6 +15,9 @@ await mkdir(admin, { recursive: true });
 await mkdir(pub, { recursive: true });
 await cp(join(root, "assets/admin/static"), admin, { recursive: true });
 await cp(join(root, "assets/public/static"), pub, { recursive: true });
+for (const name of ["style.css", "favicon.png"]) {
+  await cp(join(pub, name), join(admin, "auth", name));
+}
 for (const name of ["style.css", "richtext.css"]) {
   await cp(join(root, "assets/admin/css", name), join(admin, name));
 }
@@ -182,7 +185,9 @@ for (let index = 0; index < paths.length; index++) {
     );
   }
   const slash = name.indexOf("/");
-  const url = `/${name.slice(0, slash)}/static/${name.slice(slash + 1)}`;
+  const area = name.slice(0, slash);
+  const prefix = area === "admin" || area === "inbox" ? "/_" : "";
+  const url = `${prefix}/${area}/static/${name.slice(slash + 1)}`;
   entries.push(
     `  ${JSON.stringify(url)}: Object.freeze({ path: a${index}, type: ${JSON.stringify(type)}${isSmaller ? `, gzip: z${index}` : ""} }),`,
   );

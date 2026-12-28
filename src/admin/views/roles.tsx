@@ -70,7 +70,7 @@ export function rolesView(type: "user" | "list"): AdminView {
   return ({ context, can }) => {
     const t = context.app.i18n;
     const params = context.url.searchParams;
-    const base = type === "list" ? "/admin/users/roles/lists" : "/admin/users/roles";
+    const base = type === "list" ? "/_/admin/users/roles/lists" : "/_/admin/users/roles";
     const title = t.T(type === "list" ? "users.listRoles" : "users.userRoles");
     const sort = (field: string, label: string) => (
       <SortLink base={base} params={params} field={field} label={label} />
@@ -85,7 +85,7 @@ export function rolesView(type: "user" | "list"): AdminView {
         <>
           <Breadcrumbs
             parent={t.T("globals.terms.users")}
-            href={can("users:get") ? "/admin/users" : null}
+            href={can("users:get") ? "/_/admin/users" : null}
             current={title}
           />
           <section class="roles" x-data="rolesView">

@@ -182,21 +182,21 @@ describe("the compiled executable", () => {
     expect(called.error?.message).toBe(`Unknown tool: ${SOURCE_TOOLS[0]}`);
     // The Settings page has no source tab and no retry queue link; the queue page is absent.
     const session = await logIn(port, HOST, admin);
-    const page = await request(port, HOST, "/admin/settings", {
+    const page = await request(port, HOST, "/_/admin/settings", {
       headers: { cookie: session.cookie },
     });
     const html = await page.text();
     expect(page.status).toBe(200);
     expect(html).toContain('data-testid="settings-project"');
     expect(html).not.toContain('data-testid="source-settings"');
-    expect(html).not.toContain("/admin/settings/source-retries");
-    const retries = await request(port, HOST, "/admin/settings/source-retries", {
+    expect(html).not.toContain("/_/admin/settings/source-retries");
+    const retries = await request(port, HOST, "/_/admin/settings/source-retries", {
       headers: { cookie: session.cookie },
     });
     expect(retries.status).toBe(404);
     // The sequence editor hides the source choice unless the sequence already reads it.
     const editor = await (
-      await request(port, HOST, "/admin/sequences/new", { headers: { cookie: session.cookie } })
+      await request(port, HOST, "/_/admin/sequences/new", { headers: { cookie: session.cookie } })
     ).text();
     const option = editor.match(/<option[^>]*data-testid="sequence-source-external"[^>]*>/)?.[0];
     expect(option).toMatch(/ hidden[ >]/);
@@ -280,14 +280,14 @@ describe("the compiled executable", () => {
     ).toEqual([...SOURCE_TOOLS].sort());
     const session = await logIn(port, HOST, admin);
     const html = await (
-      await request(port, HOST, "/admin/settings", { headers: { cookie: session.cookie } })
+      await request(port, HOST, "/_/admin/settings", { headers: { cookie: session.cookie } })
     ).text();
     expect(html).toContain('data-testid="source-settings"');
     expect(html).toContain('data-testid="source-connector"');
-    expect(html).toContain("/admin/settings/source-retries");
+    expect(html).toContain("/_/admin/settings/source-retries");
     // The sequence editor offers the source as an ordinary choice.
     const editor = await (
-      await request(port, HOST, "/admin/sequences/new", { headers: { cookie: session.cookie } })
+      await request(port, HOST, "/_/admin/sequences/new", { headers: { cookie: session.cookie } })
     ).text();
     const option = editor.match(/<option[^>]*data-testid="sequence-source-external"[^>]*>/)?.[0];
     expect(option).toBe('<option value="external" data-testid="sequence-source-external">');
@@ -518,7 +518,7 @@ test("off, an external enrollment is held for days and new records reach nothing
     });
     // The sequence page says the module is off.
     const session = await logIn(f.port, PRIMARY, f.admin);
-    const page = await request(f.port, PRIMARY, `/admin/sequences/${sequenceId}`, {
+    const page = await request(f.port, PRIMARY, `/_/admin/sequences/${sequenceId}`, {
       headers: { cookie: session.cookie },
     });
     expect(await page.text()).toContain('data-testid="sources-off"');

@@ -17,7 +17,7 @@ import {
   signIn,
 } from "../helpers.js";
 
-const CAMPAIGNS = "/admin/campaigns";
+const CAMPAIGNS = "/_/admin/campaigns";
 const expression = "Hello {{ subscriber.name }} from {{ subscriber.attribs.city }}";
 const rendered = "Hello Demo Subscriber from Bengaluru";
 const rows = (page) => page.locator("tbody tr[data-campaign-id]");
@@ -206,7 +206,7 @@ test("edits metadata, schedules in local time, unschedules and clears the schedu
   await tab(page, "Campaign").click();
   await button(page, "Schedule campaign").click();
   await confirm(page);
-  await expect(page).toHaveURL(/\/admin\/campaigns$/);
+  await expect(page).toHaveURL(/\/_\/admin\/campaigns$/);
   await page.goto(`${CAMPAIGNS}?query=${name}`);
   await expect(row(page, name)).toContainText("Scheduled");
   const saved = await campaign(page, c.id);
@@ -578,7 +578,7 @@ test("uploads an attachment, persists it and delivers it when starting from the 
   await tab(page, "Campaign").click();
   await button(page, "Start campaign").click();
   await confirm(page);
-  await expect(page).toHaveURL(/\/admin\/campaigns$/);
+  await expect(page).toHaveURL(/\/_\/admin\/campaigns$/);
   const [mail] = await mailFor(emails[0]);
   expect(mail.body).toContain(filename);
   await expect.poll(async () => (await campaign(page, c.id)).status).toBe("finished");

@@ -1,6 +1,6 @@
 # B193a: a stuck message on a shared mail server
 
-Brief [B193](../briefs/B193.md), decision [D214](../design/09-decisions.md#d214-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26). **Incomplete: the comparison with a healthy server is missing** (below).
+Brief [B193](../briefs/B193.md), decision [D216](../design/09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26). **Incomplete: the comparison with a healthy server is missing** (below).
 
 ## Setup
 
@@ -25,7 +25,7 @@ Brief [B193](../briefs/B193.md), decision [D214](../design/09-decisions.md#d214-
 - No reader was sent the campaign twice in any run. The stuck message ended `unknown` on both sides.
 - The two runs with a slow or silent server don't change: there every message runs out of its own time. B193b is about those.
 
-**The first build** gave the place of a cut connection to the next message however little time that had left. With 1.5 s per message at 100/s it ended with 130 sent, 0 failed and 20 unknown over 22 connections: 18 messages that were never sent had become `unknown`. So a new connection now needs at least 1 s of the message's time (D214).
+**The first build** gave the place of a cut connection to the next message however little time that had left. With 1.5 s per message at 100/s it ended with 130 sent, 0 failed and 20 unknown over 22 connections: 18 messages that were never sent had become `unknown`. So a new connection now needs at least 1 s of the message's time (D216).
 
 ## Not measured
 

@@ -241,6 +241,11 @@ export const profileView: AdminView = ({ context, identity }) => {
             {user.twofa_type === "totp" ? <Enabled t={t} /> : <Setup t={t} copy={copy} />}
           </section>
         ) : null}
+        <p class="mt-6">
+          <a href="https://github.com/iglo-tech/iglo.email" target="_blank" rel="noreferrer">
+            Source code
+          </a>
+        </p>
       </section>
     ),
   };

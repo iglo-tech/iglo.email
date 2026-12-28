@@ -82,8 +82,8 @@ import type { SesAccount } from "@/messaging/ses-account";
 /** The paths the instance answers on the instance host and on an unclaimed one (section 2). */
 function instancePath(pathname: string): boolean {
   return (
-    pathname === "/admin/instance" ||
-    pathname.startsWith("/admin/instance/") ||
+    pathname === "/_/admin/instance" ||
+    pathname.startsWith("/_/admin/instance/") ||
     pathname === "/api/instance" ||
     pathname.startsWith("/api/instance/")
   );
@@ -384,6 +384,12 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         settings: must(settings, "instance settings").reader,
         dispatcher: must(dispatcher, "dispatcher"),
         instanceRootUrl: config.rootUrl,
+        instanceCookies: (request, login) => {
+          const host = requestHostname(request.headers.get("host"));
+          return record.primary && (host === instanceHost || !hosts.has(host))
+            ? instanceAuth.projectCookies(request, login)
+            : [];
+        },
         inbox: {
           auth: () => instanceAuth,
           heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
@@ -825,6 +831,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   });
   const instanceRouter = createInstanceRouter({
     auth: instanceAuth,
+    adminCookies: (request, signIn) => primary?.project.adminCookies(request, signIn) ?? [],
     tokens,
     rootUrl: config.rootUrl.replace(/\/+$/, ""),
     instanceHost,
@@ -984,7 +991,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       // The instance routes come first on the instance host and on a host no project claims
       // (section 2); on a project's own host these paths are that project's.
       const instanceOrigin = !claimed || hostname === instanceHost;
-      if (pathname === "/inbox" || pathname.startsWith("/inbox/")) {
+      if (pathname === "/_/inbox" || pathname.startsWith("/_/inbox/")) {
         return Promise.resolve(inboxApp(request, instanceOrigin ? null : claimed.record.slug));
       }
       if (instanceOrigin) {
@@ -1033,7 +1040,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       }
       // Without a primary, the instance pages still need their bundled stylesheets, favicon and
       // scripts: the login pages use the public ones, the signed-in pages the admin's (D200).
-      if (pathname.startsWith("/admin/static/") || pathname.startsWith("/public/static/")) {
+      if (pathname.startsWith("/_/admin/static/") || pathname.startsWith("/public/static/")) {
         return instanceRouter.handle(instanceApp, request, peerAddress);
       }
       return Promise.resolve(answerWithoutPrimary(request));
@@ -1182,11 +1189,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       return response;
     }
     if (
-      (pathname === "/admin" || pathname.startsWith("/admin/")) &&
-      !pathname.startsWith("/admin/instance/")
+      (pathname === "/_/admin" || pathname.startsWith("/_/admin/")) &&
+      !pathname.startsWith("/_/admin/instance/")
     ) {
       const target = new URL(config.rootUrl);
-      target.pathname = `${target.pathname.replace(/\/$/, "")}/admin/instance/projects`;
+      target.pathname = `${target.pathname.replace(/\/$/, "")}/_/admin/instance/projects`;
       return new Response(null, {
         status: 302,
         headers: { Location: target.href },

@@ -38,7 +38,7 @@ function describe(slug: string | undefined, row: InboxFileRow) {
   ) {
     throw new Error("Invalid inbox project or conversation id");
   }
-  const route = `/inbox/${slug}/t/${row.thread}`;
+  const route = `/_/inbox/${slug}/t/${row.thread}`;
   if (typeof row.file !== "string" || !inboxFilename.test(row.file)) {
     throw new Error(`Invalid inbox path for ${row.kind} ${row.id} in projects/${slug} (${route})`);
   }

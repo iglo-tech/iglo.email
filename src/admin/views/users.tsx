@@ -35,7 +35,7 @@ function Menu({ t }: { t: Translation }) {
       </button>
       <menu popover="" x-bind:id="'user-actions-' + r.id">
         <a
-          x-bind:href="'/admin/users/' + r.id"
+          x-bind:href="'/_/admin/users/' + r.id"
           role="menuitem"
           class="button ghost"
           data-testid="btn-edit"
@@ -93,25 +93,25 @@ function Row({ t, manage }: { t: Translation; manage: boolean }) {
           <AvatarLink
             kind="user"
             name="(r.name || r.username)"
-            href="'/admin/users/' + r.id"
+            href="'/_/admin/users/' + r.id"
             title="viewTitle(r.name || r.username)"
           />
           <div class="avatar-label">
             <a
-              x-bind:href="'/admin/users/' + r.id"
+              x-bind:href="'/_/admin/users/' + r.id"
               class="unstyled"
               x-bind:class="{ 'text-light': r.status === 'disabled' }"
               x-text="r.username"
             ></a>
             <template x-if="r.type === 'api'">
-              <a href="/admin/users?type=api" x-bind:title="filterTitle(apiLabel)">
+              <a href="/_/admin/users?type=api" x-bind:title="filterTitle(apiLabel)">
                 <span class="badge tag">
                   <Icon name="code" /> {t.T("users.type.api")}
                 </span>
               </a>
             </template>
             <template x-if="r.status === 'disabled'">
-              <a href="/admin/users?status=disabled" x-bind:title="filterTitle(disabledLabel)">
+              <a href="/_/admin/users?status=disabled" x-bind:title="filterTitle(disabledLabel)">
                 <span class="badge enum status-disabled">
                   <span class="dot">●</span> {t.T("globals.terms.disabled")}
                 </span>
@@ -128,8 +128,8 @@ function Row({ t, manage }: { t: Translation; manage: boolean }) {
         <Role
           kind="user-role"
           name="r.user_role.name"
-          href="'/admin/users/roles/' + r.user_role.id"
-          filter="'/admin/users?user_role_id=' + r.user_role.id"
+          href="'/_/admin/users/roles/' + r.user_role.id"
+          filter="'/_/admin/users?user_role_id=' + r.user_role.id"
         />
       </td>
       <td data-label={listRole}>
@@ -137,8 +137,8 @@ function Row({ t, manage }: { t: Translation; manage: boolean }) {
           <Role
             kind="list-role"
             name="r.list_role.name"
-            href="'/admin/users/roles/lists/' + r.list_role.id"
-            filter="'/admin/users?list_role_id=' + r.list_role.id"
+            href="'/_/admin/users/roles/lists/' + r.list_role.id"
+            filter="'/_/admin/users?list_role_id=' + r.list_role.id"
           />
         </template>
         <template x-if="!r.list_role">
@@ -168,7 +168,7 @@ export const usersView =
   ({ context, can }) => {
     const t = context.app.i18n;
     const params = context.url.searchParams;
-    const base = "/admin/users";
+    const base = "/_/admin/users";
     const manage = can("users:manage");
     const type = params.get("type");
     const status = params.get("status");

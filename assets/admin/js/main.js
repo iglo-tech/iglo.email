@@ -53,6 +53,19 @@ function setupAlpine() {
     },
 
     async onLogout(logoutURL, loginURL) {
+      const device = pushDevice();
+      const instance = csrfToken('instance_csrf');
+      if (device && instance) {
+        const ended = await fetch('/api/instance/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': instance },
+          body: JSON.stringify({ push_subscription: device }),
+        });
+        if (ended.ok) {
+          window.location.href = loginURL;
+          return;
+        }
+      }
       const resp = await fetch(logoutURL, { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() } });
       const out = await resp.json();
       window.location.href = out.redirect_url || loginURL;
@@ -99,10 +112,19 @@ function listenErrorEvents() {
 
 // The session's CSRF token: cookie-authenticated unsafe requests send it as a header. An instance
 // page names its own cookie, `instance_csrf` (B139), so a project session's token is never sent there.
-export function csrfToken() {
-  const name = `${(typeof window !== 'undefined' && window._LM_CONFIG?.csrf_cookie) || 'csrf'}=`;
+export function csrfToken(cookie) {
+  const name = `${cookie || (typeof window !== 'undefined' && window._LM_CONFIG?.csrf_cookie) || 'csrf'}=`;
   const part = document.cookie.split('; ').find((c) => c.startsWith(name));
   return part ? part.slice(name.length) : '';
+}
+
+// The inbox keeps the registered device UUID on this origin. Storage may be disabled.
+export function pushDevice() {
+  try {
+    return localStorage.getItem('iglo-inbox-push-device') || '';
+  } catch {
+    return '';
+  }
 }
 
 // Return the global Alpine store.
@@ -115,7 +137,7 @@ function getStore() {
 // Public constants.
 export const urls = {
   api: '/api',
-  admin: '/admin',
+  admin: '/_/admin',
 };
 
 // Server config.

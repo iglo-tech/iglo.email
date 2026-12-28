@@ -21,7 +21,7 @@ test("push fanout rolls back with intake and a replay queues only once per devic
       id: crypto.randomUUID(),
       title: "Test",
       body: "Text",
-      url: "/inbox/",
+      url: "/_/inbox/",
       tag: crypto.randomUUID(),
       badge: 1,
     };

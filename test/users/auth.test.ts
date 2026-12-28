@@ -24,7 +24,7 @@ async function login(
   password: string,
   prior = "",
 ): Promise<Session> {
-  const page = await fetch(`${fixture.origin}/admin/login?next=%2Fapi%2Fprofile`);
+  const page = await fetch(`${fixture.origin}/_/admin/login?next=%2Fapi%2Fprofile`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1];
   const nonceCookie = page.headers
     .getSetCookie()
@@ -32,7 +32,7 @@ async function login(
     ?.split(";", 1)[0];
   expect(nonce).toBeTruthy();
   expect(nonceCookie).toBeTruthy();
-  const response = await fetch(`${fixture.origin}/admin/login`, {
+  const response = await fetch(`${fixture.origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: {
@@ -691,7 +691,7 @@ test("user detail and user list preserve the reference's distinct empty list-rol
 test("login limits count attempts by fixture transport peer, ignore forwarded headers and expire without sleeping", async () => {
   const f = await fixture({ ...defaultAuthPolicy, loginAttempts: 2, maxPeers: 2 });
   const attempt = (peer: string, forwarded: string) =>
-    call(f, "/admin/login", {
+    call(f, "/_/admin/login", {
       method: "POST",
       headers: {
         "x-m13-fixture-peer": peer,
@@ -712,7 +712,7 @@ test("login limits count attempts by fixture transport peer, ignore forwarded he
 test("the default policy permits 20 login posts per peer in a minute", async () => {
   const f = await fixture();
   const attempt = () =>
-    call(f, "/admin/login", {
+    call(f, "/_/admin/login", {
       method: "POST",
       headers: {
         "x-m13-fixture-peer": "peer-default",
@@ -744,7 +744,7 @@ test("an unexpected first role is not silently granted bootstrap authority", asy
 test("a TOTP-marked user cannot bypass the deferred second factor or use a human password as an API token", async () => {
   const f = await fixture();
   expect((await call(f, "/fixture/totp-user", { method: "POST" })).status).toBe(200);
-  const page = await fetch(`${f.origin}/admin/login`);
+  const page = await fetch(`${f.origin}/_/admin/login`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1];
   const cookie = page.headers
     .getSetCookie()
@@ -752,7 +752,7 @@ test("a TOTP-marked user cannot bypass the deferred second factor or use a human
     ?.split(";", 1)[0];
   expect(nonce).toBeTruthy();
   expect(cookie).toBeTruthy();
-  const response = await fetch(`${f.origin}/admin/login`, {
+  const response = await fetch(`${f.origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: cookie! },
@@ -799,14 +799,14 @@ test("TOTP accepts the independent SHA-1 vector and enforces challenge lifetime,
   expect((await call(f, "/api/profile", { session: other })).status).toBe(403);
   expect((await call(f, "/api/profile", { session: first })).status).toBe(200);
   async function challenge() {
-    const page = await fetch(`${f.origin}/admin/login`);
+    const page = await fetch(`${f.origin}/_/admin/login`);
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
     const nonceCookie =
       page.headers
         .getSetCookie()
         .find((v) => v.startsWith("nonce="))
         ?.split(";", 1)[0] ?? "";
-    const response = await fetch(`${f.origin}/admin/login`, {
+    const response = await fetch(`${f.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
@@ -820,7 +820,7 @@ test("TOTP accepts the independent SHA-1 vector and enforces challenge lifetime,
     expect(response.status).toBe(302);
     expect(response.headers.getSetCookie().some((v) => v.startsWith("session="))).toBe(false);
     const location = response.headers.get("location")!;
-    expect(location.startsWith("/admin/login/twofa?")).toBe(true);
+    expect(location.startsWith("/_/admin/login/twofa?")).toBe(true);
     return location;
   }
   async function verify(location: string, code: string) {
@@ -835,7 +835,7 @@ test("TOTP accepts the independent SHA-1 vector and enforces challenge lifetime,
         .find((v) => v.startsWith("nonce="))
         ?.split(";", 1)[0] ?? "";
     const token = new URL(location, f.origin).searchParams.get("token") ?? "";
-    return fetch(`${f.origin}/admin/login/twofa`, {
+    return fetch(`${f.origin}/_/admin/login/twofa`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
@@ -852,7 +852,7 @@ test("TOTP accepts the independent SHA-1 vector and enforces challenge lifetime,
       ?.split(";", 1)[0] ?? "";
   const guardToken = new URL(guarded, f.origin).searchParams.get("token") ?? "";
   async function guardedPost(peer: string, nonce: string, origin?: string) {
-    return fetch(`${f.origin}/admin/login/twofa`, {
+    return fetch(`${f.origin}/_/admin/login/twofa`, {
       method: "POST",
       redirect: "manual",
       headers: {
@@ -1395,7 +1395,7 @@ test("a password proof cannot survive disabling and restoring the same account",
   const f = await fixture();
   const admin = await login(f, f.admin.user, f.admin.password);
   const { input, user } = await createHuman(f, admin, "revoked-proof");
-  const page = await fetch(`${f.origin}/admin/login`);
+  const page = await fetch(`${f.origin}/_/admin/login`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
   const nonceCookie =
     page.headers
@@ -1403,7 +1403,7 @@ test("a password proof cannot survive disabling and restoring the same account",
       .find((v) => v.startsWith("nonce="))
       ?.split(";", 1)[0] ?? "";
   await call(f, "/fixture/gate-login", { method: "POST" });
-  const pending = fetch(`${f.origin}/admin/login`, {
+  const pending = fetch(`${f.origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
@@ -1452,14 +1452,14 @@ test("challenge capacity refuses safely and expiry frees slots", async () => {
     users.push(user);
   }
   async function attempt(username: string, password = "fixture-user-password") {
-    const page = await fetch(`${f.origin}/admin/login`);
+    const page = await fetch(`${f.origin}/_/admin/login`);
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
     const nonceCookie =
       page.headers
         .getSetCookie()
         .find((v) => v.startsWith("nonce="))
         ?.split(";", 1)[0] ?? "";
-    return fetch(`${f.origin}/admin/login`, {
+    return fetch(`${f.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
@@ -1486,7 +1486,7 @@ test("challenge capacity refuses safely and expiry frees slots", async () => {
   ).toBe(302);
   const fresh = await attempt(users[2]!.input.username);
   expect(fresh.status).toBe(302);
-  expect(fresh.headers.get("location")).toStartWith("/admin/login/twofa?");
+  expect(fresh.headers.get("location")).toStartWith("/_/admin/login/twofa?");
   const location = fresh.headers.get("location")!;
   const page = await fetch(`${f.origin}${location}`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
@@ -1495,7 +1495,7 @@ test("challenge capacity refuses safely and expiry frees slots", async () => {
       .getSetCookie()
       .find((v) => v.startsWith("nonce="))
       ?.split(";", 1)[0] ?? "";
-  const verified = await fetch(`${f.origin}/admin/login/twofa`, {
+  const verified = await fetch(`${f.origin}/_/admin/login/twofa`, {
     method: "POST",
     redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
@@ -1526,20 +1526,20 @@ test("an unrelated two-factor challenge does not cancel a password proof", async
   await call(f, "/fixture/gate-login", { method: "POST" });
   const pending = login(f, a.input.username, a.input.password);
   expect((await call(f, "/fixture/login-entered")).status).toBe(200);
-  const page = await fetch(`${f.origin}/admin/login`);
+  const page = await fetch(`${f.origin}/_/admin/login`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
   const nonceCookie =
     page.headers
       .getSetCookie()
       .find((v) => v.startsWith("nonce="))
       ?.split(";", 1)[0] ?? "";
-  const challenge = await fetch(`${f.origin}/admin/login`, {
+  const challenge = await fetch(`${f.origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
     body: new URLSearchParams({ username: b.input.username, password: b.input.password, nonce }),
   });
-  expect(challenge.headers.get("location")).toStartWith("/admin/login/twofa?");
+  expect(challenge.headers.get("location")).toStartWith("/_/admin/login/twofa?");
   expect(challenge.headers.getSetCookie().some((v) => v.startsWith("session="))).toBe(false);
   await call(f, "/fixture/login-release", { method: "POST" });
   const session = await pending;
@@ -1552,7 +1552,7 @@ for (const scenario of ["password", "type", "delete", "factor"] as const) {
     const admin = await login(f, f.admin.user, f.admin.password);
     const { input, user } = await createHuman(f, admin, `proof-${scenario}`);
     const self = scenario === "factor" ? await login(f, input.username, input.password) : undefined;
-    const page = await fetch(`${f.origin}/admin/login`);
+    const page = await fetch(`${f.origin}/_/admin/login`);
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
     const nonceCookie =
       page.headers
@@ -1560,7 +1560,7 @@ for (const scenario of ["password", "type", "delete", "factor"] as const) {
         .find((v) => v.startsWith("nonce="))
         ?.split(";", 1)[0] ?? "";
     await call(f, "/fixture/gate-login", { method: "POST" });
-    const pending = fetch(`${f.origin}/admin/login`, {
+    const pending = fetch(`${f.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
@@ -1608,7 +1608,7 @@ for (const scenario of ["password", "type", "delete", "factor"] as const) {
     await call(f, "/fixture/login-release", { method: "POST" });
     const response = await pending;
     expect(response.headers.getSetCookie().some((v) => v.startsWith("session="))).toBe(false);
-    expect(response.headers.get("location")?.startsWith("/admin/login/twofa?") ?? false).toBe(
+    expect(response.headers.get("location")?.startsWith("/_/admin/login/twofa?") ?? false).toBe(
       false,
     );
   });
@@ -1630,21 +1630,21 @@ for (const scenario of ["status", "password", "type", "delete", "factor"] as con
         })
       ).status,
     ).toBe(200);
-    const page = await fetch(`${f.origin}/admin/login`);
+    const page = await fetch(`${f.origin}/_/admin/login`);
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
     const nonceCookie =
       page.headers
         .getSetCookie()
         .find((v) => v.startsWith("nonce="))
         ?.split(";", 1)[0] ?? "";
-    const challenged = await fetch(`${f.origin}/admin/login`, {
+    const challenged = await fetch(`${f.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
       body: new URLSearchParams({ username: input.username, password: input.password, nonce }),
     });
     const location = challenged.headers.get("location") ?? "";
-    expect(location).toStartWith("/admin/login/twofa?");
+    expect(location).toStartWith("/_/admin/login/twofa?");
     const form = await fetch(`${f.origin}${location}`);
     const formNonce = /name="nonce"\s+value="([^"]+)"/.exec(await form.text())?.[1] ?? "";
     const formCookie =
@@ -1722,7 +1722,7 @@ for (const scenario of ["status", "password", "type", "delete", "factor"] as con
           .status,
       ).toBe(200);
     }
-    const rejected = await fetch(`${f.origin}/admin/login/twofa`, {
+    const rejected = await fetch(`${f.origin}/_/admin/login/twofa`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: formCookie },

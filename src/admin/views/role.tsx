@@ -129,7 +129,7 @@ function Shell(props: {
       <Breadcrumbs
         root={{
           label: t.T("globals.terms.users"),
-          href: request.can("users:get") ? "/admin/users" : null,
+          href: request.can("users:get") ? "/_/admin/users" : null,
         }}
         parent={listsLabel}
         href={listsHref}
@@ -199,7 +199,7 @@ export const userRoleView =
       body: (
         <Shell
           request={request}
-          listsHref="/admin/users/roles"
+          listsHref="/_/admin/users/roles"
           listsLabel={t.T("users.userRoles")}
           name={role?.name ?? null}
           fallback={t.T("users.newUserRole")}
@@ -286,7 +286,7 @@ export const listRoleView =
       body: (
         <Shell
           request={request}
-          listsHref="/admin/users/roles/lists"
+          listsHref="/_/admin/users/roles/lists"
           listsLabel={t.T("users.listRoles")}
           name={role?.name ?? null}
           fallback={t.T("users.newListRole")}
@@ -334,7 +334,11 @@ export const listRoleView =
                 <template x-for="l in form.lists" x-bind:key="l.id">
                   <tr>
                     <td>
-                      <a x-bind:href="'/admin/lists/' + l.id" class="unstyled" x-text="l.name"></a>
+                      <a
+                        x-bind:href="'/_/admin/lists/' + l.id"
+                        class="unstyled"
+                        x-text="l.name"
+                      ></a>
                     </td>
                     <td>
                       <div class="hstack gap-3">

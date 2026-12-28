@@ -41,10 +41,10 @@ export function assetResponse(path: string, request: AssetRequest): Response | u
   const { method } = request;
   const prefix = path.startsWith("/public/static/")
     ? "/public/static/"
-    : path.startsWith("/admin/static/")
-      ? "/admin/static/"
-      : path.startsWith("/inbox/static/")
-        ? "/inbox/static/"
+    : path.startsWith("/_/admin/static/")
+      ? "/_/admin/static/"
+      : path.startsWith("/_/inbox/static/")
+        ? "/_/inbox/static/"
         : undefined;
   if (!prefix) {
     return undefined;

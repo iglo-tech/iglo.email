@@ -231,7 +231,7 @@ export function payload(overrides: Partial<PushPayload> = {}): PushPayload {
     id,
     title: "Ada Example",
     body: "Can we move the call?",
-    url: `/inbox/main/t/${crypto.randomUUID()}`,
+    url: `/_/inbox/main/t/${crypto.randomUUID()}`,
     tag: id,
     badge: 1,
     ...overrides,

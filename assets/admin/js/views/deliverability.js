@@ -1,4 +1,4 @@
-// Native (B191b, D207): Alpine.js CSP component and Chart.js volume chart for /admin/deliverability.
+// Native (B191b, D207): Alpine.js CSP component and Chart.js volume chart for /_/admin/deliverability.
 import Alpine from '@alpinejs/csp';
 import Chart from 'chart.js/auto';
 import { read } from '@/assets/admin/js/listing.js';

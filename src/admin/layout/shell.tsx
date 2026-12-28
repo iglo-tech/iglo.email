@@ -50,12 +50,11 @@ export interface AdminShellProps {
   /** The project name and switcher, for the instance admin's copy only. */
   readonly switcher?: ProjectSwitcher;
   readonly faviconUrl?: string;
-  /** Module under /admin/static/js/views, without its extension. */
+  /** Module under /_/admin/static/js/views, without its extension. */
   readonly script?: string;
   /** Load appearance.admin.custom_css and custom_js: signed-in pages only, as upstream. */
   readonly customAssets?: boolean;
-  /** Page render time, as upstream's footer shows it. */
-  readonly duration?: string;
+  readonly showInbox?: boolean;
   /** Why nothing is being sent (D67), on every signed-in page while it holds. */
   readonly hold?: string;
   /** The page alone, for an iframe: no sidebar or top bar, as upstream's media fragment. */
@@ -166,6 +165,7 @@ function Switcher({ switcher }: { switcher: ProjectSwitcher }) {
         type="button"
         class="ghost small"
         data-testid="project-switcher-button"
+        aria-label={`Switch project (${switcher.name})`}
       >
         <Icon name="grid" /> <span data-testid="project-name">{switcher.name}</span>
       </button>
@@ -196,33 +196,17 @@ const themeModes = [
 
 /** The sidebar and top bar around a page's content. */
 function Chrome(props: AdminShellProps) {
-  const { siteName, assetVersion, i18n, navigation, profile, duration, children } = props;
-  const base = `/admin/static`;
+  const { siteName, assetVersion, i18n, navigation, profile, children } = props;
+  const base = `/_/admin/static`;
   return (
     <div id="app" data-sidebar-layout="">
       <aside data-sidebar="">
         <header class="sidebar-branding">
-          <a href="/admin">
+          <a href="/_/admin">
             <img src={`${base}/logo.svg?v=${assetVersion}`} alt={siteName} />
           </a>
         </header>
         {navigation && <Navigation items={navigation} />}
-        <footer id="footer">
-          {duration ? (
-            <span class="text-light text-8" title="Page render time">
-              {duration}
-            </span>
-          ) : null}
-          {/* B129 (D127): AGPL-3.0 §13 asks a modified version to offer its source, so the admin says where it is. */}
-          <a
-            class="text-light text-8"
-            href="https://github.com/iglo-tech/iglo.email"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Source code
-          </a>
-        </footer>
       </aside>
       <main>
         <header class="main-bar">
@@ -235,10 +219,18 @@ function Chrome(props: AdminShellProps) {
             >
               <Icon name="menu" />
             </button>
-            <a href="/admin">
+            <a href="/_/admin">
               <img src={`${base}/favicon.png?v=${assetVersion}`} alt={siteName} />
             </a>
           </div>
+          {props.showInbox && (
+            <nav class="app-tabs" aria-label="Applications">
+              <a href="/_/admin" aria-current="true">
+                Admin
+              </a>
+              <a href="/_/inbox/">Inbox</a>
+            </nav>
+          )}
           {props.switcher ? <Switcher switcher={props.switcher} /> : null}
           {profile && (
             <ot-dropdown>
@@ -257,14 +249,14 @@ function Chrome(props: AdminShellProps) {
                 </span>
               </button>
               <menu popover="" id="user-menu">
-                <a href="/admin/user/profile" role="menuitem" class="button ghost">
+                <a href="/_/admin/user/profile" role="menuitem" class="button ghost">
                   <Icon name="user" /> {i18n.T("globals.terms.profile")}
                 </a>
                 <button
                   type="button"
                   role="menuitem"
                   class="ghost"
-                  {...{ "@click": "onLogout('/api/logout', '/admin/login')" }}
+                  {...{ "@click": "onLogout('/api/logout', '/_/admin/login')" }}
                 >
                   <Icon name="log-out" /> {i18n.T("globals.buttons.logout")}
                 </button>
@@ -316,7 +308,7 @@ function AdminShell(props: AdminShellProps) {
   ]);
   const translations = Object.fromEntries([...keys].map((key) => [key, i18n.T(key)]));
   const bootstrap = scriptJSON({ i18n: translations, config });
-  const base = `/admin/static`;
+  const base = `/_/admin/static`;
   return (
     <html>
       <head>
@@ -339,9 +331,12 @@ function AdminShell(props: AdminShellProps) {
           crossorigin="anonymous"
         />
         <link href={`${base}/oat.min.css?v=${assetVersion}`} rel="stylesheet" type="text/css" />
+        {props.showInbox && (
+          <link href={`${base}/app-tabs.css?v=${assetVersion}`} rel="stylesheet" />
+        )}
         <link href={`${base}/style.css?v=${assetVersion}`} rel="stylesheet" type="text/css" />
         {customAssets ? (
-          <link href={`/admin/custom.css?v=${assetVersion}`} rel="stylesheet" type="text/css" />
+          <link href={`/_/admin/custom.css?v=${assetVersion}`} rel="stylesheet" type="text/css" />
         ) : null}
         {faviconUrl ? (
           <link href={faviconUrl} rel="icon" type="image/x-icon" />
@@ -378,7 +373,7 @@ function AdminShell(props: AdminShellProps) {
           ></script>
         ) : null}
         <script type="module" src={`${base}/js/main.js?v=${assetVersion}`} defer></script>
-        {customAssets ? <script src={`/admin/custom.js?v=${assetVersion}`} defer></script> : null}
+        {customAssets ? <script src={`/_/admin/custom.js?v=${assetVersion}`} defer></script> : null}
       </body>
     </html>
   );

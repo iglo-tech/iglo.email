@@ -41,6 +41,7 @@ const MAX_NAME_BYTES = 200;
  */
 const RESERVED_URIS = [
   "/api",
+  "/_",
   "/admin",
   "/public",
   "/webhooks",

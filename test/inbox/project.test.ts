@@ -33,7 +33,7 @@ test("0041 roles upgrade on project start, repeated migration preserves custom r
   try {
     expect(f.instance.healthy()).toBe(true);
     for (const path of [
-      "/inbox/",
+      "/_/inbox/",
       "/webhooks/service/ses/inbound",
       "/api/instance/inbox/projects/main/threads",
     ]) {

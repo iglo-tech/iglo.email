@@ -23,10 +23,10 @@ beforeAll(async () => {
 afterAll(() => f.close());
 
 test("the send log is a page of its own behind sends:get, with its filters and the labels its script reads", async () => {
-  const response = await get(f, "/admin/sends", cookie);
+  const response = await get(f, "/_/admin/sends", cookie);
   expect(response.status).toBe(200);
   const html = await response.text();
-  expect(html).toContain("/admin/static/js/views/sends.js?v=");
+  expect(html).toContain("/_/admin/static/js/views/sends.js?v=");
   expect(html).toContain('data-testid="send-filters"');
   expect(html).toContain('data-testid="filter-status"');
   expect(html).toContain('data-testid="filter-source"');
@@ -49,20 +49,22 @@ test("the send log is a page of its own behind sends:get, with its filters and t
   }
 
   const none = await userWith(f, cookie, "no-sends", ["campaigns:get"]);
-  expect((await get(f, "/admin/sends", none)).status).toBe(403);
+  expect((await get(f, "/_/admin/sends", none)).status).toBe(403);
   const reader = await userWith(f, cookie, "sends-reader", ["sends:get"]);
-  const listed = await (await get(f, "/admin/sends", reader)).text();
+  const listed = await (await get(f, "/_/admin/sends", reader)).text();
   expect(listed).toContain('data-testid="send-filters"');
   // The sidebar links to the log for a reader; a user without the grant has no link.
-  expect(listed).toContain('href="/admin/sends"');
+  expect(listed).toContain('href="/_/admin/sends"');
   // The send log has its own icon, not the dashboard's grid (B127).
-  expect(iconOf(listed, "/admin/sends")).toBe("mail");
-  expect(iconOf(await (await get(f, "/admin", reader)).text(), "/admin")).toBe("grid");
-  expect(await (await get(f, "/admin/lists", none)).text()).not.toContain('href="/admin/sends"');
+  expect(iconOf(listed, "/_/admin/sends")).toBe("mail");
+  expect(iconOf(await (await get(f, "/_/admin", reader)).text(), "/_/admin")).toBe("grid");
+  expect(await (await get(f, "/_/admin/lists", none)).text()).not.toContain(
+    'href="/_/admin/sends"',
+  );
 });
 
 test("a subscriber's counts name what they count, and the sends tab shows the journal's labels", async () => {
-  const activity = await (await get(f, "/admin/subscribers/7", cookie)).text();
+  const activity = await (await get(f, "/_/admin/subscribers/7", cookie)).text();
   expect(activity).toContain('data-testid="stat-campaigns"');
   expect(activity).toContain("Campaigns viewed");
   expect(activity).toContain("Campaign views");
@@ -73,22 +75,22 @@ test("a subscriber's counts name what they count, and the sends tab shows the jo
   expect(activity).toContain("External ID");
   expect(activity).toContain("form.external_id");
 
-  const sends = await (await get(f, "/admin/subscribers/7/sends", cookie)).text();
+  const sends = await (await get(f, "/_/admin/subscribers/7/sends", cookie)).text();
   expect(sends).toContain('data-testid="send-row"');
   expect(sends).toContain('data-testid="link-all-sends"');
-  expect(sends).toContain('href="/admin/sends?subscriber_id=7"');
-  expect(sends).toContain("/admin/static/js/views/subscribers.js?v=");
+  expect(sends).toContain('href="/_/admin/sends?subscriber_id=7"');
+  expect(sends).toContain("/_/admin/static/js/views/subscribers.js?v=");
   expect(sends).toContain('"sends.status.skipped"');
 
   const none = await userWith(f, cookie, "sub-no-sends", ["subscribers:get"]);
-  const quiet = await (await get(f, "/admin/subscribers/7", none)).text();
+  const quiet = await (await get(f, "/_/admin/subscribers/7", none)).text();
   expect(quiet).toContain('data-testid="stat-campaigns"');
   expect(quiet).not.toContain('data-testid="stat-sends"');
-  expect((await get(f, "/admin/subscribers/7/sends", none)).status).toBe(403);
+  expect((await get(f, "/_/admin/subscribers/7/sends", none)).status).toBe(403);
 });
 
 test("the events tab names each refused sequence start by its sequence and its reason", async () => {
-  const html = await (await get(f, "/admin/subscribers/7/events", cookie)).text();
+  const html = await (await get(f, "/_/admin/subscribers/7/events", cookie)).text();
   expect(html).toContain('data-testid="event-skipped"');
   expect(html).toContain("sequenceLabel(s)");
   expect(html).toContain("skipLabel(s.reason)");
@@ -101,29 +103,29 @@ test("the events tab names each refused sequence start by its sequence and its r
     "subscribers:get",
     "subscriber_events:get",
   ]);
-  const quiet = await (await get(f, "/admin/subscribers/7/events", plain)).text();
+  const quiet = await (await get(f, "/_/admin/subscribers/7/events", plain)).text();
   expect(quiet).toContain('"can_sequences":false');
   expect(html).toContain('"skipReasons.subscriber_blocklisted"');
 });
 
 test("the enrollment timeline tones each step by its decision and names a cap hold", async () => {
-  const html = await (await get(f, "/admin/sequences/enrollments/1", cookie)).text();
+  const html = await (await get(f, "/_/admin/sequences/enrollments/1", cookie)).text();
   expect(html).toContain('x-bind:data-variant="entryVariant(entry)"');
   expect(html).toContain('"sequences.entry.waitingHeld"');
   expect(html).toContain('"sends.status.skipped"');
 });
 
 test("the dashboard names the campaign count, and the sequence and tx count only where the viewer may read sends", async () => {
-  const html = await (await get(f, "/admin", cookie)).text();
+  const html = await (await get(f, "/_/admin", cookie)).text();
   expect(html).toContain("Campaign messages sent");
   expect(html).toContain('data-testid="stat-messages"');
   expect(html).toContain("Sequence and tx sent");
-  expect(html).toContain('href="/admin/sends?status=sent"');
+  expect(html).toContain('href="/_/admin/sends?status=sent"');
   expect(html).toContain('"can_sends":true');
 
   const none = await userWith(f, cookie, "dash-none", ["campaigns:get"]);
-  const quiet = await (await get(f, "/admin", none)).text();
+  const quiet = await (await get(f, "/_/admin", none)).text();
   expect(quiet).toContain("Campaign messages sent");
-  expect(quiet).not.toContain('href="/admin/sends?status=sent"');
+  expect(quiet).not.toContain('href="/_/admin/sends?status=sent"');
   expect(quiet).toContain('"can_sends":false');
 });

@@ -29,16 +29,16 @@ export function sidebar(
   const threeMonthsAgo = new Date(now);
   threeMonthsAgo.setUTCMonth(threeMonthsAgo.getUTCMonth() - 3);
   const items: Array<NavigationLink | NavigationGroup> = [
-    link("dashboard", t.T("globals.terms.dashboard"), "/admin"),
+    link("dashboard", t.T("globals.terms.dashboard"), "/_/admin"),
     group("lists", "list", t.T("globals.terms.lists"), [
-      link("lists.all", t.T("menu.allLists"), "/admin/lists"),
-      link("lists.archived", t.T("globals.terms.archived"), "/admin/lists?status=archived"),
+      link("lists.all", t.T("menu.allLists"), "/_/admin/lists"),
+      link("lists.archived", t.T("globals.terms.archived"), "/_/admin/lists?status=archived"),
       link(
         "lists.analytics",
         t.T("globals.terms.analytics"),
-        `/admin/lists/analytics?from=${threeMonthsAgo.toISOString().slice(0, 10)}`,
+        `/_/admin/lists/analytics?from=${threeMonthsAgo.toISOString().slice(0, 10)}`,
       ),
-      link("lists.forms", t.T("globals.terms.forms"), "/admin/lists/forms"),
+      link("lists.forms", t.T("globals.terms.forms"), "/_/admin/lists/forms"),
     ]),
   ];
   if (
@@ -54,13 +54,13 @@ export function sidebar(
     items.push(
       group("subscribers", "at-sign", t.T("globals.terms.subscribers"), [
         can("subscribers:get", "subscribers:get_all") &&
-          link("subscribers.all", t.T("menu.allSubscribers"), "/admin/subscribers"),
+          link("subscribers.all", t.T("menu.allSubscribers"), "/_/admin/subscribers"),
         can("subscribers:import") &&
-          link("subscribers.import", t.T("globals.terms.import"), "/admin/subscribers/import"),
+          link("subscribers.import", t.T("globals.terms.import"), "/_/admin/subscribers/import"),
         can("bounces:get") &&
-          link("subscribers.bounces", t.T("globals.terms.bounces"), "/admin/subscribers/bounces"),
+          link("subscribers.bounces", t.T("globals.terms.bounces"), "/_/admin/subscribers/bounces"),
         can("address_rules:get") &&
-          link("subscribers.address-rules", "Address rules", "/admin/subscribers/address-rules"),
+          link("subscribers.address-rules", "Address rules", "/_/admin/subscribers/address-rules"),
       ]),
     );
   }
@@ -78,43 +78,52 @@ export function sidebar(
     items.push(
       group("campaigns", "send", t.T("globals.terms.campaigns"), [
         can("campaigns:get", "campaigns:get_all") &&
-          link("campaigns.all", t.T("menu.allCampaigns"), "/admin/campaigns"),
+          link("campaigns.all", t.T("menu.allCampaigns"), "/_/admin/campaigns"),
         can("campaigns:manage", "campaigns:manage_all") &&
-          link("campaigns.new", t.T("globals.buttons.createNew"), "/admin/campaigns/new"),
+          link("campaigns.new", t.T("globals.buttons.createNew"), "/_/admin/campaigns/new"),
         can("media:get", "media:manage") &&
-          link("campaigns.media", t.T("globals.terms.media"), "/admin/campaigns/media"),
+          link("campaigns.media", t.T("globals.terms.media"), "/_/admin/campaigns/media"),
         can("templates:get") &&
-          link("campaigns.templates", t.T("globals.terms.templates"), "/admin/templates"),
+          link("campaigns.templates", t.T("globals.terms.templates"), "/_/admin/templates"),
         can("campaigns:get_analytics") &&
-          link("campaigns.analytics", t.T("globals.terms.analytics"), "/admin/campaigns/analytics"),
+          link(
+            "campaigns.analytics",
+            t.T("globals.terms.analytics"),
+            "/_/admin/campaigns/analytics",
+          ),
       ]),
     );
   }
   if (can("sequences:get")) {
     items.push(
       group("sequences", "activity", t.T("globals.terms.sequences"), [
-        link("sequences.all", t.T("menu.allSequences"), "/admin/sequences"),
-        link("sequences.enrollments", t.T("sequences.enrollments"), "/admin/sequences/enrollments"),
+        link("sequences.all", t.T("menu.allSequences"), "/_/admin/sequences"),
+        link(
+          "sequences.enrollments",
+          t.T("sequences.enrollments"),
+          "/_/admin/sequences/enrollments",
+        ),
       ]),
     );
   }
   if (can("sends:get")) {
     // The send log has its own icon: the dashboard keeps the grid (B127).
-    items.push({ ...link("sends.all", t.T("sends.title"), "/admin/sends"), icon: "mail" });
+    items.push({ ...link("sends.all", t.T("sends.title"), "/_/admin/sends"), icon: "mail" });
   }
   if (can("bounces:get") && !options.listRole) {
     items.push({
-      ...link("deliverability", "Deliverability", "/admin/deliverability"),
+      ...link("deliverability", "Deliverability", "/_/admin/deliverability"),
       icon: "bar-chart-2",
     });
   }
   if (can("users:get", "users:manage", "roles:get", "roles:manage")) {
     items.push(
       group("users", "users", t.T("globals.terms.users"), [
-        can("users:get") && link("users.users", t.T("globals.terms.users"), "/admin/users"),
-        can("roles:get") && link("users.user-roles", t.T("users.userRoles"), "/admin/users/roles"),
+        can("users:get") && link("users.users", t.T("globals.terms.users"), "/_/admin/users"),
         can("roles:get") &&
-          link("users.list-roles", t.T("users.listRoles"), "/admin/users/roles/lists"),
+          link("users.user-roles", t.T("users.userRoles"), "/_/admin/users/roles"),
+        can("roles:get") &&
+          link("users.list-roles", t.T("users.listRoles"), "/_/admin/users/roles/lists"),
       ]),
     );
   }
@@ -122,21 +131,21 @@ export function sidebar(
     items.push(
       group("settings", "settings", t.T("globals.terms.settings"), [
         can("settings:get") &&
-          link("settings.all", t.T("globals.terms.settings"), "/admin/settings"),
+          link("settings.all", t.T("globals.terms.settings"), "/_/admin/settings"),
         can("settings:get") &&
-          link("settings.logs", t.T("globals.terms.logs"), "/admin/settings/logs"),
+          link("settings.logs", t.T("globals.terms.logs"), "/_/admin/settings/logs"),
         options.sources &&
           can("settings:manage") &&
           link(
             "settings.source-retries",
             t.T("sources.retries.title"),
-            "/admin/settings/source-retries",
+            "/_/admin/settings/source-retries",
           ),
         can("settings:maintain") &&
           link(
             "settings.maintenance",
             t.T("globals.terms.maintenance"),
-            "/admin/settings/maintenance",
+            "/_/admin/settings/maintenance",
           ),
       ]),
     );

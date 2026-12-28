@@ -18,7 +18,7 @@ import {
   unique,
 } from "../helpers.js";
 
-const BOUNCES = "/admin/subscribers/bounces";
+const BOUNCES = "/_/admin/subscribers/bounces";
 
 function bounceRow(page, email) {
   const rows = page.getByTestId("bounce-row");

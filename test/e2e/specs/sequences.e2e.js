@@ -71,13 +71,13 @@ test("test mode advances on the timeline, to the sink, leaving the definition al
     ],
   });
   const person = await subscriber(page);
-  await page.goto(`/admin/sequences/${seq.id}`);
+  await page.goto(`/_/admin/sequences/${seq.id}`);
   await page.getByTestId("btn-test-mode").click();
   await expect(page.getByTestId("test-warning")).toContainText("sends real mail");
   await page.getByTestId("test-subscriber").fill(person.email);
   await page.getByTestId("btn-test-start").click();
 
-  await page.waitForURL(/\/admin\/sequences\/enrollments\/\d+$/);
+  await page.waitForURL(/\/_\/admin\/sequences\/enrollments\/\d+$/);
   const id = page.url().split("/").pop();
   await expect(page.getByTestId("test-badge")).toBeVisible();
   const timeline = page.getByTestId("timeline");
@@ -99,10 +99,10 @@ test("test mode advances on the timeline, to the sink, leaving the definition al
   expect(after.body.data.updated_at).toBe(seq.updated_at);
 
   // Marked in the explorer, left out of the counts.
-  await page.goto(`/admin/sequences/enrollments?sequence_id=${seq.id}`);
+  await page.goto(`/_/admin/sequences/enrollments?sequence_id=${seq.id}`);
   const row = page.locator(`[data-testid="enrollment-row"][data-id="${id}"]`);
   await expect(row.getByTestId("test-badge")).toBeVisible();
-  await page.goto("/admin/sequences");
+  await page.goto("/_/admin/sequences");
   const listed = page.locator(`[data-testid="sequence-row"][data-id="${seq.id}"]`);
   await expect(listed.getByTestId("enrollment-counts")).toContainText("Completed 0");
   await expect(listed.getByTestId("step-counts").locator("tbody tr").first()).toContainText("0");
@@ -121,7 +121,7 @@ test("a person without consent is refused in the dialog", async ({ page }) => {
     steps: [{ wait: "PT0S", kind: "marketing", template_id: tx.id }],
   });
   const person = await subscriber(page);
-  await page.goto(`/admin/sequences/${seq.id}`);
+  await page.goto(`/_/admin/sequences/${seq.id}`);
   await page.getByTestId("btn-test-mode").click();
   await page.getByTestId("test-subscriber").fill(String(person.id));
   await page.getByTestId("btn-test-start").click();
@@ -135,7 +135,7 @@ test("the editor saves what it shows, keeps what it hides and shows a refusal", 
 }) => {
   await signIn(page);
   const tx = await template(page);
-  await page.goto("/admin/sequences/new");
+  await page.goto("/_/admin/sequences/new");
   const name = unique("made");
   await page.getByTestId("sequence-name-input").fill(name);
   await page.getByTestId("trigger-event").fill(unique("evt"));
@@ -146,7 +146,7 @@ test("the editor saves what it shows, keeps what it hides and shows a refusal", 
   await expect(page.getByTestId("error")).toContainText("steps.0.wait");
   await page.getByTestId("step-wait").fill("P1D");
   await page.getByTestId("btn-save").click();
-  await page.waitForURL(/\/admin\/sequences\/\d+$/);
+  await page.waitForURL(/\/_\/admin\/sequences\/\d+$/);
   const id = page.url().split("/").pop();
 
   // Fields the form does not show survive a save.
@@ -208,7 +208,7 @@ test("live enrollments are named before a save, and a viewer without SQL is refu
     subscriber_id: person.id,
   });
   expect(made.status).toBe(200);
-  await page.goto(`/admin/sequences/${seq.id}`);
+  await page.goto(`/_/admin/sequences/${seq.id}`);
   await expect(page.getByTestId("live-warning")).toContainText("Active enrollments: 1");
   await expect(page.getByTestId("live-warning")).toContainText("Times already scheduled stay");
   await page.getByTestId("step-wait").fill("P2D");
@@ -221,7 +221,7 @@ test("live enrollments are named before a save, and a viewer without SQL is refu
 
   const user = await createUser(page, ["sequences:get", "sequences:manage", "templates:get"]);
   await logout(page);
-  await login(page, user.username, "e2e-user-password", `/admin/sequences/${seq.id}`);
+  await login(page, user.username, "e2e-user-password", `/_/admin/sequences/${seq.id}`);
   await page.locator(".step-card .cm-content").first().fill('{"sql": "subscribers.id > 0"}');
   await expect(page.getByTestId("condition-error")).toContainText("permission denied");
   await page.getByTestId("btn-save").click();
@@ -249,12 +249,12 @@ test("the explorer filters, pages, enrolls and cancels", async ({ page }) => {
       ).status,
     ).toBe(200);
   }
-  await page.goto(`/admin/sequences/enrollments?sequence_id=${seq.id}`);
+  await page.goto(`/_/admin/sequences/enrollments?sequence_id=${seq.id}`);
   await expect(page.getByTestId("enrollment-row")).toHaveCount(20);
   await page.locator("nav.pagination a", { hasText: "2" }).click();
   await expect(page.getByTestId("enrollment-row")).toHaveCount(1);
 
-  await page.goto("/admin/sequences/enrollments");
+  await page.goto("/_/admin/sequences/enrollments");
   await page.getByTestId("filter-sequence").selectOption(String(seq.id));
   await page.getByTestId("filter-subscriber").fill(people[3].email);
   await page.getByTestId("btn-filter").click();
@@ -274,7 +274,7 @@ test("the explorer filters, pages, enrolls and cancels", async ({ page }) => {
   await page.getByTestId("enroll-sequence").selectOption(String(seq.id));
   await page.getByTestId("enroll-subscriber").fill(person.email);
   await page.getByTestId("btn-enroll-submit").click();
-  await page.waitForURL(/\/admin\/sequences\/enrollments\/\d+$/);
+  await page.waitForURL(/\/_\/admin\/sequences\/enrollments\/\d+$/);
   await expect(page.getByTestId("timeline")).toContainText("Waiting for step 1");
 });
 
@@ -295,7 +295,7 @@ test("the subscriber page shows that person's events, enrollments and sends", as
   expect(sent.status).toBe(200);
   await mailFor(email);
   const id = sent.body.data.subscriber_id;
-  await page.goto(`/admin/subscribers/${id}/events`);
+  await page.goto(`/_/admin/subscribers/${id}/events`);
   await expect(page.getByTestId("event-row")).toContainText(eventName);
   await expect(page.getByTestId("event-row")).toContainText('"plan": "pro"');
   await page.getByRole("tab", { name: "Enrollments" }).click();
@@ -338,28 +338,28 @@ test("hostile names, event data and attributes render as text", async ({ page })
     expect(await page.locator("section img, section b").count()).toBe(0);
     expect(errors).toEqual([]);
   };
-  await page.goto("/admin/sequences");
+  await page.goto("/_/admin/sequences");
   await expect(page.locator(`[data-testid="sequence-row"][data-id="${seq.id}"]`)).toContainText(
     name,
   );
   await clean();
-  await page.goto(`/admin/sequences/${seq.id}`);
+  await page.goto(`/_/admin/sequences/${seq.id}`);
   await expect(page.getByTestId("sequence-name")).toHaveText(name);
   await clean();
-  await page.goto(`/admin/sequences/enrollments?sequence_id=${seq.id}`);
+  await page.goto(`/_/admin/sequences/enrollments?sequence_id=${seq.id}`);
   await expect(page.getByTestId("enrollment-row")).toContainText(name);
   await clean();
-  await page.goto(`/admin/sequences/enrollments/${enrollment}`);
+  await page.goto(`/_/admin/sequences/enrollments/${enrollment}`);
   await expect(page.getByTestId("timeline-data")).toContainText("onerror");
   await expect(page.getByTestId("timeline-sequence")).toHaveText(name);
   await clean();
-  await page.goto(`/admin/subscribers/${subscriberID}/events`);
+  await page.goto(`/_/admin/subscribers/${subscriberID}/events`);
   await expect(page.getByTestId("event-row").first()).toBeVisible();
   await clean();
-  await page.goto(`/admin/subscribers/${subscriberID}/enrollments`);
+  await page.goto(`/_/admin/subscribers/${subscriberID}/enrollments`);
   await expect(page.getByTestId("enrollment-row")).toContainText(name);
   await clean();
-  await page.goto(`/admin/subscribers/${subscriberID}/edit`);
+  await page.goto(`/_/admin/subscribers/${subscriberID}/edit`);
   await expect(page.locator('textarea[name="attribs"]')).toHaveValue(/onerror/);
   await clean();
 });
@@ -378,23 +378,23 @@ test("an enrollment hides its person from a viewer who can't read them", async (
   });
   expect(made.status).toBe(200);
   const enrollment = made.body.data.enrollments.started[0].id;
-  await page.goto(`/admin/sequences/enrollments/${enrollment}`);
+  await page.goto(`/_/admin/sequences/enrollments/${enrollment}`);
   await expect(page.getByTestId("timeline-data")).toContainText(street);
   await expect(
-    page.locator(`a[href="/admin/subscribers/${made.body.data.subscriber_id}"]`),
+    page.locator(`a[href="/_/admin/subscribers/${made.body.data.subscriber_id}"]`),
   ).toHaveText(email);
   await expect(page.getByTestId("timeline-note")).toContainText("Only sends are recorded");
   await expect(page.getByTestId("timeline-hidden")).toHaveCount(0);
 
   const viewer = await createUser(page, ["sequences:get"]);
   await logout(page);
-  await login(page, viewer.username, PASSWORD, `/admin/sequences/enrollments/${enrollment}`);
+  await login(page, viewer.username, PASSWORD, `/_/admin/sequences/enrollments/${enrollment}`);
   await expect(page.getByTestId("timeline")).toContainText("Waiting for step 1");
   await expect(page.getByTestId("timeline-hidden")).toContainText("can't read this subscriber");
   await expect(page.getByTestId("timeline-data")).toHaveCount(0);
   await expect(page.locator("section.enrollments")).not.toContainText(email);
   await expect(page.locator("section.enrollments")).not.toContainText(street);
-  await page.goto(`/admin/sequences/enrollments?sequence_id=${seq.id}`);
+  await page.goto(`/_/admin/sequences/enrollments?sequence_id=${seq.id}`);
   await expect(page.getByTestId("enrollment-row")).toContainText(
     `#${made.body.data.subscriber_id}`,
   );
@@ -413,7 +413,7 @@ test("template previews stay in the sandboxed frame", async ({ page }) => {
     status: "draft",
     steps: [{ wait: "PT0S", kind: "transactional", template_id: made.body.data.id }],
   });
-  await page.goto(`/admin/sequences/${seq.id}`);
+  await page.goto(`/_/admin/sequences/${seq.id}`);
   await page.getByTestId("btn-step-preview").click();
   const frame = page.locator(".preview-modal iframe");
   await expect(frame).toHaveAttribute("sandbox", "");
@@ -447,7 +447,7 @@ test("a trigger record the source no longer has shows no data block", async ({ p
       );
       await route.fulfill({ response, json: body });
     });
-    await page.goto(`/admin/sequences/enrollments/${enrollment}`);
+    await page.goto(`/_/admin/sequences/enrollments/${enrollment}`);
     await expect(page.locator('[data-testid="timeline-entry"][data-type="trigger"]')).toContainText(
       "rec123456789abc",
     );
@@ -456,14 +456,14 @@ test("a trigger record the source no longer has shows no data block", async ({ p
     await page.unroute(`**/api/enrollments/${enrollment}/timeline`);
   }
   // The same enrollment's real trigger keeps its data.
-  await page.goto(`/admin/sequences/enrollments/${enrollment}`);
+  await page.goto(`/_/admin/sequences/enrollments/${enrollment}`);
   await expect(page.getByTestId("timeline-data")).toContainText("pro");
 });
 
 // B155f item 3 (D181): an external sequence refuses a condition in the filter, so its hint says so.
 test("the trigger filter's hint follows the sequence's source", async ({ page }) => {
   await signIn(page);
-  await page.goto("/admin/sequences/new");
+  await page.goto("/_/admin/sequences/new");
   const events = page.getByTestId("trigger-where-help");
   const external = page.getByTestId("trigger-where-help-external");
   await expect(events).toBeVisible();
@@ -492,7 +492,7 @@ test("a changed wait is applied to waiting enrollments on request", async ({ pag
     subscriber_id: person.id,
   });
   expect(made.status).toBe(200);
-  await page.goto(`/admin/sequences/${seq.id}`);
+  await page.goto(`/_/admin/sequences/${seq.id}`);
   // B155f item 6 (D181): each step's button names its step, visibly and by accessible name.
   const button = page.getByRole("button", { name: "Apply step 1's wait to waiting enrollments" });
   await expect(button).toHaveText("Apply step 1's wait to waiting enrollments");
@@ -528,7 +528,7 @@ test("a step condition is checked as it is typed", async ({ page }) => {
   const seq = await sequence(page, {
     steps: [{ wait: "P1D", kind: "transactional", template_id: tx.id }],
   });
-  await page.goto(`/admin/sequences/${seq.id}`);
+  await page.goto(`/_/admin/sequences/${seq.id}`);
   const editor = page.locator(".step-card .cm-content").first();
   await editor.fill('{"attr": "status", "op": "nope", "value": "x"}');
   await expect(page.getByTestId("condition-error")).toContainText("op");
@@ -560,7 +560,7 @@ test("step aggregates are checked on save, kept as parsed JSON and refused with 
     items: { event: unique("item"), fn: "count" },
     total: { event: unique("item"), fn: "sum", field: "data.units", since: "P30D" },
   };
-  await page.goto(`/admin/sequences/${seq.id}`);
+  await page.goto(`/_/admin/sequences/${seq.id}`);
   await typed(JSON.stringify(valid));
   const loaded = page.waitForEvent("load");
   await page.getByTestId("btn-save").click();
@@ -656,7 +656,7 @@ test("the activity tab gives a non-HTTP click URL no link and shows rows without
       },
     }),
   );
-  await page.goto(`/admin/subscribers/${person.id}`);
+  await page.goto(`/_/admin/subscribers/${person.id}`);
   await expect(page.getByTestId("view-row")).toHaveCount(2);
   await expect(page.getByTestId("view-row").first()).toContainText("Spring <b>sale</b>");
   // The row without a campaign still counts its views but links to nothing.
@@ -725,7 +725,7 @@ async function activityTab(page) {
       ];
     })
     .toEqual([1, 2]);
-  await page.goto(`/admin/subscribers/${person.id}`);
+  await page.goto(`/_/admin/subscribers/${person.id}`);
   await expect(page.getByTestId("stat-views")).toHaveText("1");
   // Campaigns counts campaigns: a view that belongs to a send has no campaign and adds none.
   await expect(page.getByTestId("stat-campaigns")).toHaveText("1");

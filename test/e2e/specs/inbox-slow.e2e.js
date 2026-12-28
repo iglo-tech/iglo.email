@@ -81,7 +81,7 @@ test("a new message that failed after the app was closed is in the inbox of ever
 
   const elsewhere = await signedIn(await browser.newContext());
   for (const device of [elsewhere, await context.newPage()]) {
-    await device.goto(`${server.origin}/inbox/main/inbox`);
+    await device.goto(`${server.origin}/_/inbox/main/inbox`);
     await expect(row(device, "Offer")).toContainText("Not sent");
     if (device === elsewhere) {
       await expect(row(device, "Offer").getByLabel("Unread")).toBeVisible();
@@ -110,7 +110,7 @@ test("a message that one person was refused says so in the inbox after the app w
   await server.mock("release");
   await expect.poll(() => server.mock("statusOf", { subject: "Offer" })).toEqual(["sent"]);
   const later = await context.newPage();
-  await later.goto(`${server.origin}/inbox/main/inbox`);
+  await later.goto(`${server.origin}/_/inbox/main/inbox`);
   await expect(row(later, "Offer")).toContainText("Not sent to everyone");
   await row(later, "Offer").getByRole("link").click();
   await expect(conversation(later).getByText("One person didn't get this message")).toBeVisible();
@@ -160,7 +160,7 @@ for (const what of ["a new message", "a reply", "a reply that newer mail overtoo
     await expect(row(page, "Someone else's").getByLabel("Unread")).toBeVisible();
     await expect(row(page, shown).getByLabel("Unread")).toHaveCount(0);
     await expect(inbox(page)).toContainText("1 unread");
-    await expect(page).toHaveURL(/\/inbox\/main\/t\//);
+    await expect(page).toHaveURL(/\/_\/inbox\/main\/t\//);
   });
 }
 

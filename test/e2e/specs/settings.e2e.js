@@ -29,8 +29,8 @@ import {
   unique,
 } from "../helpers.js";
 
-const SETTINGS = "/admin/settings";
-const INSTANCE = "/admin/instance/settings";
+const SETTINGS = "/_/admin/settings";
+const INSTANCE = "/_/admin/instance/settings";
 // A save from either page: the project's keys or the instance's.
 const saved = (r) =>
   ["/api/settings", "/api/instance/settings"].includes(new URL(r.url()).pathname) &&
@@ -167,7 +167,7 @@ test.beforeEach(async ({ page }) => {
 // the instance's route for the primary project, each only if it changed (B182); every key is tried
 // before a failure is raised.
 test.afterEach(async ({ page }) => {
-  await page.goto("/admin");
+  await page.goto("/_/admin");
   const failures = await restoreAppearance(page, beforeAppearance);
   const now = await settings(page);
   const same = (key) => JSON.stringify(now[key]) === JSON.stringify(before[key]);
@@ -224,7 +224,7 @@ test("validates sender defaults and offers the configured senders to a campaign"
   await save(page, 400);
   await expect(page.getByText("invalid from email address: invalid")).toBeVisible();
 
-  await page.goto("/admin/campaigns/new");
+  await page.goto("/_/admin/campaigns/new");
   const input = page.locator('input[name="from_email"]');
   await expect(input).toHaveValue(first);
   const options = page.locator("#campaign-from-emails option");
@@ -1007,7 +1007,7 @@ test("a bounce appears on the bounces screen like any other", async ({ page }) =
     meta: { message },
   });
   expect(posted.status).toBe(200);
-  await page.goto("/admin/subscribers/bounces?source=mailgun");
+  await page.goto("/_/admin/subscribers/bounces?source=mailgun");
   const row = page.getByTestId("bounce-row").filter({ hasText: email });
   await expect(row).toContainText("mailgun");
   await row.getByRole("button", { name: "More" }).click();
@@ -1036,7 +1036,7 @@ test("saves the admin appearance on the instance and the public code on its Proj
   await css.fill("/* admin settings test */");
   await js.fill("window.adminCustom = 1;");
   await save(page);
-  await page.goto("/admin/instance/projects");
+  await page.goto("/_/admin/instance/projects");
   await page.getByTestId("project-edit").first().click();
   await page.getByTestId("project-custom-css").fill("/* public settings test */");
   await page.getByTestId("project-custom-js").fill("window.publicCustom = 1;");
@@ -1047,7 +1047,7 @@ test("saves the admin appearance on the instance and the public code on its Proj
     "appearance.public.custom_css": "/* public settings test */",
     "appearance.public.custom_js": "window.publicCustom = 1;",
   });
-  await page.goto("/admin/instance/projects");
+  await page.goto("/_/admin/instance/projects");
   await page.getByTestId("project-edit").first().click();
   await expect(page.getByTestId("project-custom-js")).toHaveValue("window.publicCustom = 1;");
   await page.goto(INSTANCE);
@@ -1057,7 +1057,7 @@ test("saves the admin appearance on the instance and the public code on its Proj
 
   // Each runs where it is meant to, and nowhere else. This host is the instance's, so the primary
   // project's public JS is an empty script here (D200); its CSS is served.
-  await page.goto("/admin/lists");
+  await page.goto("/_/admin/lists");
   await expect.poll(() => page.evaluate(() => window.adminCustom)).toBe(1);
   expect(await page.evaluate(() => window.publicCustom)).toBeUndefined();
   await page.goto("/subscription/form");
@@ -1067,7 +1067,7 @@ test("saves the admin appearance on the instance and the public code on its Proj
   expect(await page.evaluate(() => window.publicCustom)).toBeUndefined();
   expect(await page.evaluate(() => window.adminCustom)).toBeUndefined();
   // Put the public code back the one way there is, so afterEach finds it unchanged.
-  await page.goto("/admin/instance/projects");
+  await page.goto("/_/admin/instance/projects");
   await page.getByTestId("project-edit").first().click();
   await page.getByTestId("project-custom-css").fill(before["appearance.public.custom_css"]);
   await page.getByTestId("project-custom-js").fill(before["appearance.public.custom_js"]);
@@ -1076,13 +1076,13 @@ test("saves the admin appearance on the instance and the public code on its Proj
     "appearance.public.custom_css": before["appearance.public.custom_css"],
     "appearance.public.custom_js": before["appearance.public.custom_js"],
   });
-  await page.goto("/admin/nothing-here");
+  await page.goto("/_/admin/nothing-here");
   const signedOut = await page.context().browser().newContext();
   const stranger = await signedOut.newPage();
-  await stranger.goto(`${ORIGIN}/admin/forgot`);
+  await stranger.goto(`${ORIGIN}/_/admin/forgot`);
   expect(await stranger.evaluate(() => window.adminCustom)).toBeUndefined();
-  const custom = await stranger.goto(`${ORIGIN}/admin/custom.js`);
-  expect(new URL(custom.url()).pathname).toBe("/admin/login");
+  const custom = await stranger.goto(`${ORIGIN}/_/admin/custom.js`);
+  expect(new URL(custom.url()).pathname).toBe("/_/admin/login");
   await signedOut.close();
 });
 
@@ -1256,7 +1256,7 @@ test("settings values are text, and viewing needs no more than settings:get", as
   await expect(page.locator('[name="app.site_name"]')).toHaveValue(hostile);
   expect(await page.evaluate(() => window.pwned)).toBeUndefined();
 
-  await page.goto("/admin");
+  await page.goto("/_/admin");
   const viewer = await createUser(page, ["settings:get"]);
   const context = await page.context().browser().newContext({ baseURL: ORIGIN });
   const other = await context.newPage();
@@ -1385,7 +1385,7 @@ test("the send-rate line follows the field: emptied no warning, 0 the no-cap lin
         alpineErrors.push(message.text());
       }
     });
-    await other.goto(`${own.origin}/admin/instance/login`);
+    await other.goto(`${own.origin}/_/admin/instance/login`);
     await signInInstance(other, own.origin);
     const call = (path, method, body) =>
       other.evaluate(

@@ -5,7 +5,7 @@ export function Icon({ name, file = "icons.svg" }: { name: string; file?: string
   }
   return (
     <svg class="icon">
-      <use href={`/admin/static/${file}#icon-${name}`}></use>
+      <use href={`/_/admin/static/${file}#icon-${name}`}></use>
     </svg>
   );
 }

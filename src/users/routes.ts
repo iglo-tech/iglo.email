@@ -26,10 +26,10 @@ export function registerUserRoutes(
   router.route("GET", "/api/users/:id/twofa/totp", factor.generate, auth.middleware(), hasID);
   router.route("PUT", "/api/users/:id/twofa", factor.enable, auth.middleware(), hasID);
   router.route("DELETE", "/api/users/:id/twofa", factor.disable, auth.middleware(), hasID);
-  router.route("GET", "/admin/login", login.getLogin);
-  router.route("POST", "/admin/login", login.postLogin);
-  router.route("GET", "/admin/login/twofa", login.getTwofa);
-  router.route("POST", "/admin/login/twofa", login.postTwofa);
+  router.route("GET", "/_/admin/login", login.getLogin);
+  router.route("POST", "/_/admin/login", login.postLogin);
+  router.route("GET", "/_/admin/login/twofa", login.getTwofa);
+  router.route("POST", "/_/admin/login/twofa", login.postTwofa);
   router.route("GET", "/api/health", () => ok(true), auth.middleware());
   router.route("GET", "/api/profile", handlers.getProfile, auth.middleware());
   router.route("PUT", "/api/profile", handlers.updateProfile, auth.middleware());
@@ -60,7 +60,7 @@ export function registerUserRoutes(
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
       });
       if (context.identity?.transport === "session") {
-        for (const value of auth.clearCookies()) {
+        for (const value of auth.logoutCookies(context.request)) {
           response.headers.append("Set-Cookie", value);
         }
       }

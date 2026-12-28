@@ -64,7 +64,7 @@ function dashboardView() {
 
     analyticsLink(c) {
       const from = c.started_at ? new Date(c.started_at) : new Date(Date.now() - 30 * 86400000);
-      return `/admin/campaigns/analytics?id=${c.id}&from=${from.toISOString().slice(0, 10)}`;
+      return `/_/admin/campaigns/analytics?id=${c.id}&from=${from.toISOString().slice(0, 10)}`;
     },
   };
 }

@@ -41,14 +41,14 @@ test("live session grants, CSRF and in-flight body authorization", async () => {
       user_role_id: userRole.id,
       list_role_id: listRole.id,
     });
-    const page = await fetch(`${f.origin}/admin/login`),
+    const page = await fetch(`${f.origin}/_/admin/login`),
       html = await page.text();
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(html)![1]!;
     const nonceCookie = page.headers
       .getSetCookie()
       .find((value) => value.startsWith("nonce="))!
       .split(";", 1)[0]!;
-    const login = await fetch(`${f.origin}/admin/login`, {
+    const login = await fetch(`${f.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: nonceCookie },

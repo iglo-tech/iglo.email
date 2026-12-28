@@ -16,7 +16,7 @@ beforeAll(async () => {
 afterAll(() => f.close());
 
 const forgot = (email: string, headers: Record<string, string> = {}) =>
-  fetch(`${f.origin}/admin/forgot`, {
+  fetch(`${f.origin}/_/admin/forgot`, {
     method: "POST",
     headers: { ...form, ...headers },
     body: new URLSearchParams({ email }),
@@ -43,7 +43,9 @@ async function resetLink(address: string, seen = 0): Promise<string> {
       if (mails.length <= seen) {
         return false;
       }
-      const href = /href="http:\/\/fixture\.test(\/admin\/reset\?[^"]+)"/.exec(mails.at(-1)!.body);
+      const href = /href="http:\/\/fixture\.test(\/_\/admin\/reset\?[^"]+)"/.exec(
+        mails.at(-1)!.body,
+      );
       link = href![1]!.replaceAll("&amp;", "&");
       return true;
     },
@@ -60,10 +62,10 @@ const mailCount = async () =>
   (await readJson<{ data: Array<unknown> }>(await fetch(`${f.origin}/fixture/mail`))).data.length;
 
 test("the screens keep upstream's fields and the login page links to them", async () => {
-  const login = await (await get(f, "/admin/login")).text();
-  expect(login).toContain('href="/admin/forgot"');
-  const page = await (await get(f, "/admin/forgot")).text();
-  expect(page).toContain('action="/admin/forgot"');
+  const login = await (await get(f, "/_/admin/login")).text();
+  expect(login).toContain('href="/_/admin/forgot"');
+  const page = await (await get(f, "/_/admin/forgot")).text();
+  expect(page).toContain('action="/_/admin/forgot"');
   expect(page).toContain('name="email"');
 });
 
@@ -100,10 +102,10 @@ test("a link sets the password once, ends sessions and logs the user in", async 
 
   const done = await reset(link, "  fixture-new-password  ");
   expect(done.status).toBe(302);
-  expect(done.headers.get("location")).toBe("/admin");
+  expect(done.headers.get("location")).toBe("/_/admin");
   const session = done.headers.getSetCookie().find((value) => value.startsWith("session="))!;
-  expect((await get(f, "/admin", session.split(";", 1)[0])).status).toBe(200);
-  expect((await get(f, "/admin", old)).status).toBe(307);
+  expect((await get(f, "/_/admin", session.split(";", 1)[0])).status).toBe(200);
+  expect((await get(f, "/_/admin", old)).status).toBe(307);
 
   expect((await get(f, link)).status).toBe(400);
   expect((await reset(link, "fixture-third-password")).status).toBe(400);
@@ -183,7 +185,7 @@ test("the second factor still stands after a reset", async () => {
   const link = await resetLink("fixture-totp@example.test");
   const done = await reset(link, "fixture-new-password");
   expect(done.status).toBe(302);
-  expect(done.headers.get("location")).toStartWith("/admin/login/twofa?");
+  expect(done.headers.get("location")).toStartWith("/_/admin/login/twofa?");
   expect(done.headers.getSetCookie()).toEqual([]);
 });
 
@@ -198,7 +200,7 @@ test("an address that cannot log in with a password gets no mail", async () => {
 test("a foreign Origin is refused and the login limit counts these posts", async () => {
   const foreign = await forgot("reset-known@example.test", { origin: "https://evil.example" });
   expect(foreign.status).toBe(403);
-  const wrongType = await fetch(`${f.origin}/admin/forgot`, {
+  const wrongType = await fetch(`${f.origin}/_/admin/forgot`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: "{}",
@@ -210,7 +212,7 @@ test("a foreign Origin is refused and the login limit counts these posts", async
   });
   try {
     const post = () =>
-      fetch(`${limited.origin}/admin/forgot`, {
+      fetch(`${limited.origin}/_/admin/forgot`, {
         method: "POST",
         headers: form,
         body: "email=a%40example.test",
@@ -225,14 +227,14 @@ test("a foreign Origin is refused and the login limit counts these posts", async
 test("a fresh install says how to provision and offers no account claim", async () => {
   const blank = await startUserFixture(undefined, false);
   try {
-    const page = await fetch(`${blank.origin}/admin/login`);
+    const page = await fetch(`${blank.origin}/_/admin/login`);
     expect(page.status).toBe(200);
     const html = await page.text();
     expect(html).toContain("IGLO_EMAIL_ADMIN_USER");
     expect(html).not.toContain('name="email"');
     expect(html).not.toContain('name="password2"');
     await fetch(`${blank.origin}/fixture/bootstrap`, { method: "POST" });
-    const provisioned = await (await fetch(`${blank.origin}/admin/login`)).text();
+    const provisioned = await (await fetch(`${blank.origin}/_/admin/login`)).text();
     expect(provisioned).not.toContain("IGLO_EMAIL_ADMIN_USER");
   } finally {
     await blank.close();

@@ -251,7 +251,7 @@ test("closing one instance leaves the other serving with its own state", async (
   const after = await capacity(two, "beta.example.test");
   expect(after.rate).toEqual({ setting: 30, ses: 5, effective: 5 });
   expect(await projects(two)).toEqual(["beta", "main"]);
-  const health = await request(two.port, HOST, "/admin/instance/sending", {
+  const health = await request(two.port, HOST, "/_/admin/instance/sending", {
     headers: { cookie: two.operator.cookie },
   });
   expect(health.status).toBe(200);

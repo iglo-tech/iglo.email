@@ -62,7 +62,7 @@ function* tokens(field: string) {
   yield "";
 }
 
-function* addresses(field: string) {
+export function* recipientTokens(field: string) {
   let local = "";
   let words: Array<string> = [];
   let dot = false;
@@ -101,7 +101,7 @@ export function* visibleTokens(headers: Uint8Array) {
   for (const field of block.split(/\r?\n/)) {
     const name = /^(?:to|cc)[ \t]*:/i.exec(field);
     if (name) {
-      yield* addresses(field.slice(name[0].length));
+      yield* recipientTokens(field.slice(name[0].length));
     }
   }
 }

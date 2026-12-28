@@ -32,7 +32,7 @@ const settle = () => browser("wait", "--load", "networkidle");
 const logout = () => {
   browser("click", ".user-trigger");
   browser("find", "role", "menuitem", "click", "--name", "Logout");
-  browser("wait", "--url", "**/admin/login");
+  browser("wait", "--url", "**/_/admin/login");
 };
 const fillLogin = (username: string, password: string) => {
   browser("fill", "#username", username);
@@ -44,7 +44,7 @@ const fillLogin = (username: string, password: string) => {
 process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
   try {
     // Login.
-    browser("open", `${origin}/admin/campaigns`);
+    browser("open", `${origin}/_/admin/campaigns`);
     see("unauthenticated page goes to", value("location.pathname + location.search"));
     shot("login");
     fillLogin(admin.user, "wrong-password-here");
@@ -68,7 +68,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
         password: "browser-user-password", password2: "browser-user-password", user_role_id: 1 });
       return user.id;
     })()`);
-    browser("open", `${origin}/admin`);
+    browser("open", `${origin}/_/admin`);
     settle();
     see(
       "dashboard stats",
@@ -98,7 +98,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
 
     // 2FA enrolment and verification.
     fillLogin("browser-user", "browser-user-password");
-    browser("open", `${origin}/admin/user/profile`);
+    browser("open", `${origin}/_/admin/user/profile`);
     settle();
     browser("click", "input[role=switch]");
     browser("wait", "[data-testid=totp-secret]");
@@ -134,13 +134,13 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
     logout();
 
     // Password reset, with the link from the mail the sink received.
-    browser("open", `${origin}/admin/forgot`);
+    browser("open", `${origin}/_/admin/forgot`);
     shot("forgot");
     browser("fill", "#email", "nobody@example.test");
     browser("click", "button[type=submit]");
     settle();
     const unknown = value('document.querySelector(".wrap").innerText');
-    browser("open", `${origin}/admin/forgot`);
+    browser("open", `${origin}/_/admin/forgot`);
     browser("fill", "#email", "browser-user@example.test");
     browser("click", "button[type=submit]");
     settle();
@@ -148,7 +148,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
     see("same answer for both addresses", unknown === known);
     see("answer", known);
     const mail = await mailbox.one("browser-user@example.test", "Reset your password");
-    const link = /href="([^"]+\/admin\/reset\?[^"]+)"/
+    const link = /href="([^"]+\/_\/admin\/reset\?[^"]+)"/
       .exec(mail.body)![1]!
       .replaceAll("&amp;", "&");
     browser("open", link);
@@ -167,7 +167,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
 
     // The instance pages (B143a): Projects with a project created through its API, Logs, and the
     // project header's switcher after the handoff to the primary project.
-    browser("open", `${origin}/admin/instance/login`);
+    browser("open", `${origin}/_/admin/instance/login`);
     fillLogin(admin.user, admin.password);
     see("instance login lands on", path());
     see(
@@ -181,7 +181,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
         return response.status;
       })()`),
     );
-    browser("open", `${origin}/admin/instance/projects`);
+    browser("open", `${origin}/_/admin/instance/projects`);
     settle();
     see(
       "projects rows",
@@ -197,7 +197,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
       value('document.querySelector("[data-testid=project-extra-warning]").innerText'),
     );
     shot("instance-project-edit");
-    browser("open", `${origin}/admin/instance/sending`);
+    browser("open", `${origin}/_/admin/instance/sending`);
     settle();
     see(
       "sending page",
@@ -206,7 +206,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
       ),
     );
     shot("instance-sending");
-    browser("open", `${origin}/admin/instance/logs`);
+    browser("open", `${origin}/_/admin/instance/logs`);
     settle();
     see(
       "logs page",
@@ -215,7 +215,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
       ),
     );
     shot("instance-logs");
-    browser("open", `${origin}/admin/instance/open/main?next=%2Fadmin`);
+    browser("open", `${origin}/_/admin/instance/open/main?next=%2F_%2Fadmin`);
     settle();
     see("handoff reaches", path());
     browser("click", "[data-testid=project-switcher-button]");
@@ -227,7 +227,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
     );
     shot("switcher");
 
-    browser("open", `${blankOrigin}/admin/login`);
+    browser("open", `${blankOrigin}/_/admin/login`);
     see("fresh install", value('document.querySelector(".login").innerText'));
     shot("first-time");
     return 0;

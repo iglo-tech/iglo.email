@@ -47,8 +47,8 @@ function median(times: Array<number>) {
 async function measure(label: string) {
   const f = await openLifecycle(clock, { dataDir: setup.dataDir });
   try {
-    for (const path of ["/api/instance/inbox/summary", "/admin/instance/projects"]) {
-      if (path.startsWith("/admin")) {
+    for (const path of ["/api/instance/inbox/summary", "/_/admin/instance/projects"]) {
+      if (path.startsWith("/_/admin")) {
         await f.call("PUT", "/api/instance/settings/inbox.enabled", true);
       }
       const times: Array<number> = [];
@@ -75,7 +75,7 @@ const message = () => {
     id,
     title: "Ada Example",
     body: "Can we move the call?",
-    url: "/inbox/",
+    url: "/_/inbox/",
     tag: id,
     badge: 1,
   };

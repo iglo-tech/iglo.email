@@ -13,47 +13,47 @@ afterAll(() => f.close());
 
 test("each screen arrives with its module and upstream's markup", async () => {
   for (const [path, script, marker] of [
-    ["/admin/subscribers", "subscribers", 'data-testid="btn-advanced-search"'],
-    ["/admin/subscribers/new", "subscribers", 'name="email"'],
-    ["/admin/subscribers/lists/7", "subscribers", 'data-testid="btn-remove-filter"'],
-    ["/admin/subscribers/7", "subscribers", 'role="tablist"'],
-    ["/admin/subscribers/7/edit", "subscribers", 'name="attribs"'],
-    ["/admin/subscribers/7/lists", "subscribers", 'data-testid="btn-manage"'],
-    ["/admin/subscribers/7/bounces", "subscribers", "bounce-row"],
-    ["/admin/lists", "lists", 'data-sort-field="subscriber_count"'],
-    ["/admin/lists/new", "lists", 'name="optin"'],
-    ["/admin/lists/7", "lists", 'data-testid="btn-analytics"'],
-    ["/admin/lists/7/edit", "lists", 'name="tags"'],
+    ["/_/admin/subscribers", "subscribers", 'data-testid="btn-advanced-search"'],
+    ["/_/admin/subscribers/new", "subscribers", 'name="email"'],
+    ["/_/admin/subscribers/lists/7", "subscribers", 'data-testid="btn-remove-filter"'],
+    ["/_/admin/subscribers/7", "subscribers", 'role="tablist"'],
+    ["/_/admin/subscribers/7/edit", "subscribers", 'name="attribs"'],
+    ["/_/admin/subscribers/7/lists", "subscribers", 'data-testid="btn-manage"'],
+    ["/_/admin/subscribers/7/bounces", "subscribers", "bounce-row"],
+    ["/_/admin/lists", "lists", 'data-sort-field="subscriber_count"'],
+    ["/_/admin/lists/new", "lists", 'name="optin"'],
+    ["/_/admin/lists/7", "lists", 'data-testid="btn-analytics"'],
+    ["/_/admin/lists/7/edit", "lists", 'name="tags"'],
   ] as const) {
     const response = await get(f, path, cookie);
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain(`/admin/static/js/views/${script}.js?v=`);
+    expect(html).toContain(`/_/admin/static/js/views/${script}.js?v=`);
     expect(html).toContain(marker);
   }
 });
 
 test("sort links toggle their order and drop the page; the sidebar follows the status", async () => {
   const html = await (
-    await get(f, "/admin/lists?status=archived&page=3&order_by=name&order=asc", cookie)
+    await get(f, "/_/admin/lists?status=archived&page=3&order_by=name&order=asc", cookie)
   ).text();
   expect(html).toContain(
-    'href="/admin/lists?status=archived&amp;order_by=name&amp;order=desc" data-sort-field="name" data-sorted="asc"',
+    'href="/_/admin/lists?status=archived&amp;order_by=name&amp;order=desc" data-sort-field="name" data-sorted="asc"',
   );
-  expect(html).toContain('href="/admin/lists?status=archived&amp;order_by=type&amp;order=asc"');
-  expect(html).toContain('href="/admin/lists?status=archived" aria-current="page"');
+  expect(html).toContain('href="/_/admin/lists?status=archived&amp;order_by=type&amp;order=asc"');
+  expect(html).toContain('href="/_/admin/lists?status=archived" aria-current="page"');
 });
 
 test("the sort direction is read in any case: ASC shows the ascending indicator and the link flips", async () => {
   for (const order of ["ASC", "Asc"]) {
-    const html = await (await get(f, `/admin/lists?order_by=name&order=${order}`, cookie)).text();
+    const html = await (await get(f, `/_/admin/lists?order_by=name&order=${order}`, cookie)).text();
     expect(html).toContain(
-      'href="/admin/lists?order_by=name&amp;order=desc" data-sort-field="name" data-sorted="asc"',
+      'href="/_/admin/lists?order_by=name&amp;order=desc" data-sort-field="name" data-sorted="asc"',
     );
   }
-  const html = await (await get(f, "/admin/lists?order_by=name&order=DESC", cookie)).text();
+  const html = await (await get(f, "/_/admin/lists?order_by=name&order=DESC", cookie)).text();
   expect(html).toContain(
-    'href="/admin/lists?order_by=name&amp;order=asc" data-sort-field="name" data-sorted="desc"',
+    'href="/_/admin/lists?order_by=name&amp;order=asc" data-sort-field="name" data-sorted="desc"',
   );
 });
 
@@ -61,8 +61,8 @@ test("the query string is escaped in hidden fields, values, badges and links", a
   const value = `"><script>window.pwned=1</script>{{7*7}}`;
   const q = encodeURIComponent(value);
   for (const path of [
-    `/admin/subscribers?search=${q}&status=${q}&subscription_status=${q}&extra=${q}`,
-    `/admin/lists?query=${q}&type=${q}&optin=${q}&tag=${q}&extra=${q}`,
+    `/_/admin/subscribers?search=${q}&status=${q}&subscription_status=${q}&extra=${q}`,
+    `/_/admin/lists?query=${q}&type=${q}&optin=${q}&tag=${q}&extra=${q}`,
   ]) {
     const html = await (await get(f, path, cookie)).text();
     expect(html).not.toContain("<script>window.pwned");
@@ -73,10 +73,10 @@ test("the query string is escaped in hidden fields, values, badges and links", a
 
 test("a malformed ID is the admin error page", async () => {
   for (const path of [
-    "/admin/subscribers/abc",
-    "/admin/subscribers/0/edit",
-    "/admin/subscribers/lists/abc",
-    "/admin/lists/abc",
+    "/_/admin/subscribers/abc",
+    "/_/admin/subscribers/0/edit",
+    "/_/admin/subscribers/lists/abc",
+    "/_/admin/lists/abc",
   ]) {
     const response = await get(f, path, cookie);
     expect(response.status).toBe(400);
@@ -87,17 +87,17 @@ test("a malformed ID is the admin error page", async () => {
 
 test("each route asks for its endpoint's permissions, and controls follow them", async () => {
   const none = await userWith(f, cookie, "no-subscribers", ["campaigns:get"]);
-  expect((await get(f, "/admin/subscribers", none)).status).toBe(403);
-  expect((await get(f, "/admin/subscribers/7", none)).status).toBe(403);
-  expect((await get(f, "/admin/subscribers/new", none)).status).toBe(403);
-  expect((await get(f, "/admin/lists/new", none)).status).toBe(403);
+  expect((await get(f, "/_/admin/subscribers", none)).status).toBe(403);
+  expect((await get(f, "/_/admin/subscribers/7", none)).status).toBe(403);
+  expect((await get(f, "/_/admin/subscribers/new", none)).status).toBe(403);
+  expect((await get(f, "/_/admin/lists/new", none)).status).toBe(403);
   // A user holds no list until a list role or lists:get_all grants it.
-  expect((await get(f, "/admin/lists", none)).status).toBe(200);
-  expect((await get(f, "/admin/lists/7", none)).status).toBe(403);
-  expect((await get(f, "/admin/lists/7/edit", none)).status).toBe(403);
+  expect((await get(f, "/_/admin/lists", none)).status).toBe(200);
+  expect((await get(f, "/_/admin/lists/7", none)).status).toBe(403);
+  expect((await get(f, "/_/admin/lists/7/edit", none)).status).toBe(403);
 
   const reader = await userWith(f, cookie, "reader", ["subscribers:get"]);
-  const listing = await (await get(f, "/admin/subscribers", reader)).text();
+  const listing = await (await get(f, "/_/admin/subscribers", reader)).text();
   expect(listing).toContain('data-testid="btn-export-subscribers"');
   for (const control of [
     "btn-new",
@@ -110,19 +110,19 @@ test("each route asks for its endpoint's permissions, and controls follow them",
     expect(listing).not.toContain(`data-testid="${control}"`);
   }
   expect(listing).not.toContain("/bounces`");
-  expect((await get(f, "/admin/subscribers/new", reader)).status).toBe(403);
-  expect((await get(f, "/admin/subscribers/lists/7", reader)).status).toBe(403);
+  expect((await get(f, "/_/admin/subscribers/new", reader)).status).toBe(403);
+  expect((await get(f, "/_/admin/subscribers/lists/7", reader)).status).toBe(403);
   // Upstream needs both a subscriber read and bounces:get here.
-  expect((await get(f, "/admin/subscribers/7/bounces", reader)).status).toBe(403);
-  const edit = await (await get(f, "/admin/subscribers/7/edit", reader)).text();
+  expect((await get(f, "/_/admin/subscribers/7/bounces", reader)).status).toBe(403);
+  const edit = await (await get(f, "/_/admin/subscribers/7/edit", reader)).text();
   expect(edit).not.toContain('data-testid="btn-save"');
-  const lists = await (await get(f, "/admin/subscribers/7/lists", reader)).text();
+  const lists = await (await get(f, "/_/admin/subscribers/7/lists", reader)).text();
   expect(lists).not.toContain('data-testid="btn-manage"');
   expect(lists).not.toContain('data-testid="btn-delete-sub"');
 
-  const index = await (await get(f, "/admin/lists", reader)).text();
+  const index = await (await get(f, "/_/admin/lists", reader)).text();
   expect(index).not.toContain('data-testid="btn-new"');
   expect(index).not.toContain('data-testid="btn-campaign"');
   expect(index).toContain('"manage_lists":""');
-  expect(await (await get(f, "/admin/lists", cookie)).text()).toContain('"manage_lists":"all"');
+  expect(await (await get(f, "/_/admin/lists", cookie)).text()).toContain('"manage_lists":"all"');
 });

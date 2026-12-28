@@ -74,7 +74,7 @@ test("intake queues each notification for the project that received the copy", a
     for (const project of f.live.instance.inboxes()) {
       const thread = project.unread(1).threads[0]!;
       const claim = claims.find((row) => row.project === project.slug);
-      expect(claim?.payload).toContain(`/inbox/${project.slug}/t/${thread.uuid}`);
+      expect(claim?.payload).toContain(`/_/inbox/${project.slug}/t/${thread.uuid}`);
     }
   } finally {
     db.close();
@@ -342,7 +342,7 @@ test("old waiting mail gets one daily reminder with the total and a few SES IDs"
   f.clock.advance(8 * 1440 * minute);
   let operator = await login();
   const logs = async () =>
-    (await instanceCall(f.live.port, PRIMARY, operator, "GET", "/admin/instance/logs")).text();
+    (await instanceCall(f.live.port, PRIMARY, operator, "GET", "/_/admin/instance/logs")).text();
   const reminders = async () => (await logs()).split("seven days").length - 1;
   await f.wait(async () => (await reminders()) > 0);
   expect(await reminders()).toBe(1);

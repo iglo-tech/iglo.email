@@ -1,5 +1,5 @@
 // The inbox app's own files (docs/design/16-inbox.md, sections 8 and 9): the page, its manifest and
-// its service worker at fixed names, and the hashed files under /inbox/static/.
+// its service worker at fixed names, and the hashed files under /_/inbox/static/.
 import { must } from "@/invariant";
 import { assets } from "@/server/asset-manifest";
 import { assetResponse, embeddedFile } from "@/server/assets";
@@ -21,7 +21,7 @@ const pagePolicy = [
 ].join("; ");
 
 /** Every file has an extension, and no page has a dot: a project can be called `static` too. */
-const staticFile = /^\/inbox\/static\/.*(?:\.|%2e)/i;
+const staticFile = /^\/_\/inbox\/static\/.*(?:\.|%2e)/i;
 
 const fixedFile = (name: string, request: AssetRequest, headers: Record<string, string> = {}) =>
   embeddedFile(must(assets[`/inbox-fixed/static/${name}`], name), request, {
@@ -37,19 +37,19 @@ const fixedFile = (name: string, request: AssetRequest, headers: Record<string, 
 export function inboxFile(path: string, request: AssetRequest): Response | undefined {
   const { method } = request;
   if (method === "GET" || method === "HEAD") {
-    if (path === "/inbox/sw.js") {
+    if (path === "/_/inbox/sw.js") {
       return fixedFile("sw.js", request, {
         "Content-Security-Policy": "default-src 'none'; connect-src 'self'",
       });
     }
-    if (path === "/inbox/manifest.webmanifest") {
+    if (path === "/_/inbox/manifest.webmanifest") {
       return fixedFile("manifest.webmanifest", request);
     }
   }
   return staticFile.test(path) ? assetResponse(path, request) : undefined;
 }
 
-/** The app's page, the answer to every other GET under /inbox/ with a session. */
+/** The app's page, the answer to every other GET under /_/inbox/ with a session. */
 export function inboxPage(request: AssetRequest): Response {
   return fixedFile("index.html", request, {
     "Content-Security-Policy": pagePolicy,

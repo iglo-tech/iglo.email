@@ -68,10 +68,10 @@ function page(
         <h2>{title}</h2>
         {/* D26 installs no first-account form; a fresh install says how to provision instead. */}
         {auth.provisioned() ? null : <p>{i18n.T("users.firstTimeProvision")}</p>}
-        <form method="post" action="/admin/login" class="form">
+        <form method="post" action="/_/admin/login" class="form">
           <div>
             <input type="hidden" name="nonce" value={nonce} />
-            <input type="hidden" name="next" value={next === "/" ? "/admin" : next} />
+            <input type="hidden" name="next" value={next === "/" ? "/_/admin" : next} />
             <p>
               <label for="username">{i18n.T("globals.fields.username")}</label>
               <input id="username" type="text" name="username" autofocus required minlength="3" />
@@ -93,7 +93,7 @@ function page(
           </div>
         </form>
         <p class="center small">
-          <a href="/admin/forgot">{i18n.T("users.forgotPassword")}</a>
+          <a href="/_/admin/forgot">{i18n.T("users.forgotPassword")}</a>
         </p>
       </section>
     </PublicShell>,
@@ -156,12 +156,11 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
       const params = new URLSearchParams({ token: session.token, next });
       return new Response(null, {
         status: 302,
-        headers: { Location: `/admin/login/twofa?${params}`, "Cache-Control": "no-store" },
+        headers: { Location: `/_/admin/login/twofa?${params}`, "Cache-Control": "no-store" },
       });
     }
-    auth.replaceSession(context.request);
     const headers = new Headers({ Location: next, "Cache-Control": "no-store" });
-    for (const value of auth.sessionCookies(session.id, session.csrf, session.duration)) {
+    for (const value of auth.loginCookies(context.request, session)) {
       headers.append("Set-Cookie", value);
     }
     return new Response(null, { status: 302, headers });
@@ -175,7 +174,7 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
         <section class="login">
           <h2>{title}</h2>
           <p>{i18n.T("users.totpCodeHelp")}</p>
-          <form method="post" action="/admin/login/twofa" class="form">
+          <form method="post" action="/_/admin/login/twofa" class="form">
             <input type="hidden" name="token" value={token} />
             <input type="hidden" name="next" value={next} />
             <input type="hidden" name="nonce" value={nonce} />
@@ -219,10 +218,10 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
   const getTwofa: Handler = (context) => {
     const token = context.url.searchParams.get("token") ?? "";
     if (!auth.challengeExists(token)) {
-      return Response.redirect(new URL("/admin", context.request.url), 302);
+      return Response.redirect(new URL("/_/admin", context.request.url), 302);
     }
     const next = sanitizeNext(context.url.searchParams.get("next") ?? "");
-    return twofaPage(context, token, next === "/" ? "/admin" : next);
+    return twofaPage(context, token, next === "/" ? "/_/admin" : next);
   };
   const postTwofa: Handler = async (context) => {
     auth.limit(auth.clientAddress(context));
@@ -239,17 +238,16 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
     }
     const token = fields.get("token") ?? "";
     if (!auth.challengeExists(token)) {
-      return Response.redirect(new URL("/admin", context.request.url), 302);
+      return Response.redirect(new URL("/_/admin", context.request.url), 302);
     }
     const nextValue = sanitizeNext(fields.get("next") ?? "");
-    const next = nextValue === "/" ? "/admin" : nextValue;
+    const next = nextValue === "/" ? "/_/admin" : nextValue;
     const session = auth.verifyChallenge(token, (fields.get("totp_code") ?? "").trim());
     if (!session) {
       return twofaPage(context, token, next, context.app.i18n.T("globals.messages.invalidValue"));
     }
-    auth.replaceSession(context.request);
     const headers = new Headers({ Location: next, "Cache-Control": "no-store" });
-    for (const value of auth.sessionCookies(session.id, session.csrf, session.duration)) {
+    for (const value of auth.loginCookies(context.request, session)) {
       headers.append("Set-Cookie", value);
     }
     return new Response(null, { status: 302, headers });

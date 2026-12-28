@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { api, confirm, createUser, logout, openMenu, test, unique, signIn } from "../helpers.js";
 
-const MEDIA = "/admin/campaigns/media";
+const MEDIA = "/_/admin/campaigns/media";
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
   "base64",
@@ -184,7 +184,7 @@ test("the picker frames the gallery and uploads inside it", async ({ page }) => 
     lists: [list.body.data.id],
   });
   const name = `${unique("picked")}.svg`;
-  await page.goto(`/admin/campaigns/${campaign.body.data.id}`);
+  await page.goto(`/_/admin/campaigns/${campaign.body.data.id}`);
   await page.locator("#attachments").click();
   await page.getByRole("button", { name: "Add attachments" }).click();
   const frame = page.frameLocator(".media-picker-modal iframe");
@@ -223,7 +223,7 @@ test("a message from elsewhere does not pick a file", async ({ page }) => {
     body: "Test",
     lists: [list.body.data.id],
   });
-  await page.goto(`/admin/campaigns/${campaign.body.data.id}`);
+  await page.goto(`/_/admin/campaigns/${campaign.body.data.id}`);
   await page.locator("#attachments").click();
   await page.getByRole("button", { name: "Add attachments" }).click();
   await page.evaluate(() =>

@@ -2,6 +2,7 @@ import { cn } from "@cloudflare/kumo";
 import { ListIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { Link, Navigate, useLocation } from "react-router";
+import { AppTabs } from "@/web/inbox/components/AppTabs";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { useSummary } from "@/web/inbox/lib/queries";
@@ -31,7 +32,10 @@ export function Settings() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="safe-top shrink-0 border-b border-kumo-line">
-        <div className="flex h-13 items-center gap-1 px-1 md:px-6">
+        <div className="flex h-13 items-center gap-1 px-1 md:h-14 md:gap-4 md:pl-3">
+          <div className="max-md:hidden">
+            <AppTabs />
+          </div>
           <IconButton
             label="Menu"
             icon={ListIcon}

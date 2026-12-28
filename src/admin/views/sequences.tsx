@@ -31,11 +31,11 @@ function Row({ t }: { t: Translation }) {
           <AvatarLink
             kind="list"
             name="s.name"
-            href="'/admin/sequences/' + s.id"
+            href="'/_/admin/sequences/' + s.id"
             title="viewTitle(s.name)"
           />
           <div class="avatar-label">
-            <a x-bind:href="'/admin/sequences/' + s.id" class="unstyled" x-text="s.name"></a>
+            <a x-bind:href="'/_/admin/sequences/' + s.id" class="unstyled" x-text="s.name"></a>
             <div class="text-light text-8" x-text="s.trigger.event"></div>
           </div>
         </div>
@@ -82,7 +82,7 @@ function Row({ t }: { t: Translation }) {
 export const sequencesView: AdminView = ({ context, can }) => {
   const t = context.app.i18n;
   const params = context.url.searchParams;
-  const base = "/admin/sequences";
+  const base = "/_/admin/sequences";
   const status = params.get("status") ?? "";
   const title = t.T("globals.terms.sequences");
   return {
@@ -109,7 +109,7 @@ export const sequencesView: AdminView = ({ context, can }) => {
           <div class="hstack justify-end buttons">
             {can("sequences:manage") ? (
               <a
-                href="/admin/sequences/new"
+                href="/_/admin/sequences/new"
                 class="button"
                 data-variant="primary"
                 data-testid="btn-new"

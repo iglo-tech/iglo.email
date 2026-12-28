@@ -55,7 +55,7 @@ function Menu({ t, canManage }: { t: Translation; canManage: boolean }) {
         </button>
         <hr />
         <a
-          x-bind:href="'/admin/templates/' + t.id"
+          x-bind:href="'/_/admin/templates/' + t.id"
           role="menuitem"
           class="button ghost"
           data-testid="btn-edit"
@@ -115,12 +115,12 @@ function Row({ t, canManage }: { t: Translation; canManage: boolean }) {
           <AvatarLink
             kind="campaign-template"
             name="t.name"
-            href="'/admin/templates/' + t.id"
+            href="'/_/admin/templates/' + t.id"
             title="viewTitle(t.name)"
           />
           <div class="avatar-label">
             <a
-              x-bind:href="'/admin/templates/' + t.id"
+              x-bind:href="'/_/admin/templates/' + t.id"
               class="unstyled"
               x-bind:class="{ default: t.is_default }"
               data-testid="btn-edit"
@@ -168,7 +168,7 @@ function Row({ t, canManage }: { t: Translation; canManage: boolean }) {
 
 export const templatesView: AdminView = ({ context, can }) => {
   const t = context.app.i18n;
-  const base = "/admin/templates";
+  const base = "/_/admin/templates";
   const params = context.url.searchParams;
   const type = params.get("type") ?? "";
   const canManage = can("templates:manage");
@@ -186,7 +186,7 @@ export const templatesView: AdminView = ({ context, can }) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.campaigns")}
-          href={can("campaigns:get", "campaigns:get_all") ? "/admin/campaigns" : null}
+          href={can("campaigns:get", "campaigns:get_all") ? "/_/admin/campaigns" : null}
           current={title}
         />
         <section class="templates" x-data="templatesView">

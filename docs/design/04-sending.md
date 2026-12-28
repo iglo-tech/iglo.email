@@ -20,7 +20,7 @@ bounded evidence.
 The D49 owner deadlines are absolute: 60 seconds from ordinary dispatch,
 10 seconds for a temporary SMTP test, and five seconds to drain after shutdown
 starts. A message whose own deadline passes ends alone
-([D214](09-decisions.md#d214-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)):
+([D216](09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)):
 only its connection is closed, and a new one takes its place once it has closed.
 What is being sent on other connections and what waits for one keep their own 60
 seconds. A pool never has more than `max_conns` connections open, the closing

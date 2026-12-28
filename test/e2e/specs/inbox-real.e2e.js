@@ -45,20 +45,25 @@ test("a link in a notification leads through the sign-in to its conversation", a
   server,
 }) => {
   const { thread } = await server.mock("deliver", { slug: "main", id: "a@example.net" });
-  await page.goto(`/inbox/main/t/${thread}`);
-  await expect(page).toHaveURL(/\/admin\/instance\/login\?next=/);
+  await page.goto(`/_/inbox/main/t/${thread}`);
+  await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=/);
   const { user, password } = await server.mock("admin");
   await page.locator("input[name=username]").fill(user);
   await page.locator("input[name=password]").fill(password);
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(`${server.origin}/inbox/main/t/${thread}`);
+  await expect(page).toHaveURL(`${server.origin}/_/inbox/main/t/${thread}`);
   await expect(conversation(page).getByRole("heading", { name: "Question" })).toBeVisible();
   await expect(conversation(page).frameLocator("iframe").getByText("Hi there")).toBeVisible();
 
+  const apps = page.getByRole("navigation", { name: "Applications" });
+  await apps.getByRole("link", { name: "Admin" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/admin`);
+  await page.goto("/_/admin/instance");
+  await apps.getByRole("link", { name: "Inbox" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page).toHaveURL(/\/admin\/instance\/login\?next=%2Finbox%2F$/);
-  await page.goto("/inbox/");
-  await expect(page).toHaveURL(/\/admin\/instance\/login\?next=/);
+  await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=%2F_%2Finbox%2F$/);
+  await page.goto("/_/inbox/");
+  await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=/);
 });
 
 test("a reply with a file reaches the mail server in its conversation", async ({
@@ -85,7 +90,7 @@ test("a reply with a file reaches the mail server in its conversation", async ({
   expect(message.data).toContain("Yes, on Monday");
   expect(message.data).toContain("plan.txt");
   expect(message.data).toContain(base64("a plan"));
-  await page.goto(`/inbox/main/t/${thread}`);
+  await page.goto(`/_/inbox/main/t/${thread}`);
   await expect(conversation(page).getByText("plan.txt")).toBeVisible();
 });
 
@@ -98,7 +103,7 @@ test("a file removed in another tab is not sent", async ({ page, context, server
   ]);
   await saved(panel);
   const other = await context.newPage();
-  await other.goto("/inbox/main/drafts");
+  await other.goto("/_/inbox/main/drafts");
   await row(other, "Plans").getByRole("link").click();
   const there = other.getByRole("region", { name: "New message" });
   await there.getByRole("button", { name: "Remove old.txt" }).click();
@@ -245,13 +250,15 @@ test("an edit on another device is a question, not a loss", async ({
   expect(message.data).toContain("Subject: New hours");
 });
 
-test("an import signs in, says what it left out, and a second run adds nothing", async ({
+test("an import reports skipped mail, deduplicates a second run and preserves the reply identity", async ({
   page,
   server,
   signIn,
 }) => {
+  const alias = "support@example.org";
+  await server.mock("aliases", [alias]);
   const port = await server.mock("imap", {
-    INBOX: { count: 3 },
+    INBOX: { count: 3, to: `Customer service <${alias}>` },
     Spam: { flag: String.raw`\Junk`, count: 2 },
   });
   await signIn();
@@ -276,6 +283,26 @@ test("an import signs in, says what it left out, and a second run adds nothing",
   );
   await run("fixture-secret");
   await expect(page.getByText(/^0 messages imported, 3 already processed/)).toBeVisible();
+
+  const reply = async (subject) => {
+    await openInbox(page, "/main/inbox");
+    await row(page, subject).getByRole("link").click();
+    await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
+    return composer(page, "Reply");
+  };
+  const panel = await reply("INBOX 1");
+  await expect(panel.getByRole("combobox", { name: "From" })).toContainText(alias);
+  await panel.getByRole("textbox", { name: "Message" }).pressSequentially("Thank you");
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Message sent")).toBeVisible();
+  const [message] = await server.mock("sent");
+  expect(message.to).toEqual(["ana@example.net"]);
+  expect(message.data).toMatch(/^From: .*<support@example\.org>/m);
+  expect(message.data).toContain("In-Reply-To: <INBOX-1@example.net>");
+
+  await server.mock("aliases", []);
+  const later = await reply("INBOX 2");
+  await expect(later.getByText("Team <team@example.com>", { exact: true })).toBeVisible();
 });
 
 test("undelivered mail says why it waits, and what is no longer there is said", async ({
@@ -351,14 +378,14 @@ for (const colorScheme of ["light", "dark"]) {
         '<body style="margin:0;padding:0"><div style="line-height:32px">One line</div></body>',
       );
       const hint = conversation(page).getByText("This message can't be shown here.");
-      await page.goto(`/inbox/main/t/${fixed.thread}`);
+      await page.goto(`/_/inbox/main/t/${fixed.thread}`);
       await expect(hint).toBeVisible();
       await expect(conversation(page).locator("iframe")).toBeHidden();
       await conversation(page).getByRole("button", { name: "Show original" }).click();
       await expect(page.getByRole("dialog")).toContainText("Pinned words");
       // As high as an empty document in one of the two color schemes.
       for (const { thread } of [plain, bare]) {
-        await page.goto(`/inbox/main/t/${thread}`);
+        await page.goto(`/_/inbox/main/t/${thread}`);
         const frame = conversation(page).frameLocator("iframe");
         await expect(frame.getByText("One line")).toBeVisible();
         await expect

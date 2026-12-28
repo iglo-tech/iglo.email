@@ -18,7 +18,7 @@ import {
 
 const status = (s, list) => s.lists.find((l) => l.id === list.id).subscription_status;
 
-const FORMS = "/admin/lists/forms";
+const FORMS = "/_/admin/lists/forms";
 const SUB_FORM = "/subscription/form";
 
 const REDIRECT_URLS = ["http://localhost:9000/thank-you", "https://example.com/welcome"];

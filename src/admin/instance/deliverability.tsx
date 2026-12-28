@@ -1,9 +1,9 @@
-// Native (B191b, D207): instance Deliverability page (/admin/instance/deliverability).
+// Native (B191b, D207): instance Deliverability page (/_/admin/instance/deliverability).
 // Server-rendered account-wide 7-day sending reputation, ingestion health, and per-project breakdown.
 import type { Level, Reputation } from "@/deliverability/reputation";
 import type { Ingestion } from "@/deliverability/service";
 
-export const DELIVERABILITY_PATH = "/admin/instance/deliverability";
+export const DELIVERABILITY_PATH = "/_/admin/instance/deliverability";
 
 export interface ProjectDeliverabilitySummary {
   readonly slug: string;
@@ -190,7 +190,7 @@ export function DeliverabilityBody({
                     <td class="align-right">
                       <a
                         class="button ghost small"
-                        href={`/admin/instance/open/${encodeURIComponent(p.slug)}?next=%2Fadmin%2Fdeliverability`}
+                        href={`/_/admin/instance/open/${encodeURIComponent(p.slug)}?next=%2F_%2Fadmin%2Fdeliverability`}
                       >
                         Open
                       </a>

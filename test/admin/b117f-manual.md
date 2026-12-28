@@ -11,7 +11,7 @@ deleted after the check.
 
 - Start: `IGLO_EMAIL_ADMIN_USER=b117fadmin IGLO_EMAIL_ADMIN_PASSWORD=b117f-local-only-pass dist/iglo.email --host 127.0.0.1 --port <free loopback port> --data-dir <temporary directory>`
 - Admin: `b117fadmin` / `b117f-local-only-pass`
-- Steps: open `/admin/settings`; in "Admin notification e-mails" enter
+- Steps: open `/_/admin/settings`; in "Admin notification e-mails" enter
   `"Ops, Team" <ops@example.test>, other@example.test`; Save; read `GET /api/settings`; then
   Save again from the form, unchanged, and read `GET /api/settings` again.
 

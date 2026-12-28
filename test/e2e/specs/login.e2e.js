@@ -5,22 +5,22 @@ import { ADMIN, BLANK_ORIGIN, PASSWORD, createUser, login, logout, test } from "
 
 test.describe("Login", () => {
   test("sends a page request to login and back to where it was going", async ({ page }) => {
-    await page.goto("/admin/users");
-    await expect(page).toHaveURL(/\/admin\/login\?next=%2Fadmin%2Fusers$/);
+    await page.goto("/_/admin/users");
+    await expect(page).toHaveURL(/\/_\/admin\/login\?next=%2F_%2Fadmin%2Fusers$/);
     await page.getByLabel("Username").fill(ADMIN.user);
     await page.getByLabel("Password").fill(ADMIN.password);
     await page.getByRole("button", { name: "Login" }).click();
-    await page.waitForURL("**/admin/users");
+    await page.waitForURL("**/_/admin/users");
     await expect(page.getByTestId("user-row").first()).toBeVisible();
   });
 
   test("refuses a wrong password without saying which field was wrong", async ({ page }) => {
-    await page.goto("/admin/login");
+    await page.goto("/_/admin/login");
     await page.getByLabel("Username").fill(ADMIN.user);
     await page.getByLabel("Password").fill("not-the-password");
     await page.getByRole("button", { name: "Login" }).click();
     await expect(page.locator(".error")).toHaveText("Invalid login or password");
-    await expect(page).toHaveURL(/\/admin\/login/);
+    await expect(page).toHaveURL(/\/_\/admin\/login/);
   });
 
   test("a user sees their name, can log out and is then out", async ({ page }) => {
@@ -31,8 +31,8 @@ test.describe("Login", () => {
     await login(page, user.username, PASSWORD);
     await expect(page.locator(".user-label")).toHaveText(user.username);
     await logout(page);
-    await page.goto("/admin");
-    await expect(page).toHaveURL(/\/admin\/login/);
+    await page.goto("/_/admin");
+    await expect(page).toHaveURL(/\/_\/admin\/login/);
   });
 
   test("navigation shows a role only what it can reach", async ({ page }) => {
@@ -46,7 +46,7 @@ test.describe("Login", () => {
     await expect(nav.getByText("Subscribers", { exact: true })).toHaveCount(0);
     await expect(nav.getByText("Users", { exact: true })).toHaveCount(0);
     await expect(nav.getByText("Settings", { exact: true })).toHaveCount(0);
-    const denied = await page.goto("/admin/settings");
+    const denied = await page.goto("/_/admin/settings");
     expect(denied.status()).toBe(403);
     await expect(page.getByRole("heading", { name: "Error" })).toBeVisible();
   });
@@ -54,7 +54,7 @@ test.describe("Login", () => {
 
 test.describe("First-time setup", () => {
   test("a fresh install explains provisioning and offers no account claim", async ({ page }) => {
-    await page.goto(`${BLANK_ORIGIN}/admin/login`);
+    await page.goto(`${BLANK_ORIGIN}/_/admin/login`);
     await expect(page.getByText("IGLO_EMAIL_ADMIN_USER")).toBeVisible();
     await expect(page.locator("input[name=email]")).toHaveCount(0);
     await expect(page.locator("input[name=password2]")).toHaveCount(0);

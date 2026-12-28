@@ -62,12 +62,12 @@ test("a mailbox is added, edited and deleted", async ({ page, server }) => {
   await expect(page.getByText("Mailbox added")).toBeVisible();
   await expect(page.getByText("also hi@kite.example")).toBeVisible();
 
-  await page.goto("/inbox/kite/inbox");
+  await page.goto("/_/inbox/kite/inbox");
   await page.getByRole("link", { name: "team@kite.example" }).click();
   await page.getByRole("button", { name: "Compose" }).click();
   await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Fly safe");
 
-  await page.goto("/inbox/_/settings/mailboxes");
+  await page.goto("/_/inbox/_/settings/mailboxes");
   await page.getByRole("button", { name: "Edit team@kite.example" }).click();
   await page.getByRole("button", { name: "Delete mailbox" }).click();
   await page
@@ -885,7 +885,7 @@ test("a removed device stays off until someone turns it on there", async ({ page
   await expect(enable).toBeVisible();
   await expect(here).toHaveCount(0);
   await expect.poll(() => subscription(page)).toBeNull();
-  await page.goto("/inbox/");
+  await page.goto("/_/inbox/");
   const notice = page
     .getByRole("status")
     .filter({ hasText: "Notifications are off on this device" });
@@ -895,7 +895,7 @@ test("a removed device stays off until someone turns it on there", async ({ page
   await page.reload();
   await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
   await expect(notice).toHaveCount(0);
-  await page.goto("/inbox/_/settings/notifications");
+  await page.goto("/_/inbox/_/settings/notifications");
   await expect(enable).toBeVisible();
   await expect(here).toHaveCount(0);
 
@@ -945,15 +945,15 @@ test("signing out ends notifications here first", async ({ page, context, server
   });
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByText("Sign in")).toBeVisible();
-  expect(page.url()).toContain("/admin/instance/login?next=%2Finbox%2F");
+  expect(page.url()).toContain("/_/admin/instance/login?next=%2F_%2Finbox%2F");
   expect(asked).toEqual(["DELETE", "POST"]);
   expect(await subscription(page)).toBeNull();
 
   // The server can't be told: that is said, and the browser stops by itself.
   await server.mock("signIn");
-  await page.goto("/inbox/");
+  await page.goto("/_/inbox/");
   await expect(page.getByText("Notifications are off on this device")).toBeVisible();
-  await page.goto("/inbox/_/settings/notifications");
+  await page.goto("/_/inbox/_/settings/notifications");
   await enable.click();
   await expect(here).toBeVisible();
   await page.route("**/push/subscriptions/*", (route) => route.abort());
@@ -1027,7 +1027,7 @@ for (const call of ["getRegistration", "getSubscription", "unsubscribe"]) {
     // The browser still has its subscription, and the next start ends it.
     expect(await subscription(page)).not.toBeNull();
     await hangs(page, "");
-    await page.goto("/inbox/");
+    await page.goto("/_/inbox/");
     await expect(page.getByText("Notifications are off on this device")).toBeVisible();
     await expect.poll(() => subscription(page)).toBeNull();
     expect(await devicesHere(page)).toBe(0);
@@ -1115,7 +1115,7 @@ test("a session that ended by itself ends notifications in this browser", async 
   await expect(page.getByRole("alertdialog")).toContainText("You've been signed out");
   await expect.poll(() => subscription(page)).toBeNull();
   await server.mock("signIn");
-  await page.goto("/inbox/");
+  await page.goto("/_/inbox/");
   await expect(page.getByText("Notifications are off on this device")).toBeVisible();
 });
 
@@ -1178,11 +1178,11 @@ test("coming back after a release offers a reload and never does it by itself", 
   const comeBack = () =>
     page.evaluate(() => void document.dispatchEvent(new Event("visibilitychange")));
   const reload = page.getByRole("button", { name: "Reload" });
-  const looked = page.waitForResponse("**/inbox/");
+  const looked = page.waitForResponse("**/_/inbox/");
   await comeBack();
   await looked;
   await expect(reload).toHaveCount(0);
-  await page.route("**/inbox/", async (route) => {
+  await page.route("**/_/inbox/", async (route) => {
     const response = await route.fetch();
     const body = (await response.text()).replace(/main-\w+\.js/, "main-newer.js");
     await route.fulfill({ response, body });
@@ -1216,7 +1216,7 @@ test.describe("the service worker", () => {
     id: "1",
     title: "Nora Lindqvist",
     body: "New website for Fjord Hotel",
-    url: "/inbox/acme/t/acme-redesign",
+    url: "/_/inbox/acme/t/acme-redesign",
     tag: "message-1",
     badge: 3,
   };
@@ -1227,22 +1227,22 @@ test.describe("the service worker", () => {
   }) => {
     const worker = await ready(page, context);
     const shown = { title: message.title, body: message.body, tag: "message-1" };
-    const data = { url: "/inbox/acme/t/acme-redesign" };
+    const data = { url: "/_/inbox/acme/t/acme-redesign" };
     expect(await push(worker, JSON.stringify(message))).toEqual([{ ...shown, data }]);
     expect(await push(worker, JSON.stringify(message))).toEqual([{ ...shown, data }]);
     expect(await worker.evaluate(() => self.badge)).toBe(3);
-    const outside = { ...message, tag: "message-2", url: "https://evil.example/inbox/" };
+    const outside = { ...message, tag: "message-2", url: "https://evil.example/_/inbox/" };
     expect(await push(worker, JSON.stringify(outside))).toContainEqual({
       ...shown,
       tag: "message-2",
-      data: { url: "/inbox/" },
+      data: { url: "/_/inbox/" },
     });
     // iOS ends a subscription whose push shows nothing, so a broken one is shown too.
     expect(await push(worker, "not json")).toContainEqual({
       title: "New email",
       body: "Open your inbox to read it.",
       tag: "",
-      data: { url: "/inbox/" },
+      data: { url: "/_/inbox/" },
     });
   });
 

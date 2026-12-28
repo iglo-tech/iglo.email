@@ -16,13 +16,13 @@ const HOST = "127.0.0.1";
 const forms = [
   {
     name: "instance",
-    path: "/admin/instance/login",
+    path: "/_/admin/instance/login",
     database: "instance.db",
     table: "admin_account",
   },
   {
     name: "project",
-    path: "/admin/login",
+    path: "/_/admin/login",
     database: "projects/main/iglo-email.db",
     table: "users",
   },
@@ -139,7 +139,7 @@ test("a project account without a password login is refused and nothing is logge
   add.finalize();
   db.close();
   for (const name of ["api-user", "no-password"]) {
-    expect(await f.logIn("/admin/login", name)).toMatchObject({
+    expect(await f.logIn("/_/admin/login", name)).toMatchObject({
       status: 200,
       message: "Invalid login or password",
     });

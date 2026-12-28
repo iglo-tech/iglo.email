@@ -22,7 +22,7 @@ async function call(uri, method, data) {
   });
   const out = await resp.json().catch(() => ({}));
   if (resp.status === 401) {
-    window.location.href = '/admin/instance/login';
+    window.location.href = '/_/admin/instance/login';
     throw new Error(out.message || resp.statusText);
   }
   if (!resp.ok) {

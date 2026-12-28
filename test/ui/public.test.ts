@@ -44,7 +44,7 @@ test("compiled executable includes the vendored editor theme MIT notice", async 
     new AbortController().signal,
     async (origin) => {
       const response = await ask(
-        `${origin}/admin/static/licenses/fsegurai-codemirror-themes-MIT.txt`,
+        `${origin}/_/admin/static/licenses/fsegurai-codemirror-themes-MIT.txt`,
       );
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toBe("text/plain; charset=utf-8");
@@ -65,7 +65,7 @@ test.each([
   "/public/static/%73tyle.css",
   "/public/static/style%2ecss",
   "/public/static//style.css",
-  "/admin/static/fonts/Geist%2dVariable.woff2",
+  "/_/admin/static/fonts/Geist%2dVariable.woff2",
 ])("compiled asset lookup accepts canonical spelling %s", async (path) => {
   const started = Date.now();
   await withProduction(
@@ -99,7 +99,7 @@ test.each(["OPTIONS", "POST", "HEAD"])(
       executable,
       new AbortController().signal,
       async (origin) => {
-        for (const path of ["/public/static/style.css", "/admin/static/oat.min.css"]) {
+        for (const path of ["/public/static/style.css", "/_/admin/static/oat.min.css"]) {
           const headers = { "accept-encoding": "identity" };
           const response = await ask(origin + path, { method, headers });
           if (method === "OPTIONS") {
@@ -155,7 +155,7 @@ test("compiled production serves the public message page and asset boundaries", 
         contentType: "text/html; charset=UTF-8",
         body: "",
       });
-      for (const path of ["/public/static/style.css", "/admin/static/oat.min.css"]) {
+      for (const path of ["/public/static/style.css", "/_/admin/static/oat.min.css"]) {
         const asset = await rawRequest(origin, path);
         expect(asset.status).toBe(200);
         expect(asset.contentType).toBe("text/css; charset=utf-8");
@@ -174,7 +174,7 @@ test("compiled production serves the public message page and asset boundaries", 
       for (const path of [
         "/public/static/no-such-file.css",
         "/public/static/",
-        "/admin/static/no-such-file.css",
+        "/_/admin/static/no-such-file.css",
       ]) {
         expect(await rawRequest(origin, path)).toEqual({
           status: 404,
@@ -219,19 +219,19 @@ test("admin and API paths keep their own answers; only other paths get the publi
     executable,
     new AbortController().signal,
     async (origin) => {
-      const anonymous = await ask(`${origin}/admin/no-such-view`, { redirect: "manual" });
+      const anonymous = await ask(`${origin}/_/admin/no-such-view`, { redirect: "manual" });
       expect(anonymous.status).toBe(307);
-      expect(anonymous.headers.get("location")).toMatch(/^\/admin\/login\?next=/);
+      expect(anonymous.headers.get("location")).toMatch(/^\/_\/admin\/login\?next=/);
 
       const { cookie } = await adminLogin(origin, admin);
-      const signedIn = await ask(`${origin}/admin/no-such-view`, { headers: { Cookie: cookie } });
+      const signedIn = await ask(`${origin}/_/admin/no-such-view`, { headers: { Cookie: cookie } });
       const adminBody = await signedIn.text();
       expect(signedIn.status).toBe(404);
       expect(signedIn.headers.get("content-type")).toBe("text/html; charset=UTF-8");
       expect(adminBody).not.toContain('href="/public/custom.css');
       // The admin's own error page, with the admin shell's stylesheet: not the public 404.
       expect(adminBody).toContain("404 page not found");
-      expect(adminBody).toContain("/admin/static/oat.min.css");
+      expect(adminBody).toContain("/_/admin/static/oat.min.css");
 
       const api = await ask(`${origin}/api/no-such`);
       expect(api.status).toBe(404);
@@ -265,7 +265,7 @@ test("the sign-in, forgot-password and reset pages show the site's logo", async 
         body: JSON.stringify(logo),
       });
       expect(set.status).toBe(200);
-      for (const path of ["/admin/login", "/admin/forgot", "/admin/reset"]) {
+      for (const path of ["/_/admin/login", "/_/admin/forgot", "/_/admin/reset"]) {
         const html = await (await ask(`${origin}${path}`)).text();
         expect(html).toContain(`src="${logo}"`);
         // D201: an authentication page loads no custom asset.
@@ -310,14 +310,14 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(enable.status).toBe(200);
 
       // A fresh sign-in with the right password waits on the second factor.
-      const form = await ask(`${origin}/admin/login`);
+      const form = await ask(`${origin}/_/admin/login`);
       const formNonce = /name="nonce"\s+value="([^"]+)"/.exec(await form.text())?.[1] ?? "";
       const formCookie =
         form.headers
           .getSetCookie()
           .find((item) => item.startsWith("nonce="))
           ?.split(";", 1)[0] ?? "";
-      const challenge = await ask(`${origin}/admin/login`, {
+      const challenge = await ask(`${origin}/_/admin/login`, {
         method: "POST",
         redirect: "manual",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: formCookie },
@@ -330,7 +330,7 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       });
       expect(challenge.status).toBe(302);
       const location = challenge.headers.get("location") ?? "";
-      expect(location).toStartWith("/admin/login/twofa?");
+      expect(location).toStartWith("/_/admin/login/twofa?");
 
       const twofa = await ask(`${origin}${location}`);
       const twofaHtml = await twofa.text();
@@ -338,7 +338,7 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(twofaHtml).toContain(`src="${logo}"`);
       // D201: an authentication page loads no custom asset.
       expect(twofaHtml).not.toContain("/public/custom.");
-      expect(twofaHtml).not.toContain("/admin/static/oat.min.css");
+      expect(twofaHtml).not.toContain("/_/admin/static/oat.min.css");
 
       // A code outside the window the server accepts, so the answer is the error page.
       const accepted = new Set(
@@ -351,7 +351,7 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
           .getSetCookie()
           .find((item) => item.startsWith("nonce="))
           ?.split(";", 1)[0] ?? "";
-      const rejected = await ask(`${origin}/admin/login/twofa`, {
+      const rejected = await ask(`${origin}/_/admin/login/twofa`, {
         method: "POST",
         redirect: "manual",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: twofaCookie },
@@ -366,7 +366,7 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(rejected.status).toBe(200);
       expect(rejectedHtml).toContain("Invalid value");
       expect(rejectedHtml).toContain(`src="${logo}"`);
-      expect(rejectedHtml).not.toContain("/admin/static/oat.min.css");
+      expect(rejectedHtml).not.toContain("/_/admin/static/oat.min.css");
 
       // The signed-in session's archive preview: broken `archive_meta` is the public error page.
       const list = await ask(`${origin}/api/lists`, {
@@ -406,7 +406,7 @@ test("the two-factor and archive-preview error pages show the site's logo, not t
       expect(previewHtml).toContain("Error fetching e-mail message.");
       expect(previewHtml).toContain(`src="${logo}"`);
       expect(previewHtml).toMatch(/href="\/public\/custom\.css\?v=[a-f0-9]{10}"/);
-      expect(previewHtml).not.toContain("/admin/static/oat.min.css");
+      expect(previewHtml).not.toContain("/_/admin/static/oat.min.css");
     },
     admin,
     lifetimeWithinTest(started),

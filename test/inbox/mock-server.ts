@@ -1475,19 +1475,19 @@ export function startMockServer(port = 0) {
     if (url.pathname.startsWith("/api/instance/")) {
       return api(request, url);
     }
-    if (url.pathname === "/admin/instance/login") {
+    if (url.pathname === "/_/admin/instance/login") {
       return new Response("Sign in", { headers: { "Content-Type": "text/html" } });
     }
     const asset = inboxFile(url.pathname, request);
     if (asset) {
       return asset;
     }
-    if (url.pathname.startsWith("/inbox")) {
+    if (url.pathname.startsWith("/_/inbox")) {
       const page = inboxPage(request);
       page.headers.append("Set-Cookie", `instance_csrf=${CSRF}; Path=/; SameSite=Lax`);
       return page;
     }
-    return Response.redirect("/inbox/", 302);
+    return Response.redirect("/_/inbox/", 302);
   };
 
   return Bun.serve({
