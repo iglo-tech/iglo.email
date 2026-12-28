@@ -296,6 +296,7 @@ export function createInboxImport(options: {
       },
       recheck: () => void,
     ) {
+      store.checkActive();
       recheck();
       if (!raw.length) {
         throw new HttpError(400, "Empty message");

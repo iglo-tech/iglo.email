@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { projectDirectory } from "@/projects/layout";
 import { mail, TEAM } from "@/test/inbox/mail";
 import { read, SHOP, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
 import { request } from "@/test/projects/fixture";
-import { PRIMARY } from "@/test/projects/lifecycle-fixture";
+import { deleteProject, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { untilState } from "@/test/wait";
 
 let f: Wired;
@@ -166,17 +168,18 @@ test("only authorized, explicit imports for this project are accepted", async ()
   expect(await f.threads("other")).toHaveLength(0);
 });
 
-test("a slow upload holds the project import slot and rechecks the switch before delivery", async () => {
+async function slowUpload(during: () => Promise<void>, via: "project" | "instance" = "project") {
   const end = Promise.withResolvers<void>();
-  const pending = upload(
-    new ReadableStream({
-      async start(controller) {
-        controller.enqueue(Buffer.from(mail()));
-        await end.promise;
-        controller.close();
-      },
-    }),
-  );
+  const body = new ReadableStream({
+    async start(controller) {
+      const raw = Buffer.from(mail());
+      controller.enqueue(raw.subarray(0, -1));
+      await end.promise;
+      controller.enqueue(raw.subarray(-1));
+      controller.close();
+    },
+  });
+  const pending = via === "project" ? upload(body) : upload(body, params(), session(), mount);
   try {
     // An unknown mailbox can never start a connection, even if this probe arrives first.
     const probe = {
@@ -189,13 +192,55 @@ test("a slow upload holds the project import slot and rechecks the switch before
       async () => (await f.app("main", "POST", "/import/imap", probe)).status === 429,
       { label: "upload has the project import slot" },
     );
-    expect((await upload(mail())).status).toBe(429);
-    await f.settings({ "inbox.enabled": false });
+    await during();
   } finally {
     end.resolve();
   }
-  expect((await pending).status).toBe(404);
+  return pending;
+}
+
+test("a slow upload holds the project import slot and rechecks the switch before delivery", async () => {
+  const result = await slowUpload(async () => {
+    expect((await upload(mail())).status).toBe(429);
+    await f.settings({ "inbox.enabled": false });
+  });
+  expect(result.status).toBe(404);
   await f.settings({ "inbox.enabled": true });
   expect(await f.threads("main")).toHaveLength(0);
   expect((await upload(mail())).data.duplicate).toBe(false);
 });
+
+test("revoking a project token during an upload prevents delivery", async () => {
+  const user = await f.project<{ id: number }>(
+    "main",
+    "GET",
+    "/api/profile",
+    undefined,
+    authorization,
+  );
+  const result = await slowUpload(async () => {
+    expect((await f.project("main", "DELETE", `/api/users/${user.data.id}`)).status).toBe(200);
+  });
+  expect(result.status).toBe(403);
+  expect(await f.threads("main")).toHaveLength(0);
+});
+
+for (const via of ["project", "instance"] as const) {
+  test(`a late ${via} upload returns 503 after project deletion drains and closes the inbox`, async () => {
+    const result = await slowUpload(async () => {
+      const removal = deleteProject(f, "main");
+      await untilState(async () => (await f.app("main", "GET", "/threads")).status === 404, {
+        label: "main off the routing table",
+      });
+      f.clock.advance(5000);
+      expect((await removal).status).toBe(200);
+      expect(await f.logs()).toContain(
+        "Deleting project main: 1 request still running after 5 s was cut",
+      );
+    }, via);
+    expect(result).toMatchObject({ status: 503, message: "Project stopped" });
+    expect(existsSync(projectDirectory(f.dataDir, "main"))).toBe(false);
+    expect((await f.app("main", "GET", "/threads")).status).toBe(404);
+    expect(await f.threads("other")).toHaveLength(0);
+  });
+}
