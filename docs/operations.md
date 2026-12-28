@@ -1135,17 +1135,20 @@ only: SES then refuses mail itself.
 
 ### Messages that wait too long for a connection
 
-A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server. A campaign
-message that is still waiting then ends as `failed`. **It never reached the mail server and is not sent again.** A message
-whose 60 seconds run out while it is being sent ends as `unknown`, and is not sent again either. That ends only this one message:
-its connection is closed, and a new one takes its place. Messages on the other connections and those that wait keep their own 60 seconds.
+A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server.
+Opening a new connection requires at least one second left for setup, encryption and login.
+With less time left, a message can still use a connection that's ready to send. A campaign message still waiting at 60 seconds ends as `failed`.
+**It never reached the mail server and is not sent again.**
 
-A mail server that goes completely silent is cut after 30 seconds. That ends only the message on that connection, as `unknown`; the
-next one goes out over a new connection.
+If the deadline passes during a send, the message ends as `unknown`. **It may have been delivered.**
+It is never sent again automatically. Only its connection closes. The next message can use a replacement,
+and messages on other connections and those still waiting keep their own deadlines. The same applies if
+the server takes the message and then stays silent for 30 seconds.
 
-**When it happens:** the mail server is slow, and the send rate is high or there are few connections. Measured with 150 readers and
-a server that took 1.5 seconds per message: at 100 a second over 2 connections, 128 were sent, 20 failed and 2 ended
-unknown. At the default 14 a second over 10 connections all 150 were sent.
+**A high send rate or too few connections can overload a slow mail server.**
+In a [test with 150 readers](perf/B193a-stuck-message.md), the server took 1.5 seconds per message.
+At 100 a second over 2 connections, 130 were sent, 18 failed and 2 ended as `unknown`.
+The server accepted both of the uncertain messages. At the default 14 a second over 10 connections all 150 were sent.
 
 Estimate it with *2 × send rate ÷ connections × seconds per message*. Above 60, messages fail. These limits are calculated, not measured,
 for one project sending alone; projects that send at the same time share the connections and reach them sooner:

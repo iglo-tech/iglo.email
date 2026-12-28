@@ -17,15 +17,17 @@ with masked key retention/null-clear and validated RSA configuration. The M2.1
 owner implements these paths; the reference and performance notes describe the
 bounded evidence.
 
-The D49 owner deadlines are absolute: 60 seconds from ordinary dispatch,
-10 seconds for a temporary SMTP test, and five seconds to drain after shutdown
-starts. A message whose own deadline passes ends alone
-([D216](09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)):
-only its connection is closed, and a new one takes its place once it has closed.
-What is being sent on other connections and what waits for one keep their own 60
-seconds. A pool never has more than `max_conns` connections open, the closing
-ones included. Only the shutdown deadline ends a whole pool; a changed SMTP
-setting lets the old pool finish, each message within its own 60 seconds.
+The D49 deadlines are absolute. An ordinary message has 60 seconds from its
+send slot, including the wait for a connection. A temporary SMTP test has 10
+seconds. Shutdown allows five seconds to drain before stopping the whole pool.
+After a settings change the old pool drains within each message's own deadline.
+
+Each connection has its own reusable Nodemailer transport
+([D216](09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)).
+A timeout closes only that message's connection. Other sends and waiters
+keep their deadlines. Closing sockets count towards the pool's `max_conns`
+until they close. A waiter with less than one second left can take a ready
+connection but cannot open a new one. If it never starts, it fails locally.
 Forced cancellation closes owned work and remains ambiguous unless
 non-acceptance was independently established. HTTP drainage must not postpone
 the messaging shutdown deadline. Injected-clock connection and queue tests,
