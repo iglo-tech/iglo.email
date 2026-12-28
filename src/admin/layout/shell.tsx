@@ -228,7 +228,7 @@ function Chrome(props: AdminShellProps) {
               <a href="/_/admin" aria-current="true">
                 Admin
               </a>
-              <a href="/_/inbox/">Inbox</a>
+              <a href="/_/inbox">Inbox</a>
             </nav>
           )}
           {props.switcher ? <Switcher switcher={props.switcher} /> : null}
@@ -346,6 +346,32 @@ function AdminShell(props: AdminShellProps) {
       </head>
       <body x-data="adminApp" {...(props.bare ? { class: "media-fragment" } : {})}>
         {props.bare ? <div class="container">{children}</div> : <Chrome {...props} />}
+        <template id="session-dialog-template">
+          <dialog class="confirm-dialog session-dialog" aria-labelledby="session-title">
+            <div class="dialog-card content">
+              <section class="dialog-body">
+                <h2 id="session-title" class="text-4">
+                  Sign in to resume editing
+                </h2>
+                <p>
+                  Your changes are still in this tab. Sign in with the same account in another tab,
+                  then come back here.
+                </p>
+                <p role="alert" hidden>
+                  Couldn’t confirm access to this page. Please try again.
+                </p>
+              </section>
+              <footer class="dialog-foot">
+                <button type="button" class="outline">
+                  Resume editing
+                </button>
+                <a class="button" target="_blank" rel="noreferrer">
+                  Sign in
+                </a>
+              </footer>
+            </div>
+          </dialog>
+        </template>
         <template id="confirm-dialog-template">
           <dialog class="confirm-dialog">
             <div class="dialog-card content">

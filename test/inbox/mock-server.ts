@@ -32,7 +32,7 @@ import type {
   WaitingMessage,
   View,
 } from "@/inbox/types";
-import { inboxFile, inboxPage } from "@/server/inbox-app";
+import { createInboxApp } from "@/inbox/app";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import { projects as seed, unrouted as seedUnrouted } from "@/test/inbox/fixtures";
 import type { SeedProject } from "@/test/inbox/fixtures";
@@ -725,6 +725,10 @@ export function startMockServer(port = 0) {
   const faults: Faults = { sends: [], fail: undefined, delay: 0 };
   let receiving = true;
   let signedIn = true;
+  const inbox = createInboxApp(
+    { session: () => (signedIn ? { id: "mock", csrf: CSRF } : null) },
+    "http://127.0.0.1",
+  );
 
   const projectOf = (slug: string) => {
     const project = projects.get(slug);
@@ -1478,16 +1482,14 @@ export function startMockServer(port = 0) {
     if (url.pathname === "/_/admin/instance/login") {
       return new Response("Sign in", { headers: { "Content-Type": "text/html" } });
     }
-    const asset = inboxFile(url.pathname, request);
-    if (asset) {
-      return asset;
+    if (url.pathname === "/_/inbox" || url.pathname.startsWith("/_/inbox/")) {
+      const response = inbox(request, null);
+      if (response.headers.get("content-type")?.startsWith("text/html")) {
+        response.headers.append("Set-Cookie", `instance_csrf=${CSRF}; Path=/; SameSite=Lax`);
+      }
+      return response;
     }
-    if (url.pathname.startsWith("/_/inbox")) {
-      const page = inboxPage(request);
-      page.headers.append("Set-Cookie", `instance_csrf=${CSRF}; Path=/; SameSite=Lax`);
-      return page;
-    }
-    return Response.redirect("/_/inbox/", 302);
+    return Response.redirect("/_/inbox", 302);
   };
 
   return Bun.serve({

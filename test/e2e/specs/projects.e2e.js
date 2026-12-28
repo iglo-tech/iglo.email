@@ -57,6 +57,13 @@ test("creates a project, switches to it, changes a setting and sends a test from
     page.getByRole("menuitem", { name, exact: true }).click(),
   ]);
   await expect(page.getByTestId("project-name")).toHaveText(name);
+  await page.goto(`${projectOrigin}/_/admin/login/`);
+  await expect(page).toHaveURL(`${projectOrigin}/_/admin`);
+  await page.reload();
+  await expect(page.getByTestId("project-name")).toHaveText(name);
+  expect((await page.context().cookies(projectOrigin)).map((item) => item.name)).not.toContain(
+    "instance_session",
+  );
 
   // Change one of its settings: the default sender.
   const sender = `News <news@${host}>`;

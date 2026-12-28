@@ -37,7 +37,11 @@ export function embeddedFile(
   });
 }
 
-export function assetResponse(path: string, request: AssetRequest): Response | undefined {
+export function assetResponse(
+  path: string,
+  request: AssetRequest,
+  inboxSession?: () => boolean,
+): Response | undefined {
   const { method } = request;
   const prefix = path.startsWith("/public/static/")
     ? "/public/static/"
@@ -77,6 +81,14 @@ export function assetResponse(path: string, request: AssetRequest): Response | u
       status: 404,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Content-Length": "19" },
     });
+  }
+  // Decide from the resolved asset, so encoded names and extra separators have the
+  // same access and cache policy. Installation fetches icons without cookies.
+  if (prefix === "/_/inbox/static/" && asset.type !== "image/png") {
+    const headers = { "Cache-Control": "private, no-store" };
+    return inboxSession?.()
+      ? embeddedFile(asset, request, headers)
+      : new Response(null, { status: 401, headers });
   }
   return embeddedFile(asset, request, { "Cache-Control": "public, max-age=31536000, immutable" });
 }

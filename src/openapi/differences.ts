@@ -195,7 +195,7 @@ export const differences: Array<Difference> = [
   {
     area: "Inbox app and compressed files (B192f, D208)",
     summary:
-      "The instance host serves the inbox app at /_/inbox/ with the instance session, and a project's own host redirects there. All of it is 404 while the inbox is off. Embedded scripts, styles, SVG and HTML are sent gzipped to a client that accepts it.",
+      "The instance host checks the session before serving /_/inbox or its bundles. The worker, manifest and icons are public. A project's own host redirects to its mail on the instance host. All of it is 404 while the inbox is off. Embedded scripts, styles, SVG and HTML are sent gzipped to a client that accepts it.",
     applies: [],
   },
   {
@@ -982,7 +982,7 @@ export const differences: Array<Difference> = [
   {
     area: "Operator UI (D214)",
     summary:
-      "Operator pages and assets live under /_/. On the shared origin a completed administrator login sets both host-only sessions, each with its own CSRF token. Either logout revokes both sessions presented. Project-only users get only a project session.",
+      "Operator pages have slashless URLs under /_/. The /_ shortcut opens the dashboard. A valid session skips the login form and returns to the local UI destination with its query. On the shared origin a completed administrator login sets both host-only sessions, each with its own CSRF token. Either logout revokes both sessions presented. Project-only users get only a project session.",
     applies: [],
   },
   {

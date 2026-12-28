@@ -98,6 +98,17 @@ test("without a primary project: health answers, /_/admin redirects, anything el
         expect(admin.status).toBe(302);
         expect(admin.headers.get("location")).toBe("http://127.0.0.1/_/admin/instance/projects");
       }
+      const query = "?page=2&source=bookmark";
+      for (const [path, destination] of [
+        ["/_/", "/_"],
+        ["/_", "/_/admin"],
+        ["/_/admin/", "/_/admin"],
+        ["/_/admin", "http://127.0.0.1/_/admin/instance/projects"],
+      ] as const) {
+        const entry = await request(server.port, host, path + query);
+        expect(entry.headers.get("location")).toBe(destination + query);
+        expect(entry.headers.get("cache-control")).toContain("no-store");
+      }
       // The Projects page (B143a) is the instance's: without a session it goes to the login.
       const projects = await request(server.port, host, "/_/admin/instance/projects");
       expect(projects.status).toBe(307);

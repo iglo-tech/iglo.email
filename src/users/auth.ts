@@ -1,5 +1,5 @@
 // Adapted from listmonk internal/auth/auth.go, cmd/auth.go and cmd/init.go at 6fcd95f.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Clock } from "@/clock";
 import { must } from "@/invariant";
 import type { Roles } from "@/roles/roles";
@@ -14,6 +14,8 @@ export interface AuthPolicy {
   readonly instanceCookies?:
     | ((request: Request, login: UserRow | null) => Array<string>)
     | undefined;
+  /** A signed-in instance administrator can open the primary project through its normal handoff. */
+  readonly instanceHandoff?: ((request: Request, next: string) => string | undefined) | undefined;
   readonly sessionDurationMs: number;
   readonly loginWindowMs: number;
   readonly loginAttempts: number;
@@ -56,6 +58,32 @@ export function cookie(request: Request, name: string): string {
     .map((part) => part.trim())
     .filter((part) => part.startsWith(`${name}=`));
   return values.length === 1 ? must(values[0], "cookie").slice(name.length + 1) : "";
+}
+
+/** Several tabs can land on login together. Bind each form to the same HttpOnly
+ * cookie without reflecting a cookie supplied by the browser into the page. */
+export function loginNonces(
+  name: string,
+  setCookie: (name: string, value: string, httpOnly: boolean) => string,
+) {
+  const key = randomBytes(32);
+  const valid = /^[A-Za-z0-9_-]{43}$/;
+  const field = (request: Request, seed: string) =>
+    createHmac("sha256", key)
+      .update(seed)
+      .update(new URL(request.url).pathname)
+      .digest("base64url");
+  return {
+    nonce(request: Request) {
+      const current = cookie(request, name);
+      const seed = valid.test(current) ? current : randomValue();
+      return { value: field(request, seed), cookie: setCookie(name, seed, true) };
+    },
+    nonceValid(request: Request, value: string): boolean {
+      const seed = cookie(request, name);
+      return valid.test(seed) && equal(field(request, seed), value);
+    },
+  };
 }
 
 function parseAuthorization(header: string) {
@@ -289,56 +317,39 @@ export async function createAuthentication(
     }
     current.count++;
   }
+  function session(request: Request): Identity | null {
+    const sessionId = cookie(request, "session");
+    const stored = /^[A-Za-z0-9_-]{43}$/.test(sessionId) ? store.session(sessionId) : null;
+    const role = stored && roles.userRole(stored.user.user_role_id);
+    return stored && role
+      ? { user: stored.user, role, transport: "session", sessionId, csrf: stored.csrf }
+      : null;
+  }
   function identity(request: Request): Identity {
     const authorization = (request.headers.get("authorization") ?? "").trim();
-    let user: UserRow | null;
-    let transport: "header" | "session";
-    let sessionId: string | undefined;
-    let csrf: string | undefined;
-    if (authorization) {
-      const pair = parseAuthorization(authorization);
-      user = store.byName(pair.user);
-      const digest = createHash("sha256").update(pair.token).digest("hex");
-      const eligible =
-        user?.type === "api" &&
-        user.status === "enabled" &&
-        /^[a-f0-9]{64}$/.test(user.password ?? "");
-      const stored = eligible ? must(user?.password, "API key digest") : "0".repeat(64);
-      if (!equal(digest, stored) || !eligible) {
-        throw new HttpError(403, "invalid API credentials", {}, "invalid_credentials");
-      }
-      transport = "header";
-    } else {
-      sessionId = cookie(request, "session");
-      if (!/^[A-Za-z0-9_-]{43}$/.test(sessionId)) {
+    if (!authorization) {
+      const current = session(request);
+      if (!current) {
         throw new HttpError(403, "invalid session", {}, "invalid_credentials");
       }
-      const session = store.session(sessionId);
-      if (!session) {
-        throw new HttpError(403, "invalid session", {}, "invalid_credentials");
-      }
-      user = session.user;
-      csrf = session.csrf;
-      transport = "session";
+      return current;
     }
-    if (!user) {
-      throw new HttpError(403, "invalid session", {}, "invalid_credentials");
+    const pair = parseAuthorization(authorization);
+    const user = store.byName(pair.user);
+    const digest = createHash("sha256").update(pair.token).digest("hex");
+    const eligible =
+      user?.type === "api" &&
+      user.status === "enabled" &&
+      /^[a-f0-9]{64}$/.test(user.password ?? "");
+    const stored = eligible ? must(user?.password, "API key digest") : "0".repeat(64);
+    if (!equal(digest, stored) || !eligible) {
+      throw new HttpError(403, "invalid API credentials", {}, "invalid_credentials");
     }
     const role = roles.userRole(user.user_role_id);
     if (!role) {
       throw new HttpError(403, "invalid session", {}, "invalid_credentials");
     }
-    // The session fields are present only when they hold a value, so each combination is its own literal.
-    if (sessionId && csrf) {
-      return { user, role, transport, sessionId, csrf };
-    }
-    if (sessionId) {
-      return { user, role, transport, sessionId };
-    }
-    if (csrf) {
-      return { user, role, transport, csrf };
-    }
-    return { user, role, transport };
+    return { user, role, transport: "header" };
   }
   function authorize(context: RequestContext, permission?: string): Identity {
     const principal = identity(context.request);
@@ -369,6 +380,13 @@ export async function createAuthentication(
   return {
     middleware,
     authorize,
+    session,
+    instanceHandoff(request: Request, next: string): string | undefined {
+      return (request.method === "GET" || request.method === "HEAD") &&
+        !request.headers.has("authorization")
+        ? policy.instanceHandoff?.(request, next)
+        : undefined;
+    },
     revalidate(context: RequestContext, permission?: string): void {
       const prior = context.identity;
       if (!prior) {
@@ -399,16 +417,7 @@ export async function createAuthentication(
         proof.release();
       }
     },
-    nonce(): string {
-      return randomValue();
-    },
-    nonceValid(request: Request, value: string): boolean {
-      const present = cookie(request, "nonce");
-      return /^[A-Za-z0-9_-]{43}$/.test(present) && equal(present, value);
-    },
-    nonceCookie(value: string): string {
-      return setCookie("nonce", value, true);
-    },
+    ...loginNonces("nonce", setCookie),
     loginCookies(
       request: Request,
       session: { id: string; csrf: string; duration: number },
@@ -429,7 +438,11 @@ export async function createAuthentication(
       return [setCookie("session", id, true, age), setCookie("csrf", csrf, false, age)];
     },
     clearCookies(): Array<string> {
-      return [setCookie("session", "", true, 0), setCookie("csrf", "", false, 0)];
+      return [
+        setCookie("session", "", true, 0),
+        setCookie("csrf", "", false, 0),
+        setCookie("nonce", randomValue(), true),
+      ];
     },
     async hash(password: string): Promise<string> {
       return work.run(() => hashPassword(password));

@@ -8,7 +8,7 @@ import QRCode from "qrcode";
 import type { Clock } from "@/clock";
 import { HttpError } from "@/server/response";
 import type { AdminAccountStore, AdminCredentials } from "@/users/account";
-import { cookie, defaultAuthPolicy, equal, PasswordWork } from "@/users/auth";
+import { cookie, defaultAuthPolicy, equal, loginNonces, PasswordWork } from "@/users/auth";
 import type { AuthPolicy } from "@/users/auth";
 import type { UserRow } from "@/users/models";
 import { hashPassword, verifyLogin } from "@/users/password";
@@ -240,12 +240,7 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
     },
     username: (): string | null => account.get()?.username ?? null,
     twofa: (): "none" | "totp" => account.get()?.twofaType ?? "none",
-    nonce: randomValue,
-    nonceValid(request: Request, value: string): boolean {
-      const present = cookie(request, INSTANCE_NONCE);
-      return tokenFormat.test(present) && equal(present, value);
-    },
-    nonceCookie: (value: string): string => setCookie(INSTANCE_NONCE, value, true),
+    ...loginNonces(INSTANCE_NONCE, setCookie),
     sessionCookies(session: InstanceSession & { duration: number }): Array<string> {
       const age = Math.floor(session.duration / 1000);
       return [
@@ -256,6 +251,7 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
     clearCookies: (): Array<string> => [
       setCookie(INSTANCE_SESSION, "", true, 0),
       setCookie(INSTANCE_CSRF, "", false, 0),
+      setCookie(INSTANCE_NONCE, randomValue(), true),
     ],
     /** True when `password` is the account's. */
     async verifyPassword(password: string): Promise<boolean> {

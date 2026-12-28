@@ -193,31 +193,29 @@ function pageCall(page, path, method, body, cookie = "csrf") {
   );
 }
 
-// B139 (D154): the instance session of a page, logged in once through the instance login form on
-// the page's own request context, so the browser's fetches carry `instance_session` too. Its
-// settings' keys are the instance keys: what /api/instance/settings serves.
+// The primary administrator already has both sessions (D214). Use the instance form only
+// when the server says there isn't an instance session in this browser.
 const instances = new WeakMap();
+const instanceSettings = (page) =>
+  pageCall(page, "/api/instance/settings", "GET", undefined, "instance_csrf");
 export function signInInstance(page, origin = "") {
   let pending = instances.get(page);
   if (!pending) {
     pending = (async () => {
-      const headers = peers.has(page) ? { "X-Forwarded-For": peers.get(page) } : {};
-      const form = await page.request.get(`${origin}/_/admin/instance/login`, { headers });
-      const nonce = /name="nonce" value="([^"]+)"/.exec(await form.text())?.[1];
-      expect(nonce, "the instance login page carries a nonce").toBeTruthy();
-      const posted = await page.request.post(`${origin}/_/admin/instance/login`, {
-        headers,
-        form: { username: ADMIN.user, password: ADMIN.password, next: "", nonce },
-        maxRedirects: 0,
-      });
-      expect(posted.status(), "the instance login redirects").toBe(302);
-      const shared = await pageCall(
-        page,
-        "/api/instance/settings",
-        "GET",
-        undefined,
-        "instance_csrf",
-      );
+      let shared = await instanceSettings(page);
+      if (shared.status === 401) {
+        const headers = peers.has(page) ? { "X-Forwarded-For": peers.get(page) } : {};
+        const form = await page.request.get(`${origin}/_/admin/instance/login`, { headers });
+        const nonce = /name="nonce" value="([^"]+)"/.exec(await form.text())?.[1];
+        expect(nonce, "the instance login page carries a nonce").toBeTruthy();
+        const posted = await page.request.post(`${origin}/_/admin/instance/login`, {
+          headers,
+          form: { username: ADMIN.user, password: ADMIN.password, next: "", nonce },
+          maxRedirects: 0,
+        });
+        expect(posted.status(), "the instance login redirects").toBe(302);
+        shared = await instanceSettings(page);
+      }
       expect(shared.status, "the instance settings answer").toBe(200);
       return new Set(Object.keys(shared.body.data));
     })();

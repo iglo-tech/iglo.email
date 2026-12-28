@@ -84,12 +84,8 @@ process.exitCode = await withStack(async ({ origin }) => {
     };
     tabs("settings", ["performance", "privacy", "security", "media", "bounces", "appearance"]);
 
-    // B139 (D154): the instance keys, on the instance Settings page with the instance login.
-    visit("/_/admin/instance/login?next=%2F_%2Fadmin%2Finstance%2Fsettings", "instance-login");
-    browser("fill", "#username", admin.user);
-    browser("fill", "#password", admin.password);
-    browser("click", "button[type=submit]");
-    settle();
+    // The administrator's existing login takes this old bookmark straight to Settings.
+    visit("/_/admin/instance/login?next=%2F_%2Fadmin%2Finstance%2Fsettings", "instance-settings");
     see("instance settings heading", text(".page-title"));
     see(
       "instance settings tabs",

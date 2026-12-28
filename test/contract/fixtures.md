@@ -132,6 +132,10 @@ assumption, which was removed before the reference specification was committed.
 The extended reference corpus passes, while the reviewed production code fails
 `login-next-trailing-slash` before the correction.
 
+The normal target also checks that a current session skips the project login form,
+removes the trailing slash from a UI bookmark and retains its query without setting
+a new cookie (D215). The shared API destination cases keep their path-only result.
+
 D29's six marked sole-admin PUT cases cover omitted role/status, explicit zero
 role plus empty status, and either field omitted/defaulted independently. Each
 uses the existing username/name/email and preserves password login. Upstream

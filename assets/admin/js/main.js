@@ -3,7 +3,9 @@ import '@knadh/oat';
 import Alpine from '@alpinejs/csp';
 import { I18n } from '@/assets/admin/js/i18n.js';
 import { register as registerTable } from '@/assets/admin/js/table.js';
+import { watchSession } from '@/assets/admin/js/session.js';
 import * as u from '@/assets/admin/js/utils.js';
+import { notifySignOut } from '@/web/sign-out';
 
 // ==============================
 // Private constants.
@@ -62,12 +64,14 @@ function setupAlpine() {
           body: JSON.stringify({ push_subscription: device }),
         });
         if (ended.ok) {
+          notifySignOut();
           window.location.href = loginURL;
           return;
         }
       }
       const resp = await fetch(logoutURL, { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() } });
       const out = await resp.json();
+      if (resp.ok) notifySignOut();
       window.location.href = out.redirect_url || loginURL;
     },
   }));
@@ -144,6 +148,7 @@ export const urls = {
 export const config = {
   ...((typeof window !== 'undefined' && window._LM_CONFIG) || {}),
 };
+export const checkSession = watchSession(config.operator_id);
 
 // Initialize i18n and attach it to utils.
 export const i18n = new I18n((typeof window !== 'undefined' && window._LM_I18N) || {});
@@ -205,6 +210,9 @@ export async function api(name, uri, method, data) {
     const out = await resp.json().catch(() => ({}));
     if (resp.ok) {
       return out.data;
+    }
+    if (out.code === 'invalid_credentials') {
+      void checkSession();
     }
 
     // Throw with the server message; the single .catch below shows the toast.

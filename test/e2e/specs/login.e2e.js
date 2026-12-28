@@ -4,6 +4,38 @@ import { expect } from "@playwright/test";
 import { ADMIN, BLANK_ORIGIN, PASSWORD, createUser, login, logout, test } from "../helpers.js";
 
 test.describe("Login", () => {
+  test("old dashboard links and a login bookmark return to the signed-in page, including its query", async ({
+    page,
+    context,
+  }) => {
+    const query = "?q=A%2FB+%26+C&view=one&view=two";
+    await page.goto("/_/admin/lists/" + query);
+    await expect(page.locator("input[name=next]")).toHaveValue("/_/admin/lists" + query);
+    const second = await context.newPage();
+    await second.goto("/_/");
+    await expect(second.getByLabel("Username")).toBeVisible();
+    await second.close();
+    await page.getByLabel("Username").fill(ADMIN.user);
+    await page.getByLabel("Password").fill(ADMIN.password);
+    await page.getByRole("button", { name: "Login" }).click();
+    await expect(page).toHaveURL("/_/admin/lists" + query);
+    await page.reload();
+    await expect(page).toHaveURL("/_/admin/lists" + query);
+    await page.getByRole("link", { name: "Dashboard" }).click();
+    await expect(page).toHaveURL("/_/admin");
+    for (const path of ["/_", "/_/", "/_/admin/", "/_/admin/login", "/_/admin/login/"]) {
+      await page.goto(path);
+      await expect(page).toHaveURL("/_/admin");
+      await expect(page.getByTestId("system")).toBeVisible();
+    }
+    await page.goto("/_/admin/login/?" + new URLSearchParams({ next: "/_/admin/lists/" + query }));
+    await expect(page).toHaveURL("/_/admin/lists" + query);
+    await logout(page);
+    await page.goto("/_/");
+    await expect(page).toHaveURL("/_/admin/login?next=%2F_%2Fadmin");
+    await expect(page.getByLabel("Username")).toBeVisible();
+  });
+
   test("sends a page request to login and back to where it was going", async ({ page }) => {
     await page.goto("/_/admin/users");
     await expect(page).toHaveURL(/\/_\/admin\/login\?next=%2F_%2Fadmin%2Fusers$/);
@@ -42,11 +74,17 @@ test.describe("Login", () => {
 
     await login(page, user.username, PASSWORD);
     const nav = page.locator("aside nav");
+    await page.goto("/_/admin/login/");
+    await expect(page).toHaveURL("/_/admin");
+    await expect(page.locator(".user-label")).toHaveText(user.username);
+    await page.goto("/_/admin/instance/login/");
+    await expect(page.getByTestId("instance-login")).toBeVisible();
+    await page.goto("/_/admin/");
     await expect(nav.getByText("Campaigns", { exact: true })).toBeVisible();
     await expect(nav.getByText("Subscribers", { exact: true })).toHaveCount(0);
     await expect(nav.getByText("Users", { exact: true })).toHaveCount(0);
     await expect(nav.getByText("Settings", { exact: true })).toHaveCount(0);
-    const denied = await page.goto("/_/admin/settings");
+    const denied = await page.goto("/_/admin/settings/");
     expect(denied.status()).toBe(403);
     await expect(page.getByRole("heading", { name: "Error" })).toBeVisible();
   });
@@ -54,7 +92,8 @@ test.describe("Login", () => {
 
 test.describe("First-time setup", () => {
   test("a fresh install explains provisioning and offers no account claim", async ({ page }) => {
-    await page.goto(`${BLANK_ORIGIN}/_/admin/login`);
+    await page.goto(`${BLANK_ORIGIN}/_/`);
+    await expect(page).toHaveURL(`${BLANK_ORIGIN}/_/admin/login?next=%2F_%2Fadmin`);
     await expect(page.getByText("IGLO_EMAIL_ADMIN_USER")).toBeVisible();
     await expect(page.locator("input[name=email]")).toHaveCount(0);
     await expect(page.locator("input[name=password2]")).toHaveCount(0);

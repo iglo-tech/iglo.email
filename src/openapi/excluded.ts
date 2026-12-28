@@ -61,18 +61,22 @@ const adminPages = [
 
 export const excluded: Array<Excluded> = [
   {
-    routes: adminPages.map((path) => `GET ${path}`),
+    routes: adminPages.flatMap((path) => [`GET ${path}`, `HEAD ${path}`]),
     reason: "Admin pages: server-rendered HTML for a browser session, not an API.",
   },
   {
     routes: [
       "GET /_/admin/login",
+      "HEAD /_/admin/login",
       "POST /_/admin/login",
       "GET /_/admin/login/twofa",
+      "HEAD /_/admin/login/twofa",
       "POST /_/admin/login/twofa",
       "GET /_/admin/forgot",
+      "HEAD /_/admin/forgot",
       "POST /_/admin/forgot",
       "GET /_/admin/reset",
+      "HEAD /_/admin/reset",
       "POST /_/admin/reset",
     ],
     reason: "Login and password reset: HTML forms with a nonce, for a browser.",

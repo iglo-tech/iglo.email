@@ -4,11 +4,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { api, errorText, hasStatus } from "@/web/inbox/lib/api";
+import { INBOX_PATH } from "@/web/inbox/lib/app-path";
 import { dropPush, forgetPushDevice, leavePush, pushDevice } from "@/web/inbox/lib/push";
 import { keys } from "@/web/inbox/lib/queries";
 import { hasUnsavedWork } from "@/web/inbox/state/draft";
 import { isFocusLost } from "@/web/inbox/state/focus";
 import { useUI } from "@/web/inbox/state/ui";
+import { notifySignOut } from "@/web/sign-out";
 
 /** Ends this device's notifications before the session, so a signed-out phone shows no mail. */
 export function SignOut() {
@@ -53,7 +55,8 @@ export function SignOut() {
       await api.signOut(pushDevice());
       forgetPushDevice();
       setSignOut("done");
-      location.assign(`/_/admin/instance/login?next=${encodeURIComponent("/_/inbox/")}`);
+      notifySignOut();
+      location.replace(`/_/admin/instance/login?next=${encodeURIComponent(INBOX_PATH)}`);
     } catch (error) {
       toasts.add({
         title: "You're still signed in",
