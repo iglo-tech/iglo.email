@@ -13,6 +13,7 @@ import { must } from "@/invariant";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 import { mail } from "@/test/inbox/mail";
 import { read, wired } from "@/test/inbox/wired";
+import type { DeliveryMeta } from "@/inbox/deliver";
 import type { Mailbox } from "@/inbox/types";
 import { projectDirectory } from "@/projects/layout";
 import type { Slug } from "@/test/inbox/wired";
@@ -31,8 +32,16 @@ const controls: Record<string, (input: never) => unknown> = {
   /** What a browser needs to be the operator without the sign-in form. */
   session: () => f.operator.cookie,
   admin: () => f.admin,
-  deliver: ({ slug, raw, ...fields }: { slug: Slug; raw?: string } & Parameters<typeof mail>[0]) =>
-    f.deliver(slug, mailboxes[slug], raw ?? mail(fields)),
+  deliver: ({
+    slug,
+    raw,
+    meta,
+    ...fields
+  }: {
+    slug: Slug;
+    raw?: string;
+    meta?: Pick<DeliveryMeta, "deliveredTo" | "direction" | "folder">;
+  } & Parameters<typeof mail>[0]) => f.deliver(slug, mailboxes[slug], raw ?? mail(fields), meta),
   /** What reached the mail server, oldest first. */
   sent: () => f.sink.messages,
   aliases: async (addresses: Array<string>) => {

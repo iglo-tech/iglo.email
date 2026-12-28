@@ -181,6 +181,12 @@ export const differences: Array<Difference> = [
     applies: ["/api/inbox", "GET /api/bounces"],
   },
   {
+    area: "Inbox address filter",
+    summary:
+      "With a mailbox, identity filters conversations by delivery address or sender. An @domain matches every address at that exact domain in the mailbox.",
+    applies: ["GET /api/inbox/threads"],
+  },
+  {
     area: "Inbound mail (B192b, D209)",
     summary:
       "The instance receives signed SES notices at /webhooks/service/ses/inbound. Only the instance admin can check S3, list and dismiss waiting mail, retry failed repairs and pending deliveries held for an ownership change, or list, retry and discard unrouted mail.",

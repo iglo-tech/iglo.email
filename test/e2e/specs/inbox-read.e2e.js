@@ -28,7 +28,7 @@ test("all projects' mail is one list, and a project narrows it", async ({ page }
   await page.getByRole("link", { name: "Acme Studio" }).click();
   await expect(page).toHaveURL(/\/_\/inbox\/acme\/inbox$/);
   await expect(row(page, "Oferta na kawę")).toHaveCount(0);
-  await page.getByRole("link", { name: /billing@acme\.example/ }).click();
+  await page.getByRole("link", { name: /^billing@acme\.example/ }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("billing@acme.example");
   await expect(row(page, "New website for Fjord Hotel")).toHaveCount(0);
 });

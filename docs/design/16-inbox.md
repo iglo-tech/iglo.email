@@ -310,7 +310,7 @@ The instance hands the request to that project's handler; the handler only ever 
 | Method and path | Does |
 |---|---|
 | `GET/POST /mailboxes`, `PUT/DELETE /mailboxes/:uuid` | mailboxes with aliases, signature, catch-all. A mailbox with mail is deleted only with `?delete_mail=true` |
-| `GET /threads?mailbox=&view=inbox\|sent\|drafts\|starred\|archive\|spam\|trash&q=&before=&limit=` | thread list; `q` searches every folder but spam and trash unless `view` names one, with `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `before:`, `after:` |
+| `GET /threads?mailbox=&identity=&view=inbox\|sent\|drafts\|starred\|archive\|spam\|trash&q=&before=&limit=` | thread list; `q` searches every folder but spam and trash unless `view` names one, with `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `before:`, `after:` |
 | `GET /threads/:uuid` | the thread and its messages, without bodies' HTML |
 | `PATCH /threads` | `{ uuids, read?, seen?, starred?, folder? }`, up to 200 threads in one transaction. `seen` is for an automatic `read: true`: `[{ uuid, status, refused }]`, the messages the page showed, with the number of refused recipients. Only those that are still so are marked read; what came or changed since stays unread |
 | `DELETE /threads` | `{ uuids }`: forever, only from trash or spam |
@@ -327,6 +327,7 @@ The instance hands the request to that project's handler; the handler only ever 
 What the app relies on, beyond the table (the comments in `types.ts` are the full contract):
 
 - A repeated `POST /drafts` for a draft that was submitted is `404`, and so is one that replies to or forwards a message that is gone. The app asks which: a reply goes on as a new message and says so, and a forward isn't saved, since its files can't be copied.
+- With a mailbox UUID, `identity` selects an exact address or an exact domain prefixed with `@`. It matches the stored `delivered_to` on inbound mail (including blind copies, with unregistered plus tags already stripped) and From on outbound mail. Imports use the identity recorded at import, which may be the primary when the envelope was unavailable. Sent matches only outbound messages. Drafts match their own From. Other lists ignore drafts for identity matching. The filter and search both apply to the conversation before pagination, so different messages may satisfy them. Each conversation appears once, except for the existing per-draft rows in Drafts.
 - A draft's `Message.uuid` in its thread is the draft's own `uuid`.
 - The server keeps one `<div data-quote="">` at the end of a draft, and bounded `colspan` and `rowspan` on table cells, also in what "Send again" copies. `GET /messages/:uuid/quote` strips `data-quote` and `data-signature` from the original, so nothing in it passes for either.
 - Adding or removing an attachment leaves `revision` alone. That is why sending and deleting name the attachments too.
@@ -472,6 +473,7 @@ Both mounts see current in-memory counts. Progress is checkpointed about once a 
 ### As built (B192f)
 
 - **Addresses:** `/_/inbox/` is every project's mail, `/_/inbox/<slug>/<view>` one project's, `/_/inbox/<slug>/t/<uuid>` a conversation, `/_/inbox/_/settings/<page>` the settings. `?compose=<slug>/<uuid>` opens a draft over any list or conversation, so reload, back and links work everywhere. Compose in Settings opens over "All inboxes", and closing it leads back to Settings. "All inboxes" merges one cursor per project in the browser; a project that fails to load is named and the others still show.
+- **Mailboxes** shows every mailbox of the selected project, even its only one. The pencil opens that mailbox's editor. Expand the domain and address count to see the primary, aliases and any catch-all domain. Choosing a domain or address retains the folder and search. Folder changes keep the identity. The mailbox link returns to its whole inbox. Unread totals stay with the mailbox, project and All inboxes.
 - **Drafts** go to the server shortly after every change. These rules decide everything else (`state/draft.ts`, `state/draft-copies.ts`):
   - **Nothing is deleted unasked.** The app deletes a file or a draft only when the writer clicked exactly that. The server's list of files is the truth: it is shown whenever a save or a read brings it, and never made to match the screen. Saving again, recovering a draft and answering a question delete nothing.
   - **Two deletions happen without a click**, and the server checks them: closing a forward this window made and nobody used (no typing, no file added or removed), and removing the source after a draft moved to another project. Like "Delete draft" they name the revision and the files. A move creates the new draft first and asks for the deletion once. On a `409` the draft stays: a move says that there are two drafts now, and "Delete draft" shows what changed and asks again.

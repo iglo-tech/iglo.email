@@ -26,6 +26,7 @@ import type { RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
 import { Router } from "@/server/router";
 import { bindJSON } from "@/server/validation";
+import { asciiAddress } from "@/validation/settings";
 import { sanitizeEmail } from "@/subscribers/email";
 import type { ByteGate } from "@/tx/gate";
 import type { Authentication } from "@/users/auth";
@@ -263,6 +264,17 @@ function threadQuery(params: URLSearchParams): ThreadQuery {
     if (value) {
       query[name] = value;
     }
+  }
+  const identity = params.get("identity");
+  if (identity !== null) {
+    if (
+      !query.mailbox ||
+      identity.length > 512 ||
+      !sanitizeEmail(identity.startsWith("@") ? "x" + identity : identity)
+    ) {
+      throw invalid("identity");
+    }
+    query.identity = asciiAddress(normalize(identity));
   }
   return query;
 }

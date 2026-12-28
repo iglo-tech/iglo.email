@@ -41,7 +41,7 @@ function SearchField({ list }: { readonly list: ListRef }) {
   const place =
     list.view === "spam" || list.view === "trash"
       ? list.view
-      : (mailbox?.address ?? project?.name ?? "all mail");
+      : (list.identity ?? mailbox?.address ?? project?.name ?? "all mail");
 
   const search = () => {
     const q = text.trim();

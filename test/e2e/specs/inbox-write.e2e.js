@@ -194,7 +194,7 @@ test("another sender's signature replaces an untouched one only", async ({ page 
   await from(/billing@acme\.example/);
   await expect(signature).toHaveText("Acme Billing");
   await saved(panel);
-  await page.getByRole("link", { name: "billing@acme.example" }).click();
+  await page.getByRole("link", { name: /^billing@acme\.example/ }).click();
   await page.getByRole("link", { name: "Drafts" }).click();
   await row(page, "Who writes").getByRole("link").click();
   await expect(body.locator("> p").first()).toHaveText("Hello Ida");

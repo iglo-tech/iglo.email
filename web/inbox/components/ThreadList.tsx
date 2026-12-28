@@ -439,7 +439,14 @@ function ListSkeleton() {
 
 function DeviceDrafts({ list }: { readonly list: ListRef }) {
   const { openCompose } = usePlace();
-  const drafts = localDrafts().filter((draft) => !list.scope || draft.slug === list.scope);
+  const { identity } = list;
+  const drafts = localDrafts().filter(
+    (draft) =>
+      (!list.scope || draft.slug === list.scope) &&
+      (!list.mailbox || draft.mailbox === list.mailbox) &&
+      (!identity ||
+        (identity.startsWith("@") ? draft.from.endsWith(identity) : draft.from === identity)),
+  );
   return drafts.map((draft) => (
     <button
       key={draft.uuid}
@@ -466,7 +473,10 @@ function DeviceDrafts({ list }: { readonly list: ListRef }) {
 function titleOf(list: ListRef, projects: ReadonlyArray<ProjectMailboxes>): [string, string] {
   const project = projects.find((item) => item.slug === list.scope);
   const mailbox = project?.mailboxes.find((item) => item.uuid === list.mailbox);
-  const place = mailbox?.address ?? project?.name ?? (list.scope ? "" : "All projects");
+  const place =
+    list.identity && list.identity === mailbox?.address
+      ? `Only ${list.identity}`
+      : (list.identity ?? mailbox?.address ?? project?.name ?? (list.scope ? "" : "All projects"));
   if (list.q) {
     return ["Search results", place];
   }
@@ -562,7 +572,9 @@ export function ThreadList({
                 className="flex min-w-0 items-baseline gap-2 text-base font-semibold text-kumo-default outline-none"
               >
                 <span className="shrink-0">{title}</span>
-                <span className="truncate text-sm font-normal text-kumo-subtle">{place}</span>
+                <span title={place} className="truncate text-sm font-normal text-kumo-subtle">
+                  {place}
+                </span>
               </h1>
             </div>
             {list.view === "inbox" && !list.mailbox && !list.q && Boolean(count) && (

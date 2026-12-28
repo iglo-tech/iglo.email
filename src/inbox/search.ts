@@ -140,6 +140,29 @@ export function listQuery(
       );
       values.push(query.mailbox);
     }
+    if (query.identity) {
+      // Filter the conversation before paging. Several deliveries can match the same identity.
+      const sender = view === "sent";
+      const field = drafts
+        ? "d.from_address"
+        : sender
+          ? "m.from_address"
+          : "CASE m.direction WHEN 'inbound' THEN m.delivered_to ELSE m.from_address END";
+      const domain = query.identity.startsWith("@");
+      const match = domain ? `substr(${field}, -length(?))=?` : `${field}=?`;
+      if (drafts) {
+        conditions.push(match);
+      } else {
+        const sent = sender ? " AND m.direction='outbound'" : "";
+        conditions.push(
+          `EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=t.id AND m.status!='draft'${sent} AND ${match})`,
+        );
+      }
+      if (domain) {
+        values.push(query.identity);
+      }
+      values.push(query.identity);
+    }
     if (onlyUnread) {
       conditions.push("t.folder='inbox' AND t.unread_count>0");
     } else if (view === "sent") {

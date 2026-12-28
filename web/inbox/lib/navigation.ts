@@ -9,6 +9,7 @@ export interface ListRef {
   readonly scope: string | null;
   readonly view: View | "any";
   readonly mailbox?: string;
+  readonly identity?: string;
   readonly q?: string;
 }
 
@@ -49,6 +50,9 @@ export function listPath(list: ListRef): string {
   }
   if (list.mailbox) {
     params.set("mailbox", list.mailbox);
+    if (list.scope && list.identity) {
+      params.set("identity", list.identity);
+    }
   }
   if (list.q) {
     params.set("q", list.q);
@@ -77,6 +81,7 @@ function readList(pathname: string, params: URLSearchParams): ListRef {
     scope: scope || null,
     view,
     mailbox: mailbox || undefined,
+    identity: (scope && mailbox && params.get("identity")) || undefined,
     q: q || undefined,
   };
 }

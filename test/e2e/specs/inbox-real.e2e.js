@@ -6,6 +6,7 @@ import {
   conversation,
   expect,
   oneFile,
+  PHONE,
   openInbox,
   row,
   saved,
@@ -174,6 +175,131 @@ test("search finds a message, and archiving it can be undone", async ({ page, se
   await expect(row(page, "Lunch")).toBeVisible();
   await page.reload();
   await expect(row(page, "Lunch")).toBeVisible();
+});
+
+test("a shared mailbox filters by delivery and sender through search, back and project changes", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  const sales = "sales@example.org";
+  const vip = "sales+vip@example.org";
+  await server.mock("aliases", [sales, vip]);
+  const deliver = (subject, deliveredTo) =>
+    server.mock("deliver", {
+      slug: "main",
+      id: subject + "@example.net",
+      subject,
+      to: "team@example.com",
+      meta: { deliveredTo },
+    });
+  await deliver("Invoice", "sales+invoice@example.org");
+  await deliver("Offer", vip);
+  await deliver("Primary", "team@example.com");
+  await server.mock("deliver", {
+    slug: "main",
+    subject: "Receipt",
+    id: "sent@example.net",
+    from: sales,
+    to: "ana@example.net",
+    meta: { direction: "outbound", folder: "archive" },
+  });
+  await server.mock("deliver", { slug: "other", subject: "Elsewhere", id: "else@example.net" });
+  await signIn();
+  await openInbox(page, "/main/inbox");
+  const nav = page.getByRole("navigation", { name: "Mail", exact: true });
+  const link = (name) => nav.getByRole("link", { name, exact: true });
+  const toggle = nav.getByRole("button", { name: "Domains and addresses for team@example.com" });
+  await expect(toggle).toHaveText("2 domains · 3 addresses");
+  await toggle.press("Space");
+  await expect(toggle).toBeFocused();
+  await expect(link(sales)).toHaveCount(0);
+  await toggle.press("Enter");
+  await expect(toggle).toBeFocused();
+  await link("team@example.com (Primary)").click();
+  await expect(page.getByRole("heading", { name: "Inbox Only team@example.com" })).toBeVisible();
+  await expect(row(page, "Primary")).toBeVisible();
+  await expect(row(page, "Invoice")).toHaveCount(0);
+  await link("@example.org").click();
+  await expect(row(page, "Invoice")).toBeVisible();
+  await expect(row(page, "Offer")).toBeVisible();
+  await expect(row(page, "Primary")).toHaveCount(0);
+  await expect(row(page, "Elsewhere")).toHaveCount(0);
+  await link(vip).click();
+  await page.reload();
+  await expect(link(vip)).toHaveAttribute("aria-current", "page");
+  await expect(row(page, "Offer")).toBeVisible();
+  await expect(row(page, "Invoice")).toHaveCount(0);
+  await link(sales).click();
+  const search = page.getByRole("textbox", { name: "Search " + sales });
+  await search.fill("subject:invoice");
+  await search.press("Enter");
+  await expect(page.getByRole("heading", { name: "Search results " + sales })).toBeVisible();
+  await row(page, "Invoice").getByRole("link").click();
+  await conversation(page).getByRole("button", { name: "Back to the list" }).click();
+  await expect(search).toHaveValue("subject:invoice");
+  await expect(row(page, "Invoice").getByRole("link")).toBeFocused();
+  await expect(row(page, "Invoice")).toBeVisible();
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(row(page, "Offer")).toHaveCount(0);
+  await link("Sent").click();
+  await expect(row(page, "Receipt")).toBeVisible();
+  await link(vip).click();
+  await expect(page.getByRole("heading", { name: "Sent " + vip })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Nothing sent yet" })).toBeVisible();
+  await expect(row(page, "Receipt")).toHaveCount(0);
+  await nav.getByRole("link", { name: /^Other/ }).click();
+  await expect(row(page, "Elsewhere")).toBeVisible();
+  await expect(link(vip)).toHaveCount(0);
+  await expect(nav.getByText("hello@example.org")).toBeVisible();
+  await nav.getByRole("link", { name: /^All inboxes/ }).click();
+  await expect(row(page, "Invoice")).toBeVisible();
+  await expect(row(page, "Elsewhere")).toBeVisible();
+});
+
+test("phone menu fits long domains and edits the chosen mailbox", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  const domain = "a-very-long-domain-name-for-a-shared-mailbox.example.org";
+  const alias = "support@" + domain;
+  await server.mock("aliases", [alias]);
+  await page.setViewportSize(PHONE);
+  await signIn();
+  await openInbox(page, "/main/inbox");
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  await menu.click();
+  const nav = page.getByRole("navigation", { name: "Mail", exact: true });
+  const edit = nav.getByRole("link", { name: "Edit mailbox team@example.com" });
+  const address = nav.getByRole("link", { name: alias });
+  await expect(address).toBeVisible();
+  for (const target of [
+    edit,
+    address,
+    nav.getByRole("link", { name: "@" + domain, exact: true }),
+    nav.getByRole("button", { name: /Domains and addresses/ }),
+  ]) {
+    const rect = await target.boundingBox();
+    expect(rect.width).toBeGreaterThanOrEqual(44);
+    expect(rect.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await address.click();
+  await expect(menu).toBeFocused();
+  await expect(page.getByRole("button", { name: "Close the menu" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Inbox " + alias })).toBeVisible();
+  await menu.click();
+  await edit.click();
+  await expect(page.getByRole("heading", { name: "team@example.com" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Address 1" })).toHaveValue(alias);
+  await page.getByRole("textbox", { name: "Address 1" }).fill("support@example.org");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await openInbox(page, "/main/inbox");
+  await menu.click();
+  await expect(nav.getByRole("link", { name: "support@example.org" })).toBeVisible();
+  await expect(address).toHaveCount(0);
 });
 
 test("a mailbox is added and edited, and another project keeps its own", async ({

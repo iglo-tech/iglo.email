@@ -1976,6 +1976,12 @@ const inbox: Array<Operation> = [
     query: [
       { name: "mailbox", schema: string, description: "A mailbox uuid; without it, every one." },
       {
+        name: "identity",
+        schema: string,
+        description:
+          "Requires mailbox. An address or @domain matching recorded deliveries or outgoing From. Sent matches outgoing mail only and drafts match their own From.",
+      },
+      {
         name: "view",
         schema: { enum: ["inbox", "archive", "spam", "trash", "sent", "drafts", "starred"] },
         description: "Default `inbox`; with `q` alone, every folder but spam and trash.",

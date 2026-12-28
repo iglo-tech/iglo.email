@@ -62,6 +62,12 @@ One mailbox holds the 103 deliveries above and synthetic rows up to 200,000, one
 
 The broad query matches nearly all messages. The earlier plan sorted qualifying threads and took 287.448 and 298.993 ms. Now a probe for the 4,097th FTS hit switches to testing matching message ids against threads in date order. No hits are discarded. The harness checks that the first two pages contain 100 distinct threads. SQLite still builds a set of matching rowids, so the timings are workload dependent. The unread count and most recent 20 unread threads together took 4.492 ms (11-run median) with inbox_unread.
 
+### Mailbox domain and address filters
+
+On 2026-12-28, `bun test/perf/inbox.ts --storage-only` ran on a shared Linux x64 host with Bun 1.5.0, first on an archive of `9318b2ea`, then with the identity filter. The unchanged mailbox lists took 0.280 / 0.157 ms (Inbox), 0.205 / 0.104 ms (Sent) and 0.312 / 0.121 ms (Drafts) before / after. These short timings vary with host load.
+
+On the same 200,000-message fixture, the new first-page address and domain filters took 1.213 and 0.154 ms respectively. The matching synthetic messages were outgoing. A domain with no matches took 50.330 ms. SQLite walks `inbox_folder_box` in cursor order and probes `inbox_conversation` for each candidate until it fills the page or exhausts the folder. Rare identities can therefore cost more on larger mailboxes.
+
 ### Very long conversations
 
 The [second review](https://github.com/iglo-tech/iglo.email/pull/316#issuecomment-7952086443) measured a 10,000-message thread at `8c6d734c` under load. Opening it took 420–450 ms, marking it read 470 ms, restoring from spam 900 ms, adding a delivery 130–150 ms, merging on delivery 510 ms and claiming it for purge 410 ms. These operations remain synchronous and are follow-up work. The indexed page timings above cover many separate conversations.
