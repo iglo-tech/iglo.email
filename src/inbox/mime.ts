@@ -1,7 +1,7 @@
 import { isArrayBuffer } from "node:util/types";
 import PostalMime, { decodeWords } from "postal-mime";
 import type { Address as MimeAddress } from "postal-mime";
-import { visibleTokens } from "@/inbox/recipient-scan";
+import { recipientTokens, visibleTokens } from "@/inbox/recipient-scan";
 import type { Address } from "@/inbox/types";
 import { asciiAddress } from "@/validation/settings";
 
@@ -166,8 +166,10 @@ export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
   return { ...mail, failed: true };
 }
 
-export async function parseMime(raw: Uint8Array, routing = false) {
-  return parse(raw, false, routing);
+type ParseMode = "message" | "routing" | "import";
+
+export async function parseMime(raw: Uint8Array, mode: ParseMode = "message") {
+  return parse(raw, false, mode);
 }
 
 function contentHash(content: ArrayBuffer, root: boolean, charset: string | null | undefined) {
@@ -276,7 +278,11 @@ function leafDigests(parser: PostalMime) {
   return "root" in parser && visit(parser.root, true) && parts.length ? parts : null;
 }
 
-async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Promise<ParsedMail> {
+async function parse(
+  raw: Uint8Array,
+  headersOnly: boolean,
+  mode: ParseMode = "message",
+): Promise<ParsedMail> {
   if (raw.length > MAX_RAW) {
     throw new RangeError("Message too large");
   }
@@ -284,7 +290,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Pr
     const parser = new PostalMime({
       forceRfc822Attachments: true,
       maxNestingDepth: 32,
-      maxHeadersSize: routing ? MAX_RAW : 256 * 1024,
+      maxHeadersSize: mode === "routing" ? MAX_RAW : 256 * 1024,
       maxPartCount: 512,
     });
     const mail = await parser.parse(raw);
@@ -337,7 +343,7 @@ async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Pr
       failed: !mail.headers.length,
       truncated: (mail.html?.length ?? 0) > html.length || (mail.text?.length ?? 0) > MAX_BODY,
     };
-    if (routing) {
+    if (mode === "routing") {
       const found = new Set<string>();
       // PostalMime can shorten an obsolete local part or join two addresses
       // after an unmatched '<'. Its display list must not add recipients.
@@ -345,6 +351,22 @@ async function parse(raw: Uint8Array, headersOnly: boolean, routing = false): Pr
         found.add(routingAddress(token));
       }
       result.visibleRecipients = [...found];
+    } else if (mode === "import") {
+      // A shortened display list or a malformed address can hide a second identity.
+      const shown = new Set(
+        [...result.to, ...result.cc].map(({ address }) => asciiAddress(address)),
+      );
+      const found = new Set<string>();
+      for (const { key, value } of mail.headers) {
+        if (key === "to" || key === "cc") {
+          for (const token of recipientTokens(value)) {
+            found.add(routingAddress(token));
+          }
+        }
+      }
+      if (shown.size === found.size && shown.isSubsetOf(found)) {
+        result.visibleRecipients = [...found];
+      }
     }
     return result;
   } catch {
