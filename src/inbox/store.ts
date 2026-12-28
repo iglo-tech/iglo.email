@@ -835,6 +835,35 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       return { obsolete, delivery };
     });
   }
+  private deliveredTo(box: Box, meta: DeliveryMeta, mail: ParsedMail) {
+    if (meta.direction === "outbound") {
+      return "";
+    }
+    if (meta.deliveredTo !== undefined) {
+      const destination = normalize(meta.deliveredTo);
+      const exact = this.one(
+        "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
+        box.id,
+        destination,
+      );
+      return exact ? destination : untag(destination);
+    }
+    if (!meta.imported || mail.failed || !mail.visibleRecipients?.length) {
+      return box.address;
+    }
+    let identity: string | undefined;
+    for (const recipient of mail.visibleRecipients) {
+      const match = this.mailboxFor(recipient);
+      if (match?.mailbox !== box.uuid || match.catchAll) {
+        continue;
+      }
+      if (identity && identity !== match.address) {
+        return box.address;
+      }
+      identity = match.address;
+    }
+    return identity ?? box.address;
+  }
   receive(
     mail: ParsedMail,
     meta: DeliveryMeta,
@@ -888,12 +917,6 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       // Colons distinguish generated keys and suffixes from sender-controlled ids.
       const id = mail.id.toLowerCase().replaceAll("%", "%25").replaceAll(":", "%3A");
       const key = rejected ? identityKey : id || hash;
-      const destination = normalize(meta.deliveredTo ?? box.address);
-      const exact = this.one(
-        "SELECT 1 FROM inbox_addresses WHERE mailbox_id=? AND address=?",
-        box.id,
-        destination,
-      );
       const used = this.one(
         "SELECT 1 FROM inbox_messages WHERE mailbox_id=? AND dedupe_key=?",
         box.id,
@@ -946,7 +969,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           used ? key + "#" + hash : key,
           identityKey,
           JSON.stringify(auth),
-          outbound ? "" : exact ? destination : untag(destination),
+          this.deliveredTo(box, meta, mail),
           at,
           now.toISOString(),
           now.toISOString(),

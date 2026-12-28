@@ -361,3 +361,14 @@ On Bun 1.5.0, compare `9e24f92f` with the ownership change on the same four CPUs
 | Two projects | 143.0 ms | 147.3 ms | 183.7 ms | 207.7 ms |
 
 The medians moved by about 3% in either direction. Tail latency varied on the shared machine. Signed notices look up the exact, base and domain digests by key in each project and the instance. The production builds prepared by the test runner had SHA-256 `51686b3deb00391f843f1d8330089455ac9a4523eb7d0da4526dc43b219c2741` before and `f582ef4f37c223913c36ff7205fff4408b2cd0268d5e4f670745f4fab172d0af` after.
+
+## Reply identity on IMAP delivery
+
+On 2026-12-28 with Bun 1.5.0 and disk-backed XFS, run three fresh project databases per version. Give one mailbox 50 aliases on another domain. Deliver 50 synthetic messages serially through `createDelivery` with `imported: true`, each with a unique Message-ID, its own `supportN+ticket@example.org` recipient and an external Cc. Time message creation, child parsing, storage and reading each saved message to check `delivered_to`. Setup and IMAP network time are excluded.
+
+| Version | Wall time per 50 messages (ms) | Correct base aliases per run |
+| --- | --- | ---: |
+| `792dcb32` | 2177, 2109, 2079 | 0 |
+| With reply identity selection | 2095, 2157, 2104 | 50 |
+
+The medians differ by 5 ms across 50 messages, within the variation on this shared host.

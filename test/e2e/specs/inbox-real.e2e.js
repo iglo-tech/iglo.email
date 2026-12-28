@@ -250,13 +250,15 @@ test("an edit on another device is a question, not a loss", async ({
   expect(message.data).toContain("Subject: New hours");
 });
 
-test("an import signs in, says what it left out, and a second run adds nothing", async ({
+test("an import reports skipped mail, deduplicates a second run and preserves the reply identity", async ({
   page,
   server,
   signIn,
 }) => {
+  const alias = "support@example.org";
+  await server.mock("aliases", [alias]);
   const port = await server.mock("imap", {
-    INBOX: { count: 3 },
+    INBOX: { count: 3, to: `Customer service <${alias}>` },
     Spam: { flag: String.raw`\Junk`, count: 2 },
   });
   await signIn();
@@ -281,6 +283,26 @@ test("an import signs in, says what it left out, and a second run adds nothing",
   );
   await run("fixture-secret");
   await expect(page.getByText(/^0 messages imported, 3 already processed/)).toBeVisible();
+
+  const reply = async (subject) => {
+    await openInbox(page, "/main/inbox");
+    await row(page, subject).getByRole("link").click();
+    await conversation(page).getByRole("button", { name: "Reply", exact: true }).last().click();
+    return composer(page, "Reply");
+  };
+  const panel = await reply("INBOX 1");
+  await expect(panel.getByRole("combobox", { name: "From" })).toContainText(alias);
+  await panel.getByRole("textbox", { name: "Message" }).pressSequentially("Thank you");
+  await panel.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Message sent")).toBeVisible();
+  const [message] = await server.mock("sent");
+  expect(message.to).toEqual(["ana@example.net"]);
+  expect(message.data).toMatch(/^From: .*<support@example\.org>/m);
+  expect(message.data).toContain("In-Reply-To: <INBOX-1@example.net>");
+
+  await server.mock("aliases", []);
+  const later = await reply("INBOX 2");
+  await expect(later.getByText("Team <team@example.com>", { exact: true })).toBeVisible();
 });
 
 test("undelivered mail says why it waits, and what is no longer there is said", async ({
