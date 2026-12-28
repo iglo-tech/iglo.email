@@ -11,7 +11,12 @@ import type { PageSite } from "@/public/layout";
 import { assetVersion } from "@/server/asset-manifest";
 import type { Handler, Middleware, RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
-import { loginFormAction, pageRedirect, registerOperatorPage } from "@/server/operator";
+import {
+  loginFormAction,
+  loginFormResponse,
+  pageRedirect,
+  registerOperatorPage,
+} from "@/server/operator";
 import { Router } from "@/server/router";
 import { strHasLen } from "@/server/validation";
 import { safeNext } from "@/users/handoff";
@@ -349,9 +354,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         </section>
       </PublicShell>,
     );
-    return new Response(`<!DOCTYPE html>${body}`, {
-      headers: { ...htmlHeaders, "Set-Cookie": nonce.cookie },
-    });
+    return loginFormResponse(body, nonce.cookies);
   }
 
   function twofaPage(context: RequestContext, token: string, next: string, message = "") {
@@ -396,9 +399,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         </section>
       </PublicShell>,
     );
-    return new Response(`<!DOCTYPE html>${body}`, {
-      headers: { ...htmlHeaders, "Set-Cookie": nonce.cookie },
-    });
+    return loginFormResponse(body, nonce.cookies);
   }
 
   const signedIn = (
@@ -517,7 +518,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
               type="button"
               class="outline small"
               data-testid="instance-logout"
-              x-on:click="logout"
+              x-on:click="onLogout('/_/admin/instance/login')"
             >
               {i18n.T("globals.buttons.logout")}
             </button>
@@ -807,7 +808,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       const device = text(await jsonObject(context.request), "push_subscription");
       auth.endSession(session.id, device);
       const response = ok(true);
-      for (const value of [...auth.clearCookies(), ...deps.adminCookies(context.request, false)]) {
+      for (const value of [
+        ...auth.clearCookies(context.request),
+        ...deps.adminCookies(context.request, false),
+      ]) {
         response.headers.append("Set-Cookie", value);
       }
       return response;

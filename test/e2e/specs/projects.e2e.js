@@ -4,7 +4,7 @@
 // The new project's hostname resolves to the stack's loopback address through Chromium's resolver
 // rules, so no test depends on DNS; its root URL keeps the stack's port (14-projects section 2).
 import { expect } from "@playwright/test";
-import { ADMIN, ORIGIN, audience, mailFor, ok, test, unique } from "../helpers.js";
+import { ADMIN, ORIGIN, audience, logout, mailFor, ok, test, unique } from "../helpers.js";
 
 test.use({ launchOptions: { args: ["--host-resolver-rules=MAP *.example.test 127.0.0.1"] } });
 
@@ -17,6 +17,8 @@ test("creates a project, switches to it, changes a setting and sends a test from
   const name = `Project ${slug}`;
   const host = `${slug}.example.test`;
   const projectOrigin = `http://${host}:${new URL(ORIGIN).port}`;
+  const extra = `old-${host}`;
+  const alias = `http://${extra}:${new URL(ORIGIN).port}`;
 
   // The instance login lands on the Projects page.
   await page.goto("/_/admin/instance/login");
@@ -34,11 +36,26 @@ test("creates a project, switches to it, changes a setting and sends a test from
   await dialog.getByTestId("project-slug").fill(slug);
   await dialog.getByTestId("project-name-input").fill(name);
   await dialog.getByTestId("project-hostname").fill(host);
+  await dialog.getByTestId("project-extra").fill(extra);
   await dialog.getByTestId("project-create").click();
   const row = page.locator(`[data-testid="project-row"][data-slug="${slug}"]`);
   await expect(row).toBeVisible();
   await expect(row).toContainText(host);
   await expect(row.getByTestId("project-queued")).toHaveText("0");
+
+  // An old bookmark must land on the origin that accepts this project's sign-in form.
+  await page.goto(`${alias}/_/admin/lists/?source=bookmark`);
+  expect(new URL(page.url()).origin).toBe(projectOrigin);
+  await expect(page.locator("input[name=next]")).toHaveValue("/_/admin/lists?source=bookmark");
+  await page.getByLabel("Username").fill(ADMIN.user);
+  await page.getByLabel("Password").fill(ADMIN.password);
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page).toHaveURL(`${projectOrigin}/_/admin/lists?source=bookmark`);
+  await page.goto(`${alias}/_/admin/login/`);
+  await expect(page).toHaveURL(`${projectOrigin}/_/admin`);
+  expect(await page.context().cookies(alias)).toEqual([]);
+  await logout(page);
+  await page.goto(`${ORIGIN}${PROJECTS}`);
 
   // Open the primary project through the handoff: its header names it and lists every project.
   await Promise.all([

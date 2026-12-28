@@ -236,7 +236,7 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
       ) {
         return this.sessionCookies(newSession());
       }
-      return present ? this.clearCookies() : [];
+      return present ? this.clearCookies(request) : [];
     },
     username: (): string | null => account.get()?.username ?? null,
     twofa: (): "none" | "totp" => account.get()?.twofaType ?? "none",
@@ -248,11 +248,13 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
         setCookie(INSTANCE_CSRF, session.csrf, false, age),
       ];
     },
-    clearCookies: (): Array<string> => [
-      setCookie(INSTANCE_SESSION, "", true, 0),
-      setCookie(INSTANCE_CSRF, "", false, 0),
-      setCookie(INSTANCE_NONCE, randomValue(), true),
-    ],
+    clearCookies(request: Request): Array<string> {
+      return [
+        setCookie(INSTANCE_SESSION, "", true, 0),
+        setCookie(INSTANCE_CSRF, "", false, 0),
+        ...this.resetNonceCookies(request),
+      ];
+    },
     /** True when `password` is the account's. */
     async verifyPassword(password: string): Promise<boolean> {
       const current = account.get();

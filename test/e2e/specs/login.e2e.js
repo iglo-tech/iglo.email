@@ -5,6 +5,23 @@ import { ADMIN, BLANK_ORIGIN, PASSWORD, createUser, login, logout, test } from "
 
 test.describe("Login", () => {
   for (const root of ["/_/admin/instance", "/_/admin"]) {
+    test(`three simultaneous first visits to ${root} leave every login form usable`, async ({
+      context,
+      page,
+    }) => {
+      const tabs = [page, await context.newPage(), await context.newPage()];
+      const target = root === "/_/admin" ? root : root + "/projects";
+      await Promise.all(tabs.map((tab, i) => tab.goto(`${target}?bookmark=${i}`)));
+      for (const [i, tab] of tabs.entries()) {
+        await tab.getByLabel("Username").fill(ADMIN.user);
+        await tab.getByLabel("Password").fill(ADMIN.password);
+        const reply = tab.waitForResponse((response) => response.request().method() === "POST");
+        await tab.getByRole("button", { name: "Login" }).click();
+        expect((await reply).status()).toBe(302);
+        await expect(tab).toHaveURL(`${target}?bookmark=${i}`);
+      }
+    });
+
     test(`a bookmark opens the Appearance tab of ${root}/settings after sign-in`, async ({
       page,
     }) => {

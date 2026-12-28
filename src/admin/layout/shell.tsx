@@ -256,7 +256,7 @@ function Chrome(props: AdminShellProps) {
                   type="button"
                   role="menuitem"
                   class="ghost"
-                  {...{ "@click": "onLogout('/api/logout', '/_/admin/login')" }}
+                  {...{ "@click": "onLogout('/_/admin/login')" }}
                 >
                   <Icon name="log-out" /> {i18n.T("globals.buttons.logout")}
                 </button>

@@ -74,6 +74,7 @@ data/
 - **One server:** one `Bun.serve` on the existing port.
 - **Lookup:** each request is dispatched by its `Host` header. Lowercase it, strip the port, then look it up among hostnames and extra hostnames. Ignore `X-Forwarded-Host`: the reverse proxy must pass `Host` through, and `operations.md` says so.
 - **Project host:** the project's own router. It holds every route that exists today. The API, admin UI, public pages and MCP keep their current paths and contracts.
+- On an extra hostname, ordinary Admin page reads redirect to the project's configured root URL before showing a login form. The redirect keeps the page and query and drops the fragment. The project still checks the exact origin on submission. Credentials, handoffs, writes and public links stay on their original host.
 - **Instance host:** the instance routes come first:
   - `/_/admin/instance/**`: the instance pages
   - `/api/instance/**`: JSON for those pages, session only

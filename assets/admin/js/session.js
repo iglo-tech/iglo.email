@@ -3,9 +3,14 @@ import { watchSignOut } from '@/web/sign-out';
 
 export function watchSession(operator) {
   let edited = false;
+  const markEdited = () => {
+    edited = true;
+  };
   const changed = (event) => {
-    if (event.isTrusted) {
-      edited = true;
+    // CodeMirror handles paste itself and reports the change on its host.
+    // Initial values also fire input, before the editor has focus.
+    if (event.isTrusted || event.target.matches?.('code-editor:focus-within, richtext-editor:focus-within')) {
+      markEdited();
     }
   };
   document.addEventListener('input', changed, true);
@@ -59,5 +64,5 @@ export function watchSession(operator) {
     }
   });
   window.addEventListener('online', () => check());
-  return check;
+  return { checkSession: check, markEdited };
 }

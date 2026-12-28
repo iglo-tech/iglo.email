@@ -60,14 +60,17 @@ export function cookie(request: Request, name: string): string {
   return values.length === 1 ? must(values[0], "cookie").slice(name.length + 1) : "";
 }
 
-/** Several tabs can land on login together. Bind each form to the same HttpOnly
- * cookie without reflecting a cookie supplied by the browser into the page. */
+/** Tabs normally share a seed. Concurrent first visits each set a different one, so
+ * keep each initial form's own HttpOnly binding too, until the browser signs out. */
 export function loginNonces(
   name: string,
-  setCookie: (name: string, value: string, httpOnly: boolean) => string,
+  setCookie: (name: string, value: string, httpOnly: boolean, maxAge?: number) => string,
 ) {
   const key = randomBytes(32);
   const valid = /^[A-Za-z0-9_-]{43}$/;
+  const prefix = name + "_";
+  const firstCookie = (value: string) =>
+    prefix + createHash("sha256").update(value).digest("base64url");
   const field = (request: Request, seed: string) =>
     createHmac("sha256", key)
       .update(seed)
@@ -77,11 +80,33 @@ export function loginNonces(
     nonce(request: Request) {
       const current = cookie(request, name);
       const seed = valid.test(current) ? current : randomValue();
-      return { value: field(request, seed), cookie: setCookie(name, seed, true) };
+      const value = field(request, seed);
+      const cookies = [setCookie(name, seed, true)];
+      if (seed !== current) {
+        cookies.push(setCookie(firstCookie(value), seed, true));
+      }
+      return { value, cookies };
     },
     nonceValid(request: Request, value: string): boolean {
       const seed = cookie(request, name);
-      return valid.test(seed) && equal(field(request, seed), value);
+      if (!valid.test(seed) || !valid.test(value)) {
+        return false;
+      }
+      if (equal(field(request, seed), value)) {
+        return true;
+      }
+      const first = cookie(request, firstCookie(value));
+      return valid.test(first) && equal(field(request, first), value);
+    },
+    resetNonceCookies(request: Request): Array<string> {
+      const cookies = [setCookie(name, randomValue(), true)];
+      for (const pair of (request.headers.get("cookie") ?? "").split(";")) {
+        const key = pair.trim().split("=", 1)[0] ?? "";
+        if (key.startsWith(prefix) && valid.test(key.slice(prefix.length))) {
+          cookies.push(setCookie(key, "", true, 0));
+        }
+      }
+      return cookies;
     },
   };
 }
@@ -431,17 +456,17 @@ export async function createAuthentication(
       return cookies;
     },
     logoutCookies(request: Request): Array<string> {
-      return [...this.clearCookies(), ...(policy.instanceCookies?.(request, null) ?? [])];
+      return [...this.clearCookies(request), ...(policy.instanceCookies?.(request, null) ?? [])];
     },
     sessionCookies(id: string, csrf: string, duration: number): Array<string> {
       const age = Math.floor(duration / 1000);
       return [setCookie("session", id, true, age), setCookie("csrf", csrf, false, age)];
     },
-    clearCookies(): Array<string> {
+    clearCookies(request: Request): Array<string> {
       return [
         setCookie("session", "", true, 0),
         setCookie("csrf", "", false, 0),
-        setCookie("nonce", randomValue(), true),
+        ...this.resetNonceCookies(request),
       ];
     },
     async hash(password: string): Promise<string> {

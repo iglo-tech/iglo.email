@@ -16,6 +16,17 @@ export function loginFormAction(action: string, next: string): string | undefine
   return tabbed ? undefined : action;
 }
 
+export function loginFormResponse(body: string, cookies: ReadonlyArray<string>): Response {
+  const headers = new Headers({
+    "Content-Type": "text/html; charset=UTF-8",
+    "Cache-Control": "no-store",
+  });
+  for (const value of cookies) {
+    headers.append("Set-Cookie", value);
+  }
+  return new Response(`<!DOCTYPE html>${body}`, { headers });
+}
+
 /** A document probe follows the page's access checks without replacing a form's nonce.
  * Register handoff actions separately: HEAD must never mint or spend a token. */
 export function registerOperatorPage(router: Router, path: string, handler: Handler): void {

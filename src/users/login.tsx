@@ -6,7 +6,7 @@ import type { PageSite } from "@/public/layout";
 import { assetVersion } from "@/server/asset-manifest";
 import type { Handler, RequestContext } from "@/server/context";
 import { HttpError } from "@/server/response";
-import { loginFormAction, operatorPage, pageRedirect } from "@/server/operator";
+import { loginFormAction, loginFormResponse, operatorPage, pageRedirect } from "@/server/operator";
 import { strHasLen } from "@/server/validation";
 import type { Authentication } from "@/users/auth";
 import { readBody } from "@/users/input";
@@ -116,14 +116,7 @@ function page(
       </section>
     </PublicShell>,
   );
-  return new Response(`<!DOCTYPE html>${body}`, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/html; charset=UTF-8",
-      "Set-Cookie": nonce.cookie,
-      "Cache-Control": "no-store",
-    },
-  });
+  return loginFormResponse(body, nonce.cookies);
 }
 
 /** The sign-in and two-factor pages: the site's branding, read for each request (B121). */
@@ -231,13 +224,7 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
         </section>
       </PublicShell>,
     );
-    return new Response(`<!DOCTYPE html>${body}`, {
-      headers: {
-        "Content-Type": "text/html; charset=UTF-8",
-        "Set-Cookie": nonce.cookie,
-        "Cache-Control": "no-store",
-      },
-    });
+    return loginFormResponse(body, nonce.cookies);
   }
   const getTwofa: Handler = (context) => {
     const token = context.url.searchParams.get("token") ?? "";

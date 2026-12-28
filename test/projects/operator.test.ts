@@ -1,7 +1,7 @@
 // The operator's bookmarks and the two sign-in forms on a real instance (D215).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { must } from "@/invariant";
-import { instanceLogin } from "@/test/projects/admin-fixture";
+import { instanceLogin, setCookies } from "@/test/projects/admin-fixture";
 import { logIn, projectOnly, request, sessionHeaders } from "@/test/projects/fixture";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
@@ -100,7 +100,7 @@ test("an active login skips the matching form without issuing a nonce or changin
   expect((await visit(admin + "/reset?token=expired", both)).status).toBe(400);
 });
 
-test("the login in the first tab still works after a second tab lands on login", async () => {
+test("login forms survive sequential and simultaneous first visits until logout", async () => {
   for (const root of [admin, instance]) {
     const path = root + "/login";
     const first = await visit(path);
@@ -124,6 +124,48 @@ test("the login in the first tab still works after a second tab lands on login",
     expect((await submit("", field)).status).toBe(403);
     expect((await submit(current, "wrong")).status).toBe(403);
     expect(destination(await submit(current, field))).toBe(root + query);
+
+    // All three requests left before the browser received any Set-Cookie. Apply the
+    // responses to a single cookie jar, with only the last value of each name surviving.
+    const forms = await Promise.all([visit(path), visit(path), visit(path)]);
+    const jar = new Map(forms.flatMap((form) => [...setCookies(form)]));
+    const shared = () => [...jar].map(([key, value]) => `${key}=${value}`).join("; ");
+    const fields = [];
+    for (const form of forms) {
+      const nonce = /name="nonce" value="([^"]+)"/.exec(await form.text())?.[1] ?? "";
+      fields.push(nonce);
+      const signedIn = await submit(shared(), nonce);
+      expect(destination(signedIn)).toBe(root + query);
+      for (const [name, value] of setCookies(signedIn)) {
+        jar.set(name, value);
+      }
+    }
+    const project = root === admin;
+    const logout = await request(
+      f.port,
+      PRIMARY,
+      project ? "/api/logout" : "/api/instance/logout",
+      {
+        method: "POST",
+        headers: {
+          cookie: shared(),
+          "content-type": "application/json",
+          "x-csrf-token": must(jar.get(project ? "csrf" : "instance_csrf"), "CSRF token"),
+        },
+        body: "{}",
+      },
+    );
+    expect(logout.status).toBe(200);
+    for (const [name, value] of setCookies(logout)) {
+      if (value) {
+        jar.set(name, value);
+      } else {
+        jar.delete(name);
+      }
+    }
+    for (const field of fields) {
+      expect((await submit(shared(), field)).status).toBe(403);
+    }
   }
 });
 
@@ -177,6 +219,43 @@ test("a project-only login, including a Super Admin, never grants instance acces
   expect(await (await visit(admin, project.cookie)).text()).not.toContain(
     'aria-label="Applications"',
   );
+});
+
+test("extra hostnames send page reads to the configured project without moving credentials", async () => {
+  const alias = "old.example.test";
+  expect((await f.call("PUT", "/api/instance/projects/other", { extra: [alias] })).status).toBe(
+    200,
+  );
+  for (const method of ["GET", "HEAD"]) {
+    for (const page of ["/_", admin, admin + "/lists", admin + "/login"]) {
+      const response = await request(f.port, alias, page + "/" + query, {
+        method,
+        headers: { "X-Forwarded-Host": "different.example.test" },
+      });
+      expect(destination(response)).toBe("http://" + other + page + query + "#");
+      expect(response.headers.getSetCookie()).toEqual([]);
+    }
+  }
+  for (const path of [
+    "/api/profile",
+    "/subscription/form",
+    "/public/custom.js",
+    "/_/admin/static/style.css",
+    "/_/admin/handoff?token=expired",
+    "/_/admin/reset?token=expired",
+  ]) {
+    const response = await visit(path, "", alias);
+    expect(response.headers.get("location"), path).toBeNull();
+  }
+  const asset = await visit("/_/admin/custom.css", "", alias);
+  expect(destination(asset)).toStartWith("/_/admin/login?next=");
+  const post = await request(f.port, alias, admin + "/login", {
+    method: "POST",
+    headers: { origin: "http://" + alias, "Content-Type": "application/x-www-form-urlencoded" },
+    body: "",
+  });
+  expect(post.status).toBe(403);
+  expect(await post.text()).toContain("invalid origin");
 });
 
 test("only operator pages redirect a trailing slash", async () => {

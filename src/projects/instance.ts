@@ -54,7 +54,7 @@ import { createSnsClient } from "@/bounces/ses";
 import type { SnsFetch } from "@/bounces/ses";
 import type { PageSite } from "@/public/layout";
 import { Router } from "@/server/router";
-import { operatorRedirect, pageRedirect } from "@/server/operator";
+import { operatorPage, operatorRedirect, pageRedirect } from "@/server/operator";
 import { ingestionHeader } from "@/server/server";
 import type { IngestionHealth } from "@/server/server";
 import { errorResponse, HttpError, ok } from "@/server/response";
@@ -999,6 +999,22 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const instanceOrigin = !claimed || hostname === instanceHost;
       if (pathname === "/_/inbox" || pathname.startsWith("/_/inbox/")) {
         return Promise.resolve(inboxApp(request, instanceOrigin ? null : claimed.record.slug));
+      }
+      // An extra hostname still serves public links. Open forms only where their Origin is
+      // accepted. Never redirect a credential, a handoff or a write across origins.
+      if (
+        claimed &&
+        hostname !== claimed.record.hostname &&
+        (request.method === "GET" || request.method === "HEAD") &&
+        !request.headers.has("authorization") &&
+        !url.searchParams.has("token")
+      ) {
+        const path = operatorPage(pathname);
+        if (path && path !== "/_/admin/handoff" && !path.startsWith("/_/admin/instance/open/")) {
+          const base = options(claimed.record).rootUrl.replace(/\/+$/, "");
+          // An explicit empty fragment prevents inheriting one from the other origin.
+          return Promise.resolve(pageRedirect(base + path + url.search + "#"));
+        }
       }
       const redirect = operatorRedirect(request.method, url);
       if (redirect) {

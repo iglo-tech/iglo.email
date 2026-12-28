@@ -54,27 +54,36 @@ function setupAlpine() {
       }
     },
 
-    async onLogout(logoutURL, loginURL) {
-      const device = pushDevice();
-      const instance = csrfToken('instance_csrf');
-      if (device && instance) {
-        const ended = await fetch('/api/instance/logout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': instance },
-          body: JSON.stringify({ push_subscription: device }),
-        });
-        if (ended.ok) {
-          notifySignOut();
-          window.location.href = loginURL;
-          return;
-        }
+    async onLogout(loginURL) {
+      const out = await endSessions().catch(() => null);
+      if (out?.data !== true) {
+        u.toast("Couldn't sign out. Please try again.", 'danger');
+        return;
       }
-      const resp = await fetch(logoutURL, { method: 'POST', headers: { 'X-CSRF-Token': csrfToken() } });
-      const out = await resp.json();
-      if (resp.ok) notifySignOut();
+      notifySignOut();
       window.location.href = out.redirect_url || loginURL;
     },
   }));
+}
+
+// Either logout ends both sessions on the instance origin. After a password
+// change the session that made it may be the only one still valid.
+async function endSessions() {
+  const instance = csrfToken('instance_csrf');
+  if (instance) {
+    const response = await fetch('/api/instance/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': instance },
+      body: JSON.stringify({ push_subscription: pushDevice() }),
+    });
+    if (response.ok) return response.json();
+    if (response.status !== 401) return null;
+  }
+  const response = await fetch('/api/logout', {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': csrfToken('csrf') },
+  });
+  return response.ok ? response.json() : null;
 }
 
 // Subscribe to the server's error event stream and toast server-side errors as
@@ -148,7 +157,7 @@ export const urls = {
 export const config = {
   ...((typeof window !== 'undefined' && window._LM_CONFIG) || {}),
 };
-export const checkSession = watchSession(config.operator_id);
+export const { checkSession, markEdited } = watchSession(config.operator_id);
 
 // Initialize i18n and attach it to utils.
 export const i18n = new I18n((typeof window !== 'undefined' && window._LM_I18N) || {});

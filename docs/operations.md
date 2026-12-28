@@ -80,8 +80,9 @@ Do not cache redirects, private pages or Inbox bundles. The worker, manifest and
 available for installation and updates. An existing `/_/inbox/` installation continues to work.
 
 Other open tabs check with the server when you sign out or return to a tab. An unfinished admin
-form stays in its tab behind a sign-in prompt. Use the same account in the new tab, then return
-to the form to resume editing. A reload discards unsaved admin form changes.
+form or mailbox edit stays in its tab behind a sign-in prompt. Use the same account in the new
+tab, then return to the form to resume editing and save. Reloading or closing the original tab
+discards those unsaved changes.
 
 The same first start can also create an API user for a script or an app, with
 `IGLO_EMAIL_API_USER` and `IGLO_EMAIL_API_TOKEN`: it is a user of the primary project, created
@@ -422,6 +423,10 @@ marketing mail, running campaigns and messages sent in the last 24 hours; **New 
 - a **hostname**: lowercase, no port; every new link and Message-ID of the project uses it, and it
   never changes;
 - optional **extra hostnames**, which serve the project too but are never used for new links.
+
+Admin bookmarks on an extra hostname open on the project's main hostname so the sign-in form
+uses the configured origin. Sessions stay on their original hosts. Existing subscriber links
+on the extra hostname continue to work there.
 
 The project is created, migrated and seeded as a fresh install (default templates and settings,
 and the admin's copy), and serves its hostname at once. Its root URL is the instance root URL with

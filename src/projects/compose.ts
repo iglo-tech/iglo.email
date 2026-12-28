@@ -1358,7 +1358,7 @@ export async function createProject(
         const session = copy && auth.createSession(copy.id);
         return session
           ? auth.sessionCookies(session.id, session.csrf, session.duration)
-          : auth.clearCookies();
+          : auth.clearCookies(request);
       },
       inbox,
       app,
