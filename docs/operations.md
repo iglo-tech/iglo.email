@@ -1426,7 +1426,8 @@ work the same with or without it.
 **What it does.** Amazon SES receives a message, scans it, writes it to a private S3 bucket and
 sends a notice through SNS. iglo.email fetches the message, stores it in the project's data
 directory, notifies your devices and deletes the S3 copy. You read, search, answer and write in one
-app for every project. You can copy old mail in from another provider over IMAP.
+app for every project. You can copy old mail in from another provider over IMAP or
+[import selected original messages](#import-one-eml-file).
 
 **What it does not do.** There is no IMAP or SMTP server for Outlook, Apple Mail or other mail
 apps, no calendar, contacts app or file storage, no rules or labels, and no continuous sync with
@@ -2399,6 +2400,43 @@ A token sees private correspondence, so treat it like a password. No project tok
 add or change an address, because it could take over another project's address. Only the
 instance admin does that, in the app. **Deleting a mailbox does change where later mail goes:** a token with `inbox:manage` can do it, and mail to its
 addresses then goes to the catch-all of the domain, which can belong to another project, or waits for you. The instance settings refuse API tokens too.
+
+#### Import one EML file
+
+Use this when only part of an export belongs in a mailbox. Extract and select the original files
+locally. Check the target project and mailbox before uploading. The server stores each file in the
+mailbox you name, even if none of its headers name that address. It does no filtering or discovery.
+
+With the inbox enabled, use a project API user with `inbox:manage`. Get the existing mailbox UUID
+from `GET /api/inbox/mailboxes` with `inbox:get` if needed. Send one nonempty file of at most
+40 MiB per request. This example prompts for the API token as the password.
+
+```sh
+box=11111111-2222-4333-8444-555555555555
+curl --fail-with-body --user importer --header 'Content-Type: message/rfc822' \
+  --data-binary @selected.eml \
+  "https://project.example.test/api/inbox/import/eml?mailbox=$box&direction=inbound&folder=inbox&read=false&starred=true&received_at=2024-01-11T12:00:00Z"
+```
+
+Supply each query parameter once. Use `direction=inbound` for received mail and `direction=outbound`
+for historical Sent mail. Choose `folder=inbox` or `folder=archive` (usually archive for Sent).
+Conversations follow normal threading rules. Both `read` and `starred` take `true` or `false`.
+Only `received_at` is optional. Give it in UTC with seconds or milliseconds and a trailing `Z`.
+It defaults to import time. As with IMAP, the message's own Date wins if it falls between 1970
+and one day after that receipt time.
+
+A 200 response contains `data.message` and `data.thread` (UUIDs) and `data.duplicate` (boolean).
+If a response is lost, repeat the request. A duplicate in the same mailbox, including a match
+from IMAP, returns the existing IDs and leaves the stored copy and flags unchanged. A permanently
+deleted match returns 409 and stays deleted. Errors use the usual `message` and `code` fields.
+Expect 400 for an empty body or invalid parameters, 403 for denied access, 404 for a missing
+mailbox or disabled inbox, 413 above the limit and 415 for the wrong media type. Upload serially.
+On 429 or 503, wait for `Retry-After` before retrying.
+
+Each body is treated as one message. ZIP files, mailbox archives and multipart upload forms are
+unsupported. As with IMAP, a malformed message can be kept with its original and a parse warning.
+This synchronous import creates no job, sends no mail, fires no webhooks and queues no push
+notification. It supplies no trusted delivery address or sender authentication result.
 
 ### AWS and provider references
 

@@ -728,8 +728,7 @@ export async function runOpenApiContract(target: {
         (sendStatus = (await send("GET", `/api/sends/${failedId}`)).body.data.status) === "failed",
       { label: "failed-send-wait", progress: () => sendStatus, stallMs: 10_000 },
     );
-    // B192c (D208): the inbox. Only the instance adds a mailbox. Nothing receives mail here, so the
-    // conversations are the ones it writes: one the server refuses, sent again, and one it takes.
+    // B192c (D208): the inbox. Only the instance adds a mailbox.
     // While the inbox is off its routes are not there.
     const whileOff = await send("GET", "/api/inbox/mailboxes");
     check(whileOff.status === 404, `inbox-off ${whileOff.status}`);
@@ -747,6 +746,18 @@ export async function runOpenApiContract(target: {
       expect: 403,
     });
     await op("GET /api/inbox/mailboxes");
+    const eml = {
+      query: `?mailbox=${box}&direction=inbound&folder=archive&read=true&starred=false`,
+      headers: { "content-type": "message/rfc822" },
+      raw: "From: sender@example.test\r\nSubject: History\r\n\r\nArchived letter",
+    };
+    const imported = await op("POST /api/inbox/import/eml", eml);
+    check(imported.body.data.duplicate === false, "eml-first-copy");
+    const replay = await op("POST /api/inbox/import/eml", eml);
+    check(
+      replay.body.data.duplicate && replay.body.data.message === imported.body.data.message,
+      "eml-retry",
+    );
     const privateTargets = "/api/settings/webhooks.block_private_addresses";
     check(
       (await configure("PUT", privateTargets, { body: true })).status === 200,

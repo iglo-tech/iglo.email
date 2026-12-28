@@ -5,6 +5,35 @@ import { readJson } from "@/test/read-body";
 import { waitWall } from "@/test/wait";
 
 const api = "/api/instance/inbox/projects/main/";
+test("files and IMAP recognize one another's messages and permanent deletions after restart", async () => {
+  const f = await fixture();
+  const server = await imapServer(f.directory, {
+    INBOX: {
+      flag: "",
+      count: 2,
+      message: (uid) => mail(uid + 1, "Received: by relay.example.test\r\n"),
+    },
+  });
+  try {
+    await f.allow();
+    expect((await f.eml(mail(2))).status).toBe(200);
+    expect(await f.cli(server.port)).toContain("1 imported, 1 duplicates");
+    await f.restart(true);
+    const retry = await readJson<{ data: { duplicate: boolean; thread: string } }>(
+      await f.eml(mail(3)),
+    );
+    expect(retry.data.duplicate).toBe(true);
+    const uuids = [retry.data.thread];
+    expect((await f.call("PATCH", api + "threads", { uuids, folder: "trash" })).status).toBe(200);
+    expect((await f.call("DELETE", api + "threads", { uuids })).status).toBe(200);
+    expect((await f.eml(mail(3, "X-Transport: different\r\n"))).status).toBe(409);
+  } finally {
+    server.close();
+    await f.stop();
+    await f.cleanup();
+  }
+});
+
 test("a new UIDVALIDITY keeps deleted incoming and sent copies out, including transport variants", async () => {
   const f = await fixture();
   const inbox = {
@@ -87,6 +116,7 @@ test("CLI resolves aliases and explains a running job", async () => {
       password,
     });
     await waitWall(() => server.state.fetched.length > 0);
+    expect((await f.eml(mail(4))).status).toBe(429);
     const conflict = await f.cli(server.port, "ALIAS@example.com", undefined, 1);
     expect(conflict).toContain("already running");
     expect(conflict).toContain("/api/inbox/import/jobs");
