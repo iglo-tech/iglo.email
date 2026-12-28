@@ -15,8 +15,13 @@ export async function createProjectInbox(
     downloads: ImportDownloads;
   },
 ) {
-  const { app } = options;
-  const store = new InboxStore(app.db, app.bootstrap.dataDir, app.clock);
+  const { app, instance } = options;
+  const store = new InboxStore(
+    app.db,
+    app.bootstrap.dataDir,
+    app.clock,
+    (address) => instance?.heldElsewhere(address, false) ?? false,
+  );
   await store.prepare();
   const purge = createInboxPurge(store, app.logger);
   const deliver = createDelivery(store, undefined, options.parser);

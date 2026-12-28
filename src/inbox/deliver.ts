@@ -3,7 +3,7 @@ import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
 import { MAX_RAW } from "@/inbox/mime";
 import type { ChildCommand } from "@/inbox/child";
-import { parseInChild } from "@/inbox/parser";
+import { parseImportedMessage, parseInChild } from "@/inbox/parser";
 
 export interface Verdicts {
   spam?: string;
@@ -84,7 +84,10 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
       meta.beforeCommit?.();
       return replay;
     }
-    const mail = await parseInChild(bytes, store.clock, command);
+    const mail =
+      !command && meta.imported && meta.direction !== "outbound" && meta.deliveredTo === undefined
+        ? await parseImportedMessage(bytes, store.clock)
+        : await parseInChild(bytes, store.clock, command);
     store.checkActive();
     const identity = mail.identity ?? hash;
     const files: Array<StoredFile> = [];

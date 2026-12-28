@@ -631,6 +631,67 @@ test("the startup sweep preserves referenced files while dropping orphans", asyn
   expect(await new Response(store.attachment(part.uuid).stream).text()).toBe("keep");
 });
 
+test("only one visible identity of the importing mailbox can become the reply sender", async () => {
+  const support = "support@example.org";
+  const tagged = "support+vip@example.org";
+  store.saveMailbox(
+    {
+      aliases: [support, tagged].map((address) => ({ address, display_name: "Support" })),
+    },
+    mailbox,
+  );
+  store.saveMailbox({ address: "support+other@example.org" });
+  const many = Array.from({ length: 250 }, (_, i) => `user${i}@example.org`);
+  for (const [headers, expected] of [
+    ["To: HELP <SUPPORT@EXAMPLE.ORG>\r\nCc: guest@example.com", support],
+    [`To: ${support}\r\nDelivered-To: ${tagged}\r\nBcc: ${address}`, support],
+    ["To: guest@example.com\r\nCc: support+case@example.org", support],
+    [`To: guest@example.com\r\nCc: support+case@example.org, ${support}`, support],
+    [`To: ${tagged}`, tagged],
+    [`To: ${support}\r\nCc: ${tagged}`, address],
+    [`To: ${support}, ${address}`, address],
+    [`To: ${support}, ${many.join(", ")}, ${tagged}`, address],
+    ["To: support+other@example.org", address],
+    ["To: unknown@example.net", address],
+    [`To: "${support}" <guest@example.com>`, address],
+    ["To: sales . support @ example . org", address],
+    [`To: undisclosed-recipients:;\r\nBcc: ${support}`, address],
+    [`Delivered-To: ${support}\r\nX-Original-To: ${support}\r\nResent-To: ${support}`, address],
+  ] as const) {
+    const source = Buffer.from(
+      `From: Ana <ana@example.org>\r\n${headers}\r\n\r\nForwarded message\r\nTo: ${support}`,
+    );
+    const copy = await deliver(source, { mailbox, imported: true });
+    expect(store.message(copy.message)?.delivered_to, headers).toBe(expected);
+  }
+});
+
+test("visible aliases never override delivery metadata, live mail, Sent or a duplicate", async () => {
+  const visible = "support@example.org";
+  const trusted = "billing@example.org";
+  store.saveMailbox(
+    {
+      aliases: [visible, trusted].map((address) => ({ address, display_name: "" })),
+    },
+    mailbox,
+  );
+  for (const [meta, expected] of [
+    [{}, address],
+    [{ deliveredTo: address }, address],
+    [{ imported: true, deliveredTo: address }, address],
+    [{ imported: true, deliveredTo: "billing+case@example.org" }, trusted],
+    [{ imported: true, direction: "outbound" }, ""],
+  ] as const) {
+    const source = Buffer.from(
+      `To: ${visible}\r\nMessage-ID: <${crypto.randomUUID()}@example.org>\r\n\r\nHi`,
+    );
+    const first = await deliver(source, { mailbox, ...meta });
+    const repeat = await deliver(source, { mailbox, imported: true });
+    expect(repeat).toMatchObject({ duplicate: true, message: first.message, thread: first.thread });
+    expect(store.message(first.message)?.delivered_to).toBe(expected);
+  }
+});
+
 test("an explicit tagged alias remains a valid reply identity", async () => {
   const alias = "ana+team@example.com";
   store.saveMailbox({ aliases: [{ address: alias, display_name: "Team" }] }, mailbox);

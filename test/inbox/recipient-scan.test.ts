@@ -27,7 +27,7 @@ for (const [label, field, expected] of [
   test("visible recipients with " + label, async () => {
     const mail = await parseMime(
       Buffer.from("From: sender@example.org\r\n" + field + "\r\n"),
-      true,
+      "routing",
     );
     expect(mail.failed).toBe(false);
     expect(mail.visibleRecipients?.includes(local)).toBe(expected);
@@ -35,7 +35,7 @@ for (const [label, field, expected] of [
 }
 
 test("a quoted local part with an at sign names just one foreign address", async () => {
-  const mail = await parseMime(Buffer.from('To: "help@example.com"@example.org\r\n'), true);
+  const mail = await parseMime(Buffer.from('To: "help@example.com"@example.org\r\n'), "routing");
   expect(mail.visibleRecipients).toEqual(['"help@example.com"@example.org']);
 });
 
@@ -44,7 +44,7 @@ test("visible recipients deduplicate after unquoting only plain dot-atoms", asyn
     Buffer.from(
       'To: "HELP"@example.com, help@example.com, " help"@example.com, ""@example.com\r\n',
     ),
-    true,
+    "routing",
   );
   expect(mail.visibleRecipients).toEqual([local, '" help"@example.com', '""@example.com']);
 });
@@ -52,7 +52,7 @@ test("visible recipients deduplicate after unquoting only plain dot-atoms", asyn
 test("obsolete dot-separated words and domain literals stay together", async () => {
   const mail = await parseMime(
     Buffer.from(broken + 'sales (desk) . "help" @ example . com, a@[IPv6:2001:db8::1]\r\n'),
-    true,
+    "routing",
   );
   expect(mail.visibleRecipients).toContain("sales.help@example.com");
   expect(mail.visibleRecipients).toContain("a@[ipv6:2001:db8::1]");
@@ -61,7 +61,7 @@ test("obsolete dot-separated words and domain literals stay together", async () 
 
 async function measure(bytes: Buffer) {
   const before = process.cpuUsage();
-  const mail = await parseMime(bytes, true);
+  const mail = await parseMime(bytes, "routing");
   const elapsed = process.cpuUsage(before);
   expect(mail.visibleRecipients).toContain(local);
   return elapsed.user + elapsed.system;

@@ -35,25 +35,39 @@ const controls: Record<string, (input: never) => unknown> = {
     f.deliver(slug, mailboxes[slug], raw ?? mail(fields)),
   /** What reached the mail server, oldest first. */
   sent: () => f.sink.messages,
+  aliases: async (addresses: Array<string>) => {
+    const answer = await f.app("main", "PUT", "/mailboxes/" + mailboxes.main, {
+      aliases: addresses.map((address) => ({ address, display_name: "Support" })),
+    });
+    if (answer.status !== 200) {
+      throw new Error(answer.text);
+    }
+  },
   /** The mail server refuses this recipient; without one it takes all. */
   refuse: ({ to }: { to?: string }) => {
     f.endpoint.reject = (address) => address === to && "550 no such user";
   },
   /** An old mail server with these folders, each with its number of messages. Answers its port. */
-  imap: async (folders: Record<string, { flag?: string; count: number }>) => {
+  imap: async (folders: Record<string, { flag?: string; count: number; to?: string }>) => {
     const { cert } = certificate(certificates);
     setDefaultCACertificates([...getCACertificates("default"), cert.toString()]);
     await f.settings({ "webhooks.block_private_addresses": false });
     const server = await imapServer(
       certificates,
       Object.fromEntries(
-        Object.entries(folders).map(([name, { flag = "", count }]) => [
+        Object.entries(folders).map(([name, { flag = "", count, to }]) => [
           name,
           {
             flag,
             count,
             message: (uid: number) =>
-              Buffer.from(mail({ id: `${name}-${uid}@example.net`, subject: `${name} ${uid}` })),
+              Buffer.from(
+                mail({
+                  id: `${name}-${uid}@example.net`,
+                  subject: `${name} ${uid}`,
+                  ...(to && { to }),
+                }),
+              ),
           },
         ]),
       ),

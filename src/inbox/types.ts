@@ -147,7 +147,7 @@ export interface Message {
   readonly cc: ReadonlyArray<Address>;
   readonly bcc: ReadonlyArray<Address>;
   readonly reply_to: ReadonlyArray<Address>;
-  /** The inbox address this arrived at, without a `+tag`; empty for outbound mail. */
+  /** Resolved delivery address or IMAP reply default. Empty for outbound mail. */
   readonly delivered_to: string;
   readonly subject: string;
   readonly snippet: string;
