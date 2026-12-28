@@ -32,6 +32,7 @@ const host = "127.0.0.1";
 const shopAddress = "shop@example.org";
 const teamAddress = "team@example.com";
 const supportAddress = "support@example.org";
+const vipAddress = "support+vip@example.org";
 const archiveAddress = "archive@example.org";
 const password = "fixture-secret";
 const inbox = (slug: string, path: string) => `/api/instance/inbox/projects/${slug}${path}`;
@@ -215,6 +216,12 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       "inbox.s3_access_key": "AKIASYNTHETIC0000000",
       "inbox.s3_secret_key": secret,
     }));
+    // The exact tag can be registered in another project before the base address.
+    const shop = await f.call<Mailbox>("POST", inbox("shop", "/mailboxes"), {
+      address: shopAddress,
+      display_name: "Shop",
+      aliases: [{ address: vipAddress, display_name: "VIP" }],
+    });
     // One before and one after `team` in the list, so that an import into another one shows.
     await f.call("POST", inbox("main", "/mailboxes"), { address: archiveAddress });
     const team = await f.call<Mailbox>("POST", inbox("main", "/mailboxes"), {
@@ -222,10 +229,6 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       aliases: [{ address: supportAddress, display_name: "Support" }],
     });
     await f.call("POST", inbox("main", "/mailboxes"), { address: "zoo@example.org" });
-    const shop = await f.call<Mailbox>("POST", inbox("shop", "/mailboxes"), {
-      address: shopAddress,
-      display_name: "Shop",
-    });
     const threads = async (slug: string) =>
       (await f.call<ThreadPage>("GET", inbox(slug, "/threads?view=inbox"))).threads;
     const read = (uuid: string, slug = "shop") =>
@@ -391,15 +394,16 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
       );
       return all.sort((a, b) => a.subject.localeCompare(b.subject));
     };
+    const recipients = ["support+case@example.org", shopAddress, teamAddress, vipAddress];
     const imap = await imapServer(f.directory, {
       INBOX: {
         flag: "",
-        count: 3,
+        count: recipients.length,
         message: (id) =>
           Buffer.from(
             mail({
               id: `old-${id}@example.net`,
-              to: id === 1 ? "support+case@example.org" : id === 2 ? shopAddress : teamAddress,
+              to: must(recipients[id - 1], "IMAP recipient"),
               subject: `Old ${id}`,
               text: `Letter number ${id}.`,
             }),
@@ -408,13 +412,14 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     });
     try {
       await f.settings.put("webhooks.block_private_addresses", false);
-      expect(await f.importMail(imap.port, teamAddress)).toContain("3 imported, 0 duplicates");
+      expect(await f.importMail(imap.port, teamAddress)).toContain("4 imported, 0 duplicates");
       const first = await imported();
-      expect(first.map(({ subject }) => subject)).toEqual(["Old 1", "Old 2", "Old 3"]);
-      expect(first.map(({ messages }) => messages.length)).toEqual([1, 1, 1]);
-      expect(first.map(({ mailbox }) => mailbox)).toEqual([team.uuid, team.uuid, team.uuid]);
+      expect(first.map(({ subject }) => subject)).toEqual(["Old 1", "Old 2", "Old 3", "Old 4"]);
+      expect(first.map(({ messages }) => messages.length)).toEqual([1, 1, 1, 1]);
+      expect(first.map(({ mailbox }) => mailbox)).toEqual(recipients.map(() => team.uuid));
       expect(first.map(({ messages }) => messages[0]?.delivered_to)).toEqual([
         supportAddress,
+        teamAddress,
         teamAddress,
         teamAddress,
       ]);
@@ -423,7 +428,7 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
           `Letter number ${index + 1}.`,
         );
       }
-      expect(await f.importMail(imap.port, team.uuid)).toContain("0 imported, 3 duplicates");
+      expect(await f.importMail(imap.port, team.uuid)).toContain("0 imported, 4 duplicates");
       expect(await imported()).toEqual(first);
     } finally {
       imap.close();

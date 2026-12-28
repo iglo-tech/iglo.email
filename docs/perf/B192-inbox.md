@@ -372,3 +372,5 @@ On 2026-12-28 with Bun 1.5.0 and disk-backed XFS, run three fresh project databa
 | With reply identity selection | 2095, 2157, 2104 | 50 |
 
 The medians differ by 5 ms across 50 messages, within the variation on this shared host.
+
+For the cross-project check, use two fresh project stores and alternate 20 messages between `support+case` and `support+vip`. The second project owns the exact VIP address and the importing mailbox has the base alias. Alternate which version runs first in three pairs. Without the ownership callback, 10 of 20 defaults were correct in each run (813, 819, 851 ms). With the other store’s mailbox lookup, all 20 were correct (832, 821, 853 ms). The timing includes delivery and reading back each message as above.

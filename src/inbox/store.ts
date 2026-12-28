@@ -178,6 +178,7 @@ export class InboxStore {
     readonly db: Database,
     dir: string,
     readonly clock: Clock,
+    private readonly heldElsewhere?: (address: string) => boolean,
   ) {
     this.files = new InboxFiles(dir);
     this.threading = new Threading(db);
@@ -855,6 +856,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     for (const recipient of mail.visibleRecipients) {
       const match = this.mailboxFor(recipient);
       if (match?.mailbox !== box.uuid || match.catchAll) {
+        continue;
+      }
+      if (match.address !== recipient && this.heldElsewhere?.(recipient)) {
         continue;
       }
       if (identity && identity !== match.address) {
