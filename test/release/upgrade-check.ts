@@ -181,6 +181,7 @@ interface Admin {
   readonly password: string;
 }
 interface Server {
+  adminPath: "/admin" | "/_/admin";
   readonly port: number;
   /** Stops it in order; it must exit 0 and have written just these lines to stderr. */
   stop(expected?: ReadonlyArray<string>): Promise<void>;
@@ -246,6 +247,7 @@ async function serve(
   const { port } = await readyOnPortZero(child);
   return {
     port,
+    adminPath: "/_/admin",
     async stop(expected = []) {
       const code = await stopChild(child, "SIGTERM", 20_000);
       const stderr = await new Response(child.stderr).text();
@@ -333,7 +335,7 @@ async function form(server: Server, host: string, path: string, fields: Record<s
     server,
     host,
     pathname,
-    { nonce: own("nonce"), token: own("token"), next: "/_/admin", ...fields },
+    { nonce: own("nonce"), token: own("token"), next: server.adminPath, ...fields },
     cookie,
   );
 }
@@ -346,11 +348,14 @@ async function logIn(
   password: string,
   factor?: string,
 ) {
-  let login = await form(server, host, "/_/admin/login", { username: user, password });
+  let login = await form(server, host, `${server.adminPath}/login`, { username: user, password });
   equal(login.status, 302, `login of ${user} on ${host}`);
   if (factor) {
     const next = login.headers.get("location") ?? "";
-    match(next, /^\/_\/admin\/login\/twofa\?/, `the second factor of ${user} on ${host}`);
+    ok(
+      next.startsWith(`${server.adminPath}/login/twofa?`),
+      `the second factor of ${user} on ${host}`,
+    );
     login = await form(server, host, next, { totp_code: totp(factor) });
     equal(login.status, 302, `the second factor of ${user} on ${host}`);
   }
@@ -1343,9 +1348,13 @@ async function permissions(server: Server, project: Filled) {
   );
 }
 
+function instanceLogin(server: Server, admin: Admin) {
+  return instanceClient(`http://127.0.0.1:${server.port}`, admin, {}, undefined, server.adminPath);
+}
+
 /** Off until someone configures it, also for a Super Admin. */
 async function inboxIsOff(server: Server, admin: Admin, projects: Array<Filled>) {
-  const instance = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
+  const instance = await instanceLogin(server, admin);
   equal((await instance.read())["inbox.enabled"], false, "inbox.enabled");
   for (const project of projects) {
     const owner = token(project.tokens.owner);
@@ -1355,7 +1364,7 @@ async function inboxIsOff(server: Server, admin: Admin, projects: Array<Filled>)
 
 /** Every project and its custom styles. */
 async function instanceProjects(server: Server, admin: Admin) {
-  const instance = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
+  const instance = await instanceLogin(server, admin);
   const read = async (path: string) => {
     const response = await instance.call(path);
     equal(response.status, 200, path);
@@ -1384,8 +1393,16 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
   const hooks = hookReceiver();
   let server: Server | undefined;
   try {
+    // v2.6.0 predates the /_/ prefix. Probe only the previous executable, which can
+    // also be the current build in the self-test.
     server = await serve(previous, dataDir, admin, sns.environment);
-    const old = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
+    const page = await fetch(`http://127.0.0.1:${server.port}/_/admin/instance/login`, {
+      redirect: "manual",
+    });
+    await page.body?.cancel();
+    const previousPath = page.status === 404 ? "/admin" : "/_/admin";
+    server.adminPath = previousPath;
+    const old = await instanceLogin(server, admin);
     await old.useSink(sink.port, { username: "", password: "", email_headers: [] });
     await old.update((current) => ({
       ...current,
@@ -1495,6 +1512,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     const reference = join(directory, "reference");
     await cp(backup, reference, { recursive: true, preserveTimestamps: true });
     server = await serve(previous, reference);
+    server.adminPath = previousPath;
     const port = server;
     const paths = await readPaths((path) =>
       send(port, main.host, token(main.tokens.owner), "GET", path),
@@ -1504,7 +1522,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       const all = await answers(server, project, paths);
       stored.set(project.slug, all);
     }
-    const settings = await (await instanceClient(`http://127.0.0.1:${server.port}`, admin)).read();
+    const settings = await (await instanceLogin(server, admin)).read();
     for (const [key, value] of Object.entries(INSTANCE_SETTINGS)) {
       if (key !== "bounce.postmark") {
         deepStrictEqual(settings[key], value, `the previous release's ${key}`);
@@ -1525,7 +1543,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
           project.slug,
         );
       }
-      const instance = await instanceClient(`http://127.0.0.1:${now.port}`, admin);
+      const instance = await instanceLogin(now, admin);
       sameInstanceSettings(settings, await instance.read(), ALLOWED);
       const count = (value: unknown): unknown =>
         moving
@@ -1541,18 +1559,18 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       await permissions(server, project);
       await logIn(server, project.host, "reader", admin.password);
       await logIn(server, project.host, "guarded", admin.password, project.factor);
-      const former = await form(server, project.host, "/_/admin/login", {
+      const former = await form(server, project.host, `${server.adminPath}/login`, {
         username: "former",
         password: admin.password,
       });
       notEqual(former.status, 302, "the login of a disabled user");
     }
     for (const { slug, host } of projects.slice(1)) {
-      const extra = await status(server, extraHost(host), {}, "GET", "/_/admin/login");
+      const extra = await status(server, extraHost(host), {}, "GET", `${server.adminPath}/login`);
       equal(extra, 200, `the second hostname of ${slug}`);
     }
     await inboxIsOff(server, admin, projects);
-    const instance = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
+    const instance = await instanceLogin(server, admin);
     equal((await instance.read())["messaging.max_send_rate"], RATE, "send rate");
     await kept(server, true);
     await instance.put("messaging.max_send_rate", 0);
@@ -1642,9 +1660,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     }
     equal((await release()).code, 0, "release of instance.db");
     server = await serve(current, restored);
-    await (
-      await instanceClient(`http://127.0.0.1:${server.port}`, admin)
-    ).put("messaging.max_send_rate", 0);
+    await (await instanceLogin(server, admin)).put("messaging.max_send_rate", 0);
     await finishes(server, sink, main, main.paced);
     for (const project of projects) {
       await staysGone(server, project, hooks);
