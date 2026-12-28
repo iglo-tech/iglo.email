@@ -73,30 +73,34 @@ test("an inbox is read down to its files, and one without a mailbox is empty", a
   const uuid = { name: "uuid", in: "path", required: true };
   const threads = "/api/inbox/threads";
   const paths = {
-    [threads]: [{ name: "view", in: "query", schema: { enum: ["inbox"] } }],
+    [threads]: [{ name: "view", in: "query", schema: { enum: ["inbox", "drafts"] } }],
     [`${threads}/{uuid}`]: [uuid],
     "/api/inbox/messages/{uuid}/raw": [uuid],
     "/api/inbox/attachments/{uuid}": [uuid],
   };
   const views = (word: string, rows: Array<object>, next: string | null = null) =>
     Object.fromEntries(
-      [`view=inbox`, `q=${word}`].map((query) => [
+      ["view=inbox", "view=drafts", `q=${word}`, `view=drafts&q=${word}`].map((query) => [
         `${threads}?${query}&limit=100`,
         { threads: rows, next },
       ]),
     );
   const filled = {
     ...views("Letter", [{ uuid: "t" }]),
-    [`${threads}/t`]: { messages: [received("m"), received("worm", true)] },
+    [`${threads}/t`]: {
+      messages: [received("m"), received("worm", true), { ...received("draft"), status: "draft" }],
+    },
     [`${threads}/old`]: { messages: [received("m")] },
     "/api/inbox/messages/m/raw": "source",
     "/api/inbox/attachments/m-file": "bytes",
+    "/api/inbox/attachments/draft-file": "unfinished",
   };
   const inbox = { word: "Letter", merged: ["old"] };
   const read = await crawl(paths, filled, inbox);
   expect(Object.keys(read).sort()).toEqual(
     [
       ...Object.keys(filled),
+      "/api/inbox/messages/draft/raw",
       "/api/inbox/messages/worm/raw",
       "/api/inbox/attachments/worm-file",
     ].sort(),
@@ -109,11 +113,19 @@ test("an inbox is read down to its files, and one without a mailbox is empty", a
   expect(await failure(crawl(paths, lost, inbox))).toContain("404 !== 200");
   const more = { ...filled, ...views("Letter", [{ uuid: "t" }], "cursor") };
   expect(await failure(crawl(paths, more, inbox))).toContain("more threads than one page");
-  const served = {
-    "/api/inbox/messages/worm/raw": "a virus",
-    ...filled,
-  };
-  expect(await failure(crawl(paths, served, inbox))).toContain("200 !== 403");
+  const search = `${threads}?view=drafts&q=Letter&limit=100`;
+  const unsearchable = { ...filled, [search]: { threads: [], next: null } };
+  expect(await failure(crawl(paths, unsearchable, inbox))).toContain(
+    `${search}: whether it has rows`,
+  );
+  for (const [path, status] of [
+    ["/api/inbox/messages/draft/raw", 404],
+    ["/api/inbox/messages/worm/raw", 403],
+    ["/api/inbox/attachments/worm-file", 403],
+  ] as const) {
+    const served = { ...filled, [path]: "unexpected download" };
+    expect(await failure(crawl(paths, served, inbox))).toContain(`200 !== ${status}`);
+  }
 
   expect(await failure(crawl(paths, views("word", [])))).toBe("");
   expect(await failure(crawl(paths, views("word", [{ uuid: "t" }])))).toContain(

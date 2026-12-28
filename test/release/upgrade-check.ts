@@ -1,43 +1,53 @@
 // The release gate's upgrade check (docs/briefs/B100.md step 11): the previous release fills a data
 // directory with three projects, two of them with an inbox, and stops in the middle of a campaign
 // and of each sequence. The new executable takes the directory over, and also the backup the
-// previous release wrote of it. What both answer through the API is compared in full
-// (upgrade-snapshot.ts), and so is every mail. Everything goes through the executables' own HTTP
-// API, command line and SMTP, and through the stand-ins of upgrade-outside.ts for S3, SNS, IMAP and
-// the push service. It supports only the newest release as the previous one: what an older schema or
-// API lacked is not handled.
+// previous release wrote of it. The gate uses the latest published release as its starting point.
+// Both executables run with only loopback, with a local SMTP sink, webhook receiver and stand-ins
+// for S3, SNS, IMAP and push. The previous executable must have the inbox API (v2.6.0 or later).
 //
-// What it covers, by the tables that hold it. "Compared" is the held copy's API answers, old
-// release against new.
+// "Compared" means comparing API answers on a held backup, old release against new.
+// upgrade-snapshot.ts reads the previous release's project GET operations except LIVE,
+// normalizes volatile fields and checks the expected HTTP statuses. ALLOWED lists deliberate
+// additions. On the live directory and after releasing the hold we compare again before using the
+// inbox, excluding data that changes as sending resumes (standingStill, MAIL_COUNTS, instanceInbox).
+// The SMTP check compares the recipients and normalized contents of non-inbox mail to the previous
+// release's models. Inbox mail has separate envelope and subject checks. For the saved reply and
+// forward we also check the delivered HTML, text, sender name and ordinary attachments.
+// A setting left at its default can be reset undetected. In particular, the archive and wipe stay
+// enabled, and only blog disables the unsubscribe header. The inbox uses a custom S3 prefix.
+//
+// What it covers, by the tables that hold it:
 // - Compared: address_rules, bounces, campaigns, campaign_deliveries, campaign_lists,
 //   campaign_views, enrollments, events, link_clicks, lists, media, projects, roles, sends,
 //   sequences, sequence_steps, ses_events, ses_messages, settings, subscriber_lists, subscribers,
 //   templates, users, webhooks, webhook_deliveries, and the dashboard's and lists' counts. A row of
-//   every status and kind the schema allows is stored; upgrade-states.ts checks that, and lists
-//   the values that have none in UNSTORED.
+//   each status and kind in the schema's CHECK ... IN lists must be stored somewhere in the backup
+//   or accounted for in UNSTORED (upgrade-states.ts).
 // - Compared and used: campaign_media and the files (the bytes over HTTP, and in the campaign
 //   mails), links (in the mails), sessions and API tokens, a disabled user and token, a second
 //   factor, hostnames, admin_account, webhook secrets (a signed delivery), a switched-off webhook,
 //   suppressions and suppression_keys (someone who wiped themselves is created again and joins no
 //   list), the idempotency keys of sends, a queued send, campaigns due after the takeover, paused
-//   and cancelled ones (no mail), and every link of the mails the previous release delivered:
+//   and cancelled ones (no more mail), and links from the previous release's mail:
 //   view pixel and tracked link (counted, for a campaign, a sequence and a transactional mail),
 //   view in browser, archive, unsubscribe, opt-in confirmation.
 // - The inbox (upgrade-inbox.ts), compared and used: inbox_mailboxes with aliases and a catch-all,
 //   inbox_threads in every folder and view and one merged into another, inbox_messages with their
-//   documents, sources and files (each checksum), drafts, inbox_contacts, the search,
+//   documents, drafts, inbox_contacts and searches including draft text. Draft sources return 404
+//   and virus-blocked sources and attachments return 403. Only downloadable bytes are hashed. Also
 //   inbox_import_jobs, inbox_intake, inbox_repair_report, push_vapid_key, push_subscriptions and
 //   push_outbox, and the settings with the S3 secret (it signs requests that the stand-in verifies).
 //   After the takeover mail that S3 refused or lost arrives, undelivered mail gets a mailbox, an
 //   answer finds its old conversation (inbox_refs), old drafts go out with their files, an old mail
 //   bounces, known and deleted mail does not come back, an import finds only what is new, and queued
-//   notifications arrive once.
+//   notifications arrive once with the thread URLs the previous release queued.
 // - The inbox switch is one for the whole instance. So the third project has no mailbox and stays
-//   empty, and a third copy of the install, which turned the inbox off, stays off (404 everywhere)
-//   and has all of it back when it is turned on.
+//   empty (empty collections, 404 for unknown UUIDs). A copy with the inbox switched off returns
+//   404 on the tested inbox routes and matches the held backup after re-enabling it.
 // - The held backup, as docs/design/16-inbox.md has it (sections 4.3, 6 and 8): reading works, a
 //   notice, a retry, a repair, the connection check, a test notification and an answer are 503, the
-//   draft stays, and S3 and the push service get no request. After the release it goes on as above.
+//   draft stays, and the stand-ins see no requests, including ones they would reject. After the
+//   release it goes on as above.
 // - Not covered: secrets the API only masks (SMTP, media S3 and bounce passwords), source_stream_*
 //   (needs an external database), disposable_* (downloaded lists), test_sends, ses_alerts,
 //   bounce_receipts (repeated SES notices), admin_sessions, the instance admin's second factor,
@@ -56,6 +66,7 @@ import {
 } from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import PostalMime from "postal-mime";
 import { must } from "@/invariant";
@@ -274,6 +285,7 @@ async function serve(
     cwd: dataDir,
     env: {
       PATH: "",
+      TMPDIR: tmpdir(),
       IGLO_EMAIL_DATA_DIR: dataDir,
       ...environment,
       ...(admin
@@ -306,7 +318,7 @@ async function serve(
 
 async function command(executable: string, args: Array<string>) {
   const child = Bun.spawn(endsWithParent(executable, ...args), {
-    env: { PATH: "" },
+    env: { PATH: "", TMPDIR: tmpdir() },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -573,7 +585,7 @@ export async function whole(
     .replaceAll(message.to.join(), "<reader>");
 }
 
-/** Every mail since `from`, one line for each copy, sorted; each must look like its model. */
+/** Non-inbox mail since `from`, one line per copy. Each must look like its model. */
 async function mails(sink: Sink, from: number, names: ReadonlyMap<string, string>) {
   const lines: Array<string> = [];
   for (const message of sink.messages.slice(from).filter((mail) => !isInboxSender(mail.from))) {
@@ -1476,7 +1488,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     for (const slug of WITH_INBOX) {
       inboxes.push(await fillInbox(oldInbox, slug));
     }
-    await leaveInbox(oldInbox);
+    const queued = await leaveInbox(oldInbox, previousPath === "/admin" ? "/inbox" : "/_/inbox");
     const projects = made.map((project): Filled => {
       const inbox = inboxes.find(({ slug }) => slug === project.slug);
       return inbox
@@ -1572,6 +1584,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     await cp(backup, reference, { recursive: true, preserveTimestamps: true });
     server = await serve(previous, reference, outside.environment);
     server.adminPath = previousPath;
+    await logIn(server, main.host, "guarded", admin.password, main.factor);
     const port = server;
     const paths = await readPaths((path) =>
       send(port, main.host, token(main.tokens.owner), "GET", path),
@@ -1706,7 +1719,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       "mails after the upgrade",
     );
     deepStrictEqual(inboxMail(sink, before), sentAfter(), "inbox mail after the upgrade");
-    deepStrictEqual(queuedPushes(outside, pushed), [...WITH_INBOX], "queued notifications");
+    deepStrictEqual(queuedPushes(outside, pushed), queued, "queued notifications");
     log(`upgraded: data, users, tokens and inboxes kept, ${sink.messages.length - before} mails`);
 
     const verified = await command(current, ["backup", "--verify", backup]);
@@ -1778,7 +1791,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       "mails after the release of the hold",
     );
     deepStrictEqual(inboxMail(sink, held), sentAfter(), "inbox mail after the release of the hold");
-    deepStrictEqual(queuedPushes(outside, pushed), [...WITH_INBOX], "queued notifications");
+    deepStrictEqual(queuedPushes(outside, pushed), queued, "queued notifications");
     deepStrictEqual(
       hooks.got.flatMap(({ slug }) => (slug.endsWith(FAILS) ? [slug] : [])).sort(),
       projects.map(({ slug }) => `${slug}${FAILS}`).sort(),

@@ -396,7 +396,7 @@ export async function fillInbox(inbox: Inbox, slug: string): Promise<FilledInbox
     return uuid !== two.uuid && messages.length === 3;
   });
 
-  // Sent mail in every state.
+  // Every final sending outcome, including a partial refusal and a lost SMTP reply.
   const sent = async (subject: string, to: Array<string>) => {
     const draft = await inbox.draft(slug, box, {
       subject,
@@ -498,8 +498,11 @@ export async function fillInbox(inbox: Inbox, slug: string): Promise<FilledInbox
   };
 }
 
-/** Repairs every kept original once, then leaves one notification per project in the queue. */
-export async function leaveInbox({ call, until, receive, arrives, outside }: Inbox) {
+/** Returns the thread URLs queued by this release. The next one delivers the stored payloads. */
+export async function leaveInbox(
+  { call, until, receive, arrives, outside }: Inbox,
+  inboxPath: "/inbox" | "/_/inbox",
+) {
   await call("POST", "/api/instance/inbox/kept/reingest", {}, 202);
   await until("the repair", async () => {
     const { waiting, repaired, failed } = await call<Record<string, number>>(
@@ -510,15 +513,18 @@ export async function leaveInbox({ call, until, receive, arrives, outside }: Inb
     return waiting === 0 && must(repaired, "repaired") > 0;
   });
   outside.takePushes(false);
+  const queued: Array<string> = [];
   for (const slug of WITH_INBOX) {
     const id = `${slug}-queued`;
     await receive(id, [desk(slug)], letter(id, desk(slug), "Queued"));
-    await arrives(slug, "Queued");
+    const thread = await arrives(slug, "Queued");
+    queued.push(`${inboxPath}/${slug}/t/${thread.uuid}`);
   }
   await until("the refused notifications", async () => {
     const [record] = await call<Array<PushSubscriptionRecord>>("GET", DEVICES);
     return !!record?.last_error;
   });
+  return queued.sort();
 }
 
 /** What an operator should look at, as the previous release says on stderr. */
@@ -546,13 +552,13 @@ export const sentBefore = () =>
     `Lost from ${desk(slug)} to ${person(slug, "lost")}`,
     `Bounced from ${desk(slug)} to ${nobody(slug)}`,
   ]).sort();
-/** The projects whose notification from `leaveInbox` arrived after the first `pushed`, sorted. */
+/** The queued notifications delivered since `pushed`, by thread URL, including duplicates. */
 export const queuedPushes = (outside: Outside, pushed: number) =>
   outside.push.received
     .slice(pushed)
     .map((request) => phone.payload(request))
     .filter(({ body }) => body.includes("Queued"))
-    .map(({ url }) => url.split("/")[2] ?? "")
+    .map(({ url }) => url)
     .sort();
 /** What `useInbox` sends: the drafts that were waiting. */
 export const sentAfter = () =>

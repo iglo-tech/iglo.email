@@ -1,8 +1,7 @@
-// Everything an install answers through its API, for comparing two releases on the same data: every
-// GET operation of the previous release's own OpenAPI document, for every row its collections name.
-// Each must answer 200 with every row it counts: an operation without a value for a parameter it
-// needs, an empty collection behind an {id}, and an error answer all fail.
-// The caller asks a held restore, where nothing moves, so any difference is the upgrade's doing.
+// The previous release's project GET operations except LIVE, for the rows its collections name.
+// Missing parameters, missing rows and unexpected statuses fail. Draft sources and unknown inbox
+// UUIDs return 404, virus-blocked sources and attachments 403. Only 200 downloads are hashed.
+// The caller compares the held copies and, while sending, the answers that should stay the same.
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
 import { asBody } from "@/test/read-body";
 
@@ -187,13 +186,18 @@ export async function snapshot(
     answers[path] = answer;
     return rowsIn(answer, path);
   };
-  /** Every view of the threads that the document names, and a search. */
+  /** Search drafts separately. A hit on another message can hide a draft's lost text. */
   const threads = async (parameters: Array<Parameter>) => {
     const views = parameters.find(({ name }) => name === "view")?.schema?.enum ?? [];
     ok(views.length, `${THREADS}: no views`);
     const found = new Set<string>(known.inbox?.merged);
-    for (const view of [...views, ""]) {
-      const search = new URLSearchParams(view ? { view } : { q: known.inbox?.word ?? "word" });
+    const q = known.inbox?.word ?? "word";
+    const searches = views.map((view) => new URLSearchParams({ view }));
+    searches.push(new URLSearchParams({ q }));
+    if (views.includes("drafts")) {
+      searches.push(new URLSearchParams({ view: "drafts", q }));
+    }
+    for (const search of searches) {
       search.set("limit", "100");
       const rows = await read(`${THREADS}?${search}`);
       equal(rows.length > 0, known.inbox !== null, `${THREADS}?${search}: whether it has rows`);
