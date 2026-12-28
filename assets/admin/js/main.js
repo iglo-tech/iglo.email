@@ -216,7 +216,7 @@ export async function api(name, uri, method, data) {
     }
 
     // Throw with the server message; the single .catch below shows the toast.
-    throw new Error(out.message || resp.statusText);
+    throw Object.assign(new Error(out.message || resp.statusText), { code: out.code });
   }).catch((err) => {
     getStore().loading[name] = false;
     u.toast(err.message, 'danger');

@@ -234,10 +234,15 @@ test("an expired save keeps the form and asks the server to reopen the same page
   await page.getByLabel("Username").fill(user);
   await page.getByLabel("Password").fill(password);
   await page.keyboard.press("Enter");
+  await page.waitForURL("**/_/admin/lists/new");
   const name = page.locator('input[name="name"]');
   await name.fill("Unfinished after expiry");
   await server.mock("pass", { seconds: 7 * 86_400 });
+  const saving = page.waitForResponse("**/api/lists");
   await page.getByRole("button", { name: "Save", exact: true }).click();
+  const refusal = await saving;
+  expect(refusal.status()).toBe(403);
+  expect(await refusal.json()).toMatchObject({ code: "invalid_credentials" });
   const paused = page.getByRole("dialog", { name: "Sign in to resume editing" });
   await expect(paused).toBeVisible();
   await expect(name).toHaveValue("Unfinished after expiry");
