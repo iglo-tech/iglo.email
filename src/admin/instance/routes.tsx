@@ -1,7 +1,8 @@
 // The instance pages on the instance host (14-projects sections 2, 5, 10 and 13; B140, D153,
 // B143a, D157). Native:
-// listmonk has no instance. `/admin/instance/**` and `/api/instance/**` are answered here, before the
+// listmonk has no instance. `/_/admin/instance/**` and `/api/instance/**` are answered here, before the
 // primary project's router; they never accept API credentials and are not in OpenAPI or MCP.
+import { inboxOn } from "@/inbox/switch";
 import { renderAdminShell } from "@/admin/layout/shell";
 import { adminPolicy } from "@/admin/policy";
 import { render } from "@/jsx/render";
@@ -41,12 +42,13 @@ import { SENDING_PATH, SendingBody } from "@/admin/instance/sending";
 import { DELIVERABILITY_PATH, DeliverabilityBody } from "@/admin/instance/deliverability";
 import type { InstanceDeliverabilityState } from "@/admin/instance/deliverability";
 
-export const ACCOUNT_PATH = "/admin/instance/account";
-export const SETTINGS_PATH = "/admin/instance/settings";
-const LOGIN_PATH = "/admin/instance/login";
+export const ACCOUNT_PATH = "/_/admin/instance/account";
+export const SETTINGS_PATH = "/_/admin/instance/settings";
+const LOGIN_PATH = "/_/admin/instance/login";
 
 export interface InstanceRouteDeps {
   readonly auth: InstanceAuth;
+  adminCookies(request: Request, signIn: boolean): Array<string>;
   readonly tokens: HandoffTokens;
   /** `--root-url`, without a trailing slash. */
   readonly rootUrl: string;
@@ -93,6 +95,7 @@ export function instanceSettingsPage(
   i18n: Translation,
   rootUrl: string,
   ses?: SesRateLine,
+  showInbox = false,
 ): string {
   const view = settingsPage(i18n, "instance", {
     canManage: true,
@@ -107,6 +110,7 @@ export function instanceSettingsPage(
     script: view.script,
     translationKeys: view.translationKeys,
     config: { ...view.config, root_url: rootUrl, csrf_cookie: "instance_csrf" },
+    showInbox,
     navigation: instanceNavigation(SETTINGS_PATH),
     children: view.body,
   });
@@ -139,7 +143,7 @@ const htmlHeaders = { "Content-Type": "text/html; charset=UTF-8", "Cache-Control
 /** After a login: a safe local `next`, else the Projects page. */
 function loginNext(value: string | null): string {
   const next = safeNext(value);
-  return next === "/admin" && value !== "/admin" ? PROJECTS_PATH : next;
+  return next === "/_/admin" && value !== "/_/admin" ? PROJECTS_PATH : next;
 }
 
 function plainNotFound(): Response {
@@ -395,9 +399,14 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     });
   }
 
-  const signedIn = (session: Parameters<InstanceAuth["sessionCookies"]>[0], next: string) => {
+  const signedIn = (
+    request: Request,
+    session: Parameters<InstanceAuth["sessionCookies"]>[0],
+    next: string,
+  ) => {
     const headers = new Headers({ Location: next, "Cache-Control": "no-store" });
-    for (const value of auth.sessionCookies(session)) {
+    auth.replaceSession(request);
+    for (const value of [...auth.sessionCookies(session), ...deps.adminCookies(request, true)]) {
       headers.append("Set-Cookie", value);
     }
     return new Response(null, { status: 302, headers });
@@ -442,7 +451,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         headers: { Location: `${LOGIN_PATH}/twofa?${params}`, "Cache-Control": "no-store" },
       });
     }
-    return signedIn(result, next);
+    return signedIn(context.request, result, next);
   };
   const getTwofa: Handler = (context) => {
     const token = context.url.searchParams.get("token") ?? "";
@@ -467,7 +476,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     if (!session) {
       return twofaPage(context, token, next, context.app.i18n.T("globals.messages.invalidValue"));
     }
-    return signedIn(session, next);
+    return signedIn(context.request, session, next);
   };
 
   const account = page((context) => {
@@ -489,6 +498,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         "globals.fields.password",
       ],
       config: { root_url: deps.rootUrl },
+      showInbox: inboxOn(deps.settings),
       navigation: instanceNavigation(ACCOUNT_PATH),
       children: (
         <section class="user-profile" x-data="instanceAccount">
@@ -634,9 +644,17 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
 
   const settingsView = page(
     (context) =>
-      new Response(instanceSettingsPage(context.app.i18n, deps.rootUrl, sesRateLine(deps.ses)), {
-        headers: htmlHeaders,
-      }),
+      new Response(
+        instanceSettingsPage(
+          context.app.i18n,
+          deps.rootUrl,
+          sesRateLine(deps.ses),
+          inboxOn(deps.settings),
+        ),
+        {
+          headers: htmlHeaders,
+        },
+      ),
   );
   const settings = settingsHandlers({
     side: "instance",
@@ -662,7 +680,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     return new Response(null, {
       status: 303,
       headers: {
-        Location: `${base.replace(/\/+$/, "")}/admin/handoff?${params}`,
+        Location: `${base.replace(/\/+$/, "")}/_/admin/handoff?${params}`,
         "Cache-Control": "no-store",
       },
     });
@@ -686,6 +704,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
           extra: [...project.extra],
         })),
       },
+      showInbox: inboxOn(deps.settings),
       navigation: instanceNavigation(PROJECTS_PATH),
       children: (
         <ProjectsBody
@@ -705,6 +724,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       assetVersion,
       i18n: context.app.i18n,
       config: { root_url: deps.rootUrl },
+      showInbox: inboxOn(deps.settings),
       navigation: instanceNavigation(LOGS_PATH),
       children: <LogsBody lines={deps.projects.logs()} />,
     });
@@ -722,6 +742,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       assetVersion,
       i18n: context.app.i18n,
       config: { root_url: deps.rootUrl },
+      showInbox: inboxOn(deps.settings),
       navigation: instanceNavigation(SENDING_PATH),
       children: (
         <SendingBody
@@ -751,6 +772,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       assetVersion,
       i18n: context.app.i18n,
       config: { root_url: deps.rootUrl },
+      showInbox: inboxOn(deps.settings),
       navigation: instanceNavigation(DELIVERABILITY_PATH),
       children: <DeliverabilityBody state={deps.deliverability()} settingsHref={SETTINGS_PATH} />,
     });
@@ -759,7 +781,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
 
   router.route(
     "GET",
-    "/admin/instance",
+    "/_/admin/instance",
     () => new Response(null, { status: 302, headers: { Location: PROJECTS_PATH } }),
   );
   router.route("GET", PROJECTS_PATH, projectsView);
@@ -772,7 +794,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
   router.route("POST", `${LOGIN_PATH}/twofa`, postTwofa);
   router.route("GET", ACCOUNT_PATH, account);
   router.route("GET", SETTINGS_PATH, settingsView);
-  router.route("GET", "/admin/instance/open/:slug", open);
+  router.route("GET", "/_/admin/instance/open/:slug", open);
 
   router.route(
     "POST",
@@ -781,7 +803,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       const device = text(await jsonObject(context.request), "push_subscription");
       auth.endSession(session.id, device);
       const response = ok(true);
-      for (const value of auth.clearCookies()) {
+      for (const value of [...auth.clearCookies(), ...deps.adminCookies(context.request, false)]) {
         response.headers.append("Set-Cookie", value);
       }
       return response;
@@ -1011,6 +1033,6 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     }),
   );
   // Any other instance page is the plain 404 an unclaimed host answers.
-  router.notFound("/admin/instance", plainNotFound);
+  router.notFound("/_/admin/instance", plainNotFound);
   return router;
 }

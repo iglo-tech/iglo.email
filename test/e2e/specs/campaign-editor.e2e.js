@@ -20,7 +20,7 @@ import {
 // would stop both. editor-containment.e2e.js holds the corpus with and without it.
 test.use({ bypassCSP: true });
 
-const CAMPAIGNS = "/admin/campaigns";
+const CAMPAIGNS = "/_/admin/campaigns";
 const EDITOR = 'richtext-editor [contenteditable="true"]';
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 const notice = (page) => page.getByTestId("editor-removed");
@@ -314,7 +314,7 @@ test.describe("previews", () => {
           subject: "Preview",
           body: `${start}<!doctype html><html><body><img src="${place.url}/pixel.gif"></body></html>`,
         });
-        await page.goto(`/admin/templates/${t.id}`);
+        await page.goto(`/_/admin/templates/${t.id}`);
         await page.getByTestId("btn-preview").first().click();
         await nothingFetched(page, place);
       } finally {
@@ -421,7 +421,7 @@ test("a role that can send and not manage starts a saved campaign from the form"
     const name = await other.locator('input[name="name"]').isDisabled();
     await button(other, "Start campaign").click();
     await confirm(other);
-    await expect(other).toHaveURL(/\/admin\/campaigns$/);
+    await expect(other).toHaveURL(/\/_\/admin\/campaigns$/);
     expect(writes).toEqual([`/api/campaigns/${c.id}/status`]);
     expect((await stored(page, c.id)).status).not.toBe("draft");
     expect(name).toBe(true);
@@ -437,7 +437,7 @@ test("a role that can manage still saves its edits before starting", async ({ pa
   await page.locator('input[name="name"]').fill(`${c.name} edited`);
   await button(page, "Start campaign").click();
   await confirm(page);
-  await expect(page).toHaveURL(/\/admin\/campaigns$/);
+  await expect(page).toHaveURL(/\/_\/admin\/campaigns$/);
   const saved = await stored(page, c.id);
   expect(saved.name).toBe(`${c.name} edited`);
   expect(saved.status).not.toBe("draft");

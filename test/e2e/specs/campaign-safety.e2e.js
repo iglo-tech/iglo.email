@@ -19,8 +19,8 @@ import {
 const hostile = (kind) =>
   `<img src=x onerror="window.pwned='${kind}'"> "'\` {{ 7*7 }} \${7*7} x-on:click="window.pwned=1" ${unique(kind)}`;
 
-const CAMPAIGNS = "/admin/campaigns";
-const TEMPLATES = "/admin/templates";
+const CAMPAIGNS = "/_/admin/campaigns";
+const TEMPLATES = "/_/admin/templates";
 const rows = (page) => page.locator("tbody tr[data-campaign-id]");
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 const tab = (page, name) => page.getByRole("tab", { name, exact: true });
@@ -281,7 +281,7 @@ test("a second click changes the status once", async ({ page }) => {
   });
   await expect(page.locator("dialog[open] [data-confirm-ok]")).toHaveCount(1);
   await confirm(page);
-  await expect(page).toHaveURL(/\/admin\/campaigns$/);
+  await expect(page).toHaveURL(/\/_\/admin\/campaigns$/);
   expect(puts).toHaveLength(1);
 });
 
@@ -373,12 +373,12 @@ test("an opt-in campaign created from a list reaches the form", async ({ page })
   await signIn(page);
   const name = unique("Double list");
   await ok(page, "/api/lists", "POST", { name, type: "private", optin: "double" });
-  await page.goto(`/admin/lists?query=${name}`);
+  await page.goto(`/_/admin/lists?query=${name}`);
   const row = page.getByTestId("list-row");
   await openMenu(row);
   await row.getByTestId("btn-send-optin-campaign").click();
   await confirm(page);
-  await expect(page).toHaveURL(/\/admin\/campaigns\/\d+/);
+  await expect(page).toHaveURL(/\/_\/admin\/campaigns\/\d+/);
   await expect(page.locator("header .badge.optin")).toHaveText("Opt-in");
   await expect(page.locator('input[name="name"]')).toHaveValue(new RegExp(name));
   await tab(page, "Archive").click();

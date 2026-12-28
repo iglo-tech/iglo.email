@@ -27,23 +27,23 @@ function unsafe(text: string): boolean {
 
 /**
  * A handoff target: a local path that starts with one `/`. Backslashes and control characters, also
- * percent-encoded, and a path that decodes to `//` are refused; anything refused becomes `/admin`.
+ * percent-encoded, and a path that decodes to `//` are refused; anything refused becomes `/_/admin`.
  */
 export function safeNext(value: string | null): string {
   if (!value || value.length > 2000 || !value.startsWith("/") || value.startsWith("//")) {
-    return "/admin";
+    return "/_/admin";
   }
   if (unsafe(value)) {
-    return "/admin";
+    return "/_/admin";
   }
   const path = value.split(/[?#]/, 1)[0] ?? "";
   let decoded: string;
   try {
     decoded = decodeURIComponent(path);
   } catch {
-    return "/admin";
+    return "/_/admin";
   }
-  return unsafe(decoded) ? "/admin" : value;
+  return unsafe(decoded) ? "/_/admin" : value;
 }
 
 /** The instance's tokens, in memory only: a restart spends them all. */
@@ -83,7 +83,7 @@ export function createHandoffTokens(clock: Clock) {
 export type HandoffTokens = ReturnType<typeof createHandoffTokens>;
 
 /**
- * `GET /admin/handoff?token=…&next=…` on a project: a valid token gives the admin's copy a session,
+ * `GET /_/admin/handoff?token=…&next=…` on a project: a valid token gives the admin's copy a session,
  * with today's cookies, and answers 303 to `next`. Anything else is 403 with no session.
  */
 export function registerHandoffRoute(
@@ -112,5 +112,5 @@ export function registerHandoffRoute(
     }
     return new Response(null, { status: 303, headers });
   };
-  router.route("GET", "/admin/handoff", handoff);
+  router.route("GET", "/_/admin/handoff", handoff);
 }

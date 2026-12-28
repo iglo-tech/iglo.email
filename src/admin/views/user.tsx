@@ -67,7 +67,7 @@ export const userView =
         <>
           <Breadcrumbs
             parent={t.T("globals.terms.users")}
-            href={can("users:get") ? "/admin/users" : null}
+            href={can("users:get") ? "/_/admin/users" : null}
             current={t.T(isNew ? "users.newUser" : "globals.buttons.edit")}
           />
           <section class="users" x-data="userForm">

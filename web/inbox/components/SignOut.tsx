@@ -53,7 +53,7 @@ export function SignOut() {
       await api.signOut(pushDevice());
       forgetPushDevice();
       setSignOut("done");
-      location.assign(`/admin/instance/login?next=${encodeURIComponent("/inbox/")}`);
+      location.assign(`/_/admin/instance/login?next=${encodeURIComponent("/_/inbox/")}`);
     } catch (error) {
       toasts.add({
         title: "You're still signed in",

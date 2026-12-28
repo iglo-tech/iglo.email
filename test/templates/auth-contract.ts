@@ -84,7 +84,7 @@ export async function runTemplateAuthorization(
     const created = await request("/api/templates", "POST", candidate, { authorization: writer });
     check(created.status === 200, "writer");
     ownedTemplates.push((await readJson<{ data: { id: number } }>(created)).data.id);
-    const page = await fetch(`${baseUrl}/admin/login`),
+    const page = await fetch(`${baseUrl}/_/admin/login`),
       text = await page.text();
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(text)?.[1];
     const nonceCookie = page.headers
@@ -92,7 +92,7 @@ export async function runTemplateAuthorization(
       .find((x) => x.startsWith("nonce="))
       ?.split(";", 1)[0];
     check(nonce && nonceCookie, "nonce");
-    const login = await fetch(`${baseUrl}/admin/login`, {
+    const login = await fetch(`${baseUrl}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie! },

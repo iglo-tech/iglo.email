@@ -84,7 +84,7 @@ test("a data directory of the earlier layout is refused, and nothing is written 
   expect(readdirSync(dataDir)).toEqual(["iglo-email.db"]);
 });
 
-test("without a primary project: health answers, /admin redirects, anything else is a plain 404", async () => {
+test("without a primary project: health answers, /_/admin redirects, anything else is a plain 404", async () => {
   const dataDir = dataDirectory();
   registerProjects(dataDir, [{ slug: "a", name: "A", hostname: "a.example.test" }]);
   const server = await startInstance(prepared.executable, dataDir, admin);
@@ -93,16 +93,16 @@ test("without a primary project: health answers, /admin redirects, anything else
       const health = await request(server.port, host, "/health");
       expect(health.status).toBe(200);
       expect(await health.json()).toEqual({ data: true });
-      for (const path of ["/admin", "/admin/campaigns"]) {
+      for (const path of ["/_/admin", "/_/admin/campaigns"]) {
         const admin = await request(server.port, host, path);
         expect(admin.status).toBe(302);
-        expect(admin.headers.get("location")).toBe("http://127.0.0.1/admin/instance/projects");
+        expect(admin.headers.get("location")).toBe("http://127.0.0.1/_/admin/instance/projects");
       }
       // The Projects page (B143a) is the instance's: without a session it goes to the login.
-      const projects = await request(server.port, host, "/admin/instance/projects");
+      const projects = await request(server.port, host, "/_/admin/instance/projects");
       expect(projects.status).toBe(307);
-      expect(projects.headers.get("location")).toStartWith("/admin/instance/login?");
-      for (const path of ["/api/lists", "/", "/subscription/form", "/admin/instance/nothing"]) {
+      expect(projects.headers.get("location")).toStartWith("/_/admin/instance/login?");
+      for (const path of ["/api/lists", "/", "/subscription/form", "/_/admin/instance/nothing"]) {
         const missing = await request(server.port, host, path);
         expect(missing.status).toBe(404);
         expect(missing.headers.get("content-type")).toBe("text/plain; charset=utf-8");

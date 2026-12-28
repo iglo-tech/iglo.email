@@ -219,7 +219,7 @@ test("access controls, generated MCP tools and untrusted certificate", async () 
       const response = await request(
         f.port,
         host,
-        "/admin/static/licenses/real-require@" + version + ".txt",
+        "/_/admin/static/licenses/real-require@" + version + ".txt",
       );
       expect(response.status).toBe(200);
       expect(await response.text()).toContain("Permission is hereby granted");

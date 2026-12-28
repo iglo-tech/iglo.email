@@ -15,11 +15,18 @@ import { serveRouted } from "@/server/server";
 import { TestClock } from "@/test/server/fixture";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import type { InstanceSession } from "@/test/projects/admin-fixture";
-import { adminCredentials, api, createApiUser, logIn, request } from "@/test/projects/fixture";
+import {
+  projectOnly,
+  adminCredentials,
+  api,
+  createApiUser,
+  logIn,
+  request,
+} from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
 
 const HOST = "127.0.0.1";
-const PAGE = "/admin/instance/sending";
+const PAGE = "/_/admin/instance/sending";
 const KEYS = {
   "ses.api_region": "eu-west-1",
   "ses.api_access_key_id": "AKIAIOSFODNN7EXAMPLE",
@@ -193,7 +200,7 @@ test("without SES keys the page says there is no reading, forecast or guard, and
   expect(text.get("sending-no-keys")).toContain(
     "there is no SES reading, no capacity forecast and no quota guard",
   );
-  expect(html).toContain('href="/admin/instance/settings"');
+  expect(html).toContain('href="/_/admin/instance/settings"');
   expect(text.get("rate-effective")).toBe("No cap");
   expect(text.get("rate-setting")).toBe("0 (no cap)");
   expect(text.get("rate-ses")).toBe("Not read");
@@ -208,11 +215,11 @@ test("without SES keys the page says there is no reading, forecast or guard, and
   }
   expect(sending.reads()).toBe(0);
   // The nav links the page beside Projects and Logs, and marks it as the current one.
-  expect(html).toMatch(/<a[^>]*href="\/admin\/instance\/sending"[^>]*aria-current="page"/);
-  const projects = await request(sending.port, HOST, "/admin/instance/projects", {
+  expect(html).toMatch(/<a[^>]*href="\/_\/admin\/instance\/sending"[^>]*aria-current="page"/);
+  const projects = await request(sending.port, HOST, "/_/admin/instance/projects", {
     headers: { cookie: sending.operator.cookie },
   });
-  expect(await projects.text()).toContain('href="/admin/instance/sending"');
+  expect(await projects.text()).toContain('href="/_/admin/instance/sending"');
 });
 
 test("before the first good read the page says so with AWS's error, and reads at most once a minute", async () => {
@@ -428,10 +435,10 @@ test("API credentials and a project session are refused", async () => {
   expect(withKey.status).toBe(401);
   const project = await logIn(sending.port, HOST, sending.admin);
   const withProject = await request(sending.port, HOST, PAGE, {
-    headers: { cookie: project.cookie },
+    headers: { cookie: projectOnly(project).cookie },
   });
   expect(withProject.status).toBe(307);
-  expect(withProject.headers.get("location")).toStartWith("/admin/instance/login?");
+  expect(withProject.headers.get("location")).toStartWith("/_/admin/instance/login?");
   const anonymous = await request(sending.port, HOST, PAGE);
   expect(anonymous.status).toBe(307);
 });

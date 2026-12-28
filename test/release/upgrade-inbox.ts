@@ -28,8 +28,7 @@ import { asBody } from "@/test/read-body";
 import { announce, INBOX_SETTINGS, PREFIX } from "@/test/release/upgrade-outside";
 import type { Outside, Verdicts } from "@/test/release/upgrade-outside";
 import { otherThan, person } from "@/test/release/upgrade-states";
-import { instanceClient } from "@/test/settings/instance-client";
-import type { AdminCredentials } from "@/test/settings/instance-client";
+import type { InstanceClient } from "@/test/settings/instance-client";
 import type { startSink } from "@/test/tx/sink";
 import { untilState } from "@/test/wait";
 
@@ -94,8 +93,8 @@ const withFiles = (id: string, to: string, subject: string) =>
   ].join("\r\n");
 
 export interface InboxAccess {
-  readonly port: number;
-  readonly admin: AdminCredentials;
+  readonly origin: string;
+  readonly client: InstanceClient;
   readonly outside: Outside;
   readonly sink: Sink;
 }
@@ -103,9 +102,7 @@ export interface InboxAccess {
 const at = (slug: string, path: string) => `/api/instance/inbox/projects/${slug}${path}`;
 
 /** The instance's own API, as the app uses it, on a server that runs. */
-export async function openInbox({ port, admin, outside, sink }: InboxAccess) {
-  const origin = `http://127.0.0.1:${port}`;
-  const client = await instanceClient(origin, admin);
+export function openInbox({ origin, client, outside, sink }: InboxAccess) {
   const status = async (method: string, path: string, body?: unknown) => {
     const response = await client.call(path, method, body);
     return { status: response.status, text: await response.text() };
@@ -262,7 +259,7 @@ export async function openInbox({ port, admin, outside, sink }: InboxAccess) {
     },
   };
 }
-export type Inbox = Awaited<ReturnType<typeof openInbox>>;
+export type Inbox = ReturnType<typeof openInbox>;
 
 const titleOf = (data: string) => /^Subject: (.*)$/m.exec(data)?.[1]?.trim() ?? "";
 const bounced = (address: string) => ({

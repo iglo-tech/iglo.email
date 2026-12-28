@@ -1,0 +1,28 @@
+nav.app-tabs {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: light-dark(#eceef1, #272a31);
+}
+
+nav.app-tabs > a {
+  display: block;
+  padding: 0 14px;
+  border-radius: 7px;
+  font: 600 13px/30px system-ui, sans-serif;
+  text-decoration: none;
+  color: light-dark(#515966, #c0c6d0);
+}
+
+nav.app-tabs > a:hover {
+  color: light-dark(#111827, #fff);
+  background: light-dark(#ffffff80, #ffffff12);
+}
+
+nav.app-tabs > a[aria-current] {
+  color: light-dark(#151923, #fff);
+  background: light-dark(#fff, #414650);
+  box-shadow: 0 1px 3px #0002;
+}

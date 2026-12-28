@@ -11,7 +11,7 @@ export const differences: Array<Difference> = [
   {
     area: "Admin Content-Security-Policy (B3)",
     summary:
-      "Every /admin HTML response has the D71 policy, and every response has `nosniff`; upstream has neither. Script is same-origin assets only, Alpine is its CSP build, and an appearance script is held to the same limits.",
+      "Every /_/admin HTML response has the D71 policy, and every response has `nosniff`; upstream has neither. Script is same-origin assets only, Alpine is its CSP build, and an appearance script is held to the same limits.",
     applies: [],
   },
   {
@@ -195,7 +195,7 @@ export const differences: Array<Difference> = [
   {
     area: "Inbox app and compressed files (B192f, D208)",
     summary:
-      "The instance host serves the inbox app at /inbox/ with the instance session, and a project's own host redirects there. All of it is 404 while the inbox is off. Embedded scripts, styles, SVG and HTML are sent gzipped to a client that accepts it.",
+      "The instance host serves the inbox app at /_/inbox/ with the instance session, and a project's own host redirects there. All of it is 404 while the inbox is off. Embedded scripts, styles, SVG and HTML are sent gzipped to a client that accepts it.",
     applies: [],
   },
   {
@@ -980,9 +980,15 @@ export const differences: Array<Difference> = [
     applies: [],
   },
   {
+    area: "Operator UI (D214)",
+    summary:
+      "Operator pages and assets live under /_/. On the shared origin a completed administrator login sets both host-only sessions, each with its own CSRF token. Either logout revokes both sessions presented. Project-only users get only a project session.",
+    applies: [],
+  },
+  {
     area: "Brand settings and no credit (B129, D127)",
     summary:
-      "appearance.brand.accent (hex only), appearance.brand.font (system-sans, system-serif, system-mono or a Google Fonts family name) and appearance.brand.header (auto, logo, name or logo_and_name) are native settings, validated when saved. The public pages apply them as custom properties, and the subscriber mails as inline styles. The public pages and the campaign and sample templates carry no 'Powered by listmonk' footer, and the admin's sidebar links the source. With no logo URL the header is the site name, never a bundled image. A new install's sender and return path are placeholders that name no product. Upstream has neither the settings nor the credit-free output.",
+      "appearance.brand.accent (hex only), appearance.brand.font (system-sans, system-serif, system-mono or a Google Fonts family name) and appearance.brand.header (auto, logo, name or logo_and_name) are native settings, validated when saved. The public pages apply them as custom properties, and the subscriber mails as inline styles. The public pages and the campaign and sample templates carry no 'Powered by listmonk' footer, and the admin profile links the source. With no logo URL the header is the site name, never a bundled image. A new install's sender and return path are placeholders that name no product. Upstream has neither the settings nor the credit-free output.",
     applies: [],
   },
   {

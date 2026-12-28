@@ -175,9 +175,9 @@ test("A's session cookie gets 401 or 403 on B's host, and B's admin asks for a l
     });
     expect([family, [401, 403].includes(response.status)]).toEqual([family, true]);
   }
-  const page = await request(port, B, "/admin", { headers: { cookie: session.cookie } });
+  const page = await request(port, B, "/_/admin", { headers: { cookie: session.cookie } });
   expect([302, 307]).toContain(page.status);
-  expect(page.headers.get("location")).toStartWith("/admin/login");
+  expect(page.headers.get("location")).toStartWith("/_/admin/login");
 });
 
 test("B's rows never appear in A's responses, and A's never in B's", async () => {
@@ -296,7 +296,7 @@ test("A's mail carries A's hostname in its links and Message-ID", async () => {
 
 test("logs are per project: GET /api/logs on a host shows only its own lines", async () => {
   // A forwarded header from an untrusted peer is one attention line, in the project it reached.
-  await request(port, A, "/admin/login", {
+  await request(port, A, "/_/admin/login", {
     method: "POST",
     headers: {
       "x-forwarded-for": "203.0.113.9",

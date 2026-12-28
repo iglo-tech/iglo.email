@@ -85,7 +85,7 @@ test("expiry follows the last delivery and current setting across restarts, list
   expect(await (await f.call("GET", "/api/instance/inbox/summary")).json()).toMatchObject({
     data: { kept: 1, waiting: 0, unrouted: 0 },
   });
-  expect(await (await f.call("GET", "/admin/instance/projects")).text()).toContain(
+  expect(await (await f.call("GET", "/_/admin/instance/projects")).text()).toContain(
     "1 delivered original kept in S3",
   );
   expect(await f.notify("old")).toBe(200);
@@ -366,7 +366,7 @@ test("seven-day warnings repeat for pending, unrouted, failed and unseen mail ac
   for (const n of [1, 2]) {
     const session = (await instanceLogin(f.live.port, PRIMARY, f.live.admin)).session!;
     const logs = async () =>
-      (await instanceCall(f.live.port, PRIMARY, session, "GET", "/admin/instance/logs")).text();
+      (await instanceCall(f.live.port, PRIMARY, session, "GET", "/_/admin/instance/logs")).text();
     await f.wait(async () => (await logs()).split("Unseen mail may expire").length > n);
     expect(
       (await logs()).split(
@@ -827,7 +827,7 @@ test("denied removal of an expired original gets daily attention without countin
       async () =>
         (
           await (
-            await instanceCall(f.live.port, PRIMARY, session, "GET", "/admin/instance/logs")
+            await instanceCall(f.live.port, PRIMARY, session, "GET", "/_/admin/instance/logs")
           ).text()
         ).split("SES overdue is overdue for removal").length ===
         n + 1,

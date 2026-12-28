@@ -62,19 +62,19 @@ export function adminPolicy(options: {
  * D127, review N6). Every other admin page keeps the policy without the Google hosts.
  */
 const signInPaths = new Set([
-  "/admin/login",
-  "/admin/login/twofa",
-  "/admin/forgot",
-  "/admin/reset",
+  "/_/admin/login",
+  "/_/admin/login/twofa",
+  "/_/admin/forgot",
+  "/_/admin/reset",
 ]);
 
-/** One seam, so a page, error or login screen under /admin cannot leave without a policy. */
+/** One seam, so a page, error or login screen under /_/admin cannot leave without a policy. */
 export function adminPolicyHeader(site: () => PolicySite): Middleware {
   return async (context, next) => {
     const response = await next();
     const { pathname } = context.url;
     if (
-      (pathname === "/admin" || pathname.startsWith("/admin/")) &&
+      (pathname === "/_/admin" || pathname.startsWith("/_/admin/")) &&
       response.headers.get("Content-Type")?.startsWith("text/html") &&
       !response.headers.has("Content-Security-Policy")
     ) {

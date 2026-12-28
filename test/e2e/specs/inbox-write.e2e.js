@@ -452,10 +452,10 @@ test("unknown and bounced messages offer another try, a partly refused one doesn
   await expect(page.getByRole("button", { name: "Send again anyway" })).toBeVisible();
   await expect(page.getByText("they may already have it")).toBeVisible();
   await expect(page.getByText("old-priya@example.com: No such mailbox.")).toBeVisible();
-  await page.goto("/inbox/acme/t/acme-bounced");
+  await page.goto("/_/inbox/acme/t/acme-bounced");
   await expect(page.getByText("This message didn't reach everyone")).toBeVisible();
   await expect(page.getByRole("button", { name: "Send again" })).toBeVisible();
-  await page.goto("/inbox/acme/t/acme-refused");
+  await page.goto("/_/inbox/acme/t/acme-refused");
   await expect(page.getByText("One person didn't get this message")).toBeVisible();
   await expect(page.getByRole("button", { name: "Send again" })).toHaveCount(0);
 });

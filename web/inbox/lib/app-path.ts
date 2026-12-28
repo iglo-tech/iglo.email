@@ -1,4 +1,4 @@
-const START = "/inbox/";
+const START = "/_/inbox/";
 
 /** A path of the app itself, or null for anything else a notification could name. */
 export function appPath(value: unknown, origin: string): string | null {

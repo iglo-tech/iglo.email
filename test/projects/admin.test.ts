@@ -84,10 +84,10 @@ const users = async (host: string, session: Session) =>
  */
 async function projectLoginResponse(host: string, credentials: Credentials): Promise<Response> {
   const forwarded = { "x-forwarded-for": peer };
-  const page = await request(port, host, "/admin/login", { headers: forwarded });
+  const page = await request(port, host, "/_/admin/login", { headers: forwarded });
   const nonceCookie = page.headers.getSetCookie()[0]?.split(";")[0] ?? "";
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-  return request(port, host, "/admin/login", {
+  return request(port, host, "/_/admin/login", {
     method: "POST",
     headers: {
       ...forwarded,
@@ -98,7 +98,7 @@ async function projectLoginResponse(host: string, credentials: Credentials): Pro
       nonce,
       username: credentials.user,
       password: credentials.password,
-      next: "/admin",
+      next: "/_/admin",
     }).toString(),
   });
 }
@@ -190,48 +190,42 @@ test("the instance login checks instance.db: a wrong password or name is refused
   }
   const signedIn = await signIn(admin);
   expect(signedIn.response.status).toBe(302);
-  expect(signedIn.response.headers.get("location")).toBe("/admin/instance/projects");
-  const page = await request(port, PRIMARY, "/admin/instance/account", {
+  expect(signedIn.response.headers.get("location")).toBe("/_/admin/instance/projects");
+  const page = await request(port, PRIMARY, "/_/admin/instance/account", {
     headers: { cookie: signedIn.session!.cookie },
   });
   expect(page.status).toBe(200);
   expect(page.headers.get("content-security-policy")).toContain("script-src 'self'");
   expect(await page.text()).toContain(`@${admin.user}`);
   // Without the session, the page sends the browser to the login, which comes back to it.
-  const anonymous = await request(port, PRIMARY, "/admin/instance/account");
+  const anonymous = await request(port, PRIMARY, "/_/admin/instance/account");
   expect(anonymous.status).toBe(307);
   expect(anonymous.headers.get("location")).toBe(
-    "/admin/instance/login?next=%2Fadmin%2Finstance%2Faccount",
+    "/_/admin/instance/login?next=%2F_%2Fadmin%2Finstance%2Faccount",
   );
   // A safe `next` is where the login goes.
-  const next = await signIn(admin, { next: "/admin/instance/open/a" });
-  expect(next.response.headers.get("location")).toBe("/admin/instance/open/a");
+  const next = await signIn(admin, { next: "/_/admin/instance/open/a" });
+  expect(next.response.headers.get("location")).toBe("/_/admin/instance/open/a");
   const foreign = await signIn(admin, { next: "//evil.example/" });
-  expect(foreign.response.headers.get("location")).toBe("/admin/instance/projects");
+  expect(foreign.response.headers.get("location")).toBe("/_/admin/instance/projects");
 });
 
 test("instance_session has the project session's attributes, and both live on the instance host", async () => {
   const instance = (await signIn(admin)).response;
-  const project = await (async () => {
-    const page = await request(port, PRIMARY, "/admin/login");
-    const nonceCookie = page.headers.getSetCookie()[0]?.split(";")[0] ?? "";
-    const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-    return request(port, PRIMARY, "/admin/login", {
-      method: "POST",
-      headers: { cookie: nonceCookie, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        nonce,
-        username: admin.user,
-        password: admin.password,
-        next: "/admin",
-      }).toString(),
-    });
-  })();
+  const project = await projectLoginResponse(PRIMARY, admin);
+  expect(setCookies(await projectLoginResponse(A, admin)).has("instance_session")).toBe(false);
+  for (const response of [instance, project]) {
+    const cookies = setCookies(response);
+    for (const name of ["session", "csrf", "instance_session", "instance_csrf"]) {
+      expect(cookies.get(name)).toBeTruthy();
+    }
+    expect(cookies.get("csrf")).not.toBe(cookies.get("instance_csrf"));
+  }
   expect(attributes(instance, "instance_session")).toEqual(attributes(project, "session"));
   expect(attributes(instance, "instance_csrf")).toEqual(attributes(project, "csrf"));
   expect(attributes(instance, "instance_session")).toContain("Path=/");
 
-  const both = new Map([...setCookies(instance), ...setCookies(project)]);
+  const both = setCookies(project);
   const cookie = [...both].map(([name, value]) => `${name}=${value}`).join("; ");
   const projectSession: Session = { cookie, csrf: both.get("csrf") ?? "" };
   const instanceSession: InstanceSession = { cookie, csrf: both.get("instance_csrf") ?? "" };
@@ -254,7 +248,7 @@ test("instance_session has the project session's attributes, and both live on th
     "/api/instance/logout",
   );
   expect(wrongToken.status).toBe(403);
-  // Logging out of the instance leaves the project session as it was.
+  // Each logout revokes both sessions, including replay of the original cookies.
   const logout = await instanceCall(port, PRIMARY, instanceSession, "POST", "/api/instance/logout");
   expect(logout.status).toBe(200);
   expect(setCookies(logout).get("instance_session")).toBe("");
@@ -264,7 +258,19 @@ test("instance_session has the project session's attributes, and both live on th
   expect(
     (await request(port, PRIMARY, "/api/profile", { headers: sessionHeaders(projectSession) }))
       .status,
-  ).toBe(200);
+  ).toBe(403);
+  expect(setCookies(logout).get("session")).toBe("");
+  const other = setCookies(instance);
+  const headers = { cookie: [...other].map(([key, value]) => `${key}=${value}`).join("; ") };
+  expect((await request(port, PRIMARY, "/_/admin", { headers })).status).toBe(200);
+  const out = await request(port, PRIMARY, "/api/logout", {
+    method: "POST",
+    headers: { ...headers, "x-csrf-token": other.get("csrf") ?? "" },
+  });
+  expect(out.status).toBe(200);
+  expect(setCookies(out).get("instance_session")).toBe("");
+  expect((await request(port, PRIMARY, "/api/instance/account", { headers })).status).toBe(401);
+  expect((await request(port, PRIMARY, "/_/admin", { headers })).status).toBe(307);
 });
 
 test("instance routes never accept API credentials, and belong to the project on its own host", async () => {
@@ -275,8 +281,8 @@ test("instance routes never accept API credentials, and belong to the project on
   for (const [method, path] of [
     ["GET", "/api/instance/account"],
     ["PUT", "/api/instance/account/password"],
-    ["GET", "/admin/instance/account"],
-    ["GET", "/admin/instance/open/a"],
+    ["GET", "/_/admin/instance/account"],
+    ["GET", "/_/admin/instance/open/a"],
   ] as const) {
     // With a valid instance session beside it, a credential is still refused.
     const response = await request(port, PRIMARY, path, {
@@ -290,21 +296,21 @@ test("instance routes never accept API credentials, and belong to the project on
     headers: { cookie: instance.cookie },
   });
   expect(api.status).toBe(404);
-  const page = await request(port, A, "/admin/instance/login");
+  const page = await request(port, A, "/_/admin/instance/login");
   expect(page.status).toBe(307);
-  expect(page.headers.get("location")).toStartWith("/admin/login?");
+  expect(page.headers.get("location")).toStartWith("/_/admin/login?");
 });
 
 test("the handoff signs the admin into a project once; spent, foreign and unknown tokens are 403", async () => {
   const instance = shared;
-  const first = await handoff(port, PRIMARY, instance, "a", "/admin/lists");
+  const first = await handoff(port, PRIMARY, instance, "a", "/_/admin/lists");
   expect(first.open.status).toBe(303);
   expect(first.target.origin).toBe(`http://${A}`);
-  expect(first.target.pathname).toBe("/admin/handoff");
-  expect(first.target.searchParams.get("next")).toBe("/admin/lists");
+  expect(first.target.pathname).toBe("/_/admin/handoff");
+  expect(first.target.searchParams.get("next")).toBe("/_/admin/lists");
   expect(first.target.searchParams.get("token")).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(first.redeemed.status).toBe(303);
-  expect(first.redeemed.headers.get("location")).toBe("/admin/lists");
+  expect(first.redeemed.headers.get("location")).toBe("/_/admin/lists");
   const profile = await request(port, A, "/api/profile", {
     headers: sessionHeaders(first.project!),
   });
@@ -316,7 +322,7 @@ test("the handoff signs the admin into a project once; spent, foreign and unknow
   expect(again.status).toBe(403);
   expect(setCookies(again).has("session")).toBe(false);
   // Foreign: a token for `a` presented to `b`.
-  const open = await request(port, PRIMARY, "/admin/instance/open/a", {
+  const open = await request(port, PRIMARY, "/_/admin/instance/open/a", {
     headers: { cookie: instance.cookie },
   });
   const target = new URL(open.headers.get("location")!);
@@ -325,32 +331,32 @@ test("the handoff signs the admin into a project once; spent, foreign and unknow
   expect(setCookies(foreign).has("session")).toBe(false);
   // Unknown and malformed tokens.
   for (const token of ["A".repeat(43), "short", ""]) {
-    const unknown = await request(port, A, `/admin/handoff?token=${token}&next=/admin`);
+    const unknown = await request(port, A, `/_/admin/handoff?token=${token}&next=/_/admin`);
     expect(unknown.status).toBe(403);
     expect(setCookies(unknown).has("session")).toBe(false);
   }
   // An unknown slug, and no instance session.
-  const missing = await request(port, PRIMARY, "/admin/instance/open/nope", {
+  const missing = await request(port, PRIMARY, "/_/admin/instance/open/nope", {
     headers: { cookie: instance.cookie },
   });
   expect(missing.status).toBe(404);
-  const anonymous = await request(port, PRIMARY, "/admin/instance/open/a");
+  const anonymous = await request(port, PRIMARY, "/_/admin/instance/open/a");
   expect(anonymous.status).toBe(307);
-  expect(anonymous.headers.get("location")).toStartWith("/admin/instance/login?next=");
+  expect(anonymous.headers.get("location")).toStartWith("/_/admin/instance/login?next=");
   // The primary project is reached through the same handoff, on the instance host.
   const primary = await handoff(port, PRIMARY, instance, "main");
   expect(primary.target.host).toBe(PRIMARY);
   expect(primary.redeemed.status).toBe(303);
 });
 
-test("next must be a local path: open-redirect attempts all land on /admin", async () => {
+test("next must be a local path: open-redirect attempts all land on /_/admin", async () => {
   const instance = shared;
   const attempts = [
     "//evil.example/",
     String.raw`/\evil.example/`,
     String.raw`\\evil.example/`,
     "http://evil.example/",
-    "https://evil.example/admin",
+    "https://evil.example/_/admin",
     "evil.example",
     "/%2F%2Fevil.example/",
     "/%2f/evil.example",
@@ -362,28 +368,28 @@ test("next must be a local path: open-redirect attempts all land on /admin", asy
   ];
   for (const next of attempts) {
     const followed = await handoff(port, PRIMARY, instance, "a", next);
-    expect(followed.target.searchParams.get("next")).toBe("/admin");
-    expect(followed.redeemed.headers.get("location")).toBe("/admin");
+    expect(followed.target.searchParams.get("next")).toBe("/_/admin");
+    expect(followed.redeemed.headers.get("location")).toBe("/_/admin");
   }
   // The project checks `next` again: a token presented with a foreign `next` still lands on /admin.
   for (const next of ["//evil.example/", "/%2F%2Fevil.example", "https://evil.example/"]) {
-    const open = await request(port, PRIMARY, "/admin/instance/open/a", {
+    const open = await request(port, PRIMARY, "/_/admin/instance/open/a", {
       headers: { cookie: instance.cookie },
     });
     const token = new URL(open.headers.get("location")!).searchParams.get("token")!;
     const redeemed = await request(
       port,
       A,
-      `/admin/handoff?${new URLSearchParams({ token, next })}`,
+      `/_/admin/handoff?${new URLSearchParams({ token, next })}`,
     );
     expect(redeemed.status).toBe(303);
-    expect(redeemed.headers.get("location")).toBe("/admin");
+    expect(redeemed.headers.get("location")).toBe("/_/admin");
   }
 });
 
 test("the admin's credentials log in on every project host, as a normal user row", async () => {
   for (const host of [PRIMARY, A, B, "unclaimed.example.test"]) {
-    expect(await projectLogin(host, admin)).toBe("/admin");
+    expect(await projectLogin(host, admin)).toBe("/_/admin");
   }
 });
 
@@ -532,7 +538,7 @@ test("only the copy itself changes its password or email: another Super Admin or
   expect(viewed.data.email).toBe("initial-admin@localhost.invalid");
   const attacker = { user: admin.user, password: "attacker-chosen-pw" };
   for (const host of [PRIMARY, A, B]) {
-    expect(await projectLogin(host, admin)).toBe("/admin");
+    expect(await projectLogin(host, admin)).toBe("/_/admin");
     expect(await projectLogin(host, attacker)).toBe("");
   }
   expect((await signIn(admin)).session).toBeDefined();
@@ -618,7 +624,7 @@ test("the admin's own PUT /api/users/<own id> changes its password everywhere (B
   // checked on the instance too.
   expect((await signIn(admin)).session).toBeDefined();
   expect((await signIn(old)).session).toBeUndefined();
-  expect(await projectLogin(B, admin)).toBe("/admin");
+  expect(await projectLogin(B, admin)).toBe("/_/admin");
   expect(await projectLogin(B, old)).toBe("");
   const onANow = await projectSignIn(A, admin);
   const restored = await request(port, A, "/api/profile", {
@@ -708,7 +714,7 @@ test("a password change on the instance Account page reaches every project", asy
   const before = admin;
   admin = { user: admin.user, password: "instance-password-1" };
   for (const host of [PRIMARY, A, B]) {
-    expect(await projectLogin(host, admin)).toBe("/admin");
+    expect(await projectLogin(host, admin)).toBe("/_/admin");
     expect(await projectLogin(host, before)).toBe("");
   }
   // Each copy's sessions end, as a reset's do; the instance keeps only the session that changed it.
@@ -772,7 +778,7 @@ test("a password change from a project's profile reaches the instance and the ot
   expect(pushRows()).toBe(0);
   expect((await signIn(admin)).session).toBeDefined();
   for (const host of [PRIMARY, A, B]) {
-    expect(await projectLogin(host, admin)).toBe("/admin");
+    expect(await projectLogin(host, admin)).toBe("/_/admin");
   }
   // B keeps the session that changed it, as today; A's and the instance's end.
   expect((await request(port, B, "/api/profile", { headers: sessionHeaders(onB) })).status).toBe(
@@ -831,7 +837,7 @@ test("a password reset by email in one project reaches the instance and the othe
     }),
   });
   expect(email.status).toBe(200);
-  const forgot = await request(port, A, "/admin/forgot", {
+  const forgot = await request(port, A, "/_/admin/forgot", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ email: mailbox }).toString(),
@@ -844,7 +850,7 @@ test("a password reset by email in one project reaches the instance and the othe
   });
   const mail = sink.messages.find((message) => message.to.includes(mailbox))!.data;
   const link = new URL(
-    /http:\/\/a\.example\.test\/admin\/reset\?[^\s"<>]+/
+    /http:\/\/a\.example\.test\/_\/admin\/reset\?[^\s"<>]+/
       .exec(mail.replaceAll("=\r\n", "").replaceAll("=3D", "="))![0]
       .replaceAll("&amp;", "&"),
   );
@@ -865,7 +871,7 @@ test("a password reset by email in one project reaches the instance and the othe
   expect(signedIn.session).toBeDefined();
   shared = signedIn.session!;
   for (const host of [PRIMARY, B]) {
-    expect(await projectLogin(host, admin)).toBe("/admin");
+    expect(await projectLogin(host, admin)).toBe("/_/admin");
   }
 });
 
@@ -900,13 +906,16 @@ test("TOTP enabled on the instance reaches every project; disabled in a project,
   expect(enabled.status).toBe(200);
   // Every project's login now asks for the second factor, and so does the instance's.
   for (const host of [PRIMARY, A, B]) {
-    expect(await projectLogin(host, admin)).toStartWith("/admin/login/twofa?");
+    expect(await projectLogin(host, admin)).toStartWith("/_/admin/login/twofa?");
   }
+  const pending = await projectLoginResponse(PRIMARY, admin);
+  expect(setCookies(pending).has("instance_session")).toBe(false);
   const challenged = await signIn(admin);
-  expect(challenged.response.headers.get("location")).toStartWith("/admin/instance/login/twofa?");
+  expect(challenged.response.headers.get("location")).toStartWith("/_/admin/instance/login/twofa?");
   expect(challenged.session).toBeUndefined();
   const withCode = await signIn(admin, { secret });
   expect(withCode.session).toBeDefined();
+  expect(setCookies(withCode.response).get("session")).toBeTruthy();
 
   // Disabled from b's profile with the handoff's session.
   const onB = (await handoff(port, PRIMARY, withCode.session!, "b")).project!;
@@ -919,9 +928,9 @@ test("TOTP enabled on the instance reaches every project; disabled in a project,
   });
   expect(disabled.status).toBe(200);
   for (const host of [PRIMARY, A, B]) {
-    expect(await projectLogin(host, admin)).toBe("/admin");
+    expect(await projectLogin(host, admin)).toBe("/_/admin");
   }
-  expect((await signIn(admin)).response.headers.get("location")).toBe("/admin/instance/projects");
+  expect((await signIn(admin)).response.headers.get("location")).toBe("/_/admin/instance/projects");
 });
 
 test("the CLI resets the admin in the instance and every project; a restart repairs a stale copy", async () => {
@@ -973,7 +982,7 @@ test("the CLI resets the admin in the instance and every project; a restart repa
 
   await start();
   for (const host of [PRIMARY, A, B]) {
-    expect(await projectLogin(host, admin)).toBe("/admin");
+    expect(await projectLogin(host, admin)).toBe("/_/admin");
   }
   expect(await projectLogin(B, { user: admin.user, password: "stale-password-5" })).toBe("");
   expect((await signIn(admin)).session).toBeDefined();

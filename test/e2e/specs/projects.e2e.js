@@ -8,7 +8,7 @@ import { ADMIN, ORIGIN, audience, mailFor, ok, test, unique } from "../helpers.j
 
 test.use({ launchOptions: { args: ["--host-resolver-rules=MAP *.example.test 127.0.0.1"] } });
 
-const PROJECTS = "/admin/instance/projects";
+const PROJECTS = "/_/admin/instance/projects";
 
 test("creates a project, switches to it, changes a setting and sends a test from it", async ({
   page,
@@ -19,12 +19,12 @@ test("creates a project, switches to it, changes a setting and sends a test from
   const projectOrigin = `http://${host}:${new URL(ORIGIN).port}`;
 
   // The instance login lands on the Projects page.
-  await page.goto("/admin/instance/login");
+  await page.goto("/_/admin/instance/login");
   await page.getByLabel("Username").fill(ADMIN.user);
   await page.getByLabel("Password").fill(ADMIN.password);
   await Promise.all([
     page.waitForURL(`**${PROJECTS}`),
-    page.locator('form[action="/admin/instance/login"] button[type=submit]').click(),
+    page.locator('form[action="/_/admin/instance/login"] button[type=submit]').click(),
   ]);
   await expect(page.locator('[data-testid="project-row"][data-slug="main"]')).toBeVisible();
 
@@ -42,7 +42,7 @@ test("creates a project, switches to it, changes a setting and sends a test from
 
   // Open the primary project through the handoff: its header names it and lists every project.
   await Promise.all([
-    page.waitForURL(`${ORIGIN}/admin`),
+    page.waitForURL(`${ORIGIN}/_/admin`),
     page
       .locator('[data-testid="project-row"][data-slug="main"]')
       .getByTestId("project-open")
@@ -53,14 +53,14 @@ test("creates a project, switches to it, changes a setting and sends a test from
   // Switch to the new project: its link goes through the instance host's handoff.
   await page.getByTestId("project-switcher-button").click();
   await Promise.all([
-    page.waitForURL(`${projectOrigin}/admin`),
+    page.waitForURL(`${projectOrigin}/_/admin`),
     page.getByRole("menuitem", { name, exact: true }).click(),
   ]);
   await expect(page.getByTestId("project-name")).toHaveText(name);
 
   // Change one of its settings: the default sender.
   const sender = `News <news@${host}>`;
-  await page.goto(`${projectOrigin}/admin/settings`);
+  await page.goto(`${projectOrigin}/_/admin/settings`);
   await page.locator('[name="app.from_email"]').fill(sender);
   const saved = page.waitForResponse(
     (r) => new URL(r.url()).pathname === "/api/settings" && r.request().method() === "PUT",
@@ -80,7 +80,7 @@ test("creates a project, switches to it, changes a setting and sends a test from
     body: '<p>Hello <a href="{{ unsubscribe_url }}">unsubscribe</a></p>',
     lists: [list.id],
   });
-  await page.goto(`${projectOrigin}/admin/campaigns/${campaign.id}`);
+  await page.goto(`${projectOrigin}/_/admin/campaigns/${campaign.id}`);
   await page
     .locator(".page-header")
     .getByRole("button", { name: "Send test message", exact: true })

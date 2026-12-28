@@ -77,7 +77,7 @@ function payload(
     id: message,
     title: push.from.name || push.from.address,
     body: [push.subject, push.snippet].filter(Boolean).join(" — ").slice(0, 300),
-    url: `/inbox/${slug}/t/${thread}`,
+    url: `/_/inbox/${slug}/t/${thread}`,
     tag: message,
     badge: projects.reduce((n, p) => n + p.unread(0).unread, 0),
   };

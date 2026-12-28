@@ -106,7 +106,7 @@ export async function openLifecycle(
     failures,
     instance,
     call,
-    logs: async () => (await call("GET", "/admin/instance/logs")).text(),
+    logs: async () => (await call("GET", "/_/admin/instance/logs")).text(),
     async close(keep = false) {
       await stop();
       if (!keep) {

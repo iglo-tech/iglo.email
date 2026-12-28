@@ -34,7 +34,7 @@ process.exitCode = await withStack(async ({ origin }) => {
     }
   };
   try {
-    browser("open", `${origin}/admin/login`);
+    browser("open", `${origin}/_/admin/login`);
     browser("fill", "#username", admin.user);
     browser("fill", "#password", admin.password);
     browser("click", "button[type=submit]");
@@ -62,7 +62,7 @@ process.exitCode = await withStack(async ({ origin }) => {
         "({ pwned: window.pwned ?? null, images: document.querySelectorAll('main section img').length })",
       );
 
-    visit("/admin/subscribers", "subscribers");
+    visit("/_/admin/subscribers", "subscribers");
     see("subscribers heading", text(".page-heading"));
     see(
       "rows and pages",
@@ -71,20 +71,20 @@ process.exitCode = await withStack(async ({ origin }) => {
           pages: document.querySelector("nav.pagination").innerText.replace(/\\s+/g, " ") })`,
       ),
     );
-    visit("/admin/subscribers?search=browser@example.test", "subscribers-search");
+    visit("/_/admin/subscribers?search=browser@example.test", "subscribers-search");
     see("hostile row", text("[data-testid=sub-row]"));
     see("nothing ran", safe());
-    visit(`/admin/subscribers?query=${encodeURIComponent("no_column = 1")}`, "subscribers-error");
+    visit(`/_/admin/subscribers?query=${encodeURIComponent("no_column = 1")}`, "subscribers-error");
     see("refused query", text("[data-testid=error]"));
 
-    visit("/admin/subscribers/new", "subscriber-new");
+    visit("/_/admin/subscribers/new", "subscriber-new");
     see(
       "new form",
       value(`[...document.querySelectorAll("section.subscribers legend")].map((l) => l.innerText)`),
     );
-    visit(`/admin/subscribers/${made.sub}`, "subscriber-view");
+    visit(`/_/admin/subscribers/${made.sub}`, "subscriber-view");
     see("overview", text(".activity"));
-    visit(`/admin/subscribers/${made.sub}/edit`, "subscriber-edit");
+    visit(`/_/admin/subscribers/${made.sub}/edit`, "subscriber-edit");
     see(
       "edit form",
       value(
@@ -93,12 +93,12 @@ process.exitCode = await withStack(async ({ origin }) => {
       ),
     );
     see("nothing ran", safe());
-    visit(`/admin/subscribers/${made.sub}/lists`, "subscriber-lists");
+    visit(`/_/admin/subscribers/${made.sub}/lists`, "subscriber-lists");
     see("memberships", text(".subscriptions tbody"));
-    visit(`/admin/subscribers/${made.sub}/bounces`, "subscriber-bounces");
+    visit(`/_/admin/subscribers/${made.sub}/bounces`, "subscriber-bounces");
     see("bounces", text(".bounces tbody"));
 
-    visit("/admin/lists", "lists");
+    visit("/_/admin/lists", "lists");
     see("lists heading", text(".page-heading"));
     see(
       "list rows",
@@ -107,18 +107,18 @@ process.exitCode = await withStack(async ({ origin }) => {
       ),
     );
     see("nothing ran", safe());
-    visit("/admin/lists/new", "list-new");
+    visit("/_/admin/lists/new", "list-new");
     see(
       "new list fields",
       value(`[...document.querySelectorAll("section.lists form [name]")].map((e) => e.name)`),
     );
-    visit(`/admin/lists/${made.list}`, "list-view");
+    visit(`/_/admin/lists/${made.list}`, "list-view");
     see("list overview", text("section.lists"));
     see(
       "analytics link",
       value(`document.querySelector("[data-testid=btn-analytics]").getAttribute("href")`),
     );
-    visit(`/admin/lists/${made.list}/edit`, "list-edit");
+    visit(`/_/admin/lists/${made.list}/edit`, "list-edit");
     see(
       "edit list",
       value(

@@ -1,10 +1,10 @@
-// B192f: `/inbox/` from the instance (docs/design/16-inbox.md, section 8): who gets the app, who is
+// B192f: `/_/inbox/` from the instance (docs/design/16-inbox.md, section 8): who gets the app, who is
 // sent elsewhere, and the compressed files.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { must } from "@/invariant";
 import { takesGzip } from "@/server/assets";
 import { instanceLogin } from "@/test/projects/admin-fixture";
-import { request } from "@/test/projects/fixture";
+import { logIn, request } from "@/test/projects/fixture";
 import { createProject, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { OTHER, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
@@ -25,23 +25,67 @@ const asRecord = (headers: RequestInit["headers"]) =>
   Object.fromEntries(new Headers(headers).entries());
 const where = (response: Response) => [response.status, response.headers.get("location")];
 
-test("with a session every path under /inbox/ is the app's page", async () => {
-  for (const path of ["/inbox/", "/inbox/main/inbox", "/inbox/main/t/unknown?compose=reply"]) {
+test("operator pages and assets are served only below the proxy prefix", async () => {
+  for (const path of [
+    "/admin",
+    "/admin/login",
+    "/admin/instance/login",
+    "/admin/forgot",
+    "/admin/reset",
+    "/admin/static/style.css",
+    "/inbox/",
+    "/inbox/sw.js",
+    "/inbox/manifest.webmanifest",
+  ]) {
+    expect([path, (await visit(path, signedIn())).status]).toEqual([path, 404]);
+  }
+  for (const path of ["/_/admin/login", "/_/admin/instance/login", "/_/admin/forgot"]) {
+    const response = await visit(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    const html = await response.text();
+    expect(html).toContain('href="/_/admin/static/auth/style.css?');
+    expect(html).toContain('action="/_/admin/');
+  }
+  const manifest = await visit("/_/inbox/manifest.webmanifest");
+  expect(await manifest.json()).toMatchObject({
+    scope: "/_/",
+    start_url: "/_/inbox/",
+    id: "/_/inbox/",
+  });
+});
+
+test("one primary admin login opens all three surfaces with app navigation", async () => {
+  const { cookie } = await logIn(f.port, PRIMARY, f.admin);
+  for (const path of ["/_/admin", "/_/admin/instance/projects", "/_/admin/instance/settings"]) {
+    const page = await visit(path, { headers: { cookie } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('href="/_/inbox/"');
+  }
+  expect((await visit("/_/inbox/", { headers: { cookie } })).status).toBe(200);
+});
+
+test("with a session every path under /_/inbox/ is the app's page", async () => {
+  for (const path of [
+    "/_/inbox/",
+    "/_/inbox/main/inbox",
+    "/_/inbox/main/t/unknown?compose=reply",
+  ]) {
     const page = await visit(path, signedIn());
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(page.headers.get("cache-control")).toBe("no-store");
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(page.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(await page.text()).toContain("/inbox/static/main-");
+    expect(await page.text()).toContain("/_/inbox/static/main-");
   }
-  expect(where(await visit("/inbox?x=1", signedIn()))).toEqual([302, "/inbox/?x=1"]);
-  const post = await visit("/inbox/main/inbox", signedIn({ method: "POST" }));
+  expect(where(await visit("/_/inbox?x=1", signedIn()))).toEqual([302, "/_/inbox/?x=1"]);
+  const post = await visit("/_/inbox/main/inbox", signedIn({ method: "POST" }));
   expect([post.status, post.headers.get("allow")]).toEqual([405, "GET, HEAD"]);
 });
 
 test("without a session a page leads to the sign-in, which comes back to it", async () => {
-  const path = "/inbox/main/t/0b0e?compose=reply&q=from%3Aana";
+  const path = "/_/inbox/main/t/0b0e?compose=reply&q=from%3Aana";
   const ended = { headers: { cookie: `instance_session=${"a".repeat(43)}` } };
   for (const init of [{}, ended]) {
     const answer = await visit(path, init);
@@ -49,7 +93,7 @@ test("without a session a page leads to the sign-in, which comes back to it", as
     expect(answer.status).toBe(302);
     expect(answer.headers.get("cache-control")).toBe("no-store");
     const url = new URL(location, "http://instance.example.test");
-    expect(url.pathname).toBe("/admin/instance/login");
+    expect(url.pathname).toBe("/_/admin/instance/login");
     expect(url.searchParams.get("next")).toBe(path);
   }
   const { response } = await instanceLogin(f.port, PRIMARY, f.admin, { next: path });
@@ -57,28 +101,28 @@ test("without a session a page leads to the sign-in, which comes back to it", as
 });
 
 test("the files a browser fetches without cookies need no session", async () => {
-  const page = await (await visit("/inbox/", signedIn())).text();
-  const files = page.match(/\/inbox\/static\/[^"]+/g) ?? [];
+  const page = await (await visit("/_/inbox/", signedIn())).text();
+  const files = page.match(/\/_\/inbox\/static\/[^"]+/g) ?? [];
   expect(files.length).toBeGreaterThan(2);
-  for (const path of ["/inbox/sw.js", "/inbox/manifest.webmanifest", ...files]) {
+  for (const path of ["/_/inbox/sw.js", "/_/inbox/manifest.webmanifest", ...files]) {
     const answer = await visit(path);
     expect([path, answer.status]).toEqual([path, 200]);
     expect(answer.headers.get("x-content-type-options")).toBe("nosniff");
     expect(answer.headers.get("cache-control")).toBe(
-      path.startsWith("/inbox/static/") ? "public, max-age=31536000, immutable" : "no-cache",
+      path.startsWith("/_/inbox/static/") ? "public, max-age=31536000, immutable" : "no-cache",
     );
   }
-  expect((await visit("/inbox/static/none.js")).status).toBe(404);
+  expect((await visit("/_/inbox/static/none.js")).status).toBe(404);
 });
 
 test("the page, the manifest and the worker have no second address", async () => {
   for (const name of ["index.html", "sw.js", "manifest.webmanifest"]) {
     for (const path of [
-      `/inbox/static/${name}`,
-      `/inbox/static/${name.replace(".", "%2E")}`,
-      `/inbox/static//${name}`,
-      `/inbox/static/x/%2e%2e/${name}`,
-      `/inbox/static/..%2f..%2finbox-fixed/static/${name}`,
+      `/_/inbox/static/${name}`,
+      `/_/inbox/static/${name.replace(".", "%2E")}`,
+      `/_/inbox/static//${name}`,
+      `/_/inbox/static/x/%2e%2e/${name}`,
+      `/_/inbox/static/..%2f..%2F_%2Finbox-fixed/static/${name}`,
       `/inbox-fixed/static/${name}`,
     ]) {
       const answer = await visit(path);
@@ -89,44 +133,44 @@ test("the page, the manifest and the worker have no second address", async () =>
 
 test("a project may be called static", async () => {
   await createProject(f, { slug: "static", name: "Static", hostname: "static.example.test" });
-  expect(where(await visit("/inbox", {}, "static.example.test"))).toEqual([
+  expect(where(await visit("/_/inbox", {}, "static.example.test"))).toEqual([
     302,
-    `http://${PRIMARY}/inbox/static/`,
+    `http://${PRIMARY}/_/inbox/static/`,
   ]);
-  const thread = "/inbox/static/t/5eed0000-0000-4000-8000-000000000001";
-  for (const path of ["/inbox/static", "/inbox/static/", "/inbox/static/inbox", thread]) {
+  const thread = "/_/inbox/static/t/5eed0000-0000-4000-8000-000000000001";
+  for (const path of ["/_/inbox/static", "/_/inbox/static/", "/_/inbox/static/inbox", thread]) {
     const page = await visit(path, signedIn());
     expect([path, page.status]).toEqual([path, 200]);
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect((await visit(path)).headers.get("location")).toStartWith("/admin/instance/login?");
+    expect((await visit(path)).headers.get("location")).toStartWith("/_/admin/instance/login?");
   }
 });
 
 test("a project's own host leads to its mail on the instance host", async () => {
-  for (const path of ["/inbox", "/inbox/", "/inbox/main/t/0b0e", "/inbox/sw.js"]) {
+  for (const path of ["/_/inbox", "/_/inbox/", "/_/inbox/main/t/0b0e", "/_/inbox/sw.js"]) {
     expect(where(await visit(path, signedIn(), OTHER))).toEqual([
       302,
-      `http://${PRIMARY}/inbox/other/`,
+      `http://${PRIMARY}/_/inbox/other/`,
     ]);
   }
 });
 
-test("off, nothing under /inbox is there, whoever asks", async () => {
+test("off, nothing under /_/inbox is there, whoever asks", async () => {
   await f.settings({ "inbox.enabled": false });
   for (const host of [PRIMARY, OTHER]) {
-    for (const path of ["/inbox", "/inbox/", "/inbox/main/inbox", "/inbox/sw.js"]) {
+    for (const path of ["/_/inbox", "/_/inbox/", "/_/inbox/main/inbox", "/_/inbox/sw.js"]) {
       expect((await visit(path, signedIn(), host)).status).toBe(404);
       expect((await visit(path, {}, host)).status).toBe(404);
     }
   }
   await f.settings({ "inbox.enabled": true });
-  expect((await visit("/inbox/", signedIn())).status).toBe(200);
+  expect((await visit("/_/inbox/", signedIn())).status).toBe(200);
 });
 
 test("scripts and styles go out compressed to a client that takes gzip", async () => {
-  const page = await (await visit("/inbox/", signedIn())).text();
-  const script = must(/\/inbox\/static\/main-[^"]+\.js/.exec(page)?.[0], "script");
-  for (const path of [script, "/inbox/sw.js", "/admin/static/oat.min.css"]) {
+  const page = await (await visit("/_/inbox/", signedIn())).text();
+  const script = must(/\/_\/inbox\/static\/main-[^"]+\.js/.exec(page)?.[0], "script");
+  for (const path of [script, "/_/inbox/sw.js", "/_/admin/static/oat.min.css"]) {
     const get = (coding: string, method = "GET") =>
       visit(path, { method, headers: { "accept-encoding": coding }, decompress: false });
     const plain = await get("identity");

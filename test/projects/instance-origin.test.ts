@@ -94,17 +94,17 @@ test("the instance login and 2FA pages load no project custom asset; the primary
 
     // The login page: bundled assets only, with the admin pages' policy.
     for (const host of [PRIMARY, UNCLAIMED]) {
-      const login = await request(port, host, "/admin/instance/login");
+      const login = await request(port, host, "/_/admin/instance/login");
       expect(login.status).toBe(200);
       const html = await login.text();
       expect(html).toContain('data-testid="instance-login"');
       const paths = assetPaths(html);
-      expect(paths.filter((path) => !path.startsWith("/admin/instance/"))).toEqual([
-        expect.stringMatching(/^\/public\/static\/style\.css\?v=[a-f0-9]{10}$/),
-        expect.stringMatching(/^\/public\/static\/favicon\.png\?v=[a-f0-9]{10}$/),
+      expect(paths.filter((path) => !path.startsWith("/_/admin/instance/"))).toEqual([
+        expect.stringMatching(/^\/_\/admin\/static\/auth\/style\.css\?v=[a-f0-9]{10}$/),
+        expect.stringMatching(/^\/_\/admin\/static\/auth\/favicon\.png\?v=[a-f0-9]{10}$/),
       ]);
       expect(html).not.toContain("/public/custom.");
-      expect(html).not.toContain("/admin/custom.");
+      expect(html).not.toContain("/_/admin/custom.");
       expect(login.headers.get("content-security-policy")).toContain("script-src 'self'");
       // D201: an authentication page is never framed.
       expect(login.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
@@ -130,15 +130,17 @@ test("the instance login and 2FA pages load no project custom asset; the primary
     );
     expect(enabled.status).toBe(200);
     const challenged = await instanceLogin(port, PRIMARY, admin);
-    expect(challenged.response.headers.get("location")).toStartWith("/admin/instance/login/twofa?");
+    expect(challenged.response.headers.get("location")).toStartWith(
+      "/_/admin/instance/login/twofa?",
+    );
     expect(challenged.body).toContain('name="totp_code"');
     expect(challenged.body).not.toContain("/public/custom.");
-    expect(challenged.body).not.toContain("/admin/custom.");
+    expect(challenged.body).not.toContain("/_/admin/custom.");
     expect(
-      assetPaths(challenged.body).filter((path) => !path.startsWith("/admin/instance/")),
+      assetPaths(challenged.body).filter((path) => !path.startsWith("/_/admin/instance/")),
     ).toEqual([
-      expect.stringMatching(/^\/public\/static\/style\.css\?v=/),
-      expect.stringMatching(/^\/public\/static\/favicon\.png\?v=/),
+      expect.stringMatching(/^\/_\/admin\/static\/auth\/style\.css\?v=/),
+      expect.stringMatching(/^\/_\/admin\/static\/auth\/favicon\.png\?v=/),
     ]);
 
     // Where the instance routes answer, the primary's custom JS is an empty script, for GET and
@@ -168,7 +170,7 @@ test("the instance login and 2FA pages load no project custom asset; the primary
     // The primary's extra hostname is its own origin, with no instance route and no instance
     // cookie: the script is served there, as on any project's host.
     expect(await (await request(port, EXTRA, "/public/custom.js")).text()).toBe(PRIMARY_SCRIPT);
-    expect((await request(port, EXTRA, "/admin/instance/login")).status).not.toBe(200);
+    expect((await request(port, EXTRA, "/_/admin/instance/login")).status).not.toBe(200);
     expect(await (await request(port, B, "/public/custom.js")).text()).toBe(B_SCRIPT);
   } finally {
     await server.stop();
@@ -183,10 +185,10 @@ test("without a primary project the instance login's stylesheet and favicon answ
   const { port } = server;
   try {
     for (const host of [PRIMARY, UNCLAIMED]) {
-      const login = await request(port, host, "/admin/instance/login");
+      const login = await request(port, host, "/_/admin/instance/login");
       expect(login.status).toBe(200);
       const paths = assetPaths(await login.text()).filter(
-        (path) => !path.startsWith("/admin/instance/"),
+        (path) => !path.startsWith("/_/admin/instance/"),
       );
       expect(paths).toHaveLength(2);
       for (const path of paths) {
@@ -333,7 +335,7 @@ test("public custom JS stored before the upgrade is empty on every host until th
     expect(await readJson(await appearance("b"))).toEqual({
       data: { custom_css: "p{}", custom_js: B_SCRIPT, custom_js_held: true },
     });
-    const page = await instanceCall(port, PRIMARY, instance, "GET", "/admin/instance/projects");
+    const page = await instanceCall(port, PRIMARY, instance, "GET", "/_/admin/instance/projects");
     expect(await page.text()).toContain('data-testid="project-custom-js-held"');
 
     // Saving the same script releases it; saving only the CSS does not.
@@ -369,21 +371,21 @@ test("public custom JS stored before the upgrade is empty on every host until th
 
 /** A project's sign-in as a browser posts it, with TOTP on: the 2FA page it redirects to. */
 async function projectChallenge(port: number, host: string, credentials: Credentials) {
-  const page = await request(port, host, "/admin/login");
+  const page = await request(port, host, "/_/admin/login");
   const nonceCookie = page.headers.getSetCookie()[0]?.split(";")[0] ?? "";
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-  const response = await request(port, host, "/admin/login", {
+  const response = await request(port, host, "/_/admin/login", {
     method: "POST",
     headers: { cookie: nonceCookie, "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       nonce,
       username: credentials.user,
       password: credentials.password,
-      next: "/admin",
+      next: "/_/admin",
     }).toString(),
   });
   const location = response.headers.get("location") ?? "";
-  expect(location).toStartWith("/admin/login/twofa?");
+  expect(location).toStartWith("/_/admin/login/twofa?");
   return request(port, host, location);
 }
 
@@ -423,9 +425,9 @@ test("every project authentication page loads no custom asset or project image o
 
     for (const host of [PRIMARY, EXTRA, B]) {
       const pages: Array<[string, Response]> = [
-        ["login", await request(port, host, "/admin/login")],
-        ["forgot", await request(port, host, "/admin/forgot")],
-        ["reset", await request(port, host, "/admin/reset?token=nope&email=a%40example.test")],
+        ["login", await request(port, host, "/_/admin/login")],
+        ["forgot", await request(port, host, "/_/admin/forgot")],
+        ["reset", await request(port, host, "/_/admin/reset?token=nope&email=a%40example.test")],
         ["twofa", await projectChallenge(port, host, admin)],
       ];
       for (const [name, page] of pages) {
@@ -436,7 +438,7 @@ test("every project authentication page loads no custom asset or project image o
         expect(html.includes("<form"), label).toBe(name !== "reset");
         expect(html.includes("/public/custom."), label).toBe(false);
         expect(html.includes("favicon.example.test"), label).toBe(false);
-        expect(html, label).toMatch(/\/public\/static\/favicon\.png\?v=[a-f0-9]{10}/);
+        expect(html, label).toMatch(/\/_\/admin\/static\/auth\/favicon\.png\?v=[a-f0-9]{10}/);
         const policy = page.headers.get("content-security-policy") ?? "";
         expect(policy, label).toContain("frame-ancestors 'none'");
         expect(policy.includes("favicon.example.test"), label).toBe(false);
@@ -562,7 +564,9 @@ test("the admin's copy changes its password, email and TOTP from a project sessi
     expect(enabled.status).toBe(200);
     // Written through: the instance sign-in now asks for the code.
     const challenged = await instanceLogin(port, PRIMARY, renewed);
-    expect(challenged.response.headers.get("location")).toStartWith("/admin/instance/login/twofa?");
+    expect(challenged.response.headers.get("location")).toStartWith(
+      "/_/admin/instance/login/twofa?",
+    );
 
     // Another user's own profile is unchanged: no current password asked.
     const created = await request(port, B, "/api/users", {

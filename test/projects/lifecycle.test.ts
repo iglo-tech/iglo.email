@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { handoff, instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
 import type { InstanceSession } from "@/test/projects/admin-fixture";
 import {
+  projectOnly,
   adminCredentials,
   createApiUser,
   logIn,
@@ -224,7 +225,7 @@ test("a project created while running is served at once and sends a test from it
 });
 
 test("the Projects page lists every project and the switcher opens each through the handoff", async () => {
-  const page = await request(port, PRIMARY, "/admin/instance/projects", {
+  const page = await request(port, PRIMARY, "/_/admin/instance/projects", {
     headers: { cookie: operator.cookie },
   });
   expect(page.status).toBe(200);
@@ -232,27 +233,27 @@ test("the Projects page lists every project and the switcher opens each through 
   expect(html).toContain('data-slug="main"');
   expect(html).toContain('data-slug="news"');
   expect(html).toContain("news.example.test");
-  expect(html).toContain('href="/admin/instance/open/news?next=%2Fadmin"');
+  expect(html).toContain('href="/_/admin/instance/open/news?next=%2F_%2Fadmin"');
   // Without the instance session the page goes to the login.
-  const anonymous = await request(port, PRIMARY, "/admin/instance/projects");
+  const anonymous = await request(port, PRIMARY, "/_/admin/instance/projects");
   expect(anonymous.status).toBe(307);
-  // `/admin/instance` is the Projects page.
-  const root = await request(port, PRIMARY, "/admin/instance", {
+  // `/_/admin/instance` is the Projects page.
+  const root = await request(port, PRIMARY, "/_/admin/instance", {
     headers: { cookie: operator.cookie },
   });
-  expect(root.headers.get("location")).toBe("/admin/instance/projects");
+  expect(root.headers.get("location")).toBe("/_/admin/instance/projects");
 
   // A project page names its project and lists every project, each through the handoff.
   const { project } = await handoff(port, PRIMARY, operator, "news");
-  const dashboard = await request(port, "news.example.test", "/admin", {
+  const dashboard = await request(port, "news.example.test", "/_/admin", {
     headers: { cookie: project!.cookie },
   });
   expect(dashboard.status).toBe(200);
   const shell = await dashboard.text();
   expect(shell).toContain('data-testid="project-switcher"');
   expect(shell).toMatch(/data-testid="project-name">News</);
-  expect(shell).toContain('href="http://127.0.0.1/admin/instance/open/main?next=%2Fadmin"');
-  expect(shell).toContain('href="http://127.0.0.1/admin/instance/open/news?next=%2Fadmin"');
+  expect(shell).toContain('href="http://127.0.0.1/_/admin/instance/open/main?next=%2F_%2Fadmin"');
+  expect(shell).toContain('href="http://127.0.0.1/_/admin/instance/open/news?next=%2F_%2Fadmin"');
   // Another user of the project sees no switcher: only the admin is in every project.
   const key = await createApiUser(port, PRIMARY, await logIn(port, PRIMARY, admin), "switcher-key");
   const users = await request(port, PRIMARY, "/api/users", { headers: { authorization: key } });
@@ -272,8 +273,19 @@ test("the Projects page lists every project and the switcher opens each through 
     }),
   });
   expect(other.status).toBe(200);
-  const editor = await logIn(port, PRIMARY, { user: "editor", password: "editor-password-1" });
-  const editorPage = await request(port, PRIMARY, "/admin", { headers: { cookie: editor.cookie } });
+  const editorCredentials = { user: "editor", password: "editor-password-1" };
+  const editor = await logIn(port, PRIMARY, editorCredentials);
+  expect(editor.cookie).not.toContain("instance_session=");
+  const prior = await logIn(port, PRIMARY, admin);
+  const account = () =>
+    request(port, PRIMARY, "/api/instance/account", { headers: { cookie: prior.cookie } });
+  expect((await account()).status).toBe(200);
+  const switched = await logIn(port, PRIMARY, editorCredentials, undefined, prior);
+  expect(switched.cookie.split("; ")).toContain("instance_session=");
+  expect((await account()).status).toBe(401);
+  const editorPage = await request(port, PRIMARY, "/_/admin", {
+    headers: { cookie: editor.cookie },
+  });
   expect(await editorPage.text()).not.toContain('data-testid="project-switcher"');
 });
 
@@ -466,8 +478,8 @@ test("instance project routes refuse API credentials, need the CSRF token and ar
     ["POST", "/api/instance/projects"],
     ["PUT", "/api/instance/projects/news"],
     ["DELETE", "/api/instance/projects/news"],
-    ["GET", "/admin/instance/projects"],
-    ["GET", "/admin/instance/logs"],
+    ["GET", "/_/admin/instance/projects"],
+    ["GET", "/_/admin/instance/logs"],
   ] as const) {
     const response = await request(port, PRIMARY, path, {
       method,
@@ -491,7 +503,7 @@ test("instance project routes refuse API credentials, need the CSRF token and ar
   // A project session is no instance session.
   const project = await logIn(port, PRIMARY, admin);
   const withProject = await request(port, PRIMARY, "/api/instance/projects", {
-    headers: sessionHeaders(project),
+    headers: sessionHeaders(projectOnly(project)),
   });
   expect(withProject.status).toBe(401);
   // On a project's own host these paths are that project's.
@@ -575,7 +587,7 @@ test("delete needs the typed slug, drains, keeps a final snapshot and frees the 
 });
 
 test("the Logs page shows the instance's lines and every project's, labelled", async () => {
-  const page = await request(port, PRIMARY, "/admin/instance/logs", {
+  const page = await request(port, PRIMARY, "/_/admin/instance/logs", {
     headers: { cookie: operator.cookie },
   });
   expect(page.status).toBe(200);
@@ -596,13 +608,13 @@ test("a leftover directory is reported and never served; deleting the primary le
   const again = await startInstance(prepared.executable, own, admin);
   try {
     const session = (await instanceLogin(again.port, PRIMARY, admin)).session!;
-    const page = await request(again.port, PRIMARY, "/admin/instance/projects", {
+    const page = await request(again.port, PRIMARY, "/_/admin/instance/projects", {
       headers: { cookie: session.cookie },
     });
     const html = await page.text();
     expect(html).toContain('data-testid="project-leftovers"');
     expect(html).toContain("projects/stray");
-    const logs = await request(again.port, PRIMARY, "/admin/instance/logs", {
+    const logs = await request(again.port, PRIMARY, "/_/admin/instance/logs", {
       headers: { cookie: session.cookie },
     });
     const logsHtml = await logs.text();

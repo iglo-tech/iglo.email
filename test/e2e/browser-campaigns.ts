@@ -42,7 +42,7 @@ process.exitCode = await withStack(async ({ origin }) => {
     }
   };
   try {
-    browser("open", `${origin}/admin/login`);
+    browser("open", `${origin}/_/admin/login`);
     browser("fill", "#username", admin.user);
     browser("fill", "#password", admin.password);
     browser("click", "button[type=submit]");
@@ -74,7 +74,7 @@ process.exitCode = await withStack(async ({ origin }) => {
       value(`({ pwned: window.pwned ?? null, parent: window.parent === window,
         images: document.querySelectorAll("section img").length })`);
 
-    visit("/admin/templates", "templates");
+    visit("/_/admin/templates", "templates");
     see("templates heading", text(".page-title"));
     see(
       "template rows",
@@ -90,17 +90,17 @@ process.exitCode = await withStack(async ({ origin }) => {
     );
     see("nothing ran", safe());
 
-    visit("/admin/templates/new", "template-new");
+    visit("/_/admin/templates/new", "template-new");
     see(
       "new template fields",
       value(`[...document.querySelectorAll("section.templates form [name]")].map((e) => e.name)`),
     );
-    visit(`/admin/templates/${made.template}`, "template-edit");
+    visit(`/_/admin/templates/${made.template}`, "template-edit");
     see("template heading", text("h1.page-title"));
     see("template body", text(".cm-content"));
     see("nothing ran", safe());
 
-    visit("/admin/campaigns", "campaigns");
+    visit("/_/admin/campaigns", "campaigns");
     see("campaigns heading", text(".page-title"));
     see(
       "campaign rows",
@@ -109,10 +109,10 @@ process.exitCode = await withStack(async ({ origin }) => {
       ),
     );
     see("nothing ran", safe());
-    visit(`/admin/campaigns?status=draft&tag=news`, "campaigns-filtered");
+    visit(`/_/admin/campaigns?status=draft&tag=news`, "campaigns-filtered");
     see("filtered", text(".page-title"));
 
-    visit(`/admin/campaigns/new?list_id=${made.list}`, "campaign-new");
+    visit(`/_/admin/campaigns/new?list_id=${made.list}`, "campaign-new");
     see(
       "new campaign",
       value(`({ from: document.querySelector("input[name=from_email]").value,
@@ -120,7 +120,7 @@ process.exitCode = await withStack(async ({ origin }) => {
         tabs: [...document.querySelectorAll("[role=tab]")].map((t) => t.innerText.trim()) })`),
     );
 
-    visit(`/admin/campaigns/${made.scripted}`, "campaign");
+    visit(`/_/admin/campaigns/${made.scripted}`, "campaign");
     see("campaign heading", text("h1.page-title"));
     see("status", text("header .badge"));
     browser("eval", `document.querySelector("#content").click()`);
@@ -128,7 +128,7 @@ process.exitCode = await withStack(async ({ origin }) => {
     shot("campaign-html");
     see("html editor", text(".cm-content"));
 
-    visit(`/admin/campaigns/${made.rich}#tab=content`, "campaign-richtext");
+    visit(`/_/admin/campaigns/${made.rich}#tab=content`, "campaign-richtext");
     see("rich text", text("richtext-editor [contenteditable]"));
     for (const name of ["attribs", "attachments", "archive"]) {
       browser("eval", `document.querySelector("#${name}").click()`);

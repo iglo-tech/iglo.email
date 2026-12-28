@@ -224,7 +224,7 @@ export const importView: AdminView = ({ context, can }) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.subscribers")}
-          href={can("subscribers:get", "subscribers:get_all") ? "/admin/subscribers" : null}
+          href={can("subscribers:get", "subscribers:get_all") ? "/_/admin/subscribers" : null}
           current={t.T("import.title")}
         />
         <section class="import" x-data="importView">

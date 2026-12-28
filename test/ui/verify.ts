@@ -83,14 +83,14 @@ try {
   assert.equal((await get("/invalid-navigation")).status, 400);
   assert.equal((await get("/invalid-config")).status, 400);
   for (const [path, contentType] of [
-    ["/admin/static/oat.min.css", "text/css; charset=utf-8"],
-    ["/admin/static/style.css", "text/css; charset=utf-8"],
-    ["/admin/static/js/main.js", "text/javascript; charset=utf-8"],
-    ["/admin/static/js/code-editor.js", "text/javascript; charset=utf-8"],
-    ["/admin/static/js/richtext-editor.js", "text/javascript; charset=utf-8"],
-    ["/admin/static/js/views/dashboard.js", "text/javascript; charset=utf-8"],
-    ["/admin/static/fonts/Geist-Variable.woff2", "font/woff2"],
-    ["/admin/static/logo.svg", "image/svg+xml"],
+    ["/_/admin/static/oat.min.css", "text/css; charset=utf-8"],
+    ["/_/admin/static/style.css", "text/css; charset=utf-8"],
+    ["/_/admin/static/js/main.js", "text/javascript; charset=utf-8"],
+    ["/_/admin/static/js/code-editor.js", "text/javascript; charset=utf-8"],
+    ["/_/admin/static/js/richtext-editor.js", "text/javascript; charset=utf-8"],
+    ["/_/admin/static/js/views/dashboard.js", "text/javascript; charset=utf-8"],
+    ["/_/admin/static/fonts/Geist-Variable.woff2", "font/woff2"],
+    ["/_/admin/static/logo.svg", "image/svg+xml"],
   ] as const) {
     const response = await get(path);
     assert.equal(response.status, 200, path);
@@ -118,8 +118,8 @@ try {
     }
   }
   for (const [path, contentType, magic] of [
-    ["/admin/static/fonts/Geist-Variable.woff2", "font/woff2", [0x77, 0x4f, 0x46, 0x32]],
-    ["/admin/static/favicon.png", "image/png", [0x89, 0x50, 0x4e, 0x47]],
+    ["/_/admin/static/fonts/Geist-Variable.woff2", "font/woff2", [0x77, 0x4f, 0x46, 0x32]],
+    ["/_/admin/static/favicon.png", "image/png", [0x89, 0x50, 0x4e, 0x47]],
   ] as const) {
     const response = await fetch(`${origin}${path}`, {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(TEST_TIMEOUT_MS)]),
@@ -128,8 +128,8 @@ try {
     assert.equal(response.headers.get("content-type"), contentType);
     assert.deepEqual([...new Uint8Array(await response.arrayBuffer()).slice(0, 4)], [...magic]);
   }
-  assert.equal((await get("/admin/static/no-such-file.css")).status, 404);
-  assert.equal((await get("/admin/static/%2e%2e/style.css")).status, 404);
+  assert.equal((await get("/_/admin/static/no-such-file.css")).status, 404);
+  assert.equal((await get("/_/admin/static/%2e%2e/style.css")).status, 404);
   await withProduction(productionPath, controller.signal, async (production) => {
     const traversal = await runContract(
       {
@@ -153,7 +153,7 @@ try {
       ["go-1.27.2-BSD.txt", "Redistribution and use in source and binary forms"],
       ["unicode-17.0.0-3.0.txt", "UNICODE LICENSE V3"],
     ]) {
-      const url = `${production}/admin/static/licenses/${file}`;
+      const url = `${production}/_/admin/static/licenses/${file}`;
       const get = await fetch(url, { signal: controller.signal });
       const body = await get.text();
       assert.equal(get.status, 200);

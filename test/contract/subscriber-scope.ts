@@ -30,6 +30,7 @@ export async function runSubscriberScope(target: {
   credentials: Credentials;
   restart?: () => Promise<void>;
 }) {
+  const loginPath = target.mode === "reference" ? "/admin/login" : "/_/admin/login";
   const suffix = crypto.randomUUID();
   const basic = `Basic ${btoa(`${target.credentials.user}:${target.credentials.token}`)}`;
   const resources: Array<{ kind: string; id: number }> = [];
@@ -235,7 +236,7 @@ export async function runSubscriberScope(target: {
       user_role_id: role.id,
       list_role_id: listRole.id,
     });
-    const page = await fetch(`${target.baseUrl}/admin/login`),
+    const page = await fetch(`${target.baseUrl}${loginPath}`),
       html = await page.text();
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(html)?.[1];
     const nonceCookie = page.headers
@@ -243,7 +244,7 @@ export async function runSubscriberScope(target: {
       .find((v) => v.startsWith("nonce="))
       ?.split(";", 1)[0];
     check(nonce && nonceCookie, "subscriber-scope-login-form");
-    const login = await fetch(`${target.baseUrl}/admin/login`, {
+    const login = await fetch(`${target.baseUrl}${loginPath}`, {
       method: "POST",
       redirect: "manual",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: nonceCookie },

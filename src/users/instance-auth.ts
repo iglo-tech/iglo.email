@@ -10,6 +10,7 @@ import { HttpError } from "@/server/response";
 import type { AdminAccountStore, AdminCredentials } from "@/users/account";
 import { cookie, defaultAuthPolicy, equal, PasswordWork } from "@/users/auth";
 import type { AuthPolicy } from "@/users/auth";
+import type { UserRow } from "@/users/models";
 import { hashPassword, verifyLogin } from "@/users/password";
 import { newSecret, verifyTOTP } from "@/users/totp";
 
@@ -213,6 +214,29 @@ export async function createInstanceAuth(options: InstanceAuthOptions) {
     /** `device`: the uuid of the push device that signs out, removed with the session. */
     endSession(id: string, device: string): void {
       account.endSession(id, device);
+    },
+    replaceSession(request: Request): void {
+      const prior = this.session(request);
+      if (prior) {
+        this.endSession(prior.id, "");
+      }
+    },
+    projectCookies(request: Request, login: UserRow | null): Array<string> {
+      const present = cookie(request, INSTANCE_SESSION);
+      this.replaceSession(request);
+      // A failed sync can leave a stale copy until restart. Only the current account may sign in.
+      const current = account.get();
+      if (
+        current &&
+        login?.admin_copy === 1n &&
+        login.username === current.username &&
+        login.password === current.password &&
+        login.twofa_type === current.twofaType &&
+        login.twofa_key === current.twofaKey
+      ) {
+        return this.sessionCookies(newSession());
+      }
+      return present ? this.clearCookies() : [];
     },
     username: (): string | null => account.get()?.username ?? null,
     twofa: (): "none" | "totp" => account.get()?.twofaType ?? "none",

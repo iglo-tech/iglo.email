@@ -93,14 +93,14 @@ async function until(condition: () => boolean, what: string, progress: () => str
   });
 }
 async function logIn(username: string, password: string) {
-  const page = await fetch(`${server!.origin}/admin/login`);
+  const page = await fetch(`${server!.origin}/_/admin/login`);
   const cookie = page.headers.getSetCookie()[0]!.split(";")[0]!;
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())![1]!;
-  return fetch(`${server!.origin}/admin/login`, {
+  return fetch(`${server!.origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ nonce, username, password, next: "/admin" }).toString(),
+    body: new URLSearchParams({ nonce, username, password, next: "/_/admin" }).toString(),
   });
 }
 async function resetPassword(stdin: string, ...args: Array<string>) {
@@ -341,7 +341,7 @@ test("a locked-out operator resets a password on a stopped, held install", async
     .map((value) => value.split(";")[0])
     .join("; ");
   const signedIn = () =>
-    fetch(`${server!.origin}/admin`, { headers: { cookie: cookies }, redirect: "manual" });
+    fetch(`${server!.origin}/_/admin`, { headers: { cookie: cookies }, redirect: "manual" });
   expect((await signedIn()).status).toBe(200);
   const output = join(base, "backup");
   await backupTo(output);
@@ -387,10 +387,10 @@ test("a locked-out operator resets a password on a stopped, held install", async
   expect((await logIn(admin.user, admin.password)).status).toBe(200);
   const entered = await logIn(admin.user, fresh);
   expect(entered.status).toBe(302);
-  expect(entered.headers.get("location")).toBe("/admin");
+  expect(entered.headers.get("location")).toBe("/_/admin");
   const challenged = await logIn("second-admin", fresh);
   expect(challenged.status).toBe(302);
-  expect(challenged.headers.get("location")).toStartWith("/admin/login/twofa?");
+  expect(challenged.headers.get("location")).toStartWith("/_/admin/login/twofa?");
   expect(challenged.headers.getSetCookie().join()).not.toContain("session=");
   expect(sink!.messages).toEqual([]);
 });
@@ -530,7 +530,7 @@ test("while held every path is stopped, what was queued stays, and a refusal sti
       json({ sequence_id: sequence.id, subscriber_id: reader.id, test: true }),
     ),
   );
-  const forgot = await fetch(`${server!.origin}/admin/forgot`, {
+  const forgot = await fetch(`${server!.origin}/_/admin/forgot`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: "email=admin%40example.test",
@@ -602,7 +602,7 @@ test("while held every path is stopped, what was queued stays, and a refusal sti
   expect(await health.json()).toEqual({ data: true });
   const since = health.headers.get(HOLD_HEADER);
   expect(since).not.toBeNull();
-  const login = await held("/admin");
+  const login = await held("/_/admin");
   expect(await login.text()).toContain("restore-hold");
 
   // Nothing was marked failed.

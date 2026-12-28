@@ -64,7 +64,7 @@ test("the send log lists each send by its subject and sequence step, and filters
     .poll(async () => (await api(page, "/api/sends?status=sent&per_page=100")).body.data.total)
     .toBeGreaterThan(0);
 
-  await page.goto("/admin/sends");
+  await page.goto("/_/admin/sends");
   const row = page.getByTestId("send-row").filter({ hasText: email });
   await expect(row).toContainText(subject);
   await expect(row).toContainText(`${sequence.name}, step 1`);
@@ -104,7 +104,7 @@ test("a list-scoped reader's send log lists the sends to its lists and no others
   await logout(page);
 
   await signIn(page, reader.username, PASSWORD);
-  await page.goto("/admin/sends");
+  await page.goto("/_/admin/sends");
   const rows = page.getByTestId("send-row");
   await expect(rows.filter({ hasText: inMine })).toHaveCount(1);
   await expect(rows.filter({ hasText: inTheirs })).toHaveCount(0);
@@ -118,19 +118,19 @@ test("a subscriber's counts name what they count, and the sends tab names each m
   const email = `${unique("op")}@example.com`;
   const { sequence, subscriber, subject } = await started(page, list, email);
 
-  await page.goto(`/admin/subscribers/${subscriber}`);
+  await page.goto(`/_/admin/subscribers/${subscriber}`);
   await expect(page.getByTestId("stat-campaigns")).toBeVisible();
   await expect(page.getByTestId("stat-sends")).toHaveText("1");
   await expect(page.getByText("Campaigns viewed")).toBeVisible();
 
-  await page.goto(`/admin/subscribers/${subscriber}/sends`);
+  await page.goto(`/_/admin/subscribers/${subscriber}/sends`);
   const row = page.getByTestId("send-row");
   await expect(row).toContainText(subject);
   await expect(row).toContainText(`${sequence.name}, step 1`);
   await expect(row).toContainText(email);
   await expect(page.getByTestId("link-all-sends")).toHaveAttribute(
     "href",
-    `/admin/sends?subscriber_id=${subscriber}`,
+    `/_/admin/sends?subscriber_id=${subscriber}`,
   );
 });
 
@@ -149,9 +149,9 @@ test("an exact external ID finds its subscriber on the list, and a fragment find
   });
   expect(made.status).toBe(200);
 
-  await page.goto(`/admin/subscribers?search=${externalId}`);
+  await page.goto(`/_/admin/subscribers?search=${externalId}`);
   await expect(page.getByText(email)).toBeVisible();
-  await page.goto(`/admin/subscribers?search=${externalId.slice(0, -2)}`);
+  await page.goto(`/_/admin/subscribers?search=${externalId.slice(0, -2)}`);
   await expect(page.getByText(email)).toHaveCount(0);
 });
 
@@ -170,7 +170,7 @@ test("a refused sequence start is named by its sequence and its reason on the ev
   });
   expect(refused.status).toBe(200);
 
-  await page.goto(`/admin/subscribers/${subscriber}/events`);
+  await page.goto(`/_/admin/subscribers/${subscriber}/events`);
   const note = page.getByTestId("event-skipped").first();
   await expect(note).toContainText(sequence.name);
   await expect(note).toContainText("blocklisted");
@@ -208,12 +208,12 @@ test("an enrollment that an event exited names that event, on its timeline and t
   });
   expect(ended.status).toBe(200);
 
-  await page.goto(`/admin/sequences/enrollments/${enrollment}`);
+  await page.goto(`/_/admin/sequences/enrollments/${enrollment}`);
   await expect(page.getByTestId("timeline")).toContainText(`Event ${stop}`);
-  await page.goto(`/admin/subscribers/${subscriber}/enrollments`);
+  await page.goto(`/_/admin/subscribers/${subscriber}/enrollments`);
   await expect(page.getByTestId("enrollment-row").first()).toContainText(`Event ${stop} at`);
   // The events tab names the sequence each event started and exited.
-  await page.goto(`/admin/subscribers/${subscriber}/events`);
+  await page.goto(`/_/admin/subscribers/${subscriber}/events`);
   await expect(page.getByTestId("event-started").first()).toContainText(made.body.data.name);
   await expect(page.getByTestId("event-exited").first()).toContainText(made.body.data.name);
   // Each sequence is a link to it, styled as one, on its own line.
@@ -221,7 +221,7 @@ test("an enrollment that an event exited names that event, on its timeline and t
     .getByTestId("event-exited")
     .first()
     .getByRole("link", { name: made.body.data.name });
-  await expect(exitedLink).toHaveAttribute("href", `/admin/sequences/${made.body.data.id}`);
+  await expect(exitedLink).toHaveAttribute("href", `/_/admin/sequences/${made.body.data.id}`);
   // A link takes the primary colour; an unstyled one would read in its line's muted text colour.
   const [linkColor, lineColor] = await exitedLink.evaluate((a) => [
     getComputedStyle(a).color,
@@ -249,7 +249,7 @@ test("a wiped sequence send keeps its sequence and step, and its template's name
     .not.toBeNull();
   expect((await api(page, `/api/subscribers/${subscriber}`, "DELETE")).status).toBe(200);
 
-  await page.goto("/admin/sends");
+  await page.goto("/_/admin/sends");
   const wiped = page.locator(`[data-testid="send-row"][data-id="${sendID}"]`);
   await expect(wiped).toContainText("Removed (data wiped)");
   await expect(wiped).toContainText(`${sequence.name}, step 1`);
@@ -296,10 +296,10 @@ test("an enrollment a step condition ended names the condition, on its timeline 
     .poll(async () => (await api(page, `/api/enrollments/${enrollment}`)).body.data.status)
     .toBe("exited");
 
-  await page.goto(`/admin/sequences/enrollments/${enrollment}`);
+  await page.goto(`/_/admin/sequences/enrollments/${enrollment}`);
   await expect(page.getByTestId("timeline")).toContainText("Step condition not met: ");
   await expect(page.getByTestId("timeline")).toContainText('"value":"subscription"');
-  await page.goto(`/admin/subscribers/${subscriber}/enrollments`);
+  await page.goto(`/_/admin/subscribers/${subscriber}/enrollments`);
   await expect(page.getByTestId("enrollment-row").first()).toContainText(
     'Step condition not met: {"attr":"plan","op":"eq","value":"subscription"}',
   );
@@ -339,7 +339,7 @@ test("a cap-held wait names the cap and when it frees the step, on the subscribe
     })
     .toBe(true);
 
-  await page.goto(`/admin/subscribers/${subscriber}/enrollments`);
+  await page.goto(`/_/admin/subscribers/${subscriber}/enrollments`);
   await expect(page.getByTestId("enrollment-held").first()).toContainText(
     "Held by frequency cap until ",
   );
@@ -377,13 +377,13 @@ test("a sent send past the thirty-day retention says its subject is no longer ke
     db.close();
   }
 
-  await page.goto("/admin/sends");
+  await page.goto("/_/admin/sends");
   const row = page.locator(`[data-testid="send-row"][data-id="${sendID}"]`);
   await expect(row).toContainText("Subject no longer kept (30-day retention)");
   await expect(row).not.toContainText(subject);
   await expect(row).toContainText(email);
   await expect(row.locator('td[data-label="Sent"]')).not.toHaveText("—");
-  await page.goto(`/admin/subscribers/${subscriber}/sends`);
+  await page.goto(`/_/admin/subscribers/${subscriber}/sends`);
   await expect(page.getByTestId("send-row").first()).toContainText(
     "Subject no longer kept (30-day retention)",
   );
@@ -426,7 +426,7 @@ test("a send with no subject says why: a refused one was never prepared, a wiped
   const wipedID = wipedSubscriber.body.data.id;
   expect((await api(page, `/api/subscribers/${wipedID}`, "DELETE")).status).toBe(200);
 
-  await page.goto("/admin/sends");
+  await page.goto("/_/admin/sends");
   const refusedRow = refused.body.data.sends[0].id;
   const skipped = page.locator(`[data-testid="send-row"][data-id="${refusedRow}"]`);
   await expect(skipped).toContainText("Not sent: blocklisted");
@@ -441,7 +441,7 @@ test("a send with no subject says why: a refused one was never prepared, a wiped
   await expect(wiped).toContainText(tx.name);
 
   // The subscriber's own sends tab shows the same dash for a send that never went out (B127 r2).
-  await page.goto(`/admin/subscribers/${id}/sends`);
+  await page.goto(`/_/admin/subscribers/${id}/sends`);
   await expect(page.getByTestId("send-row").first().locator('td[data-label="Sent"]')).toHaveText(
     "—",
   );
@@ -471,7 +471,7 @@ test.describe("on a phone", () => {
       name: event,
     });
     expect(began.status).toBe(200);
-    await page.goto(`/admin/subscribers/${began.body.data.subscriber_id}/enrollments`);
+    await page.goto(`/_/admin/subscribers/${began.body.data.subscriber_id}/enrollments`);
     const sequence = page.getByTestId("enrollment-row").first().locator("td").nth(1);
     await expect(sequence).toContainText("for everyone who joins");
     const lines = await sequence.evaluate((cell) => {
@@ -499,7 +499,7 @@ test.describe("on a phone", () => {
     const list = await audience(page);
     const email = `${unique("op")}@example.com`;
     const { sequence } = await started(page, list, email);
-    await page.goto("/admin/sends");
+    await page.goto("/_/admin/sends");
     const row = page.getByTestId("send-row").filter({ hasText: email });
     await expect(row).toHaveCount(1);
     const cell = row.locator("td").filter({ hasText: `${sequence.name}, step 1` });
@@ -513,7 +513,7 @@ test.describe("on a phone", () => {
     await signIn(page);
     const list = await audience(page);
     const { subscriber } = await started(page, list, `${unique("op")}@example.com`);
-    await page.goto(`/admin/subscribers/${subscriber}/events`);
+    await page.goto(`/_/admin/subscribers/${subscriber}/events`);
     await expect(page.getByTestId("event-row").first()).toBeVisible();
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

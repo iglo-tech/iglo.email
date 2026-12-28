@@ -61,8 +61,8 @@ test("off, every inbox route is unknown to credentials that worked; on, all is b
     ["GET", "/api/instance/inbox/waiting"],
     ["GET", "/api/instance/push/key"],
     ["GET", "/api/instance/push/subscriptions"],
-    ["GET", "/inbox"],
-    ["GET", "/inbox/main"],
+    ["GET", "/_/inbox"],
+    ["GET", "/_/inbox/main"],
     ["POST", "/webhooks/service/ses/inbound"],
   ] as const) {
     const body = ["POST", "PUT", "PATCH", "DELETE"].includes(method) ? seenOf(draft) : undefined;

@@ -9,9 +9,9 @@
 import { expect } from "@playwright/test";
 import { api, ORIGIN, signIn, test, unique } from "../helpers.js";
 
-const SEQUENCES = "/admin/sequences";
-const TEMPLATES = "/admin/templates";
-const CAMPAIGNS = "/admin/campaigns";
+const SEQUENCES = "/_/admin/sequences";
+const TEMPLATES = "/_/admin/templates";
+const CAMPAIGNS = "/_/admin/campaigns";
 
 const MULTI_JSON = [
   "{",

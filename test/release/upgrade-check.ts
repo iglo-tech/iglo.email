@@ -66,6 +66,7 @@ import { isLoopbackOnly, loopbackOnly } from "@/test/loopback-only";
 import { asBody } from "@/test/read-body";
 import { readyOnPortZero, stopChild } from "@/test/serve-port";
 import { instanceClient } from "@/test/settings/instance-client";
+import type { InstanceClient } from "@/test/settings/instance-client";
 import {
   attention,
   fillInbox,
@@ -84,7 +85,7 @@ import {
   WITH_INBOX,
   WORD,
 } from "@/test/release/upgrade-inbox";
-import type { FilledInbox } from "@/test/release/upgrade-inbox";
+import type { FilledInbox, Inbox } from "@/test/release/upgrade-inbox";
 import { startOutside } from "@/test/release/upgrade-outside";
 import {
   parse,
@@ -219,6 +220,7 @@ interface Admin {
   readonly password: string;
 }
 interface Server {
+  adminPath: "/admin" | "/_/admin";
   readonly port: number;
   /** Stops it in order; it must exit 0 and have written just these lines to stderr. */
   stop(expected?: ReadonlyArray<string>): Promise<void>;
@@ -285,6 +287,7 @@ async function serve(
   const { port } = await readyOnPortZero(child);
   return {
     port,
+    adminPath: "/_/admin",
     async stop(expected = []) {
       const code = await stopChild(child, "SIGTERM", 20_000);
       const stderr = await new Response(child.stderr).text();
@@ -372,7 +375,7 @@ async function form(server: Server, host: string, path: string, fields: Record<s
     server,
     host,
     pathname,
-    { nonce: own("nonce"), token: own("token"), next: "/admin", ...fields },
+    { nonce: own("nonce"), token: own("token"), next: server.adminPath, ...fields },
     cookie,
   );
 }
@@ -385,11 +388,14 @@ async function logIn(
   password: string,
   factor?: string,
 ) {
-  let login = await form(server, host, "/admin/login", { username: user, password });
+  let login = await form(server, host, `${server.adminPath}/login`, { username: user, password });
   equal(login.status, 302, `login of ${user} on ${host}`);
   if (factor) {
     const next = login.headers.get("location") ?? "";
-    match(next, /^\/admin\/login\/twofa\?/, `the second factor of ${user} on ${host}`);
+    ok(
+      next.startsWith(`${server.adminPath}/login/twofa?`),
+      `the second factor of ${user} on ${host}`,
+    );
     login = await form(server, host, next, { totp_code: totp(factor) });
     equal(login.status, 302, `the second factor of ${user} on ${host}`);
   }
@@ -1389,8 +1395,7 @@ async function permissions(server: Server, project: Filled) {
 }
 
 /** Every project and its custom styles. */
-async function instanceProjects(server: Server, admin: Admin) {
-  const instance = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
+async function instanceProjects(instance: InstanceClient) {
   const read = async (path: string) => {
     const response = await instance.call(path);
     equal(response.status, 200, path);
@@ -1421,15 +1426,28 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     },
   });
   const outside = await startOutside(directory);
-  const inboxOf = ({ port }: Server) => openInbox({ port, admin, outside, sink });
+  const inboxOf = async ({ port, adminPath }: Server) => {
+    const origin = `http://127.0.0.1:${port}`;
+    const client = await instanceClient(origin, admin, {}, undefined, adminPath);
+    return openInbox({ origin, client, outside, sink });
+  };
   const names = new Map<string, string>();
   const hooks = hookReceiver();
   /** Every request an install made of anyone, also one that was refused. */
   const asked = () => ({ ...outside.seen(), smtp: connections, webhooks: hooks.got.length });
   let server: Server | undefined;
   try {
+    // v2.6.0 predates the /_/ prefix. Probe only the previous executable, which can
+    // also be the current build in the self-test.
     server = await serve(previous, dataDir, outside.environment, admin);
-    const old = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
+    const page = await fetch(`http://127.0.0.1:${server.port}/_/admin/instance/login`, {
+      redirect: "manual",
+    });
+    await page.body?.cancel();
+    const previousPath = page.status === 404 ? "/admin" : "/_/admin";
+    server.adminPath = previousPath;
+    const oldInbox = await inboxOf(server);
+    const old = oldInbox.client;
     await old.useSink(sink.port, { username: "", password: "", email_headers: [] });
     await old.update((current) => {
       otherThan(current, INSTANCE_SETTINGS);
@@ -1453,7 +1471,6 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       equal(css.status, 200, `appearance: ${await css.text()}`);
       made.push(await fill(server, place, admin, sink, names, hooks));
     }
-    const oldInbox = await inboxOf(server);
     await startInbox(oldInbox);
     const inboxes: Array<FilledInbox> = [];
     for (const slug of WITH_INBOX) {
@@ -1554,6 +1571,7 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     const reference = join(directory, "reference");
     await cp(backup, reference, { recursive: true, preserveTimestamps: true });
     server = await serve(previous, reference, outside.environment);
+    server.adminPath = previousPath;
     const port = server;
     const paths = await readPaths((path) =>
       send(port, main.host, token(main.tokens.owner), "GET", path),
@@ -1563,21 +1581,21 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       const all = await answers(server, project, paths);
       stored.set(project.slug, all);
     }
-    const settings = await (await instanceClient(`http://127.0.0.1:${server.port}`, admin)).read();
+    const readInbox = await inboxOf(server);
+    const settings = await readInbox.client.read();
     for (const [key, value] of Object.entries(INSTANCE_SETTINGS)) {
       if (key !== "bounce.postmark") {
         deepStrictEqual(settings[key], value, `the previous release's ${key}`);
       }
     }
-    const registry = await instanceProjects(server, admin);
-    const readInbox = await inboxOf(server);
+    const registry = await instanceProjects(readInbox.client);
     const mailboxes = await instanceInbox(readInbox);
     const movingInbox = await instanceInbox(readInbox, true);
     await readInbox.client.put("inbox.enabled", false);
     await server.stop();
     server = undefined;
     /** `moving`: this install sends meanwhile, so what counts or lists mail is left out. */
-    const kept = async (now: Server, moving = false) => {
+    const kept = async (now: Server, inbox: Inbox, moving = false) => {
       for (const project of projects) {
         const before = must(stored.get(project.slug), "snapshot");
         const after = await answers(now, project, paths);
@@ -1588,17 +1606,16 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
           project.slug,
         );
       }
-      const instance = await instanceClient(`http://127.0.0.1:${now.port}`, admin);
-      sameInstanceSettings(settings, await instance.read(), ALLOWED);
+      sameInstanceSettings(settings, await inbox.client.read(), ALLOWED);
       const count = (value: unknown): unknown =>
         moving
           ? JSON.parse(JSON.stringify(value), (key, item: unknown) =>
               MAIL_COUNTS.has(key) ? undefined : item,
             )
           : value;
-      deepStrictEqual(count(await instanceProjects(now, admin)), count(registry), "projects");
+      deepStrictEqual(count(await instanceProjects(inbox.client)), count(registry), "projects");
       deepStrictEqual(
-        await instanceInbox(await inboxOf(now), moving),
+        await instanceInbox(inbox, moving),
         moving ? movingInbox : mailboxes,
         "the instance's inbox",
       );
@@ -1608,8 +1625,12 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     server = await serve(current, reference, outside.environment);
     const offInbox = await inboxOf(server);
     await inboxIsOff(offInbox);
+    for (const project of projects) {
+      const owner = token(project.tokens.owner);
+      equal(await status(server, project.host, owner, "GET", "/api/inbox/mailboxes"), 404, "inbox");
+    }
     await offInbox.client.put("inbox.enabled", true);
-    await kept(server);
+    await kept(server, offInbox);
     await server.stop();
 
     outside.takePushes(true);
@@ -1619,21 +1640,21 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       await permissions(server, project);
       await logIn(server, project.host, "reader", admin.password);
       await logIn(server, project.host, "guarded", admin.password, project.factor);
-      const former = await form(server, project.host, "/admin/login", {
+      const former = await form(server, project.host, `${server.adminPath}/login`, {
         username: "former",
         password: admin.password,
       });
       notEqual(former.status, 302, "the login of a disabled user");
     }
     for (const { slug, host } of projects.slice(1)) {
-      const extra = await status(server, extraHost(host), {}, "GET", "/admin/login");
+      const extra = await status(server, extraHost(host), {}, "GET", `${server.adminPath}/login`);
       equal(extra, 200, `the second hostname of ${slug}`);
     }
-    const instance = await instanceClient(`http://127.0.0.1:${server.port}`, admin);
-    equal((await instance.read())["messaging.max_send_rate"], RATE, "send rate");
-    await kept(server, true);
-    await useInbox(await inboxOf(server), inboxes, pushed);
-    await instance.put("messaging.max_send_rate", 0);
+    const liveInbox = await inboxOf(server);
+    equal((await liveInbox.client.read())["messaging.max_send_rate"], RATE, "send rate");
+    await kept(server, liveInbox, true);
+    await useInbox(liveInbox, inboxes, pushed);
+    await liveInbox.client.put("messaging.max_send_rate", 0);
     await finishes(server, sink, main, main.paced);
     for (const project of projects) {
       await staysGone(server, project, hooks);
@@ -1702,11 +1723,12 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       await permissions(server, project);
       equal(await status(server, ...receipt(project, "held")), 503, "a send while held");
     }
-    await heldInbox(await inboxOf(server), inboxes);
+    const onHold = await inboxOf(server);
+    await heldInbox(onHold, inboxes);
     // Before the comparison, which would only name an extra send.
     await Bun.sleep(QUIET_MS);
     deepStrictEqual(await mails(sink, held, names), [], "a held restore sent mail");
-    await kept(server);
+    await kept(server, onHold);
     await server.stop();
     server = undefined;
     deepStrictEqual(asked(), quiet, "requests of a held restore, by who got them");
@@ -1725,12 +1747,10 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     equal((await release()).code, 0, "release of instance.db");
     pushed = outside.push.received.length;
     server = await serve(current, restored, outside.environment);
-    // Releasing the hold changed nothing that was stored.
-    await kept(server, true);
-    await useInbox(await inboxOf(server), inboxes, pushed);
-    await (
-      await instanceClient(`http://127.0.0.1:${server.port}`, admin)
-    ).put("messaging.max_send_rate", 0);
+    const released = await inboxOf(server);
+    await kept(server, released, true);
+    await useInbox(released, inboxes, pushed);
+    await released.client.put("messaging.max_send_rate", 0);
     await finishes(server, sink, main, main.paced);
     for (const project of projects) {
       await staysGone(server, project, hooks);

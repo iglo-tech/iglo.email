@@ -131,7 +131,7 @@ export const row = (page, subject) =>
 export const conversation = (page) => page.getByRole("region", { name: "Conversation" });
 
 export async function openInbox(page, path = "/") {
-  await page.goto(`/inbox${path}`);
+  await page.goto(`/_/inbox${path}`);
   await expect(page.getByRole("main")).toBeVisible();
 }
 

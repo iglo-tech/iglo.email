@@ -247,7 +247,7 @@ export async function withProduction<T>(
  * token that a request sends in its header.
  */
 export async function adminLogin(origin: string, admin: { user: string; password: string }) {
-  const page = await fetch(`${origin}/admin/login`);
+  const page = await fetch(`${origin}/_/admin/login`);
   const html = await page.text();
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(html)?.[1];
   const nonceCookie = page.headers
@@ -257,7 +257,7 @@ export async function adminLogin(origin: string, admin: { user: string; password
   if (page.status !== 200 || !nonce || !nonceCookie) {
     throw new Error("Unable to obtain production login form");
   }
-  const login = await fetch(`${origin}/admin/login`, {
+  const login = await fetch(`${origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: nonceCookie },

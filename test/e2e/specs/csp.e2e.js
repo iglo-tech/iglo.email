@@ -79,46 +79,46 @@ test("every screen works under the policy", async ({ page }) => {
   });
 
   const paths = [
-    "/admin",
-    "/admin/user/profile",
-    "/admin/lists",
-    "/admin/lists/new",
-    `/admin/lists/${list.id}`,
-    `/admin/lists/${list.id}/edit`,
-    "/admin/lists/analytics",
-    "/admin/lists/forms",
-    "/admin/subscribers",
-    "/admin/subscribers/new",
-    `/admin/subscribers/lists/${list.id}`,
-    `/admin/subscribers/${subscriber.id}`,
-    `/admin/subscribers/${subscriber.id}/edit`,
-    `/admin/subscribers/${subscriber.id}/lists`,
-    `/admin/subscribers/${subscriber.id}/bounces`,
-    `/admin/subscribers/${subscriber.id}/events`,
-    `/admin/subscribers/${subscriber.id}/enrollments`,
-    `/admin/subscribers/${subscriber.id}/sends`,
-    "/admin/subscribers/import",
-    "/admin/subscribers/bounces",
-    "/admin/campaigns",
-    "/admin/campaigns/new",
-    `/admin/campaigns/${campaign.id}`,
-    "/admin/campaigns/media",
-    "/admin/campaigns/analytics",
-    "/admin/templates",
-    "/admin/templates/new",
-    `/admin/templates/${template.id}`,
-    "/admin/sequences",
-    "/admin/sequences/new",
-    "/admin/sequences/enrollments",
-    "/admin/users",
-    "/admin/users/new",
-    "/admin/users/roles",
-    "/admin/users/roles/new",
-    "/admin/users/roles/lists",
-    "/admin/users/roles/lists/new",
-    "/admin/settings",
-    "/admin/settings/logs",
-    "/admin/settings/maintenance",
+    "/_/admin",
+    "/_/admin/user/profile",
+    "/_/admin/lists",
+    "/_/admin/lists/new",
+    `/_/admin/lists/${list.id}`,
+    `/_/admin/lists/${list.id}/edit`,
+    "/_/admin/lists/analytics",
+    "/_/admin/lists/forms",
+    "/_/admin/subscribers",
+    "/_/admin/subscribers/new",
+    `/_/admin/subscribers/lists/${list.id}`,
+    `/_/admin/subscribers/${subscriber.id}`,
+    `/_/admin/subscribers/${subscriber.id}/edit`,
+    `/_/admin/subscribers/${subscriber.id}/lists`,
+    `/_/admin/subscribers/${subscriber.id}/bounces`,
+    `/_/admin/subscribers/${subscriber.id}/events`,
+    `/_/admin/subscribers/${subscriber.id}/enrollments`,
+    `/_/admin/subscribers/${subscriber.id}/sends`,
+    "/_/admin/subscribers/import",
+    "/_/admin/subscribers/bounces",
+    "/_/admin/campaigns",
+    "/_/admin/campaigns/new",
+    `/_/admin/campaigns/${campaign.id}`,
+    "/_/admin/campaigns/media",
+    "/_/admin/campaigns/analytics",
+    "/_/admin/templates",
+    "/_/admin/templates/new",
+    `/_/admin/templates/${template.id}`,
+    "/_/admin/sequences",
+    "/_/admin/sequences/new",
+    "/_/admin/sequences/enrollments",
+    "/_/admin/users",
+    "/_/admin/users/new",
+    "/_/admin/users/roles",
+    "/_/admin/users/roles/new",
+    "/_/admin/users/roles/lists",
+    "/_/admin/users/roles/lists/new",
+    "/_/admin/settings",
+    "/_/admin/settings/logs",
+    "/_/admin/settings/maintenance",
   ];
   for (const path of paths) {
     await part(path, async () => {
@@ -140,7 +140,7 @@ test("every screen works under the policy", async ({ page }) => {
   }
 
   // The frames: a preview's <style> survives the inherited policy, and the media picker opens.
-  await page.goto(`/admin/campaigns/${campaign.id}#tab=content`);
+  await page.goto(`/_/admin/campaigns/${campaign.id}#tab=content`);
   await page.getByRole("button", { name: "Preview" }).first().click();
   const frame = page.frameLocator(".preview-modal iframe");
   await expect(frame.locator("body")).toContainText("Styled");
@@ -197,9 +197,9 @@ test.describe("responses that hold authored text", () => {
       expect([path, response.status(), await response.text()]).toEqual([path, 200, payload]);
     }
 
-    await page.goto("/admin/lists");
-    expect(await asScript(page, ["/admin/custom.js"])).toEqual({
-      outcomes: { "/admin/custom.js": "ran" },
+    await page.goto("/_/admin/lists");
+    expect(await asScript(page, ["/_/admin/custom.js"])).toEqual({
+      outcomes: { "/_/admin/custom.js": "ran" },
       ran: null,
     });
     expect(await asScript(page, authored)).toEqual({
@@ -217,7 +217,7 @@ test.describe("expressions rewritten for the CSP build", () => {
       type: "private",
       optin: "single",
     });
-    await page.goto(`/admin/lists/${list.id}`);
+    await page.goto(`/_/admin/lists/${list.id}`);
     const stats = page.locator(".stat-card .stat-value");
     await expect(stats).toHaveText(["0", "0", "0", "0"]);
   });
@@ -245,7 +245,7 @@ test.describe("expressions rewritten for the CSP build", () => {
         },
       }),
     );
-    await page.goto(`/admin/subscribers/${subscriber.id}/bounces`);
+    await page.goto(`/_/admin/subscribers/${subscriber.id}/bounces`);
     await expect(page.getByTestId("bounce-row").locator("td").first()).toHaveText("-");
   });
 });
@@ -276,7 +276,7 @@ test.describe("script that reached the page", () => {
 
   test("does not run, and cannot send anything out", async ({ page }) => {
     await signIn(page);
-    await page.goto("/admin/lists");
+    await page.goto("/_/admin/lists");
     const outcome = await page.evaluate(async (target) => {
       const refused = [];
       document.addEventListener("securitypolicyviolation", (e) =>
@@ -364,10 +364,10 @@ test.describe("script that reached the page", () => {
 
   test("the admin cannot be framed by another origin", async ({ page }) => {
     await signIn(page);
-    const response = await page.goto("/admin/lists");
+    const response = await page.goto("/_/admin/lists");
     expect(response.headers()["content-security-policy"]).toContain("frame-ancestors 'self'");
     // D201: an authentication page cannot be framed at all, not even by the admin itself.
-    const login = await page.goto("/admin/login");
+    const login = await page.goto("/_/admin/login");
     expect(login.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
   });
 });

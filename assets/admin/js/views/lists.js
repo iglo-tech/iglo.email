@@ -104,7 +104,7 @@ function component() {
     analyticsLink(l) {
       const from = new Date();
       from.setMonth(from.getMonth() - 3);
-      return `/admin/lists/analytics?id=${l.id}&from=${from.toISOString().slice(0, 10)}`;
+      return `/_/admin/lists/analytics?id=${l.id}&from=${from.toISOString().slice(0, 10)}`;
     },
 
     // The current page's filters plus one more tag, with the page itself dropped.
@@ -190,7 +190,7 @@ function component() {
         messenger: 'email',
         type: 'optin',
       });
-      window.location.href = `/admin/campaigns/${data.id}#tab=content`;
+      window.location.href = `/_/admin/campaigns/${data.id}#tab=content`;
     },
 
     // ===============

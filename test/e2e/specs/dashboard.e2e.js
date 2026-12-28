@@ -46,7 +46,7 @@ test.describe("Dashboard", () => {
     const campaign = await makeCampaign(page, hostile, list.body.data.id);
 
     const counts = (await api(page, "/api/dashboard/counts")).body.data;
-    await page.goto("/admin");
+    await page.goto("/_/admin");
     await expectShownCount(page.getByTestId("stat-lists"), counts.lists.total ?? 0);
     await expectShownCount(page.getByTestId("stat-subscribers"), counts.subscribers.total ?? 0);
     await expectShownCount(page.getByTestId("stat-campaigns"), counts.campaigns.total ?? 0);
@@ -56,7 +56,7 @@ test.describe("Dashboard", () => {
     await expect(row).toBeVisible();
     await expect(row.getByRole("link", { name: hostile, exact: true }).last()).toHaveAttribute(
       "href",
-      `/admin/campaigns/${campaign.id}`,
+      `/_/admin/campaigns/${campaign.id}`,
     );
     await expect(row.getByText("Draft")).toBeVisible();
     expect(await page.evaluate(() => window.pwned)).toBeUndefined();
@@ -83,7 +83,7 @@ test.describe("Dashboard", () => {
         json: { data: { campaign_views: [], link_clicks: [] } },
       }),
     );
-    await page.goto("/admin");
+    await page.goto("/_/admin");
     await expect(page.locator(".chart-box").nth(0).getByText("Nothing here")).toBeVisible();
     await expect(page.locator(".chart-box").nth(1).getByText("Nothing here")).toBeVisible();
   });
@@ -159,7 +159,7 @@ test.describe("Dashboard", () => {
       }),
     );
 
-    await page.goto("/admin");
+    await page.goto("/_/admin");
     await expect(page.getByTestId("stat-lists")).toHaveText("-");
     await expect(page.locator('section[aria-busy="true"]')).toHaveCount(1);
     await expect(page.getByTestId("chartsError")).toHaveText(/Analytics result too large/);

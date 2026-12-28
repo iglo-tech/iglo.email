@@ -1,5 +1,5 @@
-// B191b (D207): project /admin/deliverability, instance /admin/instance/deliverability, and the
-// five ses.* fields on /admin/instance/settings.
+// B191b (D207): project /_/admin/deliverability, instance /_/admin/instance/deliverability, and the
+// five ses.* fields on /_/admin/instance/settings.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { adminCredentials, logIn, request } from "@/test/projects/fixture";
 import {
@@ -30,8 +30,8 @@ afterAll(async () => {
 const at = () => f.clock.now().toISOString();
 const messageOf = (uuid: string) => `<${uuid}@127.0.0.1>`;
 
-test("project /admin/deliverability renders the dashboard shell and sidebar link", async () => {
-  const res = await request(f.port, PRIMARY, "/admin/deliverability", {
+test("project /_/admin/deliverability renders the dashboard shell and sidebar link", async () => {
+  const res = await request(f.port, PRIMARY, "/_/admin/deliverability", {
     headers: { cookie: projectCookie },
   });
   expect(res.status).toBe(200);
@@ -43,11 +43,11 @@ test("project /admin/deliverability renders the dashboard shell and sidebar link
   expect(html).toContain('data-testid="deliverability-recipient"');
   expect(html).toContain('data-testid="deliverability-problems"');
   expect(html).toContain('data-testid="deliverability-export"');
-  expect(html).toContain("/admin/deliverability");
+  expect(html).toContain("/_/admin/deliverability");
   expect(html).toContain("deliverability.js");
 });
 
-test("project /admin/deliverability refuses list-role users with 403 and hides the sidebar link", async () => {
+test("project /_/admin/deliverability refuses list-role users with 403 and hides the sidebar link", async () => {
   const list = await f.call(PRIMARY, "POST", "/api/lists", {
     name: "Scoped List",
     type: "private",
@@ -79,20 +79,20 @@ test("project /admin/deliverability refuses list-role users with 403 and hides t
     password: "scoped-password-1",
   });
   const scopedCookie = scopedSession.cookie;
-  const denied = await request(f.port, PRIMARY, "/admin/deliverability", {
+  const denied = await request(f.port, PRIMARY, "/_/admin/deliverability", {
     headers: { cookie: scopedCookie },
   });
   expect(denied.status).toBe(403);
-  const home = await request(f.port, PRIMARY, "/admin", {
+  const home = await request(f.port, PRIMARY, "/_/admin", {
     headers: { cookie: scopedCookie },
   });
   expect(home.status).toBe(200);
-  expect(await home.text()).not.toContain("/admin/deliverability");
+  expect(await home.text()).not.toContain("/_/admin/deliverability");
 });
 
-test("instance /admin/instance/deliverability renders account gauges, per-project breakdown, and stale warning", async () => {
+test("instance /_/admin/instance/deliverability renders account gauges, per-project breakdown, and stale warning", async () => {
   const instanceCookie = f.operator.cookie;
-  const empty = await request(f.port, PRIMARY, "/admin/instance/deliverability", {
+  const empty = await request(f.port, PRIMARY, "/_/admin/instance/deliverability", {
     headers: { cookie: instanceCookie },
   });
   expect(empty.status).toBe(200);
@@ -133,7 +133,7 @@ test("instance /admin/instance/deliverability renders account gauges, per-projec
     }),
   );
 
-  const populated = await request(f.port, PRIMARY, "/admin/instance/deliverability", {
+  const populated = await request(f.port, PRIMARY, "/_/admin/instance/deliverability", {
     headers: { cookie: instanceCookie },
   });
   expect(populated.status).toBe(200);
@@ -142,19 +142,19 @@ test("instance /admin/instance/deliverability renders account gauges, per-projec
   expect(html).not.toContain('data-testid="instance-low-volume"');
   expect(html).toContain("Under review");
   expect(html).toContain("Alpha");
-  expect(html).toContain("/admin/instance/open/alpha?next=%2Fadmin%2Fdeliverability");
+  expect(html).toContain("/_/admin/instance/open/alpha?next=%2F_%2Fadmin%2Fdeliverability");
 
   // Advance clock past ses.events_stale_hours (24h) -> stale warning renders.
   f.clock.advance(25 * 3_600_000);
-  const stale = await request(f.port, PRIMARY, "/admin/instance/deliverability", {
+  const stale = await request(f.port, PRIMARY, "/_/admin/instance/deliverability", {
     headers: { cookie: instanceCookie },
   });
   expect(stale.status).toBe(200);
   expect(await stale.text()).toContain('data-testid="instance-ingestion-stale"');
 });
 
-test("instance /admin/instance/settings renders all five ses.* deliverability fields", async () => {
-  const res = await request(f.port, PRIMARY, "/admin/instance/settings", {
+test("instance /_/admin/instance/settings renders all five ses.* deliverability fields", async () => {
+  const res = await request(f.port, PRIMARY, "/_/admin/instance/settings", {
     headers: { cookie: f.operator.cookie },
   });
   expect(res.status).toBe(200);

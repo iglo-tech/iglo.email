@@ -215,7 +215,7 @@ test("missing, short, altered and unsafe mail fail by id", async () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("attachment 1");
     expect(result.stderr).toContain("projects/main/inbox/" + name);
-    expect(result.stderr).toContain("/inbox/main/t/" + thread);
+    expect(result.stderr).toContain("/_/inbox/main/t/" + thread);
     expect(result.stderr).not.toMatch(/example.org|Private subject/);
   }
   symlinkSync(join(files(data), name), path);
@@ -231,7 +231,7 @@ test("missing, short, altered and unsafe mail fail by id", async () => {
   const result = await backup();
   expect(result.stderr).toContain("Missing file for attachment 1");
   expect(result.stderr).toContain("projects/main/inbox/" + name);
-  expect(result.stderr).toContain("/inbox/main/t/" + thread);
+  expect(result.stderr).toContain("/_/inbox/main/t/" + thread);
   expect(existsSync(out)).toBe(false);
 });
 
@@ -370,7 +370,7 @@ test("a single-project backup still identifies its conversation after a rename",
   const checked = await verify(moved);
   expect(checked.exitCode).toBe(1);
   expect(checked.stderr).toContain("projects/other/inbox/" + name);
-  expect(checked.stderr).toContain("/inbox/other/t/" + thread);
+  expect(checked.stderr).toContain("/_/inbox/other/t/" + thread);
 });
 
 test("the free-space check includes mail before creating the destination", async () => {
@@ -433,7 +433,7 @@ test("a mail fsync failure stops publication with its operating system error", a
     );
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain(code);
-    expect(result.stderr.toString()).toContain(`/inbox/main/t/${thread}`);
+    expect(result.stderr.toString()).toContain(`/_/inbox/main/t/${thread}`);
     expect(existsSync(out)).toBe(false);
   }
 });

@@ -109,31 +109,33 @@ test("each header mode is saved, and any other header is refused", async () => {
   expect((await put("appearance.brand.header", "auto")).status).toBe(200);
 });
 
-test("the admin sidebar links the source of the software", async () => {
-  const res = await get(f, "/admin", cookie);
+test("the admin sidebar omits the render time and source link", async () => {
+  const res = await get(f, "/_/admin", cookie);
   expect(res.status).toBe(200);
   const html = await res.text();
-  expect(html).toContain('href="https://github.com/iglo-tech/iglo.email"');
-  expect(html).toContain("Source code");
+  expect(html).not.toContain("Page render time");
+  expect(html).not.toContain("Source code");
+  const profile = await get(f, "/_/admin/user/profile", cookie);
+  expect(await profile.text()).toContain('href="https://github.com/iglo-tech/iglo.email"');
 });
 
 test("the sign-in page loads a Google font's stylesheet only when the brand names one", async () => {
-  const system = await fetch(`${f.origin}/admin/login`);
+  const system = await fetch(`${f.origin}/_/admin/login`);
   expect(system.status).toBe(200);
   expect(system.headers.get("Content-Security-Policy")).not.toContain("fonts.googleapis.com");
 
   expect((await put("appearance.brand.font", "Lora")).status).toBe(200);
-  const google = await fetch(`${f.origin}/admin/login`);
+  const google = await fetch(`${f.origin}/_/admin/login`);
   expect(google.status).toBe(200);
   const policy = google.headers.get("Content-Security-Policy") ?? "";
   expect(policy).toContain("style-src 'self' 'unsafe-inline' https://fonts.googleapis.com");
   expect(policy).toContain("font-src 'self' https://fonts.gstatic.com");
-  expect(await (await fetch(`${f.origin}/admin/login`)).text()).toContain(
+  expect(await (await fetch(`${f.origin}/_/admin/login`)).text()).toContain(
     "https://fonts.googleapis.com/css2?family=Lora",
   );
   // Only the sign-in pages render the brand font, so the rest of the admin keeps the policy without
   // the Google hosts (review N6).
-  const inside = await get(f, "/admin/settings", cookie);
+  const inside = await get(f, "/_/admin/settings", cookie);
   expect(inside.status).toBe(200);
   expect(inside.headers.get("Content-Security-Policy") ?? "").not.toContain("fonts.googleapis.com");
   expect((await put("appearance.brand.font", "system-sans")).status).toBe(200);
@@ -151,7 +153,7 @@ test("the logo upload is offered only to a user who may save settings and upload
   ]);
   // Media without settings: the file would land in the library and never be saved (review N5).
   const mediaOnly = await userWith(f, cookie, "brand-media", ["settings:get", "media:manage"]);
-  const page = async (session: string) => (await get(f, "/admin/settings", session)).text();
+  const page = async (session: string) => (await get(f, "/_/admin/settings", session)).text();
   expect(await page(both)).toContain('name="app.logo_url.upload"');
   expect(await page(settingsOnly)).not.toContain('name="app.logo_url.upload"');
   expect(await page(mediaOnly)).not.toContain('name="app.logo_url.upload"');

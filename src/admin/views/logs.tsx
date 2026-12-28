@@ -14,7 +14,7 @@ export const logsView: AdminView = ({ context }) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.settings")}
-          href="/admin/settings"
+          href="/_/admin/settings"
           current={t.T("globals.terms.logs")}
         />
         <section class="logs relative" x-data="logsView">

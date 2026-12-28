@@ -426,7 +426,7 @@ test("a bounce of a 1:1 message is the inbox's alone, also when a subscriber has
   expect(f.pushes()).toMatchObject([
     {
       title: "Not delivered: Offer",
-      url: `/inbox/main/t/${data.thread_uuid}`,
+      url: `/_/inbox/main/t/${data.thread_uuid}`,
       tag: data.uuid,
       badge: 1,
     },

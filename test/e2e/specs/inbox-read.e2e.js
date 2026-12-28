@@ -26,7 +26,7 @@ test("all projects' mail is one list, and a project narrows it", async ({ page }
   await expect(row(page, "Oferta na kawę")).toContainText("Palarnia Północ");
   await expect(page).toHaveTitle(/^\(\d+\) Inbox$/);
   await page.getByRole("link", { name: "Acme Studio" }).click();
-  await expect(page).toHaveURL(/\/inbox\/acme\/inbox$/);
+  await expect(page).toHaveURL(/\/_\/inbox\/acme\/inbox$/);
   await expect(row(page, "Oferta na kawę")).toHaveCount(0);
   await page.getByRole("link", { name: /billing@acme\.example/ }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("billing@acme.example");
@@ -56,8 +56,8 @@ test("the app follows the device's light or dark setting", async ({ page }) => {
   await openInbox(page);
   const background = () =>
     page
-      .locator("header")
-      .first()
+      .getByRole("main")
+      .locator("header:visible")
       .evaluate((element) => getComputedStyle(element).backgroundColor);
   await page.emulateMedia({ colorScheme: "light" });
   const light = await background();
@@ -589,7 +589,10 @@ for (const isLost of [false, true]) {
       .click();
     await page.getByRole("alertdialog").getByRole("button", forever).click();
     await expect(page.getByText(isLost ? UNKNOWN : "Conversation deleted")).toBeVisible();
-    await page.getByRole("link", { name: /^Inbox/ }).click();
+    await page
+      .getByRole("navigation", { name: "Mail" })
+      .getByRole("link", { name: /^Inbox/ })
+      .click();
     await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
     await expect(row(page, "Issue 48")).toHaveCount(0);
     // Nothing the server says from now on could take the row away again.
@@ -962,7 +965,7 @@ test("only a uuid opens a draft from the address", async ({ page }) => {
 test("a sender that failed every check is called out", async ({ page }) => {
   await openInbox(page, "/acme/t/acme-unverified");
   await expect(page.getByText("We couldn't verify that this came from")).toBeVisible();
-  await page.goto("/inbox/acme/t/acme-redesign");
+  await page.goto("/_/inbox/acme/t/acme-redesign");
   await expect(conversation(page).getByRole("article").first()).toBeVisible();
   await expect(page.getByText("We couldn't verify")).toHaveCount(0);
 });
@@ -1119,7 +1122,7 @@ test("a conversation never opened says that it isn't available offline", async (
   await expect(row(page, "Issue 48")).toBeVisible();
   await context.setOffline(true);
   await page.evaluate(() => {
-    history.pushState(null, "", "/inbox/acme/t/acme-hostile");
+    history.pushState(null, "", "/_/inbox/acme/t/acme-hostile");
     dispatchEvent(new PopStateEvent("popstate"));
   });
   await expect(conversation(page).getByText("isn't available offline")).toBeVisible();
@@ -1136,7 +1139,7 @@ test("search takes operators, and clearing it goes back", async ({ page }) => {
   await expect(search).toHaveValue("from:");
   await search.pressSequentially("nora");
   await search.press("Enter");
-  await expect(page).toHaveURL(/\/inbox\/acme\/search\?q=from%3Anora/);
+  await expect(page).toHaveURL(/\/_\/inbox\/acme\/search\?q=from%3Anora/);
   await expect(row(page, "New website for Fjord Hotel")).toBeVisible();
   await expect(row(page, "Issue 48")).toHaveCount(0);
   await page.getByRole("textbox", { name: "Search Acme Studio" }).fill("nothing-has-this-word");
@@ -1176,7 +1179,7 @@ test("an empty mailbox and a session that ended say what to do", async ({ page, 
   const dialog = page.getByRole("alertdialog", { name: "You've been signed out" });
   await expect(dialog.getByRole("link", { name: "Sign in" })).toHaveAttribute(
     "href",
-    "/admin/instance/login?next=%2Finbox%2Fkite%2Finbox",
+    "/_/admin/instance/login?next=%2F_%2Finbox%2Fkite%2Finbox",
   );
 });
 
@@ -1187,7 +1190,7 @@ test.describe("on a phone", () => {
     await openInbox(page);
     await page.getByRole("button", { name: "Menu" }).click();
     await page.getByRole("link", { name: "Acme Studio" }).click();
-    await expect(page).toHaveURL(/\/inbox\/acme\/inbox$/);
+    await expect(page).toHaveURL(/\/_\/inbox\/acme\/inbox$/);
     const list = page.locator("[data-list]");
     await expect(row(page, "Aisha Bello").first()).toBeVisible();
     await list.evaluate((element) => element.scrollTo(0, 200));
@@ -1213,7 +1216,7 @@ test.describe("on a phone", () => {
       "/_/settings/notifications",
     ]) {
       await part(path, async () => {
-        await page.goto(`/inbox${path}`);
+        await page.goto(`/_/inbox${path}`);
         await page.waitForLoadState("networkidle");
         const found = await page.evaluate(() => {
           const wide = [...document.querySelectorAll("main, main *")].filter(

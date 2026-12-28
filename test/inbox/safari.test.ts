@@ -11,7 +11,7 @@ import { assets } from "@/server/asset-manifest";
 const OLDEST = [16, 4];
 const files = (extension: string) =>
   Object.entries(assets).flatMap(([route, asset]) =>
-    route.startsWith("/inbox/") && route.endsWith(extension)
+    route.startsWith("/_/inbox/") && route.endsWith(extension)
       ? [{ route, text: readFileSync(asset.path, "utf-8") }]
       : [],
   );

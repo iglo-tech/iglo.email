@@ -35,7 +35,7 @@ process.exitCode = await withStack(async ({ origin }) => {
     }
   };
   try {
-    browser("open", `${origin}/admin/login`);
+    browser("open", `${origin}/_/admin/login`);
     browser("fill", "#username", admin.user);
     browser("fill", "#password", admin.password);
     browser("click", "button[type=submit]");
@@ -62,7 +62,7 @@ process.exitCode = await withStack(async ({ origin }) => {
     const { list, campaign } = typeof made === "string" ? JSON.parse(made) : made;
     const range = "from=2020-01-01&to=2099-01-01";
 
-    visit(`/admin/campaigns/analytics?id=${campaign}&${range}`, "campaign-analytics");
+    visit(`/_/admin/campaigns/analytics?id=${campaign}&${range}`, "campaign-analytics");
     see("campaign views", text('[data-testid="chart-views"]'));
     see("campaign clicks", text('[data-testid="chart-clicks"]'));
     see(
@@ -71,13 +71,13 @@ process.exitCode = await withStack(async ({ origin }) => {
     );
     see("hostile name ran", value("window.pwned === undefined ? 'no' : 'YES'"));
 
-    visit(`/admin/lists/analytics?id=${list}&${range}`, "list-analytics");
+    visit(`/_/admin/lists/analytics?id=${list}&${range}`, "list-analytics");
     see("list subscriptions", text('[data-testid="chart-subscriptions"]'));
 
-    visit("/admin/settings/logs", "logs");
+    visit("/_/admin/settings/logs", "logs");
     see("logs", text(".logs .page-content"));
 
-    visit("/admin/settings/maintenance", "maintenance");
+    visit("/_/admin/settings/maintenance", "maintenance");
     see("maintenance", text(".maintenance .page-content"));
     see(
       "orphan delete",

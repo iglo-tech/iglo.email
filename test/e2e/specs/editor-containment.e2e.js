@@ -113,7 +113,7 @@ async function campaign(page, body = "<p>Body</p>") {
 }
 
 async function open(page, id, query = "") {
-  await page.goto(`/admin/campaigns/${id}${query}#tab=content`);
+  await page.goto(`/_/admin/campaigns/${id}${query}#tab=content`);
   await expect(page.locator(EDITOR)).toBeVisible();
 }
 
@@ -121,7 +121,7 @@ const settle = () =>
   new Promise((resolve) => {
     const probe = new Image();
     probe.onload = probe.onerror = () => setTimeout(resolve, 30);
-    probe.src = `/admin/static/favicon.png?${Math.random()}`;
+    probe.src = `/_/admin/static/favicon.png?${Math.random()}`;
   });
 // Mounts, serializes and mounts that again, which is where a mutation shape would turn, then undoes
 // and redoes through Squire's own innerHTML. A failed image has reported by the time a later one
@@ -193,7 +193,7 @@ for (const [mode, bypassCSP] of [
             bad: [],
             ran: undefined,
             stable: true,
-            pathname: `/admin/campaigns/${c.id}`,
+            pathname: `/_/admin/campaigns/${c.id}`,
             scripts: before,
             clobbered: false,
           });
@@ -403,7 +403,7 @@ test.describe("remote images load on request", () => {
     page,
   }) => {
     await signIn(page);
-    const body = `<p>text <img src="/admin/static/favicon.png" alt="b" style="background-image: url('${remote}/img-bg.gif'); padding: 2px"> more</p>`;
+    const body = `<p>text <img src="/_/admin/static/favicon.png" alt="b" style="background-image: url('${remote}/img-bg.gif'); padding: 2px"> more</p>`;
     const c = await campaign(page, body);
     await open(page, c.id);
     await page.locator(`${EDITOR} img`).click();
@@ -771,7 +771,7 @@ test.describe("remote images load on request", () => {
       await signIn(page);
       const c = await campaign(
         page,
-        `<p>logo <img src="/admin/static/favicon.png" alt="logo"></p>` +
+        `<p>logo <img src="/_/admin/static/favicon.png" alt="logo"></p>` +
           `<p>banner <img src="${remote}/banner.gif" alt="banner"></p>`,
       );
       await open(page, c.id);
@@ -1042,7 +1042,7 @@ test.describe("remote images load on request", () => {
     test("still resize an image that loaded", async ({ page }) => {
       const { dragged, tag } = await afterDrag(
         page,
-        `<img src="/admin/static/favicon.png" alt="b">`,
+        `<img src="/_/admin/static/favicon.png" alt="b">`,
       );
       expect(dragged).toBe(true);
       expect(tag).toMatch(/style="width: [1-9]\d*px/);
@@ -1052,7 +1052,7 @@ test.describe("remote images load on request", () => {
   test("an edit typed while a save is in flight is still unsaved", async ({ page }) => {
     await signIn(page);
     const c = await campaign(page, `<p><img src="${remote}/during.gif" alt="a"></p>`);
-    await page.goto(`/admin/campaigns/${c.id}`);
+    await page.goto(`/_/admin/campaigns/${c.id}`);
     let release;
     const held = new Promise((resolve) => {
       release = resolve;
@@ -1089,7 +1089,7 @@ test.describe("remote images load on request", () => {
       archive_meta: {},
       archive_slug: unique("slug"),
     });
-    await page.goto(`/admin/campaigns/${c.id}`);
+    await page.goto(`/_/admin/campaigns/${c.id}`);
     let release;
     const held = new Promise((resolve) => {
       release = resolve;
@@ -1120,7 +1120,7 @@ test.describe("remote images load on request", () => {
   test("a changed subject is asked about before the page reloads", async ({ page }) => {
     await signIn(page);
     const c = await campaign(page, `<p><img src="${remote}/subject.gif" alt="a"></p>`);
-    await page.goto(`/admin/campaigns/${c.id}`);
+    await page.goto(`/_/admin/campaigns/${c.id}`);
     await page.locator('input[name="subject"]').fill("Changed subject");
     await page.getByRole("tab", { name: "Content", exact: true }).click();
     const held = page.getByTestId("editor-held");

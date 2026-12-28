@@ -7,14 +7,14 @@ export const admin = { user: "fixture-admin", password: "fixture-admin-password"
 
 /** A session cookie through the real login form. */
 export async function login(f: Fixture, username: string, password: string) {
-  const page = await fetch(`${f.origin}/admin/login`);
+  const page = await fetch(`${f.origin}/_/admin/login`);
   const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
   const nonceCookie = page.headers.getSetCookie()[0]!.split(";", 1)[0]!;
-  const response = await fetch(`${f.origin}/admin/login`, {
+  const response = await fetch(`${f.origin}/_/admin/login`, {
     method: "POST",
     redirect: "manual",
     headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
-    body: new URLSearchParams({ username, password, nonce, next: "/admin" }),
+    body: new URLSearchParams({ username, password, nonce, next: "/_/admin" }),
   });
   expect(response.status).toBe(302);
   return {

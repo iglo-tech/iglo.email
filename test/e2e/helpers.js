@@ -56,14 +56,14 @@ export async function login(
   page,
   username = ADMIN.user,
   password = ADMIN.password,
-  next = "/admin",
+  next = "/_/admin",
 ) {
-  await page.goto(`/admin/login?next=${encodeURIComponent(next)}`);
+  await page.goto(`/_/admin/login?next=${encodeURIComponent(next)}`);
   await page.getByLabel("Username").fill(username);
   await page.getByLabel("Password").fill(password);
   await Promise.all([
     page.waitForURL(`**${next}`),
-    page.locator('form[action="/admin/login"] button[type=submit]').click(),
+    page.locator('form[action="/_/admin/login"] button[type=submit]').click(),
   ]);
 }
 
@@ -74,16 +74,16 @@ export async function login(
 // each still gets a fresh one of its own. Navigate with `page.goto` afterwards.
 export async function signIn(page, username = ADMIN.user, password = ADMIN.password) {
   const headers = { "X-Forwarded-For": peers.get(page) };
-  const form = await page.request.get("/admin/login?next=%2Fadmin", { headers });
+  const form = await page.request.get("/_/admin/login?next=%2F_%2Fadmin", { headers });
   const nonce = /name="nonce" value="([^"]+)"/.exec(await form.text())?.[1];
   expect(nonce, "the login page carries a nonce").toBeTruthy();
-  const posted = await page.request.post("/admin/login", {
+  const posted = await page.request.post("/_/admin/login", {
     headers,
-    form: { username, password, next: "/admin", nonce },
+    form: { username, password, next: "/_/admin", nonce },
     maxRedirects: 0,
   });
   expect(posted.status(), "the login form redirects to the admin").toBe(302);
-  expect(posted.headers().location).toBe("/admin");
+  expect(posted.headers().location).toBe("/_/admin");
   await page.goto("/api/health");
 }
 
@@ -92,24 +92,15 @@ export async function signIn(page, username = ADMIN.user, password = ADMIN.passw
 // Returns `call(path, method, body)`, which answers `{ status, body }` as `api` does.
 export async function requestAdmin(request) {
   const headers = { "X-Forwarded-For": `203.0.113.${1 + (randomBytes(1)[0] % 254)}` };
-  const form = await request.get("/admin/login?next=%2Fadmin", { headers });
+  const form = await request.get("/_/admin/login?next=%2F_%2Fadmin", { headers });
   const nonce = /name="nonce" value="([^"]+)"/.exec(await form.text())?.[1];
   expect(nonce, "the login page carries a nonce").toBeTruthy();
-  const posted = await request.post("/admin/login", {
+  const posted = await request.post("/_/admin/login", {
     headers,
-    form: { username: ADMIN.user, password: ADMIN.password, next: "/admin", nonce },
+    form: { username: ADMIN.user, password: ADMIN.password, next: "/_/admin", nonce },
     maxRedirects: 0,
   });
   expect(posted.status(), "the login form redirects to the admin").toBe(302);
-  // B139 (D154): and the instance session, for a hook that puts an instance key back.
-  const instanceForm = await request.get("/admin/instance/login", { headers });
-  const instanceNonce = /name="nonce" value="([^"]+)"/.exec(await instanceForm.text())?.[1];
-  const instancePosted = await request.post("/admin/instance/login", {
-    headers,
-    form: { username: ADMIN.user, password: ADMIN.password, next: "", nonce: instanceNonce },
-    maxRedirects: 0,
-  });
-  expect(instancePosted.status(), "the instance login redirects").toBe(302);
   const state = await request.storageState();
   const csrf = state.cookies.find((cookie) => cookie.name === "csrf")?.value ?? "";
   const instanceCsrf = state.cookies.find((cookie) => cookie.name === "instance_csrf")?.value ?? "";
@@ -144,12 +135,12 @@ export async function requestAdmin(request) {
 
 // Log out through the user menu. After `signIn` the page holds no admin screen yet, so open one.
 export async function logout(page) {
-  if (!new URL(page.url()).pathname.startsWith("/admin")) {
-    await page.goto("/admin");
+  if (!new URL(page.url()).pathname.startsWith("/_/admin")) {
+    await page.goto("/_/admin");
   }
   await page.locator(".user-trigger").click();
   await Promise.all([
-    page.waitForURL("**/admin/login"),
+    page.waitForURL("**/_/admin/login"),
     page.getByRole("menuitem", { name: "Logout" }).click(),
   ]);
 }
@@ -211,10 +202,10 @@ export function signInInstance(page, origin = "") {
   if (!pending) {
     pending = (async () => {
       const headers = peers.has(page) ? { "X-Forwarded-For": peers.get(page) } : {};
-      const form = await page.request.get(`${origin}/admin/instance/login`, { headers });
+      const form = await page.request.get(`${origin}/_/admin/instance/login`, { headers });
       const nonce = /name="nonce" value="([^"]+)"/.exec(await form.text())?.[1];
       expect(nonce, "the instance login page carries a nonce").toBeTruthy();
-      const posted = await page.request.post(`${origin}/admin/instance/login`, {
+      const posted = await page.request.post(`${origin}/_/admin/instance/login`, {
         headers,
         form: { username: ADMIN.user, password: ADMIN.password, next: "", nonce },
         maxRedirects: 0,

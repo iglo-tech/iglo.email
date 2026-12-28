@@ -37,7 +37,7 @@ try {
     resolve("dist/iglo.email"),
     AbortSignal.timeout(120_000),
     async (origin) => {
-      await browser("open", `${origin}/admin/login`);
+      await browser("open", `${origin}/_/admin/login`);
       const snapshot = await browser("snapshot", "-i");
       if (!snapshot.includes("Username") || !snapshot.includes("Password")) {
         throw new Error("Missing login fields");
@@ -45,7 +45,7 @@ try {
       await browser("fill", "#username", user);
       await browser("fill", "#password", password);
       await browser("click", "button[type=submit]");
-      await browser("wait", "--url", "**/admin");
+      await browser("wait", "--url", "**/_/admin");
       await browser("open", `${origin}/api/templates/1/preview`);
       const stored = await browser("snapshot");
       if (!stored.includes("Hi there")) {

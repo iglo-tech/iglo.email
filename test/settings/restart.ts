@@ -42,7 +42,7 @@ await withProduction(
     check(health.status === 200, "restart-after-empty-values");
     const after = (await (await api("/api/settings")).json()).data;
     check(after["app.lang"] === "" && after["upload.provider"] === "", "empty-values-kept");
-    const login = await (await fetch(`${origin}/admin/login`)).text();
+    const login = await (await fetch(`${origin}/_/admin/login`)).text();
     check(/Login|Username/i.test(login) && !/\.users\./.test(login), "english-fallback");
     const upload = await fetch(`${origin}/api/media`, {
       method: "POST",

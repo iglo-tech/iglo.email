@@ -60,13 +60,13 @@ test("migration 18 clears stale TOTP keys and raises a stored zero bounce count 
   });
   const f = await startUserFixture(undefined, true, false, persisted);
   try {
-    const page = await fetch(`${f.origin}/admin/login`);
+    const page = await fetch(`${f.origin}/_/admin/login`);
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
     const nonceCookie = page.headers
       .getSetCookie()
       .find((v) => v.startsWith("nonce="))!
       .split(";")[0]!;
-    const login = await fetch(`${f.origin}/admin/login`, {
+    const login = await fetch(`${f.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: {
@@ -174,13 +174,13 @@ test("password login turned back on for a migrated password-off user asks for no
   const f = await startUserFixture(undefined, true, false, persisted);
   const newPassword = "re-enabled-password-123";
   const form = async (username: string, password: string) => {
-    const page = await fetch(`${f.origin}/admin/login`);
+    const page = await fetch(`${f.origin}/_/admin/login`);
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
     const nonceCookie = page.headers
       .getSetCookie()
       .find((v) => v.startsWith("nonce="))!
       .split(";")[0]!;
-    const response = await fetch(`${f.origin}/admin/login`, {
+    const response = await fetch(`${f.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },

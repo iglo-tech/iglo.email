@@ -18,6 +18,7 @@ import { createSourceLogger } from "@/projects/logger";
 import { createTranslation } from "@/i18n/i18n";
 import { createClientAddress } from "@/server/client-address";
 import type { Router } from "@/server/router";
+import { inboxOn } from "@/inbox/switch";
 import { createProjectInbox } from "@/inbox/project";
 import type { ProjectInbox } from "@/inbox/project";
 import type { InstanceAccess } from "@/inbox/api";
@@ -36,6 +37,7 @@ import { createCampaignListReferences } from "@/campaigns/list-references";
 import { createListReferences } from "@/lists/references";
 import { createRoles } from "@/roles/roles";
 import { must } from "@/invariant";
+import type { AuthPolicy } from "@/users/auth";
 import { createAuthentication, defaultAuthPolicy } from "@/users/auth";
 import { bootstrapAdmin } from "@/users/bootstrap";
 import { registerHandoffRoute } from "@/users/handoff";
@@ -162,6 +164,7 @@ export interface ProjectServices {
   readonly dispatcher: Dispatcher;
   /** `--root-url`: the instance host, which the Settings page links to (B139). */
   readonly instanceRootUrl: string;
+  readonly instanceCookies?: AuthPolicy["instanceCookies"];
   /**
    * Where the process listens. Only `App.bootstrap` carries it, which the fixtures' startServer
    * reads; production binds once, in main().
@@ -251,6 +254,7 @@ export interface ProjectDeliverability {
 
 /** A wired project. main() binds `router` on `app`, then calls start(), then stop() and close(). */
 export interface Project {
+  adminCookies(request: Request, signIn: boolean): Array<string>;
   readonly inbox: ProjectInbox;
   readonly app: App;
   readonly db: Database;
@@ -532,6 +536,7 @@ export async function createProject(
     );
     const auth = await createAuthentication(users, roles, clock, rootUrl, {
       ...defaultAuthPolicy,
+      instanceCookies: services.instanceCookies,
       clientAddress,
       get sessionDurationMs() {
         return sessionDuration(
@@ -1294,6 +1299,7 @@ export async function createProject(
           customCss: must(settings, "settings").read()["appearance.admin.custom_css"],
           customJs: must(settings, "settings").read()["appearance.admin.custom_js"],
           sourcesEnabled: sourcesEnabled(must(settings, "settings").read()),
+          inboxEnabled: inboxOn(services.settings),
           instanceUrl: services.instanceRootUrl,
           switcher: services.projects && {
             current: options.slug,
@@ -1344,6 +1350,14 @@ export async function createProject(
     });
     const projectInbox = inbox;
     return {
+      adminCookies(request, signIn) {
+        auth.replaceSession(request);
+        const copy = signIn && must(users, "users").copy();
+        const session = copy && auth.createSession(copy.id);
+        return session
+          ? auth.sessionCookies(session.id, session.csrf, session.duration)
+          : auth.clearCookies();
+      },
       inbox,
       app,
       db,

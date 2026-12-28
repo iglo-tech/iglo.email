@@ -170,7 +170,7 @@ function component() {
 
     analyticsLink(c) {
       const from = c.started_at ? new Date(c.started_at) : new Date(Date.now() - 30 * 86400000);
-      return `/admin/campaigns/analytics?id=${c.id}&from=${from.toISOString().slice(0, 10)}`;
+      return `/_/admin/campaigns/analytics?id=${c.id}&from=${from.toISOString().slice(0, 10)}`;
     },
 
     // The timestamp cell: the sorted date, or the campaign's timeline.
@@ -273,7 +273,7 @@ function component() {
         }
 
         const d = await api('campaigns', '/campaigns', 'POST', data);
-        u.redirect(`/admin/campaigns/${d.id}`, { message: i18n.ts('globals.messages.created', { name: d.name }) });
+        u.redirect(`/_/admin/campaigns/${d.id}`, { message: i18n.ts('globals.messages.created', { name: d.name }) });
       } catch { /* api() showed the message. */ }
     },
 

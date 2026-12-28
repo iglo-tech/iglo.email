@@ -3,6 +3,7 @@
 /* Kumo comes first: after Tailwind, its light colors would win over the ones that follow the device. */
 @import "@cloudflare/kumo/styles";
 @import "tailwindcss" source(none);
+@import "../../assets/admin/static/app-tabs.css";
 /* Named one by one, so the same commit gives the same file wherever it is built. */
 @source "../../node_modules/@cloudflare/kumo/dist/**/*.js";
 @source "./**/*.tsx";
@@ -61,6 +62,14 @@ body {
 
 /* A finger needs 44px. */
 @media (max-width: 767px) {
+  nav.app-tabs > a {
+    position: relative;
+  }
+  nav.app-tabs > a::before {
+    content: "";
+    position: absolute;
+    inset: -7px 0;
+  }
   label:has([role="checkbox"]) {
     padding-block: 12px;
   }

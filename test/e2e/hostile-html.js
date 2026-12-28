@@ -7,7 +7,7 @@ const fire = `<img src=x onerror="${run}">`;
 export const corpus = {
   "script forms": [
     `<script>${run}</script>`,
-    `<script src="/admin/static/js/boot.js"></script>`,
+    `<script src="/_/admin/static/js/boot.js"></script>`,
     `<SCRIPT>${run}</SCRIPT>`,
     `<scr<script>ipt>${run}</scr</script>ipt>`,
     `<script/x>${run}</script>`,

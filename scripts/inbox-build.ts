@@ -6,7 +6,7 @@ import tailwind from "bun-plugin-tailwind";
 import { must } from "@/invariant";
 
 const source = resolve(import.meta.dir, "../web/inbox");
-const publicPath = "/inbox/static/";
+const publicPath = "/_/inbox/static/";
 
 async function bundle(entrypoint: string, options: Partial<Bun.BuildConfig>) {
   const built = await Bun.build({
@@ -112,14 +112,14 @@ export async function buildInbox(destination: string, fixed: string): Promise<Ar
   });
 
   const manifest = {
-    id: "/inbox/",
+    id: "/_/inbox/",
     name: "iglo.email inbox",
     short_name: "Inbox",
     description: "Your business email",
     lang: "en",
-    start_url: "/inbox/",
-    // The sign-in page is outside /inbox/ and must stay in the installed app.
-    scope: "/",
+    start_url: "/_/inbox/",
+    // The sign-in page is outside /_/inbox/ and must stay in the installed app.
+    scope: "/_/",
     display: "standalone",
     background_color: "#ffffff",
     theme_color: "#ffffff",

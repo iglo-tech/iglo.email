@@ -278,7 +278,7 @@ for (const repair of [false, true]) {
       await f.wait(async () => !!(await f.list())[0]?.reason || copies("main") > expected);
       expect(copies("main")).toBe(expected);
       expect((await f.list())[0]?.recipients).toEqual([unknown]);
-      expect(await (await f.call("GET", "/admin/instance/projects")).text()).toContain(
+      expect(await (await f.call("GET", "/_/admin/instance/projects")).text()).toContain(
         "1 message is waiting for you to decide where it goes.",
       );
       await f.set("s3_keep_days", 0);

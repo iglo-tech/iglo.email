@@ -117,7 +117,7 @@ process.exitCode = await withStack(async ({ origin, dataDir, errors }) => {
     await then();
   };
   try {
-    await browser("open", `${origin}/admin/login`);
+    await browser("open", `${origin}/_/admin/login`);
     await browser("fill", "#username", admin.user);
     await browser("fill", "#password", admin.password);
     await browser("click", "button[type=submit]");
@@ -148,7 +148,7 @@ process.exitCode = await withStack(async ({ origin, dataDir, errors }) => {
       journal.close();
     }
 
-    await both("/admin/sends", "send-log", async () => {
+    await both("/_/admin/sends", "send-log", async () => {
       see("send log rows", await text('[data-testid="send-row"]'));
     });
     see(
@@ -163,7 +163,7 @@ process.exitCode = await withStack(async ({ origin, dataDir, errors }) => {
         d.data.results.map((s) => [s.id, s.status, s.error, s.skip_reason, s.subject !== null])
       )`),
     );
-    await both("/admin/sends?status=sent&source=sequence", "send-log-filtered", async () => {
+    await both("/_/admin/sends?status=sent&source=sequence", "send-log-filtered", async () => {
       see(
         "filtered rows",
         await value(`[...document.querySelectorAll('[data-testid="send-row"]')]
@@ -171,7 +171,7 @@ process.exitCode = await withStack(async ({ origin, dataDir, errors }) => {
       );
     });
 
-    await both(`/admin/subscribers?search=${external}`, "subscriber-search", async () => {
+    await both(`/_/admin/subscribers?search=${external}`, "subscriber-search", async () => {
       see(
         "exact external id finds",
         await value(`[...document.querySelectorAll("table tbody tr")]
@@ -179,42 +179,46 @@ process.exitCode = await withStack(async ({ origin, dataDir, errors }) => {
       );
     });
 
-    await both(`/admin/subscribers/${subscriber}`, "subscriber-counts", async () => {
+    await both(`/_/admin/subscribers/${subscriber}`, "subscriber-counts", async () => {
       see(
         "stats",
         await value(`[...document.querySelectorAll(".stat-card")]
         .map((card) => card.innerText.replace(/\\s+/g, " "))`),
       );
     });
-    await both(`/admin/subscribers/${subscriber}/events`, "subscriber-events", async () => {
+    await both(`/_/admin/subscribers/${subscriber}/events`, "subscriber-events", async () => {
       see("events", await text('[data-testid="event-row"]'));
     });
-    await both(`/admin/subscribers/${subscriber}/sends`, "subscriber-sends", async () => {
+    await both(`/_/admin/subscribers/${subscriber}/sends`, "subscriber-sends", async () => {
       see("sends tab", await text('[data-testid="send-row"]'));
     });
-    await both(`/admin/subscribers/${blocked}/events`, "blocked-events", async () => {
+    await both(`/_/admin/subscribers/${blocked}/events`, "blocked-events", async () => {
       see("blocked events", await text('[data-testid="event-row"]'));
     });
-    await both(`/admin/sequences/enrollments/${enrollment}`, "timeline", async () => {
+    await both(`/_/admin/sequences/enrollments/${enrollment}`, "timeline", async () => {
       see("timeline", await text('[data-testid="timeline"]'));
     });
     await both(
-      `/admin/subscribers/${subscriber}/enrollments`,
+      `/_/admin/subscribers/${subscriber}/enrollments`,
       "subscriber-enrollments",
       async () => {
         see("enrollments tab", await text('[data-testid="enrollment-row"]'));
       },
     );
-    await both(`/admin/sequences/enrollments/${exitedEnrollment}`, "exited-timeline", async () => {
-      see("exited timeline", await text('[data-testid="timeline"]'));
-    });
-    await both(`/admin/sequences/enrollments/${heldEnrollment}`, "held-timeline", async () => {
+    await both(
+      `/_/admin/sequences/enrollments/${exitedEnrollment}`,
+      "exited-timeline",
+      async () => {
+        see("exited timeline", await text('[data-testid="timeline"]'));
+      },
+    );
+    await both(`/_/admin/sequences/enrollments/${heldEnrollment}`, "held-timeline", async () => {
       see("held timeline", await text('[data-testid="timeline"]'));
     });
-    await both(`/admin/subscribers/${blocked}/sends`, "blocked-sends", async () => {
+    await both(`/_/admin/subscribers/${blocked}/sends`, "blocked-sends", async () => {
       see("refused send", await text('[data-testid="send-row"]'));
     });
-    await both("/admin", "dashboard", async () => {
+    await both("/_/admin", "dashboard", async () => {
       see("dashboard stats", await text(".stat-card"));
     });
     see("hostile text ran", await value("window.pwned === undefined ? 'no' : 'YES'"));

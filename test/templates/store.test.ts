@@ -223,14 +223,14 @@ for (const operation of ["save", "preview"] as const) {
         user_role_id: role.id,
       });
       expect(userResponse.status).toBe(200);
-      const page = await fetch(`${f.origin}/admin/login`),
+      const page = await fetch(`${f.origin}/_/admin/login`),
         html = await page.text(),
         nonce = /name="nonce"\s+value="([^"]+)"/.exec(html)![1]!;
       const nonceCookie = page.headers
         .getSetCookie()
         .find((value) => value.startsWith("nonce="))!
         .split(";", 1)[0]!;
-      const login = await fetch(`${f.origin}/admin/login`, {
+      const login = await fetch(`${f.origin}/_/admin/login`, {
         method: "POST",
         redirect: "manual",
         headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },
@@ -413,13 +413,13 @@ for (const change of ["role", "disabled", "deleted"] as const) {
 test("preview revalidates a logged-out session after a held real render", async () => {
   const f = await startTemplateFixture({ holdPreview: true });
   try {
-    const page = await fetch(`${f.origin}/admin/login`);
+    const page = await fetch(`${f.origin}/_/admin/login`);
     const nonce = /name="nonce"\s+value="([^"]+)"/.exec(await page.text())![1]!;
     const nonceCookie = page.headers
       .getSetCookie()
       .find((x) => x.startsWith("nonce="))!
       .split(";", 1)[0]!;
-    const login = await fetch(`${f.origin}/admin/login`, {
+    const login = await fetch(`${f.origin}/_/admin/login`, {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: nonceCookie },

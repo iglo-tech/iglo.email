@@ -34,7 +34,7 @@ export const formsView: AdminView = ({ context, site }) => {
       <>
         <Breadcrumbs
           parent={t.T("globals.terms.lists")}
-          href="/admin/lists"
+          href="/_/admin/lists"
           current={t.T("globals.terms.forms")}
         />
         <section class="forms" x-data="formsView">
@@ -139,7 +139,7 @@ export const formsView: AdminView = ({ context, site }) => {
         </section>
         <script
           type="module"
-          src={`/admin/static/js/code-editor.js?v=${assetVersion}`}
+          src={`/_/admin/static/js/code-editor.js?v=${assetVersion}`}
           defer
         ></script>
       </>

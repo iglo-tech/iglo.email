@@ -38,8 +38,8 @@ function unmasked(value: unknown): unknown {
 }
 
 test("1. the settings page shows no control for a key nothing reads, and no unavailable card", async () => {
-  const project = await (await get(f, "/admin/settings", cookie)).text();
-  const html = project + (await (await get(f, "/admin/instance/settings", cookie)).text());
+  const project = await (await get(f, "/_/admin/settings", cookie)).text();
+  const html = project + (await (await get(f, "/_/admin/instance/settings", cookie)).text());
 
   const removed = [
     "upload.s3.",

@@ -9,7 +9,7 @@ test("enrols, is challenged at login, and disables", async ({ page }) => {
   await logout(page);
   await login(page, user.username, PASSWORD);
 
-  await page.goto("/admin/user/profile");
+  await page.goto("/_/admin/user/profile");
   await page.getByRole("switch", { name: "Two-factor authentication" }).check();
   await expect(page.locator(".totp-setup img")).toBeVisible();
   const secret = await page.getByTestId("totp-secret").textContent();
@@ -22,11 +22,11 @@ test("enrols, is challenged at login, and disables", async ({ page }) => {
   await expect(page.getByTestId("twofa-enabled")).toBeVisible();
   await logout(page);
 
-  await page.goto("/admin/login");
+  await page.goto("/_/admin/login");
   await page.getByLabel("Username").fill(user.username);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Login" }).click();
-  await page.waitForURL("**/admin/login/twofa?**");
+  await page.waitForURL("**/_/admin/login/twofa?**");
 
   await page.locator("#totp_code").fill("000000");
   await page.getByRole("button", { name: "Continue" }).click();
@@ -34,10 +34,10 @@ test("enrols, is challenged at login, and disables", async ({ page }) => {
 
   await page.locator("#totp_code").fill(totp(secret));
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.waitForURL("**/admin");
+  await page.waitForURL("**/_/admin");
   await expect(page.locator(".user-label")).toHaveText(user.username);
 
-  await page.goto("/admin/user/profile");
+  await page.goto("/_/admin/user/profile");
   await page.getByRole("switch", { name: "Two-factor authentication" }).uncheck();
   await page.getByTestId("twofa-enabled").getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Disable" }).click();

@@ -105,7 +105,7 @@ Every "present" claim is verified against code and public endpoints with file:li
 | Metrics / Logging | Present (Logs) / Dropped (Metrics) | Logging: `GET /api/logs` (`src/maintenance/routes.ts:251`, 100-line safe buffer in `src/maintenance/log-buffer.ts`). Metrics: No Prometheus `/metrics` endpoint | Drop Prometheus `/metrics` (container stats, `/health`, `/api/health` and `/api/logs` are enough; log drop in D89) |
 | Public rate limits | Present | `src/public/rate-limit.ts:1`, configured via `security.public_rate_limit` (subscribe, optin, unsubscribe, privacy) | Keep |
 | Signed webhooks out | Present | `src/webhooks/delivery.ts:1-250`, HMAC SHA-256 signatures with retry backoff | Keep |
-| Settings UI | Present | `src/admin/views/settings.tsx:1-1161`, mounted at `/admin/settings` | Keep |
+| Settings UI | Present | `src/admin/views/settings.tsx:1-1161`, mounted at `/_/admin/settings` | Keep |
 | Docker image | Present | `Dockerfile:1-55`, official multi-arch Docker image (amd64, arm64) built and pushed by `scripts/release-publish.ts` wrapping compiled binary (D89, D204) | Keep |
 | MCP endpoint | Present (B39 #91 closed the gap: 20 tools) | `POST /api/mcp`, 14 tools at audit time (`src/mcp/routes.ts:1`, `src/mcp/tools.ts:1-656`, D91). Missing `create_campaign` (POST `/api/campaigns`), `list_lists` (GET `/api/lists`), `list_media` (GET `/api/media`), and read-only `list_sequences`/`get_sequence` | Task (add missing MCP tools for D89 completeness, update D91 and tests, task B39) |
 
