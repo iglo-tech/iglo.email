@@ -4,6 +4,26 @@ import { expect } from "@playwright/test";
 import { ADMIN, BLANK_ORIGIN, PASSWORD, createUser, login, logout, test } from "../helpers.js";
 
 test.describe("Login", () => {
+  for (const root of ["/_/admin/instance", "/_/admin"]) {
+    test(`a bookmark opens the Appearance tab of ${root}/settings after sign-in`, async ({
+      page,
+    }) => {
+      const target = `${root}/settings`;
+      const query = "?source=bookmark";
+      const fragment = "#tab=appearance";
+      await page.goto(target + "/" + query + fragment);
+      await expect(page.locator("input[name=next]")).toHaveValue(target + query);
+      await page.getByLabel("Username").fill(ADMIN.user);
+      await page.getByLabel("Password").fill(ADMIN.password);
+      await page.getByRole("button", { name: "Login" }).click();
+      await expect(page).toHaveURL(target + query + fragment);
+      const appearance = page.getByRole("tab", { name: "Appearance", selected: true });
+      await expect(appearance).toBeVisible();
+      await page.reload();
+      await expect(appearance).toBeVisible();
+    });
+  }
+
   test("old dashboard links and a login bookmark return to the signed-in page, including its query", async ({
     page,
     context,

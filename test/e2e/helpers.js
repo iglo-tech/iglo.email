@@ -63,7 +63,7 @@ export async function login(
   await page.getByLabel("Password").fill(password);
   await Promise.all([
     page.waitForURL(`**${next}`),
-    page.locator('form[action="/_/admin/login"] button[type=submit]').click(),
+    page.locator(".login button[type=submit]").click(),
   ]);
 }
 

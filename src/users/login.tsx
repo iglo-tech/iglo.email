@@ -6,7 +6,7 @@ import type { PageSite } from "@/public/layout";
 import { assetVersion } from "@/server/asset-manifest";
 import type { Handler, RequestContext } from "@/server/context";
 import { HttpError } from "@/server/response";
-import { operatorPage, pageRedirect } from "@/server/operator";
+import { loginFormAction, operatorPage, pageRedirect } from "@/server/operator";
 import { strHasLen } from "@/server/validation";
 import type { Authentication } from "@/users/auth";
 import { readBody } from "@/users/input";
@@ -86,7 +86,7 @@ function page(
         <h2>{title}</h2>
         {/* D26 installs no first-account form; a fresh install says how to provision instead. */}
         {auth.provisioned() ? null : <p>{i18n.T("users.firstTimeProvision")}</p>}
-        <form method="post" action="/_/admin/login" class="form">
+        <form method="post" action={loginFormAction("/_/admin/login", next)} class="form">
           <div>
             <input type="hidden" name="nonce" value={nonce.value} />
             <input type="hidden" name="next" value={next === "/" ? "/_/admin" : next} />
@@ -198,7 +198,7 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
         <section class="login">
           <h2>{title}</h2>
           <p>{i18n.T("users.totpCodeHelp")}</p>
-          <form method="post" action="/_/admin/login/twofa" class="form">
+          <form method="post" action={loginFormAction("/_/admin/login/twofa", next)} class="form">
             <input type="hidden" name="token" value={token} />
             <input type="hidden" name="next" value={next} />
             <input type="hidden" name="nonce" value={nonce.value} />

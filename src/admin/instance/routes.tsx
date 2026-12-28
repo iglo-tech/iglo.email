@@ -11,7 +11,7 @@ import type { PageSite } from "@/public/layout";
 import { assetVersion } from "@/server/asset-manifest";
 import type { Handler, Middleware, RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
-import { pageRedirect, registerOperatorPage } from "@/server/operator";
+import { loginFormAction, pageRedirect, registerOperatorPage } from "@/server/operator";
 import { Router } from "@/server/router";
 import { strHasLen } from "@/server/validation";
 import { safeNext } from "@/users/handoff";
@@ -322,7 +322,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
               IGLO_EMAIL_ADMIN_PASSWORD.
             </p>
           ) : null}
-          <form method="post" action={LOGIN_PATH} class="form">
+          <form method="post" action={loginFormAction(LOGIN_PATH, next)} class="form">
             <div>
               <input type="hidden" name="nonce" value={nonce.value} />
               <input type="hidden" name="next" value={next} />
@@ -363,7 +363,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         <section class="login">
           <h2>{title}</h2>
           <p>{i18n.T("users.totpCodeHelp")}</p>
-          <form method="post" action={`${LOGIN_PATH}/twofa`} class="form">
+          <form method="post" action={loginFormAction(`${LOGIN_PATH}/twofa`, next)} class="form">
             <input type="hidden" name="token" value={token} />
             <input type="hidden" name="next" value={next} />
             <input type="hidden" name="nonce" value={nonce.value} />
