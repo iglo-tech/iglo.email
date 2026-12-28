@@ -51,6 +51,7 @@ export async function instanceClient(
   admin: AdminCredentials,
   headers: Record<string, string> = {},
   limit?: () => AbortSignal,
+  adminPath = "/_/admin",
 ): Promise<InstanceClient> {
   // A connection for each request, as `request` in test/projects/fixture.ts does and says why.
   const ask = (path: string, init: RequestInit) =>
@@ -59,9 +60,9 @@ export async function instanceClient(
       ...init,
       ...(limit ? { signal: limit() } : {}),
     });
-  const page = await ask("/_/admin/instance/login", { headers });
+  const page = await ask(`${adminPath}/instance/login`, { headers });
   const nonce = /name="nonce" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
-  const login = await ask("/_/admin/instance/login", {
+  const login = await ask(`${adminPath}/instance/login`, {
     method: "POST",
     redirect: "manual",
     headers: {
