@@ -7,6 +7,9 @@ import { instanceMigrations, runMigrations } from "@/db/migrations";
 import { createDelivery } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import { ScopedInboxWrites } from "@/inbox/scoped-writes";
+import { scopedWriteRoutes } from "@/inbox/scoped-write-api";
+import { readJson } from "@/test/read-body";
+import { HttpError } from "@/server/response";
 import { MONTH } from "@/inbox/threading";
 import { writeTransaction } from "@/db/transaction";
 import { ScopedInboxReads } from "@/inbox/scoped-reads";
@@ -17,6 +20,7 @@ import { createRegistry } from "@/projects/registry";
 import { mail } from "@/test/inbox/mail";
 import { TestClock } from "@/test/server/fixture";
 
+const failure = (p: Promise<Response>) => p.catch((error: unknown) => error);
 let dir: string,
   db: ReturnType<typeof openDatabase>,
   store: InboxStore,
@@ -423,4 +427,81 @@ test("undo is bound to the returned messages, revision, scope and thread", async
   change.patch(undo, result.revision, {}, result.messages);
   expect(read.message(b.message)?.folder).toBe("archive");
   expect(() => change.patch(undo, result.revision, {}, result.messages)).toThrow();
+});
+
+test("thread routes check revision after body reads, authorize in transaction and support exact undo", async () => {
+  const { read, first, second } = projects();
+  const a = await receive("start", [alpha]);
+  const b = await receive("later", [extra], "<start@example.org>");
+  let allow = true;
+  const routes = scopedWriteRoutes({
+    store,
+    assertWritable() {
+      if (!allow) {
+        throw new HttpError(503);
+      }
+    },
+    canChange: () => true,
+  });
+  const patch = must(
+    routes.find((r) => r.method === "PATCH"),
+    "patch",
+  );
+  const remove = must(
+    routes.find((r) => r.method === "DELETE"),
+    "delete",
+  );
+  expect(patch.permission).toBe("inbox:send");
+  expect(remove.permission).toBe("inbox:manage");
+  let inside = false;
+  function call(fields: Record<string, unknown>, query: string, wait?: () => void) {
+    const revision = read.revision();
+    return {
+      query: new URLSearchParams("revision=" + revision + "&" + query),
+      scope: { kind: "project" as const, id: first.id },
+      revision,
+      reads: read,
+      revalidate() {
+        inside ||= db.inTransaction;
+      },
+      async json() {
+        wait?.();
+        return new Map(Object.entries(fields));
+      },
+    };
+  }
+  const move = { uuids: [a.thread], folder: "trash" };
+  expect(
+    await failure(patch.handler(call(move, "view=inbox", () => assign("bücher.test", second.id)))),
+  ).toMatchObject({ status: 409 });
+  expect(
+    await failure(
+      patch.handler(
+        call(move, "view=inbox", () => {
+          allow = false;
+        }),
+      ),
+    ),
+  ).toMatchObject({ status: 503 });
+  allow = true;
+  assign("bücher.test", first.id);
+  const response = await patch.handler(call(move, "domain=alpha.test&view=inbox"));
+  expect(inside).toBe(true);
+  expect(response.headers.get("X-Inbox-Revision")).toBe(read.revision());
+  const { data } = await readJson<{ data: { messages: Array<string>; revision: string } }>(
+    response,
+  );
+  expect(data.messages).toEqual([a.message]);
+  expect(data.revision).toBe(read.revision());
+  expect(read.message(b.message)?.folder).toBe("inbox");
+  const undo = { ...move, folder: "inbox", messages: data.messages };
+  await patch.handler(call(undo, ""));
+  expect(read.message(a.message)?.folder).toBe("inbox");
+  await patch.handler(call(move, "view=inbox"));
+  const deleted = await remove.handler(
+    call({ uuids: [a.thread], messages: data.messages }, "view=trash"),
+  );
+  expect(deleted.status).toBe(200);
+  expect(read.message(a.message)).toBeNull();
+  expect(read.message(b.message)?.folder).toBe("trash");
 });

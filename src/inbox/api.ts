@@ -109,7 +109,7 @@ const people = (fields: Fields, name: string): Array<Address> =>
     const person = record(item, name);
     return { name: text(person, "name", 512), address: text(person, "address", 512) };
   });
-const uuids = (fields: Fields, name = "uuids", limit = 200) =>
+export const uuids = (fields: Fields, name = "uuids", limit = 200) =>
   list(fields, name, limit).map((value) => {
     if (typeof value !== "string") {
       throw invalid(name);
@@ -216,7 +216,7 @@ function seenMessage(value: unknown): SeenMessage {
   }
   return { uuid: text(fields, "uuid", 64), status, refused };
 }
-function threadsPatch(fields: Fields): ThreadsPatch {
+export function threadsPatch(fields: Fields): ThreadsPatch {
   const patch: Writable<ThreadsPatch> = { uuids: uuids(fields) };
   if (fields.has("folder")) {
     const folder = text(fields, "folder", 16);
