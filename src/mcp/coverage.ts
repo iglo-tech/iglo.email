@@ -119,3 +119,12 @@ export const EXCLUDED_OPERATIONS = {
   // Whole-settings replace: each key changes through updateSettingByKey, one at a time.
   updateSettings: "Replaces every setting at once; settings change one key at a time.",
 } satisfies Record<string, string>;
+
+/** In addition to the exclusions shared with legacy projects. */
+export const SHARED_INBOX_EXCLUSIONS = {
+  getInboxScope: "Private mailbox counts and access state for the Inbox client.",
+  getInboxUnread: "Private correspondence and unread summaries.",
+  getInboxMessage: "Private correspondence and local delivery evidence.",
+  inboxImportImap: "No trusted project account proof provider is configured.",
+  inboxImportStatus: "Without verified project jobs, only the instance owner can inspect imports.",
+} satisfies Record<string, string>;
