@@ -12,8 +12,9 @@ adding evidence and rechecking the lease, source and routes at commit.
 These are medians of three runs of `bun test test/intake/routing.test.ts -t "5000 catch-all"`
 in each tree on a shared Linux x64 host. Run order was before, after, after, before,
 before, after. Times include instance setup, the local S3 fixture and parser startup.
-Individual results ranged from 1,092 to 1,503 ms. This measures the project delivery
-path through the evidence handoff. Instance evidence persistence is separate.
+Individual results ranged from 1,092 to 1,503 ms. These measurements cover the initial handoff
+before integration with instance storage. The [storage measurements](instance-inbox-storage.md)
+cover persistence separately.
 
 The control was a Git archive of `f3320c28b2e170a90c6033727e1bcaeac0f5a634`
 under `node_modules/.cache`. Both ran from source with the same dependencies,

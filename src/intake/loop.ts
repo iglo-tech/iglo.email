@@ -2,6 +2,7 @@ import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
 import { untag } from "@/inbox/mime";
 import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
+import { localAddress } from "@/inbox/evidence";
 import type { Delivery, DeliveryMeta, ParserSlot } from "@/inbox/deliver";
 import { MailboxReadError, RawChecks } from "@/inbox/files";
 import type { RoutedInbox } from "@/inbox/project";
@@ -103,12 +104,14 @@ function uncertainty(
   if (
     route.scanPending ||
     route.copies.length ||
+    !planned.size ||
     planned.size !== route.envelope.length ||
+    new Set(route.envelope).size !== planned.size ||
     !route.envelope.every((address) => planned.has(address))
   ) {
     return "incomplete-envelope";
   }
-  return "";
+  return route.envelope.every(localAddress) ? "" : "invalid-recipient";
 }
 
 function yieldToServer() {
@@ -449,7 +452,10 @@ export function intakeLoops(
         } else if (!state.stored || !copy || (repair && (!expiry || copy.repairFailed))) {
           const existing =
             state.kind === "present" && (repair || !state.stored) ? state.uuid : undefined;
-          if (existing && copy && existing !== copy.message) {
+          if (
+            copy &&
+            ((existing && existing !== copy.message) || (instance && state.kind === "missing"))
+          ) {
             throw new Error("Repair target changed");
           }
           const reason = uncertain || (copy || existing ? "recovery" : "");

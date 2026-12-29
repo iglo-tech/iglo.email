@@ -317,3 +317,49 @@ test("the entire signed copy follows both domain assignments and survives repair
     expect(messageProjectId(box.db, uuid)).toBeNull();
   });
 });
+
+test("an invalid signed catch-all match withholds the entire group and retains the original", async () => {
+  const malformed = "extra@at@example.com";
+  await queue("malformed", [team, malformed]);
+  await resume(async ({ deliveries, store }) => {
+    await f.wait(() => store.kept(0).length === 1);
+    const uuid = deliveries[0]!.message;
+    expect(readEvidence(box.db, uuid)).toMatchObject({
+      state: "unknown",
+      sources: [
+        { reason: "invalid-recipient", matches: [{ recipient: team }, { recipient: malformed }] },
+      ],
+    });
+    expect(await new Response(box.raw(uuid)).text()).toBe(raw);
+  });
+});
+
+test("a complete exact replay cannot promote an earlier uncertain original", async () => {
+  await queue("unknown", [team], true);
+  await queue("signed", [team]);
+  await resume(async ({ deliveries, store }) => {
+    await f.wait(() => store.kept(0).length === 2);
+    const first = deliveries[0]!.message;
+    expect(deliveries[1]!.message).toBe(first);
+    expect(readEvidence(box.db, first)).toMatchObject({
+      state: "unknown",
+      sources: [
+        { source: "unknown", state: "unknown" },
+        { source: "signed", state: "complete" },
+      ],
+    });
+  });
+});
+
+test("draining a truncated work list does not prove the full signed envelope", async () => {
+  await queue("truncated", [team, other]);
+  box.db.run(`UPDATE inbox_intake SET recipients_json=json_remove(recipients_json,'$.remaining[1]')
+    WHERE ses_id='truncated'`);
+  await resume(async ({ deliveries, store }) => {
+    await f.wait(() => store.kept(0).length === 1);
+    expect(readEvidence(box.db, deliveries[0]!.message)).toMatchObject({
+      state: "unknown",
+      sources: [{ reason: "incomplete-envelope", matches: [{ recipient: team }] }],
+    });
+  });
+});
