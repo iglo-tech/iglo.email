@@ -63,7 +63,7 @@ test.describe("Login", () => {
     for (const path of ["/_", "/_/", "/_/admin/", "/_/admin/login", "/_/admin/login/"]) {
       await page.goto(path);
       await expect(page).toHaveURL("/_/admin");
-      await expect(page.getByTestId("system")).toBeVisible();
+      await expect(page.getByTestId("stat-subscribers")).toBeVisible();
     }
     await page.goto("/_/admin/login/?" + new URLSearchParams({ next: "/_/admin/lists/" + query }));
     await expect(page).toHaveURL("/_/admin/lists" + query);

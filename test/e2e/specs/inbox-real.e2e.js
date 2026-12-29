@@ -114,7 +114,7 @@ test("the instance session alone gets back to Admin through the server", async (
     .getByRole("link", { name: "Admin" })
     .click();
   await expect(page).toHaveURL(`${server.origin}/_/admin`);
-  await expect(page.getByTestId("system")).toBeVisible();
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
   await page.reload();
   await expect(page.getByTestId("project-switcher")).toBeVisible();
 });
@@ -176,7 +176,7 @@ test("Inbox logout closes Dashboard and Projects while an unfinished form waits 
     .getByRole("link", { name: "Admin" })
     .click();
   await page.reload();
-  await expect(page.getByTestId("system")).toBeVisible();
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
   const instance = await context.newPage();
   await instance.goto("/_/admin/instance/projects?page=2");
   await expect(instance.locator('[data-testid="project-row"][data-slug="main"]')).toBeVisible();
@@ -196,7 +196,7 @@ test("Inbox logout closes Dashboard and Projects while an unfinished form waits 
   await inbox.getByRole("button", { name: "Sign out" }).click();
   await expect(inbox.getByTestId("instance-login")).toBeVisible();
   await expect(page).toHaveURL(server.origin + "/_/admin/login?next=%2F_%2Fadmin");
-  await expect(page.getByTestId("system")).toHaveCount(0);
+  await expect(page.getByTestId("stat-subscribers")).toHaveCount(0);
   await expect(instance.getByTestId("instance-login")).toBeVisible();
   await expect(instance.locator('input[name="next"]')).toHaveValue(
     "/_/admin/instance/projects?page=2",
@@ -235,7 +235,7 @@ test("Dashboard logout ends the surviving instance session after a password chan
   await page.getByLabel("Username").fill(user);
   await page.getByLabel("Password").fill(password);
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("system")).toBeVisible();
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
   const account = await context.newPage();
   await account.goto("/_/admin/instance/account");
   await account.locator("[name=current]").fill(password);
@@ -407,7 +407,7 @@ test("returning to Dashboard ignores temporary errors and rechecks expiry withou
   });
   await signIn();
   await page.goto("/_/admin/");
-  await expect(page.getByTestId("system")).toBeVisible();
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
   const url = page.url();
   const check = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   const navigations = [];
@@ -419,7 +419,7 @@ test("returning to Dashboard ignores temporary errors and rechecks expiry withou
   const confirmed = page.waitForResponse(url);
   await check();
   expect((await confirmed).status()).toBe(200);
-  await expect(page.getByTestId("system")).toBeVisible();
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
   expect(navigations).toEqual([]);
   await server.mock("pass", { seconds: 7 * 86_400 });
   await check();

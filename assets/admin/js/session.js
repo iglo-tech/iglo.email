@@ -7,9 +7,12 @@ export function watchSession(operator) {
     edited = true;
   };
   const changed = (event) => {
-    // CodeMirror handles paste itself and reports the change on its host.
-    // Initial values also fire input, before the editor has focus.
-    if (event.isTrusted || event.target.matches?.('code-editor:focus-within, richtext-editor:focus-within')) {
+    // Oat loads tags silently. Only adds and removals emit input on the host,
+    // and removing a badge also removes its focused button.
+    // The text editors also emit input on load, before they have focus.
+    if (event.isTrusted
+      || (event.type === 'input' && event.target.localName === 'ot-taginput')
+      || event.target.matches?.('code-editor:focus-within, richtext-editor:focus-within')) {
       markEdited();
     }
   };
@@ -18,6 +21,14 @@ export function watchSession(operator) {
 
   let dialog;
   let pending;
+  // The modal makes the form inert, but key events still reach window-level editor shortcuts.
+  document.addEventListener('keydown', (event) => {
+    if (!dialog) return;
+    event.stopPropagation();
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+    }
+  });
   const check = async (manual = false) => {
     pending?.abort();
     const request = new AbortController();
@@ -54,6 +65,8 @@ export function watchSession(operator) {
     dialog.querySelector('a').href = location.href;
     dialog.querySelector('button').addEventListener('click', () => check(true));
     dialog.addEventListener('cancel', (event) => event.preventDefault());
+    // Oat's document handler closes dialogs on a backdrop tap without firing cancel.
+    dialog.addEventListener('touchstart', (event) => event.stopPropagation());
     document.body.appendChild(dialog);
     dialog.showModal();
   };
