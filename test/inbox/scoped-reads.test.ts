@@ -6,6 +6,9 @@ import { openDatabase } from "@/db/connection";
 import { instanceMigrations, runMigrations } from "@/db/migrations";
 import { createDelivery } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
+import { ScopedInboxWrites } from "@/inbox/scoped-writes";
+import { MONTH } from "@/inbox/threading";
+import { writeTransaction } from "@/db/transaction";
 import { ScopedInboxReads } from "@/inbox/scoped-reads";
 import { InboxStore } from "@/inbox/store";
 import { must } from "@/invariant";
@@ -275,4 +278,149 @@ test("a visible copy cannot disclose the UUID of an unavailable source", async (
   expect(read.message(copy.message)?.forward_message).toBeNull();
   expect(owner.message(copy.message)?.forward_message).toBe(source.message);
   expect(read.thread(copy.thread)?.messages[0]?.forward_message).toBeNull();
+});
+
+function writer(id?: string, canChange: (uuid: string) => boolean = () => true) {
+  return new ScopedInboxWrites(
+    store,
+    id ? { kind: "project", id } : { kind: "owner" },
+    () => {},
+    canChange,
+  );
+}
+
+test("thread changes bind to scope, visible filters and the client revision and reject partial batches", async () => {
+  const { first, read, other } = projects();
+  const a = await receive("start", [alpha]);
+  const b = await receive("next", [beta], "<start@example.org>");
+  const c = await receive("last", [extra], "<start@example.org>");
+  const foreign = await receive("foreign", [beta]);
+  const change = writer(first.id);
+  const old = read.revision();
+  expect(() => change.patch({ uuids: [a.thread, foreign.thread], read: true }, old)).toThrow();
+  expect(() =>
+    writer(first.id, (uuid) => uuid !== c.message).patch({ uuids: [a.thread], starred: true }, old),
+  ).toThrow();
+  expect(read.unread().unread).toBe(2);
+  expect(read.thread(a.thread)?.is_starred).toBe(false);
+  change.patch({ uuids: [a.thread], starred: true, folder: "archive", read: true }, old, {
+    address: alpha,
+  });
+  expect(() => change.patch({ uuids: [a.thread], read: true }, old)).toThrow();
+  expect(read.message(a.message)).toMatchObject({
+    folder: "archive",
+    is_starred: true,
+    is_read: true,
+  });
+  expect(other.message(b.message)).toMatchObject({
+    folder: "inbox",
+    is_starred: false,
+    is_read: false,
+  });
+  expect(read.message(c.message)).toMatchObject({
+    folder: "inbox",
+    is_starred: false,
+    is_read: false,
+  });
+  change.patch(
+    { uuids: [a.thread], read: true, seen: [{ uuid: c.message, status: "sent", refused: 0 }] },
+    read.revision(),
+  );
+  expect(read.message(c.message)?.is_read).toBe(false);
+  change.patch({ uuids: [a.thread], read: true }, read.revision());
+  change.patch({ uuids: [a.thread], read: false }, read.revision());
+  expect(read.message(a.message)?.is_read).toBe(true);
+  expect(read.message(c.message)?.is_read).toBe(false);
+  expect(other.message(b.message)?.is_read).toBe(false);
+});
+
+test("permanent deletion removes only discarded selections and keeps surviving references", async () => {
+  const { first, read, other } = projects();
+  const a = await receive("start", [alpha]);
+  const b = await receive("next", [beta], "<start@example.org>");
+  const c = await receive("last", [alpha], "<start@example.org>", {}, true);
+  const part = must(read.message(c.message)?.attachments[0], "file");
+  const change = writer(first.id);
+  change.patch({ uuids: [a.thread], folder: "trash" }, read.revision(), { q: "last" });
+  expect(
+    await change.deleteThreads([a.thread], read.revision()).catch((error: unknown) => error),
+  ).toBeInstanceOf(Error);
+  expect(read.attachment(part.uuid)).not.toBeNull();
+  await change.deleteThreads([a.thread], read.revision(), { view: "trash" });
+  expect(read.attachment(part.uuid)).toBeNull();
+  expect(owner.message(c.message)).toBeNull();
+  expect(other.message(b.message)?.thread_uuid).toBe(a.thread);
+  expect((await receive("future", [alpha], "<next@example.org>")).thread).toBe(a.thread);
+  expect((await receive("new", [alpha], "<last@example.org>")).thread).not.toBe(a.thread);
+  expect(
+    await receive("last", [alpha], "<start@example.org>", {}, true).catch(
+      (error: unknown) => error,
+    ),
+  ).toEqual(new Error("Permanently deleted import"));
+});
+
+test("spam moved to trash remains isolated until restoring merges references without importing flags", async () => {
+  const { first, read, other } = projects();
+  const a = await receive("start", [alpha]);
+  const change = writer(first.id);
+  change.patch({ uuids: [a.thread], folder: "spam", starred: true }, read.revision());
+  change.patch({ uuids: [a.thread], folder: "trash" }, read.revision());
+  expect(read.contacts("start")).toEqual([]);
+  const b = await receive("next", [beta], "<start@example.org>");
+  expect(b.thread).not.toBe(a.thread);
+  change.patch({ uuids: [a.thread], folder: "inbox" }, read.revision());
+  expect(owner.thread(b.thread)?.message_count).toBe(2);
+  expect(other.thread(b.thread)?.is_starred).toBe(false);
+  expect(read.thread(b.thread)?.is_starred).toBe(true);
+});
+
+test("expiry skips held messages and drafts, and keeps younger siblings", async () => {
+  const { first, read } = projects();
+  const a = await receive("start", [alpha], "", { folder: "trash" });
+  const b = await receive("next", [beta], "<start@example.org>", { folder: "spam" });
+  const draft = await store.createDraft({
+    mailbox,
+    from: beta,
+    reply_to_message: a.message,
+    to: [],
+    cc: [],
+    bcc: [],
+    subject: "draft",
+    html: "",
+  });
+  writer().patch({ uuids: [a.thread], folder: "trash" }, owner.revision(), { view: "drafts" });
+  clock.advance(MONTH);
+  const c = await receive("later", [alpha], "<start@example.org>", { folder: "trash" });
+  const purge = writer(undefined, (uuid) => uuid !== a.message);
+  expect(() => writeTransaction(db, () => writer(first.id).claimExpired(clock.now(), 1))).toThrow();
+  const files = writeTransaction(db, () => purge.claimExpired(clock.now(), 1));
+  expect(files).toHaveLength(1);
+  await store.files.discard(files.flat());
+  expect(owner.message(b.message)).toBeNull();
+  expect(read.message(a.message)).not.toBeNull();
+  const rest = writeTransaction(db, () => writer().claimExpired(clock.now(), 10));
+  await store.files.discard(rest.flat());
+  expect(read.message(a.message)).toBeNull();
+  expect(read.message(c.message)?.thread_uuid).toBe(a.thread);
+  expect(owner.message(draft.uuid)?.status).toBe("draft");
+});
+
+test("undo is bound to the returned messages, revision, scope and thread", async () => {
+  const { read, first } = projects();
+  const a = await receive("start", [alpha]);
+  const b = await receive("later", [extra], "<start@example.org>", { folder: "archive" });
+  const another = await receive("unrelated", [alpha]);
+  const change = writer(first.id);
+  const result = change.patch({ uuids: [a.thread], folder: "archive" }, read.revision(), {
+    view: "inbox",
+  });
+  expect(result.messages).toEqual([a.message]);
+  expect(result.revision).toBe(read.revision());
+  const undo = { uuids: [a.thread], folder: "inbox" } as const;
+  expect(() => change.patch(undo, result.revision, {}, [a.message, another.message])).toThrow();
+  expect(() => change.patch(undo, result.revision, {}, [])).toThrow();
+  expect(read.message(a.message)?.folder).toBe("archive");
+  change.patch(undo, result.revision, {}, result.messages);
+  expect(read.message(b.message)?.folder).toBe("archive");
+  expect(() => change.patch(undo, result.revision, {}, result.messages)).toThrow();
 });

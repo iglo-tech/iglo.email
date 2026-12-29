@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { createRealClock } from "@/clock";
 import { openDatabase } from "@/db/connection";
 import { instanceMigrations, runMigrations } from "@/db/migrations";
+import { ScopedInboxWrites } from "@/inbox/scoped-writes";
+import { writeTransaction } from "@/db/transaction";
 import { ScopedInboxReads } from "@/inbox/scoped-reads";
 import { InboxStore } from "@/inbox/store";
 import { must } from "@/invariant";
@@ -51,6 +53,47 @@ try {
       }
       console.log(name, q || "inbox", samples.sort((a, b) => a - b)[10]?.toFixed(3));
     }
+  }
+  const scoped = new ScopedInboxWrites(
+    legacy,
+    { kind: "owner" },
+    () => {},
+    () => true,
+  );
+  const uuids = Array.from({ length: 50 }, (_, i) => "thread" + (i + 1));
+  for (const [name, writer] of [
+    ["legacy", legacy],
+    ["owner", scoped],
+  ] as const) {
+    const samples = [];
+    for (let i = 0; i < 22; i++) {
+      const revision = owner.revision();
+      const start = performance.now();
+      writer.patch({ uuids, starred: i % 2 === 0 }, revision);
+      if (i) {
+        samples.push(performance.now() - start);
+      }
+    }
+    console.log(name, "star 50", samples.sort((a, b) => a - b)[10]?.toFixed(3));
+  }
+  db.run(`UPDATE inbox_threads SET folder='trash',trashed_at='2025' WHERE id<=1100;
+    UPDATE inbox_message_state SET folder='trash',trashed_at='2025' WHERE message_id<=1100;`);
+  for (const [name, writer] of [
+    ["legacy", legacy],
+    ["owner", scoped],
+  ] as const) {
+    const samples = [];
+    for (let i = 0; i < 22; i++) {
+      const start = performance.now();
+      const claims = writeTransaction(db, () => writer.claimExpired(clock.now(), 25));
+      if (claims.length !== 25) {
+        throw new Error("Missing claims");
+      }
+      if (i) {
+        samples.push(performance.now() - start);
+      }
+    }
+    console.log(name, "expire 25", samples.sort((a, b) => a - b)[10]?.toFixed(3));
   }
 } finally {
   db.close();
