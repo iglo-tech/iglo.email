@@ -12,6 +12,11 @@ import type { Folder, ThreadsPatch } from "@/inbox/types";
 import { HttpError } from "@/server/response";
 import { refuseWhileHeld } from "@/settings/hold";
 
+interface Guard {
+  revision: string;
+  version?: string | null;
+}
+
 interface Target {
   id: bigint;
   thread_id: bigint;
@@ -38,7 +43,7 @@ export class ScopedInboxWrites {
 
   private targets(
     uuids: ReadonlyArray<string>,
-    revision: string,
+    guard: Guard,
     query: ScopedQuery,
     messages?: ReadonlyArray<string>,
   ) {
@@ -47,7 +52,8 @@ export class ScopedInboxWrites {
     if (!uuids.length || uuids.length > 200) {
       throw new HttpError(400, "Expected 1 to 200 threads");
     }
-    if (new ScopedInboxReads(db, this.scope).revision() !== revision) {
+    const reads = new ScopedInboxReads(db, this.scope);
+    if (reads.revision() !== guard.revision || (!messages && reads.version() !== guard.version)) {
       throw new HttpError(409, "Reload the conversation");
     }
     const { sql, values } = selection(visibleMessages(db, this.scope), query, uuids);
@@ -74,14 +80,14 @@ export class ScopedInboxWrites {
 
   patch(
     input: ThreadsPatch,
-    revision: string,
+    guard: Guard,
     query: ScopedQuery = {},
     messages?: ReadonlyArray<string>,
   ) {
     this.check();
     const { db, clock } = this.store;
     return writeTransaction(db, () => {
-      const rows = this.targets(input.uuids, revision, query, messages);
+      const rows = this.targets(input.uuids, guard, query, messages);
       const now = clock.now().toISOString();
       const ids = JSON.stringify(rows.map((row) => String(row.id)));
       const threads = new Set(rows.map((row) => row.thread_id));
@@ -133,32 +139,34 @@ export class ScopedInboxWrites {
           .filter((row) => !input.folder || row.folder !== input.folder)
           .map((row) => row.uuid),
         revision: new ScopedInboxReads(db, this.scope).revision(),
+        version: new ScopedInboxReads(db, this.scope).version(),
       };
     });
   }
 
   async deleteThreads(
     uuids: ReadonlyArray<string>,
-    revision: string,
+    guard: Guard,
     query: ScopedQuery = {},
     messages?: ReadonlyArray<string>,
   ) {
     this.check();
     const { db, clock } = this.store;
     const result = writeTransaction(db, () => {
-      const rows = this.targets(uuids, revision, query, messages);
+      const rows = this.targets(uuids, guard, query, messages);
       if (rows.some((row) => !discarded(row.folder) || this.busy(row))) {
         throw new HttpError(409, "Move to trash and finish sending first");
       }
       return {
         ...this.drop(rows, clock.now().toISOString()),
         revision: new ScopedInboxReads(db, this.scope).revision(),
+        version: new ScopedInboxReads(db, this.scope).version(),
       };
     });
     for (const files of result.files) {
       await this.store.files.discard(files);
     }
-    return { changed: result.changed, revision: result.revision };
+    return { changed: result.changed, revision: result.revision, version: result.version };
   }
 
   private busy(row: Target) {

@@ -67,9 +67,9 @@ try {
   ] as const) {
     const samples = [];
     for (let i = 0; i < 22; i++) {
-      const revision = owner.revision();
+      const guard = { revision: owner.revision(), version: owner.version() };
       const start = performance.now();
-      writer.patch({ uuids, starred: i % 2 === 0 }, revision);
+      writer.patch({ uuids, starred: i % 2 === 0 }, guard);
       if (i) {
         samples.push(performance.now() - start);
       }
