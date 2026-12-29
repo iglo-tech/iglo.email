@@ -165,9 +165,26 @@ function compare(source: Database, target: Database, mode: Comparison) {
   }
 }
 
-function files(source: string, target: string) {
-  const expected = names(source);
-  if (JSON.stringify(expected) !== JSON.stringify(names(target))) {
+function uploadNames(dir: string, allowTemporary: boolean) {
+  return names(dir).filter((name) => {
+    if (!name.startsWith(".")) {
+      return true;
+    }
+    if (!allowTemporary) {
+      throw new Error("Generation file list mismatch");
+    }
+    const stat = lstatSync(join(dir, name));
+    return !stat.isFile() && !stat.isDirectory();
+  });
+}
+
+function files(
+  source: string,
+  target: string,
+  list: (dir: string, isTarget: boolean) => Array<string> = names,
+) {
+  const expected = list(source, false);
+  if (JSON.stringify(expected) !== JSON.stringify(list(target, true))) {
     throw new Error("Generation file list mismatch");
   }
   for (const name of expected) {
@@ -188,7 +205,9 @@ function projectParity(
   stopped(join(source, PROJECT_DATABASE), (from) => {
     compare(from, db, backup ? "backup" : "project");
     const uploads = uploadRoot(source, storedUploadPath(from));
-    files(uploads, join(target, relative(source, uploads)));
+    files(uploads, join(target, relative(source, uploads)), (dir, isTarget) =>
+      uploadNames(dir, !isTarget || !backup),
+    );
     if (backup) {
       files(join(source, "inbox"), join(target, "inbox"));
     } else if (lstatSync(join(target, "inbox"), { throwIfNoEntry: false }) || hasInboxData(db)) {

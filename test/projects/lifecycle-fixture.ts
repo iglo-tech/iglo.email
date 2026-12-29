@@ -49,6 +49,8 @@ export async function openLifecycle(
     pushTransport?: InstanceConfig["pushTransport"];
     /** Puts the port in the instance's root URL, as a browser needs it: it sends an Origin. */
     forBrowser?: boolean;
+    /** Whether a fresh data directory gets a legacy primary project before `before` runs. */
+    seedPrimary?: boolean;
     /** Takes what closes each part as soon as it is there, also when the rest never opens. */
     cleanup?: Cleanup;
   } = {},
@@ -56,7 +58,9 @@ export async function openLifecycle(
   const admin = await adminCredentials();
   const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "iglo-email-b149a-")));
   if (options.dataDir === undefined) {
-    registerLegacyPrimary(dataDir);
+    if (options.seedPrimary ?? true) {
+      registerLegacyPrimary(dataDir);
+    }
     options.cleanup?.("the data", () => rm(dataDir, { recursive: true, force: true }));
   }
   options.before?.(dataDir);
