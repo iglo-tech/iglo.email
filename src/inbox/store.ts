@@ -967,6 +967,7 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       );
       const thread = this.threading.link({
         mailbox: box.id,
+        scoped: !!meta.evidence,
         ids: [mail.id, mail.inReplyTo, ...mail.references],
         subject: mail.subject,
         correspondent: outbound ? (mail.to[0]?.address ?? "") : mail.from.address,
@@ -1024,7 +1025,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         recordEvidence(this.db, row.uuid, meta.evidence);
         this.db.run(
           "UPDATE inbox_message_state SET folder=?,trashed_at=?,spam_trash=0,is_starred=? WHERE message_id=?",
-          [folder, folder === "trash" ? now.toISOString() : null, !!meta.starred, row.id],
+          [folder, discarded(folder) ? now.toISOString() : null, !!meta.starred, row.id],
         );
       }
       this.addParts(row.id, mail, files, auth.virus);
@@ -1633,6 +1634,9 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
   /** The mail server is done with a message `beginSend` claimed, whatever came of it. */
   endSend(uuid: string) {
     this.sending.delete(uuid);
+  }
+  isSending(uuid: string) {
+    return this.sending.has(uuid);
   }
   /** Whether a message of this mailbox or thread is on its way to the mail server. */
   private busy(key: "mailbox_id" | "thread_id", id: bigint) {

@@ -19,3 +19,20 @@ full matching set. The legacy thread indexes cannot provide the visible
 subset's order or counts. These numbers measure synchronous query and
 projection time on this host. They exclude delivery, HTTP and file access.
 Recheck broad queries on larger stores before activation.
+
+## Thread changes and expiry
+
+The same fixture also measures alternating star changes on 50 threads and
+claiming successive batches of 25 expired messages in write transactions.
+One message per thread gives both readers the same amount of work. The
+fixture has no files. The purge timing includes tombstones and database
+cleanup and excludes unlinking files. Each cell is the median in milliseconds
+of 21 calls after one warm-up.
+
+| Operation | Legacy | Scoped owner |
+| --- | ---: | ---: |
+| Star or unstar 50 | 11.514 | 5.807 |
+| Claim 25 expired rows | 13.823 | 20.593 |
+
+The staged reader updates stars in one statement. Expiry checks individual
+holds and rebuilds references for surviving conversations.
