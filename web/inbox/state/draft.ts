@@ -4,6 +4,7 @@
 // - Text the server has and this editor doesn't know is a question, never overwritten.
 // - Each editor keeps its own copy on this device and clears it once the server has that text.
 import type { Attachment, Draft, DraftFields, DraftSend, Message } from "@/inbox/types";
+import { active } from "@/web/inbox/lib/access";
 import { api, ApiError, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { labelFiles, namedFiles, newFileId, TOO_BIG } from "@/web/inbox/lib/files";
 import type { NamedFile } from "@/web/inbox/lib/files";
@@ -604,6 +605,9 @@ export class DraftSession {
       this.#retryLater(null);
     } else if (submitted !== "deleted") {
       this.#isGone(submitted);
+    } else if (active() && (replyTo || forward)) {
+      this.#set({ isOriginalGone: true });
+      this.#refused("The original message is unavailable. This draft cannot be saved or sent.");
     } else if (replyTo) {
       this.#set({
         replyTo: null,
@@ -713,7 +717,11 @@ export class DraftSession {
     if (!isWithoutFiles && !handMissing(ref, this.lostFiles())) {
       return null;
     }
-    startDraft(ref, fields, { touched: true, replyTo: replyTo ?? undefined });
+    startDraft(ref, fields, {
+      touched: true,
+      replyTo: replyTo ?? undefined,
+      forward: active() ? (this.#state.forward ?? undefined) : undefined,
+    });
     this.dropText();
     return ref;
   }
@@ -993,6 +1001,7 @@ export class DraftSession {
             this.#show();
           },
           flight.controller.signal,
+          this.#revision,
         );
         this.#attached = [...this.#attached.filter((file) => file.uuid !== id), attachment];
         if (!this.#stored(id)?.isUnwanted) {
@@ -1106,7 +1115,7 @@ export class DraftSession {
     const isCreated = this.#revision !== null || this.#state.conflict !== null;
     try {
       if (!this.#state.isOriginalGone) {
-        await api.removeAttachment(this.ref.slug, this.ref.uuid, id);
+        await api.removeAttachment(this.ref.slug, this.ref.uuid, id, this.#revision);
       }
       // Without the note, another window saw the draft end since.
       if (this.#stored(id)) {

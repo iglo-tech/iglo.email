@@ -141,7 +141,7 @@ function ImportForm({
       }
       setProblem(
         hasStatus(error, 409)
-          ? "An import into this project is running. Wait until it ends, or cancel it below."
+          ? "An import is running. Wait until it ends, or cancel it below."
           : errorText(error),
       );
     }

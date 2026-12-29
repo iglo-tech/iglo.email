@@ -32,17 +32,18 @@ function searchIn(list: ListRef, q: string): ListRef {
 
 function SearchField({ list }: { readonly list: ListRef }) {
   const { openList } = usePlace();
-  const { projects } = useProjects();
+  const { projects } = useProjects(list.scope);
   const [text, setText] = useState(list.q ?? "");
   const [isOpen, setOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const project = projects.find((item) => item.slug === list.scope);
+  const project = projects.find((item) => item.slug === (list.scope ?? ""));
   const mailbox = project?.mailboxes.find((item) => item.uuid === list.mailbox);
-  const place =
-    list.view === "spam" || list.view === "trash"
+  const place = list.ownerOnly
+    ? "owner-only mail"
+    : list.view === "spam" || list.view === "trash"
       ? list.view
       : (list.identity ??
-        mailbox?.address ??
+        (mailbox?.address || mailbox?.aliases[0]?.address) ??
         (list.mailbox ? "selected mailbox" : project?.name) ??
         "all mail");
 

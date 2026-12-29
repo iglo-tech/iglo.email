@@ -12,7 +12,6 @@ import type {
   Envelope,
   ImapImportInput,
   ImportJob,
-  InboxSummary,
   Mailbox,
   MailboxInput,
   Message,
@@ -33,6 +32,20 @@ import type {
   UnroutedRetry,
   WaitingMessage,
 } from "@/inbox/types";
+
+import { active, checkSummary, revoke, useAccess } from "@/web/inbox/lib/access";
+import type { ProjectLabel, Summary } from "@/web/inbox/lib/access";
+import type { ListRef } from "@/web/inbox/lib/navigation";
+
+interface MappingUpdate {
+  revision: number;
+  mappings: ReadonlyArray<{ domain: string; project_id: string | null }>;
+}
+export interface Registry extends MappingUpdate {
+  staged: boolean;
+  projects: ReadonlyArray<ProjectLabel>;
+}
+export type Changed = ThreadsChanged & { messages?: ReadonlyArray<string> };
 
 const TIMEOUT_MS = 30_000;
 /** Sending waits for the mail server's answer. */
@@ -123,6 +136,9 @@ function dataOf<T>(body: string): T {
 }
 
 async function send(url: string, options: RequestInit, timeout: number): Promise<Response> {
+  if (useAccess.getState().revoked) {
+    throw new ApiError(409, "Inbox access changed.");
+  }
   const controller = new AbortController();
   const stop = () => controller.abort();
   setTimeout(() => controller.abort(new TimeoutError(0, NO_CONNECTION)), timeout);
@@ -139,6 +155,18 @@ async function send(url: string, options: RequestInit, timeout: number): Promise
     }
     throw unanswered(error);
   }
+  const revision = response.headers.get("X-Inbox-Revision");
+  if (revision !== null) {
+    const draft =
+      response.ok && options.method === "PUT"
+        ? /^\/api\/instance\/inbox\/drafts\/([a-f0-9-]+)\?/.exec(url)?.[1]
+        : undefined;
+    checkResponse(url, revision, draft);
+  }
+  if (response.status === 409 && active() && url.includes("revision=") && !revision) {
+    // A stale draft and a revoked mount can both return a conflict.
+    void api.summary().catch(() => undefined);
+  }
   if (!response.ok) {
     const body = await response.text().catch((error: unknown) => {
       // A refusal is certain without its text. An error that never ends is no better than no answer.
@@ -153,6 +181,7 @@ async function send(url: string, options: RequestInit, timeout: number): Promise
 }
 
 type RequestBody =
+  | MappingUpdate
   | DraftCreate
   | DraftSend
   | DraftUpdate
@@ -251,7 +280,43 @@ async function read<T>(url: string): Promise<T> {
   return get<T>(url);
 }
 
-const project = (slug: string) => `/api/instance/inbox/projects/${encodeURIComponent(slug)}`;
+const root = "/api/instance/inbox";
+function endpoint(slug: string, path: string) {
+  const mount = slug ? root + "/projects/" + encodeURIComponent(slug) : root;
+  if (!slug && !active()) {
+    throw new ApiError(404, "Unknown inbox");
+  }
+  const revision = useAccess.getState().revisions?.get(slug);
+  if (active() && !revision) {
+    throw new ApiError(404, "Unknown inbox");
+  }
+  return (
+    mount +
+    path +
+    (revision === undefined
+      ? ""
+      : (path.includes("?") ? "&" : "?") + "revision=" + encodeURIComponent(revision))
+  );
+}
+function checkResponse(url: string, revision: string, savedOwnerDraft?: string) {
+  const expected = new URL(url, location.origin).searchParams.get("revision");
+  if (expected && revision !== expected) {
+    revoke(savedOwnerDraft);
+  }
+}
+export function filters(list?: ListRef) {
+  if (!list || !active()) {
+    return {};
+  }
+  return {
+    view: list.view === "any" ? undefined : list.view,
+    mailbox: list.mailbox,
+    q: list.q,
+    domain: list.identity?.startsWith("@") ? list.identity.slice(1) : undefined,
+    address: list.identity?.startsWith("@") ? undefined : list.identity,
+    owner_only: list.ownerOnly ? 1 : undefined,
+  };
+}
 
 function query(values: Record<string, string | number | undefined>): string {
   const params = new URLSearchParams();
@@ -271,10 +336,19 @@ function upload(
   file: File,
   onProgress: (fraction: number) => void,
   signal: AbortSignal,
+  draftRevision: number,
 ): Promise<Attachment> {
   return new Promise((resolve, reject) => {
+    if (useAccess.getState().revoked) {
+      reject(new ApiError(409, "Inbox access changed."));
+      return;
+    }
     const call = new XMLHttpRequest();
-    call.open("PUT", `${project(slug)}/drafts/${draft}/attachments/${id}`);
+    const url = endpoint(
+      slug,
+      `/drafts/${draft}/attachments/${id}${active() ? query({ draft_revision: draftRevision }) : ""}`,
+    );
+    call.open("PUT", url);
     call.setRequestHeader("X-CSRF-Token", csrfToken());
     call.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable) {
@@ -282,6 +356,10 @@ function upload(
       }
     });
     call.addEventListener("load", () => {
+      const revision = call.getResponseHeader("X-Inbox-Revision");
+      if (revision !== null) {
+        checkResponse(url, revision);
+      }
       if (call.status >= 200 && call.status < 300) {
         resolve(Promise.resolve(call.responseText).then((body) => dataOf<Attachment>(body)));
       } else {
@@ -298,7 +376,14 @@ function upload(
 }
 
 export const api = {
-  summary: (signal?: AbortSignal) => get<InboxSummary>("/api/instance/inbox/summary", signal),
+  summary: async (signal?: AbortSignal) => {
+    const summary = await get<Summary>("/api/instance/inbox/summary", signal);
+    checkSummary(summary);
+    return summary;
+  },
+  registry: () => get<Registry>("/api/instance/domain-mappings"),
+  assign: (input: MappingUpdate) =>
+    request<Registry>("PUT", "/api/instance/domain-mappings", input),
   unrouted: () => get<Array<UnroutedMessage>>("/api/instance/inbox/unrouted"),
   retryUnrouted: (id: number) =>
     request<UnroutedRetry>("POST", `/api/instance/inbox/unrouted/${id}`),
@@ -308,61 +393,96 @@ export const api = {
   waiting: () => get<Array<WaitingMessage>>("/api/instance/inbox/waiting"),
   dismissWaiting: (id: number) => request<undefined>("DELETE", `/api/instance/inbox/waiting/${id}`),
 
-  mailboxes: (slug: string) => get<Array<Mailbox>>(`${project(slug)}/mailboxes`),
+  mailboxes: (slug: string) => get<Array<Mailbox>>(endpoint(slug, `/mailboxes`)),
   createMailbox: (slug: string, input: MailboxInput) =>
-    saveText<Mailbox>("POST", `${project(slug)}/mailboxes`, input),
+    saveText<Mailbox>("POST", endpoint(slug, `/mailboxes`), input),
   updateMailbox: (slug: string, uuid: string, input: MailboxInput) =>
-    saveText<Mailbox>("PUT", `${project(slug)}/mailboxes/${uuid}`, input),
+    saveText<Mailbox>("PUT", endpoint(slug, `/mailboxes/${uuid}`), input),
   deleteMailbox: (slug: string, uuid: string, withMail: boolean) =>
     request<undefined>(
       "DELETE",
-      `${project(slug)}/mailboxes/${uuid}${withMail ? "?delete_mail=true" : ""}`,
+      endpoint(slug, `/mailboxes/${uuid}${withMail ? "?delete_mail=true" : ""}`),
     ),
 
   threads: (slug: string, input: ThreadQuery, signal?: AbortSignal) =>
-    get<ThreadPage>(`${project(slug)}/threads${query({ ...input })}`, signal),
-  thread: (slug: string, uuid: string, signal?: AbortSignal) =>
-    get<Thread>(`${project(slug)}/threads/${uuid}`, signal),
-  patchThreads: (slug: string, patch: ThreadsPatch) =>
-    request<ThreadsChanged>("PATCH", `${project(slug)}/threads`, patch),
-  deleteThreads: (slug: string, uuids: ReadonlyArray<string>) =>
-    request<ThreadsChanged>("DELETE", `${project(slug)}/threads`, { uuids }),
+    get<ThreadPage & { version?: string }>(
+      endpoint(slug, `/threads${query({ ...input })}`),
+      signal,
+    ),
+  thread: (slug: string, uuid: string, signal?: AbortSignal, list?: ListRef) =>
+    get<Thread & { version?: string }>(
+      endpoint(slug, `/threads/${uuid}${query(filters(list))}`),
+      signal,
+    ),
+  patchThreads: (
+    slug: string,
+    patch: ThreadsPatch & { messages?: ReadonlyArray<string> },
+    list?: ListRef,
+    version?: string,
+  ) =>
+    request<Changed>(
+      "PATCH",
+      endpoint(slug, `/threads${query({ ...filters(list), version })}`),
+      patch,
+    ),
+  deleteThreads: (
+    slug: string,
+    uuids: ReadonlyArray<string>,
+    list?: ListRef,
+    version?: string,
+    messages?: ReadonlyArray<string>,
+  ) =>
+    request<Changed>("DELETE", endpoint(slug, `/threads${query({ ...filters(list), version })}`), {
+      uuids,
+      messages,
+    }),
 
   documentUrl: (slug: string, message: string, images: boolean) =>
-    `${project(slug)}/messages/${message}/document${images ? "?images=1" : ""}`,
-  rawUrl: (slug: string, message: string) => `${project(slug)}/messages/${message}/raw`,
+    endpoint(slug, `/messages/${message}/document${images ? "?images=1" : ""}`),
+  rawUrl: (slug: string, message: string) => endpoint(slug, `/messages/${message}/raw`),
   raw: async (slug: string, message: string, signal?: AbortSignal) =>
-    send(`${project(slug)}/messages/${message}/raw`, signal ? { signal } : {}, TIMEOUT_MS),
-  attachmentUrl: (slug: string, attachment: string) => `${project(slug)}/attachments/${attachment}`,
+    send(endpoint(slug, `/messages/${message}/raw`), signal ? { signal } : {}, TIMEOUT_MS),
+  attachmentUrl: (slug: string, attachment: string) => endpoint(slug, `/attachments/${attachment}`),
   quote: (slug: string, message: string) =>
-    get<Quote>(`${project(slug)}/messages/${message}/quote`),
+    get<Quote>(endpoint(slug, `/messages/${message}/quote`)),
   resend: (slug: string, message: string) =>
-    request<Draft>("POST", `${project(slug)}/messages/${message}/resend`),
+    request<Draft>("POST", endpoint(slug, `/messages/${message}/resend`)),
 
-  draft: (slug: string, uuid: string) => get<Draft>(`${project(slug)}/drafts/${uuid}`),
+  draft: (slug: string, uuid: string) => get<Draft>(endpoint(slug, `/drafts/${uuid}`)),
   /** The draft as `draft` has it, for an editor that has nothing to show without it. */
-  openDraft: (slug: string, uuid: string) => read<Draft>(`${project(slug)}/drafts/${uuid}`),
+  openDraft: (slug: string, uuid: string) => read<Draft>(endpoint(slug, `/drafts/${uuid}`)),
   createDraft: (slug: string, input: DraftCreate) =>
-    saveText<Draft>("POST", `${project(slug)}/drafts`, input),
+    saveText<Draft>("POST", endpoint(slug, `/drafts`), input),
   updateDraft: (slug: string, uuid: string, input: DraftUpdate) =>
-    saveText<Draft>("PUT", `${project(slug)}/drafts/${uuid}`, input),
+    saveText<Draft>("PUT", endpoint(slug, `/drafts/${uuid}`), input),
   deleteDraft: (slug: string, uuid: string, seen: DraftSend) =>
-    request<undefined>("DELETE", `${project(slug)}/drafts/${uuid}`, seen),
+    request<undefined>("DELETE", endpoint(slug, `/drafts/${uuid}`), seen),
   upload,
-  removeAttachment: (slug: string, draft: string, attachment: string) =>
-    request<undefined>("DELETE", `${project(slug)}/drafts/${draft}/attachments/${attachment}`),
+  removeAttachment: (
+    slug: string,
+    draft: string,
+    attachment: string,
+    draftRevision: number | null,
+  ) =>
+    request<undefined>(
+      "DELETE",
+      endpoint(
+        slug,
+        `/drafts/${draft}/attachments/${attachment}${active() ? query({ draft_revision: draftRevision ?? 0 }) : ""}`,
+      ),
+    ),
   sendDraft: (slug: string, uuid: string, seen: DraftSend) =>
-    request<Message>("POST", `${project(slug)}/drafts/${uuid}/send`, seen, {
+    request<Message>("POST", endpoint(slug, `/drafts/${uuid}/send`), seen, {
       timeout: SEND_TIMEOUT_MS,
     }),
   contacts: (slug: string, q: string, mailbox: string, signal?: AbortSignal) =>
-    get<Array<Address>>(`${project(slug)}/contacts${query({ q, mailbox, limit: 8 })}`, signal),
+    get<Array<Address>>(endpoint(slug, `/contacts${query({ q, mailbox, limit: 8 })}`), signal),
 
   startImport: (slug: string, input: ImapImportInput) =>
-    request<ImportJob>("POST", `${project(slug)}/import/imap`, input),
-  importJobs: (slug: string) => get<Array<ImportJob>>(`${project(slug)}/import/jobs`),
+    request<ImportJob>("POST", endpoint(slug, `/import/imap`), input),
+  importJobs: (slug: string) => get<Array<ImportJob>>(endpoint(slug, `/import/jobs`)),
   cancelImport: (slug: string, uuid: string) =>
-    request<ImportJob>("DELETE", `${project(slug)}/import/jobs/${uuid}`),
+    request<ImportJob>("DELETE", endpoint(slug, `/import/jobs/${uuid}`)),
 
   /** `device`: this device's push record, which the server removes together with the session. */
   signOut: (device: string | null) =>

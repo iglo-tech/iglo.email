@@ -21,7 +21,9 @@ import type {
   Thread,
   ThreadQuery,
 } from "@/inbox/types";
-import { api, hasStatus } from "@/web/inbox/lib/api";
+import { active } from "@/web/inbox/lib/access";
+import type { Summary } from "@/web/inbox/lib/access";
+import { api, filters, hasStatus } from "@/web/inbox/lib/api";
 import { mergePage, newestFirst } from "@/web/inbox/lib/merge";
 import type { Cursor, Page } from "@/web/inbox/lib/merge";
 import type { ListRef } from "@/web/inbox/lib/navigation";
@@ -33,7 +35,7 @@ export const keys = {
   summary: ["summary"],
   mailboxes: (slug: string) => ["mailboxes", slug],
   threads: (list: ListRef) => ["threads", list.scope, list],
-  thread: (slug: string, uuid: string) => ["thread", slug, uuid],
+  thread: (slug: string, uuid: string, list?: ListRef) => ["thread", slug, uuid, filters(list)],
   unrouted: ["unrouted"],
   waiting: ["waiting"],
   thisDevice: ["push-this-device"],
@@ -79,11 +81,18 @@ function isBehind({ queryKey: [kind], state }: Query): boolean {
  * Refetches what is on screen when the summary says a project's mail changed, and with each summary
  * (`readAt`) what couldn't be read before. Mounted once.
  */
-export function useFreshness(summary: InboxSummary | undefined, readAt: number): void {
+export function useFreshness(summary: Summary | undefined, readAt: number): void {
   const client = useQueryClient();
   const versions = useRef(new Map<string, string>());
   useEffect(() => {
-    for (const project of summary?.projects ?? []) {
+    if (summary?.version !== undefined) {
+      const previous = versions.current.get("");
+      versions.current.set("", summary.version);
+      if (previous !== undefined && previous !== summary.version) {
+        void invalidateProject(client, "");
+      }
+    }
+    for (const project of active() ? [] : (summary?.projects ?? [])) {
       const known = versions.current.get(project.slug);
       versions.current.set(project.slug, project.version);
       if (known !== undefined && known !== project.version) {
@@ -94,7 +103,14 @@ export function useFreshness(summary: InboxSummary | undefined, readAt: number):
   }, [client, summary, readAt]);
 }
 
+const scopedMail = ({ queryKey: [kind] }: Query) =>
+  kind === "threads" || kind === "thread" || kind === "mailboxes";
 export async function invalidateProject(client: QueryClient, slug: string): Promise<void> {
+  if (active()) {
+    await client.cancelQueries({ predicate: scopedMail });
+    await client.invalidateQueries({ predicate: scopedMail });
+    return;
+  }
   // Invalidating leaves a first load alone, and that one may have been read before the change.
   await client.cancelQueries({
     predicate: ({ queryKey: [kind, scope], state }) =>
@@ -120,7 +136,10 @@ export function useMailboxes(slug: string | null) {
   return useQuery({ ...mailboxOptions(slug ?? ""), enabled: slug !== null });
 }
 
-export interface ProjectMailboxes extends ProjectSummary {
+export interface ProjectMailboxes {
+  readonly slug: string;
+  readonly name: string;
+  readonly unread: number;
   readonly mailboxes: ReadonlyArray<Mailbox>;
 }
 
@@ -132,9 +151,24 @@ interface Projects {
   readonly refetch: () => void;
 }
 
-export function useProjects(): Projects {
+// Shared mailboxes are loaded once for the current mount. The empty URL prefix
+// denotes the instance, and never appears in the list of projects.
+function mounts(summary: Summary | undefined, scope: string | null) {
+  if (!summary) {
+    return [];
+  }
+  if (!active()) {
+    return summary.projects;
+  }
+  if (scope) {
+    return summary.projects.filter((project) => project.slug === scope);
+  }
+  return [{ slug: "", name: "All inboxes", unread: summary.unread }];
+}
+
+export function useProjects(scope: string | null = null): Projects {
   const summary = useSummary();
-  const list = summary.data?.projects ?? [];
+  const list = mounts(summary.data, scope);
   const mailboxes = useQueries({
     queries: list.map((project) => mailboxOptions(project.slug)),
   });
@@ -159,8 +193,9 @@ export function useProjects(): Projects {
 /** Every project with its mailboxes, waiting for what isn't loaded yet. */
 export async function loadProjects(
   client: QueryClient,
+  scope: string | null,
 ): Promise<Pick<Projects, "projects" | "isError">> {
-  const { projects } = await client.ensureQueryData(summaryOptions);
+  const projects = mounts(await client.ensureQueryData(summaryOptions), scope);
   const mailboxes = await Promise.allSettled(
     projects.map((project) => client.ensureQueryData(mailboxOptions(project.slug))),
   );
@@ -174,18 +209,23 @@ export async function loadProjects(
 export const ownAddresses = (mailboxes: ReadonlyArray<Mailbox>): Set<string> =>
   new Set(
     mailboxes.flatMap((mailbox) => [
-      mailbox.address,
+      ...(mailbox.address ? [mailbox.address] : []),
       ...mailbox.aliases.map((alias) => alias.address),
     ]),
   );
 
 export function useThreads(list: ListRef, projects: ReadonlyArray<ProjectSummary> | undefined) {
-  const slugs = list.scope ? [list.scope] : (projects ?? []).map((project) => project.slug);
+  const slugs = active()
+    ? [list.scope ?? ""]
+    : list.scope
+      ? [list.scope]
+      : (projects ?? []).map((project) => project.slug);
   const filter: ThreadQuery = {
     limit: PAGE_SIZE,
     view: list.view === "any" ? undefined : list.view,
     mailbox: list.mailbox,
-    identity: list.identity,
+    identity: active() ? undefined : list.identity,
+    ...filters(list),
     q: list.q,
   };
   const start: Cursor = { next: new Map(), held: [] };
@@ -196,7 +236,12 @@ export function useThreads(list: ListRef, projects: ReadonlyArray<ProjectSummary
         const page = await api.threads(slug, before ? { ...filter, before } : filter, signal);
         return {
           next: page.next,
-          threads: page.threads.map((thread) => ({ ...thread, project: slug })),
+          threads: page.threads.map((thread) => ({
+            ...thread,
+            project: slug,
+            version: page.version,
+            selection: list,
+          })),
         };
       }),
     initialPageParam: start,
@@ -206,23 +251,36 @@ export function useThreads(list: ListRef, projects: ReadonlyArray<ProjectSummary
   });
 }
 
-const threadOptions = (slug: string, uuid: string) => ({
-  queryKey: keys.thread(slug, uuid),
-  queryFn: ({ signal }: { signal: AbortSignal }) => api.thread(slug, uuid, signal),
+const threadOptions = (slug: string, uuid: string, list?: ListRef) => ({
+  queryKey: keys.thread(slug, uuid, list),
+  queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    const detail = await api.thread(slug, uuid, signal, list);
+    // A direct link can span folders. Without an explicit subset, a write defaults to Inbox.
+    return {
+      ...detail,
+      selection: list,
+      exact: active() && !list ? detail.messages.map((message) => message.uuid) : undefined,
+    };
+  },
   staleTime: POLL_MS,
 });
 
-export function useThread(slug: string, uuid: string) {
+export function useThread(slug: string, uuid: string, list?: ListRef) {
   return useQuery({
-    ...threadOptions(slug, uuid),
+    ...threadOptions(slug, uuid, list),
     // A message being sent settles soon after.
     refetchInterval: (query) =>
       query.state.data?.messages.some((message) => message.status === "sending") ? 2000 : false,
   });
 }
 
-export function prefetchThread(client: QueryClient, slug: string, uuid: string): void {
-  void client.prefetchQuery(threadOptions(slug, uuid));
+export function prefetchThread(
+  client: QueryClient,
+  slug: string,
+  uuid: string,
+  list?: ListRef,
+): void {
+  void client.prefetchQuery(threadOptions(slug, uuid, list));
 }
 
 export const rowKey = (row: Pick<ProjectThread, "project" | "uuid">): string =>
@@ -340,6 +398,9 @@ export function changeCached(
   change: RowChange | "remove",
   isCounted = true,
 ): Restore {
+  if (active()) {
+    return () => undefined;
+  }
   const changed = new Map(rows.map((row) => [rowKey(row), row]));
   const listsNow = () =>
     client.getQueriesData<InfiniteData<Page, Cursor>>({ queryKey: ["threads"] });
