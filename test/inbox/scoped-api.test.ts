@@ -1,4 +1,3 @@
-import { asBody } from "@/test/read-body";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +10,7 @@ import { createDelivery } from "@/inbox/deliver";
 import { createRenderer, createRenderSlots } from "@/inbox/renderer";
 import type { InboxScope } from "@/inbox/scope";
 import { scopedReadRoutes } from "@/inbox/scoped-api";
+import { scopedMailboxRoutes } from "@/inbox/scoped-mailboxes";
 import { ScopedInboxReads } from "@/inbox/scoped-reads";
 import { InboxStore } from "@/inbox/store";
 import type { Envelope, Message } from "@/inbox/types";
@@ -19,6 +19,7 @@ import { domainRevision, domainSnapshot, updateDomains } from "@/projects/domain
 import { createRegistry } from "@/projects/registry";
 import { HttpError } from "@/server/response";
 import { Router } from "@/server/router";
+import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
 import { createByteGate } from "@/tx/gate";
 
@@ -35,6 +36,9 @@ let dir: string,
 let get: (base: string, path: string, headers?: Record<string, string>) => Promise<Response>;
 let afterRender: (() => void) | undefined;
 let allowed: boolean;
+let held: boolean;
+let change: (base: string, method: string, path: string, body?: unknown) => Promise<Response>;
+let changes: number;
 
 function assign(domain: string, project_id: string | null) {
   updateDomains(db, domainRevision(db), [{ domain, project_id }]);
@@ -80,6 +84,8 @@ beforeEach(async () => {
   });
   const router = new Router();
   const renderer = createRenderer({ clock, slots: createRenderSlots(clock) });
+  held = false;
+  changes = 0;
   allowed = true;
   afterRender = undefined;
   const routes = scopedReadRoutes({
@@ -95,10 +101,50 @@ beforeEach(async () => {
       },
     },
   });
+  const edits = scopedMailboxRoutes({
+    db,
+    store,
+    renderer,
+    assertWritable() {
+      if (held) {
+        throw new HttpError(503);
+      }
+    },
+    addressesChanged() {
+      changes++;
+    },
+  });
+  change = (base, method, path, body) =>
+    router.handle(
+      app,
+      new Request("http://fixture.test" + base + "/mailboxes" + path, {
+        method,
+        body: JSON.stringify(body ?? {}),
+      }),
+    );
   for (const base of [owner, mounted, project]) {
     const scope: InboxScope =
       base === owner ? { kind: "owner" } : { kind: "project", id: must(projects[0], "alpha").id };
     const reads = new ScopedInboxReads(db, scope);
+    for (const route of edits) {
+      router.route(route.method, base + route.path, ({ params, url, request }) =>
+        route.handler({
+          params,
+          query: url.searchParams,
+          scope,
+          reads,
+          revision: reads.revision(),
+          revalidate() {
+            if (!allowed) {
+              throw new HttpError(403);
+            }
+          },
+          async json() {
+            return new Map(Object.entries(await readJson<Record<string, unknown>>(request)));
+          },
+        }),
+      );
+    }
     for (const route of routes) {
       router.route(route.method, base + route.path, ({ params, url, request }) =>
         route.handler({
@@ -183,7 +229,7 @@ async function data<T = unknown>(base: string, path: string) {
   const response = await get(base, path);
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
-  return asBody<Envelope<T>>(await response.json()).data;
+  return (await readJson<Envelope<T>>(response)).data;
 }
 async function file(message: string) {
   return must((await data<Message>(owner, "/messages/" + message)).attachments[0], "part").uuid;
@@ -313,4 +359,65 @@ test("reassignment during rendering invalidates the response, open files and old
   const pending = await get(owner, path + "/raw");
   allowed = false;
   expect(await pending.bytes().catch((error: unknown) => error)).toBeInstanceOf(HttpError);
+});
+
+test("owner edits publish identity changes, reject stale clients and retain the deletion guard", async () => {
+  const revision = (await data<{ revision: string }>(owner, "/scope")).revision;
+  const query = "?revision=" + revision;
+  const input = { address: "support@alpha.test" };
+  expect((await change(project, "POST", query, input)).status).toBe(403);
+  expect((await change(mounted, "DELETE", "/" + mailbox + query)).status).toBe(403);
+  expect((await change(owner, "POST", "", input)).status).toBe(409);
+  held = true;
+  expect((await change(owner, "POST", query, input)).status).toBe(503);
+  held = false;
+  const created = await change(owner, "POST", query, input);
+  expect(created.status).toBe(200);
+  const next = must(created.headers.get("X-Inbox-Revision"), "next");
+  expect(next).not.toBe(revision);
+  const uuid = (await readJson<Envelope<{ uuid: string }>>(created)).data.uuid;
+  expect((await change(owner, "DELETE", "/" + uuid + query)).status).toBe(409);
+  const removed = await change(owner, "DELETE", "/" + uuid + "?revision=" + next);
+  expect(removed.status).toBe(204);
+  const current = must(removed.headers.get("X-Inbox-Revision"), "current");
+  const updated = await change(owner, "PUT", "/" + mailbox + "?revision=" + current, {
+    aliases: [],
+    catch_all_domain: null,
+  });
+  expect(updated.status).toBe(200);
+  expect(await data(project, "/mailboxes")).toEqual([]);
+  expect(changes).toBe(3);
+  await receive("visible", [alpha]);
+  const final = must(updated.headers.get("X-Inbox-Revision"), "final");
+  expect((await change(owner, "DELETE", "/" + mailbox + "?revision=" + final)).status).toBe(409);
+  expect(await data(owner, "/mailboxes")).toMatchObject([{ uuid: mailbox, thread_count: 1 }]);
+});
+
+test("an active handoff prevents identity changes even on another mailbox", async () => {
+  const draft = await store.createDraft({
+    mailbox,
+    from: beta,
+    to: [],
+    cc: [],
+    bcc: [],
+    subject: "synthetic",
+    html: "<p>draft</p>",
+  });
+  await store.beginSend(
+    draft.uuid,
+    { revision: draft.revision, attachments: [] },
+    "fixture@example.org",
+    Buffer.from("synthetic"),
+  );
+  const revision = (await data<{ revision: string }>(owner, "/scope")).revision;
+  expect(
+    (await change(owner, "POST", "?revision=" + revision, { address: "new@alpha.test" })).status,
+  ).toBe(409);
+  expect(
+    (await change(owner, "PUT", "/" + mailbox + "?revision=" + revision, { aliases: [] })).status,
+  ).toBe(409);
+  expect(changes).toBe(0);
+  expect(await data(project, "/mailboxes")).toMatchObject([
+    { aliases: [{ address: "team@alpha.test" }] },
+  ]);
 });

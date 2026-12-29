@@ -329,8 +329,9 @@ export class InboxStore {
       );
     }
   }
-  saveMailbox(input: MailboxInput, uuid?: string) {
+  saveMailbox(input: MailboxInput, uuid?: string, guard?: () => void) {
     return writeTransaction(this.db, () => {
+      guard?.();
       const old = uuid ? this.box(uuid) : null;
       const address = asciiAddress(normalize(input.address ?? old?.address ?? ""));
       if (!address || !address.includes("@") || (old && address !== old.address)) {
@@ -407,8 +408,9 @@ VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uuid) DO UPDATE SET display_name=excluded.di
       return this.mailbox(box);
     });
   }
-  async deleteMailbox(uuid: string, deleteMail = false) {
+  async deleteMailbox(uuid: string, deleteMail = false, guard?: () => void) {
     const names = writeTransaction(this.db, () => {
+      guard?.();
       const box = this.box(uuid);
       if (
         this.one(
