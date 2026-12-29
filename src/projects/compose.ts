@@ -395,6 +395,7 @@ export async function createProject(
   // A wiring failure runs it before the error propagates, so nothing that was opened stays open.
   const closeAll: () => Promise<void> = async () => {
     enrollments?.onDue(() => {});
+    sends?.onSequenceSettled(() => {});
     // D173: the source stream writes subscribers and enrollments, so it stops before any store.
     await sourceRecords?.stop();
     await inbox?.stop().catch(() => {});
@@ -1230,6 +1231,9 @@ export async function createProject(
       },
     });
     enrollments.onDue(() => must(scheduler, "scheduler").wake());
+    sends.onSequenceSettled((enrollmentId) =>
+      must(enrollments, "enrollments").clearRetry(enrollmentId),
+    );
     // D173: the project's source stream with the record handler, started with the other loops.
     const recordSettings = projectSettings;
     sourceRecords = createSourceRecords({

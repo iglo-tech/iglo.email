@@ -1008,3 +1008,91 @@ test("a runner that loses its lease mid-batch writes nothing, and no one is sent
   expect(recipientsOf()).toEqual(["s0000@x.test", "s0001@x.test", "s0002@x.test", "s0003@x.test"]);
   expect(statuses(c.id)).toEqual(["unknown", "unknown", "sent", "sent"]);
 });
+
+test("cursor rewind across an active campaign_wait_queue row preserves backoff and wait attempts", async () => {
+  f = await runnerFixture({ hold: true });
+  const list = await f.list("l");
+  const subLo = await f.member("lo@x.test", [list]);
+  const subHi = await f.member("hi@x.test", [list]);
+  const c = await f.campaign({ name: "wait-rewind", subject: "s", lists: [list] });
+  await f.status(c.id, "running");
+  f.start();
+
+  // Batch 1 claims both subscribers. `subHi` hits wait-timeout (attempt 1, backoff 1 s) while
+  // `subLo` ends not-started and rewinds `campaigns.last_subscriber_id` before `subLo`.
+  await f.drive(() => f.pushes.length === 2, 0);
+  const firstLo = f.pushes.find((p) => p.to === "lo@x.test")!;
+  const firstHi = f.pushes.find((p) => p.to === "hi@x.test")!;
+  const waitStarted = f.clock.now().getTime();
+  firstHi.settle("proven-not-accepted", "wait-timeout");
+  firstLo.settle("proven-not-accepted", "not-started");
+
+  // Before `subHi`'s 1 s backoff expires, the rewound cursor resumes from `subLo`: only `subLo`
+  // is pushed; `subHi` stays owned by `campaign_wait_queue` until its `next_attempt_at`.
+  await f.drive(() => f.pushes.length >= 3, 50);
+  expect(f.pushes.length).toBe(3);
+  expect(f.clock.now().getTime() - waitStarted).toBeLessThan(1000);
+  expect(f.pushes[2]!.to).toBe("lo@x.test");
+  f.pushes[2]!.settle("accepted");
+
+  // Advance to just before 1 s and verify `subHi` is still waiting.
+  await f.drive(() => f.clock.now().getTime() >= waitStarted + 900, 100);
+  expect(f.pushes.filter((p) => p.to === "hi@x.test").length).toBe(1);
+
+  // Drive `subHi` through its remaining 4 wait-timeout attempts (1 s, 2 s, 4 s, 8 s backoffs):
+  // the 5th attempt hits MAX_WAIT_ATTEMPTS and fails permanently with `connection_wait_timeout`.
+  for (let attempt = 2; attempt <= 5; attempt++) {
+    await f.drive(() => f.pushes.filter((p) => p.to === "hi@x.test").length === attempt, 250);
+    const push = f.pushes.filter((p) => p.to === "hi@x.test")[attempt - 1]!;
+    push.settle("proven-not-accepted", "wait-timeout");
+  }
+
+  await f.until(c.id, "finished");
+  expect(f.pushes.filter((p) => p.to === "lo@x.test").length).toBe(2);
+  expect(f.pushes.filter((p) => p.to === "hi@x.test").length).toBe(5);
+  expect(sentOf(c.id)).toBe(1n);
+  const rows = asBody<Array<{ subscriber_id: bigint; status: string; reason: string | null }>>(
+    f.db
+      .query(
+        "SELECT subscriber_id, status, reason FROM campaign_deliveries WHERE campaign_id = ? ORDER BY subscriber_id",
+      )
+      .all(c.id),
+  );
+  expect(rows).toEqual([
+    { subscriber_id: BigInt(subLo.id), status: "sent", reason: null },
+    { subscriber_id: BigInt(subHi.id), status: "failed", reason: "connection_wait_timeout" },
+  ]);
+  const waitRows = asBody<{ n: bigint }>(
+    f.db.query("SELECT count(*) AS n FROM campaign_wait_queue WHERE campaign_id = ?").get(c.id),
+  );
+  expect(waitRows.n).toBe(0n);
+});
+
+test("cursor rewind across a waiting subscriber leaves no stale campaign_wait_queue row on success", async () => {
+  f = await runnerFixture({ hold: true });
+  const list = await f.list("l");
+  await f.member("lo@x.test", [list]);
+  await f.member("hi@x.test", [list]);
+  const c = await f.campaign({ name: "wait-rewind-ok", subject: "s", lists: [list] });
+  await f.status(c.id, "running");
+  f.start();
+
+  await f.drive(() => f.pushes.length === 2, 0);
+  f.pushes.find((p) => p.to === "hi@x.test")!.settle("proven-not-accepted", "wait-timeout");
+  f.pushes.find((p) => p.to === "lo@x.test")!.settle("proven-not-accepted", "not-started");
+
+  await f.drive(() => f.pushes.length >= 3, 50);
+  expect(f.pushes.length).toBe(3);
+  expect(f.pushes[2]!.to).toBe("lo@x.test");
+  f.pushes[2]!.settle("accepted");
+
+  await f.drive(() => f.pushes.filter((p) => p.to === "hi@x.test").length === 2, 250);
+  f.pushes.filter((p) => p.to === "hi@x.test")[1]!.settle("accepted");
+
+  await f.until(c.id, "finished");
+  expect(sentOf(c.id)).toBe(2n);
+  const waitRows = asBody<{ n: bigint }>(
+    f.db.query("SELECT count(*) AS n FROM campaign_wait_queue WHERE campaign_id = ?").get(c.id),
+  );
+  expect(waitRows.n).toBe(0n);
+});

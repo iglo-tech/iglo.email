@@ -142,6 +142,7 @@ export function startRuntime(options: {
         });
   if (scheduler) {
     enrollments.onDue(() => scheduler.wake());
+    sends.onSequenceSettled((enrollmentId) => enrollments.clearRetry(enrollmentId));
   }
   return {
     db,
@@ -152,6 +153,7 @@ export function startRuntime(options: {
     outbox,
     async close() {
       enrollments.onDue(() => {});
+      sends.onSequenceSettled(() => {});
       await scheduler?.stop().catch(() => {});
       await outbox?.stop().catch(() => {});
       await emailer.close();

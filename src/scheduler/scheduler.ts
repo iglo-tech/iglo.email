@@ -423,6 +423,22 @@ export function createScheduler(options: SchedulerOptions) {
     if (sends.sequenceSend(row.id, row.step_id)) {
       return advance(claim, keep());
     }
+    // D216 (B193b): do not let the next step overtake an earlier step still waiting to be sent.
+    if (sends.hasPendingSequenceSend(row.id)) {
+      let wakeNow = false;
+      commit(claim, () => {
+        if (sends.hasPendingSequenceSend(row.id)) {
+          enrollments.release(claim, new Date(clock.now().getTime() + SCHEDULER_INTERVAL_MS));
+        } else {
+          enrollments.release(claim, null);
+          wakeNow = true;
+        }
+      });
+      if (wakeNow) {
+        enrollments.wake();
+      }
+      return;
+    }
     if (row.sequence_status === "archived") {
       return end(claim, "exited", "sequence_archived");
     }
@@ -724,6 +740,10 @@ export function createScheduler(options: SchedulerOptions) {
     commit(claim, () => {
       if (sends.sequenceSend(row.id, row.step_id)) {
         enrollments.advance(claim, clock.now(), kept);
+        return;
+      }
+      if (sends.hasPendingSequenceSend(row.id)) {
+        enrollments.release(claim, new Date(clock.now().getTime() + SCHEDULER_INTERVAL_MS));
         return;
       }
       const reason = sends.sequenceAdmission(prepared);

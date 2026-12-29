@@ -376,6 +376,7 @@ async function createRateHarness(initialSettings: Record<string, unknown> = {}) 
     }),
   });
   enrollments.onDue(() => scheduler.wake());
+  sends.onSequenceSettled((enrollmentId) => enrollments.clearRetry(enrollmentId));
 
   const sessionHeaders = { cookie: `session=${session.id}`, "x-csrf-token": session.csrf };
 

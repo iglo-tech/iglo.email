@@ -48,6 +48,7 @@ interface Options {
   renderer: Renderer;
   attachments: ByteGate;
   assertWritable(): void;
+  held?: () => boolean;
   sendingProject(domain: string): Transport & { id: string };
   /** Exact identity opted into instance validation, suppression and the shared dispatcher. */
   instanceSender?(address: string): (Transport & { address: string }) | undefined;

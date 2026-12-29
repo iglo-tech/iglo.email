@@ -60,3 +60,9 @@ SELECT (SELECT uuid FROM subscribers WHERE id = ?3) AS uuid,
 -- name: campaign-recipient
 SELECT id, uuid, email, name, attribs, external_id FROM subscribers
 WHERE id = ? AND status != 'blocklisted';
+
+-- name: campaign-recipient-by-id
+-- Reads a subscriber returning from the wait-for-connection queue, including a blocklisted one so
+-- the runner's fresh eligibility check records the skip reason accurately (D216, B193b).
+SELECT id, uuid, email, name, attribs, external_id FROM subscribers
+WHERE id = ?;

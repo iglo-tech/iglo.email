@@ -71,7 +71,15 @@ export interface Message<Content = Uint8Array> {
 export type Outcome = {
   messageId: string;
   status: "accepted" | "proven-not-accepted" | "ambiguous";
-  stage: "local" | "setup" | "recipients" | "smtp-complete" | "unknown" | "not-started";
+  stage:
+    | "local"
+    | "not-permitted"
+    | "wait-timeout"
+    | "setup"
+    | "recipients"
+    | "smtp-complete"
+    | "unknown"
+    | "not-started";
   accepted: Array<string>;
   rejected: Array<string>;
   retry?: "transient";
@@ -909,6 +917,20 @@ export function createEmailer(options: {
       accepted: [],
       rejected: [],
     });
+    const notPermittedOutcome = (): Outcome => ({
+      messageId,
+      status: "proven-not-accepted",
+      stage: "not-permitted",
+      accepted: [],
+      rejected: [],
+    });
+    const waitTimeoutOutcome = (): Outcome => ({
+      messageId,
+      status: "proven-not-accepted",
+      stage: "wait-timeout",
+      accepted: [],
+      rejected: [],
+    });
     const notStartedOutcome = (): Outcome => ({
       messageId,
       status: "proven-not-accepted",
@@ -975,6 +997,8 @@ export function createEmailer(options: {
           if (
             outcome.stage !== "setup" &&
             outcome.stage !== "local" &&
+            outcome.stage !== "not-permitted" &&
+            outcome.stage !== "wait-timeout" &&
             outcome.stage !== "not-started"
           ) {
             lane.messages++;
@@ -1019,29 +1043,33 @@ export function createEmailer(options: {
         return;
       }
       if (!permitted(context)) {
-        complete(localOutcome());
+        complete(notPermittedOutcome());
         return;
       }
 
       const remaining = temporary ? 10_000 : 60_000;
       const deadline = options.clock.now().getTime() + remaining;
-      const timeout = new AbortController();
-      timer = timeout;
-      void new Promise<void>((resolve) => {
-        resolve(options.clock.sleep(remaining, timeout.signal));
-      }).then(
-        () => {
-          if (settled) {
-            return;
-          }
-          if (operation) {
-            operation.cancel();
-          } else {
-            complete(localOutcome());
-          }
-        },
-        () => {},
-      );
+      const armTimer = (ms: number) => {
+        timer?.abort();
+        const timeout = new AbortController();
+        timer = timeout;
+        void new Promise<void>((resolve) => {
+          resolve(options.clock.sleep(ms, timeout.signal));
+        }).then(
+          () => {
+            if (settled || timer !== timeout) {
+              return;
+            }
+            if (operation) {
+              operation.cancel();
+            } else {
+              complete(waitTimeoutOutcome());
+            }
+          },
+          () => {},
+        );
+      };
+      armTimer(remaining);
 
       if (temporary) {
         pool = createPool(server, true);
@@ -1070,6 +1098,7 @@ export function createEmailer(options: {
           }
           // A queued operation that never started has not touched SMTP. Once close() has begun,
           // it is handed back as not-started, so its row stays queued instead of failing (B92).
+          // Otherwise its 60 s wait for a connection expired without touching any socket (B193b).
           complete(
             queued.started
               ? {
@@ -1082,13 +1111,13 @@ export function createEmailer(options: {
                 }
               : closed
                 ? notStartedOutcome()
-                : localOutcome(),
+                : waitTimeoutOutcome(),
           );
         },
         admit() {
-          // A 1:1 message can have waited here for long, and its permission to go may have ended.
-          if (composed && !permitted(context)) {
-            complete(localOutcome());
+          // A message can have waited here while sending was put on hold or the inbox was turned off.
+          if (!permitted(context)) {
+            complete(notPermittedOutcome());
             return false;
           }
           return true;
@@ -1101,6 +1130,12 @@ export function createEmailer(options: {
           lane.available = false;
           lane.quitting = false;
           lane.releasing = false;
+          // D216 (B193b): ordinary mail gets 60 s to wait for a connection and 60 s once it has
+          // one, so waiting no longer cuts a healthy send mid-flight. Temporary SMTP tests keep
+          // their single 10 s total bound.
+          if (!temporary) {
+            armTimer(60_000);
+          }
           const { transport } = lane;
           // The executor turns a synchronous throw from the transport into a rejection, so
           // nothing after the hand-off to a pool can throw out of `push`.

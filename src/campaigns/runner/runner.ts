@@ -20,6 +20,7 @@ import type { EmbedImages, InlineImage } from "@/media/embed";
 import type { Message, Outcome } from "@/messaging/email";
 import type { Grant, Sender } from "@/messaging/dispatcher";
 import { plainText } from "@/messaging/plain";
+import { MAX_WAIT_ATTEMPTS } from "@/messaging/sends";
 import type { AdminNotifier } from "@/messaging/notify";
 import type { BrandSite } from "@/public/brand";
 import type { SubscriberRow } from "@/sources/recipient-sync";
@@ -102,11 +103,18 @@ interface Pipe {
   errors: number;
   /** D188 (r1): the "sources off" line was written for this run of the campaign. */
   sourcesOffLogged?: boolean;
+  /** Epoch ms when the next row in `campaign_wait_queue` becomes due, when the cursor is idle. */
+  waitUntil?: number | undefined;
 }
 type Attachments = NonNullable<Message["attachments"]>;
+interface WaitMeta {
+  readonly attempts: number;
+  readonly fromWaitQueue: boolean;
+}
 interface Batch {
   pipe: Pipe;
   recipients: Array<CampaignRecipient>;
+  waitMeta: Array<WaitMeta>;
 }
 /**
  * Why a batch stopped early. "emailer": the sender closed under the batch, so nothing more of it
@@ -193,6 +201,32 @@ export function createCampaignRunner(deps: RunnerDeps) {
   const sourceWaits = new Map<bigint, number>();
   let rotation = 0;
   const stopping = new AbortController();
+  let waitTimer: AbortController | undefined;
+  let waitScheduledAt = 0;
+  const armWait = (targetMs: number, now: number) => {
+    if (stopping.signal.aborted || (waitTimer && waitScheduledAt <= targetMs)) {
+      return;
+    }
+    waitTimer?.abort();
+    const controller = new AbortController();
+    waitTimer = controller;
+    waitScheduledAt = targetMs;
+    void clock.sleep(Math.max(0, targetMs - now), controller.signal).then(
+      () => {
+        if (waitTimer === controller) {
+          waitTimer = undefined;
+          waitScheduledAt = 0;
+          loop.wake();
+        }
+      },
+      () => {
+        if (waitTimer === controller) {
+          waitTimer = undefined;
+          waitScheduledAt = 0;
+        }
+      },
+    );
+  };
 
   const log = (safe: SafeMessage, message: string) => deps.logger.attention(message, safe);
 
@@ -340,7 +374,7 @@ export function createCampaignRunner(deps: RunnerDeps) {
       return;
     }
     const measured = deps.recipients.measure(audience(campaign));
-    if (measured.count === 0n) {
+    if (measured.count === 0n && store.nextWaitAt(id) === null) {
       // No recipients. listmonk finishes such a campaign on a scan after its start, never on the
       // wake that started it (D120): the first visit leaves it running for one scan interval.
       if (!retryAt.has(id)) {
@@ -385,8 +419,8 @@ export function createCampaignRunner(deps: RunnerDeps) {
   }
 
   /**
-   * NextSubscribers: claims the next batch of at most `limit` (the granted slots) and commits its
-   * cursor, or ends the pipe. The cursor advances only over the recipients read for the grant.
+   * NextSubscribers: drains due messages from `campaign_wait_queue` first (D216, B193b), then
+   * claims remaining slots from the cursor up to `limit`, or ends/waits the pipe.
    */
   function next(pipe: Pipe, now: number, limit: number): Batch | null {
     const id = pipe.campaign.id;
@@ -398,18 +432,72 @@ export function createCampaignRunner(deps: RunnerDeps) {
     if (state.status !== "running" || state.runner_generation !== pipe.campaign.runner_generation) {
       // Paused or cancelled between batches, even if resumed since (cleanup for a stopped
       // pipe). A resumed campaign reopens with its current content, lists and audience.
+      if (state.status === "cancelled") {
+        store.clearWaitQueue(id);
+      }
       release(pipe);
       return null;
     }
-    const found = deps.recipients.next(
-      audience(pipe.campaign),
-      state.last_subscriber_id,
-      state.max_subscriber_id,
-      limit,
-    );
-    if (!found.length) {
-      // Subscribers are exhausted: the campaign is finished.
-      store.finish(id, iso(now));
+    const at = iso(now);
+    const recipients: Array<CampaignRecipient> = [];
+    const waitMeta: Array<WaitMeta> = [];
+    let cursor = state.last_subscriber_id;
+    let nextWait = store.nextWaitAt(id);
+    let drainedWait = nextWait === null || nextWait > at;
+    let exhausted = false;
+    while (recipients.length === 0 && !exhausted) {
+      if (!drainedWait) {
+        const dueWait = store.dueWaitQueue(id, at, limit);
+        if (dueWait.length) {
+          const byId = deps.recipients.byIds(dueWait.map((entry) => entry.subscriber_id));
+          for (const entry of dueWait) {
+            store.dequeueWait(id, entry.subscriber_id);
+            const sub = byId.get(entry.subscriber_id);
+            if (sub && store.claim(id, sub.id, at)) {
+              recipients.push(sub);
+              waitMeta.push({ attempts: entry.attempts, fromWaitQueue: true });
+            }
+          }
+          nextWait = store.nextWaitAt(id);
+        }
+        drainedWait = true;
+      }
+      if (recipients.length < limit) {
+        const found = deps.recipients.next(
+          audience(pipe.campaign),
+          cursor,
+          state.max_subscriber_id,
+          limit - recipients.length,
+        );
+        if (!found.length) {
+          exhausted = true;
+        } else {
+          for (const sub of found) {
+            if (
+              (nextWait === null || !store.isWaiting(id, sub.id)) &&
+              store.claim(id, sub.id, at)
+            ) {
+              recipients.push(sub);
+              waitMeta.push({ attempts: 0, fromWaitQueue: false });
+            }
+          }
+          cursor = must(found.at(-1), "last recipient").id;
+          if (!store.advance(id, token, cursor, at)) {
+            // The lease passed to another holder during this step: write nothing more.
+            drop(id);
+            return null;
+          }
+        }
+      }
+    }
+    if (!recipients.length) {
+      if (nextWait !== null) {
+        pipe.waitUntil = Date.parse(nextWait);
+        store.renew(id, token, iso(now + leaseMs));
+        return null;
+      }
+      // Subscribers and wait queue are exhausted: the campaign is finished.
+      store.finish(id, at);
       release(pipe);
       const counts = store.counts(id);
       enqueueNotification({
@@ -423,22 +511,16 @@ export function createCampaignRunner(deps: RunnerDeps) {
       });
       return null;
     }
-    const at = iso(now);
-    const recipients = found.filter((sub) => store.claim(id, sub.id, at));
-    if (!store.advance(id, token, must(found.at(-1), "last recipient").id, at)) {
-      // The lease passed to another holder during this step: write nothing more.
-      drop(id);
-      return null;
-    }
+    pipe.waitUntil = undefined;
     store.renew(id, token, iso(now + leaseMs));
-    return { pipe, recipients };
+    return { pipe, recipients, waitMeta };
   }
 
   /** Held (D67) or closed: nothing is opened or claimed, so no batch is handed back and claimed again. */
   const idle = () => sendingHeld(db) || deps.sender.closed;
   /**
    * The loop's claim, inside its transaction: opens the due campaigns, and asks for a batch while a
-   * pipe is open. No recipient is claimed here: that waits for the grant.
+   * ready pipe is open. No recipient is claimed here: that waits for the grant.
    */
   function scan(nowDate: Date): Array<true> {
     if (idle()) {
@@ -446,6 +528,28 @@ export function createCampaignRunner(deps: RunnerDeps) {
     }
     const now = nowDate.getTime();
     const settings = deps.settings();
+    for (const pipe of Array.from(pipes.values())) {
+      if (pipe.waitUntil === undefined) {
+        continue;
+      }
+      const id = pipe.campaign.id;
+      const state = store.state(id);
+      if (!state || state.runner_lease !== token) {
+        drop(id);
+      } else if (
+        state.status !== "running" ||
+        state.runner_generation !== pipe.campaign.runner_generation
+      ) {
+        if (state.status === "cancelled") {
+          store.clearWaitQueue(id);
+        }
+        release(pipe);
+      } else if (pipe.waitUntil <= now) {
+        pipe.waitUntil = undefined;
+      } else {
+        store.renew(id, token, iso(now + leaseMs));
+      }
+    }
     const due = store.due(iso(now));
     // D174: a campaign paused, cancelled or finished while it waited for its source starts a later
     // outage afresh (an attention line, the first wait), and a resume does not wait out the old one.
@@ -461,21 +565,47 @@ export function createCampaignRunner(deps: RunnerDeps) {
       }
       open(id, now, settings);
     }
-    return pipes.size ? [true] : [];
+    let earliestWait = Number.POSITIVE_INFINITY;
+    let hasReady = false;
+    for (const pipe of pipes.values()) {
+      if (pipe.waitUntil === undefined || pipe.waitUntil <= now) {
+        pipe.waitUntil = undefined;
+        hasReady = true;
+      } else if (pipe.waitUntil < earliestWait) {
+        earliestWait = pipe.waitUntil;
+      }
+    }
+    if (hasReady) {
+      return [true];
+    }
+    if (Number.isFinite(earliestWait)) {
+      armWait(earliestWait, now);
+    }
+    return [];
   }
-  /** Claims a batch of at most the granted slots from the next pipe in rotation. */
+  /** Claims a batch of at most the granted slots from the next ready pipe in rotation. */
   function claimBatch(limit: number): Batch | null {
     if (idle()) {
       return null;
     }
     const now = clock.now().getTime();
-    while (pipes.size) {
-      const all = [...pipes.values()];
-      const pipe = must(all[rotation++ % all.length], "pipe");
+    let ready = [...pipes.values()].filter((pipe) => (pipe.waitUntil ?? 0) <= now);
+    while (ready.length) {
+      const pipe = must(ready[rotation++ % ready.length], "pipe");
       const batch = next(pipe, now, limit);
       if (batch) {
         return batch;
       }
+      ready = [...pipes.values()].filter((item) => (item.waitUntil ?? 0) <= now);
+    }
+    let earliestWait = Number.POSITIVE_INFINITY;
+    for (const pipe of pipes.values()) {
+      if (pipe.waitUntil !== undefined && pipe.waitUntil < earliestWait) {
+        earliestWait = pipe.waitUntil;
+      }
+    }
+    if (Number.isFinite(earliestWait)) {
+      armWait(earliestWait, now);
     }
     return null;
   }
@@ -644,15 +774,22 @@ export function createCampaignRunner(deps: RunnerDeps) {
    * rewinds to before its first recipient, and the pipe ends, paused or not. A crash before this
    * commits leaves the batch claimed, so it is skipped as unknown, never sent twice.
    */
-  function handBack({ pipe, recipients }: Batch, pause: boolean) {
+  function handBack({ pipe, recipients, waitMeta }: Batch, pause: boolean) {
     const c = pipe.campaign;
     const now = iso(clock.now().getTime());
     writeTransaction(db, () => {
-      for (const sub of recipients) {
+      let firstCursorId: bigint | null = null;
+      recipients.forEach((sub, i) => {
         store.unclaim(c.id, token, sub.id);
-      }
-      if (recipients.length) {
-        store.rewind(c.id, token, must(recipients[0], "first recipient").id - 1n, now);
+        const meta = must(waitMeta[i], "wait meta");
+        if (meta.fromWaitQueue) {
+          store.enqueueWait(c.id, sub.id, meta.attempts, now);
+        } else if (firstCursorId === null || sub.id < firstCursorId) {
+          firstCursorId = sub.id;
+        }
+      });
+      if (firstCursorId !== null) {
+        store.rewind(c.id, token, firstCursorId - 1n, now);
       }
       if (pause) {
         store.pause(c.id, token, c.runner_generation, now);
@@ -870,6 +1007,7 @@ export function createCampaignRunner(deps: RunnerDeps) {
     const unused = () => grant.keep(grant.count - 1);
     pipe.links.clear();
     const outcomes = new Map<number, { status: DeliveryStatus; at: number; reason?: string }>();
+    const requeue = new Map<number, number>();
     const pushed = new Set<number>();
     let stop: Stop | null = null;
     let sent = 0;
@@ -936,15 +1074,15 @@ export function createCampaignRunner(deps: RunnerDeps) {
             "error rendering campaign message",
             `error rendering message (${c.name}) (${sub.email}): ${errorText(error)}`,
           );
-          outcomes.set(i, { status: "failed", at: clock.now().getTime() });
+          outcomes.set(i, { status: "failed", at: clock.now().getTime(), reason: "render_failed" });
           unused();
           continue;
         }
         if (stopped()) {
           return;
         }
-        // Consent is rechecked at the push: an unsubscribe or blocklist during the batch holds.
-        // The message was rendered for the captured address: a changed one is not sent.
+        // Consent and address policy are rechecked right before push: an unsubscribe, blocklist,
+        // address rule, or identity change while waiting holds (D216, B193b).
         const current = deps.recipients.eligible(audience(c), sub);
         if (current !== "eligible") {
           if (current === "changed") {
@@ -964,6 +1102,12 @@ export function createCampaignRunner(deps: RunnerDeps) {
           unused();
           continue;
         }
+        const refusedNow = deps.addressRejected?.(sub.email) ?? null;
+        if (refusedNow) {
+          outcomes.set(i, { status: "skipped", at: clock.now().getTime(), reason: refusedNow });
+          unused();
+          continue;
+        }
         pushed.add(i);
         // The message starts in its granted slot; it waits for no other token (no double pacing).
         let outcome: Outcome;
@@ -978,9 +1122,12 @@ export function createCampaignRunner(deps: RunnerDeps) {
             rejected: [],
           };
         }
-        if (outcome.stage === "not-started") {
-          // The message never reached a pool (the batch halted, or the sender closed): it is not
-          // failed, and no later recipient of this batch is pushed.
+        if (
+          outcome.stage === "not-started" ||
+          (outcome.stage === "not-permitted" && sendingHeld(db))
+        ) {
+          // The message never reached a pool (the batch halted, the sender closed, or a restore
+          // hold took effect): it is not failed, and no later recipient of this batch is pushed.
           pushed.delete(i);
           halt("emailer");
           return;
@@ -991,11 +1138,32 @@ export function createCampaignRunner(deps: RunnerDeps) {
           outcomes.set(i, { status: "sent", at });
           continue;
         }
-        // No automatic retry: a proven rejection fails, anything uncertain is unknown (D24).
-        outcomes.set(i, {
-          status: outcome.status === "ambiguous" ? "unknown" : "failed",
-          at,
-        });
+        if (outcome.status === "proven-not-accepted" && outcome.stage === "wait-timeout") {
+          // D216 (B193b): provably never got an SMTP connection. Return to the wait queue up to
+          // MAX_WAIT_ATTEMPTS total waits; on reaching the limit, fail with its own reason.
+          const nextAttempts = must(batch.waitMeta[i], "wait meta").attempts + 1;
+          if (nextAttempts < MAX_WAIT_ATTEMPTS) {
+            requeue.set(i, nextAttempts);
+            pushed.delete(i);
+            continue;
+          }
+          outcomes.set(i, { status: "failed", at, reason: "connection_wait_timeout" });
+        } else {
+          // No automatic retry: a proven rejection fails, anything uncertain is unknown (D24).
+          const reason =
+            outcome.status === "ambiguous"
+              ? undefined
+              : outcome.stage === "not-permitted"
+                ? "not_permitted"
+                : outcome.retry === "transient"
+                  ? "temporary_rejection"
+                  : "not_accepted";
+          outcomes.set(i, {
+            status: outcome.status === "ambiguous" ? "unknown" : "failed",
+            at,
+            ...(reason ? { reason } : {}),
+          });
+        }
         log(
           "error sending campaign message",
           `error sending message in campaign ${c.name}: subscriber ${sub.id}: ${outcome.status} at ${outcome.stage}`,
@@ -1022,9 +1190,14 @@ export function createCampaignRunner(deps: RunnerDeps) {
     if (failure) {
       throw failure.reason;
     }
-    // Progress for the batch: sent count, outcomes, and the unsent rest returned to the cursor.
-    const now = iso(clock.now().getTime());
-    const unsent = recipients.filter((_, i) => !pushed.has(i) && !outcomes.has(i));
+    // Progress for the batch: sent count, outcomes, wait-timeout requeues, and unsent rest.
+    const nowMs = clock.now().getTime();
+    const now = iso(nowMs);
+    const unsent = recipients.flatMap((sub, i) =>
+      !pushed.has(i) && !outcomes.has(i) && !requeue.has(i)
+        ? [{ sub, meta: must(batch.waitMeta[i], "wait meta") }]
+        : [],
+    );
     let paused = false;
     writeTransaction(db, () => {
       // A runner whose lease has passed to another holder writes nothing and drops the pipe.
@@ -1042,16 +1215,33 @@ export function createCampaignRunner(deps: RunnerDeps) {
           outcome.reason ?? null,
         );
       }
+      for (const [i, attempts] of requeue) {
+        const sub = must(recipients[i], "recipient");
+        store.unclaim(c.id, token, sub.id);
+        const delay = 1000 * 2 ** (attempts - 1);
+        store.enqueueWait(c.id, sub.id, attempts, iso(nowMs + delay));
+      }
       if (unsent.length) {
-        for (const sub of unsent) {
+        let firstCursorId: bigint | null = null;
+        for (const { sub, meta } of unsent) {
           store.unclaim(c.id, token, sub.id);
+          if (meta.fromWaitQueue) {
+            store.enqueueWait(c.id, sub.id, meta.attempts, now);
+          } else if (firstCursorId === null || sub.id < firstCursorId) {
+            firstCursorId = sub.id;
+          }
         }
-        store.rewind(c.id, token, must(unsent[0], "first unsent recipient").id - 1n, now);
+        if (firstCursorId !== null) {
+          store.rewind(c.id, token, firstCursorId - 1n, now);
+        }
       }
       if (stop === "errors") {
         paused = store.pause(c.id, token, c.runner_generation, now);
         release(pipe);
       } else if (stop === "status") {
+        if (store.state(c.id)?.status === "cancelled") {
+          store.clearWaitQueue(c.id);
+        }
         release(pipe);
       }
     });
@@ -1147,6 +1337,16 @@ export function createCampaignRunner(deps: RunnerDeps) {
       if (sourceWaits.delete(id)) {
         retryAt.delete(id);
       }
+      if (store.state(id)?.status === "cancelled") {
+        writeTransaction(db, () => {
+          store.clearWaitQueue(id);
+        });
+      }
+      const pipe = pipes.get(id);
+      if (pipe) {
+        pipe.waitUntil = undefined;
+        loop.wake();
+      }
     },
     /** Recovers the batches a previous process left, then claims. Called once, after the bind. */
     start() {
@@ -1156,6 +1356,8 @@ export function createCampaignRunner(deps: RunnerDeps) {
     /** Stops claims, lets the batch in flight finish, then releases every lease. */
     async stop(): Promise<void> {
       stopping.abort();
+      waitTimer?.abort();
+      waitTimer = undefined;
       flushNotifications();
       try {
         await loop.done;

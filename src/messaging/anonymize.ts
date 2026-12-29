@@ -28,20 +28,29 @@ export function createSendAnonymizer(db: Database) {
     if (!subscribers.length) {
       return;
     }
-    db.query(
-      `UPDATE sends SET
-         status = CASE status WHEN 'queued' THEN 'skipped' ELSE status END,
-         skip_reason = CASE status WHEN 'queued' THEN 'subscriber_unavailable' ELSE skip_reason END,
-         next_attempt_at = NULL, to_email = '', payload = NULL, tracked_links = NULL
-       WHERE id IN (
-         SELECT id FROM sends WHERE subscriber_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))
-         UNION ALL
-         SELECT id FROM sends INDEXED BY idx_sends_unlinked_to WHERE subscriber_id IS NULL
-           AND to_email COLLATE NOCASE IN (SELECT value FROM json_each(?2))
-       )`,
-    ).run(
-      JSON.stringify(subscribers.map(({ id }) => String(id))),
-      JSON.stringify(subscribers.map(({ email }) => email)),
-    );
+    const updated = db
+      .query<{ id: bigint; status: string }, [string, string]>(
+        `UPDATE sends SET
+           status = CASE status WHEN 'queued' THEN 'skipped' ELSE status END,
+           skip_reason = CASE status WHEN 'queued' THEN 'subscriber_unavailable' ELSE skip_reason END,
+           next_attempt_at = NULL, to_email = '', payload = NULL, tracked_links = NULL
+         WHERE id IN (
+           SELECT id FROM sends WHERE subscriber_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))
+           UNION ALL
+           SELECT id FROM sends INDEXED BY idx_sends_unlinked_to WHERE subscriber_id IS NULL
+             AND to_email COLLATE NOCASE IN (SELECT value FROM json_each(?2))
+         )
+         RETURNING id, status`,
+      )
+      .all(
+        JSON.stringify(subscribers.map(({ id }) => String(id))),
+        JSON.stringify(subscribers.map(({ email }) => email)),
+      );
+    const skipped = updated.filter((row) => row.status === "skipped").map(({ id }) => String(id));
+    if (skipped.length) {
+      db.query(
+        "DELETE FROM send_waits WHERE send_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?1))",
+      ).run(JSON.stringify(skipped));
+    }
   };
 }

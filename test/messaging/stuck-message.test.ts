@@ -173,7 +173,7 @@ test("several run out together: every connection is replaced and there are never
   expect(server.seen).toMatchObject({ connections: 7, most: 4 });
 });
 
-test("a server that is stuck for good: connections are replaced each time, and every message ends at its own 60 s", async () => {
+test("a server that is stuck for good: connections are replaced each time, and each message gets 60 s on its connection", async () => {
   const server = await mailServer();
   const { clock, send } = sending(() => [patient(server.port, 2)]);
   const sends: Array<Dispatch> = [];
@@ -184,29 +184,77 @@ test("a server that is stuck for good: connections are replaced each time, and e
     }
     clock.advance(10_000);
   }
-  // At 60 s the first is over and the third gets its place, at 70 s the second and the fourth, which
-  // then have 20 s left, and so on: all six have been on a connection.
-  for (let round = 0; round < 6; round++) {
-    await server.held(Math.min(2, sends.length - round - 1), Math.min(3 + round, sends.length));
-    expect(await now(...sends)).toEqual(sends.map((_, i) => (i <= round ? "unknown" : "pending")));
-    clock.advance(10_000);
-  }
-  expect(server.seen).toMatchObject({ connections: 6, most: 2 });
+  // At 60 s (round 0 ends) sends[2] starts on a fresh 60 s send deadline; at 70 s (round 1 ends)
+  // sends[3] starts on a fresh 60 s send deadline; sends[4] and sends[5] wait 60 s and expire
+  // `wait-timeout` at 100 s and 110 s before connections free at 120 s and 130 s.
+  await server.held(2, 3);
+  expect(await now(...sends)).toEqual([
+    "unknown",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+  ]);
+  clock.advance(10_000);
+  await server.held(2, 4);
+  expect(await now(...sends)).toEqual([
+    "unknown",
+    "unknown",
+    "pending",
+    "pending",
+    "pending",
+    "pending",
+  ]);
+  clock.advance(40_000);
+  expect(await now(...sends)).toEqual([
+    "unknown",
+    "unknown",
+    "pending",
+    "pending",
+    "wait-timeout",
+    "wait-timeout",
+  ]);
+  clock.advance(10_000);
+  expect(await now(...sends)).toEqual([
+    "unknown",
+    "unknown",
+    "unknown",
+    "pending",
+    "wait-timeout",
+    "wait-timeout",
+  ]);
+  clock.advance(10_000);
+  expect(await stages(sends)).toEqual([
+    "unknown",
+    "unknown",
+    "unknown",
+    "unknown",
+    "wait-timeout",
+    "wait-timeout",
+  ]);
+  expect(server.seen).toMatchObject({ connections: 4, most: 2 });
   const after = send("after");
   expect((await after.result).stage).toBe("smtp-complete");
 });
 
-test("messages whose time runs out together with a stuck one's have failed: they never had a connection", async () => {
+test("messages whose wait runs out together with a stuck one's end wait-timeout: they never had a connection", async () => {
   const server = await mailServer();
   const { clock, send } = sending(() => [patient(server.port, 2)]);
   const sends = ["held-1", "held-2", "a", "b", "c"].map((name) => send(name));
   await server.held(2);
   clock.advance(60_000);
-  expect(await stages(sends)).toEqual(["unknown", "unknown", "local", "local", "local"]);
+  expect(await stages(sends)).toEqual([
+    "unknown",
+    "unknown",
+    "wait-timeout",
+    "wait-timeout",
+    "wait-timeout",
+  ]);
   expect(server.received()).toEqual([]);
 });
 
-test("a new connection goes to a message with time to use it; one with too little left takes a ready one or has failed", async () => {
+test("a new connection goes to a message with time to use it; one with too little left takes a ready one or ends wait-timeout", async () => {
   const server = await mailServer();
   const { clock, send } = sending(() => [patient(server.port, 1)]);
   const stuck = send("held-stuck");
@@ -223,7 +271,7 @@ test("a new connection goes to a message with time to use it; one with too littl
   await server.held(1, 2);
   expect(await now(late, later, last, next)).toEqual(Array(4).fill("pending"));
   clock.advance(500);
-  expect(await stages([late, later])).toEqual(["local", "local"]);
+  expect(await stages([late, later])).toEqual(["wait-timeout", "wait-timeout"]);
   server.release();
   expect(await stages([next, last])).toEqual(["smtp-complete", "smtp-complete"]);
   expect(server.received()).toEqual(
@@ -348,7 +396,10 @@ test("without a spare connection a message stays queued until the reset has fini
   expect((await refused.result).stage).toBe("recipients");
   await waitWall(() => server.seen.verbs.includes("RSET"), { label: "the reset" });
   clock.advance(60_000);
-  expect(await waiting.result).toMatchObject({ status: "proven-not-accepted", stage: "local" });
+  expect(await waiting.result).toMatchObject({
+    status: "proven-not-accepted",
+    stage: "wait-timeout",
+  });
   expect(server.seen.connections).toBe(1);
   expect(server.received()).toEqual([]);
 });
@@ -485,16 +536,18 @@ test("a timed-out planned rotation does not cascade replacements to other waiter
   clock.advance(58_800);
   server.release(1);
   expect((await last.result).stage).toBe("smtp-complete");
-  // Planned rotation gives firstLate the replacement even with < 1 s left.
+  // Planned rotation gives firstLate the replacement even with < 1 s left, and it gets a full 60 s
+  // send deadline on that connection (D216, B193b).
   await server.held(1, 2);
-  // firstLate stalls and times out at 60.5 s; secondLate has 100 ms left and fresh has 500 ms.
-  clock.advance(700);
+  // 59 s later: secondLate and fresh expired their waits long ago without taking any connection.
+  clock.advance(1200);
+  expect(await stages([secondLate, fresh])).toEqual(["wait-timeout", "wait-timeout"]);
+  // At 60 s on the connection, firstLate stalls and times out `unknown`.
+  clock.advance(58_800);
   expect((await firstLate.result).stage).toBe("unknown");
-  // A fresh waiter with a full deadline arrives; secondLate and fresh (< 1 s left) are vetoed.
+  // A fresh waiter with a full deadline arrives and gets the replacement connection.
   const healthy = send("held-healthy");
   await server.held(1, 3);
-  clock.advance(500);
-  expect(await stages([secondLate, fresh])).toEqual(["local", "local"]);
   server.release();
   expect((await healthy.result).stage).toBe("smtp-complete");
   expect(server.received()).not.toContain("second-late@example.test");
@@ -523,7 +576,7 @@ test("an unhealthy 421 drop vetoes replacement connections for waiters with unde
   await server.held(1, 2);
   expect(server.received()).not.toContain("late@example.test");
   clock.advance(700);
-  expect((await late.result).stage).toBe("local");
+  expect((await late.result).stage).toBe("wait-timeout");
   server.release();
   expect((await fresh.result).stage).toBe("smtp-complete");
   expect(server.seen).toMatchObject({ connections: 2, most: 1 });
@@ -760,7 +813,7 @@ test("a single half-open retiring socket held past the waiter's deadline fails l
     },
     { label: "tail expires locally while socket stays half-open", intervalMs: 5 },
   );
-  expect(tailStage).toBe("local");
+  expect(tailStage).toBe("wait-timeout");
   expect(data).not.toContain("tail");
   expect(opens).toBe(1);
   retired!.end();
@@ -1047,7 +1100,7 @@ for (const mode of ["TLS", "STARTTLS"] as const) {
         },
         { label: `${mode} ${trigger} veto with 300 ms FIN`, intervalMs: 5 },
       );
-      expect(tailStage).toBe("local");
+      expect(tailStage).toBe("wait-timeout");
       expect(peer.data.some((entry) => entry.to === "tail")).toBe(false);
       expect(peer.opens()).toBe(1);
       expect((await send("after").result).stage).toBe("smtp-complete");
@@ -1089,7 +1142,7 @@ for (const mode of ["TLS", "STARTTLS"] as const) {
       },
       { label: `${mode} EMAXLIMIT waiter expires locally`, intervalMs: 5 },
     );
-    expect(tailStage).toBe("local");
+    expect(tailStage).toBe("wait-timeout");
     expect(peer.data.some((entry) => entry.to === "tail")).toBe(false);
     expect(peer.opens()).toBe(1);
     peer.endRetired();
@@ -1119,7 +1172,7 @@ for (const mode of ["TLS", "STARTTLS"] as const) {
       },
       { label: `${mode} waiter expires locally on half-open QUIT`, intervalMs: 5 },
     );
-    expect(tailStage).toBe("local");
+    expect(tailStage).toBe("wait-timeout");
     expect(peer.data.some((entry) => entry.to === "tail")).toBe(false);
     expect(peer.opens()).toBe(1);
     peer.endRetired();
