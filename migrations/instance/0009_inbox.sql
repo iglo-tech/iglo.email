@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS inbox_matches (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS inbox_matches_domain ON inbox_matches(domain,message_id);
 
+-- Every composition has at most one source. The original AUTOINCREMENT id
+-- remains unambiguous after deletion, even if a client later reuses a UUID.
+CREATE TABLE IF NOT EXISTS inbox_composition_roots (
+ message_id INTEGER PRIMARY KEY REFERENCES inbox_messages ON DELETE CASCADE,
+ original_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_compositions_by_original ON inbox_composition_roots(original_id);
+
 -- Historical hold references survive project deletion and slug reuse.
 CREATE TABLE IF NOT EXISTS inbox_mailbox_origins (
  mailbox_id INTEGER PRIMARY KEY REFERENCES inbox_mailboxes ON DELETE CASCADE,

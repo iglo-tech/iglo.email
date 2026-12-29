@@ -158,11 +158,8 @@ function append(db: Database, uuid: string, facts: Evidence, replay: boolean, na
   if (state === "conflicting" && row.evidence !== "conflicting") {
     // A replay can disprove a source after its content has already been copied.
     db.run(
-      `WITH RECURSIVE derived(id) AS (
-        SELECT id FROM inbox_messages WHERE source_message_id=?
-        UNION SELECT m.id FROM inbox_messages m JOIN derived d ON m.source_message_id=d.id
-      ) UPDATE inbox_message_state SET evidence='conflicting'
-      WHERE message_id IN (SELECT id FROM derived)`,
+      `UPDATE inbox_message_state SET evidence='conflicting'
+       WHERE message_id IN (SELECT message_id FROM inbox_composition_roots WHERE original_id=?)`,
       [row.id],
     );
   }
@@ -227,6 +224,12 @@ export function draftEvidence(db: Database, uuid: string, creating: boolean) {
     source = { ...source, state: "conflicting" };
   }
   if (creating && row.source_message_id !== null) {
+    // Navigation links can be cleared by deletion. Only the original can receive replay proof.
+    db.run(
+      `INSERT INTO inbox_composition_roots(message_id,original_id)
+       VALUES (?,coalesce((SELECT original_id FROM inbox_composition_roots WHERE message_id=?),?))`,
+      [row.id, row.source_message_id, row.source_message_id],
+    );
     const parent = must(
       db
         .query<{ uuid: string; evidence: Evidence["state"] }, [bigint]>(
