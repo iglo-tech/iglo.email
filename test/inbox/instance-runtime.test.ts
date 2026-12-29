@@ -19,7 +19,7 @@ import {
   projectSession,
 } from "@/test/projects/lifecycle-fixture";
 import type { LifecycleFixture } from "@/test/projects/lifecycle-fixture";
-import { request } from "@/test/projects/fixture";
+import { projectOnly, request } from "@/test/projects/fixture";
 import { asBody } from "@/test/read-body";
 
 const base = "/api/instance/inbox";
@@ -125,6 +125,12 @@ test("owner, instance project and project mounts follow current IDs and preserve
   await createProject(f, alpha);
   expect(existsSync(join(projectDirectory(root, "alpha"), "inbox"))).toBe(false);
   const project = await projectSession(f, alpha.hostname);
+  expect((await projectCall(f, PRIMARY, projectOnly(project), "GET", base + path)).status).toBe(
+    401,
+  );
+  expect((await projectCall(f, PRIMARY, projectOnly(project), "GET", mounted + path)).status).toBe(
+    401,
+  );
   const local = () => projectCall(f, alpha.hostname, project, "GET", "/api/inbox" + path);
   expect((await local()).status).toBe(404);
   expect((await f.call("GET", mounted + path)).status).toBe(404);
@@ -144,6 +150,21 @@ test("owner, instance project and project mounts follow current IDs and preserve
   const page = await data<{ revision: string; version: string }>(
     await f.call("GET", mounted + "/threads"),
   );
+  const directPage = await local();
+  expect(directPage.headers.get("X-Inbox-Revision")).toBe(page.revision);
+  expect(page.revision).not.toBe(summary.revision);
+  expect(
+    (
+      await projectCall(
+        f,
+        alpha.hostname,
+        project,
+        "POST",
+        "/api/inbox/mailboxes?revision=" + page.revision,
+        { address: "bad@alpha.test" },
+      )
+    ).status,
+  ).toBe(404);
   const patch = () =>
     f.call("PATCH", mounted + "/threads?revision=" + page.revision + "&version=" + page.version, {
       uuids: [thread],
@@ -286,4 +307,14 @@ test("an unreadable release timestamp cannot activate a writer", async () => {
   releaseRestoreHold(db, holdRecord(db)!, "invalid");
   db.close();
   expect(await startupError()).toMatchObject({ message: "Unverified instance Inbox generation" });
+});
+
+test("an earlier staged schema cannot pass smoke or start without composition history", async () => {
+  await seed(true);
+  const db = openInstanceDatabase(root, clock);
+  db.run("DROP TABLE inbox_composition_roots");
+  db.close();
+  const refused = { message: "Unverified instance Inbox generation" };
+  expect(await smokeInstanceMail(root).catch((error: unknown) => error)).toMatchObject(refused);
+  expect(await startupError()).toMatchObject(refused);
 });

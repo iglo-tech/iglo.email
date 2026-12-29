@@ -128,6 +128,9 @@ export function verifiedInboxGeneration(db: Database) {
     !hold ||
     !validInstant(hold.since) ||
     (hold.releasedAt !== null && !validInstant(hold.releasedAt)) ||
+    !db
+      .query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='inbox_composition_roots'")
+      .get() ||
     !db.query("SELECT 1 FROM inbox_access_revision WHERE id=1").get() ||
     db.query("PRAGMA foreign_key_check").get()
   ) {

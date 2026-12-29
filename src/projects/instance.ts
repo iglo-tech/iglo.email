@@ -25,7 +25,6 @@ import { createPush } from "@/push/routes";
 import type { PushTransport } from "@/push/client";
 import { createOwnerPush, enqueuePush } from "@/push/store";
 import { createInboxApp } from "@/inbox/app";
-import { instanceMailGeneration, checkInstanceInbox } from "@/inbox/store";
 import { domainProjects } from "@/projects/domains";
 import { createDomainManagement } from "@/inbox/domain-management";
 import { createInstanceSender } from "@/inbox/instance-sender";
@@ -1467,11 +1466,10 @@ export async function smokeInstanceMail(root: string): Promise<true> {
     strict: true,
   });
   try {
-    const generation = instanceMailGeneration(db);
+    const generation = verifiedInboxGeneration(db);
     if (!generation || !sendingHeld(db)) {
       throw new Error("Expected a held Inbox generation");
     }
-    checkInstanceInbox(db);
     const clock = createRealClock();
     const rootUrl = "https://smoke.invalid";
     const app = createApp({
