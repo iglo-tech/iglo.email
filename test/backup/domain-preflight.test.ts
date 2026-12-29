@@ -15,13 +15,13 @@ const exe = join(process.cwd(), "dist/iglo.email");
 let base: string;
 afterEach(() => removeDirectory(base));
 
-async function fixture() {
+async function fixture(version = 7) {
   base = temporaryDirectory();
   const data = join(base, "live"),
     out = join(base, "private-backup");
   const clock = new TestClock();
   const db = openDatabase(data, "instance.db");
-  runMigrations(db, data, clock, instanceMigrations.slice(0, 7));
+  runMigrations(db, data, clock, instanceMigrations.slice(0, version));
   const registry = createRegistry(db, clock);
   for (const slug of ["main", "other"]) {
     registry.add({ slug, name: slug, hostname: slug + ".external.test", primary: slug === "main" });
@@ -70,6 +70,7 @@ async function fixture() {
         "unmatched",
         "different",
         "partial",
+        "uncovered",
         "discarded",
         "unknown",
         "review",
@@ -123,7 +124,11 @@ async function fixture() {
           unknownReceipt: kind === "unknown",
           scanPending: kind === "scan",
           envelope:
-            kind === "unmatched" ? [alias] : kind === "partial" ? [...served, alias] : served,
+            kind === "unmatched"
+              ? [alias]
+              : kind === "partial" || kind === "uncovered"
+                ? [...served, alias]
+                : served,
           sweptAt: kind === "sweep" || kind === "upgraded" ? at : null,
           hash: Bun.SHA256.hash(kind === "different" ? "different" : raw, "hex"),
           copies: [{ project: slug, mailbox, message: result.message, served }],
@@ -206,19 +211,19 @@ test("offline inventory separates signed matches, compose identities and unresol
     projects: [
       {
         slug: "main",
-        messages: 16,
-        attachments: 14,
+        messages: 17,
+        attachments: 15,
         starred: 1,
         crossDomainThreads: 2,
         intake: {
-          linkedCopies: 13,
+          linkedCopies: 14,
           duplicateCopies: 1,
           tombstonedCopies: 1,
           missingCopies: 0,
           sourceMismatches: 1,
-          signedRecipients: 16,
-          signedReceipts: 11,
-          distinctOriginals: 12,
+          signedRecipients: 17,
+          signedReceipts: 12,
+          distinctOriginals: 13,
           sweepCopies: 1,
           upgradedCopies: 1,
         },
@@ -230,13 +235,13 @@ test("offline inventory separates signed matches, compose identities and unresol
             sent: 1,
             received: 1,
             attachments: 1,
-            signedMatches: 9,
+            signedMatches: 10,
           },
           { domain: "xn--bcher-kva.test", aliases: 1, draft: 1, signedMatches: 1 },
         ],
         unresolved: {
-          messages: 13,
-          attachments: 13,
+          messages: 14,
+          attachments: 14,
           sent: 1,
           reasons: {
             noRetainedCopy: 1,
@@ -244,7 +249,7 @@ test("offline inventory separates signed matches, compose identities and unresol
             multipleSignedDomains: 1,
             sweep: 1,
             snsAfterSweep: 1,
-            incompleteReceipt: 6,
+            incompleteReceipt: 7,
             unmatchedCopy: 1,
             sourceMismatch: 1,
           },
@@ -319,3 +324,23 @@ test("rejects live, partial, missing, WAL and incompatible inputs without change
   rmSync(file);
   reject(out);
 });
+
+for (const version of [8, 9].filter((v) => v <= instanceMigrations.length)) {
+  test("legacy project mail remains visible on unmarked instance schema " + version, async () => {
+    const { out } = await fixture(version);
+    const report = run(out);
+    expect(report.code).toBe(0);
+    expect(JSON.parse(report.stdout)).toMatchObject({
+      projects: [
+        { slug: "main", messages: 17 },
+        { slug: "other", messages: 0 },
+      ],
+    });
+    if (version === 9) {
+      const instance = new Database(join(out, "instance.db"));
+      instance.run("INSERT INTO inbox_generation(id,generation) VALUES(1,'private-generation')");
+      instance.close();
+      reject(out);
+    }
+  });
+}
