@@ -62,47 +62,23 @@ export function domainSnapshot(db: Database) {
   };
 }
 
-function parseChanges(value: unknown) {
-  if (!Array.isArray(value) || !value.length) {
-    throw new RegistryError(400, "Expected a nonempty mappings array");
+/** Offline only until the inbox cutover. A null project clears the exact domain. */
+export function updateDomains(
+  db: Database,
+  revision: number,
+  mappings: ReadonlyArray<{ domain: string; project_id: string | null }>,
+) {
+  if (!Number.isSafeInteger(revision) || revision < 0 || !mappings.length) {
+    throw new RegistryError(400, "Expected revision and mappings");
   }
   const changes = new Map<string, string | null>();
-  for (const item of value as Array<unknown>) {
-    if (
-      !item ||
-      typeof item !== "object" ||
-      !("domain" in item) ||
-      typeof item.domain !== "string" ||
-      !("project_id" in item) ||
-      (item.project_id !== null && typeof item.project_id !== "string") ||
-      Object.keys(item).length !== 2
-    ) {
-      throw new RegistryError(400, "Each mapping needs a domain and project_id or null");
-    }
+  for (const item of mappings) {
     const domain = normalizeLocalDomain(item.domain);
     if (!domain || changes.has(domain)) {
       throw new RegistryError(400, "Invalid or duplicate domain");
     }
     changes.set(domain, item.project_id);
   }
-  return changes;
-}
-
-export function updateDomains(
-  db: Database,
-  body: ReadonlyMap<string, unknown>,
-  served: (slug: string) => boolean,
-) {
-  const revision = body.get("revision");
-  if (
-    body.size !== 2 ||
-    typeof revision !== "number" ||
-    !Number.isSafeInteger(revision) ||
-    revision < 0
-  ) {
-    throw new RegistryError(400, "Expected revision and mappings");
-  }
-  const changes = parseChanges(body.get("mappings"));
   return writeTransaction(db, () => {
     if (revision !== domainRevision(db)) {
       throw new RegistryError(409, "Domain mappings changed. Reload before saving");
@@ -120,7 +96,7 @@ export function updateDomains(
         changed += clear.run(domain).changes;
       } else {
         const project = find.get(id);
-        if (!project || !served(project.slug)) {
+        if (!project) {
           throw new RegistryError(409, "Project is unavailable. Reload before saving");
         }
         changed += assign.run(domain, id).changes;

@@ -41,7 +41,7 @@ import {
 } from "@/admin/instance/projects";
 import type { InstanceProjects } from "@/admin/instance/projects";
 import type { InboxOverview } from "@/push/summary";
-import type { domainSnapshot } from "@/projects/domains";
+import { domainSnapshot } from "@/projects/domains";
 import { RegistryError } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
@@ -67,13 +67,6 @@ export interface InstanceRouteDeps {
   readonly settings: InstanceSettingsStore;
   /** The projects: the Projects and Logs pages and `/api/instance/projects` (B143a, D157). */
   readonly projects: InstanceProjects;
-  readonly domains: {
-    read(): ReturnType<typeof domainSnapshot>;
-    update(
-      body: ReadonlyMap<string, unknown>,
-      revalidate: () => void,
-    ): Promise<ReturnType<typeof domainSnapshot>>;
-  };
   /** The Projects page's mail counts; null while the inbox is off. */
   readonly inbox: () => InboxOverview | null;
   /** The login limit's client address, with security.trusted_proxies; the peer without it. */
@@ -927,15 +920,15 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
   router.route(
     "GET",
     "/api/instance/domain-mappings",
-    api(() => ok(deps.domains.read())),
+    api((context) => ok(domainSnapshot(context.app.db))),
   );
   router.route(
     "PUT",
     "/api/instance/domain-mappings",
-    api(async (context) => {
-      const body = await jsonObject(context.request);
-      return ok(
-        await refused(() => deps.domains.update(body, () => auth.authorize(context.request))),
+    api(() => {
+      throw new HttpError(
+        409,
+        "Domain assignments are read-only until inbox migration is complete",
       );
     }),
   );

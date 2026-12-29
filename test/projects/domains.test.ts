@@ -1,7 +1,9 @@
+import { Database } from "bun:sqlite";
+import { tmpdir } from "node:os";
 import { expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
 import { instanceMigrations, runMigrations } from "@/db/migrations";
-import { domainRevision, resolveDomain } from "@/projects/domains";
+import { domainRevision, resolveDomain, domainSnapshot, updateDomains } from "@/projects/domains";
 import { INSTANCE_DATABASE } from "@/projects/layout";
 import { createRegistry } from "@/projects/registry";
 import { projectOnly, request, sessionHeaders } from "@/test/projects/fixture";
@@ -31,16 +33,15 @@ async function snapshot(f: LifecycleFixture) {
   return (await readJson<{ data: Snapshot }>(response)).data;
 }
 
-test("only the instance admin can stage exact domains, with CSRF and atomic revision checks", async () => {
+test("instance admin reads the staged registry but cannot change assignments before cutover", async () => {
   const f = await openLifecycle(new TestClock());
   try {
-    expect(await snapshot(f)).toMatchObject({ staged: true, projects: [], mappings: [] });
     await createProject(f, news);
-    await createProject(f, { slug: "other", name: "Other", hostname: "other.example.test" });
+
     const initial = await snapshot(f);
-    const [first, second] = initial.projects;
-    expect(initial.projects.map((p) => p.slug)).toEqual(["news", "other"]);
-    const id = first!.id;
+    expect(initial.staged).toBe(true);
+    expect(initial.mappings).toEqual([]);
+    const id = initial.projects.find((p) => p.slug === "news")!.id;
     const project = projectOnly(await projectSession(f, PRIMARY));
     for (const method of ["GET", "PUT"]) {
       expect(
@@ -55,8 +56,29 @@ test("only the instance admin can stage exact domains, with CSRF and atomic revi
         })
       ).status,
     ).toBe(403);
-    const put = (revision: number, ...mappings: Array<unknown>) =>
-      f.call("PUT", path, { revision, mappings });
+    const response = await f.call("PUT", path, {
+      revision: initial.revision,
+      mappings: [{ domain: "news.example.test", project_id: id }],
+    });
+    expect(response.status).toBe(409);
+    expect(await snapshot(f)).toEqual(initial);
+  } finally {
+    await f.close();
+  }
+});
+
+test("offline batches validate exact keys and project identities atomically", () => {
+  const db = new Database(":memory:", { strict: true, safeIntegers: true });
+  try {
+    db.run("PRAGMA foreign_keys=ON");
+    const clock = new TestClock();
+    runMigrations(db, tmpdir(), clock, instanceMigrations);
+    const registry = createRegistry(db, clock);
+    registry.add(news);
+    registry.add({ slug: "other", name: "Other", hostname: PRIMARY, primary: true });
+    const initial = domainSnapshot(db);
+    const [first, second] = initial.projects;
+    const id = first!.id;
     const assign = { domain: " BÜCHER.Example. ", project_id: id };
     const alias = { domain: "xn--bcher-kva.example", project_id: id };
     for (const domain of [
@@ -70,25 +92,32 @@ test("only the instance admin can stage exact domains, with CSRF and atomic revi
       "bad..test",
       alias.domain,
     ]) {
-      expect((await put(initial.revision, assign, { domain, project_id: null })).status).toBe(400);
+      expect(() =>
+        updateDomains(db, initial.revision, [assign, { domain, project_id: null }]),
+      ).toThrow("Invalid or duplicate");
     }
-    expect(
-      (await put(initial.revision, assign, { domain: "second.test", project_id: "main" })).status,
-    ).toBe(409);
-    expect(await snapshot(f)).toEqual(initial);
+    expect(() =>
+      updateDomains(db, initial.revision, [assign, { domain: "second.test", project_id: "main" }]),
+    ).toThrow("unavailable");
+    expect(domainSnapshot(db)).toEqual(initial);
     const extra = { domain: "second.test", project_id: id };
-    expect((await put(initial.revision, assign, extra)).status).toBe(200);
-    const saved = await snapshot(f);
+    const saved = updateDomains(db, initial.revision, [assign, extra]);
     expect(saved.mappings).toEqual([extra, alias]);
     expect(saved.revision).toBe(initial.revision + 1);
-    expect((await put(initial.revision, { ...extra, project_id: null })).status).toBe(409);
-    expect((await put(saved.revision, alias)).status).toBe(200);
-    expect(await snapshot(f)).toEqual(saved);
+    expect(() => updateDomains(db, initial.revision, [{ ...extra, project_id: null }])).toThrow(
+      "changed",
+    );
+    expect(updateDomains(db, saved.revision, [alias])).toEqual(saved);
     const moved = { ...extra, project_id: second!.id };
-    expect((await put(saved.revision, moved, { ...alias, project_id: null })).status).toBe(200);
-    expect((await snapshot(f)).mappings).toEqual([moved]);
+    expect(
+      updateDomains(db, saved.revision, [moved, { ...alias, project_id: null }]).mappings,
+    ).toEqual([moved]);
+    registry.remove("news");
+    registry.add(news);
+    expect(() => updateDomains(db, domainRevision(db), [alias])).toThrow("unavailable");
+    registry.close();
   } finally {
-    await f.close();
+    db.close();
   }
 });
 
@@ -110,16 +139,16 @@ test("upgrade and rewind keep exact assignments, deletion and same-clock recreat
   });
   try {
     const initial = await snapshot(f);
-    expect(initial.projects.map((p) => p.slug)).toEqual(["news"]);
-    const project = initial.projects[0]!;
+    expect(initial.projects.map((p) => p.slug)).toEqual(["legacy", "news"]);
+    expect(initial.mappings).toEqual([]);
+    const project = initial.projects[1]!;
     const mapping = { domain: "bücher.example", project_id: project.id };
-    const put = (revision: number) => f.call("PUT", path, { revision, mappings: [mapping] });
-    expect((await put(initial.revision)).status).toBe(200);
-    const saved = await snapshot(f);
+    let saved: Snapshot;
     const { dataDir } = f;
     await f.close(true);
     const db = openDatabase(dataDir, INSTANCE_DATABASE);
     try {
+      saved = updateDomains(db, initial.revision, [mapping]);
       expect(domainRevision(db)).toBe(saved.revision);
       expect(resolveDomain(db, "BÜCHER.EXAMPLE")).toEqual(project);
       for (const value of [
@@ -148,9 +177,7 @@ test("upgrade and rewind keep exact assignments, deletion and same-clock recreat
     const renewed = await snapshot(f);
     expect(renewed.projects.map((p) => p.slug)).toEqual(["main", "news"]);
     expect(renewed.projects[1]!.id).not.toBe(project.id);
-    expect((await put(saved.revision)).status).toBe(409);
-    expect((await put(renewed.revision)).status).toBe(409);
-    expect(await snapshot(f)).toEqual(renewed);
+    expect(renewed.mappings).toEqual([]);
   } finally {
     await f.close();
   }

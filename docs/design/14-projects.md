@@ -134,11 +134,13 @@ data/
 
 ### Staged local mail domains
 
-Instance migration 8 gives each nonprimary registry entry a random, immutable ID in `domain_projects`. The legacy primary role is excluded regardless of slug or display name. A nonprimary project may be named `main`. Registry insertion creates the identity and deletion cascades through it to clear assignments in the same transaction. Even an immediate recreation with the same slug and timestamp gets a new ID. Migration replay preserves existing IDs and assignments. An empty registry needs no special case.
+Instance migration 8 gives each registry entry a random, immutable ID in `domain_projects`. Neither primary status nor a slug such as `main` identifies a placeholder. No project receives a domain automatically. Any placeholder retirement requires separate review before activation. Registry insertion creates the identity and deletion cascades through it to clear assignments in the same transaction. Even an immediate recreation with the same slug and timestamp gets a new ID. Migration replay preserves existing IDs and assignments. An empty registry needs no special case.
 
 `src/projects/domains.ts` owns the mapping. `normalizeLocalDomain` accepts a bare domain with the usual case, IDNA and trailing-dot normalization. `resolveDomain(db, domain)` returns the exact registered `{slug, id}` or null. Absence of a row means unassigned. Many domains may share one ID. Nothing inherits from a parent, wildcard, address, sender, project name, HTTP host or the number of projects. No existing mail or access path reads these assignments.
 
-`domainRevision(db)` advances on eligible project creation, deletion and each batch that changes assignments. Future consumers caching results must invalidate on revision change, check that the project is served and preserve its ID across asynchronous work. A slug alone cannot identify a previous registration. See the [storage measurements](../perf/domain-mappings.md).
+The running server exposes only a staged snapshot to the instance administrator. The offline module operation `updateDomains(db, revision, mappings)` changes only the supplied domains in one transaction. Explicit null clears a domain. Duplicate normalized keys, invalid domains, stale revisions and unknown project identities reject the whole batch. Reapplying an unchanged assignment keeps the revision.
+
+`domainRevision(db)` advances on project creation, deletion and each batch that changes assignments. Future consumers caching results must invalidate on revision change, check that the project is served and preserve its ID across asynchronous work. A slug alone cannot identify a previous registration. See the [storage measurements](../perf/domain-mappings.md).
 
 ## 4. Settings: instance and project
 

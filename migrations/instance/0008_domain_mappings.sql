@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS domain_revision (
 INSERT INTO domain_revision VALUES (1, 0) ON CONFLICT DO NOTHING;
 
 CREATE TRIGGER IF NOT EXISTS domain_project_created AFTER INSERT ON projects
-WHEN NEW.is_primary = 0 BEGIN
+BEGIN
   INSERT INTO domain_projects(slug) VALUES (NEW.slug);
 END;
 CREATE TRIGGER IF NOT EXISTS domain_project_added AFTER INSERT ON domain_projects BEGIN
@@ -25,5 +25,5 @@ CREATE TRIGGER IF NOT EXISTS domain_project_removed AFTER DELETE ON domain_proje
   UPDATE domain_revision SET revision = revision + 1;
 END;
 
-INSERT INTO domain_projects(slug) SELECT slug FROM projects WHERE is_primary = 0
+INSERT INTO domain_projects(slug) SELECT slug FROM projects WHERE true
 ON CONFLICT(slug) DO NOTHING;
