@@ -1,6 +1,6 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { addresses } from "@/inbox/columns";
-import { localAddress } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
 import { pageSize, queryTerms } from "@/inbox/search";
 import type { Address, ThreadQuery, ThreadSummary } from "@/inbox/types";
 import { normalizeLocalDomain } from "@/projects/domains";

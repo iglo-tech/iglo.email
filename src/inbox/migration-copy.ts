@@ -6,7 +6,8 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { entries } from "@/backup/inbox";
 import { writeTransaction } from "@/db/transaction";
-import { localAddress, readEvidence, recordEvidence, recordNativeEvidence } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
+import { readEvidence, recordEvidence, recordNativeEvidence } from "@/inbox/evidence";
 import type { Evidence } from "@/inbox/evidence";
 import {
   check,
@@ -428,6 +429,45 @@ function finishProject(p: Project) {
   });
 }
 
+// A contentless FTS integrity check accepts an internally consistent index
+// pointing at the wrong documents. Re-tokenize the reconciled messages on each
+// verification, including after a cleaning interruption. Compare positions too,
+// since phrase and column searches can differ even with identical term counts.
+function verifySearch(db: Database) {
+  db.run(`PRAGMA temp_store=FILE;
+ CREATE VIRTUAL TABLE temp.expected_search USING fts5(
+ subject,sender,recipients,body,content='',tokenize='unicode61 remove_diacritics 2');
+ INSERT INTO temp.expected_search(rowid,subject,sender,recipients,body)
+ SELECT id,replace(replace(subject,'ł','l'),'Ł','L'),
+ replace(replace(from_name||' '||from_address,'ł','l'),'Ł','L'),
+ replace(replace((SELECT group_concat(value,' ') FROM json_tree(json_array(json(to_json),json(cc_json),json(bcc_json))) WHERE type='text'),'ł','l'),'Ł','L'),
+ replace(replace(text_body,'ł','l'),'Ł','L')
+ FROM main.inbox_messages ORDER BY id;
+ CREATE VIRTUAL TABLE temp.expected_terms USING fts5vocab(temp,expected_search,instance);
+ CREATE VIRTUAL TABLE temp.actual_terms USING fts5vocab(main,inbox_messages_fts,instance)`);
+  type Posting = { term: string; doc: bigint; col: string; offset: bigint };
+  const actual = db
+    .query<Posting, []>("SELECT * FROM actual_terms ORDER BY term,doc,col,offset")
+    .iterate();
+  try {
+    for (const wanted of db
+      .query<Posting, []>("SELECT * FROM expected_terms ORDER BY term,doc,col,offset")
+      .iterate()) {
+      const next = actual.next();
+      check(
+        !next.done &&
+          next.value.term === wanted.term &&
+          next.value.doc === wanted.doc &&
+          next.value.col === wanted.col &&
+          next.value.offset === wanted.offset,
+      );
+    }
+    check(actual.next().done);
+  } finally {
+    actual.return?.();
+  }
+}
+
 function verifyInstance(db: Database, original: string) {
   const source = originalDatabase(join(original, INSTANCE_DATABASE));
   try {
@@ -592,6 +632,7 @@ function run(input: Input, classify: Classify, verify: boolean) {
         value(db, "SELECT count(raw_file) AS n FROM inbox_messages") +
           (counts.get("attachments") ?? 0n),
     );
+    verifySearch(db);
     verifyInstance(db, original);
     integrity(db);
   } finally {

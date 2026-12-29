@@ -2,7 +2,7 @@ import { isUint8Array } from "node:util/types";
 import { verify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import type { Evidence } from "@/inbox/evidence";
-import { localAddress } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
 import type { ImapSource } from "@/inbox/imap-import";
 import type { ImapImportInput } from "@/inbox/types";
 

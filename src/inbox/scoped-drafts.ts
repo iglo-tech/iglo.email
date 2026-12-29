@@ -9,7 +9,7 @@ import {
   uploadRules,
 } from "@/inbox/api";
 import type { BodyRules } from "@/inbox/body";
-import { localAddress } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
 import { normalize } from "@/inbox/mime";
 import type { Renderer } from "@/inbox/renderer";
 import type { InboxScope } from "@/inbox/scope";

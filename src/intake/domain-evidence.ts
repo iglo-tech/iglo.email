@@ -21,9 +21,6 @@ export function intakeEvidence(db: Database) {
     .query<Row, []>("SELECT * FROM inbox_intake WHERE recipients_json!='[]'")
     .iterate()) {
     for (const { project, link } of classify(row)) {
-      if (!project || !SLUG_PATTERN.test(project)) {
-        throw new Error("Missing legacy intake project");
-      }
       let copies = projects.get(project);
       if (!copies) {
         copies = [];
@@ -49,6 +46,9 @@ function* classify(row: Row) {
     !!route.review.length ||
     route.scanPending;
   for (const copy of route.copies) {
+    if (!copy.project || !SLUG_PATTERN.test(copy.project)) {
+      throw new Error("Missing legacy intake project");
+    }
     const matches = new Map<string, number>();
     let unmatched = !copy.served.length || !!copy.repairFailed;
     if (source !== "sweep") {

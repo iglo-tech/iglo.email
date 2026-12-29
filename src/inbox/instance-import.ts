@@ -2,7 +2,7 @@ import { createInboxImport } from "@/inbox/import-routes";
 import { accountBinding, importBinding, importEvidence } from "@/inbox/instance-import-proof";
 import type { ImportAuthority } from "@/inbox/instance-import-proof";
 import type { ImapSource } from "@/inbox/imap-import";
-import { localAddress } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
 import type { Evidence } from "@/inbox/evidence";
 import type { InboxScope } from "@/inbox/scope";
 import { visibleMessage } from "@/inbox/scope";

@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { linkCopies } from "@/inbox/domain-copies";
-import { historicalNativeEvidence, localAddress } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
+import { historicalNativeEvidence } from "@/inbox/evidence";
 import type { Evidence } from "@/inbox/evidence";
 import { originalDatabase } from "@/inbox/migration-copy";
 import { check, directory } from "@/inbox/migration-files";
