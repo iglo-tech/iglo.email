@@ -105,6 +105,21 @@ export async function fixture(withOther = false) {
     ).toBe(200);
   }
   return {
+    eml: (body: Uint8Array<ArrayBuffer>) =>
+      request(
+        live.port,
+        host,
+        base + `eml?mailbox=${mailbox}&direction=inbound&folder=inbox&read=false&starred=false`,
+        {
+          method: "POST",
+          headers: {
+            cookie: session.cookie,
+            "x-csrf-token": session.csrf,
+            "content-type": "message/rfc822",
+          },
+          body,
+        },
+      ),
     api: (path: string, body: unknown, authorization = "Basic " + btoa("importer:" + token)) =>
       request(live.port, host, path, {
         method: "POST",

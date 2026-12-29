@@ -322,6 +322,7 @@ The instance hands the request to that project's handler; the handler only ever 
 | `POST /drafts/:uuid/send` | `{ revision, attachments }`: the revision and the attachment uuids on the writer's screen. `409`, and nothing sent, when either differs. `404` when it was deleted. Once the draft is no longer a draft, a repeated call answers the message's state, whatever the body says. `Message.sent_revision` is the revision that was submitted, null for drafts and received mail |
 | `POST /messages/:uuid/resend` | section 6 |
 | `GET /contacts?q=` | addresses from the mailbox's own mail, most recent first |
+| `POST /import/eml` | [one selected original](../operations.md#import-one-eml-file), with `inbox:manage` |
 | `POST /import/imap`, `GET /import/jobs`, `GET /import/jobs/:uuid`, `DELETE /import/jobs/:uuid` | section 10 |
 
 What the app relies on, beyond the table (the comments in `types.ts` are the full contract):
@@ -463,6 +464,12 @@ All previously recorded source digests match byte-for-byte, including known tran
 
 Both mounts see current in-memory counts. Progress is checkpointed about once a second and at folder boundaries. The final update writes all counters with the terminal state. If that write fails, the project retains the result without credentials and retries before the next job operation. A clean stop loses nothing. After a kill, the next run downloads again what came in after the last checkpoint, not just the interrupted message: up to 26 messages in the review's runs, with the interrupted job's `imported` count up to six short. The delivery checks recognize them, so no mail is lost or doubled. Failures count toward progress and the first 100 retain the folder, UID and a fixed reason. A folder that could not be read has an `error` and the job ends as failed even if other folders finish. The CLI prints both kinds of failure. A malformed message the shared parser can preserve still has its original source. See [measurements](../perf/B192-inbox.md).
 
+### Selected files
+
+The two mounts also accept a single raw message over HTTP. The caller selects the file and mailbox. No job, source account or checkpoint is needed. The first bytes reserve one of the same two download slots until delivery finishes. A file upload gets 429 if both are busy or the project already has an import in progress. An IMAP start during a file upload also gets 429. The shared body reader applies the 40 MiB limit to declared and streamed lengths.
+
+The handler checks access after reading the body and again before committing. It passes only the selected mailbox, direction, folder, flags and optional receipt time to the same imported delivery used by IMAP. This keeps live mail first in the parser, stores the original and attachments with ordinary backup coverage, and preserves mailbox-local replay and permanent deletion checks across both sources. A deleted match returns 409. No upload supplies an envelope recipient, sender identity or authentication verdict.
+
 ## 11. The app (`web/inbox/`)
 
 - **Base:** `cloudflare/agentic-inbox` at `48039bb` (Apache-2.0): React 19, Tailwind 4, `@cloudflare/kumo`, Phosphor icons, TipTap, Zustand, TanStack Query, React Router in library mode, DOMPurify. The AI agent and MCP panels, server rendering and Workers code are not taken. Push and mobile patterns come from `hieunc229/mailflare` (AGPL-3.0). Adapted files keep their notices and say they were changed; both licenses are bundled.
@@ -542,5 +549,5 @@ One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a 
 
 - **Guide:** [Inbox: receiving mail and 1:1 email](../operations.md#inbox-receiving-mail-and-11-email). It starts with every change in AWS, in DNS, at the old host and here, numbered, each with its way back, so an owner can approve them before anyone starts. It never uses a backup to undo a move, because that would take back every project.
 - **End to end:** `test/inbox/acceptance.test.ts` drives the compiled executable: mail arrives, a device is notified, an answer with a file goes out, the reply joins the conversation, and old mail is imported. S3, SNS, SMTP, IMAP and the push service are local stand-ins, and the test runs in a network namespace that has only loopback (`test/loopback-only.ts`).
-- **Upgrade:** the release gate's `upgrade` step fills three projects with the previous release, then lets the new executable take over the data directory and its backup (`test/release/upgrade-check.ts`).
+- **Upgrade:** the release gate's [upgrade check](../briefs/B100.md#steps) fills three projects with the previous release. Two have mailboxes and one has none. It compares the inbox API answers and downloadable files, then exercises the inbox on the original directory and after releasing a restored backup's hold (`test/release/upgrade-check.ts`, `test/release/upgrade-inbox.ts`).
 - **Not tested:** real AWS, DNS, mail hosts, push services and phones.
