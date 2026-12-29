@@ -239,7 +239,7 @@ function threadsPatch(fields: Fields): ThreadsPatch {
   }
   return patch;
 }
-function limitOf(query: URLSearchParams) {
+export function limitOf(query: URLSearchParams) {
   const value = query.get("limit");
   if (value !== null && !/^\d{1,3}$/.test(value)) {
     throw invalid("limit");
@@ -294,7 +294,7 @@ function emlQuery(query: URLSearchParams) {
   }
   return { ...input, receivedAt };
 }
-function threadQuery(params: URLSearchParams): ThreadQuery {
+export function threadQuery(params: URLSearchParams): ThreadQuery {
   const query: Writable<ThreadQuery> = {};
   const view = params.get("view");
   if (view) {
@@ -328,7 +328,7 @@ function threadQuery(params: URLSearchParams): ThreadQuery {
 }
 
 /** One file for saving, never for showing: whatever it is, it is not a page of this origin. */
-function download(
+export function download(
   body: ReadableStream,
   file: { filename: string; content_type: string; size?: number },
 ) {
@@ -385,11 +385,36 @@ function attachmentId(call: Call) {
   }
   return id;
 }
-function found<T>(value: T | null): T {
+export function found<T>(value: T | null): T {
   if (value === null) {
     throw new HttpError(404);
   }
   return value;
+}
+
+/** The inline images of a message, by Content-ID, as `data:` URLs. */
+export async function inlineImages(
+  store: InboxStore,
+  attachments: ByteGate,
+  uuid: string,
+  recheck?: () => void,
+) {
+  const embedded = store.attachments(uuid).filter((part) => part.disposition === "embedded");
+  const size = embedded.reduce((sum, part) => sum + part.size, 0);
+  const held = size ? await attachments.acquire(size * DOCUMENT_COPIES) : null;
+  const images = new Map<string, string>();
+  try {
+    // Without room for them the message still opens; its images show again on the next load.
+    for (const part of held ? embedded : []) {
+      recheck?.();
+      const bytes = await new Response(store.attachment(part.uuid).stream).bytes();
+      recheck?.();
+      images.set(part.content_id, `data:${part.content_type};base64,${bytes.toBase64()}`);
+    }
+  } finally {
+    held?.release();
+  }
+  return images;
 }
 
 /**
@@ -461,24 +486,6 @@ export function createInboxApi(options: {
       instance?.addressesChanged();
     }
     return saved;
-  }
-
-  /** The inline images of a message, by Content-ID, as `data:` URLs. */
-  async function inlineImages(uuid: string) {
-    const embedded = store.attachments(uuid).filter((part) => part.disposition === "embedded");
-    const size = embedded.reduce((sum, part) => sum + part.size, 0);
-    const held = size ? await attachments.acquire(size * DOCUMENT_COPIES) : null;
-    const images = new Map<string, string>();
-    try {
-      // Without room for them the message still opens; its images show again on the next load.
-      for (const part of held ? embedded : []) {
-        const bytes = await new Response(store.attachment(part.uuid).stream).bytes();
-        images.set(part.content_id, `data:${part.content_type};base64,${bytes.toBase64()}`);
-      }
-    } finally {
-      held?.release();
-    }
-    return images;
   }
 
   const routes: Array<[Method, string, Permission, (call: Call) => Promise<Response> | Response]> =
@@ -582,7 +589,7 @@ export function createInboxApi(options: {
             async () => {
               call.recheck();
               const { html_body: html, text_body: text } = store.body(uuid);
-              return { html, text, inline: await inlineImages(uuid) };
+              return { html, text, inline: await inlineImages(store, attachments, uuid) };
             },
             () => store.body(uuid).text_body,
             call.query.get("images") === "1",
