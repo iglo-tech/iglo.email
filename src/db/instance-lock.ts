@@ -4,9 +4,10 @@
 // fcntl lock: the kernel drops it when the process dies however that happens, no child inherits it,
 // and it belongs to the file, so every path to one directory meets the same lock. The main database
 // cannot carry it, since the read-only helpers (D62) and `backup` must keep reading that file.
+import { writerLock } from "@/backup/cutover";
 import { Database } from "bun:sqlite";
 import { must } from "@/invariant";
-import { mkdirSync, truncateSync } from "node:fs";
+import { mkdirSync, realpathSync, truncateSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const LOCK = "iglo-email.lock";
@@ -58,6 +59,16 @@ function takeLock(path: string): Database {
 export function holdDataDirectory(
   dataDir: string,
   /** The wait between attempts; a test replaces it to release a holder at a known moment. */
+  pause: (milliseconds: number) => void = Bun.sleepSync,
+): InstanceLock {
+  mkdirSync(resolve(dataDir), { recursive: true });
+  return writerLock(realpathSync(resolve(dataDir)), (directory) =>
+    holdOfflineDirectory(directory, pause),
+  );
+}
+
+export function holdOfflineDirectory(
+  dataDir: string,
   pause: (milliseconds: number) => void = Bun.sleepSync,
 ): InstanceLock {
   const directory = resolve(dataDir);

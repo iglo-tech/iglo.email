@@ -564,3 +564,86 @@ One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a 
 - **End to end:** `test/inbox/acceptance.test.ts` drives the compiled executable: mail arrives, a device is notified, an answer with a file goes out, the reply joins the conversation, and old mail is imported. S3, SNS, SMTP, IMAP and the push service are local stand-ins, and the test runs in a network namespace that has only loopback (`test/loopback-only.ts`).
 - **Upgrade:** the release gate's [upgrade check](../briefs/B100.md#steps) fills three projects with the previous release. Two have mailboxes and one has none. It compares the inbox API answers and downloadable files, then exercises the inbox on the original directory and after releasing a restored backup's hold (`test/release/upgrade-check.ts`, `test/release/upgrade-inbox.ts`).
 - **Not tested:** real AWS, DNS, mail hosts, push services and phones.
+
+## Offline domain preflight
+
+An instance operator with local read access to a complete backup can run
+`iglo.email inbox domain-preflight --backup <whole-backup>`. Keep the backup stationary and private.
+Use a matching project schema and an instance schema (7, 8 or 9) known to the executable.
+Schema 9 requires an empty generation table and no instance mailboxes or messages. A marked
+generation is outside this diagnostic even if legacy tables remain. The command runs before server startup, reads only the
+given directory, and uses no API token, network, migration, or mapping table. It rejects live layouts,
+single-project snapshots, journal companions, WAL headers, released holds, schema differences,
+broken foreign keys and failures of whole-backup verification, including missing media and damaged
+inbox files. Failure exits 1 with a generic error and no partial JSON. The operator supplies a trusted,
+consistent backup. These checks cannot authenticate its origin or prove that separately captured
+databases represent the same instant.
+
+Success exits 0 and prints one JSON object. Treat the report as private. Project slugs identify
+**where rows are stored**. A normalized ASCII domain may appear in several projects. Nothing assigns
+ownership, chooses a default project, grants access or decides that a migration is safe.
+
+- Each project lists current mailbox addresses, aliases and catch-all registrations as counts per
+  domain. It also includes historical domains evidenced by messages. HTTP hosts and the primary
+  project have no role. Only exact host names qualify. Rule prefixes such as `*.` fail the check.
+- A native outbound row has the generated dedupe key `sent:<its own UUID>`. Its stored compose
+  identity was checked against that mailbox when saved. This covers drafts and every send state,
+  even after an alias was removed. Imported Sent mail lacks that key. Its From is untrusted.
+- Project `intake` joins retained copies by project, mailbox UUID, message UUID and source digest.
+  `tombstonedCopies` have a mailbox deletion marker for that digest. `missingCopies` lack a surviving
+  mailbox or message. `sourceMismatches` have no corresponding replay. `linkedCopies` have a replay,
+  with `distinctOriginals` counting distinct byte digests across those links. `duplicateCopies` are
+  links to a later, different original deduplicated into the same message. Their domains never
+  transfer to the stored original. The first mailbox replay identifies the stored bytes. Backup
+  verification separately checks the compressed file. Top-level `unmatchedCopies` counts references
+  to projects absent from this backup.
+- Among linked copies, `signedRecipients` counts distinct served addresses per copy also present
+  in the SNS envelope, including separate aliases and tagged recipients. `signedReceipts` counts
+  distinct notices with such a match. `upgradedCopies` had a sweep before SNS. `sweepCopies` still
+  have only sweep evidence. Only byte-exact links contribute to a domain's `signedMatches`, once
+  per message per distinct matched domain, including ambiguous matches and late SNS notices.
+  This measure overlaps unresolved mail. A received message counts toward a domain's message
+  totals only with one matched domain, all served addresses matched, no sweep history and no
+  failed copy repair on those exact links. The receipt must be delivered or kept, with known
+  arrival, no discard, no remaining recipients or review and no pending scan. Every signed envelope
+  recipient must appear among the served addresses across all copies, even when the remaining list
+  is empty. No RFC Message-ID join, visible recipients, inbound
+  sender, body, mailbox fallback or `delivered_to` supplies evidence.
+- `unresolved.reasons` partitions unresolved messages in priority order. `importedSent` covers
+  non-native outbound mail. `noRetainedCopy` includes inbound imports and expired or cleared intake.
+  The store has no durable inbound import marker. `sourceMismatch` means no byte-exact link.
+  `multipleSignedDomains` preserves ambiguity even
+  within one mailbox. `snsAfterSweep` means the notice replaced a sweep envelope. `sweep` includes
+  sweep-only delivery. `unmatchedCopy` covers missing or unmatched served addresses and failed
+  repairs. `incompleteReceipt` covers unfinished, discarded or uncertain routing.
+  Project `imports` counts retained jobs and sums their reported imports, independent of surviving mail.
+- Status, unread and attachment counts and attachment bytes follow each message. Thread counts,
+  folders and stars count distinct conversations containing those messages in each bucket. A thread
+  can occur in several buckets. `crossDomainThreads` counts conversations with at least two distinct
+  compose or signed match domains, including a single multi-domain delivery. Unresolved mail can hide
+  further overlap. The report inventories surviving rows only. It cannot reconstruct erased routing,
+  deleted originals, historical ownership or receipt-time permissions.
+
+### Offline generation boundary
+
+`src/backup/generation.ts` takes a stopped legacy directory, a separate sealed
+whole backup and a JSON plan. The dry run reads immutable snapshots. It
+binds approval to the plan, source and backup fingerprints. A read-only
+backup can leave a zero-length WAL and its shared-memory index. Both are
+fingerprinted. Pending WAL frames and rollback journals block migration.
+The existing instance lock excludes writers. A second lock in the sibling
+`.inbox-migration` directory stays fixed across the exchange.
+
+Preparation rehearses the backup, applies the explicit complete mapping
+plan to a private copy, copies and verifies mail, cleans the staged projects
+and returns a digest for separate approval. Any primary retirement needs its
+own matching archive and external review. The runner checks the new whole
+backup and calls the required smoke adapter on an isolated held copy.
+A synchronized publication record precedes Linux `RENAME_EXCHANGE`.
+The `.inbox-generation` sibling then contains the original. Startup under
+the shared writer lock finishes interrupted exchanges using both digests
+and records opening before permitting writes. Rollback requires the matching
+previous binary and stops being available on opening. The operator must
+start that binary after rollback. Hold release remains a separate stopped
+operation. The runner has no CLI entry point or automatic activation.
+See [storage measurements](../perf/inbox-generation.md).

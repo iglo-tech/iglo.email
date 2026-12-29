@@ -419,6 +419,7 @@ command prints its own options with `--help`.
 |---|---|
 | `iglo.email [serve]` | Runs the instance: every registered project, the instance pages and the send queue |
 | `iglo.email backup [--project <slug>] [--output <path>] [--force]` | Snapshots `instance.db` and every project, or one project, beside a running server ([Backups](#backups)) |
+| `iglo.email inbox domain-preflight --backup <whole-backup>` | Prints a private [inbox domain inventory](design/16-inbox.md#offline-domain-preflight) as JSON. Run offline as an authorized operator on a stationary whole backup with the current project schema and supported instance schema 7, 8 or unmarked 9 with empty instance mail. No migration or ownership assignment. |
 | `iglo.email backup --verify <path>` | Checks a backup read-only and prints its versions and holds |
 | `iglo.email backup --release-hold --consent-reconciled [--project <slug>]` | Ends a restored database's hold: `instance.db`'s, or that project's; exits 3 while a database is still held ([Restore](#restore)) |
 | `iglo.email reset-password --user <name>` | Sets a password read from stdin. The admin's name changes the admin account in `instance.db` and its copy in every project, and removes every push device; any other name is a user of the primary project ([Locked out](#locked-out-of-a-restored-install)) |
@@ -2568,6 +2569,7 @@ and the project registry:
 monday/                      mode 0700
   instance.db                mode 0600, the snapshot, with the restore hold in it
   iglo-email-backup.json     mode 0600, the projects it holds, as the registry names them
+  inbox/                     mode 0700, only when instance mail has files, each file mode 0600
   projects/                  mode 0700
     main/                    mode 0700, one project's backup, as below
     newsletter/
@@ -2758,6 +2760,18 @@ is per database (D158):
 - A restored **`instance.db`** holds sending in every project until it is released, since its
   SMTP, SES and rate settings and its registry are those of the snapshot.
 
+**Staged instance mail.** When offline migration has assigned an Inbox generation,
+restore the entire verified backup to a fresh sibling directory with the server stopped.
+Keep the root manifest, `instance.db`, root `inbox/` when present, and all registered
+project directories together. Run `backup --verify` on the staged directory before
+opening any database. It checks the generation, a combined SHA-256 of the database
+snapshots, holds, file hashes, attachment lengths and decompressed message sizes.
+Keep an independently trusted backup copy. The manifest detects accidental mixing
+and does not authenticate the backup. Preserve the old directory and switch the
+entire directory together. Only start a version that supports the staged generation.
+Reconcile deliveries before releasing holds. A project-only backup contains no
+instance mail, and a bare instance database cannot recover it.
+
 Restore one project from a whole backup's `projects/<slug>/` or from a `--project` backup.
 Allow room on the data disk for the original and the staged copy, plus a third copy if
 the backup is on the same disk.
@@ -2780,7 +2794,7 @@ Keep the entire project together, including the inbox. Preserve the service
 account ownership and restrict project directories to 0700 and files to 0600 before starting.
 If interrupted between the moves, finish the second move or put the original directory back.
 
-Restore the instance: the server reads `instance.db` alone, with no `-wal` or `-shm` beside it.
+For a legacy instance without shared mail, the server reads `instance.db` alone, with no `-wal` or `-shm` beside it.
 
 ```sh
 systemctl stop iglo.email

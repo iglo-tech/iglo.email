@@ -14,8 +14,9 @@ import {
 } from "node:fs";
 import { promisify } from "node:util";
 import { join } from "node:path";
-import { inboxFilename } from "@/inbox/files";
+import { InboxFiles, inboxFilename } from "@/inbox/files";
 import { inboxFiles, referencesInboxFile } from "@/inbox/store";
+import { MAX_RAW } from "@/inbox/mime";
 import type { InboxFileRow } from "@/inbox/store";
 
 export function* entries(directory: string) {
@@ -29,34 +30,49 @@ export function* entries(directory: string) {
   }
 }
 
-function describe(slug: string | undefined, row: InboxFileRow) {
+function describe(slug: string | null | undefined, row: InboxFileRow) {
   if (
-    !slug ||
+    slug === undefined ||
     typeof row.id !== "bigint" ||
     typeof row.thread !== "string" ||
     !inboxFilename.test(row.thread)
   ) {
     throw new Error("Invalid inbox project or conversation id");
   }
-  const route = `/_/inbox/${slug}/t/${row.thread}`;
+  const route = `/_/inbox${slug === null ? "" : "/" + slug}/t/${row.thread}`;
+  const place = slug === null ? "instance" : "projects/" + slug;
   if (typeof row.file !== "string" || !inboxFilename.test(row.file)) {
-    throw new Error(`Invalid inbox path for ${row.kind} ${row.id} in projects/${slug} (${route})`);
+    throw new Error(`Invalid inbox path for ${row.kind} ${row.id} in ${place} (${route})`);
   }
-  return `${row.kind} ${row.id} in projects/${slug}/inbox/${row.file} (${route})`;
+  return `${row.kind} ${row.id} in ${place}/inbox/${row.file} (${route})`;
 }
 
-function checkDirectory(dir: string, slug: string) {
+function checkDirectory(dir: string, slug: string | null) {
   const stat = lstatSync(dir, { throwIfNoEntry: false });
   if (stat && !stat.isDirectory()) {
-    throw new Error(`Invalid inbox directory for projects/${slug}`);
+    throw new Error(
+      `Invalid inbox directory for ${slug === null ? "instance" : "projects/" + slug}`,
+    );
   }
 }
 
-export function inboxBytes(db: Database, data: string, slug: string) {
+export function requireEmptyInbox(data: string, slug: string | null) {
+  const dir = join(data, "inbox");
+  checkDirectory(dir, slug);
+  if (lstatSync(dir, { throwIfNoEntry: false })) {
+    for (const entry of entries(dir)) {
+      if (inboxFilename.test(entry.name)) {
+        throw new Error("Mixed instance and project inbox files");
+      }
+    }
+  }
+}
+
+export function inboxBytes(db: Database, data: string, slug: string | null) {
   const dir = join(data, "inbox");
   checkDirectory(dir, slug);
   let bytes = 0;
-  for (const row of inboxFiles(db)) {
+  for (const row of inboxFiles(db, slug === null)) {
     describe(slug, row);
     const stat = lstatSync(join(dir, row.file), { throwIfNoEntry: false });
     if (stat) {
@@ -127,7 +143,7 @@ export function copyInbox(
   target: string,
   source: { db: Database; data: string },
   helper: string,
-  slug: string,
+  slug: string | null,
 ) {
   const dir = join(target, "inbox");
   const buffer = Buffer.alloc(128 * 1024);
@@ -142,7 +158,7 @@ export function copyInbox(
       }
     }
   }
-  for (const row of inboxFiles(db)) {
+  for (const row of inboxFiles(db, slug === null)) {
     const label = describe(slug, row);
     const path = join(dir, row.file);
     if (!lstatSync(path, { throwIfNoEntry: false })) {
@@ -177,36 +193,66 @@ export function copyInbox(
     return complete;
   }
   // A retry only copies new files. Sync once the snapshot has a complete set.
-  const command = import.meta.path.startsWith("/$bunfs/")
-    ? [process.execPath]
-    : [process.execPath, join(import.meta.dir, "..", "main.ts")];
+  const command = helperCommand();
   const result = Bun.spawnSync(
     [...command, helper, dir, "mail", String(process.pid), String(count)],
-    {
-      stdout: "pipe",
-      stderr: "pipe",
-    },
+    { stdout: "pipe", stderr: "pipe" },
   );
   if (!result.success) {
     const detail = result.stderr.toString().trim() || result.signalCode || result.exitCode;
     const failed = result.stdout.toString();
     if (inboxFilename.test(failed)) {
-      for (const row of inboxFiles(db)) {
+      for (const row of inboxFiles(db, slug === null)) {
         if (row.file === failed) {
           throw new Error(`Could not sync ${describe(slug, row)}: ${detail}`);
         }
       }
     }
-    throw new Error(`Could not sync inbox files for projects/${slug}: ${detail}`);
+    throw new Error(
+      `Could not sync inbox files for ${slug === null ? "instance" : "projects/" + slug}: ${detail}`,
+    );
   }
   return true;
 }
 
-export function checkInbox(db: Database, target: string, slug: string | undefined) {
+function helperCommand() {
+  return import.meta.path.startsWith("/$bunfs/")
+    ? [process.execPath]
+    : [process.execPath, join(import.meta.dir, "..", "main.ts")];
+}
+
+// raw_size is the original RFC message length. Count decompressed bytes in a
+// helper so the synchronous verifier never materializes a mailbox in memory.
+export async function checkRawSizes(db: Database, root: string) {
+  const files = new InboxFiles(root);
+  for (const row of inboxFiles(db, true)) {
+    if (row.kind !== "message") {
+      continue;
+    }
+    const label = describe(null, row);
+    let bytes = 0n;
+    for await (const chunk of files.read(row.file, true)) {
+      bytes += BigInt(chunk.length);
+      if (bytes > row.size || bytes > MAX_RAW) {
+        break;
+      }
+    }
+    if (bytes !== row.size || bytes > MAX_RAW) {
+      throw new Error(`Size mismatch for ${label}`);
+    }
+  }
+}
+
+export function checkInbox(
+  db: Database,
+  target: string,
+  slug: string | null | undefined,
+  helper: string,
+) {
   let count = 0;
   const dir = join(target, "inbox");
   const buffer = Buffer.alloc(128 * 1024);
-  for (const row of inboxFiles(db)) {
+  for (const row of inboxFiles(db, slug === null)) {
     const label = describe(slug, row);
     const path = join(dir, row.file);
     const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -226,11 +272,45 @@ export function checkInbox(db: Database, target: string, slug: string | undefine
     if (actual !== row.hash) {
       throw new Error(`Checksum mismatch for ${label}`);
     }
+    if (
+      slug === null &&
+      (typeof row.size !== "bigint" ||
+        row.size < 0n ||
+        (row.kind === "attachment" && BigInt(stat.size) !== row.size))
+    ) {
+      throw new Error(`Size mismatch for ${label}`);
+    }
+  }
+  if (slug === null) {
+    let found = 0;
+    checkDirectory(dir, slug);
+    if (lstatSync(dir, { throwIfNoEntry: false })) {
+      for (const entry of entries(dir)) {
+        if (!entry.isFile() || !referencesInboxFile(db, entry.name)) {
+          throw new Error("Unexpected instance inbox file");
+        }
+        found++;
+      }
+    }
+    if (found !== count) {
+      throw new Error("Duplicate instance inbox file");
+    }
+    if (count) {
+      const result = Bun.spawnSync([...helperCommand(), helper, target, "raw-sizes"], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (!result.success) {
+        throw new Error(
+          "Could not verify instance message sizes: " + result.stderr.toString().trim(),
+        );
+      }
+    }
   }
   return count;
 }
 
-function digestFile(path: string, buffer: Buffer) {
+export function digestFile(path: string, buffer: Buffer) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const digest = new Bun.SHA256();
