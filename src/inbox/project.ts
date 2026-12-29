@@ -323,6 +323,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
     renderer,
     attachments: budgets.attachments,
     assertWritable,
+    held,
     sendingProject,
   };
   if (options.instanceSender) {

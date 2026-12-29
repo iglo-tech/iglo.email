@@ -81,7 +81,7 @@ Changes to kept tables:
 
 ### `campaign_wait_queue` (B193b, D216)
 
-`campaign_id` → campaigns, `subscriber_id` → subscribers (both cascade), `attempts` (connection-wait timeouts so far, up to 4 requeues / 5 total wait attempts), `next_attempt_at` (1/2/4/8 s backoff); primary key on (`campaign_id`, `subscriber_id`), index `idx_campaign_wait_queue_due` on (`campaign_id`, `next_attempt_at`, `subscriber_id`) (migration 44). Holds only campaign recipients whose previous push ended `wait-timeout` (provably never started on an SMTP connection), unclaimed from `campaign_deliveries` while waiting so they neither hold the frequency cap nor become `unknown` on a restart. Drained ahead of the cursor with fresh eligibility checks right before push; cleared when the campaign is cancelled.
+`campaign_id` → campaigns, `subscriber_id` → subscribers (both cascade), `attempts` (connection-wait timeouts so far, up to 4 requeues / 5 total wait attempts), `next_attempt_at` (1/2/4/8 s backoff); primary key on (`campaign_id`, `subscriber_id`), index `idx_campaign_wait_queue_due` on (`campaign_id`, `next_attempt_at`, `subscriber_id`) (migration 45). Holds only campaign recipients whose previous push ended `wait-timeout` (provably never started on an SMTP connection), unclaimed from `campaign_deliveries` while waiting so they neither hold the frequency cap nor become `unknown` on a restart. Drained ahead of the cursor with fresh eligibility checks right before push; cleared when the campaign is cancelled.
 
 Migration 7 also adds `campaigns.runner_lease` and `runner_lease_until`: the runner holding the campaign and its lease expiry, and `runner_generation`, which the `campaigns_runner_generation` trigger increments on every status change. A pipe opened at one generation stops once it differs, even when a pause was undone before the pipe looked.
 
@@ -164,7 +164,7 @@ Rows are kept. Thirty days after creation a finished row (`sent`, `failed`, `ski
 
 ### `send_waits` (B193b, D216)
 
-`send_id` → sends (cascade, primary key), `attempts` (connection-wait timeouts so far, up to 4 requeues / 5 total wait attempts) (migration 44). Tracks wait-for-connection requeues durably across restarts, separate from `sends.attempts` (actual SMTP attempts); deleted once the send settles to any terminal state (`sent`, `failed`, `unknown`, `skipped`).
+`send_id` → sends (cascade, primary key), `attempts` (connection-wait timeouts so far, up to 4 requeues / 5 total wait attempts) (migration 45). Tracks wait-for-connection requeues durably across restarts, separate from `sends.attempts` (actual SMTP attempts); deleted once the send settles to any terminal state (`sent`, `failed`, `unknown`, `skipped`).
 
 Deleting a subscriber anonymizes their sends in the same transaction (D25), whichever route deletes them: `to_email` becomes `''` and `payload` NULL on every row linked to the subscriber and on unlinked rows to the same address, and `tracked_links` is cleared with them. Counts, statuses, timings and the send UUID stay. A `queued` row becomes `skipped` with `subscriber_unavailable`. A `sending` row settles by its SMTP outcome, and a retry of it fails with `payload_unavailable` without SMTP. `failed` and `unknown` rows can no longer be resent. A tracked link in a wiped message stops redirecting, because the redirect is checked against the prepared body. `idempotency_key` stays so a replayed producer request can't send again; it holds only digests.
 

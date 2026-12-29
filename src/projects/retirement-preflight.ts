@@ -148,11 +148,15 @@ export function projectBlockers(
   for (const slug of slugs) {
     const path = join(slug === "main" ? main : projectDirectory(root, slug), PROJECT_DATABASE);
     inspect(path, (db, version) => {
-      if (version !== 43 && version !== 44) {
+      if (version !== 43 && version !== 44 && version !== 45) {
         throw new Error("Unsupported project schema");
       }
-      if (version === 44) {
+      if (version >= 44) {
         db.query("SELECT 1 FROM dmarc_reports LIMIT 1").get();
+      }
+      if (version >= 45) {
+        db.query("SELECT 1 FROM send_waits LIMIT 1").get();
+        db.query("SELECT 1 FROM campaign_wait_queue LIMIT 1").get();
       }
       if (slug === "main") {
         if (sendingHeld(db)) {

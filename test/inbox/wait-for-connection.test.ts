@@ -6,18 +6,19 @@ import { createServer } from "node:net";
 import { createInboxSend } from "@/inbox/send";
 import { InboxStore } from "@/inbox/store";
 import { createByteGate } from "@/tx/gate";
-import { createApp, createErrorLogger } from "@/app";
-import { createTranslation } from "@/i18n/i18n";
 import { openDatabase } from "@/db/connection";
 import { productionMigrations, runMigrations } from "@/db/migrations";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { must } from "@/invariant";
+import type { Outcome } from "@/messaging/email";
+import type { Draft, Message } from "@/inbox/types";
+import { drafts, owner, primary } from "@/test/inbox/draft-fixture";
 import { ANA, slowServer, STUCK, until } from "@/test/inbox/slow-fixture";
 import { TestClock } from "@/test/server/fixture";
 import { TEAM } from "@/test/inbox/mail";
-import { asBody } from "@/test/read-body";
+import { asBody, readJson } from "@/test/read-body";
 
 const slow = slowServer(15_000);
 const TOO_SLOW = "The mail server was too slow to take this message. It wasn't sent.";
@@ -146,19 +147,6 @@ test("1:1 mail that couldn't be built uses neither text in the conversation and 
   const db = openDatabase(dir);
   try {
     runMigrations(db, dir, clock, productionMigrations);
-    const app = createApp({
-      db,
-      clock,
-      i18n: createTranslation(),
-      logger: createErrorLogger(),
-      bootstrap: {
-        dataDir: dir,
-        rootUrl: "http://example.test",
-        port: 0,
-        host: "127.0.0.1",
-        initialAdmin: { user: undefined, password: undefined },
-      },
-    });
     const store = new InboxStore(db, dir, clock, () => false);
     await store.prepare();
     const mailbox = store.saveMailbox({
@@ -177,7 +165,6 @@ test("1:1 mail that couldn't be built uses neither text in the conversation and 
     });
     let sendCalls = 0;
     const send = createInboxSend({
-      app,
       store,
       policy: { skipReason: () => null },
       attachments: createByteGate({ clock, maxBytes: 1024 * 1024, maxHolders: 4, waitMs: 1000 }),
@@ -222,5 +209,57 @@ test("1:1 mail that couldn't be built uses neither text in the conversation and 
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("shared instance inbox 1:1 send preserves all four exact outcome texts", async () => {
+  const f = await drafts();
+  try {
+    const cases: Array<{ stage: Outcome["stage"]; detail: string }> = [
+      { stage: "wait-timeout", detail: TOO_SLOW },
+      { stage: "setup", detail: UNREACHED },
+      { stage: "not-permitted", detail: "This message was not permitted to be sent." },
+      { stage: "local", detail: "This message cannot be built from what it contains." },
+    ];
+    for (const { stage, detail } of cases) {
+      const selected = {
+        address: primary,
+        policy: { skipReason: () => null },
+        revalidate() {},
+        sender: {
+          compose: () => ({
+            messageId: `<${stage}@local.test>`,
+            signed: false,
+            raw: () => Readable.from([Buffer.from(`From: ${primary}\r\n\r\nHi\r\n`)]),
+            send: () => ({
+              messageId: `<${stage}@local.test>`,
+              result: Promise.resolve({
+                messageId: `<${stage}@local.test>`,
+                status: "proven-not-accepted" as const,
+                stage,
+                accepted: [],
+                rejected: [],
+              }),
+            }),
+          }),
+        },
+      };
+      f.state.instanceSender = () => selected;
+      const created = await readJson<{ data: Draft }>(
+        await f.call(owner, "POST", "/drafts", { ...f.input, from: primary }),
+      );
+      const sent = await readJson<{ data: Message }>(
+        await f.call(
+          owner,
+          "POST",
+          "/drafts/:uuid/send",
+          { revision: created.data.revision, attachments: [] },
+          created.data.uuid,
+        ),
+      );
+      expect(sent.data).toMatchObject({ status: "failed", status_detail: detail });
+    }
+  } finally {
+    f.close();
   }
 });
