@@ -21,6 +21,7 @@ export interface DeliveryMeta {
   swept?: boolean;
   repair?: string;
   beforeCommit?: () => void;
+  beforeReplay?: (message: string) => void;
   deliveredTo?: string;
   verdicts?: Verdicts;
   imported?: boolean;
