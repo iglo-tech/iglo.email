@@ -324,6 +324,7 @@ Public `/health` remains public; `/api/health` requires a real identity. On a he
   - sends (log, resend);
   - webhooks (configure, deliveries);
   - subscriber page tabs for events, enrollments and sends. The events tab names the sequence starts each event was refused, with the reason (B116, D131).
+- **Feature rail (`app-rail`):** When Inbox is enabled for the instance administrator (`showInbox`), both Inbox and Admin render one shared `<nav class="app-rail" aria-label="Applications">` styled by `assets/admin/static/app-rail.css` (D218): a 64 px left rail on desktop (`>= 768 px`) immediately left of the contextual 240 px sidebar, and a fixed bottom navigation bar on mobile (`< 768 px`). It offers `Inbox` (`/_/inbox`), `Admin` (`/_/admin`), `Projects` (in Project Admin only, linking to the instance Projects page), and contextual `Settings` (`/_/inbox/_/settings/mailboxes`, `/_/admin/instance/settings`, or `/_/admin/settings` when permitted). Project-only users without Inbox access do not see the rail.
 - **Dropped screens:** none in v1 beyond the dropped features. OIDC settings stay hidden until OIDC is built.
 
 M1.5 implements the authenticated lists API with live membership counts. M1.6 implements numeric/external subscriber lifecycle and ID-selected bulk actions; collection/search/export and campaign APIs remain later work. M1.3 adds the functional password-login form and real auth boundary under D26; M1.4 adds the second-factor form under D30. M0.6 serves embedded static assets and the public HTML 404.

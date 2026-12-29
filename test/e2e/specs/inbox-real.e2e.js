@@ -714,31 +714,30 @@ test("a shared mailbox filters by delivery and sender through search, back and p
   });
   await server.mock("deliver", { slug: "other", subject: "Elsewhere", id: "else@example.net" });
   await signIn();
+  const [{ uuid }] = (
+    await (await page.request.get("/api/instance/inbox/projects/main/mailboxes")).json()
+  ).data;
+  const scopedUrl = (view, identity) =>
+    `/main/${view}?` + new URLSearchParams({ mailbox: uuid, identity });
   await openInbox(page, "/main/inbox");
   const nav = page.getByRole("navigation", { name: "Mail", exact: true });
   const link = (name) => nav.getByRole("link", { name, exact: true });
-  const toggle = nav.getByRole("button", { name: "Domains and addresses for team@example.com" });
-  await expect(toggle).toHaveText("2 domains · 3 addresses");
-  await toggle.press("Space");
-  await expect(toggle).toBeFocused();
-  await expect(link(sales)).toHaveCount(0);
-  await toggle.press("Enter");
-  await expect(toggle).toBeFocused();
-  await link("team@example.com (Primary)").click();
+  await expect(nav.getByRole("button", { name: /Domains and addresses/ })).toHaveCount(0);
+  await openInbox(page, scopedUrl("inbox", "team@example.com"));
   await expect(page.getByRole("heading", { name: "Inbox Only team@example.com" })).toBeVisible();
   await expect(row(page, "Primary")).toBeVisible();
   await expect(row(page, "Invoice")).toHaveCount(0);
-  await link("@example.org").click();
+  await openInbox(page, scopedUrl("inbox", "@example.org"));
   await expect(row(page, "Invoice")).toBeVisible();
   await expect(row(page, "Offer")).toBeVisible();
   await expect(row(page, "Primary")).toHaveCount(0);
   await expect(row(page, "Elsewhere")).toHaveCount(0);
-  await link(vip).click();
+  await openInbox(page, scopedUrl("inbox", vip));
   await page.reload();
-  await expect(link(vip)).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: "Inbox " + vip })).toBeVisible();
   await expect(row(page, "Offer")).toBeVisible();
   await expect(row(page, "Invoice")).toHaveCount(0);
-  await link(sales).click();
+  await openInbox(page, scopedUrl("inbox", sales));
   const search = page.getByRole("textbox", { name: "Search " + sales });
   await search.fill("subject:invoice");
   await search.press("Enter");
@@ -752,14 +751,12 @@ test("a shared mailbox filters by delivery and sender through search, back and p
   await expect(row(page, "Offer")).toHaveCount(0);
   await link("Sent").click();
   await expect(row(page, "Receipt")).toBeVisible();
-  await link(vip).click();
+  await openInbox(page, scopedUrl("sent", vip));
   await expect(page.getByRole("heading", { name: "Sent " + vip })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Nothing sent yet" })).toBeVisible();
   await expect(row(page, "Receipt")).toHaveCount(0);
   await nav.getByRole("link", { name: /^Other/ }).click();
   await expect(row(page, "Elsewhere")).toBeVisible();
-  await expect(link(vip)).toHaveCount(0);
-  await expect(nav.getByText("hello@example.org")).toBeVisible();
   await nav.getByRole("link", { name: /^All inboxes/ }).click();
   await expect(row(page, "Invoice")).toBeVisible();
   await expect(row(page, "Elsewhere")).toBeVisible();
@@ -790,7 +787,15 @@ for (const phone of [false, true]) {
     await page.getByRole("textbox", { name: "Address 1" }).fill("info@example.org");
     await page.getByRole("button", { name: "Add mailbox" }).click();
     await expect(page.getByText("Mailbox added")).toBeVisible();
-    await openInbox(page, "/main/inbox");
+    const boxes = (
+      await (await page.request.get("/api/instance/inbox/projects/main/mailboxes")).json()
+    ).data;
+    const second = boxes.find((box) => box.address === address);
+    const query = new URLSearchParams({
+      mailbox: second.uuid,
+      ...(phone ? { identity: "info@example.org" } : {}),
+    });
+    await openInbox(page, "/main/inbox?" + query);
     const nav = page.getByRole("navigation", { name: "Mail", exact: true });
     const choose = async (name) => {
       if (phone) {
@@ -798,15 +803,15 @@ for (const phone of [false, true]) {
       }
       await nav.getByRole("link", { name, exact: true }).click();
     };
-    await choose(address);
-    if (phone) {
-      await choose("info@example.org");
-      await expect(page).toHaveURL(/identity=info%40example.org/);
-    }
-    await choose("Edit mailbox " + address);
+    await page
+      .getByRole("navigation", { name: "Applications" })
+      .getByRole("link", { name: "Settings", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Edit " + address }).click();
     await page.getByRole("button", { name: "Delete mailbox" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete mailbox" }).click();
     await expect(page).toHaveURL(/\/settings\/mailboxes$/);
+    await page.goBack();
     await page.goBack();
     await expect(page).toHaveURL(/\/main\/inbox$/);
     await expect(row(page, "Still here")).toBeVisible();
@@ -849,13 +854,13 @@ test("a scoped link keeps the mailbox and alias while its addresses load", async
   await page.getByRole("link", { name: "Sent", exact: true }).click();
   expect(new URL(page.url()).searchParams.toString()).toBe(query.toString());
   pending.release();
-  await expect(page.getByRole("link", { name: alias })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: "Sent " + alias })).toBeVisible();
   await context.setOffline(true);
   await page.goBack();
   await expect(row(page, "VIP offer")).toBeVisible();
   expect(new URL(page.url()).searchParams.toString()).toBe(query.toString());
   await context.setOffline(false);
-  await expect(page.getByRole("link", { name: alias })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: "Inbox " + alias })).toBeVisible();
 });
 
 test("a failed mailbox lookup keeps the link until the selected project confirms the deletion", async ({
@@ -890,7 +895,7 @@ test("a failed mailbox lookup keeps the link until the selected project confirms
   other.release();
 });
 
-test("phone menu fits long domains and edits the chosen mailbox", async ({
+test("phone settings edits mailboxes with long domains without horizontal overflow", async ({
   page,
   server,
   signIn,
@@ -904,35 +909,26 @@ test("phone menu fits long domains and edits the chosen mailbox", async ({
   const menu = page.getByRole("button", { name: "Menu", exact: true });
   await menu.click();
   const nav = page.getByRole("navigation", { name: "Mail", exact: true });
-  const edit = nav.getByRole("link", { name: "Edit mailbox team@example.com" });
-  const address = nav.getByRole("link", { name: alias });
-  await expect(address).toBeVisible();
-  for (const target of [
-    edit,
-    address,
-    nav.getByRole("link", { name: "@" + domain, exact: true }),
-    nav.getByRole("button", { name: /Domains and addresses/ }),
-  ]) {
-    const rect = await target.boundingBox();
-    expect(rect.width).toBeGreaterThanOrEqual(44);
-    expect(rect.height).toBeGreaterThanOrEqual(44);
-  }
+  await expect(nav.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(nav.getByRole("link", { name: /Edit mailbox/ })).toHaveCount(0);
   expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await address.click();
+  await page
+    .getByRole("button", { name: "Close the menu" })
+    .click({ position: { x: 340, y: 400 } });
   await expect(menu).toBeFocused();
-  await expect(page.getByRole("button", { name: "Close the menu" })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Inbox " + alias })).toBeVisible();
-  await menu.click();
-  await edit.click();
-  await expect(page.getByRole("heading", { name: "team@example.com" })).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Applications" })
+    .getByRole("link", { name: "Settings", exact: true })
+    .click();
+  await expect(page.getByText(alias)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(PHONE.width);
+  await page.getByRole("button", { name: "Edit team@example.com" }).click();
   await expect(page.getByRole("textbox", { name: "Address 1" })).toHaveValue(alias);
   await page.getByRole("textbox", { name: "Address 1" }).fill("support@example.org");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
-  await openInbox(page, "/main/inbox");
-  await menu.click();
-  await expect(nav.getByRole("link", { name: "support@example.org" })).toBeVisible();
-  await expect(address).toHaveCount(0);
+  await expect(page.getByText("support@example.org")).toBeVisible();
+  await expect(page.getByText(alias)).toHaveCount(0);
 });
 
 test("a mailbox is added and edited, and another project keeps its own", async ({
@@ -1042,16 +1038,21 @@ test("the imported sender appears under both the alias and its domain", async ({
   await openInbox(page, "/main/sent");
   const rows = page.getByRole("list", { name: "Conversations" }).getByRole("listitem");
   await expect(rows).toHaveCount(3);
-  const nav = page.getByRole("navigation", { name: "Mail", exact: true });
-  await nav.getByRole("link", { name: alias, exact: true }).click();
+  const [{ uuid }] = (
+    await (await page.request.get("/api/instance/inbox/projects/main/mailboxes")).json()
+  ).data;
+  await openInbox(page, "/main/sent?" + new URLSearchParams({ mailbox: uuid, identity: alias }));
   await expect(row(page, "ASCII 1")).toBeVisible();
   await expect(row(page, "Other 1")).toHaveCount(0);
   await expect(row(page, "Unicode 1")).toBeVisible();
   await expect(rows).toHaveCount(2);
   await page.setViewportSize(PHONE);
+  await openInbox(
+    page,
+    "/main/sent?" + new URLSearchParams({ mailbox: uuid, identity: "@xn--bcher-kva.example" }),
+  );
+  const nav = page.getByRole("navigation", { name: "Mail", exact: true });
   const menu = page.getByRole("button", { name: "Menu", exact: true });
-  await menu.click();
-  await nav.getByRole("link", { name: "@xn--bcher-kva.example", exact: true }).click();
   await menu.click();
   await nav.getByRole("link", { name: "Archive", exact: true }).click();
   await expect(row(page, "Unicode 1")).toBeVisible();
@@ -1198,3 +1199,115 @@ for (const colorScheme of ["light", "dark"]) {
     });
   });
 }
+
+test("feature rail and simplified Inbox sidebar across desktop and mobile", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  await server.mock("deliver", { slug: "main", id: "rail-1@example.net", subject: "Rail check" });
+  await signIn();
+
+  // Desktop (1344x900)
+  await page.setViewportSize({ width: 1344, height: 900 });
+  await openInbox(page);
+  const apps = page.getByRole("navigation", { name: "Applications" });
+  const mailNav = page.getByRole("navigation", { name: "Mail", exact: true });
+  await expect(mailNav.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(mailNav.getByRole("link", { name: "Owner only" })).toHaveCount(0);
+  await expect(mailNav.getByRole("heading", { name: "Mailboxes" })).toHaveCount(0);
+  await expect(page.getByLabel("Domain or address")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Keyboard shortcuts/ })).toHaveCount(0);
+  await page.keyboard.press("?");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  const inboxRail = await apps.boundingBox();
+  expect(inboxRail.x).toBe(0);
+  expect(Math.round(inboxRail.width)).toBe(64);
+  expect(Math.round(inboxRail.height)).toBe(900);
+  const inboxSidebar = await page.locator("aside").boundingBox();
+  expect(Math.round(inboxSidebar.x)).toBe(64);
+  await expect(apps.getByRole("link", { name: "Inbox" })).toHaveAttribute("aria-current", "page");
+  await expect(apps.getByRole("link", { name: "Settings" })).not.toHaveAttribute("aria-current");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1344);
+
+  // Inbox Settings highlights Settings on the rail
+  await apps.getByRole("link", { name: "Settings" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/inbox/_/settings/mailboxes`);
+  await expect(apps.getByRole("link", { name: "Settings" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(apps.getByRole("link", { name: "Inbox" })).not.toHaveAttribute("aria-current");
+
+  // Project Admin desktop: left rail + Projects link + zero layout jump vs Inbox
+  await apps.getByRole("link", { name: "Admin" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/admin`);
+  const adminRail = await apps.boundingBox();
+  expect(adminRail.x).toBe(0);
+  expect(Math.round(adminRail.width)).toBe(64);
+  const adminSidebar = await page.locator("aside[data-sidebar]").boundingBox();
+  expect(Math.round(adminSidebar.x)).toBe(64);
+  expect(Math.round(adminSidebar.width)).toBe(Math.round(inboxSidebar.width));
+  await expect(apps.getByRole("link", { name: "Admin" })).toHaveAttribute("aria-current", "page");
+  await expect(apps.getByRole("link", { name: "Projects" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1344);
+
+  // Project Admin Settings highlights Settings on the rail
+  await apps.getByRole("link", { name: "Settings" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/admin/settings`);
+  await expect(apps.getByRole("link", { name: "Settings" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(apps.getByRole("link", { name: "Admin" })).not.toHaveAttribute("aria-current");
+
+  // Projects rail link jumps to Instance Projects (no duplicate Projects item on instance pages)
+  await apps.getByRole("link", { name: "Projects" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/admin/instance/projects`);
+  await expect(apps.getByRole("link", { name: "Admin" })).toHaveAttribute("aria-current", "page");
+  await expect(apps.getByRole("link", { name: "Projects" })).toHaveCount(0);
+  await apps.getByRole("link", { name: "Settings" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/admin/instance/settings`);
+  await expect(apps.getByRole("link", { name: "Settings" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+
+  // Mobile (390x844): bottom rail in Inbox and Admin, >= 44px touch targets, zero FAB overlap
+  await page.setViewportSize(PHONE);
+  await openInbox(page);
+  const mobileInboxRail = await apps.boundingBox();
+  expect(mobileInboxRail.x).toBe(0);
+  expect(Math.round(mobileInboxRail.width)).toBe(PHONE.width);
+  expect(Math.round(mobileInboxRail.y + mobileInboxRail.height)).toBe(PHONE.height);
+  for (const link of await apps.getByRole("link").all()) {
+    const rect = await link.boundingBox();
+    expect(rect.width).toBeGreaterThanOrEqual(44);
+    expect(rect.height).toBeGreaterThanOrEqual(44);
+  }
+  const fab = await page.getByRole("button", { name: "Compose" }).boundingBox();
+  expect(fab.y + fab.height).toBeLessThanOrEqual(mobileInboxRail.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(PHONE.width);
+
+  // Full-screen mobile thread hides the bottom rail
+  await row(page, "Rail check").getByRole("link").click();
+  await expect(conversation(page)).toBeVisible();
+  await expect(apps).toBeHidden();
+  await conversation(page).getByRole("button", { name: "Back to the list" }).click();
+  await expect(apps).toBeVisible();
+
+  // Mobile Admin: bottom rail, >= 44px touch targets, zero overflow
+  await apps.getByRole("link", { name: "Admin" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/admin`);
+  const mobileAdminRail = await apps.boundingBox();
+  expect(mobileAdminRail.x).toBe(0);
+  expect(Math.round(mobileAdminRail.width)).toBe(PHONE.width);
+  expect(Math.round(mobileAdminRail.y + mobileAdminRail.height)).toBe(PHONE.height);
+  for (const link of await apps.getByRole("link").all()) {
+    const rect = await link.boundingBox();
+    expect(rect.width).toBeGreaterThanOrEqual(44);
+    expect(rect.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(PHONE.width);
+});

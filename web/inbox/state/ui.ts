@@ -22,7 +22,6 @@ export interface MailboxEdit {
 
 interface UIState {
   readonly isSidebarOpen: boolean;
-  readonly isHelpOpen: boolean;
   readonly isSignedOut: boolean;
   readonly mailboxEdit: MailboxEdit | null;
   /**
@@ -46,7 +45,6 @@ interface UIState {
   /** The row, by `rowKey`, that takes the focus once an undo has put it back. */
   readonly returning: string | null;
   setSidebar: (open: boolean) => void;
-  setHelp: (open: boolean) => void;
   setSignedOut: (isSignedOut: boolean) => void;
   setMailboxEdit: (edit: MailboxEdit | null) => void;
   setSignOut: (signOut: UIState["signOut"]) => void;
@@ -61,7 +59,6 @@ interface UIState {
 
 export const useUI = create<UIState>((set) => ({
   isSidebarOpen: false,
-  isHelpOpen: false,
   isSignedOut: false,
   mailboxEdit: null,
   signOut: "no",
@@ -72,7 +69,6 @@ export const useUI = create<UIState>((set) => ({
   undo: null,
   returning: null,
   setSidebar: (isSidebarOpen) => set({ isSidebarOpen }),
-  setHelp: (isHelpOpen) => set({ isHelpOpen }),
   setSignedOut: (isSignedOut) => set({ isSignedOut }),
   setMailboxEdit: (mailboxEdit) => set({ mailboxEdit }),
   setSignOut: (signOut) => set({ signOut }),

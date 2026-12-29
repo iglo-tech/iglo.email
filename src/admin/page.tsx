@@ -233,6 +233,10 @@ export function createAdminPages(deps: {
           ...(page.bare ? { bare: true } : {}),
           ...(hold ? { hold: hold.reason } : {}),
           showInbox: !!switcher && current.inboxEnabled === true,
+          rail: {
+            ...(can("settings:get") ? { settingsHref: "/_/admin/settings" } : {}),
+            settingsActive: page.pageId === "settings" || page.pageId.startsWith("settings."),
+          },
           children: page.body,
         });
         return new Response(html, {

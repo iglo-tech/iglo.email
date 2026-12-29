@@ -84,6 +84,7 @@ try {
   assert.equal((await get("/invalid-config")).status, 400);
   for (const [path, contentType] of [
     ["/_/admin/static/oat.min.css", "text/css; charset=utf-8"],
+    ["/_/admin/static/app-rail.css", "text/css; charset=utf-8"],
     ["/_/admin/static/style.css", "text/css; charset=utf-8"],
     ["/_/admin/static/js/main.js", "text/javascript; charset=utf-8"],
     ["/_/admin/static/js/code-editor.js", "text/javascript; charset=utf-8"],
@@ -98,6 +99,9 @@ try {
     assert.ok(response.body.length > 100, path);
     if (path.endsWith("oat.min.css")) {
       assert.ok(response.body.includes("@layer"));
+    }
+    if (path.endsWith("app-rail.css")) {
+      assert.ok(response.body.includes("nav.app-rail"));
     }
     if (path.endsWith("/style.css")) {
       assert.ok(response.body.includes("@font-face"));

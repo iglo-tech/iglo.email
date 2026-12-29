@@ -62,8 +62,11 @@ test("a mailbox is added, edited and deleted", async ({ page, server }) => {
   await expect(page.getByText("Mailbox added")).toBeVisible();
   await expect(page.getByText("also hi@kite.example")).toBeVisible();
 
-  await page.goto("/_/inbox/kite/inbox");
-  await page.getByRole("link", { name: "team@kite.example", exact: true }).click();
+  const boxes = (
+    await (await page.request.get("/api/instance/inbox/projects/kite/mailboxes")).json()
+  ).data;
+  const team = boxes.find((box) => box.address === "team@kite.example");
+  await page.goto(`/_/inbox/kite/inbox?mailbox=${encodeURIComponent(team.uuid)}`);
   await page.getByRole("button", { name: "Compose" }).click();
   await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Fly safe");
 
