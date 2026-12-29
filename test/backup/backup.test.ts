@@ -1,4 +1,6 @@
 // `backup` through the compiled executable: snapshots of a live server, in temporary directories.
+import { exitOf } from "@/test/serve-port";
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { ascending } from "@/test/order";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
@@ -35,7 +37,7 @@ import {
   uploadFile,
 } from "@/test/backup/fixture";
 import type { Client, Server } from "@/test/backup/fixture";
-import { registerProjects } from "@/test/projects/fixture";
+import { spawnInstance, registerProjects } from "@/test/projects/fixture";
 import { asBody, readJson } from "@/test/read-body";
 import { untilState } from "@/test/wait";
 
@@ -72,6 +74,7 @@ afterEach(async () => {
 async function live() {
   base = temporaryDirectory();
   dataDir = join(base, "data");
+  registerLegacyPrimary(dataDir);
   mkdirSync(join(project(), "uploads"), { recursive: true });
   server = await startServer(executable, dataDir);
   authorization = await provisionAuthorization(server.origin);
@@ -284,6 +287,7 @@ test("an upload directory named by the settings is backed up at its place", asyn
 test("an upload directory reached through an alias is served after a restore", async () => {
   base = temporaryDirectory();
   dataDir = join(base, "data");
+  registerLegacyPrimary(dataDir);
   mkdirSync(join(project(), "media"), { recursive: true });
   symlinkSync("media", join(project(), "uploads"));
   server = await startServer(executable, dataDir);
@@ -658,6 +662,7 @@ test("a whole backup whose project is deleted before its snapshot is sealed says
 test("a pre-migration snapshot is held, and the install it came from is not", async () => {
   base = temporaryDirectory();
   dataDir = join(base, "data");
+  registerLegacyPrimary(dataDir);
   const older = openDatabase(project());
   runMigrations(older, project(), createRealClock(), productionMigrations.slice(0, version - 1));
   older.close(true);
@@ -675,6 +680,10 @@ test("a pre-migration snapshot is held, and the install it came from is not", as
   removeDirectory(dataDir);
   mkdirSync(project(), { recursive: true });
   copyFileSync(join(base, "snapshot.db"), join(project(), "iglo-email.db"));
+  const failed = spawnInstance(executable, dataDir, { user: "restore-admin", password: "" });
+  expect(await exitOf(failed, "incomplete admin bootstrap")).toBe(1);
+  expect(await new Response(failed.stderr).text()).toContain("IGLO_EMAIL_ADMIN_PASSWORD");
+  expect(existsSync(join(dataDir, "instance.db"))).toBe(true);
   server = await startServer(executable, dataDir);
   expect((await fetch(server.health)).headers.get(HOLD_HEADER)).not.toBeNull();
 });

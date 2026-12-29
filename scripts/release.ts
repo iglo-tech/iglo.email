@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { must } from "@/invariant";
 import { exitOf, listensOn, reportedPort, startProgress } from "@/test/serve-port";
+import { instanceClient } from "@/test/settings/instance-client";
 import { untilState } from "@/test/wait";
 import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -184,6 +185,15 @@ async function verify(source: string): Promise<void> {
     const { origin, health } = started;
     expectEqual("/health status", health.status, 200);
     expectEqual("/health body", await health.text(), '{"data":true}\n');
+    expectEqual("No project before setup", (await fetch(`${origin}/api/health`)).status, 404);
+    const instance = await instanceClient(origin, { user: username, password });
+    const created = await instance.call("/api/instance/projects", "POST", {
+      slug: "smoke",
+      name: "Smoke",
+      hostname: "127.0.0.1",
+      primary: true,
+    });
+    expectEqual("First project", created.status, 200);
     expectEqual("Anonymous /api/health", (await fetch(`${origin}/api/health`)).status, 403);
 
     const cookie = await login(origin, username, password);

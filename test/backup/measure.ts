@@ -3,6 +3,7 @@
 // over HTTP and a second process watches the write lock (test/maintenance/measure-probe.ts).
 // Appends one JSON line per run to docs/perf/M6.2-results.jsonl and removes its data.
 // Usage: bun run backup:measure [subscribers] [runs]
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import {
   appendFileSync,
@@ -92,6 +93,7 @@ function seed() {
 const started = performance.now();
 const executable = await buildExecutable(base);
 try {
+  registerLegacyPrimary(dataDir);
   mkdirSync(join(dataDir, "projects", "main", "uploads"), { recursive: true });
   mkdirSync(destination);
   const first = await startServer(executable, dataDir);

@@ -557,7 +557,11 @@ function component() {
 
     // The form's values, unsaved. The API reads a masked password or DKIM key as the saved one, and
     // asks for the password again when the host or the login changed (D210).
-    async doSMTPTest(item, n) {
+    async doSMTPTest(item, n, event) {
+      const select = event.currentTarget.closest('.card').querySelector('[data-smtp-project]');
+      if (!select.reportValidity()) {
+        return;
+      }
       if (!this.isTestEnabled(item)) {
         u.toast(i18n.t('settings.smtp.testEnterEmail'), 'warning');
         this.$nextTick(() => {
@@ -574,7 +578,7 @@ function component() {
       }
       this.errMsg = '';
       try {
-        await api('settings.testSMTP', `${base}/smtp/test`, 'POST', { ...body, email: this.testEmail });
+        await api('settings.testSMTP', `${base}/smtp/test`, 'POST', { ...body, email: this.testEmail, project: select.value });
         u.toast(i18n.t('campaigns.testSent'));
       } catch (err) {
         this.errMsg = err.message;

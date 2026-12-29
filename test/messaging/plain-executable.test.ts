@@ -1,5 +1,6 @@
 // B120 r1 (D118), through the compiled executable and its loopback SMTP sink: the reviewer's
 // reproductions. Each message is read as the sink received it, and its text part is decoded.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
@@ -48,6 +49,7 @@ async function waitFor<T>(read: () => Promise<T | undefined>, what: string): Pro
 async function stack() {
   const base = temporaryDirectory();
   const sink = await startSink();
+  registerLegacyPrimary(join(base, "data"));
   const server = await startServer(executable, join(base, "data"));
   const client = apiClient(server.origin, await provisionAuthorization(server.origin));
   const call = (path: string, method = "GET", body?: unknown) =>

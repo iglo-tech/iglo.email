@@ -19,8 +19,9 @@ const holdOf = async (port: number, host: string) =>
   (await request(port, host, "/health")).headers.get("x-iglo-email-hold");
 
 /** The instance Settings page's test mail, pointed at `sinkPort`. */
-const smtpTest = async (f: LifecycleFixture, sinkPort: number) => {
+const smtpTest = async (f: LifecycleFixture, sinkPort: number, project?: string) => {
   const response = await f.call("POST", "/api/instance/settings/smtp/test", {
+    project,
     email: "recipient@example.test",
     host: "127.0.0.1",
     port: sinkPort,
@@ -47,8 +48,7 @@ test("a project created while instance.db is held starts held, and the SMTP test
     await createProject(f, { slug: "late", name: "Late", hostname: "late.example.test" });
     // The new project is held from its first request: the instance's hold, not its own.
     expect(await holdOf(f.port, "late.example.test")).toBe(SINCE);
-    // The instance SMTP test sends through the primary project: refused, and nothing is sent.
-    const answer = await smtpTest(f, sink.port);
+    const answer = await smtpTest(f, sink.port, "late");
     expect(answer.status).toBe(503);
     expect(answer.text).toContain("Sending is held");
     expect(sink.messages).toHaveLength(0);
@@ -61,7 +61,7 @@ test("a project created while instance.db is held starts held, and the SMTP test
 
 test("the instance SMTP test is refused while the primary project's own database is held, and sends once released", async () => {
   const sink = await startSink();
-  // A first start makes the primary project; its database is then held, as a restore of it leaves it.
+  // The fixture registers a primary project; its database is then held, as a restore of it leaves it.
   const first = await openLifecycle(createRealClock());
   const dataDir = first.dataDir;
   try {

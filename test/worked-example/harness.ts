@@ -1,6 +1,7 @@
 // Harness for the 05-sequences worked example: the compiled production executable in a temporary
 // directory, a loopback SMTP sink that records when each message arrived, and API helpers.
 // Everything runs against generated data; mail never leaves the loopback sink.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
@@ -27,6 +28,7 @@ export async function startProduction(executable = resolve("dist/iglo.email")) {
   const directory = await mkdtemp(join(tmpdir(), "iglo-worked-example-"));
   const copy = join(directory, "iglo.email");
   await copyFile(executable, copy);
+  registerLegacyPrimary(join(directory, "data"));
   // Set by the first start, which takes a port from startOnFreePort; restarts reuse it, through
   // restartOnPort, since callers keep this origin.
   let port = 0;

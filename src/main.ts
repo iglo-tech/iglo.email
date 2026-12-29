@@ -116,9 +116,12 @@ export async function main(inspect?: (router: Router) => void): Promise<void> {
       clock,
     );
     opened = composed;
-    const router = composed.primaryRouter();
-    if (router) {
-      inspect?.(router);
+    if (inspect) {
+      const router = composed.primaryRouter();
+      if (!router) {
+        throw new Error("Route inspection requires a registered primary project");
+      }
+      inspect(router);
     }
     // The port is bound before any loop starts (B52). A bind that fails throws here, with nothing
     // started, so the finally block closes the stores and releases the lock and nothing else.

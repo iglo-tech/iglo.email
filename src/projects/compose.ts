@@ -295,7 +295,7 @@ export interface Project {
   syncAdmin(account: AdminAccount): void;
   /**
    * Sends the SMTP test mail of the instance settings page through this project's sender, with its
-   * default from address and brand (B139, D154). Only the primary project's is used.
+   * default from address and brand (B139, D154).
    */
   smtpTest(body: unknown, revalidate: () => void, stored: SavedServers): Promise<void>;
   /** This project's log lines, as its `GET /api/logs` serves them (the instance Logs page). */

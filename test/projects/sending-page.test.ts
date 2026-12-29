@@ -5,6 +5,7 @@
 // clock with a stand-in for SES v2 GetAccount; its loops are not started, so every read is the
 // on-demand one a page or a forecast triggers (at most one a minute). Everything is read through
 // the rendered page, the project API and the stand-in's request count.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -131,6 +132,7 @@ async function sendingInstance(options: { setting: number; keys: boolean; accoun
   cleanup.push(() => ses.stop(true));
   const admin = await adminCredentials();
   const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b143b-sending-"));
+  registerLegacyPrimary(dataDir);
   cleanup.push(() => rm(dataDir, { recursive: true, force: true }));
   const instance = await openInstance(
     {

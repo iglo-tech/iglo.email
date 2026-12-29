@@ -12,6 +12,7 @@
 // MaxSendRate 20,000, and the setting at its highest, 10,000: the effective rate is 10,000 on both
 // sides, far above the loops' throughput, and the snapshot is far from the hold line, so the
 // guard's check runs on every grant and never holds. One JSON line per run goes to stdout.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,6 +49,7 @@ const ses = Bun.serve({
 });
 const sink = await startSink({ discardData: true });
 const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b145b-measure-"));
+registerLegacyPrimary(dataDir);
 const admin = await adminCredentials();
 const instance = await openInstance(
   {

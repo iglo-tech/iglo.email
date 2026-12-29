@@ -1465,15 +1465,18 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       otherThan(current, INSTANCE_SETTINGS);
       return { ...current, ...INSTANCE_SETTINGS, "messaging.max_send_rate": 0 };
     });
+    const initialProjects = await old.call("/api/instance/projects");
+    equal(initialProjects.status, 200);
+    const { data } = asBody<{ data: Array<{ slug: string }> }>(await initialProjects.json());
     const made: Array<Filled> = [];
     for (const place of PROJECTS) {
-      if (place.slug !== "main") {
+      if (!data.some((project) => project.slug === place.slug)) {
         const { slug, host: hostname } = place;
         const added = await old.call("/api/instance/projects", "POST", {
           name: slug,
           slug,
           hostname,
-          extra: [extraHost(hostname)],
+          ...(slug === "main" ? { primary: true } : { extra: [extraHost(hostname)] }),
         });
         equal(added.status, 200, `project ${slug}: ${await added.text()}`);
       }

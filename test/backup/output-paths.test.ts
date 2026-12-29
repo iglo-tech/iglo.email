@@ -1,6 +1,7 @@
 // `backup` through the compiled executable: where a backup's output goes, the folders it creates,
 // and what it refuses on the way. Split from backup.test.ts (D205) so two workers share the cases;
 // the setup is the same.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { ascending } from "@/test/order";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
@@ -65,6 +66,7 @@ async function live() {
   base = temporaryDirectory();
   dataDir = join(base, "data");
   mkdirSync(join(project(), "uploads"), { recursive: true });
+  registerLegacyPrimary(dataDir);
   server = await startServer(executable, dataDir);
   authorization = await provisionAuthorization(server.origin);
   return apiClient(server.origin, authorization);
@@ -95,6 +97,7 @@ test("nothing is created for a directory without a database or a bad command lin
 test("on an empty, freshly started data directory, backup --output creates missing parent directories", async () => {
   base = temporaryDirectory();
   dataDir = join(base, "data");
+  registerLegacyPrimary(dataDir);
   server = await startServer(executable, dataDir);
   const monday = join(dataDir, "backups", "monday");
   const backup = await runBackup(executable, ["--data-dir", dataDir, "--output", monday]);

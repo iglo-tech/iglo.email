@@ -3,6 +3,7 @@
 // only the network they reach is a stand-in (test/inbox/internet.ts). It runs where nothing but
 // loopback exists (test/loopback-only.ts): a client that ignored the proxy reaches nobody. The sink is not an SES host, so
 // answers name the Message-ID we sent; SES's replacement ids are covered in send.test.ts.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import PostalMime from "postal-mime";
@@ -89,6 +90,7 @@ async function open(cleanups: Array<Cleanup>) {
   });
   cleanups.push(internet.close);
   const admin = await adminCredentials();
+  registerLegacyPrimary(join(directory, "data"));
   const live = await startInstance(executable, join(directory, "data"), admin, {
     ...internet.environment,
     IGLO_EMAIL_API_USER: "importer",

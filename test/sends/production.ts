@@ -1,4 +1,5 @@
 // Real production process with fixture-seeded disposable databases and owned SMTP peers.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -236,6 +237,7 @@ async function terminal(origin: string, credentials: { user: string; token: stri
 try {
   // One queued row, one interrupted claim, and one completed row survive fixture termination.
   const dataDir = join(dir, "reopen");
+  registerLegacyPrimary(dataDir);
   let seed = await fixture(dataDir, sink.port);
   await seed.call("/fixture/settings", "POST", "");
   const queued = await seed.call("/fixture/enqueue", "POST", {

@@ -8,6 +8,7 @@
 //      for several `day`/`from` pairs.
 // With `writes` after the row count, it then measures the index's own write cost (below).
 // The statement is `sends.starts` in src/messaging/sends.ts, copied: keep the two the same.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,6 +25,7 @@ const starts = (table: string) =>
 const stamp = () => new Date().toISOString();
 
 const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b143b-plan-"));
+registerLegacyPrimary(dataDir);
 const admin = await adminCredentials();
 const instance = await openInstance(
   {

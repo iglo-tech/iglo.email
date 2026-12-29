@@ -6,12 +6,13 @@
 // stamps receipts with the test clock. Everything is driven through the HTTP API, the sink and the
 // instance's stderr; the guard's campaign lease and the queued rows' claim are read from the
 // project's database, read-only, because no API shows a lease.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openInstance, PRIMARY_SLUG } from "@/projects/instance";
+import { openInstance } from "@/projects/instance";
 import { serveRouted } from "@/server/server";
 import { TestClock } from "@/test/server/fixture";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
@@ -96,6 +97,7 @@ async function guarded(options: { setting: number; quota: Quota; credentials?: b
   cleanup.push(() => ses.stop(true));
   const admin = await adminCredentials();
   const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b145b-guard-"));
+  registerLegacyPrimary(dataDir);
   cleanup.push(() => rm(dataDir, { recursive: true, force: true }));
   const instance = await openInstance(
     {
@@ -233,7 +235,7 @@ async function guarded(options: { setting: number; quota: Quota; credentials?: b
   };
   /** Reads the project's database, read-only: what no API shows. */
   const peek = <T>(sql: string): T => {
-    const db = new Database(join(dataDir, "projects", PRIMARY_SLUG, "iglo-email.db"), {
+    const db = new Database(join(dataDir, "projects", "main", "iglo-email.db"), {
       readonly: true,
     });
     try {
