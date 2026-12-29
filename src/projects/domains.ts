@@ -1,5 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { domainToASCII } from "node:url";
+import { createRealClock } from "@/clock";
+import type { Clock } from "@/clock";
+import { changedSince, recordDomainChange } from "@/projects/domain-history";
 import { writeTransaction } from "@/db/transaction";
 import { must } from "@/invariant";
 import { RegistryError } from "@/projects/registry";
@@ -62,11 +65,18 @@ export function domainSnapshot(db: Database) {
   };
 }
 
-/** Offline only until the inbox cutover. A null project clears the exact domain. */
+export function domainChangedSince(db: Database, value: string, since: string): boolean {
+  const domain = normalizeLocalDomain(value);
+  return !domain || changedSince(db, domain, since);
+}
+
+/** A null project clears the exact domain. Online changes require the active runtime guards. */
 export function updateDomains(
   db: Database,
   revision: number,
   mappings: ReadonlyArray<{ domain: string; project_id: string | null }>,
+  clock: Clock = createRealClock(),
+  guard?: { publication(): void; project(slug: string): void },
 ) {
   if (!Number.isSafeInteger(revision) || revision < 0 || !mappings.length) {
     throw new RegistryError(400, "Expected revision and mappings");
@@ -80,6 +90,7 @@ export function updateDomains(
     changes.set(domain, item.project_id);
   }
   return writeTransaction(db, () => {
+    guard?.publication();
     if (revision !== domainRevision(db)) {
       throw new RegistryError(409, "Domain mappings changed. Reload before saving");
     }
@@ -90,8 +101,16 @@ export function updateDomains(
       "INSERT INTO domain_mappings VALUES (?,?) ON CONFLICT(domain) DO UPDATE SET project_id=excluded.project_id WHERE project_id<>excluded.project_id",
     );
     const clear = db.query<null, [string]>("DELETE FROM domain_mappings WHERE domain=?");
+    const at = clock.now().toISOString();
     let changed = 0;
     for (const [domain, id] of changes) {
+      const before = changed;
+      if (guard) {
+        const previous = resolveDomain(db, domain);
+        if (previous) {
+          guard.project(previous.slug);
+        }
+      }
       if (id === null) {
         changed += clear.run(domain).changes;
       } else {
@@ -99,7 +118,11 @@ export function updateDomains(
         if (!project) {
           throw new RegistryError(409, "Project is unavailable. Reload before saving");
         }
+        guard?.project(project.slug);
         changed += assign.run(domain, id).changes;
+      }
+      if (changed !== before) {
+        recordDomainChange(db, domain, at);
       }
     }
     if (changed) {

@@ -4,6 +4,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { recordDomainRemoval } from "@/projects/domain-history";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import { must } from "@/invariant";
@@ -301,6 +302,7 @@ export function createRegistry(db: Database, clock: Clock) {
     /** Removes a project's rows, its hostnames with it. Returns whether it was registered. */
     remove(slug: string): boolean {
       return writeTransaction(db, () => {
+        recordDomainRemoval(db, slug, clock.now().toISOString());
         const removed = deleteProject.run(slug).changes > 0;
         if (removed) {
           // B149b r3 (D165): its late notices may still come, whatever project is served next.

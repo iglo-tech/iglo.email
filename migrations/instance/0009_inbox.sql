@@ -47,3 +47,11 @@ CREATE TABLE IF NOT EXISTS inbox_generation (
  id INTEGER PRIMARY KEY CHECK(id=1),
  generation TEXT NOT NULL CHECK(length(trim(generation))>0)
 );
+
+-- Delayed intake needs the latest change even after unassignment or project deletion.
+CREATE TABLE IF NOT EXISTS domain_changes (
+ domain TEXT PRIMARY KEY NOT NULL,
+ changed_at TEXT NOT NULL
+) WITHOUT ROWID;
+INSERT OR IGNORE INTO domain_changes
+ SELECT domain, strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM domain_mappings;
