@@ -1,6 +1,7 @@
 // Removals told to a draft's other windows directly. Storage tells them too, unless it is full or
 // this window can't write to it any more (docs/design/16-inbox.md, section 11).
 import type { ItemRef } from "@/web/inbox/lib/navigation";
+import { storagePrefix } from "@/web/inbox/lib/access";
 import { nameOf } from "@/web/inbox/state/draft-copies";
 import type { MissingFile } from "@/web/inbox/state/draft-copies";
 
@@ -23,7 +24,7 @@ export function openNews(
 ): DraftNews | null {
   let channel: BroadcastChannel;
   try {
-    channel = new BroadcastChannel(`iglo-inbox-draft/${nameOf(draft)}`);
+    channel = new BroadcastChannel(`${storagePrefix("iglo-inbox-draft")}${nameOf(draft)}`);
   } catch {
     return null;
   }

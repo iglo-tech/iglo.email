@@ -1,4 +1,4 @@
-import { Toasty, TooltipProvider } from "@cloudflare/kumo";
+import { TooltipProvider } from "@cloudflare/kumo";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
@@ -35,11 +35,9 @@ createRoot(must(document.querySelector("#root"), "root element")).render(
     <BrowserRouter basename={INBOX_PATH}>
       <TooltipProvider>
         <Session>
-          <Toasty>
-            <ErrorBoundary>
-              <Shell />
-            </ErrorBoundary>
-          </Toasty>
+          <ErrorBoundary>
+            <Shell />
+          </ErrorBoundary>
         </Session>
       </TooltipProvider>
     </BrowserRouter>

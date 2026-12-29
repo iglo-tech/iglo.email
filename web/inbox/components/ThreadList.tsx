@@ -3,6 +3,8 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
+import { Attribution } from "@/web/inbox/components/Attribution";
+import { active } from "@/web/inbox/lib/access";
 import { Button, Checkbox, cn, Loader } from "@cloudflare/kumo";
 import {
   ArchiveIcon,
@@ -126,7 +128,7 @@ function ThreadRow({
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse" && !isDrafts) {
           setPointedAt(true);
-          prefetchThread(client, row.project, row.uuid);
+          prefetchThread(client, row.project, row.uuid, list);
         }
       }}
       onPointerLeave={() => setPointedAt(false)}
@@ -221,6 +223,7 @@ function ThreadRow({
             </span>
           )}
         </div>
+        <Attribution row={row} />
       </div>
 
       {!isDrafts && (
@@ -375,7 +378,7 @@ const emptyTexts: Record<ListRef["view"], [Icon, string, string]> = {
 
 function EmptyList({ list }: { readonly list: ListRef }) {
   const summary = useSummary();
-  const { projects, isPending } = useProjects();
+  const { projects, isPending } = useProjects(list.scope);
   const { startNew } = useCompose();
   const inScope = projects.filter((project) => !list.scope || project.slug === list.scope);
   const [Glyph, title, text] = list.q ? emptyTexts.any : emptyTexts[list.view];
@@ -443,7 +446,9 @@ function DeviceDrafts({ list }: { readonly list: ListRef }) {
   const { identity } = list;
   const drafts = localDrafts().filter(
     (draft) =>
-      (!list.scope || draft.slug === list.scope) &&
+      (active()
+        ? draft.slug === (list.scope ?? "") && !list.ownerOnly
+        : !list.scope || draft.slug === list.scope) &&
       (!list.mailbox || draft.mailbox === list.mailbox) &&
       (!identity ||
         (identity.startsWith("@") ? draft.from.endsWith(identity) : draft.from === identity)),
@@ -472,19 +477,24 @@ function DeviceDrafts({ list }: { readonly list: ListRef }) {
 }
 
 function titleOf(list: ListRef, projects: ReadonlyArray<ProjectMailboxes>): [string, string] {
-  const project = projects.find((item) => item.slug === list.scope);
+  const project = projects.find((item) => item.slug === (list.scope ?? ""));
   const mailbox = project?.mailboxes.find((item) => item.uuid === list.mailbox);
   const place =
     list.identity && list.identity === mailbox?.address
       ? `Only ${list.identity}`
       : (list.identity ??
-        mailbox?.address ??
+        (mailbox?.address || mailbox?.aliases[0]?.address) ??
         (list.mailbox ? "Selected mailbox" : project?.name) ??
         (list.scope ? "" : "All projects"));
+  const context = list.ownerOnly
+    ? list.identity || list.mailbox
+      ? "Owner only · " + place
+      : "Owner only"
+    : place;
   if (list.q) {
-    return ["Search results", place];
+    return ["Search results", context];
   }
-  return [VIEWS.find(({ view }) => view === list.view)?.label ?? "Inbox", place];
+  return [VIEWS.find(({ view }) => view === list.view)?.label ?? "Inbox", context];
 }
 
 export function ThreadList({
@@ -496,10 +506,13 @@ export function ThreadList({
 }) {
   const client = useQueryClient();
   const summary = useSummary();
-  const { projects, isPending: areProjectsPending } = useProjects();
+  const { projects, isPending: areProjectsPending } = useProjects(list.scope);
   const mailboxes = useMailboxes(list.mailbox ? list.scope : null);
   const unresolved =
-    list.scope && list.mailbox && !mailboxes.data?.some((box) => box.uuid === list.mailbox);
+    !active() &&
+    list.scope &&
+    list.mailbox &&
+    !mailboxes.data?.some((box) => box.uuid === list.mailbox);
   const threads = useThreads(list, summary.data?.projects);
   const triage = useTriage();
   const { thread, compose, withoutMailbox } = usePlace();
@@ -562,9 +575,14 @@ export function ThreadList({
     isOnlyProblem &&
     hasStatus(loadError, 404) &&
     summary.data?.projects.every((project) => project.slug !== list.scope);
-  const count = summary.data?.projects
-    .filter((project) => !list.scope || project.slug === list.scope)
-    .reduce((sum, project) => sum + project.unread, 0);
+  const count =
+    list.ownerOnly || list.identity
+      ? 0
+      : !list.scope
+        ? summary.data?.unread
+        : summary.data?.projects
+            .filter((project) => !list.scope || project.slug === list.scope)
+            .reduce((sum, project) => sum + project.unread, 0);
 
   return (
     <section aria-label={title} className="flex h-full min-h-0 flex-col bg-kumo-base">
@@ -642,7 +660,9 @@ export function ThreadList({
                 row={row}
                 own={own}
                 list={list}
-                projectName={!list.scope && projects.length > 1 ? nameOf(row.project) : undefined}
+                projectName={
+                  !active() && !list.scope && projects.length > 1 ? nameOf(row.project) : undefined
+                }
                 isNarrow={isNarrow}
                 isOpen={
                   list.view === "drafts"

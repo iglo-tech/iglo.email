@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
+import { active } from "@/web/inbox/lib/access";
 import { Banner, Button, cn, Loader, Select, useKumoToastManager } from "@cloudflare/kumo";
 import { PaperclipIcon, PaperPlaneTiltIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -223,7 +224,7 @@ function ComposerPanel({
 }) {
   const state = useSyncExternalStore(session.subscribe, session.state);
   const { closeCompose } = usePlace();
-  const { projects } = useProjects();
+  const { projects } = useProjects(session.ref.slug);
   if (state.phase === "loading") {
     return (
       <div className="grid h-full min-h-40 place-items-center bg-kumo-base">
@@ -285,7 +286,9 @@ function SenderSelect({
         .filter((mailbox) => !isFixed || mailbox.uuid === state.fields.mailbox)
         .flatMap((mailbox) =>
           [
-            { address: mailbox.address, display_name: mailbox.display_name },
+            ...(mailbox.address
+              ? [{ address: mailbox.address, display_name: mailbox.display_name }]
+              : []),
             ...mailbox.aliases,
           ].map((item) => ({
             value: `${project.slug}/${mailbox.uuid}/${item.address}`,
@@ -299,14 +302,16 @@ function SenderSelect({
   const current = `${slug}/${state.fields.mailbox}/${state.fields.from}`;
   const label = (value: string) => {
     const found = all.find((item) => item.value === value);
-    return found?.name ? `${found.name} <${found.address}>` : (found?.address ?? state.fields.from);
+    return found?.name
+      ? `${found.name} <${found.address}>`
+      : (found?.address ?? (active() ? "Choose a sender" : state.fields.from));
   };
   return (
     <div className="flex items-center gap-2 border-b border-kumo-line px-4 py-1.5 md:px-6">
       <span className="w-14 shrink-0 text-sm text-kumo-subtle" aria-hidden>
         From
       </span>
-      {all.length > 1 ? (
+      {all.length > 1 || (active() && !all.some((item) => item.value === current)) ? (
         <Select
           aria-label="From"
           size="sm"
@@ -316,8 +321,9 @@ function SenderSelect({
             <span className="truncate">{label(value ?? current)}</span>
           )}
           onValueChange={(value: string | null) => {
-            const [nextSlug, mailbox, from] = value?.split("/") ?? [];
-            if (nextSlug && mailbox && from) {
+            const [nextSlug, mailbox, ...parts] = value?.split("/") ?? [];
+            const from = parts.join("/");
+            if (nextSlug !== undefined && mailbox && from) {
               onChange(nextSlug, mailbox, from);
             }
           }}
@@ -602,7 +608,23 @@ function ComposerForm({
     const current = session.state().fields;
     const count = current.to.length + current.cc.length + current.bcc.length;
     const wrong = wrongRecipient(current);
-    if (count === 0) {
+    if (
+      active() &&
+      !projects.some(
+        (project) =>
+          project.slug === slug &&
+          project.mailboxes.some(
+            (box) =>
+              box.uuid === current.mailbox &&
+              current.from &&
+              (box.address === current.from ||
+                box.aliases.some((alias) => alias.address === current.from)),
+          ),
+      )
+    ) {
+      setProblem("Choose a current sending address in From.");
+      refuse();
+    } else if (count === 0) {
       setProblem("Add at least one recipient.");
       toField.current?.focus();
       refuse(true);

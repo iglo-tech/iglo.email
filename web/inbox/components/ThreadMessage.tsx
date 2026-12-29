@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
+import { MessageAccess } from "@/web/inbox/components/Attribution";
 import { Banner, Button, cn, DropdownMenu } from "@cloudflare/kumo";
 import {
   ArrowBendDoubleUpLeftIcon,
@@ -241,6 +242,7 @@ export function ThreadMessage({
       >
         <div className="min-w-0 flex-1 text-sm">
           <p className="font-medium text-kumo-danger">Draft</p>
+          <MessageAccess message={message} />
           <p className="truncate text-kumo-subtle">{message.snippet || "Nothing written yet"}</p>
         </div>
         <Button
@@ -273,6 +275,7 @@ export function ThreadMessage({
                 {messageDate(message.message_at)}
               </time>
             </span>
+            <MessageAccess message={message} />
             {problem && (
               <span data-outcome className="block text-sm font-medium text-kumo-danger">
                 {problem[0]}
@@ -310,6 +313,7 @@ export function ThreadMessage({
             </span>
           </div>
           <Recipients message={message} own={own} />
+          <MessageAccess message={message} />
         </div>
         <div className="-mt-1 -mr-2 flex shrink-0 items-center">
           <time
