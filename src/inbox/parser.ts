@@ -1,5 +1,6 @@
 import { deserialize, serialize } from "bun:jsc";
 import type { Clock } from "@/clock";
+import { reportsIn } from "@/deliverability/dmarc";
 import { childCommand, endWithParent, runChild } from "@/inbox/child";
 import type { ChildCommand } from "@/inbox/child";
 import { MAX_RAW, parseMime, failedMail } from "@/inbox/mime";
@@ -17,11 +18,21 @@ export async function runParser() {
     await Bun.stdin.bytes(),
     flag === "--routing" ? "routing" : flag === "--import" ? "import" : "message",
   );
+  if (flag === "--incoming") {
+    const data = reportsIn(mail);
+    if (data) {
+      mail.dmarc = data;
+    }
+  }
   await Bun.write(Bun.stdout, serialize(mail, { binaryType: "nodebuffer" }));
 }
 
 if (import.meta.main) {
   await runParser();
+}
+
+export function parseIncoming(raw: Uint8Array, clock: Clock) {
+  return parseInChild(raw, clock, [...childCommand(parserArgument, "parser.ts"), "--incoming"]);
 }
 
 export function parseRoutingHeaders(headers: Uint8Array, clock: Clock) {

@@ -40,7 +40,7 @@ function hasInboxData(db: Database) {
 
 export function instanceInventory(path: string) {
   return inspect(path, (db, version) => {
-    if (![7, 8, 9].includes(version)) {
+    if (![7, 8, 9, 10].includes(version)) {
       throw new Error("Unsupported instance schema");
     }
     if (
@@ -53,9 +53,14 @@ export function instanceInventory(path: string) {
     ) {
       throw new Error("Primary still participates in domain routing");
     }
-    if (version === 9) {
+    if (version >= 9) {
       db.query(
         "SELECT 1 FROM inbox_messages m JOIN inbox_message_state s ON m.id=s.message_id LIMIT 1",
+      ).get();
+    }
+    if (version >= 10) {
+      db.query(
+        "SELECT 1 FROM dmarc_reports r JOIN dmarc_receipts c ON c.digest=r.receipt_digest LIMIT 1",
       ).get();
     }
     const admin = db.query("SELECT * FROM admin_account WHERE id=1 AND password<>''").get();
@@ -96,7 +101,7 @@ export function instanceInventory(path: string) {
       hosts,
       settings,
       hold: holdRecord(db),
-      sharedInbox: version === 9 && hasInboxData(db),
+      sharedInbox: version >= 9 && hasInboxData(db),
       pending,
       version,
       several: !!db.query("SELECT 1 FROM several_projects").get(),

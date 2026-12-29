@@ -4,7 +4,8 @@ import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
 import { MAX_RAW } from "@/inbox/mime";
 import type { ChildCommand } from "@/inbox/child";
-import { parseImportedMessage, parseInChild } from "@/inbox/parser";
+import { parseImportedMessage, parseIncoming, parseInChild } from "@/inbox/parser";
+import { hasReceipt, replayReceipt, saveReports } from "@/deliverability/reports";
 
 export interface Verdicts {
   spam?: string;
@@ -95,11 +96,28 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
     if (replay) {
       return replay;
     }
-    const mail =
-      !command && meta.imported && meta.direction !== "outbound" && meta.deliveredTo === undefined
+    const incoming = meta.sourceDigest && !meta.imported && !meta.repair && !command;
+    if (incoming && hasReceipt(store.db, digest)) {
+      replayReceipt(store.db, digest, meta.evidence, meta.beforeCommit);
+      return { message: "dmarc:" + digest, thread: "", duplicate: true, push: null };
+    }
+    const mail = incoming
+      ? await parseIncoming(bytes, store.clock)
+      : !command && meta.imported && meta.direction !== "outbound" && meta.deliveredTo === undefined
         ? await parseImportedMessage(bytes, store.clock)
         : await parseInChild(bytes, store.clock, command);
     store.checkActive();
+    if (incoming && mail.dmarc) {
+      const saved = saveReports(
+        store.db,
+        digest,
+        mail.dmarc,
+        (meta.receivedAt ?? store.clock.now()).toISOString(),
+        meta.evidence,
+        meta.beforeCommit,
+      );
+      return { message: "dmarc:" + digest, thread: "", duplicate: !saved, push: null };
+    }
     const identity = mail.identity ?? hash;
     const files: Array<StoredFile> = [];
     try {

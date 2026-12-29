@@ -150,7 +150,8 @@ export function legacyInboxFactory(db: Database, root: string) {
         AND NOT EXISTS (SELECT 1 FROM inbox_address_changes)
         AND NOT EXISTS (SELECT 1 FROM inbox_messages)
         AND NOT EXISTS (SELECT 1 FROM inbox_import_jobs)
-        AND NOT EXISTS (SELECT 1 FROM inbox_deleted)`)
+        AND NOT EXISTS (SELECT 1 FROM inbox_deleted)
+        AND NOT EXISTS (SELECT 1 FROM dmarc_receipts)`)
       .get()
   ) {
     throw new Error("Instance Inbox data cannot be opened by the legacy runtime");

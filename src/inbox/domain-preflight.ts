@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { readWholeBackup } from "@/backup/snapshot";
 import type { Clock } from "@/clock";
-import { productionMigrations } from "@/db/migrations";
+import { instanceMigrations, productionMigrations } from "@/db/migrations";
 import type { Folder, MessageStatus } from "@/inbox/types";
 import { intakeEvidence } from "@/intake/domain-evidence";
 import type { CopyEvidence } from "@/inbox/domain-copies";
@@ -211,7 +211,7 @@ function legacyIntake(db: Database) {
     "instance schema",
   );
   if (
-    version.user_version === 9n &&
+    version.user_version >= 9n &&
     db
       .query(`
     SELECT 1 FROM inbox_generation UNION ALL SELECT 1 FROM inbox_mailboxes
@@ -220,18 +220,22 @@ function legacyIntake(db: Database) {
   ) {
     throw new Error("Instance inbox generation present");
   }
+  if (version.user_version >= 10n && db.query("SELECT 1 FROM dmarc_receipts LIMIT 1").get()) {
+    throw new Error("Instance inbox generation present");
+  }
   return intakeEvidence(db);
 }
 
 export function domainPreflight(path: string, clock: Clock) {
   let unmatchedCopies = 0;
+  const legacyVersions = Array.from({ length: instanceMigrations.length - 6 }, (_, i) => i + 7);
   const { projects, shared: evidence } = readWholeBackup(
     path,
     clock,
     productionMigrations.length,
     legacyIntake,
     inventory,
-    [7, 8, 9],
+    legacyVersions,
   );
   for (const rows of evidence.values()) {
     unmatchedCopies += rows.length;

@@ -40,7 +40,7 @@ import { createProject } from "@/projects/compose";
 import { createDispatcher } from "@/messaging/dispatcher";
 import type { Dispatcher } from "@/messaging/dispatcher";
 import type { SMTPServer } from "@/messaging/email";
-import type { Project, ProjectOptions, ProjectServer } from "@/projects/compose";
+import type { Project, ProjectOptions, ProjectServer, ProjectServices } from "@/projects/compose";
 import { archiveDeleted, deletedSnapshots } from "@/projects/deleted";
 import type { ArchiveProgress, DeletedProject } from "@/projects/deleted";
 import {
@@ -90,6 +90,7 @@ import type { Capacity } from "@/messaging/capacity";
 import { createSesAccount } from "@/messaging/ses-account";
 import { createAddressValidation } from "@/validation/validator";
 import type { AddressValidation } from "@/validation/validator";
+import { ownerReportStats, reportStats, sharedProjectReportStats } from "@/deliverability/reports";
 import { reputation, reputationRange, sumCounts } from "@/deliverability/reputation";
 import type { SesAccount } from "@/messaging/ses-account";
 
@@ -415,6 +416,19 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const host = requestHostname(request.headers.get("host"));
       return record.primary && (host === instanceHost || !hosts.has(host));
     };
+    const projectDeliverability: NonNullable<ProjectServices["deliverability"]> = {
+      account: (range) =>
+        sumCounts(entries.map((entry) => entry.project.deliverability.window(range))),
+      ingestion: () => instanceIngestion(),
+    };
+    if (generation) {
+      projectDeliverability.dmarc = (projectDb, limit, offset) => {
+        const id = identities.get(record.slug);
+        return id
+          ? sharedProjectReportStats(projectDb, db, id, limit, offset)
+          : reportStats(projectDb, limit, offset);
+      };
+    }
     const project = await createProject(
       {
         clock,
@@ -445,11 +459,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         projects: () => entries.map(({ record: r }) => ({ slug: r.slug, name: r.name })),
         capacity: must(capacity, "capacity"),
         // B191 (D207): the account's reputation is every served project's messages together.
-        deliverability: {
-          account: (range) =>
-            sumCounts(entries.map((entry) => entry.project.deliverability.window(range))),
-          ingestion: () => instanceIngestion(),
-        },
+        deliverability: projectDeliverability,
         expectedError: cutRead,
         validation: must(validation, "validation"),
       },
@@ -1054,6 +1064,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           ))
       );
     },
+    dmarc: (limit, offset) => ownerReportStats(db, limit, offset),
     deliverability: () => {
       const now = clock.now();
       const range = reputationRange(now);

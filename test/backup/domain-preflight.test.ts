@@ -369,7 +369,7 @@ test("rejects live, partial, missing, WAL and incompatible inputs without change
   reject(out);
 });
 
-for (const version of [8, 9].filter((v) => v <= instanceMigrations.length)) {
+for (const version of [8, 9, 10].filter((v) => v <= instanceMigrations.length)) {
   test("legacy project mail remains visible on unmarked instance schema " + version, async () => {
     const { out } = await fixture(version);
     const report = run(out);
@@ -380,7 +380,7 @@ for (const version of [8, 9].filter((v) => v <= instanceMigrations.length)) {
         { slug: "other", messages: 0 },
       ],
     });
-    if (version === 9) {
+    if (version >= 9) {
       const instance = new Database(join(out, "instance.db"));
       instance.run("INSERT INTO inbox_generation(id,generation) VALUES(1,'private-generation')");
       instance.close();
