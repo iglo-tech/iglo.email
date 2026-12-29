@@ -202,3 +202,41 @@ test("unknown copies stay withheld on replay and repair, aborted offline writes 
       .duplicate,
   ).toBe(false);
 });
+
+test("mapping removal and slug reuse never transfer stored mail or reuse another connection's scope", async () => {
+  const a = register("alpha");
+  map(["one.test", a]);
+  const bytes = raw("history");
+  const { message } = await deliver(bytes, { mailbox, evidence: proof(bytes, "a@one.test") });
+  const viewer = openDatabase(dir, "instance.db");
+  try {
+    expect(messageProjectId(viewer, message)).toBe(a);
+    expect(createRegistry(db, clock).remove("alpha")).toBe(true);
+    expect(visibleMessage(viewer, project(a), message)).toBe(false);
+    const replacement = register("alpha");
+    expect(replacement).not.toBe(a);
+    expect(messageProjectId(viewer, message)).toBeNull();
+    map(["one.test", replacement]);
+    expect(messageProjectId(viewer, message)).toBe(replacement);
+    expect(visibleMessage(viewer, project(a), message)).toBe(false);
+    expect(await new Response(store.raw(message)).text()).toBe(bytes.toString());
+  } finally {
+    viewer.close();
+  }
+});
+
+test("incomplete matches remain auditable and owner-only even if the known part maps", async () => {
+  const a = register("alpha");
+  map(["one.test", a]);
+  const bytes = raw("partial");
+  const evidence: Evidence = {
+    ...proof(bytes, "known@one.test", "unparseable"),
+    state: "unknown",
+    reason: "partial route",
+  };
+  const { message } = await deliver(bytes, { mailbox, evidence });
+  expect(readEvidence(db, message)).toEqual({ state: "unknown", sources: [evidence] });
+  expect(visibleMessage(db, project(a), message)).toBe(false);
+  expect(visibleMessage(db, owner, message)).toBe(true);
+  expect(visibleMessage(db, owner, "missing")).toBe(false);
+});

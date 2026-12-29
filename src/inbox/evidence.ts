@@ -76,7 +76,7 @@ function copy(db: Database, uuid: string) {
   );
 }
 
-function localAddress(recipient: string) {
+export function localAddress(recipient: string) {
   const at = recipient.lastIndexOf("@");
   const domain = normalizeLocalDomain(recipient.slice(at + 1));
   const local = recipient.slice(0, at);
