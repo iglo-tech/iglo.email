@@ -117,6 +117,18 @@ for (const width of [1344, PHONE.width]) {
       await expect(first.getByText("Owner only")).toHaveCount(0);
       const adjacent = row(page, "Issue 48");
       await expect(adjacent).toBeVisible();
+      const single = row(page, "Oferta na kawę");
+      const badge = single.getByText("Palarnia Północ", { exact: true });
+      await expect(badge).toBeVisible();
+      const rect = await badge.boundingBox();
+      const title = await single.getByRole("link").boundingBox();
+      expect(rect.x).toBeGreaterThan(title.x + title.width);
+      expect(Math.abs(rect.y - title.y)).toBeLessThan(3);
+      if (width > PHONE.width) {
+        const mixed = await first.getByText("Acme Studio", { exact: true }).boundingBox();
+        const line = await first.getByRole("link").boundingBox();
+        expect(Math.abs(mixed.y - line.y)).toBeLessThan(3);
+      }
       await expect(adjacent.getByText(/Acme Studio|Palarnia Północ|Owner only/)).toHaveCount(0);
       await expect(first.locator("time")).toBeVisible();
       await expect(first.getByLabel("Has files")).toBeVisible();

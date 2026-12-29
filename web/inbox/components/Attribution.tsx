@@ -20,7 +20,13 @@ export function Attribution({ row }: { readonly row: ScopedRow }) {
     return null;
   }
   return (
-    <span className="mt-1 flex flex-wrap items-center gap-1.5 max-md:pr-9">
+    <span
+      className={
+        row.projects.length === 1
+          ? "ml-auto flex max-w-[38%] shrink-0"
+          : "thread-projects ml-auto flex max-w-full shrink-0 flex-wrap justify-end gap-1.5"
+      }
+    >
       {row.projects.map((project) => (
         <Badge key={project.id} slug={project.slug} />
       ))}

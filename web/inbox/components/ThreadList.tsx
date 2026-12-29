@@ -204,7 +204,7 @@ function ThreadRow({
             <time dateTime={row.last_message_at}>{listDate(row.last_message_at)}</time>
           </span>
         </div>
-        <div className="mt-0.5 flex items-center gap-2 max-md:pr-9">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 max-md:pr-9">
           <Link
             to={threadPath(ref)}
             draggable={false}
@@ -222,8 +222,8 @@ function ThreadRow({
               {projectName}
             </span>
           )}
+          <Attribution row={row} />
         </div>
-        <Attribution row={row} />
       </div>
 
       {!isDrafts && (
