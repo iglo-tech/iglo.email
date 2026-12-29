@@ -162,6 +162,7 @@ beforeAll(async () => {
   prepared = await prepareExecutable();
   tunnel = await startSnsTunnel();
   dataDir = join(prepared.directory, "data");
+  registerLegacyPrimary(dataDir);
   // A fresh install: the primary project alone.
   await start();
   await configure();

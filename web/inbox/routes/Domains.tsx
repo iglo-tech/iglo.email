@@ -28,11 +28,14 @@ export function DomainSettings() {
 
 // Match the registry's ASCII key before showing who would lose access, including for IDNs.
 function domainKey(value: string) {
-  const url = "https://" + value;
-  if (!value || /[^a-zA-Z0-9.\-\u0080-\u{10ffff}]/u.test(value) || !URL.canParse(url)) {
+  if (!value || /[^a-zA-Z0-9.\-\u0080-\u{10ffff}]/u.test(value)) {
     return "";
   }
-  return new URL(url).hostname.replace(/\.$/, "");
+  try {
+    return new URL("https://" + value).hostname.replace(/\.$/, "");
+  } catch {
+    return "";
+  }
 }
 function Assignments({
   registry,

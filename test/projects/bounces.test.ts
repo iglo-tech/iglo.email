@@ -9,6 +9,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cp } from "node:fs/promises";
 import { join } from "node:path";
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { createRealClock } from "@/clock";
 import { openInstanceDatabase } from "@/projects/instance";
 import { createRegistry } from "@/projects/registry";
@@ -158,6 +159,7 @@ beforeAll(async () => {
   prepared = await prepareExecutable();
   tunnel = await startSnsTunnel();
   dataDir = join(prepared.directory, "data");
+  registerLegacyPrimary(dataDir);
   // Phase 1: a fresh install, the primary project alone.
   await start();
   await apiUser(PRIMARY, "main");
