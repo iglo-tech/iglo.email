@@ -1659,8 +1659,8 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       });
       notEqual(former.status, 302, "the login of a disabled user");
     }
+    const path: string = `${server.adminPath}/login`;
     for (const { slug, host } of projects.slice(1)) {
-      const path = `${server.adminPath}/login`;
       const extra = await send(server, extraHost(host), {}, "GET", path);
       equal(extra.status, 302, `the second hostname of ${slug}`);
       equal(extra.headers.get("location"), `http://${host}${path}#`, `login URL of ${slug}`);
