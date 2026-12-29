@@ -4,6 +4,8 @@ Updated 2026-12-28. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-st
 
 ## Active
 
+Incoming [DMARC aggregate reports](design/16-inbox.md#incoming-dmarc-reports) now feed project statistics at `GET /api/deliverability/dmarc` during routing and recovery. No historical mailbox changes. [Storage measurements](perf/dmarc.md).
+
 **v2.7.0 was released on 28 December 2026** (commit `792dcb32`). Admin and Inbox now share one operator sign-in and the `/_/` prefix (D214). The release includes [#315](https://github.com/iglo-tech/iglo.email/pull/315), merged as `71a2faf3`, which keeps a stored secret when a settings save sends back its mask (D210). The [business inbox](design/16-inbox.md) stays off until an operator [sets it up](operations.md#inbox-receiving-mail-and-11-email). See [Inbox follow-ups](#inbox-follow-ups-b192) for remaining work. [#353](https://github.com/iglo-tech/iglo.email/pull/353) proposes testing a populated inbox in the [release upgrade check](briefs/B100.md) ([#361](https://github.com/iglo-tech/iglo.email/issues/361)). The gate runs on `agents-workhorse-01`. A second machine had a kernel crash on 25 December at 04:09, so a run there is never the only proof. The inbox has yet to be tested against real AWS, DNS, mail hosts, push services or phones.
 
 All 44 plan tasks are merged. `v0.1.0` (B59 #110, tag on 1ac9f03) built, verified and pushed to GHCR by release run 42641174775 (2026-11-09); the owner published it and made the GHCR package public; the lead verified the download checksum and an anonymous pull and run of `:0.1.0` (amd64+arm64). Owner rule 2026-11-01: work continues until nothing remains that agents can do; see the [runbook](chief-of-staff.md#when-work-ends).

@@ -377,7 +377,9 @@ export function intakeLoops(options: {
         const state = await checkedCopy(checks, project, mailbox, digest, copy?.message);
         check();
         let message = "uuid" in state ? state.uuid : (copy?.message ?? "");
-        if (state.kind === "deleted" || state.kind === "mailbox_deleted") {
+        if (state.kind === "report") {
+          repair?.record("skipped", "Report already processed.");
+        } else if (state.kind === "deleted" || state.kind === "mailbox_deleted") {
           repair?.record(
             "skipped",
             state.kind === "deleted" ? "Permanently deleted copy." : "Mailbox deleted.",

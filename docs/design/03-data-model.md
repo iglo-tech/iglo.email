@@ -184,6 +184,10 @@ The realtime stream's own state (migration 36, [15-external-sources](15-external
 
 The project owns `inbox_mailboxes` and the unique receiving names in `inbox_addresses`. Conversations live in `inbox_threads`, with redirects for merges. `inbox_messages` holds received mail, drafts and outbound states. `inbox_replays` maps each uncompressed source digest to the message that accepted it in that mailbox, with separate keys for verdict-rejected mail. The project keeps attachment metadata in `inbox_attachments` and immutable files under `inbox/`; `inbox_removed_attachments` keeps the ids removed from a draft, so a late upload cannot bring a file back. `inbox_refs`, `inbox_contacts` and `inbox_messages_fts` support threading, address completion and search. `inbox_import_jobs` records progress without credentials. One `inbox_state` row holds the version for polling, the draft revision counter and the permanent sending flag. See [Inbox section 3](16-inbox.md#3-data-model).
 
+### Incoming DMARC aggregates (migration 44)
+
+Deliverability owns `dmarc_receipts` (one raw SHA-256 per project, receipt time and diagnostic code) and `dmarc_reports` (one summary per report identity). One project transaction inserts both. A receipt also satisfies intake's durable-copy check after a crash. A new wrapper can have a different receipt but the same summary. Both tables persist for the project's lifetime, independently of mailbox and S3 retention.
+
 ## Instance database
 
 `instance.db`, with its own migration manifest in `migrations/instance/`. Each table belongs to one module ([Projects](14-projects.md) section 3):

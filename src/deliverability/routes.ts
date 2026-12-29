@@ -245,6 +245,12 @@ export function registerDeliverabilityRoutes(
     });
   });
 
+  route("/dmarc", (c) => {
+    const page = whole(c, "page", 1, 1_000_000);
+    const per_page = whole(c, "per_page", 20, 100);
+    return ok({ ...store.dmarc(per_page, (page - 1) * per_page), page, per_page });
+  });
+
   route("/messages", (c) => {
     const filter = filterOf(c, clock.now());
     const page = whole(c, "page", 1, 1_000_000);

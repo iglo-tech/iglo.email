@@ -2,6 +2,7 @@
 // owns `ses_messages`, `ses_events` and `ses_alerts` (migration 41).
 import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";
+import { reportStats } from "@/deliverability/reports";
 import { prepareNamedQueries } from "@/db/queries";
 import type { SesEvent } from "@/deliverability/events";
 import sql from "@/deliverability/store.sql" with { type: "text" };
@@ -149,6 +150,10 @@ export function createDeliverabilityStore(db: Database, clock: Clock) {
   const iso = () => clock.now().toISOString();
 
   return {
+    dmarc(limit: number, offset: number) {
+      const stats = reportStats(db, limit, offset);
+      return { ...stats, results: stats.results.map((row) => numbers(row)) };
+    },
     /**
      * Records one SES event in the caller's write transaction: the message row on its first event,
      * the event, and the outcome it adds. SES's own Open and Click events are kept in the message's

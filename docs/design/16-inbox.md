@@ -150,6 +150,16 @@ Backup copies the files referenced by each project snapshot. A purge that wins t
 
 SNS deduplication needs no receipt table here: `ses_id` is unique. (`bounce_receipts` exists, but per project, for bounce notices.) `done` rows are pruned after 90 days.
 
+#### Incoming DMARC reports
+
+For newly routed mail, including aliases, catch-all, later assignments and sweep recovery, a committed project report receipt takes the place of every mailbox copy of that original in the project. It produces no thread, message, unread count, push or inbox files. Existing mailbox repairs and IMAP and EML imports keep their previous behavior. S3 retention and handling of unresolved recipients stay the same.
+
+The isolated MIME parser looks for aggregate feedback XML in XML, gzip and ZIP attachments by extension or media type. A report needs metadata (organization, report ID and period), a policy domain and records with positive safe integer counts, dispositions and SPF and DKIM alignment. Each row contributes its count to each passing mechanism, to DMARC pass if either aligns, and to exactly one disposition. The first report for an organization, report ID, policy domain and period wins across all mailbox deliveries and wrappers in the project. Treat the [statistics](07-api-and-ui.md) as unverified sender claims. They never influence sending or spam decisions.
+
+Malformed feedback with report metadata or published policy, a standard `submitter!domain!begin!end[!id].xml[.gz|.zip]` filename or the structured `Report domain: … Submitter: … Report-ID: …` subject stays internal. Diagnostics distinguish missing reports, exhausted input budgets and invalid or oversized payloads. A bad attachment contributes no partial counts. An unrelated XML file, a DMARC verdict, a mention of DMARC or an ambiguous broken archive alone stays mail.
+
+Limits per original are 16 candidate attachments, 10 MiB input and 8 MiB decoded XML combined, within the MIME child's 15 seconds and 512 MiB. UTF-8 XML only, no DTDs, 32 levels, 128 characters per local name and 1,024 per selected value. ZIP supports one unencrypted stored or deflated XML member, without extraction to disk. No nested archives, forensic reports or historical scans.
+
 ### 4.3 Where mail could be lost
 
 S3 is the durable queue and SNS only the bell. A **sweep** lists the bucket prefix at start and every 5 minutes and creates a row for each object without one. It skips `AMAZON_SES_SETUP_NOTIFICATION`, which SES writes when a rule is saved.
