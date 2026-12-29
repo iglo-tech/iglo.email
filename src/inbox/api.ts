@@ -450,12 +450,6 @@ export function createInboxApi(options: {
   };
   const send = createInboxSend({ ...options, renderer, stillOn });
   const instanceRouter = new Router();
-  const written: BodyRules = {
-    limit: MAX_WRITTEN,
-    free: SMALL_TEXT,
-    enter: (bytes) => options.texts.enter(bytes),
-    busy,
-  };
   const uploads: BodyRules = {
     limit: MAX_UPLOAD,
     free: 0,
@@ -733,57 +727,7 @@ export function createInboxApi(options: {
         stillOn();
         access();
       };
-      const { request } = context;
-      const patient = () => options.idle(request, 0);
-      const impatient = () => options.idle(request, IDLE_SECONDS);
-      const held: Array<Room> = [];
-      /**
-       * The client may be silent only as long as anywhere else, except while it waits for room: the
-       * rest of a large body can't arrive then. A limit set once all of it has arrived would count
-       * the work that follows, so the last word is `patient`.
-       */
-      const body = async (rules: BodyRules) => {
-        try {
-          return await receive(
-            request,
-            {
-              ...rules,
-              async enter(bytes) {
-                patient();
-                const room = await rules.enter(bytes);
-                impatient();
-                return room;
-              },
-            },
-            (room) => held.push(room),
-          );
-        } finally {
-          patient();
-        }
-      };
-      try {
-        const response = await handler({
-          request,
-          params: context.params,
-          query: context.url.searchParams,
-          instance: mounted,
-          recheck,
-          body,
-          async json() {
-            const bytes = await body(written);
-            const type = request.headers.get("content-type") ?? "";
-            const fields = record(
-              await bindJSON(new Response(bytes, { headers: { "content-type": type } })),
-            );
-            recheck();
-            return fields;
-          },
-        });
-        response.headers.set("Cache-Control", "no-store");
-        return response;
-      } finally {
-        held.forEach((room) => room.release());
-      }
+      return answerInbox(context, options, mounted, recheck, handler);
     };
     options.router.route(
       method,
@@ -804,4 +748,70 @@ export function createInboxApi(options: {
     return next();
   });
   return (request: Request, peer: string) => instanceRouter.handle(app, request, peer);
+}
+
+export async function answerInbox(
+  context: RequestContext,
+  options: { texts: TextGate; idle(request: Request, seconds: number): void },
+  mounted: boolean,
+  recheck: () => void,
+  handler: (call: Call) => Response | Promise<Response>,
+) {
+  const written: BodyRules = {
+    limit: MAX_WRITTEN,
+    free: SMALL_TEXT,
+    enter: (bytes) => options.texts.enter(bytes),
+    busy,
+  };
+  const { request } = context;
+  const patient = () => options.idle(request, 0);
+  const impatient = () => options.idle(request, IDLE_SECONDS);
+  const held: Array<Room> = [];
+  /**
+   * The client may be silent only as long as anywhere else, except while it waits for room: the
+   * rest of a large body can't arrive then. A limit set once all of it has arrived would count
+   * the work that follows, so the last word is `patient`.
+   */
+  const body = async (rules: BodyRules) => {
+    try {
+      return await receive(
+        request,
+        {
+          ...rules,
+          async enter(bytes) {
+            patient();
+            const room = await rules.enter(bytes);
+            impatient();
+            return room;
+          },
+        },
+        (room) => held.push(room),
+      );
+    } finally {
+      patient();
+    }
+  };
+  try {
+    const response = await handler({
+      request,
+      params: context.params,
+      query: context.url.searchParams,
+      instance: mounted,
+      recheck,
+      body,
+      async json() {
+        const bytes = await body(written);
+        const type = request.headers.get("content-type") ?? "";
+        const fields = record(
+          await bindJSON(new Response(bytes, { headers: { "content-type": type } })),
+        );
+        recheck();
+        return fields;
+      },
+    });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  } finally {
+    held.forEach((room) => room.release());
+  }
 }
