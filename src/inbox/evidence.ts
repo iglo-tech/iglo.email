@@ -170,6 +170,17 @@ function append(db: Database, uuid: string, facts: Evidence, replay: boolean, na
     insert.run(row.id, domain, address);
   }
   db.run("UPDATE inbox_message_state SET evidence=? WHERE message_id=?", [state, row.id]);
+  if (state === "conflicting" && row.evidence !== "conflicting") {
+    // A replay can disprove a source after its content has already been copied.
+    db.run(
+      `WITH RECURSIVE derived(id) AS (
+        SELECT id FROM inbox_messages WHERE source_message_id=?
+        UNION SELECT m.id FROM inbox_messages m JOIN derived d ON m.source_message_id=d.id
+      ) UPDATE inbox_message_state SET evidence='conflicting'
+      WHERE message_id IN (SELECT id FROM derived)`,
+      [row.id],
+    );
+  }
   db.run("UPDATE inbox_evidence_revision SET revision=revision+1");
 }
 
@@ -232,6 +243,9 @@ export function draftEvidence(db: Database, uuid: string, creating: boolean) {
   const from = row.valid && localAddress(row.from_address);
   const previous = readEvidence(db, uuid);
   let source = previous.sources.find((s) => s.origin === "native-source");
+  if (source && previous.state === "conflicting") {
+    source = { ...source, state: "conflicting" };
+  }
   if (creating && row.source_message_id !== null) {
     const parent = must(
       db

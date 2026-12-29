@@ -7,7 +7,7 @@ CREATE TRIGGER IF NOT EXISTS inbox_forget_state AFTER DELETE ON inbox_message_st
  UPDATE inbox_evidence_revision SET revision=revision+1;
 END;
 
-CREATE TRIGGER IF NOT EXISTS inbox_send_state AFTER UPDATE OF status,is_read ON inbox_messages
+CREATE TRIGGER IF NOT EXISTS inbox_send_state AFTER UPDATE OF status ON inbox_messages
 WHEN NEW.direction='outbound' AND NEW.identity_key IS NULL AND
  (NEW.status<>OLD.status OR (NEW.is_read=0 AND OLD.is_read=1)) BEGIN
  UPDATE inbox_message_state SET

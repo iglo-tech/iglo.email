@@ -1,5 +1,4 @@
 import { Readable } from "node:stream";
-
 import { sesAcceptance } from "@/inbox/ses";
 import type { DraftGuard, InboxStore, Settlement } from "@/inbox/store";
 import type { Address, Draft, DraftSend, Message } from "@/inbox/types";
@@ -191,12 +190,25 @@ export function createInboxSend(options: {
     if (recipients.length > MAX_RECIPIENTS) {
       throw new HttpError(400, `A message can have at most ${MAX_RECIPIENTS} recipients.`);
     }
-    for (const { address } of recipients) {
-      const reason = policy.skipReason(address);
-      if (reason) {
-        throw new HttpError(400, refusal(address, reason));
+    const allowed = () => {
+      for (const { address } of recipients) {
+        const reason = policy.skipReason(address);
+        if (reason) {
+          throw new HttpError(400, refusal(address, reason));
+        }
       }
-    }
+    };
+    allowed();
+    const guard = options.guard;
+    const handoff = guard && {
+      check() {
+        guard.check();
+        allowed();
+      },
+      changed() {
+        guard.changed();
+      },
+    };
     const mailbox = store.mailboxes().find((box) => box.uuid === draft.mailbox);
     const from = [mailbox, ...(mailbox?.aliases ?? [])].find((own) => own?.address === draft.from);
     if (!from) {
@@ -206,6 +218,9 @@ export function createInboxSend(options: {
     const message = await compose(draft, { name: from.display_name, address: from.address }, () => {
       off = true;
       stillOn();
+      if (handoff) {
+        allowed();
+      }
       off = false;
     });
     options.guard?.check();
@@ -227,14 +242,14 @@ export function createInboxSend(options: {
           message.messageId,
           lines(message.raw(), stillOn),
           from.display_name,
-          options.guard,
+          handoff,
         )
       ) {
         const stored = Readable.from(store.raw(uuid));
         try {
           let outcome: Settlement;
           try {
-            options.guard?.check();
+            handoff?.check();
             const dispatch = message.send(stored);
             outcome = await dispatch.result.then(settlement, (): Settlement => ({
               status: "unknown",
