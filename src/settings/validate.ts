@@ -16,7 +16,8 @@ import { validTopicArn } from "@/bounces/ses";
 import { parseProxy } from "@/server/client-address";
 import { HttpError } from "@/server/response";
 import { settingSides } from "@/settings/keys";
-import { normalizeValidationSettings } from "@/validation/settings";
+import { sanitizeEmail } from "@/subscribers/email";
+import { asciiAddress, normalizeValidationSettings } from "@/validation/settings";
 import type { SettingKey } from "@/settings/keys";
 import { normalizePreferenceFields, preferenceFieldShape } from "@/public/preference-fields";
 import {
@@ -117,6 +118,7 @@ const arrays = new Set([
   "security.trusted_urls",
   "security.trusted_proxies",
   "bounce.ses_topic_arns",
+  "inbox.owner_senders",
   "inbox.ses_topic_arns",
   "upload.extensions",
   "smtp",
@@ -142,6 +144,7 @@ const strings = new Set([
   "security.trusted_urls",
   "security.trusted_proxies",
   "bounce.ses_topic_arns",
+  "inbox.owner_senders",
   "inbox.ses_topic_arns",
   "upload.extensions",
 ]);
@@ -805,6 +808,15 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   if (!between("inbox.s3_keep_days", 0, Number.MAX_SAFE_INTEGER, true)) {
     return fail("Enter a whole number of days, zero or more, to keep delivered mail in S3.");
   }
+  const senders = new Set<string>();
+  for (const value of next["inbox.owner_senders"]) {
+    const address = typeof value === "string" && !/[\p{Cc}*]/u.test(value) && sanitizeEmail(value);
+    if (!address || !validFromAddress(address)) {
+      return fail("Enter complete Inbox sender addresses without display names or wildcards.");
+    }
+    senders.add(asciiAddress(address));
+  }
+  next["inbox.owner_senders"] = [...senders];
   const prefix = next["inbox.s3_prefix"];
   if ((next["inbox.enabled"] || prefix !== "") && !validPrefix(prefix)) {
     return fail(prefixHint);
