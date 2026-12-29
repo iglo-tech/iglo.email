@@ -106,8 +106,10 @@ test("project rollback and a crash at push enqueue replay safely across both com
     );
     db.close();
   });
+  await f.settled();
   f.clock.advance(3 * minute);
   await f.wait(() => f.live.instance.inboxes().every((p) => p.unread(0).unread === 1));
+  await f.settled();
   expect(f.s3.has("fanout")).toBe(true);
   f.s3.errors.set("DELETE inbound/fanout", "AccessDenied");
   await f.restart(() => {
@@ -115,6 +117,7 @@ test("project rollback and a crash at push enqueue replay safely across both com
     db.run("DROP TRIGGER interrupt_push");
     db.close();
   });
+  await f.settled();
   f.clock.advance(4 * minute);
   await f.wait(() => f.s3.calls.includes("DELETE inbound/fanout"));
   await f.wait(async () => (await f.live.logs()).includes("s3:DeleteObject"));

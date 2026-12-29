@@ -33,6 +33,7 @@ for (const interrupted of [false, true]) {
       const sink = await startSink();
       try {
         const f = await openLifecycle(clock, {
+          seedPrimary: false,
           before(root) {
             const instance = openDatabase(root, INSTANCE_DATABASE);
             runMigrations(instance, root, clock, instanceMigrations.slice(0, 6));

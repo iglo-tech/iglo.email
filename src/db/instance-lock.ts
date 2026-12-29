@@ -61,17 +61,21 @@ export function holdDataDirectory(
   /** The wait between attempts; a test replaces it to release a holder at a known moment. */
   pause: (milliseconds: number) => void = Bun.sleepSync,
 ): InstanceLock {
-  mkdirSync(resolve(dataDir), { recursive: true });
-  return writerLock(realpathSync(resolve(dataDir)), (directory) =>
-    holdOfflineDirectory(directory, pause),
+  const requested = resolve(dataDir);
+  mkdirSync(requested, { recursive: true });
+  const real = realpathSync(requested);
+  return writerLock(real, (directory) =>
+    holdOfflineDirectory(directory, pause, directory === real ? requested : directory),
   );
 }
 
 export function holdOfflineDirectory(
   dataDir: string,
   pause: (milliseconds: number) => void = Bun.sleepSync,
+  reported?: string,
 ): InstanceLock {
   const directory = resolve(dataDir);
+  const display = reported ?? directory;
   mkdirSync(directory, { recursive: true });
   const path = join(directory, LOCK);
   let emptied = false;
@@ -83,7 +87,7 @@ export function holdOfflineDirectory(
       const { code, message } = error as { code?: string; message: string };
       if (code === "SQLITE_BUSY") {
         if (busy++ === BUSY_RETRIES) {
-          throw new Error(`${directory} is in use by another iglo.email process: stop it first`, {
+          throw new Error(`${display} is in use by another iglo.email process: stop it first`, {
             cause: error,
           });
         }
