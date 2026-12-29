@@ -34,6 +34,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "scoped-reads-"));
   db = openDatabase(dir, "instance.db");
   clock = new TestClock();
+  runMigrations(db, dir, clock, instanceMigrations.slice(0, 7));
   runMigrations(db, dir, clock, instanceMigrations);
   store = new InboxStore(db, dir, clock);
   await store.prepare();
@@ -371,11 +372,11 @@ test("spam moved to trash remains isolated until restoring merges references wit
   const a = await receive("start", [alpha]);
   const change = writer(first.id);
   change.patch({ uuids: [a.thread], folder: "spam", starred: true }, guard(read));
-  change.patch({ uuids: [a.thread], folder: "trash" }, guard(read));
+  change.patch({ uuids: [a.thread], folder: "trash" }, guard(read), { view: "spam" });
   expect(read.contacts("start")).toEqual([]);
   const b = await receive("next", [beta], "<start@example.org>");
   expect(b.thread).not.toBe(a.thread);
-  change.patch({ uuids: [a.thread], folder: "inbox" }, guard(read));
+  change.patch({ uuids: [a.thread], folder: "inbox" }, guard(read), { view: "trash" });
   expect(owner.thread(b.thread)?.message_count).toBe(2);
   expect(other.thread(b.thread)?.is_starred).toBe(false);
   expect(read.thread(b.thread)?.is_starred).toBe(true);
@@ -558,4 +559,56 @@ test("access survives ordinary mail changes while stale lists cannot act on an e
   await receive("start", [beta]);
   expect(read.revision()).not.toBe(prior);
   expect(read.message(a.message)).toBeNull();
+});
+
+test("choosing a verified first sender advances the draft and page version without invalidating unrelated editors", async () => {
+  const { read, other } = projects();
+  const fields = { mailbox, from: beta, to: [], cc: [], bcc: [], subject: "draft", html: "" };
+  const authorized = { check() {}, changed() {} };
+  const source = await receive("unproved", []);
+  const draft = await store.createDraft(
+    { ...fields, from: "", reply_to_message: source.message },
+    undefined,
+    authorized,
+  );
+  const before = guard(read);
+  const selected = store.updateDraft(
+    draft.uuid,
+    { ...fields, revision: draft.revision },
+    authorized,
+  );
+  expect(selected.revision).not.toBe(draft.revision);
+  expect(read.revision()).toBe(before.revision);
+  expect(other.message(draft.uuid)).toBeNull();
+  expect(owner.message(draft.uuid)?.project).toBeNull();
+  expect(read.version()).not.toBe(before.version);
+  expect(() =>
+    store.updateDraft(draft.uuid, { ...fields, revision: draft.revision }, authorized),
+  ).toThrow();
+  store.updateDraft(
+    draft.uuid,
+    { ...fields, from: "sales@alpha.test", revision: selected.revision },
+    authorized,
+  );
+  expect(read.revision()).not.toBe(before.revision);
+  expect(read.message(draft.uuid)).toBeNull();
+});
+
+test("default thread actions use the inbox list selection and never include archive or trash siblings", async () => {
+  const { read, first } = projects();
+  const a = await receive("start", [alpha]);
+  const b = await receive("archived", [alpha], "<start@example.org>", { folder: "archive" });
+  const change = writer(first.id);
+  const action = { uuids: [a.thread], folder: "trash" } as const;
+  const page = read.threads();
+  expect(page.threads[0]?.message_count).toBe(1);
+  expect(change.patch(action, page).messages).toEqual([a.message]);
+  expect(read.message(b.message)?.folder).toBe("archive");
+  change.patch(action, guard(read), { view: "archive" });
+  expect(
+    await change.deleteThreads([a.thread], guard(read)).catch((error: unknown) => error),
+  ).toMatchObject({ status: 404 });
+  expect(read.thread(a.thread)?.message_count).toBe(2);
+  await change.deleteThreads([a.thread], guard(read), { view: "trash" });
+  expect(read.thread(a.thread)).toBeNull();
 });

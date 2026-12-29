@@ -56,15 +56,14 @@ export class ScopedInboxWrites {
     if (reads.revision() !== guard.revision || (!messages && reads.version() !== guard.version)) {
       throw new HttpError(409, "Reload the conversation");
     }
-    const { sql, values } = selection(visibleMessages(db, this.scope), query, uuids);
+    const { sql, values } = selection(visibleMessages(db, this.scope), query, { uuids, messages });
     const rows = db
       .query<Target & { requested: string }, Array<SQLQueryBindings>>(`${sql}
       SELECT s.id,s.thread_id,m.uuid,s.project_id,s.folder,s.status,s.spam_trash,t.uuid requested
       FROM selected s JOIN inbox_messages m ON m.id=s.id
       JOIN inbox_threads t ON coalesce(t.merged_into,t.id)=s.thread_id
-      WHERE t.uuid IN (SELECT value FROM json_each(?))
-        AND (? IS NULL OR m.uuid IN (SELECT value FROM json_each(?)))`)
-      .all(...values, JSON.stringify(uuids), messages ? 1 : null, JSON.stringify(messages ?? []));
+      WHERE t.uuid IN (SELECT value FROM json_each(?))`)
+      .all(...values, JSON.stringify(uuids));
     if (new Set(rows.map((r) => r.requested)).size !== new Set(uuids).size) {
       throw new HttpError(404);
     }

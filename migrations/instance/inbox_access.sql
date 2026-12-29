@@ -11,7 +11,11 @@ CREATE TRIGGER IF NOT EXISTS inbox_identity_changed AFTER UPDATE ON inbox_addres
  UPDATE inbox_access_revision SET revision=revision+1;
 END;
 CREATE TRIGGER IF NOT EXISTS inbox_draft_sender_changed AFTER UPDATE OF from_address ON inbox_messages
-WHEN OLD.status='draft' AND OLD.from_address!=NEW.from_address BEGIN
+WHEN OLD.status='draft' AND OLD.from_address!=NEW.from_address AND NOT (
+ OLD.from_address='' AND NEW.from_address!='' AND
+ EXISTS(SELECT 1 FROM inbox_message_state WHERE message_id=OLD.id AND evidence='unknown') AND
+ EXISTS(SELECT 1 FROM inbox_addresses WHERE mailbox_id=NEW.mailbox_id AND address=NEW.from_address)
+) BEGIN
  UPDATE inbox_access_revision SET revision=revision+1;
 END;
 CREATE TRIGGER IF NOT EXISTS inbox_evidence_withdrawn AFTER UPDATE OF evidence ON inbox_message_state
