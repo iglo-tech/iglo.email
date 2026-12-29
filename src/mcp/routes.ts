@@ -5,6 +5,7 @@ import type { Router } from "@/server/router";
 import { cookie } from "@/users/auth";
 import type { Authentication } from "@/users/auth";
 import { GENERATED } from "@/mcp/generated";
+import { SHARED_INBOX_EXCLUSIONS } from "@/mcp/coverage";
 import { TOOLS, executeTool } from "@/mcp/tools";
 import { version } from "@/../package.json";
 
@@ -64,12 +65,18 @@ export interface McpDeps {
    * D188: whether the instance's sources module is on. Off, the source routes' tools are
    * not listed and a call of one is an unknown tool, as if absent. Omitted, the module is on.
    */
+  sharedInbox?: boolean;
   sourcesEnabled?: () => boolean;
 }
 
 /** The operations of the source routes (D188), whose tools exist only while the module is on. */
 const SOURCE_OPERATIONS = new Set(["testSourceSettings", "getSourceRetries"]);
 /** Their tools' names. */
+const sharedExclusions = new Set(
+  GENERATED.filter(({ operation }) => Object.hasOwn(SHARED_INBOX_EXCLUSIONS, operation.id)).map(
+    ({ name }) => name,
+  ),
+);
 const SOURCE_TOOLS: ReadonlySet<string> = new Set(
   GENERATED.filter((entry) => SOURCE_OPERATIONS.has(entry.operation.id)).map((entry) => entry.name),
 );
@@ -80,8 +87,10 @@ function isRpcObject(value: unknown): value is Record<string, unknown> {
 }
 
 export function registerMcpRoutes(router: Router, deps: McpDeps): void {
-  /** Whether a tool is offered now: a source tool only while the sources module is on (D188). */
-  const present = (name: string) => !SOURCE_TOOLS.has(name) || (deps.sourcesEnabled?.() ?? true);
+  // Shared production has no trusted account proof provider. Owner jobs are never project jobs.
+  const present = (name: string) =>
+    !(deps.sharedInbox && sharedExclusions.has(name)) &&
+    (!SOURCE_TOOLS.has(name) || (deps.sourcesEnabled?.() ?? true));
   // GET /api/mcp answers 405 Method Not Allowed for Streamable HTTP servers without a stream. The
   // body is the API's JSON error, as the OpenAPI document declares for every 405.
   router.route("GET", "/api/mcp", () =>
