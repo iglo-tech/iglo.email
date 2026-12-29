@@ -29,6 +29,7 @@ import { instanceMailGeneration, checkInstanceInbox } from "@/inbox/store";
 import { domainSnapshot } from "@/projects/domains";
 import { sendingHeld } from "@/settings/hold";
 import { createDomainManagement } from "@/inbox/domain-management";
+import { createInstanceSender } from "@/inbox/instance-sender";
 import { createInstanceFeedback } from "@/inbox/ses";
 import {
   createInstanceInbox,
@@ -976,6 +977,14 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         ...intakeOptions,
         budgets: resources,
         verifiedGeneration: generation,
+        instanceSender: createInstanceSender({
+          db,
+          settings: instanceSettings.reader,
+          dispatcher: must(dispatcher, "dispatcher"),
+          validation: must(validation, "validation"),
+          ses: sesAccount,
+          rootUrl: config.rootUrl,
+        }),
         projects: () => entries.map((e) => e.record),
         counted: (slug, work) => {
           const entry = entries.find((e) => e.record.slug === slug);
@@ -1125,7 +1134,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const claimed = hosts.get(hostname);
       const url = new URL(request.url);
       const { pathname } = url;
-      if (needsInbox(pathname) && !inboxOn(instanceSettings)) {
+      if (
+        needsInbox(pathname) &&
+        (!inboxOn(instanceSettings) || (mail && !claimed && hostname !== instanceHost))
+      ) {
         const response = errorResponse(inboxOff(), request.method);
         response.headers.set("X-Content-Type-Options", "nosniff");
         return Promise.resolve(response);
@@ -1397,7 +1409,7 @@ export async function createInstanceMail(
     options;
   const inbox = await createInstanceInbox({
     ...options,
-    addressesChanged: () => intake.addressesChanged(),
+    addressesChanged: (): void => intake.addressesChanged(),
   });
   const shared = { app, auth, settings };
   const intake = createIntake({
