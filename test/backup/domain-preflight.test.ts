@@ -69,6 +69,12 @@ async function fixture() {
         "upgraded",
         "unmatched",
         "different",
+        "partial",
+        "discarded",
+        "unknown",
+        "review",
+        "scan",
+        "pending",
         "import",
         "sent",
       ]) {
@@ -112,16 +118,31 @@ async function fixture() {
                 : [primary];
         const at = clock.now().toISOString();
         const route = {
-          remaining: [],
-          envelope: kind === "unmatched" ? [alias] : served,
+          remaining: kind === "partial" ? [alias] : [],
+          review: kind === "review" ? [primary] : [],
+          unknownReceipt: kind === "unknown",
+          scanPending: kind === "scan",
+          envelope:
+            kind === "unmatched" ? [alias] : kind === "partial" ? [...served, alias] : served,
           sweptAt: kind === "sweep" || kind === "upgraded" ? at : null,
           hash: Bun.SHA256.hash(kind === "different" ? "different" : raw, "hex"),
           copies: [{ project: slug, mailbox, message: result.message, served }],
         };
         db.run(
-          `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,source,state,next_attempt_at,received_at,created_at,updated_at)
-          VALUES(?,'private',?,?,?,'kept',?,?,?,?)`,
-          [kind, kind, JSON.stringify(route), kind === "sweep" ? "sweep" : "sns", at, at, at, at],
+          `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,source,state,discarded,next_attempt_at,received_at,created_at,updated_at)
+          VALUES(?,'private',?,?,?,?,?,?,?, ?,?)`,
+          [
+            kind,
+            kind,
+            JSON.stringify(route),
+            kind === "sweep" ? "sweep" : "sns",
+            kind === "pending" ? "pending" : kind === "discarded" ? "delivered" : "kept",
+            kind === "discarded" ? 1 : 0,
+            at,
+            at,
+            at,
+            at,
+          ],
         );
         if (kind === "signed") {
           await store.createDraft({
@@ -185,19 +206,19 @@ test("offline inventory separates signed matches, compose identities and unresol
     projects: [
       {
         slug: "main",
-        messages: 10,
-        attachments: 8,
+        messages: 16,
+        attachments: 14,
         starred: 1,
         crossDomainThreads: 2,
         intake: {
-          linkedCopies: 7,
+          linkedCopies: 13,
           duplicateCopies: 1,
           tombstonedCopies: 1,
           missingCopies: 0,
           sourceMismatches: 1,
-          signedRecipients: 10,
-          signedReceipts: 5,
-          distinctOriginals: 6,
+          signedRecipients: 16,
+          signedReceipts: 11,
+          distinctOriginals: 12,
           sweepCopies: 1,
           upgradedCopies: 1,
         },
@@ -209,13 +230,13 @@ test("offline inventory separates signed matches, compose identities and unresol
             sent: 1,
             received: 1,
             attachments: 1,
-            signedMatches: 3,
+            signedMatches: 9,
           },
           { domain: "xn--bcher-kva.test", aliases: 1, draft: 1, signedMatches: 1 },
         ],
         unresolved: {
-          messages: 7,
-          attachments: 7,
+          messages: 13,
+          attachments: 13,
           sent: 1,
           reasons: {
             noRetainedCopy: 1,
@@ -223,6 +244,7 @@ test("offline inventory separates signed matches, compose identities and unresol
             multipleSignedDomains: 1,
             sweep: 1,
             snsAfterSweep: 1,
+            incompleteReceipt: 6,
             unmatchedCopy: 1,
             sourceMismatch: 1,
           },
@@ -265,6 +287,17 @@ test("rejects live, partial, missing, WAL and incompatible inputs without change
   }
   expect(run(out).code).toBe(0);
   const file = join(projectDirectory(out, "other"), PROJECT_DATABASE);
+  const wildcard = new Database(file);
+  wildcard.run(
+    "UPDATE inbox_addresses SET address='a@*.example.org' WHERE address='second@local.test'",
+  );
+  wildcard.close();
+  reject(out);
+  const restored = new Database(file);
+  restored.run(
+    "UPDATE inbox_addresses SET address='second@local.test' WHERE address='a@*.example.org'",
+  );
+  restored.close();
   writeFileSync(file + "-wal", "private");
   reject(out);
   rmSync(file + "-wal");

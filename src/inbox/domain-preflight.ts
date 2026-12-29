@@ -6,7 +6,7 @@ import type { Folder, MessageStatus } from "@/inbox/types";
 import { intakeEvidence } from "@/intake/domain-evidence";
 import type { CopyEvidence } from "@/inbox/domain-copies";
 import { linkCopies } from "@/inbox/domain-copies";
-import { normalizeDomain } from "@/validation/settings";
+import { exactDomain, addressDomain } from "@/inbox/domain-name";
 import { must } from "@/invariant";
 
 function totals() {
@@ -47,17 +47,9 @@ interface Message {
   same_box: bigint;
 }
 
-function localDomain(address: string) {
-  const parts = address.split("@");
-  if (parts.length !== 2 || !parts[0]) {
-    throw new Error("Invalid local identity");
-  }
-  return must(normalizeDomain(parts[1] ?? ""), "local domain");
-}
-
 function attribution(row: Message, evidence: CopyEvidence | undefined) {
   if (row.sender !== null) {
-    return { domain: localDomain(row.sender) } as const;
+    return { domain: addressDomain(row.sender) } as const;
   }
   if (row.direction === "outbound") {
     return { reason: "importedSent" } as const;
@@ -76,6 +68,9 @@ function attribution(row: Message, evidence: CopyEvidence | undefined) {
   }
   if (evidence.sweep) {
     return { reason: "sweep" } as const;
+  }
+  if (evidence.incomplete) {
+    return { reason: "incompleteReceipt" } as const;
   }
   if (evidence.unmatched || !evidence.signed.size) {
     return { reason: "unmatchedCopy" } as const;
@@ -109,15 +104,15 @@ function inventory(db: Database, slug: string, intake: ReturnType<typeof intakeE
     if (box.primary_count !== 1n || !box.valid) {
       throw new Error("Incomplete mailbox");
     }
-    counts(localDomain(box.address)).mailboxes++;
+    counts(addressDomain(box.address)).mailboxes++;
     if (box.catch_all_domain !== null) {
-      counts(must(normalizeDomain(box.catch_all_domain), "catch-all")).catchAll++;
+      counts(exactDomain(box.catch_all_domain)).catchAll++;
     }
   }
   for (const alias of db
     .query<{ address: string }, []>("SELECT address FROM inbox_addresses WHERE is_alias=1")
     .iterate()) {
-    counts(localDomain(alias.address)).aliases++;
+    counts(addressDomain(alias.address)).aliases++;
   }
   const imports = must(
     db
@@ -136,6 +131,7 @@ function inventory(db: Database, slug: string, intake: ReturnType<typeof intakeE
       multipleSignedDomains: 0,
       snsAfterSweep: 0,
       sweep: 0,
+      incompleteReceipt: 0,
       unmatchedCopy: 0,
       sourceMismatch: 0,
     },

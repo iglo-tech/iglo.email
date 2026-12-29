@@ -574,7 +574,7 @@ ownership, chooses a default project, grants access or decides that a migration 
 
 - Each project lists current mailbox addresses, aliases and catch-all registrations as counts per
   domain. It also includes historical domains evidenced by messages. HTTP hosts and the primary
-  project have no role.
+  project have no role. Only exact host names qualify. Rule prefixes such as `*.` fail the check.
 - A native outbound row has the generated dedupe key `sent:<its own UUID>`. Its stored compose
   identity was checked against that mailbox when saved. This covers drafts and every send state,
   even after an alias was removed. Imported Sent mail lacks that key. Its From is untrusted.
@@ -593,14 +593,16 @@ ownership, chooses a default project, grants access or decides that a migration 
   per message per distinct matched domain, including ambiguous matches and late SNS notices.
   This measure overlaps unresolved mail. A received message counts toward a domain's message
   totals only with one matched domain, all served addresses matched, no sweep history and no
-  failed copy repair on those exact links. No RFC Message-ID join, visible recipients, inbound
+  failed copy repair on those exact links. The receipt must be delivered or kept, with known
+  arrival, no discard, no remaining recipients or review and no pending scan. No RFC Message-ID join, visible recipients, inbound
   sender, body, mailbox fallback or `delivered_to` supplies evidence.
 - `unresolved.reasons` partitions unresolved messages in priority order. `importedSent` covers
   non-native outbound mail. `noRetainedCopy` includes inbound imports and expired or cleared intake.
   The store has no durable inbound import marker. `sourceMismatch` means no byte-exact link.
   `multipleSignedDomains` preserves ambiguity even
   within one mailbox. `snsAfterSweep` means the notice replaced a sweep envelope. `sweep` includes
-  sweep-only delivery. `unmatchedCopy` covers missing or unmatched served addresses and failed
+  sweep-only delivery. `incompleteReceipt` covers unfinished, discarded or uncertain routing.
+  `unmatchedCopy` covers missing or unmatched served addresses and failed
   repairs.
   Project `imports` counts retained jobs and sums their reported imports, independent of surviving mail.
 - Status, unread and attachment counts and attachment bytes follow each message. Thread counts,
