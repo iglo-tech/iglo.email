@@ -246,7 +246,7 @@ function limitOf(query: URLSearchParams) {
   }
   return value === null ? undefined : Number(value);
 }
-function emlQuery(query: URLSearchParams) {
+export function emlQuery(query: URLSearchParams) {
   const allowed = new Set(["mailbox", "direction", "folder", "read", "starred", "received_at"]);
   for (const key of query.keys()) {
     if (!allowed.delete(key)) {

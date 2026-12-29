@@ -1,3 +1,4 @@
+import { scopedImportRoutes } from "@/inbox/instance-import-api";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -382,4 +383,67 @@ test("project cannot cancel a foreign job and reassignment during download block
   } finally {
     server.close();
   }
+});
+
+test("scoped routes require a fresh revision before and after upload and reject caller attribution", async () => {
+  const routes = scopedImportRoutes(imports);
+  const eml = routes.find((route) => route.path === "/import/eml")!;
+  const imap = routes.find((route) => route.path === "/import/imap")!;
+  const query = new URLSearchParams({
+    mailbox,
+    direction: "inbound",
+    folder: "archive",
+    read: "true",
+    starred: "false",
+    received_at: "2025-02-01T10:00:00Z",
+  });
+  let revision = "fresh",
+    uploads = 0;
+  const call = {
+    request: new Request("http://fixture.test/import/eml", {
+      method: "POST",
+      headers: { "Content-Type": "message/rfc822" },
+    }),
+    scope: { kind: "owner" } as const,
+    params: {},
+    query,
+    revision,
+    reads: { revision: () => revision },
+    revalidate: noop,
+    json: async () => new Map([["project_id", a]]),
+    body: async () => {
+      uploads++;
+      return new Uint8Array(raw("selected-route"));
+    },
+  };
+  expect(await failure(eml.handler(call))).toContain("Reload");
+  query.set("revision", revision);
+  query.set("domain", "visible.test");
+  expect(await failure(eml.handler(call))).toContain("import parameters");
+  expect(uploads).toBe(0);
+  query.delete("domain");
+  expect(
+    await failure(imap.handler({ ...call, query: new URLSearchParams({ revision }) })),
+  ).toContain("Invalid IMAP");
+  expect(
+    await failure(
+      eml.handler({
+        ...call,
+        body: async () => {
+          revision = "changed";
+          return call.body();
+        },
+      }),
+    ),
+  ).toContain("Reload");
+  expect(messages()).toEqual([]);
+  const response = await eml.handler({
+    ...call,
+    revision,
+    query: new URLSearchParams({ ...Object.fromEntries(query), revision }),
+  });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-Inbox-Revision")).toBe(revision);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  expect(messages()).toMatchObject([{ folder: "archive", project_id: null }]);
 });
