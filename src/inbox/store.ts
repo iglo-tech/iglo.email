@@ -1267,6 +1267,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           throw error;
         });
         files.push(await copied);
+        guard?.check();
       }
       this.checkActive();
       let created = false;
@@ -1277,6 +1278,15 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         }
         if (source) {
           const current = this.living(source);
+          if (guard && current.status === "draft" && input.forward_message) {
+            const latest = this.parts(current.id).filter((a) => a.disposition !== "embedded");
+            if (
+              latest.length !== parts.length ||
+              parts.some((a, i) => a.uuid !== latest[i]?.uuid)
+            ) {
+              throw new HttpError(409, "The forwarded files changed");
+            }
+          }
           if (resend && current.resend_draft_id) {
             return this.existingResend(current.resend_draft_id);
           }

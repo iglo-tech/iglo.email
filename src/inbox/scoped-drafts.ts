@@ -98,6 +98,23 @@ function request(options: Options, call: Call) {
     }
     return local;
   }
+  function composition(fields: ReadonlyMap<string, unknown>) {
+    for (const key of [
+      "project",
+      "project_id",
+      "domain",
+      "evidence",
+      "matches",
+      "delivered_to",
+      "source_message_id",
+      "source_kind",
+    ]) {
+      if (fields.has(key)) {
+        throw new HttpError(400, "Inbox attribution is determined by the server");
+      }
+    }
+    return draftFields(fields, options.renderer);
+  }
   function draftResult(draft: Draft) {
     guard.check();
     visible(draft.uuid);
@@ -181,12 +198,13 @@ function request(options: Options, call: Call) {
       if (resolveDomain(db, from.domain)?.id !== mapped?.id) {
         throw new HttpError(409);
       }
-      selected.revalidate();
-      for (const recipient of [...draft.to, ...draft.cc, ...draft.bcc]) {
-        if (selected.policy.skipReason(recipient.address.trim())) {
-          throw new HttpError(400, "A recipient is no longer allowed");
+      if (!mapped) {
+        const current = transport();
+        if (current.sender !== selected.sender || current.policy !== selected.policy) {
+          throw new HttpError(409, "The instance sender changed");
         }
       }
+      selected.revalidate();
     };
     const sender = createInboxSend({
       ...options,
@@ -202,11 +220,11 @@ function request(options: Options, call: Call) {
     }
     return ok(result);
   }
-  return { guard, visible, identity, draftResult, fileGuard, send };
+  return { guard, visible, identity, composition, draftResult, fileGuard, send };
 }
 
 export function scopedDraftRoutes(options: Options) {
-  const { store, renderer } = options;
+  const { store } = options;
   const uploads = uploadRules(options.attachments);
   function route(
     method: "POST" | "PUT" | "DELETE",
@@ -243,7 +261,10 @@ export function scopedDraftRoutes(options: Options) {
       const fields = await call.json();
       ctx.guard.check();
       const origin = draftOrigin(fields);
-      if (origin.uuid && store.draftSource({ reply_to_message: origin.uuid })) {
+      if (
+        origin.uuid &&
+        options.db.query("SELECT 1 FROM inbox_messages WHERE uuid=?").get(origin.uuid)
+      ) {
         ctx.visible(origin.uuid);
       }
       const parent = origin.reply_to_message ?? origin.forward_message;
@@ -251,17 +272,28 @@ export function scopedDraftRoutes(options: Options) {
         ctx.visible(parent);
       }
       const source = store.draftSource(origin);
-      const draft = { ...(await draftFields(fields, renderer)), ...origin };
-      ctx.guard.check();
+      const checkSource = () => {
+        ctx.guard.check();
+        if (parent) {
+          ctx.visible(parent);
+        }
+        if (source?.status === "draft" && store.draftSource(origin)?.revision !== source.revision) {
+          throw new HttpError(409, "The source draft changed");
+        }
+      };
+      const draft = { ...(await ctx.composition(fields)), ...origin };
+      checkSource();
       ctx.identity(draft);
-      if (parent) {
-        ctx.visible(parent);
-      }
-      return ctx.draftResult(await store.createDraft(draft, source, ctx.guard));
+      return ctx.draftResult(
+        await store.createDraft(draft, source, {
+          check: checkSource,
+          changed: () => ctx.guard.changed(),
+        }),
+      );
     }),
     route("PUT", "/drafts/:uuid", async (call, ctx, uuid) => {
       const fields = await call.json();
-      const draft = await draftFields(fields, renderer);
+      const draft = await ctx.composition(fields);
       ctx.guard.check();
       ctx.visible(uuid);
       ctx.identity(draft);
