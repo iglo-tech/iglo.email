@@ -193,8 +193,8 @@ type RequestBody =
   | MailboxInput
   | PushSubscriptionInput
   | SignOutInput
-  | ThreadsDelete
-  | ThreadsPatch;
+  | (ThreadsDelete & { messages?: ReadonlyArray<string> | undefined })
+  | (ThreadsPatch & { messages?: ReadonlyArray<string> | undefined });
 
 function requestHeaders(method: string, hasBody: boolean): Headers {
   const headers = new Headers();

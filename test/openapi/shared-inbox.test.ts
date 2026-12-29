@@ -137,6 +137,7 @@ test("the published project contract follows the activated Inbox, including a pr
       await checked("GET", "messages/" + saved.uuid);
       await checked("GET", "unread");
       await checked("GET", "import/jobs");
+      await ask("GET", "inbox/import/jobs?revision=stale", undefined, 409);
       await ask("GET", "inbox/scope?revision=stale", undefined, 409);
       await ask(
         "PATCH",

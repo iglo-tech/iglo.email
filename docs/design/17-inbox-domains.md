@@ -1,6 +1,6 @@
 # Inbox access by local domain
 
-**Proposal only. Activation is blocked until the offline migration and every consumer pass the checks below.** A staged registry alone must never change access or enable mapping writes on a running legacy store. [Inbox](16-inbox.md) describes the existing system. Keep its delivery, rendering, resource limits and recovery contracts except where this proposal changes scope.
+**Status: implemented; activation per installation requires the offline migration CLI (`docs/inbox-migration.md`).** A staged registry alone never changes access or enables mapping writes on a running legacy store. [Inbox](16-inbox.md) describes the existing system. Keep its delivery, rendering, resource limits and recovery contracts except where this design changes scope.
 
 ## One store, one mapping
 

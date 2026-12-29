@@ -2354,15 +2354,13 @@ export function sharedOperations(): Array<Operation> {
       query,
       errors: [...new Set([...(op.errors ?? []), 400, 404, 409, ...(write ? [503] : [])])],
     };
-    if (write || !op.route.includes("/import/")) {
-      query.push({
-        name: "revision",
-        required: write,
-        schema: string,
-        description:
-          "Opaque access revision from GET /api/inbox/scope or X-Inbox-Revision. Reload on 409. Separate from the draft revision in JSON.",
-      });
-    }
+    query.push({
+      name: "revision",
+      required: write,
+      schema: string,
+      description:
+        "Opaque access revision from GET /api/inbox/scope or X-Inbox-Revision. Reload on 409. Separate from the draft revision in JSON.",
+    });
     if (op.route.includes("/threads")) {
       query.push(...filters);
       if (op.id === "getInboxThreads") {
@@ -2380,7 +2378,17 @@ export function sharedOperations(): Array<Operation> {
         const result = { changed: integer, revision: string, version: string };
         if (op.id === "updateInboxThreads") {
           next.summary = "Mark, star or move selected messages atomically.";
-          next.data = object({ ...result, messages: array(string) });
+          next.data = object({
+            ...result,
+            messages: array(string),
+            previous: array(
+              object({
+                uuid: string,
+                thread_uuid: string,
+                folder: { enum: ["inbox", "archive", "spam", "trash"] },
+              }),
+            ),
+          });
         } else {
           next.body = object({ uuids: inboxUuids, messages: { ...array(string), minItems: 1 } }, [
             "messages",

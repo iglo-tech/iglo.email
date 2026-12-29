@@ -37,9 +37,12 @@ export function scopedImportRoutes(importer: Importer) {
             throw new HttpError(409, "Reload the Inbox");
           }
         };
+        check();
+        const revisions = query.getAll("revision");
         if (
-          method !== "GET" &&
-          (query.getAll("revision").length !== 1 || query.get("revision") !== revision)
+          method === "GET"
+            ? revisions.length > 1 || (revisions.length === 1 && revisions[0] !== revision)
+            : revisions.length !== 1 || revisions[0] !== revision
         ) {
           throw new HttpError(409, "Reload the Inbox");
         }
@@ -47,7 +50,6 @@ export function scopedImportRoutes(importer: Importer) {
         if (path !== "/import/eml" && query.size) {
           throw new HttpError(400, "Invalid import parameters");
         }
-        check();
         const data = await handle(call, importer.forGrant({ scope, revalidate: check }), query);
         check();
         const response = ok(data);
@@ -81,6 +83,7 @@ export function scopedImportRoutes(importer: Importer) {
         throw new HttpError(400, "Invalid import checkpoint");
       }
       const input = emlQuery(query);
+      access.checkAuthority();
       const raw = await call.body(access.emlBody);
       if (dryRun === "true") {
         let checkpoint = "";

@@ -153,11 +153,11 @@ test("each delivery carries exactly its signed destinations and original digest,
     expect(deliveries[2]!.message).toBe(first);
     expect(readEvidence(box.db, first)).toEqual({
       state: "conflicting",
-      sources: [deliveries[0]!.evidence, deliveries[2]!.evidence],
+      sources: [deliveries[0]!.evidence!, deliveries[2]!.evidence!],
     });
     expect(readEvidence(box.db, deliveries[1]!.message)).toEqual({
       state: "complete",
-      sources: [deliveries[1]!.evidence],
+      sources: [deliveries[1]!.evidence!],
     });
     store.queueRepair();
     loops.wake();
@@ -243,7 +243,7 @@ test("parsed duplicates keep distinct digests and cannot repair or resurrect the
     expect(messages).toHaveLength(1);
     expect(readEvidence(box.db, messages[0]!.uuid)).toEqual({
       state: "complete",
-      sources: [deliveries[0]!.evidence],
+      sources: [deliveries[0]!.evidence!],
     });
     expect(await new Response(box.raw(messages[0]!.uuid)).text()).toBe(raw);
     box.patch({ uuids: [thread], folder: "trash" });
@@ -314,7 +314,7 @@ test("the entire signed copy follows both domain assignments and survives repair
     await f.wait(() => store.repairProgress().waiting === 0);
     expect(readEvidence(box.db, uuid)).toEqual({
       state: "complete",
-      sources: [deliveries[0]!.evidence],
+      sources: [deliveries[0]!.evidence!],
     });
     expect(messageProjectId(box.db, uuid)).toBe(a);
     updateDomains(box.db, together.revision, [{ domain: "example.org", project_id: b }]);

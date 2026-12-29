@@ -139,6 +139,9 @@ for (const width of [1344, PHONE.width]) {
       ).toEqual(["/threads"]);
       expect(requests.some((item) => item.path.startsWith("/projects/"))).toBe(false);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      if (process.env.E2E_SHOTS) {
+        await page.screenshot({ path: process.env.E2E_SHOTS + "/domains-list-" + width + ".png" });
+      }
     },
   );
 }

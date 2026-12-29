@@ -36,10 +36,14 @@ export interface GenerationPlan {
   mappings: ReadonlyArray<{ domain: string; project: string | null }>;
   previousBinarySha256: string;
 }
-interface Disclosure {
+export interface Disclosure {
   byProject: ReadonlyArray<number>;
   ownerOnly: number;
 }
+export type GenerationResult =
+  | (Binding & { phase: "dryRun" })
+  | (Binding & { phase: "prepared"; stagedSha256: string; disclosure: Disclosure })
+  | (Binding & { phase: Phase; stagedSha256: string | undefined });
 
 // In plan order so the public report never prints project slugs. The owner relation
 // attributes a message only if every proven domain maps to the same project.
@@ -313,7 +317,9 @@ function locked<T>(path: string, work: () => T) {
   }
 }
 
-export function migrateGeneration<P extends GenerationPlan>(options: GenerationOptions<P>) {
+export function migrateGeneration<P extends GenerationPlan>(
+  options: GenerationOptions<P>,
+): GenerationResult {
   const { approval, plan, steps, clock } = options;
   const paths = locations(checkedDirectory(options.original));
   const { root, control, stage } = paths;
@@ -328,7 +334,7 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
     checkSpace(root, backup, plan);
     return { ...inputs, phase: "dryRun" as const };
   }
-  return locked(root, () => {
+  return locked(root, (): GenerationResult => {
     const initial = !lstatSync(control, { throwIfNoEntry: false })
       ? inspect(root, backup, options)
       : undefined;
@@ -343,7 +349,7 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
       }
       checkSpace(root, backup, plan);
     }
-    return withControl(paths, holdOfflineDirectory, initial !== undefined, () => {
+    return withControl(paths, holdOfflineDirectory, initial !== undefined, (): GenerationResult => {
       let current = loadJournal(paths);
       if (current) {
         requireBinding(current, approval);
@@ -500,7 +506,7 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
           if ("prepare" in approval && approval.prepare === true) {
             return {
               ...inputs,
-              phase: j.phase,
+              phase: "prepared" as const,
               stagedSha256: j.stagedSha256,
               disclosure: disclosure(stage, plan),
             };

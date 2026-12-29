@@ -38,7 +38,7 @@ try {
       Math.round(copied - start),
       Math.round(verified - copied),
       result[0]?.inspection.mailFiles,
-      readdirSync(output, { recursive: true }).reduce((n, f) => {
+      readdirSync(output, { recursive: true, encoding: "utf-8" }).reduce((n, f) => {
         const s = statSync(join(output, f));
         return n + (s.isFile() ? s.size : 0);
       }, 0),

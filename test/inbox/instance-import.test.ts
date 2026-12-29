@@ -5,7 +5,7 @@ import { readJson } from "@/test/read-body";
 import { scopedImportRoutes } from "@/inbox/instance-import-api";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createErrorLogger } from "@/app";
@@ -512,7 +512,19 @@ test("owner HTTP preflight keeps the original private, checks the selected sourc
     const response = await send(owner, dry);
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    return (await readJson<{ data: { checkpoint: string } }>(response)).data;
+    return (
+      await readJson<{
+        data: {
+          messages: number;
+          bytes: number;
+          owner_only: number;
+          proven: number;
+          replays: number;
+          deleted: number;
+          checkpoint: string;
+        };
+      }>(response)
+    ).data;
   };
   const initial = await preflight();
   expect(initial).toEqual({
@@ -553,4 +565,159 @@ test("owner HTTP preflight keeps the original private, checks the selected sourc
   const retry = await send(owner, apply, current.checkpoint);
   expect(await readJson(retry)).toMatchObject({ data: { duplicate: true } });
   expect(messages().map((m) => m.project_id)).toEqual([b]);
+});
+
+test("GET job routes compare revision when supplied and start routes check project authority before busy", async () => {
+  const routes = scopedImportRoutes(imports);
+  const jobsRoute = routes.find((route) => route.path === "/import/jobs")!;
+  const detailRoute = routes.find(
+    (route) => route.method === "GET" && route.path === "/import/jobs/:uuid",
+  )!;
+  const imapRoute = routes.find((route) => route.path === "/import/imap")!;
+  const server = await imapServer(dir, {
+    INBOX: {
+      flag: String.raw`\Inbox`,
+      count: 1,
+      message: mail,
+    },
+  });
+  const accountInput = {
+    host: "127.0.0.1",
+    port: server.port,
+    username: "fixture",
+    password: "fixture-secret",
+    mailbox,
+  };
+  try {
+    const owner = view();
+    const job = owner.start(accountInput);
+    expect(owner.get(job.uuid).status).toBe("running");
+    const baseCall = {
+      request: new Request("http://fixture.test/import/jobs"),
+      scope: { kind: "owner" } as const,
+      params: { uuid: job.uuid },
+      revision: "rev-1",
+      reads: { revision: () => "rev-1" },
+      revalidate: noop,
+      json: async () => new Map(Object.entries(accountInput)),
+      body: async () => new Uint8Array(raw("blocked")),
+    };
+    for (const route of [jobsRoute, detailRoute]) {
+      expect((await route.handler({ ...baseCall, query: new URLSearchParams() })).status).toBe(200);
+      expect(
+        (await route.handler({ ...baseCall, query: new URLSearchParams({ revision: "rev-1" }) }))
+          .status,
+      ).toBe(200);
+      expect(
+        await failure(
+          route.handler({ ...baseCall, query: new URLSearchParams({ revision: "stale" }) }),
+        ),
+      ).toContain("Reload");
+      const duplicate = new URLSearchParams();
+      duplicate.append("revision", "rev-1");
+      duplicate.append("revision", "stale");
+      expect(await failure(route.handler({ ...baseCall, query: duplicate }))).toContain("Reload");
+    }
+    expect(
+      await failure(
+        imapRoute.handler({
+          ...baseCall,
+          scope: { kind: "project", id: a },
+          query: new URLSearchParams({ revision: "rev-1" }),
+        }),
+      ),
+    ).toContain("scope");
+    expect(
+      await failure(
+        imapRoute.handler({
+          ...baseCall,
+          scope: { kind: "owner" },
+          query: new URLSearchParams({ revision: "rev-1" }),
+        }),
+      ),
+    ).toContain("running");
+    await untilState(() => owner.get(job.uuid).status !== "running", {
+      label: "owner IMAP finish",
+    });
+
+    const noAuthority = createInstanceImport({
+      app: { db, clock, logger: createErrorLogger() },
+      store,
+      deliver: createDelivery(store),
+      downloads: new ImportDownloads(),
+      ca: readFileSync(join(dir, "cert.pem")),
+      settings: {
+        read: () => ({ "webhooks.block_private_addresses": false, "inbox.enabled": true }),
+        subscribe: () => noop,
+      },
+      assertWritable: noop,
+    });
+    try {
+      const noAuthRoutes = scopedImportRoutes(noAuthority);
+      const noAuthEml = noAuthRoutes.find((route) => route.path === "/import/eml")!;
+      const noAuthImap = noAuthRoutes.find((route) => route.path === "/import/imap")!;
+      const ownerJob = noAuthority
+        .forGrant({ scope: { kind: "owner" }, revalidate: noop })
+        .start(accountInput);
+      expect(
+        noAuthority.forGrant({ scope: { kind: "owner" }, revalidate: noop }).get(ownerJob.uuid)
+          .status,
+      ).toBe("running");
+      let uploads = 0;
+      const emlQueryParams = new URLSearchParams({
+        mailbox,
+        direction: "inbound",
+        folder: "inbox",
+        read: "false",
+        starred: "false",
+        revision: "rev-1",
+      });
+      expect(
+        await failure(
+          noAuthImap.handler({
+            ...baseCall,
+            scope: { kind: "project", id: a },
+            query: new URLSearchParams({ revision: "rev-1" }),
+          }),
+        ),
+      ).toContain("scope");
+      expect(
+        await failure(
+          noAuthImap.handler({
+            ...baseCall,
+            scope: { kind: "owner" },
+            query: new URLSearchParams({ revision: "rev-1" }),
+          }),
+        ),
+      ).toContain("running");
+      expect(
+        await failure(
+          noAuthEml.handler({
+            ...baseCall,
+            request: new Request("http://fixture.test/import/eml", {
+              method: "POST",
+              headers: { "Content-Type": "message/rfc822" },
+            }),
+            scope: { kind: "project", id: a },
+            query: emlQueryParams,
+            body: async () => {
+              uploads++;
+              return new Uint8Array(raw("never-read"));
+            },
+          }),
+        ),
+      ).toContain("scope");
+      expect(uploads).toBe(0);
+      await untilState(
+        () =>
+          noAuthority.forGrant({ scope: { kind: "owner" }, revalidate: noop }).get(ownerJob.uuid)
+            .status !== "running",
+        { label: "no-authority owner IMAP" },
+      );
+    } finally {
+      await noAuthority.stop();
+    }
+  } finally {
+    server.close();
+  }
 });

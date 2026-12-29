@@ -55,7 +55,7 @@ async function measure(staged: boolean) {
       const start = performance.now();
       last = store.receive(
         mail,
-        { mailbox, evidence },
+        evidence ? { mailbox, evidence } : { mailbox },
         must(mail.identity, "identity"),
         "sha256:" + digest,
         [file],

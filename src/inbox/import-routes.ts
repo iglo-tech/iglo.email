@@ -271,6 +271,8 @@ export function createInboxImport(options: {
       throw new HttpError(400, "Invalid IMAP import");
     }
     store.checkActive();
+    const controller = new AbortController();
+    const policy = authorize?.(input, controller.signal);
     finalize();
     if (running) {
       throw new HttpError(409, "An import is running");
@@ -278,9 +280,7 @@ export function createInboxImport(options: {
     if (uploading) {
       throw emlBody.busy();
     }
-    const controller = new AbortController();
-    const policy = authorize?.(input, controller.signal);
-    audience = policy?.audience;
+    const jobAudience = policy?.audience;
     const uuid = crypto.randomUUID();
     const result = db.run(
       "INSERT INTO inbox_import_jobs(uuid,mailbox_id,status,host,username,created_at,updated_at,folders_json) SELECT ?,id,'running',?,?,?,?,? FROM inbox_mailboxes WHERE uuid=?",
@@ -290,13 +290,14 @@ export function createInboxImport(options: {
         input.username,
         now(),
         now(),
-        folderData(undefined, audience),
+        folderData(undefined, jobAudience),
         input.mailbox,
       ],
     );
     if (!result.changes) {
       throw new HttpError(404, "Mailbox not found");
     }
+    audience = jobAudience;
     const unsubscribe = settings.subscribe((next) => {
       if (next["inbox.enabled"] !== true) {
         controller.abort("disabled");

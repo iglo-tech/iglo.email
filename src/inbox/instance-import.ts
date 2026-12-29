@@ -1,5 +1,10 @@
 import { createInboxImport } from "@/inbox/import-routes";
-import { accountBinding, importBinding, importEvidence } from "@/inbox/instance-import-proof";
+import {
+  accountBinding,
+  hasImportAuthority,
+  importBinding,
+  importEvidence,
+} from "@/inbox/instance-import-proof";
 import type { ImportAuthority } from "@/inbox/instance-import-proof";
 import type { ImapSource } from "@/inbox/imap-import";
 import { localAddress } from "@/inbox/native-sender";
@@ -141,8 +146,15 @@ export function createInstanceImport(options: Options) {
     function get(uuid: string) {
       return legacy.get(uuid, viewer());
     }
+    function checkAuthority() {
+      check();
+      if (scope.kind === "project" && !hasImportAuthority(authority)) {
+        throw new HttpError(403, "Import scope unavailable");
+      }
+    }
     return {
       emlBody: legacy.emlBody,
+      checkAuthority,
       async dryRun(
         items: AsyncIterable<Item> | Iterable<Item>,
         onCheckpoint?: (checkpoint: string) => void,

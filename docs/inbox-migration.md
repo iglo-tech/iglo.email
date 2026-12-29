@@ -112,10 +112,29 @@ the output into an automatic approval.
 }
 ```
 
-Only when the plan explicitly retires primary `main`, include this additional
-`retirement` field in the publication approval. First verify the non-mail
-archive, review hostname and integration dependencies and resolve project
-holds and active work. No assignment can target the retired project.
+Only when the plan explicitly retires primary `main` (`"retirePrimary": true`),
+include this additional `retirement` field in the publication approval. First
+verify the non-mail archive, review hostname and integration dependencies and
+resolve project holds and active work. No assignment can target the retired
+project.
+
+With `"retirePrimary": false` (the default), `main` stays registered and served
+live with all of its project-scoped non-mail assets intact (templates, project
+settings, subscribers, lists, campaigns, sequences, non-mail send history,
+uploads, webhooks, API credentials, public links and host routing), while its
+mail moves into the shared instance Inbox with no special Inbox privileges. You
+can still delete `main` separately after cutover from Projects, which archives
+`projects/main/` into `backups/deleted/`.
+
+With `"retirePrimary": true`, the live instance preserves the instance
+administrator login (`/_/admin/instance/login`), all instance settings (SMTP,
+SES, `inbox.*`, security), all migrated shared Inbox mail and every other
+project. `main` itself is removed from the live project and hostname registry,
+and `projects/main/` (its project-scoped templates, project settings,
+subscribers, lists, campaigns, non-mail history and uploads) leaves live
+service and is quarantined offline with verified parity under
+`<dataDir>.inbox-generation.retirement/main` alongside the pre-migration whole
+backup and `<dataDir>.inbox-generation`.
 
 ```json
 {"retirement":{"action":"retire-primary-main","nonMailArchiveVerified":true,"externalDependenciesReviewed":true}}

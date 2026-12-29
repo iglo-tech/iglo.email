@@ -45,6 +45,14 @@ export function importBinding(
   );
 }
 
+export function hasImportAuthority(
+  authority: ImportAuthority | undefined,
+): authority is ImportAuthority {
+  return (
+    !!authority && authority.key.type === "public" && authority.key.asymmetricKeyType === "ed25519"
+  );
+}
+
 export function importEvidence(
   authority: ImportAuthority | undefined,
   binding: string,
@@ -54,10 +62,8 @@ export function importEvidence(
   const record = authority?.lookup(binding);
   const source = Bun.SHA256.hash(binding, "hex");
   if (
-    authority &&
+    hasImportAuthority(authority) &&
     record &&
-    authority.key.type === "public" &&
-    authority.key.asymmetricKeyType === "ed25519" &&
     typeof record.reference === "string" &&
     record.reference.length &&
     Array.isArray(record.recipients) &&

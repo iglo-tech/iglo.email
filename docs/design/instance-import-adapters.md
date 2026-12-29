@@ -1,6 +1,6 @@
 # Staged instance Inbox import adapters
 
-The instance runtime can mount `scopedImportRoutes` on its authenticated views. The legacy project importer continues to use its existing contract. The five staged routes require `inbox:manage` on project mounts and the runtime's instance authorization on the owner mount. Writes require exactly one current `revision` query parameter to prevent accepting an upload or cancellation against stale access. EML retains the existing MIME type and query fields. IMAP accepts only mailbox, host, port, username, password and include. No request parameter can supply evidence, a verification key or an assignment.
+The instance runtime can mount `scopedImportRoutes` on its authenticated views. The legacy project importer continues to use its existing contract. The five staged routes require `inbox:manage` on project mounts and the runtime's instance authorization on the owner mount. Writes require exactly one current `revision` query parameter to prevent accepting an upload or cancellation against stale access; `GET` routes allow omitting `revision` and reject any mismatched or repeated `revision` with `409`. Import start routes check project authority and account proof before checking whether another import is running, so unauthorized project callers receive `403` rather than `409` or `429`. EML retains the existing MIME type and query fields. IMAP accepts only mailbox, host, port, username, password and include. No request parameter can supply evidence, a verification key or an assignment.
 
 ## Source trust
 
