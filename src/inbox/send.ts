@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { inboxOff } from "@/inbox/switch";
 import { sesAcceptance } from "@/inbox/ses";
 import type { DraftGuard, InboxStore, Settlement } from "@/inbox/store";
 import type { Address, Draft, DraftSend, Message } from "@/inbox/types";
@@ -8,7 +9,7 @@ import { references } from "@/inbox/columns";
 import type { Composed, MessageHeaders, Outcome } from "@/messaging/email";
 import type { Sender } from "@/messaging/dispatcher";
 import { HttpError } from "@/server/response";
-import { refuseWhileHeld } from "@/settings/hold";
+import { refuseWhileHeld, sendingHeld } from "@/settings/hold";
 import type { ByteGate } from "@/tx/gate";
 import type { AddressPolicy } from "@/validation/policy";
 
@@ -47,7 +48,7 @@ function refusal(address: string, skipReason: string) {
     : text;
 }
 
-function settlement(outcome: Outcome): Settlement {
+function settlement(outcome: Outcome, held: boolean): Settlement {
   const refused = (outcome.refusals ?? []).map(({ address, reply }) => ({
     address,
     reason: reply,
@@ -67,7 +68,15 @@ function settlement(outcome: Outcome): Settlement {
     ? `The mail server refused the message: ${outcome.reply}`
     : outcome.stage === "not-started"
       ? "The server stopped before the message went out."
-      : "The mail server could not be reached.";
+      : outcome.stage === "wait-timeout"
+        ? "The mail server was too slow to take this message. It wasn't sent."
+        : outcome.stage === "not-permitted"
+          ? held
+            ? "Sending is on hold."
+            : "This message was not permitted to be sent."
+          : outcome.stage === "local"
+            ? "This message cannot be built from what it contains."
+            : "The mail server could not be reached.";
   return { status: "failed", detail: detail.slice(0, 1000), refused };
 }
 
@@ -108,6 +117,7 @@ const seenOf = ({ revision, attachments }: Draft): DraftSend => ({
 });
 export function createInboxSend(options: {
   guard?: DraftGuard;
+  held?: () => boolean;
   store: InboxStore;
   policy: Pick<AddressPolicy, "skipReason">;
   sender: Pick<Sender, "compose">;
@@ -118,6 +128,7 @@ export function createInboxSend(options: {
   stillOn: () => void;
 }) {
   const { store, policy, sender, renderer, stillOn } = options;
+  const isHeld = () => options.held?.() || sendingHeld(store.db);
   const running = new Map<string, Promise<Message>>();
 
   async function compose(draft: Draft, from: Address, refuse: () => void) {
@@ -214,14 +225,24 @@ export function createInboxSend(options: {
     if (!from) {
       throw new HttpError(400, `${draft.from} is no longer an address of this mailbox.`);
     }
+    const inboxDisabled = inboxOff();
+    const isInboxOff = (error: unknown) =>
+      error instanceof HttpError &&
+      error.status === inboxDisabled.status &&
+      error.message === inboxDisabled.message;
     let off = false;
     const message = await compose(draft, { name: from.display_name, address: from.address }, () => {
-      off = true;
-      stillOn();
+      try {
+        stillOn();
+      } catch (error) {
+        if (!handoff || isInboxOff(error)) {
+          off = true;
+        }
+        throw error;
+      }
       if (handoff) {
         allowed();
       }
-      off = false;
     });
     options.guard?.check();
     const files = draft.attachments.reduce((sum, part) => sum + part.size, 0);
@@ -251,12 +272,21 @@ export function createInboxSend(options: {
           try {
             handoff?.check();
             const dispatch = message.send(stored);
-            outcome = await dispatch.result.then(settlement, (): Settlement => ({
-              status: "unknown",
-            }));
-          } catch {
-            // The hold was placed in between: nothing was handed to the emailer.
-            outcome = { status: "failed", detail: "Sending is on hold." };
+            outcome = await dispatch.result.then(
+              (sent) => settlement(sent, isHeld()),
+              (): Settlement => ({ status: "unknown" }),
+            );
+          } catch (error) {
+            // A hold or permission check refused before handing to the emailer.
+            if (isInboxOff(error)) {
+              off = true;
+            }
+            outcome = {
+              status: "failed",
+              detail: isHeld()
+                ? "Sending is on hold."
+                : "This message was not permitted to be sent.",
+            };
           }
           if (off) {
             outcome = {

@@ -389,33 +389,41 @@ test("a message that waits just under 60 s for a connection is still sent", asyn
   expect(receivedBy(sink.messages)).toEqual([...before, ...now("sent")].sort());
 });
 
-test("at 60 s a message with a connection is unknown, one without has failed, and neither is sent again", async () => {
+test("at 60 s a message with a connection is unknown, one without goes back in the queue and is sent when the server answers", async () => {
   const { sink, call, claimed, before, underWay, answer, until } = await almostOverdue();
-  // The oldest has a connection. The youngest started a second later.
+  // The oldest two have connections (timing out at +1 ms -> `unknown`). The next two waiters
+  // started 1 s later, so they have >= 1 s left and take the replacement connections with a fresh
+  // 60 s send deadline; the remaining waiters hit `wait-timeout` at +1000 ms and return to `queued`.
   clock.advance(1);
   await settle();
   clock.advance(1000);
+  await settle();
+  // Release the held connections: the two timed-out ones were already cut (`unknown`), the two on
+  // replacement connections finish `sent`, and `finishAll` commits the `wait-timeout` requeues.
+  const accepted = answer();
+  expect(accepted.filter((email) => underWay.includes(email)).length).toBeGreaterThanOrEqual(
+    CONNECTIONS,
+  );
   let now = await statuses(call);
-  await until("the deadline to end what was under way", async () => {
+  await until("the timed-out connections to settle unknown and waiters to requeue", async () => {
     now = await statuses(call);
-    return underWay.every((email) => !now("sending").includes(email));
+    return now("unknown").length === claimed.length + CONNECTIONS;
   });
-  // What the ended connections had is accepted too late; what the new ones have, in time.
-  const accepted = answer().filter((email) => underWay.includes(email));
-  expect(accepted).toHaveLength(CONNECTIONS);
+  expect(now("failed")).toEqual([]);
+  // Advance past the 1 s wait-retry backoff so every requeued message is claimed and delivered once.
+  clock.advance(1000);
   await until("the rest to be sent", async () => {
     now = await statuses(call);
     return now("queued").length + now("sending").length === 0;
   });
-  const failed = now("failed");
-  expect(now("unknown")).toEqual([...claimed, ...accepted].sort());
-  expect(underWay.filter((email) => !accepted.includes(email) && !failed.includes(email))).toEqual(
-    [],
-  );
-  const ended = new Set([...claimed, ...accepted, ...failed]);
-  const rest = all.filter((email) => !ended.has(email));
+  const unknown = now("unknown");
+  expect(unknown).toHaveLength(claimed.length + CONNECTIONS);
+  expect(now("failed")).toEqual([]);
+  const rest = all.filter((email) => !unknown.includes(email));
   expect(now("sent")).toEqual(rest);
-  expect(receivedBy(sink.messages)).toEqual([...before, ...accepted, ...rest].sort());
+  expect(receivedBy(sink.messages)).toEqual(
+    [...before, ...unknown.filter((email) => !claimed.includes(email)), ...rest].sort(),
+  );
 });
 
 test("a crash with messages in every phase, just after a final reply, loses what was claimed and nothing else", async () => {

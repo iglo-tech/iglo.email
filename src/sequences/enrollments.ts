@@ -942,6 +942,16 @@ export function createEnrollments(db: Database, clock: Clock) {
       q.get("claimed-release").run(retryAt?.toISOString() ?? null, claim.id, claim.lease);
     },
     /**
+     * D216 (B193b): clear a waiting step's retry backoff once its earlier step's send settled,
+     * and wake the scheduler so the next step proceeds promptly.
+     */
+    clearRetry(id: bigint): void {
+      const changed = writeTransaction(db, () => q.get("clear-retry").run(id).changes > 0);
+      if (changed) {
+        due();
+      }
+    },
+    /**
      * D172: release a claimed enrollment after a transient source failure, claimable again at
      * `retryAt`, with its outage window: `since` (the window's first failure) and `now` (this one).
      */

@@ -11,7 +11,7 @@ import type { Wired } from "@/test/inbox/wired";
 
 // One of the tests waits for the SMTP client's own 30 s, in real time.
 const slow = slowServer(45_000);
-const UNREACHED = "The mail server could not be reached.";
+const TOO_SLOW = "The mail server was too slow to take this message. It wasn't sent.";
 const labelled = (problem: ThreadSummary["send_problem"]) => ({
   inbox: problem,
   sent: problem,
@@ -50,7 +50,7 @@ test("1 and 2: waits behind messages that are stuck until its own 60 s are over:
     expect((await stored()).status).toBe("sending");
     f.clock.advance(1000);
     const { data } = await answer;
-    expect(data).toMatchObject({ status: "failed", status_detail: UNREACHED });
+    expect(data).toMatchObject({ status: "failed", status_detail: TOO_SLOW });
     expect(await lists(f, draft.thread_uuid)).toEqual(labelled("failed"));
     f.endpoint.hold = () => false;
     // Whatever would send it again has had ten minutes, and mail goes through once more.
@@ -65,7 +65,7 @@ test("1 and 2: waits behind messages that are stuck until its own 60 s are over:
   }
 });
 
-test("1: gets its connection with seconds left, and is cut: stored as not known", async () => {
+test("1: gets its connection with seconds of its wait left: gets a full 60 s on the connection, succeeds when the server answers and ends unknown only after 60 s on the connection", async () => {
   const { f, send } = await slow({ max_conns: 1 });
   try {
     f.endpoint.hold = () => true;
@@ -76,9 +76,10 @@ test("1: gets its connection with seconds left, and is cut: stored as not known"
     f.clock.advance(54_000);
     f.sink.release();
     await until(() => f.sink.heldOpen() === 1);
-    f.clock.advance(5000);
+    // 59 s on the connection (well past the original 60 s from enqueue): still sending.
+    f.clock.advance(59_000);
     expect((await stored()).status).toBe("sending");
-    f.clock.advance(2000);
+    f.clock.advance(1000);
     const { data } = await answer;
     expect(data.status).toBe("unknown");
   } finally {
@@ -130,10 +131,12 @@ test("4: behind a campaign on a slow server it fails after 60 s, though the serv
       f.sink.release();
       f.clock.advance(1000);
     }
-    expect(result).toMatchObject({ status: "failed", status_detail: UNREACHED });
+    expect(result).toMatchObject({ status: "failed", status_detail: TOO_SLOW });
     expect(f.sink.messages.length).toBeGreaterThan(50);
     expect(reached(f)).toBe(0);
     expect(await lists(f, draft.thread_uuid)).toEqual(labelled("failed"));
+    f.endpoint.hold = () => false;
+    f.sink.release();
   } finally {
     await f.close();
   }

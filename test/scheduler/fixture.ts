@@ -281,6 +281,7 @@ export async function schedulerFixture(
     }),
   });
   enrollments.onDue(() => scheduler.wake());
+  sends.onSequenceSettled((enrollmentId) => enrollments.clearRetry(enrollmentId));
   let stopped = false;
   scheduler.done.then(
     () => (stopped = true),

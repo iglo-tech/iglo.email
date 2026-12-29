@@ -55,6 +55,7 @@ import inboxAccess from "@/migrations/instance/inbox_access.sql" with { type: "t
 import inboxState from "@/migrations/instance/inbox_state.sql" with { type: "text" };
 import imap from "@/migrations/0043_imap.sql" with { type: "text" };
 import dmarc from "@/migrations/0044_dmarc.sql" with { type: "text" };
+import waitForConnection from "@/migrations/0045_wait_for_connection.sql" with { type: "text" };
 import intake from "@/migrations/instance/0007_inbox.sql" with { type: "text" };
 import domains from "@/migrations/instance/0008_domain_mappings.sql" with { type: "text" };
 import instanceRegistry from "@/migrations/instance/0001_registry.sql" with { type: "text" };
@@ -115,6 +116,7 @@ export const productionMigrations: ReadonlyArray<Migration> = [
   { version: 42, sql: inboxRoles + "\n" + inbox },
   { version: 43, sql: imap },
   { version: 44, sql: dmarc },
+  { version: 45, sql: waitForConnection },
 ];
 
 /** The instance database's own manifest (D142, 14-projects section 1), applied by the same runner. */

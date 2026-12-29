@@ -207,10 +207,11 @@ async function run(label: string, executable: string, name: string) {
       call<{ status: string; sent: number; to_send: number }>("GET", `/api/campaigns/${id}`);
     await untilState(async () => (await state()).status !== "running", {
       label: `${label}: ${name}`,
-      // Nothing is sent to a server that never answers: two batches of the campaign take 60 s each.
-      stallMs: 150_000,
+      // Nothing is sent to a server that never answers; track both delivered count and DATA arrivals
+      // so bounded wait-retry rounds (D216, B193b) show continuous progress without false stalls.
+      stallMs: 180_000,
       intervalMs: 500,
-      progress: async () => String((await state()).sent),
+      progress: async () => `${(await state()).sent}:${mail.received.length}`,
     });
     const seconds = (performance.now() - started) / 1000;
     const { status, sent } = await state();

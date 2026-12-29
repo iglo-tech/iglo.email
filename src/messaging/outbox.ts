@@ -228,7 +228,10 @@ export function createOutbox(options: OutboxOptions) {
         if (s.status === "rejected") {
           failure ??= { reason: s.reason };
         }
-        if (s.status === "fulfilled" && s.value?.stage === "not-started") {
+        if (
+          s.status === "fulfilled" &&
+          (s.value?.stage === "not-started" || (held && s.value?.stage === "not-permitted"))
+        ) {
           return { row: p.row, unsent: "held" } as const;
         }
         return {

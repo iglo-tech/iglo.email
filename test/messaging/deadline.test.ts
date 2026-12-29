@@ -115,7 +115,7 @@ describe("messaging absolute deadlines", () => {
     expect(b).toMatchObject({
       messageId: second.messageId,
       status: "proven-not-accepted",
-      stage: "local",
+      stage: "wait-timeout",
     });
     await sink.closed;
     expect(sink.connections()).toBe(1);
@@ -143,7 +143,7 @@ describe("messaging absolute deadlines", () => {
     await emailer.close();
   });
 
-  test("a trickling greeting ends at 60 s and a waiter with exactly 1 s left gets the next connection", async () => {
+  test("a trickling greeting ends at 60 s and a waiter with exactly 1 s left gets the next connection with a full 60 s send deadline", async () => {
     const sink = await peer();
     cleanup.push(sink.close);
     const clock = new TestClock();
@@ -162,8 +162,12 @@ describe("messaging absolute deadlines", () => {
     expect(await stuck.result).toMatchObject({ status: "ambiguous", stage: "unknown" });
     await waitWall(() => sink.connections() === 2, { label: "the replacement connection" });
     clock.advance(999);
-    expect(await late.result).toMatchObject({ status: "proven-not-accepted", stage: "local" });
-    clock.advance(1);
+    expect(await late.result).toMatchObject({
+      status: "proven-not-accepted",
+      stage: "wait-timeout",
+    });
+    // `next` started on connection 2 at t = 60 s and gets its full 60 s send deadline (D216, B193b).
+    clock.advance(59_001);
     expect(await next.result).toMatchObject({ status: "ambiguous", stage: "unknown" });
     expect(sink.connections()).toBe(2);
     await emailer.close();
