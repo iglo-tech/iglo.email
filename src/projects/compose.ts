@@ -165,6 +165,7 @@ export interface ProjectServices {
   /** `--root-url`: the instance host, which the Settings page links to (B139). */
   readonly instanceRootUrl: string;
   readonly instanceCookies?: AuthPolicy["instanceCookies"];
+  readonly instanceHandoff?: AuthPolicy["instanceHandoff"];
   /**
    * Where the process listens. Only `App.bootstrap` carries it, which the fixtures' startServer
    * reads; production binds once, in main().
@@ -537,6 +538,7 @@ export async function createProject(
     const auth = await createAuthentication(users, roles, clock, rootUrl, {
       ...defaultAuthPolicy,
       instanceCookies: services.instanceCookies,
+      instanceHandoff: services.instanceHandoff,
       clientAddress,
       get sessionDurationMs() {
         return sessionDuration(
@@ -1356,7 +1358,7 @@ export async function createProject(
         const session = copy && auth.createSession(copy.id);
         return session
           ? auth.sessionCookies(session.id, session.csrf, session.duration)
-          : auth.clearCookies();
+          : auth.clearCookies(request);
       },
       inbox,
       app,

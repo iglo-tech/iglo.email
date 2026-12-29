@@ -112,12 +112,13 @@ export async function buildInbox(destination: string, fixed: string): Promise<Ar
   });
 
   const manifest = {
+    // Keep existing installations when the launch URL changes.
     id: "/_/inbox/",
     name: "iglo.email inbox",
     short_name: "Inbox",
     description: "Your business email",
     lang: "en",
-    start_url: "/_/inbox/",
+    start_url: "/_/inbox",
     // The sign-in page is outside /_/inbox/ and must stay in the installed app.
     scope: "/_/",
     display: "standalone",

@@ -169,7 +169,7 @@ test("a test says whether the push service took the message", async () => {
   expect(phone.payload(push.service.at("phone")[0]!)).toMatchObject({
     title: "iglo.email",
     body: "Notifications work on this device.",
-    url: "/_/inbox/",
+    url: "/_/inbox",
     badge: 0,
   });
   for (const status of [500, 302]) {

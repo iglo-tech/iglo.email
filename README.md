@@ -8,9 +8,9 @@ It is an independently maintained rewrite derived from [listmonk](https://github
 
 ## Operator access
 
-Open `/_/admin`, `/_/admin/instance` or `/_/inbox/` on the instance host. One administrator sign-in covers all three. When the inbox is enabled, the Admin and Inbox tabs switch apps.
+Open `/_` for the dashboard, `/_/admin/instance` for Projects or `/_/inbox` for mail on the instance host. One administrator sign-in covers all three. When the inbox is enabled, the Admin and Inbox tabs switch apps. Bookmarks ending in a slash still work.
 
-To put the operator UI behind a reverse proxy or Cloudflare Access, match `/_/*` on every host and forward the full path unchanged. This covers sign-in, password reset, assets, the manifest and the service worker. API clients, webhooks, subscriber pages and health checks keep their existing paths and access rules. Update old bookmarks and reinstall an inbox shortcut that opens the old address.
+To put the operator UI behind a reverse proxy or Cloudflare Access, match `/_/*` on every host and forward the full path and query unchanged. Include the exact path `/_` for the dashboard shortcut. It only redirects to `/_/admin`. This covers sign-in, password reset, assets, the manifest and the service worker. API clients, webhooks, subscriber pages and health checks keep their existing paths and access rules. Update bookmarks and reinstall shortcuts that predate the `/_/` prefix. An app installed at `/_/inbox/` keeps its identity.
 
 ## Instances and projects
 

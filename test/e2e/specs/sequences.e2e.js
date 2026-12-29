@@ -130,6 +130,41 @@ test("a person without consent is refused in the dialog", async ({ page }) => {
   expect(enrolled.body.data.total).toBe(0);
 });
 
+test("moving a step without typing survives logout and waits for the original account", async ({
+  page,
+  context,
+}) => {
+  await signIn(page);
+  const second = await createUser(page);
+  const tx = await template(page);
+  const seq = await sequence(page, {
+    status: "draft",
+    steps: ["PT1H", "PT2H"].map((wait) => ({ wait, kind: "transactional", template_id: tx.id })),
+  });
+  const other = await context.newPage();
+  await other.goto("/_/admin");
+  await page.goto(`/_/admin/sequences/${seq.id}`);
+  const first = page.getByTestId("step-wait").first();
+  await expect(first).toHaveValue("PT1H");
+  await page.getByTestId("btn-step-down").first().click();
+  await expect(first).toHaveValue("PT2H");
+  await logout(other);
+  const paused = page.getByRole("dialog", { name: "Sign in to resume editing" });
+  await expect(paused).toBeVisible();
+  await login(other, second.username, PASSWORD);
+  await paused.getByRole("button", { name: "Resume editing" }).click();
+  await expect(paused.getByRole("alert")).toBeVisible();
+  await logout(other);
+  await login(other);
+  await paused.getByRole("button", { name: "Resume editing" }).click();
+  await expect(paused).toHaveCount(0);
+  await expect(first).toHaveValue("PT2H");
+  const path = `/api/sequences/${seq.id}`;
+  expect((await api(page, path)).body.data.steps[0].wait).toBe("PT1H");
+  await Promise.all([page.waitForEvent("load"), page.getByTestId("btn-save").click()]);
+  expect((await api(page, path)).body.data.steps[0].wait).toBe("PT2H");
+});
+
 test("the editor saves what it shows, keeps what it hides and shows a refusal", async ({
   page,
 }) => {

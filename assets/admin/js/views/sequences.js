@@ -5,7 +5,7 @@ import {
   initials, pageLinks, pageQuery, read, subscriberID, viewTitle,
 } from '@/assets/admin/js/listing.js';
 import {
-  api, config, csrfToken, i18n, urls,
+  api, config, csrfToken, i18n, markEdited, urls,
 } from '@/assets/admin/js/main.js';
 import { previewMixin } from '@/assets/admin/js/preview.js';
 import * as u from '@/assets/admin/js/utils.js';
@@ -191,15 +191,18 @@ function sequenceForm() {
     },
 
     onAddStep() {
+      markEdited();
       this.steps.push(makeStep());
     },
 
     onRemoveStep(i) {
+      markEdited();
       this.steps.splice(i, 1);
       this.generation += 1;
     },
 
     onMove(i, by) {
+      markEdited();
       const [step] = this.steps.splice(i, 1);
       this.steps.splice(i + by, 0, step);
       this.generation += 1;

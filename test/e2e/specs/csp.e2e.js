@@ -367,6 +367,7 @@ test.describe("script that reached the page", () => {
     const response = await page.goto("/_/admin/lists");
     expect(response.headers()["content-security-policy"]).toContain("frame-ancestors 'self'");
     // D201: an authentication page cannot be framed at all, not even by the admin itself.
+    await page.context().clearCookies();
     const login = await page.goto("/_/admin/login");
     expect(login.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
   });

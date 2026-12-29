@@ -424,11 +424,23 @@ test("every project authentication page loads no custom asset or project image o
     expect(enabled.status).toBe(200);
 
     for (const host of [PRIMARY, EXTRA, B]) {
+      const open = async (path: string) => {
+        const page = await request(port, host, path);
+        if (host !== EXTRA) {
+          return page;
+        }
+        expect(page.status).toBe(302);
+        expect(page.headers.getSetCookie()).toEqual([]);
+        const url = new URL(page.headers.get("location") ?? "");
+        expect(url.hostname).toBe(PRIMARY);
+        expect(url.pathname).toBe(path);
+        return request(port, PRIMARY, path);
+      };
       const pages: Array<[string, Response]> = [
-        ["login", await request(port, host, "/_/admin/login")],
-        ["forgot", await request(port, host, "/_/admin/forgot")],
+        ["login", await open("/_/admin/login")],
+        ["forgot", await open("/_/admin/forgot")],
         ["reset", await request(port, host, "/_/admin/reset?token=nope&email=a%40example.test")],
-        ["twofa", await projectChallenge(port, host, admin)],
+        ["twofa", await projectChallenge(port, host === EXTRA ? PRIMARY : host, admin)],
       ];
       for (const [name, page] of pages) {
         const label = `${host} ${name}`;

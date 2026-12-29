@@ -1659,9 +1659,17 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       });
       notEqual(former.status, 302, "the login of a disabled user");
     }
+    const path: string = `${server.adminPath}/login`;
     for (const { slug, host } of projects.slice(1)) {
-      const extra = await status(server, extraHost(host), {}, "GET", `${server.adminPath}/login`);
-      equal(extra, 200, `the second hostname of ${slug}`);
+      const extra = await send(server, extraHost(host), {}, "GET", path);
+      equal(extra.status, 302, `the second hostname of ${slug}`);
+      equal(extra.headers.get("location"), `http://${host}${path}#`, `login URL of ${slug}`);
+      const page = await send(server, host, {}, "GET", path);
+      equal(page.status, 200, `login page of ${slug}`);
+      const html = await page.text();
+      ok(html.includes(projectSettings(slug)["app.site_name"]), `login site of ${slug}`);
+      ok(html.includes(`<form method="post" action="${path}"`), `login form of ${slug}`);
+      ok(html.includes('name="password"'), `password field of ${slug}`);
     }
     const liveInbox = await inboxOf(server);
     equal((await liveInbox.client.read())["messaging.max_send_rate"], RATE, "send rate");

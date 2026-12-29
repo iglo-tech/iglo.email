@@ -1053,6 +1053,14 @@ td > .empty-state {
 }
 
 /* Dialogs / modals */
+.session-dialog::backdrop {
+    background: Canvas;
+}
+
+.session-dialog [hidden] {
+    display: none;
+}
+
 .confirm-dialog {
     width: min(100% - 2rem, 24rem);
 }

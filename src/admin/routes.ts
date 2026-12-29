@@ -40,6 +40,7 @@ import { userView } from "@/admin/views/user";
 import { usersView } from "@/admin/views/users";
 import type { Roles } from "@/roles/roles";
 import { HttpError } from "@/server/response";
+import { registerOperatorPage } from "@/server/operator";
 import type { Router } from "@/server/router";
 import { hasID } from "@/server/validation";
 
@@ -68,18 +69,20 @@ export function registerAdminRoutes(router: Router, deps: AdminDeps): void {
   const { adminPage } = createAdminPages({ auth, roles, site });
   router.use(adminPolicyHeader(site));
   const page = (path: string, view: AdminView, ...permissions: Array<string>) =>
-    router.route("GET", path, adminPage(view, ...permissions));
+    registerOperatorPage(router, path, adminPage(view, ...permissions));
   const withID = (path: string, view: AdminView, ...permissions: Array<string>) =>
     page(path, checkedID(view), ...permissions);
 
   // Appearance settings as authored: only pages behind this session check load them.
-  page(
+  router.route(
+    "GET",
     "/_/admin/custom.css",
-    custom("text/css", (current) => current.customCss),
+    adminPage(custom("text/css", (current) => current.customCss)),
   );
-  page(
+  router.route(
+    "GET",
     "/_/admin/custom.js",
-    custom("application/javascript", (current) => current.customJs),
+    adminPage(custom("application/javascript", (current) => current.customJs)),
   );
   page("/_/admin", dashboardView);
   page("/_/admin/user/profile", profileView);
@@ -138,9 +141,9 @@ export function registerAdminRoutes(router: Router, deps: AdminDeps): void {
   page("/_/admin/settings/maintenance", maintenanceView, "settings:maintain");
 
   const reset = createPasswordReset(deps);
-  router.route("GET", "/_/admin/forgot", reset.getForgot);
+  registerOperatorPage(router, "/_/admin/forgot", reset.getForgot);
   router.route("POST", "/_/admin/forgot", reset.postForgot);
-  router.route("GET", "/_/admin/reset", reset.getReset);
+  registerOperatorPage(router, "/_/admin/reset", reset.getReset);
   router.route("POST", "/_/admin/reset", reset.postReset);
 
   router.notFound(
