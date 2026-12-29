@@ -127,7 +127,7 @@ export async function runInbox(args: Array<string>) {
       console.log(JSON.stringify(domainPreflight(args[2], createRealClock())));
     } catch {
       throw new Error(
-        "Domain preflight failed. Supply a complete, sealed whole backup at the current schema.",
+        "Domain preflight failed. Supply a complete, sealed whole backup with compatible inbox schemas.",
       );
     }
     return;

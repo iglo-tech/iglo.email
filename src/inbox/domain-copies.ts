@@ -6,6 +6,7 @@ export interface CopyEvidence {
   sweep: boolean;
   upgraded: boolean;
   unmatched: boolean;
+  incomplete: boolean;
   exact: boolean;
 }
 
@@ -52,6 +53,7 @@ export function linkCopies(db: Database, copies: Array<IntakeCopy>) {
         sweep: false,
         upgraded: false,
         unmatched: false,
+        incomplete: false,
         exact: false,
       };
       messages.set(row.message, evidence);
@@ -86,6 +88,7 @@ export function linkCopies(db: Database, copies: Array<IntakeCopy>) {
     evidence.sweep ||= copy.source === "sweep";
     evidence.upgraded ||= copy.source === "upgraded";
     evidence.unmatched ||= copy.unmatched;
+    evidence.incomplete ||= copy.incomplete;
     for (const domain of copy.matches.keys()) {
       evidence.signed.add(domain);
     }
