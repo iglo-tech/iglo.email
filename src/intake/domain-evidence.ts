@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { routing } from "@/intake/store";
 import type { Row } from "@/intake/store";
+import { SLUG_PATTERN } from "@/projects/registry";
 import { addressDomain } from "@/inbox/domain-name";
 
 export interface IntakeCopy {
@@ -20,7 +21,7 @@ export function intakeEvidence(db: Database) {
     .query<Row, []>("SELECT * FROM inbox_intake WHERE recipients_json!='[]'")
     .iterate()) {
     for (const { project, link } of classify(row)) {
-      if (!project) {
+      if (!project || !SLUG_PATTERN.test(project)) {
         throw new Error("Missing legacy intake project");
       }
       let copies = projects.get(project);

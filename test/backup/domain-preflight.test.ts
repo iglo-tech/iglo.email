@@ -59,6 +59,36 @@ async function fixture(version = 7) {
       store.endSend(sent.uuid);
       const primary = "main@local.test",
         alias = "alias@xn--bcher-kva.test";
+      const aliases = store.mailboxFor(alias);
+      expect(aliases?.mailbox).toBe(mailbox);
+      const identities = [
+        { address: alias, display_name: "" },
+        { address: "second@local.test", display_name: "" },
+        { address: "bad name@local.test", display_name: "" },
+      ];
+      const retired = "retired@hidden.test";
+      store.saveMailbox(
+        { aliases: [...identities, { address: retired, display_name: "" }] },
+        mailbox,
+      );
+      for (const from of [alias, retired, "bad name@local.test", primary]) {
+        const draft = await store.createDraft({
+          mailbox,
+          from,
+          to: [],
+          cc: [],
+          bcc: [],
+          subject: "Private",
+          html: "",
+        });
+        if (from === primary) {
+          project.run(
+            "INSERT INTO inbox_replays(mailbox_id,source_key,message_id) SELECT mailbox_id,?,id FROM inbox_messages WHERE uuid=?",
+            ["sha256:" + Bun.SHA256.hash("replay", "hex"), draft.uuid],
+          );
+        }
+      }
+      store.saveMailbox({ aliases: identities }, mailbox);
       for (const kind of [
         "signed",
         "repeat",
@@ -211,10 +241,10 @@ test("offline inventory separates signed matches, compose identities and unresol
     projects: [
       {
         slug: "main",
-        messages: 17,
+        messages: 21,
         attachments: 15,
         starred: 1,
-        crossDomainThreads: 2,
+        crossDomainThreads: 1,
         intake: {
           linkedCopies: 14,
           duplicateCopies: 1,
@@ -240,12 +270,14 @@ test("offline inventory separates signed matches, compose identities and unresol
           { domain: "xn--bcher-kva.test", aliases: 1, draft: 1, signedMatches: 1 },
         ],
         unresolved: {
-          messages: 14,
+          messages: 18,
+          draft: 4,
           attachments: 14,
           sent: 1,
           reasons: {
             noRetainedCopy: 1,
             importedSent: 1,
+            unverifiedOutbound: 4,
             multipleSignedDomains: 1,
             sweep: 1,
             snsAfterSweep: 1,
@@ -291,6 +323,18 @@ test("rejects live, partial, missing, WAL and incompatible inputs without change
     }
   }
   expect(run(out).code).toBe(0);
+  const legacy = new Database(join(out, "instance.db"));
+  legacy.run(
+    "UPDATE inbox_intake SET recipients_json=json_remove(recipients_json,'$.copies[0].project') WHERE ses_id='signed'",
+  );
+  legacy.close();
+  reject(out);
+  const repaired = new Database(join(out, "instance.db"));
+  repaired.run(
+    "UPDATE inbox_intake SET recipients_json=json_set(recipients_json,'$.copies[0].project','main') WHERE ses_id='signed'",
+  );
+  repaired.close();
+  expect(run(out).code).toBe(0);
   const file = join(projectDirectory(out, "other"), PROJECT_DATABASE);
   const wildcard = new Database(file);
   wildcard.run(
@@ -332,7 +376,7 @@ for (const version of [8, 9].filter((v) => v <= instanceMigrations.length)) {
     expect(report.code).toBe(0);
     expect(JSON.parse(report.stdout)).toMatchObject({
       projects: [
-        { slug: "main", messages: 17 },
+        { slug: "main", messages: 21 },
         { slug: "other", messages: 0 },
       ],
     });

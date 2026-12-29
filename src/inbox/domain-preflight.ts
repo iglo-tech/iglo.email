@@ -7,6 +7,7 @@ import { intakeEvidence } from "@/intake/domain-evidence";
 import type { CopyEvidence } from "@/inbox/domain-copies";
 import { linkCopies } from "@/inbox/domain-copies";
 import { exactDomain, addressDomain } from "@/inbox/domain-name";
+import { historicalNativeSender } from "@/inbox/native-sender";
 import { must } from "@/invariant";
 
 function totals() {
@@ -37,7 +38,7 @@ interface Message {
   thread_id: bigint;
   status: MessageStatus;
   direction: "inbound" | "outbound";
-  sender: string | null;
+  imported: bigint;
 
   is_read: bigint;
   folder: Folder;
@@ -47,12 +48,13 @@ interface Message {
   same_box: bigint;
 }
 
-function attribution(row: Message, evidence: CopyEvidence | undefined) {
-  if (row.sender !== null) {
-    return { domain: addressDomain(row.sender) } as const;
-  }
+function attribution(db: Database, row: Message, evidence: CopyEvidence | undefined) {
   if (row.direction === "outbound") {
-    return { reason: "importedSent" } as const;
+    const sender = historicalNativeSender(db, row.uuid);
+    if (sender) {
+      return { domain: sender.domain } as const;
+    }
+    return { reason: row.imported ? "importedSent" : "unverifiedOutbound" } as const;
   }
   if (!evidence) {
     return { reason: "noRetainedCopy" } as const;
@@ -127,6 +129,7 @@ function inventory(db: Database, slug: string, intake: ReturnType<typeof intakeE
     ...totals(),
     reasons: {
       importedSent: 0,
+      unverifiedOutbound: 0,
       noRetainedCopy: 0,
       multipleSignedDomains: 0,
       snsAfterSweep: 0,
@@ -144,7 +147,7 @@ function inventory(db: Database, slug: string, intake: ReturnType<typeof intakeE
   for (const row of db
     .query<Message, []>(`
     SELECT m.uuid,m.thread_id,m.direction,m.status,m.is_read,
-      CASE WHEN m.direction='outbound' AND m.identity_key IS NULL AND m.dedupe_key='sent:'||m.uuid THEN m.from_address END sender,
+      m.identity_key IS NOT NULL imported,
       t.folder,t.is_starred,t.mailbox_id=m.mailbox_id AND t.merged_into IS NULL same_box,
       (SELECT count(*) FROM inbox_attachments WHERE message_id=m.id) attachments,
       (SELECT coalesce(sum(size),0) FROM inbox_attachments WHERE message_id=m.id) bytes
@@ -163,7 +166,7 @@ function inventory(db: Database, slug: string, intake: ReturnType<typeof intakeE
     for (const domain of evidence?.signed ?? []) {
       counts(domain).signedMatches++;
     }
-    const { domain, reason } = attribution(row, evidence);
+    const { domain, reason } = attribution(db, row, evidence);
     if (reason) {
       unresolved.reasons[reason]++;
     }
