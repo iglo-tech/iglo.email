@@ -18,6 +18,7 @@ import type { SnsClient } from "@/bounces/ses";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import type { ProjectInbox } from "@/inbox/project";
+import type { InstanceFeedback } from "@/inbox/ses";
 import { claimSesNotice } from "@/inbox/ses";
 import { parseSesEvent } from "@/deliverability/events";
 import type { SesEvent } from "@/deliverability/events";
@@ -239,6 +240,7 @@ export function registerSesRoute(
     /** SNS signature checks and confirmations; tests inject the network. */
     sns?: SnsClient;
     projects: () => ReadonlyArray<SesProject>;
+    feedback?: InstanceFeedback;
     /** Whether the instance has ever served more than one project (B149b r2, D165). */
     servedSeveral: () => boolean;
     /** The instance's log: a notice no single project claims is named there. */
@@ -293,24 +295,31 @@ export function registerSesRoute(
     // refused, as upstream refuses every other type.
     const ses = parseSesEvent(message.Message ?? "", now);
     let events: Array<BounceEvent> = [];
+    let sesId = ses?.sesId ?? "";
     if (!ses || ses.type === "Bounce" || ses.type === "Complaint") {
       const bounces = sesEvents(message.Message ?? "", now);
       if (!bounces) {
         throw invalidData(c);
       }
-      events = bounces;
+      events = bounces.events;
+      sesId ||= bounces.sesId;
+    }
+    const region = message.TopicArn?.split(":")[3] ?? "";
+    const notice = { ses, sesId, events, region };
+    if (deps.feedback?.claim(notice)) {
+      return ok(true);
     }
     const projects = deps.projects();
-    // B192c (D208): a notice about a 1:1 message is its inbox's alone.
-    const inboxes = projects.flatMap((project) => project.inbox ?? []);
-    const region = message.TopicArn?.split(":")[3] ?? "";
-    if (claimSesNotice(inboxes, { ses, events, region })) {
+    const inboxes = deps.feedback ? [] : projects.flatMap((project) => project.inbox ?? []);
+    if (inboxes.length && claimSesNotice(inboxes, notice)) {
       return ok(true);
     }
     // Once an instance sends 1:1 mail, a notice can be about a message nobody could claim: it then
     // acts only on what its Message-ID names, as with several projects, never on an address.
     const several =
-      projects.length > 1 || deps.servedSeveral() || inboxes.some((inbox) => inbox.sendsMail());
+      projects.length > 1 ||
+      deps.servedSeveral() ||
+      (deps.feedback?.sendsMail() ?? inboxes.some((inbox) => inbox.sendsMail()));
     const project = routeOf(projects, events.length ? events : ses ? [ses] : [], several);
     if (!project) {
       // Accepted, so SNS does not retry a notice that would match nothing again. Only a bounce or

@@ -1659,8 +1659,16 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
     );
     return row ? this.message(row.uuid) : null;
   }
-  settle(uuid: string, outcome: Settlement) {
+  settle(
+    uuid: string,
+    outcome: Settlement,
+    feedback?: {
+      check(): void;
+      bounced(message: Message): void;
+    },
+  ) {
     return writeTransaction(this.db, () => {
+      feedback?.check();
       const row = required(this.row(uuid));
       if (row.direction !== "outbound" || row.status === "draft") {
         throw new HttpError(409);
@@ -1723,7 +1731,11 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         t = this.threading.register(t, now, row.id);
       }
       this.threading.refresh(t.id, now);
-      return required(this.message(uuid));
+      const message = required(this.message(uuid));
+      if (advance && status === "bounced") {
+        feedback?.bounced(message);
+      }
+      return message;
     });
   }
 }
