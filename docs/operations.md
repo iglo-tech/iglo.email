@@ -419,7 +419,7 @@ command prints its own options with `--help`.
 |---|---|
 | `iglo.email [serve]` | Runs the instance: every registered project, the instance pages and the send queue |
 | `iglo.email backup [--project <slug>] [--output <path>] [--force]` | Snapshots `instance.db` and every project, or one project, beside a running server ([Backups](#backups)) |
-| `iglo.email inbox domain-preflight --backup <whole-backup>` | Prints a private [inbox domain inventory](design/16-inbox.md#offline-domain-preflight) as JSON. Run offline as an authorized operator on a stationary whole backup with the current project schema and supported legacy instance schema 7 or 8. No migration or ownership assignment. |
+| `iglo.email inbox domain-preflight --backup <whole-backup>` | Prints a private [inbox domain inventory](design/16-inbox.md#offline-domain-preflight) as JSON. Run offline as an authorized operator on a stationary whole backup with the current project schema and supported instance schema 7, 8 or unmarked 9 with empty instance mail. No migration or ownership assignment. |
 | `iglo.email backup --verify <path>` | Checks a backup read-only and prints its versions and holds |
 | `iglo.email backup --release-hold --consent-reconciled [--project <slug>]` | Ends a restored database's hold: `instance.db`'s, or that project's; exits 3 while a database is still held ([Restore](#restore)) |
 | `iglo.email reset-password --user <name>` | Sets a password read from stdin. The admin's name changes the admin account in `instance.db` and its copy in every project, and removes every push device; any other name is a user of the primary project ([Locked out](#locked-out-of-a-restored-install)) |

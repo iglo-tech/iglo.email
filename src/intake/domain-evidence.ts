@@ -22,7 +22,9 @@ export function intakeEvidence(db: Database) {
     const route = routing(row);
     const envelope = new Set(route.envelope);
     const source = row.source === "sweep" ? "sweep" : route.sweptAt === null ? "sns" : "upgraded";
+    const served = new Set(route.copies.flatMap((copy) => copy.served));
     const incomplete =
+      route.envelope.some((address) => !served.has(address)) ||
       (row.state !== "delivered" && row.state !== "kept") ||
       !!row.discarded ||
       route.unknownReceipt ||

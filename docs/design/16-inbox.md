@@ -559,8 +559,9 @@ One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a 
 
 An instance operator with local read access to a complete backup can run
 `iglo.email inbox domain-preflight --backup <whole-backup>`. Keep the backup stationary and private.
-Use a matching project schema and a legacy instance schema (7 or 8) known to the executable.
-Instance schema 9 and later are outside this diagnostic even if legacy tables remain. The command runs before server startup, reads only the
+Use a matching project schema and an instance schema (7, 8 or 9) known to the executable.
+Schema 9 requires an empty generation table and no instance mailboxes or messages. A marked
+generation is outside this diagnostic even if legacy tables remain. The command runs before server startup, reads only the
 given directory, and uses no API token, network, migration, or mapping table. It rejects live layouts,
 single-project snapshots, journal companions, WAL headers, released holds, schema differences,
 broken foreign keys and failures of whole-backup verification, including missing media and damaged
@@ -594,16 +595,17 @@ ownership, chooses a default project, grants access or decides that a migration 
   This measure overlaps unresolved mail. A received message counts toward a domain's message
   totals only with one matched domain, all served addresses matched, no sweep history and no
   failed copy repair on those exact links. The receipt must be delivered or kept, with known
-  arrival, no discard, no remaining recipients or review and no pending scan. No RFC Message-ID join, visible recipients, inbound
+  arrival, no discard, no remaining recipients or review and no pending scan. Every signed envelope
+  recipient must appear among the served addresses across all copies, even when the remaining list
+  is empty. No RFC Message-ID join, visible recipients, inbound
   sender, body, mailbox fallback or `delivered_to` supplies evidence.
 - `unresolved.reasons` partitions unresolved messages in priority order. `importedSent` covers
   non-native outbound mail. `noRetainedCopy` includes inbound imports and expired or cleared intake.
   The store has no durable inbound import marker. `sourceMismatch` means no byte-exact link.
   `multipleSignedDomains` preserves ambiguity even
   within one mailbox. `snsAfterSweep` means the notice replaced a sweep envelope. `sweep` includes
-  sweep-only delivery. `incompleteReceipt` covers unfinished, discarded or uncertain routing.
-  `unmatchedCopy` covers missing or unmatched served addresses and failed
-  repairs.
+  sweep-only delivery. `unmatchedCopy` covers missing or unmatched served addresses and failed
+  repairs. `incompleteReceipt` covers unfinished, discarded or uncertain routing.
   Project `imports` counts retained jobs and sums their reported imports, independent of surviving mail.
 - Status, unread and attachment counts and attachment bytes follow each message. Thread counts,
   folders and stars count distinct conversations containing those messages in each bucket. A thread
