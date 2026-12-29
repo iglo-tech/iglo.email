@@ -142,8 +142,8 @@ container registry on every release: `ghcr.io/iglo-tech/iglo.email:<version>`, a
 a version without `-` once that release has been verified and published. GitHub creates such a package as private on its first push, and its owner
 must once set the visibility to public (package settings) before the documented anonymous
 `docker pull` works. The `ghcr.io/iglo-tech/iglo.email` package was made public for `0.1.0` on
-2026-11-09. It only wraps the release executable of the same version;
-nothing is built inside it. It runs as the non-root user 65532, keeps its data in the volume
+2026-11-09. It wraps the unchanged release executable of the same version.
+It runs as the non-root user 65532, keeps its data in the volume
 `/data`, listens on port 9000 and has no shell. Prerelease versions are not for production.
 
 ```sh
@@ -164,10 +164,26 @@ out of your shell history. The admin variables are read only while the instance 
 account, and the API variables only while the primary project has no users: after the first start,
 recreate the container without them. Put the [reverse proxy](#reverse-proxy-and-tls) in front of the published
 port. The image sets `IGLO_EMAIL_HOST=0.0.0.0` so that the published port reaches the server, so
-publish it only where it should be reachable. The image has no `HEALTHCHECK`, since it has no HTTP
-client: have the orchestrator or the proxy probe `GET /health` (`200` and `{"data":true}`).
-Everything else in this guide applies; the data directory is `/data`, and one container runs per
+publish it only where it should be reachable. The data directory is `/data`, and one container runs per
 volume ([one process per data directory](#one-process-per-data-directory)).
+
+Images after 2.7.0 include HTTP-only curl. Its license and contributor list are in
+`/usr/share/doc/curl/`. Check `docker exec iglo-email curl --version` against
+[curl’s security notices](https://curl.se/docs/security.html) when updating.
+
+Let Docker run the image's built-in `HEALTHCHECK`. It uses curl to send `GET /health` inside
+the container, bypassing proxies. It follows the actual listen host and port, including command-line
+overrides. The default probe runs every 30 seconds with a 5-second timeout, a 30-second start
+period and three attempts. Check Docker’s result or make a separate request on the default port
+with these commands.
+
+```sh
+docker inspect --format '{{.State.Health.Status}}' iglo-email
+docker exec iglo-email curl -fsS --max-time 3 http://127.0.0.1:9000/health
+```
+
+The image supports `--read-only` with a writable `/data` volume. Keep Docker’s default private
+`/dev/shm` mount for the listener address. It holds no credentials and stays out of backups.
 
 Commands that need the data directory run in a second container on the same volume, which is
 only right for those that do not [refuse beside a running server](#one-process-per-data-directory).
@@ -211,6 +227,7 @@ tag.
 | `--host` | `IGLO_EMAIL_HOST` | `127.0.0.1` |
 | `--data-dir` | `IGLO_EMAIL_DATA_DIR` | `./data` |
 | `--root-url` | `IGLO_EMAIL_ROOT_URL` | `http://<host>:<port>` |
+| | `IGLO_EMAIL_OOM_SCORE_ADJ` | inherited |
 | | `IGLO_EMAIL_ADMIN_USER` | none |
 | | `IGLO_EMAIL_ADMIN_PASSWORD` | none |
 | | `IGLO_EMAIL_API_USER` | none |
@@ -221,6 +238,12 @@ set it to the public URL, with its scheme (`https://news.example.com`). Its host
 host. Every other project's root URL is the same URL with that project's hostname in place of the
 host, so scheme, port and path are shared. It is the one setting that needs a restart.
 Everything else is a setting, which applies at once ([Settings](#settings-instance-and-project)).
+
+On Linux, set `IGLO_EMAIL_OOM_SCORE_ADJ` only if you want the kernel to prefer stopping the
+server over other processes under memory pressure. Use decimal digits from `0` to `1000`,
+without a sign. This is a minimum. A higher inherited adjustment stays in effect. The server
+verifies it before opening the data directory on each start and its child processes inherit it.
+An invalid or unavailable adjustment stops startup. Leave it unset to keep the supervisor’s value.
 
 ### Settings: instance and project
 
@@ -654,6 +677,8 @@ above has the same settings for nginx.
    without a token and fails the step, naming the collection, when anything comes back
    ([D172](design/09-decisions.md#d172-sequences-and-conditions-on-a-source-b150c-lead-2026-11-25)).
 4. **Health probe.** `GET /health` answers `200` with `{"data":true}` and needs no credential.
+   Keep the image’s health check when the platform supports it. Leave any shell-based override
+   off because there is no `/bin/sh`. An external HTTP probe can use the same path.
    Its `X-Iglo-Email-Ses-Events` header tells whether SES events are arriving ([SES events and deliverability](#ses-events-and-deliverability)).
 5. **One container per volume.** Each data directory has one server ([one process per data
    directory](#one-process-per-data-directory)). A rolling deploy that starts the new container
@@ -3518,10 +3543,8 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
 - TLS with a certificate from a certificate authority: the nginx example ran with a self-signed
   test certificate only, since issuing one needs a public domain.
 - A restore from real off-site storage.
-- Running on Linux arm64: the server as a service, and the published `linux/arm64` image. Each
-  release's gate builds and runs the arm64 executable under QEMU emulation (`--version` and
-  `/health`) on an x86-64 host; no native arm64 machine runs it, and the published image itself
-  was run only on amd64.
+- Native Linux arm64. The release gate runs the arm64 executable and a locally built
+  `linux/arm64` image under QEMU on an x86-64 host. The published image itself was run only on amd64.
 - The [inbox setup](#inbox-receiving-mail-and-11-email) against a live AWS account, mail host or phone. On
   2026-12-23 its steps ran on the compiled executable with stand-ins for S3, SNS, SMTP and IMAP, and the app in
   desktop Chromium, also at phone size. The AWS console, DNS, spam placement, installing on a real phone and

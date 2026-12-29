@@ -4,10 +4,7 @@
 // /api/dashboard/*: each section waits and fails alone, and its text goes in through x-text.
 import { Icon } from "@/admin/layout/icon";
 import type { AdminView } from "@/admin/page";
-import { systemStats } from "@/admin/system";
-import type { SystemStats } from "@/admin/system";
 import { Alert, EmptyState } from "@/admin/views/parts";
-import type { Translation } from "@/i18n/i18n";
 
 const statuses = ["draft", "scheduled", "running", "paused", "finished", "cancelled"];
 const dayFormat = new Intl.DateTimeFormat("en-US", {
@@ -75,67 +72,6 @@ function Chart(props: { id: string; title: string; empty: string }) {
         </div>
       </article>
     </div>
-  );
-}
-function Meter({ value }: { value: number }) {
-  return (
-    <dd>
-      <meter
-        min="0"
-        max="100"
-        value={value}
-        optimum="30"
-        low="70"
-        high="90"
-        title={`${value}%`}
-      ></meter>
-    </dd>
-  );
-}
-function System({ stats, t }: { stats: SystemStats; t: Translation }) {
-  const number = new Intl.NumberFormat("en-US");
-  return (
-    <article class="card float" data-testid="system">
-      <h5 class="title">
-        <Icon name="activity" /> {t.T("globals.terms.system")}
-      </h5>
-      <dl class="vstack gap-4">
-        <div class="hstack justify-between">
-          <dt>Uptime</dt>
-          <dd class="text-light">{stats.uptime}</dd>
-        </div>
-        <div class="hstack justify-between">
-          <dt>App memory</dt>
-          <dd class="text-light">{number.format(stats.appMemoryMb)} MB</dd>
-        </div>
-        {stats.memory ? (
-          <div class="vstack gap-1">
-            <dt class="hstack justify-between">
-              System memory
-              <span class="text-light">
-                {number.format(stats.memory.usedMb)} / {number.format(stats.memory.totalMb)} MB
-              </span>
-            </dt>
-            <Meter value={stats.memory.percent} />
-          </div>
-        ) : null}
-        {stats.load ? (
-          <div class="vstack gap-1">
-            <dt class="hstack justify-between">
-              CPU load
-              <span class="text-light">
-                {stats.load.one} / {stats.load.five} / {stats.load.fifteen}
-              </span>
-            </dt>
-            <Meter value={stats.load.percent} />
-          </div>
-        ) : null}
-        <div class="hstack justify-between">
-          <dt>CPU cores</dt>
-          <dd class="text-light">{stats.cores}</dd>
-        </div>
-      </dl>
-    </article>
   );
 }
 
@@ -244,7 +180,7 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
             />
           </section>
           <section class="row">
-            <div class="col-8">
+            <div class="col-12">
               <article class="card float">
                 <h5 class="title">{campaignsTitle}</h5>
                 <Alert name="campaignsError" />
@@ -308,9 +244,6 @@ export const dashboardView: AdminView = ({ context, site, can }) => {
                   </table>
                 </div>
               </article>
-            </div>
-            <div class="col-4">
-              <System stats={systemStats()} t={t} />
             </div>
           </section>
           {site.cacheSlowQueries ? (

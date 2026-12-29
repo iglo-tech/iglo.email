@@ -33,7 +33,7 @@ async function makeCampaign(page, name, listId) {
 }
 
 test.describe("Dashboard", () => {
-  test("shows counts, charts, system stats and escaped campaign names", async ({ page }) => {
+  test("shows counts, charts and escaped campaign names", async ({ page }) => {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await signIn(page);
@@ -69,10 +69,28 @@ test.describe("Dashboard", () => {
       await expect(views.locator("canvas")).toBeVisible();
       await expect(views.getByText("Nothing here")).toHaveCount(0);
     }
-    const system = page.getByTestId("system");
-    await expect(system.getByText("Uptime")).toBeVisible();
-    await expect(system.getByText("CPU cores")).toBeVisible();
     expect(errors).toEqual([]);
+  });
+
+  test("the recent campaigns card spans the dashboard on desktop and mobile", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/_/admin");
+    const recent = page.getByRole("article").filter({
+      has: page.getByRole("heading", { name: "Recent campaigns" }),
+    });
+    await expect(recent).toBeVisible();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      // Measure both boxes in the same frame while the sidebar responds to the resize.
+      const { card, dashboard } = await recent.evaluate((element) => ({
+        card: element.getBoundingClientRect().toJSON(),
+        dashboard: element.closest("section.dashboard").getBoundingClientRect().toJSON(),
+      }));
+      expect(card.width).toBeCloseTo(dashboard.width, 0);
+      expect(card.x).toBeCloseTo(dashboard.x, 0);
+      expect(card.x + card.width).toBeLessThanOrEqual(width);
+    }
+    await expect(page.getByRole("heading", { name: "System", exact: true })).toHaveCount(0);
   });
 
   test("empty charts show the empty state, whatever the server holds", async ({ page }) => {
