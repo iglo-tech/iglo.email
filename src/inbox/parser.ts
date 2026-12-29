@@ -31,18 +31,8 @@ if (import.meta.main) {
   await runParser();
 }
 
-export async function parseIncoming(raw: Uint8Array, clock: Clock) {
-  const mail = await parseInChild(raw, clock, [
-    ...childCommand(parserArgument, "parser.ts"),
-    "--incoming",
-  ]);
-  if (mail.failed && !mail.dmarc) {
-    const data = reportsIn({ ...mail, attachments: [] });
-    if (data) {
-      mail.dmarc = data;
-    }
-  }
-  return mail;
+export function parseIncoming(raw: Uint8Array, clock: Clock) {
+  return parseInChild(raw, clock, [...childCommand(parserArgument, "parser.ts"), "--incoming"]);
 }
 
 export function parseRoutingHeaders(headers: Uint8Array, clock: Clock) {

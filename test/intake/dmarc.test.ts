@@ -144,6 +144,12 @@ test("broken reports leave diagnostics, ordinary XML and DMARC discussion remain
         "Aggregate results",
       ),
       mail(Buffer.from(xml("bad").replace("<count>2", "<count>-2"))),
+      mail(Buffer.from(xml("rows").replace("<count>2</count>", "<count>17</count></row><row>"))),
+      mail(
+        Buffer.from(
+          xml("policies").replace("<spf>fail", "</policy_evaluated><policy_evaluated><spf>fail"),
+        ),
+      ),
       mail(Buffer.from('<!DOCTYPE feedback [<!ENTITY x "no">]>' + xml("doctype"))),
       mail(gzipSync(Buffer.alloc(9 * 1024 * 1024)), "bomb.gz"),
       mail(zip.subarray(0, 100), "report.zip"),
@@ -169,11 +175,22 @@ test("broken reports leave diagnostics, ordinary XML and DMARC discussion remain
     expect(unread()).toBe(0);
     f.s3.put("invoice", mail(Buffer.from("<invoice/>"), "invoice.xml", "DMARC report discussion"));
     f.s3.put("talk", message("DMARC report", "Authentication-Results: mx.example; dmarc=pass\r\n"));
-    for (const id of ["invoice", "talk"]) {
+    const subject = "Report domain: example.org Submitter: mx.example.org Report-ID: 42";
+    f.s3.put(
+      "question",
+      "From: sender@example.net\r\nTo: " +
+        team +
+        "\r\nSubject: " +
+        subject +
+        "\r\n\r\nWhat does this mean?",
+    );
+    f.s3.put("other-xml", mail(Buffer.from("<invoice/>"), "invoice.xml", subject));
+    for (const id of ["invoice", "talk", "question", "other-xml"]) {
       expect(await f.notify(id, [team])).toBe(200);
       await f.wait(() => !f.s3.has(id));
     }
-    expect(unread()).toBe(2);
+    expect(unread()).toBe(4);
+    expect(await stats(f)).toMatchObject({ total: 0, failed: cases.length });
   } finally {
     await f.close();
   }

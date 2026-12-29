@@ -44,6 +44,13 @@ function parse(xml: string, identify: () => void) {
   const record = "feedback/record";
   const count = record + "/row/count";
   const evaluated = record + "/row/policy_evaluated/";
+  const containers = new Set([
+    "feedback/report_metadata",
+    meta + "date_range",
+    "feedback/policy_published",
+    record + "/row",
+    record + "/row/policy_evaluated",
+  ]);
   const wanted = new Set([
     meta + "org_name",
     meta + "report_id",
@@ -71,6 +78,13 @@ function parse(xml: string, identify: () => void) {
     }
     if (name === "feedback/report_metadata" || name === "feedback/policy_published") {
       identify();
+    }
+    if (containers.has(name)) {
+      const target = name.startsWith(record + "/") ? row : fields;
+      if (target.has(name)) {
+        throw new Error("Duplicate DMARC container");
+      }
+      target.set(name, "");
     }
     if (wanted.has(name)) {
       key = name;
@@ -160,12 +174,10 @@ export function reportsIn(mail: ParsedMail): Reports | undefined {
   for (const part of mail.attachments) {
     const name = part.filename;
     const bytes = part.bytes;
+    const archive = (bytes[0] === 31 && bytes[1] === 139) || (bytes[0] === 80 && bytes[1] === 75);
     const binary =
       part.content_type === "application/octet-stream" &&
-      (advertised ||
-        (bytes[0] === 31 && bytes[1] === 139) ||
-        (bytes[0] === 80 && bytes[1] === 75) ||
-        /^\s*</.test(new TextDecoder().decode(bytes.subarray(0, 128))));
+      (archive || /^\s*</.test(new TextDecoder().decode(bytes.subarray(0, 128))));
     const named = /^[^!]+![^!]+!\d+!\d+(?:![^!]+)?\.xml(?:\.gz|\.zip)?$/i.test(name);
     if (
       !binary &&
@@ -175,10 +187,10 @@ export function reportsIn(mail: ParsedMail): Reports | undefined {
     ) {
       continue;
     }
-    let identified = named;
+    let identified = named || (advertised && archive);
     input -= part.bytes.length;
     if (++candidates > 16 || input < 0 || output <= 0) {
-      if (named || advertised) {
+      if (identified) {
         error = "size_limit";
       }
       continue;
@@ -189,20 +201,24 @@ export function reportsIn(mail: ParsedMail): Reports | undefined {
         throw new Error("Unsupported archive");
       }
       output -= data.length;
+      identified = named;
       const xml = new TextDecoder("utf-8", { fatal: true }).decode(data);
+      if (
+        advertised &&
+        /^\s*(?:<\?xml[^?]*\?>\s*)?(?:<!DOCTYPE\s+feedback\b|<feedback[\s/>])/.test(xml)
+      ) {
+        identified = true;
+      }
       reports.push(
         parse(xml, () => {
           identified = true;
         }),
       );
     } catch {
-      if (identified || advertised) {
+      if (identified) {
         error = "invalid_or_oversized";
       }
     }
-  }
-  if (!reports.length && !error && advertised) {
-    error = "missing_report";
   }
   return reports.length || error ? { reports, error } : undefined;
 }
