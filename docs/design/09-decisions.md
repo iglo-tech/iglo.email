@@ -440,6 +440,7 @@ Decided by agents on 2026-10-29, for owner review, before M2.1.
 - **Scope:** the lead authorizes only the settings SMTP-handler callback and concrete main/shutdown wiring seam plus the messaging owner and tests. A request authorized when SMTP dispatch begins is an admitted operation; later revocation cannot promise to undo an already-started SMTP transaction. Held-body/capacity-denial cases must not dispatch. No sender/outbox/transactional API or background loop is introduced in M2.1.
 
 - **2026-10-29 deadline clarification:** an inactivity timeout alone cannot bound a peer that keeps sending data. The production messaging owner imposes an absolute 60-second lifetime from dispatch, including queue time, and 10 seconds for a temporary SMTP test. Shutdown stops new admission immediately, drains for at most five seconds, then cancels outstanding owned operations and closes their sockets/transports. Start this shutdown before awaiting HTTP drainage, so a held SMTP-test response cannot prevent the deadline from starting. Use the injected clock for owner deadlines; tests advance it at protocol barriers. Deadline expiry or forced closure is ambiguous unless independent evidence already proves non-acceptance; preserve the predetermined Message-ID and available recipient/stage evidence, never requeue, and do not claim that local cancellation undoes remote acceptance. Merely racing a promise without cancelling owned work is insufficient. These finite limits bound resources and shutdown; they are not a provider delivery guarantee or a new configurable settings/API field.
+- **Amended by [D216](#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26) (2026-12-26).** A timeout closes only the connection carrying that message.
 
 ## D50: Configure optional DKIM through SMTP settings
 
@@ -3112,6 +3113,25 @@ The gated host verifies the public image by digest. Before publishing the draft 
 - Removing a tag counts as an edit even when no text changed. Loading saved tags and focusing a list selector leave the form untouched. While editing is paused, tapping the backdrop cannot dismiss the modal and editor shortcuts cannot save the form. After signing back in, the operator must explicitly save any changes, including a save refused at expiry.
 - Several tabs can reach login at once. A form carries a server-generated HMAC of an HttpOnly cookie and the login path. Each project and the instance have their own in-memory key. Tabs normally share a cookie. If several first requests arrive before the browser has it, each initial response also binds its form to a separate HttpOnly cookie. Logout clears these bindings and replaces the shared cookie.
 - Admin uses the instance logout endpoint when its CSRF cookie is available. If there is no instance session, Admin uses project logout. Each endpoint verifies its own session and CSRF token and ends both sessions on the instance origin. A failed logout stays on the page and reports the error.
+
+## D216. A message ends only through its own time or outcome (B193, 2026-12-26)
+
+[B193](../briefs/B193.md) amends [D49](#d49-activate-bounded-smtp-tests-without-global-log-disclosure). B193a and B193b share this record.
+
+### One stuck message ends only itself (B193a)
+
+A message has 60 seconds from its send slot, including time waiting for a connection. Previously, when a message on a connection reached that limit, closing the entire pool made other sends in progress `unknown` and failed every waiter. A single stuck inbox message could end a campaign's remaining batch.
+
+**Decision.** Close only the timed-out message's connection. The server may have accepted it, so it ends `unknown` and is never resent automatically (D12, D24). Campaign, sequence, transactional and 1:1 mail sharing the server keep their own deadlines. The separate test-send pool follows the same rule (D109).
+
+- **Connection ownership.** Nodemailer does not expose which connection is sending a particular message. Give each connection its own pooled transport, with one message at a time and requeues disabled. This keeps Nodemailer's SMTP, TLS, authentication, signing and refusal handling. Accessing its private fields would make correctness depend on library internals. Starting a second pool for the waiters would still leave the other active sends at risk and could exceed `max_conns`.
+- **Replacement and reuse.** Reserve the slot until the socket closes, even when several deadlines coincide. Hand a waiter a reusable connection only after Nodemailer releases an open session, measuring idle age from that release (after any `RSET` completes) rather than from the send callback. Exclude closing or half-open retiring sockets from reuse and keep waiters queued until a genuinely ready lane or a legal replacement opens. A reset after a refusal can stall, so use a spare slot if available. A connection past its idle limit can be waiting for a reply to `QUIT`. Close it before reusing its slot. A connection can also retire normally after 100 messages.
+- **New connections need at least one second left outside a healthy planned rotation.** This leaves time for connecting, TLS, login and handoff, and stops a timed-out or failing connection from cascading into ambiguous replacements for waiters with milliseconds left. In an early [measurement](../perf/B193a-stuck-message.md), assigning replacements to waiters with milliseconds left turned 18 failures into uncertain outcomes. A waiter with less than a second left can still take a ready connection, or the single replacement opened by a healthy planned rotation at the 100-message limit; if that replacement itself stalls or fails, subsequent waiters with less than a second left are still vetoed. Otherwise it expires locally as `failed`. A younger waiter can open the next connection. Even then the send may end before the server replies.
+- **Bounds.** The SMTP settings test retains its 10-second limit. The client still cuts a silent connection after 30 seconds. Shutdown still drains for at most five seconds, then stops the entire pool and hands back unstarted work. After a settings change each send using the old settings can finish within its own deadline. A deleted project's sender still stops within five seconds (D157), with any remaining SMTP operation bounded by its original deadline.
+
+A message can still spend its entire 60 seconds waiting and fail without reaching the server. B193b covers the handling of those messages.
+
+The regression cases exercise the SMTP sink, the inbox and sends APIs, the dispatcher across projects, shutdown and restart. See the [measurements and mutations](../perf/B193a-stuck-message.md).
 
 ## D217. Container health and Linux memory pressure (2026-12-29)
 

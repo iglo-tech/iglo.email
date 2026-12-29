@@ -2,7 +2,7 @@
 
 ## SMTP
 
-- `nodemailer` SMTP transports, one pool per configured SMTP server (listmonk's "messengers"). Settings: host, port, TLS mode, auth, max connections, idle timeout, retries, custom `HELO` name, custom headers. Campaign and sequence-step test sends use a second pool per server, keyed apart from the real-send pool, with the same 60 s cut-off, so a stalled test cannot cut a real send ([D109](09-decisions.md#d109-test-sends-run-on-their-own-smtp-pool-and-an-undelivered-test-is-logged-lead-2026-11-17)).
+- `nodemailer` SMTP transports, one pool per configured SMTP server (listmonk's "messengers"). Settings: host, port, TLS mode, auth, max connections, idle timeout, retries, custom `HELO` name, custom headers. Campaign and sequence-step test sends use a second pool per server, keyed apart from the real-send pool, with the same 60 s cut-off, so a stalled test takes no connection from a real send ([D109](09-decisions.md#d109-test-sends-run-on-their-own-smtp-pool-and-an-undelivered-test-is-logged-lead-2026-11-17)).
 - Multiple servers can be enabled. Campaigns pick one by name (`messenger` column, as in listmonk). Individual sends use the default unless the API call names one.
 - DKIM signing is supported through nodemailer when configured; most providers sign for you.
 - An HTML message without an explicit alt body is sent as `multipart/alternative`, with a `text/plain` part generated from its HTML by `plainText` (`src/messaging/plain.ts`, [D118](09-decisions.md#d118-mail-without-an-alt-body-gets-a-generated-text-part-lead-2026-11-20)). Every path that builds an HTML message calls it before it is queued or pushed, so the part is stored with the send. A link reads `text <URL>`, or `<URL>` alone when the text is the URL (D118). An explicit alt body is sent unchanged.
@@ -17,9 +17,21 @@ with masked key retention/null-clear and validated RSA configuration. The M2.1
 owner implements these paths; the reference and performance notes describe the
 bounded evidence.
 
-The D49 owner deadlines are absolute: 60 seconds from ordinary dispatch,
-10 seconds for a temporary SMTP test, and five seconds to drain after shutdown
-starts. Forced cancellation closes owned work and remains ambiguous unless
+The D49 deadlines are absolute. An ordinary message has 60 seconds from its
+send slot, including the wait for a connection. A temporary SMTP test has 10
+seconds. Shutdown allows five seconds to drain before stopping the whole pool.
+After a settings change the old pool drains within each message's own deadline.
+
+Each connection has its own reusable Nodemailer transport
+([D216](09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)).
+A timeout closes only that message's connection. Other sends and waiters
+keep their deadlines. Closing sockets count towards the pool's `max_conns` until they close and
+never capture queued waiters. Idle age begins when Nodemailer releases an
+open session (after any `RSET` finishes). A waiter with less than one second
+left can take a ready connection or the replacement from a healthy planned
+100-message rotation, but cannot open a new connection on a timed-out,
+failing or spare slot. If it never starts, it fails locally.
+Forced cancellation closes owned work and remains ambiguous unless
 non-acceptance was independently established. HTTP drainage must not postpone
 the messaging shutdown deadline. Injected-clock connection and queue tests,
 and a compiled-process held SMTP-test shutdown, exercise these bounds. The

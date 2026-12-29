@@ -15,7 +15,7 @@ B186 (owner's assistant, 2026-12-13, [D206](design/09-decisions.md)): **merged (
 
 ## Work queue
 
-**First after 2.6.0: [B193](briefs/B193.md)**, in three steps (scope set by the coordinator, 2026-12-24). Mail that waits 60 s for an SMTP connection ends as `failed` although it never reached the server, and one whose 60 s run out while it is being sent ends all others at its mail server. B193a: one stuck message ends only itself. B193b: a message that never got a connection goes back in the queue. B193c: a campaign shows its failed and unknown messages and their readers. 2.5.2 has the same limit, and 2.6.0 keeps it.
+**[B193](briefs/B193.md) · [#354](https://github.com/iglo-tech/iglo.email/issues/354).** B193a isolates an SMTP timeout to the message and connection that reached the limit ([D216](design/09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)). A message that spends all 60 s waiting for a connection still fails. Next, B193b returns eligible unsent messages to the queue and B193c shows campaign failures, unknown outcomes and affected readers.
 
 **Resumed by the owner on 2026-11-12.** E2E plan done (B64–B71, B73–B75); release dry run 43319396254 green incl. hosted e2e (12.7 min). Owner chose a real SES check before 1.0.0; the lead ran it on 2026-11-13 with main 3074bb1 behind a temporary tunnel, SES us-east-1, test@igielski.dev: campaign sent over SES SMTP (Gmail: SPF, DKIM, DMARC pass; one-click List-Unsubscribe present), SNS subscription auto-confirmed, simulator hard bounce arrived signed via SNS and was recorded against the campaign and blocklisted the address, opens counted, no server errors. Account VDM engagement tracking rewrites links via awstrack.me (doc note in B76). All test AWS resources (IAM user and key, SNS topic, configuration set) deleted. B76 #127 merged 795e383 (r1 APPROVE); tag `v1.0.0` pushed; release run 43444099233 green (e2e 10.9 min, builds, image smoke, publish, image); lead verified the x64 download checksum and `--version` 1.0.0, and an anonymous pull and run of `:1.0.0` and `:latest` (same image, amd64+arm64). Published on the owner's instruction 2026-11-13 18:04Z (latest release; anonymous download 200).
 
@@ -400,7 +400,7 @@ taskset -c 0 bun run e2e inbox- --repeat-each 10 -g "another sender's signature 
 
 ### Inbox follow-ups (B192)
 
-One of these loses mail: a message whose 60 s run out ends all others at its mail server, and what waited is never sent (under [Sending and showing mail](#inbox-follow-ups-b192), to be fixed by [B193](briefs/B193.md)). None of the others is known to. They come from the acceptance comments and reviews of #314 to #345.
+These follow-ups come from the acceptance comments and reviews of #314 to #345. [B193](briefs/B193.md) covers mail that waits too long for an SMTP connection.
 
 **Try with real services first:** an SES receipt rule, S3 and SNS, a domain new to SES, bounces of 1:1 mail, MTA-STS, imports from Zoho and Gmail, Web Push from Apple, Google and Mozilla, the app on an iPhone and an Android phone, Safari and Firefox, a reverse proxy in front, and arm64 beyond the build check. Also not tried: a project hold that comes from restoring a backup, with late mail in the app, and the hour-long retry intervals in real time.
 
@@ -512,7 +512,7 @@ One of these loses mail: a message whose 60 s run out ends all others at its mai
 
 **Sending and showing mail** (#321)
 
-From B192c (#321, review round 2): one stalled message cancels mail that waits behind it for an SMTP connection. When a message reaches the 60 s limit, `cancelPool` (`src/messaging/email.ts`) ends every operation of that pool, also those that never started, so a stalled 1:1 send can fail campaign and transactional mail queued up to 59 s later. This is how the shared pool already worked; 1:1 mail is a new way to meet it, most likely with a low `max_conns`. Checked with one connection (`test/inbox/shared-pool.test.ts`): the 1:1 message ends `unknown`, the campaign delivery `failed` and the transactional send `failed`/`not_accepted`. None of the cancelled mail reached the server, then or in the next 24 hours, so nothing is sent twice and the reports are true, but its recipients get nothing. Possible fix: move operations that never started to a new pool. Part of [B193](briefs/B193.md).
+B193a addresses the shared SMTP timeout from #321 round 2. A stuck 1:1 message now leaves campaign, sequence and transactional mail their own time, and the same holds in reverse. A 1:1 message that uses up its own 60 s waiting for a connection still fails. B193b covers the explanation its writer sees.
 
 Also from its round 2, for showing mail safely: a quote or draft with more than 200,000 tags becomes its HTML source as escaped text, not its words; and the parser takes its whole 15 s on a message of unmatched end tags, while other intake waits for its one place.
 

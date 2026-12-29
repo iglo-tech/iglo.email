@@ -1,113 +1,194 @@
-// B192c: 1:1 mail shares the mail server's connections with campaigns and transactional mail. When
-// one message runs into the 60 s limit, the pool cancels what waits for a connection behind it. None
-// of that has left, so none may be reported as sent, and none may go out later.
+// 1:1 mail shares the mail server's connections with campaigns, sequences and transactional mail. A message that
+// runs into the 60 s limit ends alone, whichever kind it is: what is being sent beside it and what
+// waits behind it goes out, once (B193a).
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { must } from "@/invariant";
 import { projectDirectory } from "@/projects/layout";
-import { TEAM } from "@/test/inbox/mail";
-import { read, wired } from "@/test/inbox/wired";
-import { waitWall } from "@/test/wait";
+import { ANA, slowServer, STUCK, until } from "@/test/inbox/slow-fixture";
 
-test("mail cancelled behind a stalled 1:1 message is reported as not sent and never goes out", async () => {
-  const f = await wired({ alone: true });
-  try {
-    const call = async <T = { id: number }>(method: string, path: string, body?: unknown) => {
-      const answer = await f.project<T>("main", method, path, body);
-      expect([path, answer.status, answer.message]).toEqual([path, 200, ""]);
-      return answer.data;
-    };
-    const { data: settings } = await read<{ smtp: Array<Record<string, unknown>> }>(
-      await f.call("GET", "/api/instance/settings"),
+const slow = slowServer();
+const BUYER = "buyer@example.net";
+const READER = "onboarding@example.net";
+
+async function shared(max_conns: number) {
+  const { f, call, send, campaign } = await slow({ max_conns });
+  const template = async () => {
+    const templates = await call<Array<{ id: number; type: string }>>("GET", "/api/templates");
+    const { id } = must(
+      templates.find((item) => item.type === "tx"),
+      "template",
     );
-    await f.settings({ smtp: [{ ...settings.smtp[0], password: "", max_conns: 1 }] });
-    const team = await f.mailbox("main", TEAM);
-    const list = await call("POST", "/api/lists", {
+    return id;
+  };
+  const status = async (address: string) => {
+    const { results } = await call<{ results: Array<{ to_email: string; status: string }> }>(
+      "GET",
+      "/api/sends?per_page=100",
+    );
+    return results.find((row) => row.to_email === address)?.status;
+  };
+  const transact = async () => {
+    const result = await call("POST", "/api/tx", {
+      subscriber_email: BUYER,
+      template_id: await template(),
+      async: true,
+    });
+    expect(result).toMatchObject({ sends: [{ status: "queued" }] });
+    await until(async () => (await status(BUYER)) === "sending");
+  };
+  /** How the campaign's messages ended. No page or API lists them (B193c). */
+  const deliveries = () => {
+    const db = new Database(join(projectDirectory(f.dataDir, "main"), "iglo-email.db"), {
+      readonly: true,
+    });
+    try {
+      return db
+        .query<{ status: string }, []>(
+          "SELECT status FROM campaign_deliveries ORDER BY subscriber_id",
+        )
+        .all()
+        .map((row) => row.status);
+    } finally {
+      db.close();
+    }
+  };
+  /** Whatever would send something again gets a day for it. */
+  const aDayLater = async () => {
+    for (let hour = 0; hour < 24; hour++) {
+      f.clock.advance(3_600_000);
+      await setImmediate();
+    }
+  };
+  const received = () => f.sink.messages.flatMap(({ to }) => to).sort();
+  return { f, call, send, campaign, template, transact, status, deliveries, aDayLater, received };
+}
+
+test("one connection: campaign and transactional mail behind a stuck 1:1 message goes out", async () => {
+  const s = await shared(1);
+  const { f } = s;
+  f.endpoint.hold = (to) => to.includes(STUCK);
+  const stuck = await s.send(STUCK);
+  await until(() => f.sink.heldOpen() === 1);
+  f.clock.advance(1000);
+  await s.transact();
+  await s.campaign(1);
+  await until(() => s.deliveries()[0] === "claimed");
+  f.clock.advance(58_999);
+  expect((await stuck.stored()).status).toBe("sending");
+  expect(s.received()).toEqual([]);
+  f.clock.advance(1);
+  expect((await stuck.answer).data.status).toBe("unknown");
+  await until(async () => (await s.status(BUYER)) === "sent" && s.deliveries()[0] === "sent");
+  await s.aDayLater();
+  expect(s.received()).toEqual([BUYER, "reader0@example.net"]);
+  expect((await stuck.stored()).status).toBe("unknown");
+});
+
+test("two connections: a stuck 1:1 message ends alone, beside a campaign that is being sent and mail that waits", async () => {
+  const s = await shared(2);
+  const { f } = s;
+  f.endpoint.hold = (to) => to.includes(STUCK) || to.includes("reader0@example.net");
+  const stuck = await s.send(STUCK);
+  await until(() => f.sink.heldOpen() === 1);
+  f.clock.advance(30_000);
+  const id = await s.campaign(2);
+  await until(() => f.sink.heldOpen() === 2);
+  await s.transact();
+  f.clock.advance(30_000);
+  expect((await stuck.answer).data.status).toBe("unknown");
+  await until(async () => (await s.status(BUYER)) === "sent");
+  await until(() => s.received().length === 2);
+  f.clock.advance(29_000);
+  expect(f.sink.heldOpen()).toBe(1);
+  f.sink.release();
+  await until(() => s.deliveries().join() === "sent,sent");
+  await s.aDayLater();
+  expect(await s.call("GET", `/api/campaigns/${id}`)).toMatchObject({
+    status: "finished",
+    sent: 2,
+    to_send: 2,
+  });
+  // The server takes the stuck one too, when it is too late.
+  expect(s.received()).toEqual([BUYER, "reader0@example.net", "reader1@example.net", STUCK]);
+  expect((await stuck.stored()).status).toBe("unknown");
+});
+
+test("two connections: a stuck campaign message ends alone, beside a 1:1 message that is being sent and one that waits", async () => {
+  const s = await shared(2);
+  const { f } = s;
+  f.endpoint.hold = (to) => to.includes(ANA) || to.includes("reader0@example.net");
+  const id = await s.campaign(1);
+  await until(() => f.sink.heldOpen() === 1);
+  f.clock.advance(30_000);
+  const beside = await s.send();
+  await until(() => f.sink.heldOpen() === 2);
+  const waiting = await s.send("later@example.net");
+  expect((await waiting.stored()).status).toBe("sending");
+  f.clock.advance(30_000);
+  expect((await waiting.answer).data.status).toBe("sent");
+  await until(() => s.deliveries()[0] === "unknown");
+  f.clock.advance(29_000);
+  expect((await beside.stored()).status).toBe("sending");
+  f.sink.release();
+  expect((await beside.answer).data.status).toBe("sent");
+  await s.aDayLater();
+  expect(await s.call("GET", `/api/campaigns/${id}`)).toMatchObject({ sent: 0, to_send: 1 });
+  expect(s.deliveries()).toEqual(["unknown"]);
+  expect(s.received()).toEqual([ANA, "later@example.net", "reader0@example.net"]);
+});
+
+for (const beside of [BUYER, READER]) {
+  const what = beside === BUYER ? "transactional mail" : "a sequence step";
+  test(`two connections: ${what} beside a stuck 1:1 message and the send waiting behind them both finish`, async () => {
+    const { f, call, send, status, template, received, aDayLater } = await shared(2);
+    const template_id = await template();
+    const { id } = await call("POST", "/api/lists", {
       name: "News",
       type: "private",
       optin: "single",
     });
-    for (const [name, lists] of [
-      ["reader", [list.id]],
-      ["buyer", []],
-    ] as const) {
-      await call("POST", "/api/subscribers", {
-        email: `${name}@example.net`,
-        name,
-        status: "enabled",
-        lists,
-        preconfirm_subscriptions: true,
+    await call("POST", "/api/sequences", {
+      name: "Welcome",
+      status: "active",
+      trigger: { event: "signup" },
+      reentry: "never",
+      list_id: id,
+      steps: [{ wait: "PT0S", kind: "marketing", template_id }],
+    });
+    const enroll = () =>
+      call("POST", "/api/subscriber-events", {
+        name: "signup",
+        subscriber: { email: READER, name: "Reader", grant_lists: [id] },
       });
-    }
-    const templates = await call<Array<{ id: number; type: string }>>("GET", "/api/templates");
-    const template = must(
-      templates.find((item) => item.type === "tx"),
-      "template",
-    );
-    const campaign = await call("POST", "/api/campaigns", {
-      name: "News",
-      subject: "News",
-      lists: [list.id],
-      content_type: "html",
-      body: "<p>Hi</p>",
+    const transact = () => call("POST", "/api/tx", { subscriber_email: BUYER, template_id });
+    f.endpoint.hold = (to) => to.includes(STUCK) || to.includes(beside);
+    const stuck = await send(STUCK);
+    await until(() => f.sink.heldOpen() === 1);
+    f.clock.advance(30_000);
+    const waiting = beside === BUYER ? READER : BUYER;
+    const connected = beside === BUYER ? transact() : enroll();
+    await until(() => f.sink.heldOpen() === 2);
+    const queued = beside === BUYER ? enroll() : transact();
+    await until(async () => (await status(waiting)) === "sending");
+    expect(received()).toEqual([]);
+    f.clock.advance(30_000);
+    expect((await stuck.answer).data.status).toBe("unknown");
+    await until(async () => (await status(waiting)) === "sent");
+    expect(received()).toEqual([waiting]);
+    f.clock.advance(29_999);
+    expect(await status(beside)).toBe("sending");
+    f.sink.release();
+    const results = await Promise.all([connected, queued]);
+    expect(results[beside === BUYER ? 0 : 1]).toMatchObject({ sends: [{ status: "sent" }] });
+    await until(async () => (await status(beside)) === "sent");
+    await aDayLater();
+    expect(await call("GET", "/api/sends?source=sequence")).toMatchObject({
+      results: [{ to_email: READER, kind: "marketing", status: "sent" }],
     });
-
-    const db = new Database(join(projectDirectory(f.dataDir, "main"), "iglo-email.db"), {
-      readonly: true,
-    });
-    f.endpoint.hold = () => true;
-    const { data: draft } = await f.draft("main", team);
-    const stalled = f.send("main", draft.uuid);
-    await waitWall(() => f.sink.heldOpen() === 1);
-    f.clock.advance(1000);
-    await call("POST", "/api/tx", {
-      subscriber_email: "buyer@example.net",
-      template_id: template.id,
-      async: true,
-    });
-    await call("PUT", `/api/campaigns/${campaign.id}/status`, { status: "running" });
-    const states = async () => {
-      const { results } = await call<{
-        results: Array<{ to_email: string; status: string; error: string }>;
-      }>("GET", "/api/sends?per_page=100");
-      const tx = results.find((row) => row.to_email === "buyer@example.net");
-      const delivery = db
-        .query<{ status: string }, []>("SELECT status FROM campaign_deliveries")
-        .get();
-      return { tx: tx?.status, error: tx?.error, campaign: delivery?.status };
-    };
-    const begun = f.clock.now().getTime();
-    await waitWall(async () => {
-      const { tx, campaign: delivery } = await states();
-      const claimed = tx === "sending" && delivery === "claimed";
-      if (!claimed) {
-        f.clock.advance(100);
-        await Bun.sleep(10);
-      }
-      return claimed;
-    });
-    // Both are in the pool's queue by now, well before their own limits.
-    await Bun.sleep(200);
-    expect(f.sink.messages).toEqual([]);
-
-    f.endpoint.hold = () => false;
-    f.clock.advance(59_000 - (f.clock.now().getTime() - begun));
-    expect((await stalled).data.status).toBe("unknown");
-    await waitWall(async () => (await states()).campaign !== "claimed");
-    expect(await states()).toEqual({ tx: "failed", error: "not_accepted", campaign: "failed" });
-
-    // A new connection takes the next message; the cancelled ones are gone for good.
-    for (let hour = 0; hour < 24; hour++) {
-      f.clock.advance(3_600_000);
-      await Bun.sleep(20);
-    }
-    const next = await f.draft("main", team);
-    expect((await f.send("main", next.data.uuid)).data.status).toBe("sent");
-    expect(f.sink.messages.map((message) => message.to)).toEqual([["ana@example.net"]]);
-    expect(await states()).toEqual({ tx: "failed", error: "not_accepted", campaign: "failed" });
-    db.close();
-  } finally {
-    await f.close();
-  }
-});
+    expect(received()).toEqual([BUYER, READER, STUCK]);
+    expect((await stuck.stored()).status).toBe("unknown");
+  });
+}
