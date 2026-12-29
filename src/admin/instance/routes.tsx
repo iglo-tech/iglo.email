@@ -48,6 +48,8 @@ import type { ProjectRecord } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
 import { SENDING_PATH, SendingBody } from "@/admin/instance/sending";
+import type { DmarcStats } from "@/deliverability/reports";
+import { dmarcPage } from "@/deliverability/routes";
 import { DELIVERABILITY_PATH, DeliverabilityBody } from "@/admin/instance/deliverability";
 import type { InstanceDeliverabilityState } from "@/admin/instance/deliverability";
 
@@ -91,6 +93,8 @@ export interface InstanceRouteDeps {
   ) => ((body: unknown, revalidate: () => void) => Promise<void>) | undefined;
   /** Account-wide and per-project 7-day SES deliverability snapshot (B191b, D207). */
   readonly deliverability?: () => InstanceDeliverabilityState;
+  /** Owner-wide shared-inbox DMARC aggregate statistics and recent failures. */
+  readonly dmarc?: (limit: number, offset: number) => DmarcStats;
 }
 
 /** The SES rate line's inputs from the account as it is now (B145b). */
@@ -990,6 +994,17 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     }),
   );
   registerDomainRoutes(router, auth, deps.domains);
+  router.route(
+    "GET",
+    "/api/instance/deliverability/dmarc",
+    api((context) => {
+      const { page, per_page, offset } = dmarcPage(context);
+      const data = deps.dmarc
+        ? deps.dmarc(per_page, offset)
+        : { results: [], failures: [], total: 0, failed: 0 };
+      return ok({ ...data, page, per_page });
+    }),
+  );
   // The projects (B143a, D157): the lifecycle, serialized by the instance, with no restart.
   router.route(
     "GET",

@@ -1779,6 +1779,39 @@ const sesFilter: Array<Parameter> = [
 ];
 const deliverability: Array<Operation> = [
   {
+    route: "GET /api/deliverability/dmarc",
+    id: "getDeliverabilityDmarc",
+    tag: "Deliverability",
+    summary: "Incoming DMARC aggregate reports, newest first, and the ten latest intake errors.",
+    description:
+      "Period bounds are Unix seconds. Alignment and disposition counts are weighted by message count. Report claims are unverified.",
+    native: true,
+    permissions: ["bounces:get"],
+    query: nativePaging,
+    data: object({
+      page: integer,
+      per_page: integer,
+      total: integer,
+      failed: integer,
+      failures: array(object({ received_at: string, error: string })),
+      results: array(
+        object({
+          received_at: string,
+          policy_domain: string,
+          period_begin: integer,
+          period_end: integer,
+          messages: integer,
+          spf_pass: integer,
+          dkim_pass: integer,
+          dmarc_pass: integer,
+          none: integer,
+          quarantine: integer,
+          reject: integer,
+        }),
+      ),
+    }),
+  },
+  {
     route: "GET /api/deliverability/overview",
     id: "getDeliverabilityOverview",
     tag: "Deliverability",

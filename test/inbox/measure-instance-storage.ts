@@ -22,7 +22,12 @@ async function measure(staged: boolean) {
     return statSync(instance.filename).size + statSync(project.filename).size;
   }
   try {
-    runMigrations(instance, dir, clock, instanceMigrations.slice(0, staged ? 9 : 8));
+    runMigrations(
+      instance,
+      dir,
+      clock,
+      instanceMigrations.slice(0, staged ? instanceMigrations.length : 8),
+    );
     runMigrations(project, dir, clock, productionMigrations);
     const empty = size();
     const store = new InboxStore(db, dir, clock);

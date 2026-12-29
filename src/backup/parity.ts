@@ -217,6 +217,7 @@ function projectParity(
 }
 
 export function verifyWhole(original: string, backup: string, clock: Clock, shared = false) {
+  const legacyVersions = Array.from({ length: instanceMigrations.length - 6 }, (_, i) => i + 7);
   const { projects } = readWholeBackup(
     backup,
     clock,
@@ -225,7 +226,7 @@ export function verifyWhole(original: string, backup: string, clock: Clock, shar
       stopped(join(original, INSTANCE_DATABASE), (source) => {
         if (
           !shared &&
-          (![7, 8, 9].includes(version(source)) || instanceMailGeneration(source) !== null)
+          (!legacyVersions.includes(version(source)) || instanceMailGeneration(source) !== null)
         ) {
           throw new Error("Expected a legacy instance");
         }
@@ -238,7 +239,7 @@ export function verifyWhole(original: string, backup: string, clock: Clock, shar
       projectParity(original, projectDirectory(backup, slug), slug, db, true);
       return slug;
     },
-    shared ? [instanceMigrations.length] : [7, 8, 9],
+    shared ? [instanceMigrations.length] : legacyVersions,
   );
   for (const path of [original, backup]) {
     const dir = join(path, "projects");

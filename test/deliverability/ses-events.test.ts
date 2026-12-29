@@ -747,6 +747,13 @@ test("readers restricted by a list role cannot read deliverability statistics", 
   });
   expect(created.status).toBe(200);
   const auth = `token scoped-bounces:${created.body.data.password}`;
+  expect(
+    (
+      await request(f.port, PRIMARY, "/api/deliverability/dmarc", {
+        headers: { authorization: auth },
+      })
+    ).status,
+  ).toBe(403);
   const response = await request(f.port, PRIMARY, "/api/deliverability/overview", {
     headers: { authorization: auth },
   });

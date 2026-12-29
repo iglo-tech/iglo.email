@@ -1765,6 +1765,7 @@ export async function runOpenApiContract(target: {
       sesDb.close();
     }
     await op("GET /api/deliverability/overview");
+    await op("GET /api/deliverability/dmarc");
     await op("GET /api/deliverability/reputation");
     await op("GET /api/deliverability/domains");
     await op("GET /api/deliverability/messages");

@@ -123,6 +123,7 @@ import { createBounceStore } from "@/bounces/store";
 import { registerBounceRoutes } from "@/bounces/routes";
 import { createSesProject } from "@/bounces/ses-route";
 import type { SesProject } from "@/bounces/ses-route";
+import type { DmarcStats } from "@/deliverability/reports";
 import { createDeliverabilityStore } from "@/deliverability/store";
 import type { Range, Totals, WindowCounts } from "@/deliverability/store";
 import { createDeliverability } from "@/deliverability/service";
@@ -203,6 +204,8 @@ export interface ProjectServices {
     account(range: Range): WindowCounts;
     /** The freshest project's SES feed, for every host's `/health` header. */
     ingestion(): IngestionHealth;
+    /** Shared-inbox DMARC statistics reader when the instance Inbox is active. */
+    dmarc?: (projectDb: Database, limit: number, offset: number) => DmarcStats;
   };
   /**
    * Whether a request error is an expected one the log leaves out (B155a, D176): the instance's
@@ -1046,6 +1049,10 @@ export async function createProject(
       settings: deliverabilitySettings,
       account: services.deliverability
         ? (range: Range) => must(services.deliverability, "account").account(range)
+        : undefined,
+      dmarc: services.deliverability?.dmarc
+        ? (limit: number, offset: number) =>
+            must(services.deliverability?.dmarc, "dmarc")(db, limit, offset)
         : undefined,
     });
     const sesProject = createSesProject({

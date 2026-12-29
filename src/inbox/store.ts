@@ -1,6 +1,7 @@
 import { asciiAddress, asciiDomain } from "@/validation/settings";
 import type { RawChecks, StoredFile } from "@/inbox/files";
 import { refuseWhileHeld } from "@/settings/hold";
+import { hasReceipt } from "@/deliverability/reports";
 import { verdicts, refused, references, addresses } from "@/inbox/columns";
 import { must } from "@/invariant";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
@@ -649,6 +650,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     }
     if (this.one("SELECT 1 FROM inbox_deleted WHERE mailbox_id=? AND digest=?", box.id, digest)) {
       return { kind: "deleted", stored: true } as const;
+    }
+    if (hasReceipt(this.db, digest)) {
+      return { kind: "report", uuid: "dmarc:" + digest, stored: true } as const;
     }
     const key = "sha256:" + digest;
     const row = this.one<{

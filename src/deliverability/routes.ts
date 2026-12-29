@@ -2,6 +2,7 @@
 // equivalent. Every route reads; each needs `bounces:get` and a user without a list role, since
 // the log names every recipient of every list.
 import type { Clock } from "@/clock";
+import type { DmarcStats } from "@/deliverability/reports";
 import { reputation, reputationRange } from "@/deliverability/reputation";
 import type { Reputation } from "@/deliverability/reputation";
 import type { Deliverability, DeliverabilitySettings } from "@/deliverability/service";
@@ -99,6 +100,12 @@ function whole(c: RequestContext, key: string, fallback: number, max: number): n
   return Number(value);
 }
 
+export function dmarcPage(c: RequestContext) {
+  const page = whole(c, "page", 1, 1_000_000);
+  const per_page = whole(c, "per_page", 20, 100);
+  return { page, per_page, offset: (page - 1) * per_page };
+}
+
 function filterOf(c: RequestContext, now: Date): MessageFilter {
   const query = (single(c, "query") ?? "").trim().toLowerCase();
   if (query.length > 200) {
@@ -184,6 +191,8 @@ export function registerDeliverabilityRoutes(
     settings: () => DeliverabilitySettings;
     /** The account's counts, every project's together; without it (a fixture), this project's. */
     account: AccountCounts | undefined;
+    /** Shared-inbox DMARC statistics reader when the instance Inbox is active. */
+    dmarc?: ((limit: number, offset: number) => DmarcStats) | undefined;
   },
 ) {
   const { clock, auth, store, service, settings } = deps;
@@ -243,6 +252,12 @@ export function registerDeliverabilityRoutes(
       by,
       results: store.domains(range, by === "sender" ? "sender" : "recipient", limit, kind),
     });
+  });
+
+  route("/dmarc", (c) => {
+    const { page, per_page, offset } = dmarcPage(c);
+    const read = deps.dmarc ?? ((limit: number, skip: number) => store.dmarc(limit, skip));
+    return ok({ ...read(per_page, offset), page, per_page });
   });
 
   route("/messages", (c) => {

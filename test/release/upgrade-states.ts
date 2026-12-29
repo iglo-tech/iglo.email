@@ -23,6 +23,7 @@ export const UNSTORED: Record<string, string> = {
   "inbox_message_state.evidence=conflicting": "requires contradictory verified originals",
   "inbox_evidence_sources.state=conflicting": "requires contradictory verified originals",
   "inbox_import_jobs.status=running": "a stopping server ends its imports: needs a crash",
+  dmarc_receipts: "only populated by live SES DMARC reports on an unheld shared Inbox generation",
   ses_alerts: "needs a window of over 100 sent mails with SES events",
   analytics_summaries: "a cache of counts, off by default",
   mat_list_subscriber_stats: "unused: lists are counted when read",

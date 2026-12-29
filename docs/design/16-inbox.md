@@ -167,6 +167,18 @@ Backup copies the files referenced by each project snapshot. A purge that wins t
 
 SNS deduplication needs no receipt table here: `ses_id` is unique. (`bounce_receipts` exists, but per project, for bounce notices.) `done` rows are pruned after 90 days.
 
+#### Incoming DMARC reports
+
+For newly routed mail, including aliases, catch-all, later assignments and sweep recovery, a committed report receipt takes the place of every mailbox copy of that original. It produces no thread, message, unread count, push or inbox files. In legacy project Inbox mode receipts and summaries live in `project.db`; in shared instance-owned Inbox mode they live in `instance.db` (`dmarc_receipts`, `dmarc_receipt_domains`, `dmarc_reports`) with the same domain-evidence authorization rule as shared messages, while project reads preserve any pre-cutover rows in `project.db` and `GET /api/instance/deliverability/dmarc` exposes the owner-wide view. Existing mailbox repairs and IMAP and EML imports keep their previous behavior. S3 retention and handling of unresolved recipients stay the same.
+
+The isolated MIME parser looks for aggregate feedback XML in XML, gzip and ZIP attachments by extension or media type. A report needs metadata (organization, report ID and period), a policy domain and records with positive safe integer counts, dispositions and SPF and DKIM alignment. Each row contributes its count to each passing mechanism, to DMARC pass if either aligns, and to exactly one disposition. The first report for an organization, report ID, policy domain and period wins across all mailbox deliveries and wrappers in the project. Treat the [statistics](07-api-and-ui.md) as unverified sender claims. They never influence sending or spam decisions.
+
+Each record must have exactly one row containing exactly one policy evaluation. Duplicate rows, policy evaluations, metadata, date ranges or published policies invalidate the whole attachment, even if the missing fields in one appear in another. No counts survive from earlier records of a malformed attachment.
+
+Malformed feedback with report metadata or published policy and attachments with a standard `submitter!domain!begin!end[!id].xml[.gz|.zip]` filename stay internal. Subjects and SES verdicts have no role in recognition. Archive signatures only select attachments for inspection. If unpacking fails or a size limit prevents inspection, only a standard report filename identifies that attachment as a report. An invoice ZIP, a binary order starting with `PK`, a survey XML or an ambiguous gzip archive still reaches the mailbox even with a report subject. Diagnostics distinguish exhausted input budgets from invalid or oversized payloads.
+
+Limits per original are 16 candidate attachments, 10 MiB input and 8 MiB decoded XML combined, within the MIME child's 15 seconds and 512 MiB. UTF-8 XML only, no DTDs, 32 levels, 128 characters per local name and 1,024 per selected value. ZIP supports one unencrypted stored or deflated XML member, without extraction to disk. No nested archives, forensic reports or historical scans.
+
 ### 4.3 Where mail could be lost
 
 S3 is the durable queue and SNS only the bell. A **sweep** lists the bucket prefix at start and every 5 minutes and creates a row for each object without one. It skips `AMAZON_SES_SETUP_NOTIFICATION`, which SES writes when a rule is saved.

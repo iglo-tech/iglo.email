@@ -3,6 +3,7 @@ import PostalMime, { decodeWords } from "postal-mime";
 import type { Address as MimeAddress } from "postal-mime";
 import { recipientTokens, visibleTokens } from "@/inbox/recipient-scan";
 import type { Address } from "@/inbox/types";
+import type { Reports } from "@/deliverability/dmarc";
 import { asciiAddress } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
@@ -101,6 +102,7 @@ export interface Part {
   bytes: Uint8Array;
 }
 export interface ParsedMail {
+  dmarc?: Reports;
   identity: string | null;
   from: Address;
   visibleRecipients?: Array<string>;
