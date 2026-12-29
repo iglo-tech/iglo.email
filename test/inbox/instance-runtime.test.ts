@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDelivery } from "@/inbox/deliver";
 import { InboxStore } from "@/inbox/store";
-import { openInstanceDatabase, smokeInstanceMail } from "@/projects/instance";
+import { openInstance, openInstanceDatabase, smokeInstanceMail } from "@/projects/instance";
 import { projectDirectory } from "@/projects/layout";
 import { createInstanceSettings } from "@/settings/instance";
 import { holdRecord, placeRestoreHold, releaseRestoreHold } from "@/settings/hold";
@@ -41,6 +41,24 @@ async function open() {
     transports: { inboxEndpoint: "http://127.0.0.1:0" },
   });
   return live;
+}
+async function startupError() {
+  const result = await openInstance(
+    {
+      dataDir: root,
+      rootUrl: "http://127.0.0.1",
+      listen: { host: "127.0.0.1", port: 0 },
+      seed: { admin: { user: undefined, password: undefined } },
+    },
+    clock,
+  ).then(
+    async (instance) => {
+      await instance.close();
+      return null;
+    },
+    (error: unknown) => error,
+  );
+  return result;
 }
 async function seed(held = false) {
   const db = openInstanceDatabase(root, clock);
@@ -160,7 +178,7 @@ test("an isolated marker cannot activate or fall back to project stores", async 
   const db = openInstanceDatabase(root, clock);
   db.run("INSERT INTO inbox_generation VALUES(1,?)", [crypto.randomUUID()]);
   db.close();
-  expect(await open().catch((error: unknown) => error)).toMatchObject({
+  expect(await startupError()).toMatchObject({
     message: "Unverified instance Inbox generation",
   });
   expect(existsSync(join(root, "inbox"))).toBe(false);
@@ -173,7 +191,7 @@ test("legacy startup tolerates an empty directory but refuses orphaned files", a
   live = undefined;
   const raw = join(dir, crypto.randomUUID());
   writeFileSync(raw, "synthetic");
-  expect(await open().catch((error: unknown) => error)).toMatchObject({
+  expect(await startupError()).toMatchObject({
     message: "Mixed instance and project Inbox files",
   });
   expect(existsSync(raw)).toBe(true);
@@ -255,9 +273,17 @@ test("a second project mail store stops startup without cleaning either director
   const store = new InboxStore(db, directory, clock);
   store.saveMailbox({ address: "other@alpha.test" });
   db.close();
-  expect(await open().catch((error: unknown) => error)).toMatchObject({
+  expect(await startupError()).toMatchObject({
     message: "Mixed instance and project Inbox data",
   });
   expect(existsSync(join(directory, "inbox"))).toBe(false);
   expect(existsSync(join(root, "inbox"))).toBe(true);
+});
+
+test("an unreadable release timestamp cannot activate a writer", async () => {
+  await seed(true);
+  const db = openInstanceDatabase(root, clock);
+  releaseRestoreHold(db, holdRecord(db)!, "invalid");
+  db.close();
+  expect(await startupError()).toMatchObject({ message: "Unverified instance Inbox generation" });
 });

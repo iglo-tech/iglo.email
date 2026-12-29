@@ -12,7 +12,7 @@ import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { App } from "@/app";
 import type { InstanceBudgets } from "@/projects/budgets";
-import { domainRevision, domainSnapshot, resolveDomain } from "@/projects/domains";
+import { domainRevision, domainProjects, resolveDomain } from "@/projects/domains";
 import { HttpError } from "@/server/response";
 import type { RequestContext } from "@/server/context";
 import type { InstanceAuth } from "@/users/instance-auth";
@@ -113,6 +113,11 @@ export function checkProjectInbox(db: Database, root: string) {
   }
 }
 
+function validInstant(value: string) {
+  const millis = Date.parse(value);
+  return Number.isFinite(millis) && new Date(millis).toISOString() === value;
+}
+
 export function verifiedInboxGeneration(db: Database) {
   const marker = instanceMailGeneration(db);
   if (marker === null) {
@@ -121,7 +126,8 @@ export function verifiedInboxGeneration(db: Database) {
   const hold = holdRecord(db);
   if (
     !hold ||
-    hold.since === "unknown" ||
+    !validInstant(hold.since) ||
+    (hold.releasedAt !== null && !validInstant(hold.releasedAt)) ||
     !db.query("SELECT 1 FROM inbox_access_revision WHERE id=1").get() ||
     db.query("PRAGMA foreign_key_check").get()
   ) {
@@ -193,7 +199,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
     !verified() ||
     sendingHeld(db) ||
     !options.originsReleased() ||
-    domainSnapshot(db).projects.some(({ slug, id }) => project(slug, id)?.held() !== false);
+    domainProjects(db).some(({ slug, id }) => project(slug, id)?.held() !== false);
   const prepared = !held();
   if (prepared) {
     await store.prepare();
@@ -251,7 +257,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
     permission: Permission,
   ) {
     active();
-    const target = domainSnapshot(db).projects.find((row) => row.slug === slug);
+    const target = domainProjects(db).find((row) => row.slug === slug);
     const entry = target && project(slug, target.id);
     if (!target || !entry) {
       throw inboxOff();

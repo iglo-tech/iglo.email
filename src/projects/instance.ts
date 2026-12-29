@@ -26,8 +26,7 @@ import type { PushTransport } from "@/push/client";
 import { createOwnerPush, enqueuePush } from "@/push/store";
 import { createInboxApp } from "@/inbox/app";
 import { instanceMailGeneration, checkInstanceInbox } from "@/inbox/store";
-import { domainSnapshot } from "@/projects/domains";
-import { sendingHeld } from "@/settings/hold";
+import { domainProjects } from "@/projects/domains";
 import { createDomainManagement } from "@/inbox/domain-management";
 import { createInstanceSender } from "@/inbox/instance-sender";
 import { createInstanceFeedback } from "@/inbox/ses";
@@ -75,7 +74,7 @@ import type { IngestionHealth } from "@/server/server";
 import { errorResponse, HttpError, ok } from "@/server/response";
 import { inboxOff, inboxOn, needsInbox } from "@/inbox/switch";
 import { defaults } from "@/settings/defaults";
-import { holdForInstance, refuseWhileHeld, restoreHold } from "@/settings/hold";
+import { holdForInstance, refuseWhileHeld, restoreHold, sendingHeld } from "@/settings/hold";
 import { sessionDuration } from "@/settings/duration";
 import { createInstanceSettings, instanceLoginSettings } from "@/settings/instance";
 import type { InstanceSettingsStore } from "@/settings/instance";
@@ -594,7 +593,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     unsureOfSeveral = snapshots === "unlisted";
     const records = registry.list();
     if (generation) {
-      for (const row of domainSnapshot(db).projects) {
+      for (const row of domainProjects(db)) {
         identities.set(row.slug, row.id);
       }
       if (
@@ -715,7 +714,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           identities.set(
             record.slug,
             must(
-              domainSnapshot(db).projects.find((row) => row.slug === record.slug),
+              domainProjects(db).find((row) => row.slug === record.slug),
               "Inbox identity",
             ).id,
           );
@@ -1433,7 +1432,6 @@ export async function createInstanceMail(
   const router = new Router();
   inbox.mountInstance(router, counted);
   const host = new URL(app.bootstrap.rootUrl).hostname;
-  let started = false;
   return {
     inbox,
     intake,
@@ -1457,19 +1455,6 @@ export async function createInstanceMail(
         return intake.handle(request, peer);
       }
       return router.handle(app, request, peer);
-    },
-    start(fail: (error: unknown) => void) {
-      if (started) {
-        return;
-      }
-      inbox.start(fail);
-      intake.start(fail);
-      push.start(fail);
-      started = true;
-    },
-    async stop() {
-      await Promise.all([intake.stop(), push.stop()]);
-      await inbox.stop();
     },
   };
 }
@@ -1502,7 +1487,7 @@ export async function smokeInstanceMail(root: string): Promise<true> {
         initialAdmin: { user: undefined, password: undefined },
       },
     });
-    const projects = domainSnapshot(db).projects;
+    const projects = domainProjects(db);
     const access = {
       held: () => true,
       revalidate: () => {},

@@ -52,13 +52,15 @@ export function resolveDomain(db: Database, value: string): DomainProject | null
     .get(domain);
 }
 
+export function domainProjects(db: Database) {
+  return db.query<DomainProject, []>("SELECT slug, id FROM domain_projects ORDER BY slug").all();
+}
+
 export function domainSnapshot(db: Database) {
   return {
     staged: true,
     revision: domainRevision(db),
-    projects: db
-      .query<DomainProject, []>("SELECT slug, id FROM domain_projects ORDER BY slug")
-      .all(),
+    projects: domainProjects(db),
     mappings: db
       .query<Assignment, []>("SELECT domain, project_id FROM domain_mappings ORDER BY domain")
       .all(),
