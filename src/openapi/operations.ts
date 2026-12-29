@@ -1195,6 +1195,30 @@ const campaigns: Array<Operation> = [
     data: page(ref("CampaignSkippedDelivery")),
   },
   {
+    route: "GET /api/campaigns/{id}/failed",
+    id: "getCampaignFailed",
+    tag: "Campaigns",
+    summary: "A campaign's failed deliveries, each with the reason it failed.",
+    description:
+      "Paged by subscriber ID under the campaign's list scope. Subscriber addresses (`subscriber_email`) are included only for subscribers the caller may read.",
+    native: true,
+    permissions: ["campaigns:get", "campaigns:get_all"],
+    query: nativePaging,
+    data: page(ref("CampaignFailedDelivery")),
+  },
+  {
+    route: "GET /api/campaigns/{id}/unknown",
+    id: "getCampaignUnknown",
+    tag: "Campaigns",
+    summary: "A campaign's unknown deliveries, which may have been delivered.",
+    description:
+      "Paged by subscriber ID under the campaign's list scope. An `unknown` delivery may have been delivered and is never sent again automatically. Subscriber addresses (`subscriber_email`) are included only for subscribers the caller may read.",
+    native: true,
+    permissions: ["campaigns:get", "campaigns:get_all"],
+    query: nativePaging,
+    data: page(ref("CampaignUnknownDelivery")),
+  },
+  {
     route: "PUT /api/campaigns/{id}",
     id: "updateCampaignById",
     tag: "Campaigns",

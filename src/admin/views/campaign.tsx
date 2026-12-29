@@ -11,6 +11,7 @@ import {
   Alert,
   AvatarLink,
   Breadcrumbs,
+  EmptyRow,
   EmptyState,
   ListSelector,
   PreviewDialog,
@@ -103,9 +104,170 @@ function Schedule({ t, isNew, canSend }: Omit<FormProps, "site">) {
     </fieldset>
   );
 }
+function DeliverySummary({ t }: { t: Translation }) {
+  return (
+    <template x-if="showDeliverySummary">
+      <fieldset class="card delivery-summary" data-testid="campaign-delivery-summary">
+        <legend>{t.T("campaigns.deliveries")}</legend>
+        <div class="delivery-summary-grid">
+          <div class="delivery-stat">
+            <span class="text-8 text-light">{t.T("globals.terms.sent")}</span>
+            <strong data-stat="detail-sent" x-text="sentSummaryText"></strong>
+          </div>
+          <div class="delivery-stat">
+            <span class="text-8 text-light">{t.T("campaigns.deliveriesFailed")}</span>
+            <div class="hstack gap-2">
+              <strong
+                data-stat="detail-failed"
+                x-bind:class="failedCountClass"
+                x-text="failedCountText"
+              ></strong>
+              <button type="button" class="ghost small" x-on:click="onOpenDeliveries('failed')">
+                {t.T("globals.buttons.view")}
+              </button>
+            </div>
+          </div>
+          <div class="delivery-stat">
+            <span class="text-8 text-light">{t.T("campaigns.deliveriesUnknown")}</span>
+            <div class="hstack gap-2">
+              <strong
+                data-stat="detail-unknown"
+                x-bind:class="unknownCountClass"
+                x-text="unknownCountText"
+              ></strong>
+              <button type="button" class="ghost small" x-on:click="onOpenDeliveries('unknown')">
+                {t.T("globals.buttons.view")}
+              </button>
+            </div>
+            <small class="text-8 text-light">{t.T("campaigns.deliveriesUnknownShort")}</small>
+          </div>
+        </div>
+      </fieldset>
+    </template>
+  );
+}
+function CampaignDeliveries({ t }: { t: Translation }) {
+  return (
+    <div class="page-content content deliveries-panel" data-testid="campaign-deliveries-panel">
+      <div class="card">
+        <div class="hstack justify-between gap-2 deliveries-toolbar">
+          <div class="hstack gap-2" role="group" aria-label={t.T("campaigns.deliveries")}>
+            <button
+              type="button"
+              data-testid="deliveries-state-failed"
+              x-bind:class="deliveryButtonClass('failed')"
+              x-bind:data-variant="deliveryButtonVariant('failed')"
+              x-bind:aria-pressed="isDeliveryState('failed')"
+              x-on:click="onSelectDeliveryState('failed')"
+            >
+              {t.T("campaigns.deliveriesFailed")} <span x-text="failedParenText"></span>
+            </button>
+            <button
+              type="button"
+              data-testid="deliveries-state-unknown"
+              x-bind:class="deliveryButtonClass('unknown')"
+              x-bind:data-variant="deliveryButtonVariant('unknown')"
+              x-bind:aria-pressed="isDeliveryState('unknown')"
+              x-on:click="onSelectDeliveryState('unknown')"
+            >
+              {t.T("campaigns.deliveriesUnknown")} <span x-text="unknownParenText"></span>
+            </button>
+          </div>
+          <span class="text-8 text-light" x-text="sentSummaryLabel"></span>
+        </div>
+
+        <template x-if="isDeliveryState('failed')">
+          <p class="text-8 text-light deliveries-note">{t.T("campaigns.deliveriesFailedHelp")}</p>
+        </template>
+        <template x-if="isDeliveryState('unknown')">
+          <div
+            role="alert"
+            data-variant="warning"
+            class="deliveries-note"
+            data-testid="unknown-explanation"
+          >
+            {t.T("campaigns.deliveriesUnknownHelp")}
+          </div>
+        </template>
+        <template x-if="deliveriesHaveHiddenAddresses">
+          <p class="text-8 text-light deliveries-note" data-testid="deliveries-hidden-note">
+            {t.T("campaigns.deliveriesHidden")}
+          </p>
+        </template>
+      </div>
+
+      <Alert name="deliveriesError" />
+
+      <div class="card has-table mt-4">
+        <div class="table-wrapper" x-bind:aria-busy="deliveriesLoading">
+          <table data-testid="campaign-deliveries-table">
+            <thead>
+              <tr>
+                <th width="42%">{t.Tc("globals.terms.subscriber", 1)}</th>
+                <th width="36%">{t.T("globals.fields.reason")}</th>
+                <th width="22%">{t.T("campaigns.deliveryTime")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="d in deliveries" x-bind:key="d.subscriber_id">
+                <tr data-testid="campaign-delivery-row">
+                  <td data-label={t.Tc("globals.terms.subscriber", 1)}>
+                    <div class="vstack gap-1">
+                      <template x-if="canOpenSubscriber(d)">
+                        <a x-bind:href="subscriberLink(d)" x-text="d.subscriber_email"></a>
+                      </template>
+                      <template x-if="hasPlainEmail(d)">
+                        <span x-text="d.subscriber_email"></span>
+                      </template>
+                      <span class="text-8 text-light" x-text="subscriberIdLabel(d)"></span>
+                    </div>
+                  </td>
+                  <td data-label={t.T("globals.fields.reason")}>
+                    <div class="vstack gap-1">
+                      <span x-text="deliveryReasonLabel(d)"></span>
+                      <template x-if="d.reason">
+                        <code class="text-8" x-text="d.reason"></code>
+                      </template>
+                    </div>
+                  </td>
+                  <td data-label={t.T("campaigns.deliveryTime")}>
+                    <span x-text="niceDate(d.at, true)"></span>
+                  </td>
+                </tr>
+              </template>
+              <EmptyRow
+                when="!deliveriesLoading && !deliveriesError && !deliveries.length"
+                colspan={3}
+                t={t}
+              />
+            </tbody>
+          </table>
+          <nav
+            class="pagination"
+            aria-label="Pagination"
+            data-testid="deliveries-pagination"
+            x-show="deliveryPages.length > 1"
+          >
+            <template x-for="p in deliveryPages" x-bind:key="p.key">
+              <button
+                type="button"
+                class="ghost"
+                x-bind:class="deliveryPageClass(p)"
+                x-bind:aria-current="deliveryPageCurrent(p)"
+                x-on:click="onDeliveryPage(p.page)"
+                x-text="p.label"
+              ></button>
+            </template>
+          </nav>
+        </div>
+      </div>
+    </div>
+  );
+}
 function CampaignForm({ t, isNew, canSend, site }: FormProps) {
   return (
     <div class="page-content content">
+      {isNew ? null : <DeliverySummary t={t} />}
       <form {...{ "x-on:submit.prevent": isNew ? "onCreate" : "onSave" }}>
         <section>
           <fieldset class="card">
@@ -618,6 +780,12 @@ function Tabs(props: FormProps & { canManage: boolean }) {
           ></span>,
         )}
         {tab("archive", "archive", t.T("globals.terms.archive"), done("form.archive"))}
+        {tab(
+          "deliveries",
+          "alert-triangle",
+          t.T("campaigns.deliveries"),
+          <span x-cloak="" x-show="deliveryIssueCount > 0" x-text="deliveryIssueBadge"></span>,
+        )}
       </div>
       <ContentSettings t={t} />
       <div role="tabpanel">
@@ -634,6 +802,9 @@ function Tabs(props: FormProps & { canManage: boolean }) {
       </div>
       <div role="tabpanel">
         <CampaignArchive t={t} canManage={canManage} />
+      </div>
+      <div role="tabpanel">
+        <CampaignDeliveries t={t} />
       </div>
     </ot-tabs>
   );
@@ -786,7 +957,7 @@ function view(isNew: boolean): AdminView {
     const t = context.app.i18n;
     const id = isNew ? "" : String(getID(context));
     const tab = isNew ? undefined : context.params.tab;
-    if (tab === "content" || tab === "attribs" || tab === "archive") {
+    if (tab === "content" || tab === "attribs" || tab === "archive" || tab === "deliveries") {
       return new Response(null, {
         status: 302,
         headers: { Location: `/_/admin/campaigns/${id}#tab=${tab}`, "Cache-Control": "no-store" },

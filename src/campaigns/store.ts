@@ -43,6 +43,8 @@ export interface CampaignRow {
   template_id: bigint | null;
   to_send: bigint;
   sent: bigint;
+  failed: bigint;
+  unknown: bigint;
   max_subscriber_id: bigint;
   last_subscriber_id: bigint;
   archive: bigint;
@@ -192,6 +194,8 @@ export function createCampaignStore(db: Database, clock: Clock, refs: CampaignRe
         status: CampaignStatus;
         to_send: bigint;
         sent: bigint;
+        failed: bigint;
+        unknown: bigint;
         started_at: string | null;
         updated_at: string | null;
       }>;
@@ -436,6 +440,22 @@ export function createCampaignStore(db: Database, clock: Clock, refs: CampaignRe
         at: string;
       }>;
       const total = (q.get("skipped-deliveries-count").get(id) as { total: bigint }).total;
+      return { rows, total };
+    },
+    /** One page of a campaign's failed or unknown deliveries (B193c): subscriber, reason and time. */
+    outcomeDeliveries(id: bigint, status: "failed" | "unknown", page: number, perPage: number) {
+      const rows = q
+        .get(status === "failed" ? "failed-deliveries" : "unknown-deliveries")
+        .all(id, perPage, (page - 1) * perPage) as Array<{
+        subscriber_id: bigint;
+        reason: string | null;
+        at: string;
+      }>;
+      const total = (
+        q
+          .get(status === "failed" ? "failed-deliveries-count" : "unknown-deliveries-count")
+          .get(id) as { total: bigint }
+      ).total;
       return { rows, total };
     },
     registerView(id: bigint, subscriberId: bigint | null) {

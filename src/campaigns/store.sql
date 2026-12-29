@@ -5,6 +5,8 @@ SELECT c.*,
   (SELECT COUNT(*) FROM campaign_views WHERE campaign_id = c.id) AS views,
   (SELECT COUNT(*) FROM link_clicks WHERE campaign_id = c.id) AS clicks,
   (SELECT COUNT(*) FROM bounces WHERE campaign_id = c.id) AS bounces,
+  (SELECT COUNT(*) FROM campaign_deliveries WHERE campaign_id = c.id AND status = 'failed') AS failed,
+  (SELECT COUNT(*) FROM campaign_deliveries WHERE campaign_id = c.id AND status = 'unknown') AS unknown,
   (SELECT COALESCE(json_group_array(json_object('id', COALESCE(list_id, 0), 'name', list_name)), '[]')
     FROM (SELECT list_id, list_name FROM campaign_lists WHERE campaign_id = c.id ORDER BY id)) AS lists,
   (SELECT COALESCE(json_group_array(json_object('id', media_id, 'filename', filename)), '[]')
@@ -56,9 +58,13 @@ WHERE (CASE WHEN json_array_length(?1) > 0 THEN c.id IN (SELECT value FROM json_
     AND cl.list_id IN (SELECT value FROM json_each(?7))));
 
 -- name: running-campaigns
--- get-campaign-status for the running status.
-SELECT id, status, to_send, sent, started_at, updated_at FROM campaigns WHERE status = 'running'
-ORDER BY id;
+-- get-campaign-status for the running status, with live failed and unknown counts (B193c).
+SELECT c.id, c.status, c.to_send, c.sent,
+  (SELECT COUNT(*) FROM campaign_deliveries WHERE campaign_id = c.id AND status = 'failed') AS failed,
+  (SELECT COUNT(*) FROM campaign_deliveries WHERE campaign_id = c.id AND status = 'unknown') AS unknown,
+  c.started_at, c.updated_at
+FROM campaigns c WHERE c.status = 'running'
+ORDER BY c.id;
 
 -- name: campaign-has-lists
 SELECT EXISTS (SELECT 1 FROM campaign_lists WHERE campaign_id = ?
@@ -74,6 +80,22 @@ WHERE campaign_id = ? AND status = 'skipped' ORDER BY subscriber_id LIMIT ? OFFS
 
 -- name: skipped-deliveries-count
 SELECT count(*) AS total FROM campaign_deliveries WHERE campaign_id = ? AND status = 'skipped';
+
+-- name: failed-deliveries
+-- B193c: one page of a campaign's failed deliveries, by subscriber ID (partial index).
+SELECT subscriber_id, reason, at FROM campaign_deliveries
+WHERE campaign_id = ? AND status = 'failed' ORDER BY subscriber_id LIMIT ? OFFSET ?;
+
+-- name: failed-deliveries-count
+SELECT count(*) AS total FROM campaign_deliveries WHERE campaign_id = ? AND status = 'failed';
+
+-- name: unknown-deliveries
+-- B193c: one page of a campaign's unknown deliveries, by subscriber ID (partial index).
+SELECT subscriber_id, reason, at FROM campaign_deliveries
+WHERE campaign_id = ? AND status = 'unknown' ORDER BY subscriber_id LIMIT ? OFFSET ?;
+
+-- name: unknown-deliveries-count
+SELECT count(*) AS total FROM campaign_deliveries WHERE campaign_id = ? AND status = 'unknown';
 
 -- name: campaign-has-deliveries
 -- D126 (r2): the runner has delivered this campaign to someone, so an anonymous view is a view of mail sent.

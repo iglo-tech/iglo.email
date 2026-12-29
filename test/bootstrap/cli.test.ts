@@ -584,7 +584,7 @@ describe("compiled executable", () => {
         };
       }>(response);
       expect(result).toMatchObject({
-        version: "44",
+        version: "45",
         integrity: "ok",
         foreignKeyErrors: [],
         backups: [],

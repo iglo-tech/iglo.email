@@ -26,6 +26,18 @@ export const campaignKeys = [
   "campaigns.capacityOver",
   "campaigns.capacityStartAnyway",
   "campaigns.confirmSchedule",
+  "campaigns.deliveriesEmptyFailed",
+  "campaigns.deliveriesEmptyUnknown",
+  "campaigns.deliveriesFailed",
+  "campaigns.deliveriesUnknown",
+  "campaigns.deliveriesUnknownShort",
+  "campaigns.deliveryReason.connection_wait_timeout",
+  "campaigns.deliveryReason.none",
+  "campaigns.deliveryReason.not_accepted",
+  "campaigns.deliveryReason.not_permitted",
+  "campaigns.deliveryReason.render_failed",
+  "campaigns.deliveryReason.temporary_rejection",
+  "campaigns.deliveryReason.unknown",
   "editor.anchorName",
   "editor.showRemoteImagesConfirm",
   "editor.blockquote",
@@ -64,6 +76,7 @@ export const campaignKeys = [
   "globals.terms.code",
   "globals.terms.none",
   "globals.terms.scheduled",
+  "globals.terms.sent",
   "campaigns.testSent",
   "subscribers.invalidJSON",
   ...statuses.map((status) => `globals.terms.${status}`),
@@ -73,6 +86,7 @@ export function campaignConfig({ can, listScope }: AdminRequest) {
   const manage = listScope("list:manage");
   return {
     can_send: can("campaigns:send"),
+    can_subscribers: can("subscribers:get", "subscribers:get_all"),
     manage_campaigns: can("campaigns:manage_all") || manage.all ? "all" : manage.ids.join(","),
   };
 }
@@ -276,19 +290,40 @@ function StatsCells({ t }: { t: Translation }) {
       <td class="stats" data-label={t.T("globals.terms.stats")}>
         <div class="vstack gap-1">
           <div>
-            <div x-show="c.sent !== 0 || c.status === 'running'">
+            <div x-show="showSentCount(c)">
               <span data-stat="sent" x-text="formatNumber(c.sent)"></span>
-              <span x-show="c.status !== 'finished' && c.to_send">
+              <span x-show="showToSend(c)">
                 {" / "}
                 <span data-stat="to_send" x-text="formatNumber(c.to_send)"></span>
               </span>
             </div>
             <span class="text-8 text-light">
-              <span data-stat="percent" x-text="'' + percent(c) + '%'"></span>{" "}
+              <span data-stat="percent" x-text="percentText(c)"></span>{" "}
               {lower("globals.terms.sent")}
-              <span x-text="runTime(c) ? (' · ' + runTime(c)) : ''"></span>
+              <span x-text="runTimeText(c)"></span>
             </span>
           </div>
+          <template x-if="showOutcomes(c)">
+            <div class="hstack gap-2 text-8 delivery-counts">
+              <a
+                class="unstyled"
+                x-bind:class="outcomeClass(c.failed)"
+                x-bind:href="deliveryLink(c, 'failed')"
+              >
+                <span data-stat="failed" x-text="formatCount(c.failed)"></span>{" "}
+                {lower("campaigns.deliveriesFailed")}
+              </a>
+              <a
+                class="unstyled"
+                x-bind:class="outcomeClass(c.unknown)"
+                x-bind:href="deliveryLink(c, 'unknown')"
+                title={t.T("campaigns.deliveriesUnknownShort")}
+              >
+                <span data-stat="unknown" x-text="formatCount(c.unknown)"></span>{" "}
+                {lower("campaigns.deliveriesUnknown")}
+              </a>
+            </div>
+          </template>
           <div>
             <a class="unstyled" x-bind:href="'/_/admin/subscribers/bounces?campaign_id=' + c.id">
               <span x-text="formatNumber(c.bounces)"></span>{" "}
@@ -578,7 +613,7 @@ export const campaignsView: AdminView = (request) => {
                   <th width="5%">
                     <input type="checkbox" aria-label={t.T("globals.buttons.toggleSelect")} />
                   </th>
-                  <th width="38%" class="cy-name">
+                  <th width="35%" class="cy-name">
                     <SortLink
                       base={base}
                       params={params}
@@ -589,7 +624,7 @@ export const campaignsView: AdminView = (request) => {
                   <th width="12%" class="cy-type">
                     {t.T("globals.fields.status")}
                   </th>
-                  <th width="12%">{t.T("globals.terms.stats")}</th>
+                  <th width="15%">{t.T("globals.terms.stats")}</th>
                   <th width="10%">{t.T("globals.terms.analytics")}</th>
                   <th width="18%" class="cy-timestamp">
                     <TimestampHeading
