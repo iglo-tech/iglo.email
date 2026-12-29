@@ -29,7 +29,7 @@ export interface InstanceProjects {
   create(input: NewProject): Promise<ProjectRecord>;
   update(slug: string, change: ProjectChange): Promise<ProjectRecord>;
   /** Null for a slug no project has. */
-  remove(slug: string): Promise<DeletedProject | null>;
+  remove(slug: string, revalidate?: () => void): Promise<DeletedProject | null>;
   /** The instance lines and every project's, labelled, newest last. */
   logs(): ReadonlyArray<LabelledLine>;
   /** A project's public custom CSS and JS (D201); null for a slug no served project has. */

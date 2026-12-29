@@ -41,6 +41,7 @@ import {
 } from "@/admin/instance/projects";
 import type { InstanceProjects } from "@/admin/instance/projects";
 import type { InboxOverview } from "@/push/summary";
+import type { DomainManagement } from "@/inbox/domain-management";
 import { domainSnapshot } from "@/projects/domains";
 import { RegistryError } from "@/projects/registry";
 import type { ProjectRecord } from "@/projects/registry";
@@ -56,6 +57,7 @@ const LOGIN_PATH = "/_/admin/instance/login";
 
 export interface InstanceRouteDeps {
   readonly auth: InstanceAuth;
+  readonly domains?: DomainManagement | undefined;
   adminCookies(request: Request, signIn: boolean): Array<string>;
   readonly tokens: HandoffTokens;
   /** `--root-url`, without a trailing slash. */
@@ -262,6 +264,64 @@ const noCredentials: Middleware = (context, next) => {
   }
   return next();
 };
+
+function mapping(value: unknown) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Object.keys(value).length !== 2 ||
+    !("domain" in value) ||
+    typeof value.domain !== "string" ||
+    !("project_id" in value) ||
+    (value.project_id !== null && typeof value.project_id !== "string")
+  ) {
+    throw new HttpError(400, "Expected domain and project_id or null");
+  }
+  return { domain: value.domain, project_id: value.project_id };
+}
+
+function domainResponse(snapshot: ReturnType<typeof domainSnapshot>) {
+  const response = ok(snapshot);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
+export function registerDomainRoutes(
+  router: Router,
+  auth: InstanceAuth,
+  domains?: DomainManagement,
+) {
+  const path = "/api/instance/domain-mappings";
+  router.route("GET", path, ({ request, app }) => {
+    auth.authorize(request);
+    return domainResponse(domains ? domains.snapshot() : domainSnapshot(app.db));
+  });
+  router.route("PUT", path, async ({ request, app }) => {
+    auth.authorize(request);
+    if (!domains) {
+      throw new HttpError(
+        409,
+        "Domain assignments are read-only until inbox migration is complete",
+      );
+    }
+    const body = await jsonObject(request);
+    const revision = body.get("revision");
+    const mappings = body.get("mappings");
+    if (body.size !== 2 || typeof revision !== "number" || !Array.isArray(mappings)) {
+      throw new HttpError(400, "Expected revision and mappings");
+    }
+    try {
+      return domainResponse(
+        domains.update(revision, mappings.map(mapping), app.clock, () => auth.authorize(request)),
+      );
+    } catch (error) {
+      if (error instanceof RegistryError) {
+        throw new HttpError(error.status, error.message);
+      }
+      throw error;
+    }
+  });
+}
 
 export function createInstanceRouter(deps: InstanceRouteDeps): Router {
   const { auth, tokens } = deps;
@@ -929,21 +989,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       return ok([]);
     }),
   );
-  router.route(
-    "GET",
-    "/api/instance/domain-mappings",
-    api((context) => ok(domainSnapshot(context.app.db))),
-  );
-  router.route(
-    "PUT",
-    "/api/instance/domain-mappings",
-    api(() => {
-      throw new HttpError(
-        409,
-        "Domain assignments are read-only until inbox migration is complete",
-      );
-    }),
-  );
+  registerDomainRoutes(router, auth, deps.domains);
   // The projects (B143a, D157): the lifecycle, serialized by the instance, with no restart.
   router.route(
     "GET",
@@ -1038,7 +1084,9 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       if (body.get("confirm") !== slug) {
         throw new HttpError(400, "Type the project's slug in `confirm` to delete it");
       }
-      const deleted = await refused(() => deps.projects.remove(slug));
+      const revalidate = () => auth.authorize(context.request);
+      revalidate();
+      const deleted = await refused(() => deps.projects.remove(slug, revalidate));
       if (!deleted) {
         throw new HttpError(404, `No project ${slug}`);
       }
