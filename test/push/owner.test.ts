@@ -64,7 +64,7 @@ test("owner overview counts unassigned and mixed mail once across project mappin
     () => ({ waiting: 3, unrouted: 4, kept: 5 }),
   );
   await receive("unknown");
-  await receive("one", "a@one.test");
+  const one = await receive("one", "a@one.test");
   await receive("both", "a@one.test", "b@two.test");
   expect(overview.summary(false)).toMatchObject({
     projects: [],
@@ -88,7 +88,7 @@ test("owner overview counts unassigned and mixed mail once across project mappin
   expect(first.revision).toBe(new ScopedInboxReads(db, { kind: "owner" }).revision());
   expect(first).toMatchObject({
     unread: 3,
-    version: first.revision,
+    version: new ScopedInboxReads(db, { kind: "owner" }).version(),
     projects: [
       { slug: "alpha", unread: 1 },
       { slug: "beta", unread: 0 },
@@ -97,9 +97,17 @@ test("owner overview counts unassigned and mixed mail once across project mappin
   updateDomains(db, mixed.revision, [{ domain: "two.test", project_id: alpha }]);
   const next = overview.counts();
   expect(next.unread).toBe(3);
-  expect(next.version).not.toBe(first.version);
-  expect(next.projects[0]!.version).not.toBe(first.projects[0]!.version);
+  expect(next.revision).not.toBe(first.revision);
+  expect(next.projects[0]!.revision).not.toBe(first.projects[0]!.revision);
   expect(next.projects[0]!.unread).toBe(2);
+  inbox.patch({ uuids: [one.thread], read: true });
+  const read = overview.summary(true);
+  expect(read.unread).toBe(2);
+  expect(read.projects[0]!.unread).toBe(1);
+  expect(read.revision).toBe(next.revision);
+  expect(read.projects[0]!.revision).toBe(next.projects[0]!.revision);
+  expect(read.version).not.toBe(next.version);
+  expect(read.projects[0]!.version).not.toBe(next.projects[0]!.version);
 });
 
 test("owner delivery retains historical dedupe, rewrites links and defers a hold during lookup", async () => {
@@ -142,6 +150,7 @@ test("owner delivery retains historical dedupe, rewrites links and defers a hold
     await untilState(() => service.lookups.waiting === 0, { label: "hold applied" });
     clock.advance(2000);
     expect(service.received).toHaveLength(0);
+    inbox.patch({ uuids: [first.thread], read: true });
     held = false;
     await untilState(
       () => {
@@ -156,14 +165,14 @@ test("owner delivery retains historical dedupe, rewrites links and defers a hold
       expect.objectContaining({
         id: first.message,
         url: `/_/inbox/_/t/${first.thread}?compose=${draft}`,
-        badge: 2,
+        badge: 1,
       }),
     );
     expect(messages).toContainEqual(
       expect.objectContaining({
         id: second.message,
         url: `/_/inbox/_/t/${second.thread}`,
-        badge: 2,
+        badge: 1,
         title: "Ana",
       }),
     );
