@@ -64,6 +64,7 @@ async function resume(
     notifications: Array<string>;
   }) => Promise<void>,
   change?: () => void,
+  held: () => boolean = () => false,
 ) {
   const db = box.db;
   const app = { db, clock: f.clock, logger: createErrorLogger() };
@@ -77,6 +78,7 @@ async function resume(
     store,
     parser,
     mailboxStore: "instance",
+    held,
     enqueueOwnerPush({ message }) {
       expect(db.inTransaction).toBe(true);
       notifications.push(message);
@@ -105,7 +107,9 @@ async function resume(
       read: async (key) => f.s3.objects.get(key)?.data ?? null,
       list: async () => ({ objects: [] }),
       probe: async () => true,
-      remove: async () => {},
+      remove: async (key) => {
+        f.s3.objects.delete(key);
+      },
     }),
   });
   loops.start((error) => f.live.failures.push(error));
@@ -362,4 +366,56 @@ test("draining a truncated work list does not prove the full signed envelope", a
       sources: [{ reason: "incomplete-envelope", matches: [{ recipient: team }] }],
     });
   });
+});
+
+test("a source hold defers queued repair and expiry until release", async () => {
+  await queue("held", [team]);
+  let held = false;
+  await resume(
+    async ({ deliveries, store, loops }) => {
+      await f.wait(() => store.kept(0).length === 1);
+      held = true;
+      store.queueRepair();
+      loops.wake();
+      f.clock.advance(31 * 1440 * minute);
+      await f.settled();
+      expect(store.repairProgress().waiting).toBe(1);
+      expect(deliveries).toHaveLength(1);
+      expect(f.s3.has("held")).toBe(true);
+      held = false;
+      loops.wake();
+      await f.wait(() => !f.s3.has("held"));
+      expect(deliveries).toHaveLength(2);
+      expect(store.repairProgress().waiting).toBe(0);
+    },
+    undefined,
+    () => held,
+  );
+});
+
+test("a source hold raised during parsing defers commit without losing the queued original", async () => {
+  await queue("during", [team]);
+  let held = false;
+  let first = true;
+  await resume(
+    async ({ deliveries, loops }) => {
+      await f.wait(() => held);
+      await f.settled();
+      expect(deliveries).toHaveLength(0);
+      expect(box.unread(0).unread).toBe(0);
+      expect(f.s3.has("during")).toBe(true);
+      held = false;
+      f.clock.advance(2 * minute);
+      loops.wake();
+      await f.wait(() => deliveries.length === 1);
+      expect(box.unread(0).unread).toBe(1);
+    },
+    () => {
+      if (first) {
+        first = false;
+        held = true;
+      }
+    },
+    () => held,
+  );
 });
