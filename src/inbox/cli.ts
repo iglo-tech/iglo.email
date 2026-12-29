@@ -2,6 +2,7 @@ import { hostHasPort, validImapInclude, imapIncludes } from "@/inbox/imap-option
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { domainPreflight } from "@/inbox/domain-preflight";
 import { createRealClock } from "@/clock";
 
 function interrupted() {
@@ -117,10 +118,26 @@ async function password() {
 }
 
 export async function runInbox(args: Array<string>) {
+  const preflight = "iglo.email inbox domain-preflight --backup <whole-backup>";
+  if (args[0] === "domain-preflight" && !args.includes("--help")) {
+    if (args.length !== 3 || args[1] !== "--backup" || !args[2]?.trim()) {
+      throw new Error("Usage: " + preflight);
+    }
+    try {
+      console.log(JSON.stringify(domainPreflight(args[2], createRealClock())));
+    } catch {
+      throw new Error(
+        "Domain preflight failed. Supply a complete, sealed whole backup with compatible inbox schemas.",
+      );
+    }
+    return;
+  }
   const usage = new Error(
     "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address, alias or UUID> --host <host> --user <user> [--port 993] [--include " +
       imapIncludes.join(",") +
-      "]\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Address and alias lookup also need inbox:get. Use a mailbox UUID to skip lookup. Set IMAP_PASSWORD or enter it at the hidden prompt.",
+      "]\n       " +
+      preflight +
+      "\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Address and alias lookup also need inbox:get. Use a mailbox UUID to skip lookup. Set IMAP_PASSWORD or enter it at the hidden prompt.",
   );
   if (args.includes("--help")) {
     console.log(usage.message);
