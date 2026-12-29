@@ -419,3 +419,46 @@ test("a source hold raised during parsing defers commit without losing the queue
     () => held,
   );
 });
+
+test("a transfer during manual approval invalidates the operator's earlier routing decision", async () => {
+  const moved = "alias@example.com";
+  await queue("approval", [moved]);
+  f.clock.advance(1000);
+  box.saveMailbox({ aliases: [] }, secondary);
+  await resume(
+    async ({ deliveries, store, loops }) => {
+      await f.wait(() => store.counts().unrouted === 1);
+      const [row] = store.list(0, loops.outstandingReview);
+      expect(await loops.retry(BigInt(row!.id))).toBe(false);
+      expect(deliveries).toEqual([]);
+      expect(f.s3.has("approval")).toBe(true);
+      expect(box.unread(0).unread).toBe(0);
+    },
+    () => {
+      const { revision, projects } = domainSnapshot(box.db);
+      updateDomains(box.db, revision, [{ domain: "example.com", project_id: projects[0]!.id }]);
+    },
+  );
+});
+
+test("a transfer since receipt holds even a continuously owned alias until review", async () => {
+  addAlias();
+  const { revision, projects } = domainSnapshot(box.db);
+  const domain = "example.org";
+  const first = updateDomains(box.db, revision, [{ domain, project_id: projects[0]!.id }], f.clock);
+  f.clock.advance(1);
+  await queue("late-transfer", [tagged]);
+  f.clock.advance(1);
+  updateDomains(box.db, first.revision, [{ domain, project_id: projects[1]!.id }], f.clock);
+  await resume(async ({ deliveries, store, loops }) => {
+    await f.wait(() => store.counts().unrouted === 1);
+    expect(deliveries).toEqual([]);
+    const [row] = store.list(0, loops.outstandingReview);
+    expect(row?.recipients).toEqual([tagged]);
+    expect(await loops.retry(BigInt(row!.id))).toBe(true);
+    expect(readEvidence(box.db, deliveries[0]!.message)).toMatchObject({
+      state: "unknown",
+      sources: [{ reason: "ownership-review" }],
+    });
+  });
+});

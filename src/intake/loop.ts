@@ -13,6 +13,7 @@ import { objectId, sweepHeaders } from "@/intake/ses";
 import { minute, routing, storedVerdicts } from "@/intake/store";
 import type { IntakeStore, Row } from "@/intake/store";
 import { createLoop } from "@/loops/loop";
+import { domainChangedSince, domainRevision, normalizeLocalDomain } from "@/projects/domains";
 import { HttpError } from "@/server/response";
 import type { Settings } from "@/settings/validate";
 
@@ -81,12 +82,14 @@ function wantedCopy(row: Row, route: ReturnType<typeof routing>) {
     !signed || copy.served.some((address) => signed.has(address));
 }
 
+type Approvals = Map<string, { mailbox: string; revision: number }>;
+
 function uncertainty(
   row: Row,
   route: ReturnType<typeof routing>,
   planned: Map<string, NonNullable<ReturnType<typeof destination>>>,
   review: Set<string>,
-  approved: Map<string, string>,
+  approved: Approvals,
   repair: boolean,
 ) {
   if (row.source !== "sns" || route.sweptAt !== null) {
@@ -244,7 +247,19 @@ export function intakeLoops(
         }
       }
     }
+    const transfers = new Map<string, boolean>();
     return (address: string) => {
+      if (instance) {
+        const domain = address.slice(address.lastIndexOf("@") + 1);
+        let moved = transfers.get(domain);
+        if (moved === undefined) {
+          moved = !!normalizeLocalDomain(domain) && domainChangedSince(db, domain, since);
+          transfers.set(domain, moved);
+        }
+        if (moved) {
+          return true;
+        }
+      }
       let first;
       const path = keys ?? routingKeys(address);
       for (const digest of path) {
@@ -302,7 +317,7 @@ export function intakeLoops(
     envelope: Array<string>,
     visible: Array<string>,
     review: Set<string>,
-    approved: Map<string, string>,
+    approved: Approvals,
     changed: ReturnType<typeof ownershipReview> | null,
     signed: boolean,
   ) {
@@ -324,7 +339,7 @@ export function intakeLoops(
       if (changed?.(address)) {
         review.add(address);
       }
-      if (target && approved.get(address) === target.mailbox) {
+      if (target && approved.get(address)?.mailbox === target.mailbox) {
         review.delete(address);
       }
       if (review.has(address)) {
@@ -353,7 +368,7 @@ export function intakeLoops(
     raw: Uint8Array,
     checks: RawChecks,
     repair?: Repair,
-    approved = new Map<string, string>(),
+    approved: Approvals = new Map(),
   ) {
     const version = configuration;
     const check = () => {
@@ -478,6 +493,7 @@ export function intakeLoops(
               if (group) {
                 const addresses = reason ? [...group.addresses] : route.envelope;
                 const current = lookup(projects(), addresses.length);
+                const revision = instance && approved.size ? domainRevision(db) : 0;
                 const changed = signed
                   ? ownershipReview(row, route, addresses)
                   : ownershipReview(row, route, [], addresses);
@@ -495,7 +511,12 @@ export function intakeLoops(
                   ) {
                     throw new Error("Recipient changed");
                   }
-                  if (approved.get(address) !== resolved.mailbox && changed(address)) {
+                  const approval = approved.get(address);
+                  if (
+                    approval
+                      ? approval.mailbox !== resolved.mailbox || approval.revision !== revision
+                      : changed(address)
+                  ) {
                     throw new Error("Address ownership changed");
                   }
                 }
@@ -734,7 +755,7 @@ export function intakeLoops(
     }
   }
 
-  async function repairCopies(row: Row, checks: RawChecks, approved?: Map<string, string>) {
+  async function repairCopies(row: Row, checks: RawChecks, approved?: Approvals) {
     if (!active()) {
       throw new Error("Intake changed");
     }
@@ -792,7 +813,7 @@ export function intakeLoops(
     return report;
   }
 
-  async function process(row: Row, approved?: Map<string, string>) {
+  async function process(row: Row, approved?: Approvals) {
     const version = configuration;
     const checks = new RawChecks();
     let delivered = row.state === "delivered" || row.state === "kept";
@@ -924,7 +945,7 @@ export function intakeLoops(
     if (running) {
       throw new HttpError(409, "An inbound message is being processed. Try again shortly.");
     }
-    let approved;
+    let approved: Approvals | undefined;
     if (manual) {
       const pending = store.forRetry(id);
       if (!pending) {
@@ -934,12 +955,13 @@ export function intakeLoops(
       if (pending.state === "pending" && !review.size) {
         throw new HttpError(409, "This message is already retrying automatically.");
       }
-      approved = new Map<string, string>();
+      approved = new Map();
+      const revision = instance ? domainRevision(db) : 0;
       const find = lookup(projects(), review.size);
       for (const address of review) {
         const target = find(address);
         if (target) {
-          approved.set(address, target.mailbox);
+          approved.set(address, { mailbox: target.mailbox, revision });
         }
       }
     }
