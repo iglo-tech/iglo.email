@@ -28,6 +28,7 @@ export interface OwnerNotification {
 export type IntakeRouting =
   | {
       mailboxStore: "instance";
+      held: () => boolean;
       routing: MailboxRouting;
       enqueueOwnerPush: (notification: OwnerNotification, now: Date) => void;
     }
@@ -186,8 +187,9 @@ export function intakeLoops(
     attention: (line: string) => void;
   },
 ) {
-  const { app, store, active, settings, storage, attention } = options;
+  const { app, store, settings, storage, attention } = options;
   const instance = options.mailboxStore === "instance";
+  const active = () => options.active() && (!instance || !options.held());
   const projects = (): Array<Route> => (instance ? [options.routing] : options.projects());
   const projectDeleted = (slug: string | undefined) =>
     !instance && slug !== undefined && options.projectDeleted(slug);
@@ -733,6 +735,9 @@ export function intakeLoops(
   }
 
   async function repairCopies(row: Row, checks: RawChecks, approved?: Map<string, string>) {
+    if (!active()) {
+      throw new Error("Intake changed");
+    }
     const report = new Repair();
     const version = configuration;
     const route = routing(row);
@@ -811,6 +816,9 @@ export function intakeLoops(
         if (!store.current(row)) {
           return false;
         }
+        if (!active()) {
+          throw new Error("Intake changed");
+        }
         if (!raw) {
           store.missing(row);
           return false;
@@ -838,6 +846,9 @@ export function intakeLoops(
         for (const verify of pending) {
           await verify();
         }
+        if (!active()) {
+          throw new Error("Intake changed");
+        }
         finished = store.finished(row, keepDays());
         if (!finished) {
           return delivered;
@@ -848,6 +859,9 @@ export function intakeLoops(
         const report = await repairCopies(finished, checks);
         if (!report) {
           return false;
+        }
+        if (!active()) {
+          throw new Error("Intake changed");
         }
         finished = store.finished(row, keepDays());
         if (!finished) {
@@ -904,6 +918,9 @@ export function intakeLoops(
     return delivered;
   }
   function run(id: bigint, manual: boolean) {
+    if (!active()) {
+      throw new HttpError(503, "Receiving mail is on hold.");
+    }
     if (running) {
       throw new HttpError(409, "An inbound message is being processed. Try again shortly.");
     }

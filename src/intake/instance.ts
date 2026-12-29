@@ -40,8 +40,9 @@ export function createIntake(
   const router = new Router();
   const stop = new AbortController();
   const enabled = () => inboxOn(settings);
-  const held = () => stop.signal.aborted || sendingHeld(app.db);
-  const active = () => enabled() && !held();
+  const stopped = () => stop.signal.aborted || sendingHeld(app.db);
+  const held = () => stopped() || (options.mailboxStore === "instance" && options.held());
+  const active = () => enabled() && !stopped();
   const current = () => {
     if (!enabled()) {
       throw new HttpError(404);
@@ -166,6 +167,9 @@ export function createIntake(
     }
     const { cancel, result } = checking;
     const message = await result;
+    if (held()) {
+      throw new HttpError(503, "Receiving mail is on hold.");
+    }
     if (cancel.signal.aborted) {
       return ok("Inbox settings changed. Check again.");
     }
