@@ -245,6 +245,54 @@ function limitOf(query: URLSearchParams) {
   }
   return value === null ? undefined : Number(value);
 }
+function emlQuery(query: URLSearchParams) {
+  const allowed = new Set(["mailbox", "direction", "folder", "read", "starred", "received_at"]);
+  for (const key of query.keys()) {
+    if (!allowed.delete(key)) {
+      throw invalid("import parameters");
+    }
+  }
+  const mailbox = query.get("mailbox");
+  const direction = query.get("direction");
+  const folder = query.get("folder");
+  if (!mailbox || !UUID.test(mailbox)) {
+    throw invalid("mailbox");
+  }
+  if (direction !== "inbound" && direction !== "outbound") {
+    throw invalid("direction");
+  }
+  if (folder !== "inbox" && folder !== "archive") {
+    throw invalid("folder");
+  }
+  const boolean = (name: string) => {
+    const value = query.get(name);
+    if (value !== "true" && value !== "false") {
+      throw invalid(name);
+    }
+    return value === "true";
+  };
+  const input = {
+    mailbox,
+    direction,
+    folder,
+    read: boolean("read"),
+    starred: boolean("starred"),
+  } as const;
+  const value = query.get("received_at");
+  if (value === null) {
+    return input;
+  }
+  const iso = value.length === 20 ? value.replace(/Z$/, ".000Z") : value;
+  const receivedAt = new Date(iso);
+  if (
+    iso.length !== 24 ||
+    !Number.isFinite(receivedAt.getTime()) ||
+    receivedAt.toISOString() !== iso
+  ) {
+    throw invalid("received_at");
+  }
+  return { ...input, receivedAt };
+}
 function threadQuery(params: URLSearchParams): ThreadQuery {
   const query: Writable<ThreadQuery> = {};
   const view = params.get("view");
@@ -423,6 +471,20 @@ export function createInboxApi(options: {
 
   const routes: Array<[Method, string, Permission, (call: Call) => Promise<Response> | Response]> =
     [
+      [
+        "POST",
+        "/import/eml",
+        "inbox:manage",
+        async (call) => {
+          const type = call.request.headers.get("content-type") ?? "";
+          if (type.split(";", 1)[0]?.trim().toLowerCase() !== "message/rfc822") {
+            throw new HttpError(415);
+          }
+          const input = emlQuery(call.query);
+          const raw = await call.body(importer.emlBody);
+          return ok(await importer.eml(raw, input, () => call.recheck()));
+        },
+      ],
       [
         "POST",
         "/import/imap",

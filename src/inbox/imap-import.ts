@@ -94,9 +94,26 @@ async function folders(client: ImapFlow, input: ImapImportInput) {
 export class ImportDownloads {
   private active = 0;
   private readonly queue = new Set<() => void>();
+  private readonly release = () => {
+    const next = this.queue.values().next();
+    if (next.done) {
+      this.active--;
+    } else {
+      this.queue.delete(next.value);
+      next.value();
+    }
+  };
+  /** HTTP uploads must not queue with request bodies waiting to be read. */
+  tryAcquire() {
+    if (this.active >= 2) {
+      return null;
+    }
+    this.active++;
+    return this.release;
+  }
   async run<T>(signal: AbortSignal, work: () => Promise<T>) {
     signal.throwIfAborted();
-    if (this.active >= 2) {
+    if (!this.tryAcquire()) {
       const ready = Promise.withResolvers<void>();
       const cancel = () => {
         if (this.queue.delete(ready.resolve)) {
@@ -110,20 +127,12 @@ export class ImportDownloads {
       } finally {
         signal.removeEventListener("abort", cancel);
       }
-    } else {
-      this.active++;
     }
     try {
       signal.throwIfAborted();
       return await work();
     } finally {
-      const next = this.queue.values().next();
-      if (next.done) {
-        this.active--;
-      } else {
-        this.queue.delete(next.value);
-        next.value();
-      }
+      this.release();
     }
   }
 }
