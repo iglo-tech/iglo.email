@@ -20,14 +20,19 @@ const UNANSWERED_MS = 20_000;
 /** The API's limit for one request. */
 const BATCH = 200;
 
-function grouped<K extends string>(
-  rows: ReadonlyArray<ProjectThread>,
-  keyOf: (row: ProjectThread) => K,
-): Map<K, Array<ProjectThread>> {
-  const groups = new Map<K, Array<ProjectThread>>();
+function grouped<K extends string, T>(
+  rows: ReadonlyArray<T>,
+  keyOf: (row: T) => K,
+): Map<K, Array<T>> {
+  const groups = new Map<K, Array<T>>();
   for (const row of rows) {
     const key = keyOf(row);
-    groups.set(key, [...(groups.get(key) ?? []), row]);
+    const group = groups.get(key);
+    if (group) {
+      group.push(row);
+    } else {
+      groups.set(key, [row]);
+    }
   }
   return groups;
 }
@@ -38,7 +43,7 @@ interface Result {
   /** How many of them the server says it changed. */
   readonly changed: number;
   readonly error?: unknown;
-  readonly messages?: ReadonlyArray<string>;
+  readonly previous?: Changed["previous"];
 }
 
 /** Waits for every request: one can fail while the others are carried out. */
@@ -65,7 +70,7 @@ async function eachBatch(
   return batches.map((batch, index) => {
     const answer = answers[index];
     if (answer?.status === "fulfilled") {
-      return { rows: batch, changed: answer.value.changed, messages: answer.value.messages };
+      return { rows: batch, changed: answer.value.changed, previous: answer.value.previous };
     }
     const error: unknown = answer?.reason;
     return { rows: batch, changed: 0, error };
@@ -247,14 +252,18 @@ export function useThreadActions() {
       const results = await pending;
       if (active()) {
         for (const result of results) {
-          if (!result.messages?.length) {
-            continue;
-          }
-          for (const [previous, group] of grouped(result.rows, (row) => row.folder)) {
+          for (const [previous, entries] of grouped(result.previous ?? [], (item) => item.folder)) {
+            const threads = new Set(entries.map((item) => item.thread_uuid));
+            const group = result.rows.filter((row) => threads.has(row.uuid));
             await run(
               group,
               () => () => undefined,
-              () => patch(group, { folder: previous }, result.messages),
+              () =>
+                patch(
+                  group,
+                  { folder: previous },
+                  entries.map((item) => item.uuid),
+                ),
             );
           }
         }
