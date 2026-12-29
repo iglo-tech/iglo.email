@@ -1212,32 +1212,31 @@ five wait attempts, messages stop with `connection_wait_timeout` instead of loop
 **To avoid unnecessary wait retries,** in the instance settings raise **Max. connections** of the SMTP
 server as far as your mail server allows, or lower **Maximum send rate** under Performance.
 
-**To find failed campaign deliveries.** Until B193c adds an admin view and API endpoint, signs of
-permanent failures after a campaign finishes (or pauses at `app.max_send_errors`):
+**To inspect failed and unknown campaign deliveries.** No SQL is needed:
 
-- On the Campaigns page the finished campaign shows less than 100% sent. `GET /api/campaigns/<id>` has
-  both numbers, `sent` and `to_send`. Skipped readers (for example someone who unsubscribed while
-  waiting) are missing from `sent` too: `GET /api/campaigns/<id>/skipped` lists them.
-- The project's Logs page has a line `error sending campaign message` for each final failure, without
-  the reader.
-- stderr has the reader's number: `[main] error sending message in campaign News: subscriber 12: proven-not-accepted at wait-timeout`
-  (when the 5-attempt wait limit was reached), `proven-not-accepted at recipients`/`setup`/`local`/`not-permitted`
-  for refusals or local errors, or `ambiguous at …` for an `unknown` delivery that may have been delivered.
+- On the **Campaigns** page (`/_/admin/campaigns`) and in `GET /api/campaigns` and
+  `GET /api/campaigns/<id>`, each campaign shows its `failed` and `unknown` counts beside `sent`
+  and `to_send`, also after it is `finished` (and live in `GET /api/campaigns/running/stats` while
+  running). Skipped readers (for example someone who unsubscribed while waiting) are separate and
+  listed by `GET /api/campaigns/<id>/skipped`.
+- Click a campaign's `failed` or `unknown` count on the Campaigns page, or open the campaign's
+  **Deliveries** tab (`/_/admin/campaigns/<id>#tab=deliveries`), to page through the affected
+  readers for each state. Through the API, call `GET /api/campaigns/<id>/failed` and
+  `GET /api/campaigns/<id>/unknown` (with `page` and `per_page`, up to 100). The same campaign
+  permissions and list scope apply; subscriber addresses (`subscriber_email`) are shown only to
+  users who may read those subscribers.
+- Each `failed` row names its reason, telling a connection wait that ran out
+  (`connection_wait_timeout`) from a server refusal (`not_accepted`, `temporary_rejection`), a
+  policy refusal (`not_permitted`) or a render error (`render_failed`).
+- Each `unknown` row **may have been delivered** (for example the connection timed out after sending
+  started, or the server stopped mid-batch). It is never sent again automatically, and the
+  Deliveries tab offers no resend button.
+- The project's Logs page still records `error sending campaign message` for each final failure,
+  and stderr names the subscriber ID and stage (`wait-timeout`, `recipients`, `setup`, `local`,
+  `not-permitted`, or `ambiguous`).
 
-The database has them all. On the server, as the user that runs iglo.email, with the `sqlite3` tool
-(not part of iglo.email) and your own data directory, this shows who didn't get campaign 7 of the
-project `main` because its message ended as `failed`, along with the reason (`connection_wait_timeout`
-vs `not_accepted` / `temporary_rejection` / `not_permitted` / `render_failed`):
-
-```sh
-sqlite3 -readonly /var/lib/iglo.email/projects/main/iglo-email.db "
-SELECT s.email, d.reason FROM campaign_deliveries d
-JOIN subscribers s ON s.id = d.subscriber_id
-WHERE d.campaign_id = 7 AND d.status = 'failed';"
-```
-
-**Use this list only to see what happened. Don't build a new list from it and send again.** The query
-doesn't check consent: someone on it may have unsubscribed since, or never have confirmed.
+**Use the failed list only to see what happened. Don't build a new list from it and send again**
+without checking current consent: someone on it may have unsubscribed since, or never have confirmed.
 
 Transactional and sequence mail that exhausts its five wait attempts ends as `failed` with
 `error = "connection_wait_timeout"` on the project's **Send log** page (`/_/admin/sends`) and in

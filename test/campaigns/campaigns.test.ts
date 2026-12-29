@@ -689,7 +689,14 @@ test("running stats report running campaigns with a rate since the start", async
   const { body } = await f.json("/api/campaigns/running/stats");
   expect(body.data).toHaveLength(1);
   expect(Object.keys(body.data[0]).join()).toBe(
-    "id,status,to_send,sent,started_at,updated_at,rate,net_rate",
+    "id,status,to_send,sent,failed,unknown,started_at,updated_at,rate,net_rate",
   );
-  expect(body.data[0]).toMatchObject({ id: running.id, status: "running", sent: 0, rate: 0 });
+  expect(body.data[0]).toMatchObject({
+    id: running.id,
+    status: "running",
+    sent: 0,
+    failed: 0,
+    unknown: 0,
+    rate: 0,
+  });
 });

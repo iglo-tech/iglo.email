@@ -86,11 +86,30 @@ function component() {
     _mediaTarget: null,
     form: makeForm({}),
 
+    // B193c: paged failed and unknown campaign deliveries.
+    deliveryState: 'failed',
+    deliveries: [],
+    deliveryPage: 1,
+    deliveryPerPage: 20,
+    deliveryTotal: 0,
+    deliveryPages: [],
+    deliveriesLoading: false,
+    deliveriesError: '',
+    _deliveriesLoaded: false,
+    _deliveriesRun: 0,
+
     async init() {
+      const searchDelivery = new URLSearchParams(window.location.search).get('delivery');
+      if (searchDelivery === 'unknown' || searchDelivery === 'failed') {
+        this.deliveryState = searchDelivery;
+      }
       // Mount content editor plugins only when the 'content' tab is active.
-      if (new URLSearchParams(window.location.hash.slice(1)).get('tab') === 'content') {
+      const initialTab = new URLSearchParams(window.location.hash.slice(1)).get('tab');
+      if (initialTab === 'content') {
         this.activeTab = 'content';
         this.contentReady = true;
+      } else if (initialTab === 'deliveries') {
+        this.activeTab = 'deliveries';
       }
       // Listen for the media picker selections pushed from the dialog.
       window.addEventListener('message', (e) => {
@@ -108,12 +127,18 @@ function component() {
         if (e.detail?.tab?.id === 'content') {
           this.contentReady = true;
         }
+        if (e.detail?.tab?.id === 'deliveries' && !this._deliveriesLoaded) {
+          this.loadDeliveries(1);
+        }
       });
 
       try {
         await this._load();
       } catch (e) {
         this.error = e.message;
+      }
+      if (!this.isNew && this.activeTab === 'deliveries') {
+        this.loadDeliveries(1);
       }
       this.loadCapacity();
       this.$watch('form.sendLater', () => this.loadCapacity());
@@ -240,6 +265,191 @@ function component() {
 
     statusLabel(status) {
       return i18n.t(`globals.terms.${status}`);
+    },
+
+    // ===============
+    // B193c: failed and unknown campaign deliveries.
+
+    get showDeliverySummary() {
+      return !this.isNew && (
+        (this.form.status !== 'draft' && this.form.status !== 'scheduled')
+        || (this.saved.failed || 0) > 0
+        || (this.saved.unknown || 0) > 0
+      );
+    },
+
+    get deliveryIssueCount() {
+      return (this.saved.failed || 0) + (this.saved.unknown || 0);
+    },
+
+    get deliveryIssueBadge() {
+      return `(${u.formatNumber(this.deliveryIssueCount)})`;
+    },
+
+    get sentSummaryText() {
+      const sent = u.formatNumber(this.saved.sent || 0);
+      return this.saved.to_send ? `${sent} / ${u.formatNumber(this.saved.to_send)}` : sent;
+    },
+
+    get sentSummaryLabel() {
+      return `${i18n.t('globals.terms.sent') || 'Sent'}: ${this.sentSummaryText}`;
+    },
+
+    get failedCountText() {
+      return u.formatNumber(this.saved.failed || 0);
+    },
+
+    get unknownCountText() {
+      return u.formatNumber(this.saved.unknown || 0);
+    },
+
+    get failedCountClass() {
+      return (this.saved.failed || 0) > 0 ? 'text-danger' : '';
+    },
+
+    get unknownCountClass() {
+      return (this.saved.unknown || 0) > 0 ? 'text-danger' : '';
+    },
+
+    get failedParenText() {
+      return `(${this.failedCountText})`;
+    },
+
+    get unknownParenText() {
+      return `(${this.unknownCountText})`;
+    },
+
+    get deliveriesHaveHiddenAddresses() {
+      return this.deliveries.some((d) => !d.subscriber_email);
+    },
+
+    isDeliveryState(state) {
+      return this.deliveryState === state;
+    },
+
+    deliveryButtonClass(state) {
+      return this.deliveryState === state ? 'small' : 'outline small';
+    },
+
+    deliveryButtonVariant(state) {
+      return this.deliveryState === state ? 'primary' : null;
+    },
+
+    deliveryPageClass(p) {
+      return p.current ? 'pg-selected' : '';
+    },
+
+    deliveryPageCurrent(p) {
+      return p.current ? 'page' : null;
+    },
+
+    canOpenSubscriber(d) {
+      return !!config.can_subscribers && !!d.subscriber_email;
+    },
+
+    hasPlainEmail(d) {
+      return !config.can_subscribers && !!d.subscriber_email;
+    },
+
+    subscriberLink(d) {
+      return `/_/admin/subscribers/${d.subscriber_id}`;
+    },
+
+    subscriberIdLabel(d) {
+      return `#${d.subscriber_id}`;
+    },
+
+    deliveryReasonLabel(d) {
+      if (this.deliveryState === 'unknown') {
+        return i18n.t('campaigns.deliveryReason.unknown');
+      }
+      if (!d.reason) {
+        return i18n.t('campaigns.deliveryReason.none');
+      }
+      const key = `campaigns.deliveryReason.${d.reason}`;
+      const label = i18n.t(key);
+      return label === key ? d.reason : label;
+    },
+
+    onOpenDeliveries(state) {
+      this.deliveryState = state;
+      const tabButton = this.$root.querySelector('#deliveries');
+      if (tabButton) {
+        tabButton.click();
+      }
+      this.loadDeliveries(1);
+    },
+
+    onSelectDeliveryState(state) {
+      if (state !== 'failed' && state !== 'unknown') {
+        return;
+      }
+      this.deliveryState = state;
+      this.loadDeliveries(1);
+    },
+
+    onDeliveryPage(page) {
+      if (page < 1 || page === this.deliveryPage) {
+        return;
+      }
+      this.loadDeliveries(page);
+    },
+
+    _buildDeliveryPages(page, perPage, total) {
+      if (!perPage || total <= perPage) {
+        return [];
+      }
+      const last = Math.ceil(total / perPage);
+      const start = Math.max(1, Math.min(page - 4, last - 9));
+      const end = Math.min(last, start + 9);
+      const out = [];
+      if (start > 1) {
+        out.push({ key: 'first', label: '«', page: 1, current: false });
+      }
+      for (let n = start; n <= end; n += 1) {
+        out.push({ key: String(n), label: String(n), page: n, current: n === page });
+      }
+      if (end < last) {
+        out.push({ key: 'last', label: '»', page: last, current: false });
+      }
+      return out;
+    },
+
+    async loadDeliveries(page = 1) {
+      if (this.isNew || !config.campaign_id) {
+        return;
+      }
+      const run = ++this._deliveriesRun;
+      this.deliveriesLoading = true;
+      this.deliveriesError = '';
+      try {
+        const data = await read(
+          `/campaigns/${config.campaign_id}/${this.deliveryState}?page=${page}&per_page=${this.deliveryPerPage}`,
+        );
+        if (run !== this._deliveriesRun) {
+          return;
+        }
+        this.deliveries = data.results || [];
+        this.deliveryPage = data.page || page;
+        this.deliveryPerPage = data.per_page || 20;
+        this.deliveryTotal = data.total || 0;
+        this.deliveryPages = this._buildDeliveryPages(
+          this.deliveryPage,
+          this.deliveryPerPage,
+          this.deliveryTotal,
+        );
+        this._deliveriesLoaded = true;
+      } catch (e) {
+        if (run === this._deliveriesRun) {
+          this.deliveries = [];
+          this.deliveryPages = [];
+          this.deliveriesError = e.message;
+        }
+      } finally {
+        if (run === this._deliveriesRun) {
+          this.deliveriesLoading = false;
+        }
+      }
     },
 
     // ===============

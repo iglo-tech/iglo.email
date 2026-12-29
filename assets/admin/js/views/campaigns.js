@@ -164,8 +164,41 @@ function component() {
       return c.to_send ? Math.floor((c.sent * 100) / c.to_send) : 0;
     },
 
+    percentText(c) {
+      return `${this.percent(c)}%`;
+    },
+
+    formatCount(n) {
+      return u.formatNumber(n || 0);
+    },
+
+    showSentCount(c) {
+      return c.sent !== 0 || c.failed > 0 || c.unknown > 0 || c.status === 'running';
+    },
+
+    showToSend(c) {
+      return !!c.to_send && (c.status !== 'finished' || c.failed > 0 || c.unknown > 0);
+    },
+
+    showOutcomes(c) {
+      return (c.status !== 'draft' && c.status !== 'scheduled') || c.failed > 0 || c.unknown > 0;
+    },
+
+    outcomeClass(n) {
+      return n > 0 ? 'text-danger' : 'text-light';
+    },
+
+    deliveryLink(c, state) {
+      return `/_/admin/campaigns/${c.id}?delivery=${state}#tab=deliveries`;
+    },
+
     runTime(c) {
       return duration(c.started_at, c.updated_at);
+    },
+
+    runTimeText(c) {
+      const run = this.runTime(c);
+      return run ? ` · ${run}` : '';
     },
 
     analyticsLink(c) {
@@ -343,7 +376,12 @@ function component() {
             return;
           }
           Object.assign(c, {
-            sent: stats.sent, to_send: stats.to_send, rate: stats.rate, updated_at: stats.updated_at,
+            sent: stats.sent,
+            to_send: stats.to_send,
+            ...(stats.failed !== undefined ? { failed: stats.failed } : {}),
+            ...(stats.unknown !== undefined ? { unknown: stats.unknown } : {}),
+            rate: stats.rate,
+            updated_at: stats.updated_at,
           });
         }
       } catch {

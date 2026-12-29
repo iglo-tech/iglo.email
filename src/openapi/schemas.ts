@@ -816,6 +816,40 @@ export const schemas = {
     },
     at: time,
   }),
+  CampaignFailedDelivery: object(
+    {
+      subscriber_id: integer,
+      subscriber_email: {
+        ...string,
+        description: "Only when the caller may read that subscriber.",
+      },
+      status: { type: "string", const: "failed" },
+      reason: {
+        ...nullable(string),
+        description:
+          "connection_wait_timeout: waited for an SMTP connection across all five attempts without reaching the server (D216). not_accepted: permanently refused by the mail server or local build error. temporary_rejection: transient refusal or connection failure before greeting. not_permitted: refused by sending policy. render_failed: template rendering failed. Null for failures recorded before schema 45.",
+      },
+      at: time,
+    },
+    ["subscriber_email"],
+  ),
+  CampaignUnknownDelivery: object(
+    {
+      subscriber_id: integer,
+      subscriber_email: {
+        ...string,
+        description: "Only when the caller may read that subscriber.",
+      },
+      status: { type: "string", const: "unknown" },
+      reason: {
+        ...nullable(string),
+        description:
+          "May have been delivered: the server or connection ended before an unambiguous answer came back, or the runner stopped while the batch was claimed. Never sent again automatically.",
+      },
+      at: time,
+    },
+    ["subscriber_email"],
+  ),
   Condition: {
     ...free,
     description:
@@ -1076,6 +1110,11 @@ export const schemas = {
     started_at: nullable(time),
     to_send: integer,
     sent: integer,
+    failed: integer,
+    unknown: {
+      ...integer,
+      description: "Messages with an uncertain outcome that may have been delivered.",
+    },
     uuid,
     type: nullable(choice("regular", "optin")),
     name: string,
@@ -1158,6 +1197,11 @@ export const schemas = {
     status: campaignStatus,
     to_send: integer,
     sent: integer,
+    failed: integer,
+    unknown: {
+      ...integer,
+      description: "Messages with an uncertain outcome that may have been delivered.",
+    },
     started_at: nullable(time),
     updated_at: time,
     rate: number,

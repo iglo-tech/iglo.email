@@ -589,6 +589,19 @@ export const differences: Array<Difference> = [
     applies: ["GET /api/campaigns/running/stats"],
   },
   {
+    area: "Campaign delivery counts (B193c)",
+    summary:
+      "Campaign objects and `GET /api/campaigns/running/stats` include `failed` and `unknown` message counts beside `sent` and `to_send`, also when a campaign is `finished`. Upstream returns only `sent` and `to_send`.",
+    applies: [
+      "GET /api/campaigns",
+      "GET /api/campaigns/{id}",
+      "GET /api/campaigns/running/stats",
+      "POST /api/campaigns",
+      "PUT /api/campaigns/{id}",
+      "PUT /api/campaigns/{id}/status",
+    ],
+  },
+  {
     area: "Campaign test sends (M3.1)",
     summary:
       "Blocklisted subscribers are skipped (all blocklisted → `No known subscribers to test.`); the server's `email_headers` Cc/Bcc copies are not applied; at most 1,000 addresses per request and four concurrent test requests (429); all rendered parts of one message (subject, body, `from_email`, alt body, headers) share one…",
