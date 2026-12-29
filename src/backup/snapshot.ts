@@ -33,6 +33,7 @@ import {
   flushMail,
   entries,
   inboxBytes,
+  requireEmptyInbox,
 } from "@/backup/inbox";
 import { must } from "@/invariant";
 import {
@@ -553,6 +554,7 @@ function inspectWhole(
         throw new Error("Expected complete held inbox generation");
       }
       if (place !== INSTANCE_DATABASE) {
+        requireEmptyInbox(join(target, place), basename(place));
         readSnapshot(join(target, place, DATABASE), (db) => {
           if (hasInboxData(db)) {
             throw new Error("Mixed instance and project inbox data");
@@ -1390,6 +1392,9 @@ export function createBackup(options: BackupOptions): BackupReport {
       db: instance,
     });
     const generation = instanceMailGeneration(instance);
+    if (whole && !generation) {
+      requireEmptyInbox(root, null);
+    }
     const rows = registeredProjects(instance);
     const registered = rows.map(({ slug }) => slug);
     unpublished = whole ? registered : undefined;
@@ -1427,6 +1432,9 @@ export function createBackup(options: BackupOptions): BackupReport {
         (generation && hasInboxData(db))
       ) {
         throw new Error("Mixed instance and project inbox data");
+      }
+      if (generation) {
+        requireEmptyInbox(data, slug);
       }
       projectSource.uploads = uploadRoot(data, storedUploadPath(db));
       if (

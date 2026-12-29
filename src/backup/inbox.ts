@@ -56,6 +56,18 @@ function checkDirectory(dir: string, slug: string | null) {
   }
 }
 
+export function requireEmptyInbox(data: string, slug: string | null) {
+  const dir = join(data, "inbox");
+  checkDirectory(dir, slug);
+  if (lstatSync(dir, { throwIfNoEntry: false })) {
+    for (const entry of entries(dir)) {
+      if (inboxFilename.test(entry.name)) {
+        throw new Error("Mixed instance and project inbox files");
+      }
+    }
+  }
+}
+
 export function inboxBytes(db: Database, data: string, slug: string | null) {
   const dir = join(data, "inbox");
   checkDirectory(dir, slug);
