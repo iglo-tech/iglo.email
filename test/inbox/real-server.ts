@@ -57,14 +57,16 @@ const controls: Record<string, (input: never) => unknown> = {
     f.endpoint.reject = (address) => address === to && "550 no such user";
   },
   /** An old mail server with these folders, each with its number of messages. Answers its port. */
-  imap: async (folders: Record<string, { flag?: string; count: number; to?: string }>) => {
+  imap: async (
+    folders: Record<string, { flag?: string; count: number; to?: string; from?: string }>,
+  ) => {
     const { cert } = certificate(certificates);
     setDefaultCACertificates([...getCACertificates("default"), cert.toString()]);
     await f.settings({ "webhooks.block_private_addresses": false });
     const server = await imapServer(
       certificates,
       Object.fromEntries(
-        Object.entries(folders).map(([name, { flag = "", count, to }]) => [
+        Object.entries(folders).map(([name, { flag = "", count, to, from }]) => [
           name,
           {
             flag,
@@ -74,6 +76,7 @@ const controls: Record<string, (input: never) => unknown> = {
                 mail({
                   id: `${name}-${uid}@example.net`,
                   subject: `${name} ${uid}`,
+                  ...(from && { from }),
                   ...(to && { to }),
                 }),
               ),

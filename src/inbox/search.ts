@@ -143,11 +143,14 @@ export function listQuery(
     if (query.identity) {
       // Filter the conversation before paging. Several deliveries can match the same identity.
       const sender = view === "sent";
+      // Imported From keeps its original domain. Only non-ASCII senders need an IDNA lookup.
+      const from = `CASE WHEN octet_length(m.from_address)=length(m.from_address)
+        THEN m.from_address ELSE inbox_ascii_address(m.from_address) END`;
       const field = drafts
         ? "d.from_address"
         : sender
-          ? "m.from_address"
-          : "CASE m.direction WHEN 'inbound' THEN m.delivered_to ELSE m.from_address END";
+          ? from
+          : `CASE m.direction WHEN 'inbound' THEN m.delivered_to ELSE ${from} END`;
       const domain = query.identity.startsWith("@");
       const match = domain ? `substr(${field}, -length(?))=?` : `${field}=?`;
       if (drafts) {

@@ -105,9 +105,9 @@ export async function fixture(withOther = false) {
     ).toBe(200);
   }
   return {
-    api: (path: string, body: unknown, authorization = "Basic " + btoa("importer:" + token)) =>
+    api: (path: string, body?: unknown, authorization = "Basic " + btoa("importer:" + token)) =>
       request(live.port, host, path, {
-        method: "POST",
+        method: body === undefined ? "GET" : "POST",
         headers: { authorization, "content-type": "application/json" },
         body: JSON.stringify(body),
       }),

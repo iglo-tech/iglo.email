@@ -195,9 +195,10 @@ export function Sidebar() {
   const scope = isSettings ? null : list.scope;
   const current = projects.find((project) => project.slug === scope);
   const chosen = current?.mailboxes.find((mailbox) => mailbox.uuid === list.mailbox);
-  const unread = list.identity
-    ? 0
-    : (chosen?.unread_count ?? (scope ? (current?.unread ?? 0) : (summary?.unread ?? 0)));
+  const unread =
+    list.identity || (list.mailbox && !chosen)
+      ? 0
+      : (chosen?.unread_count ?? (scope ? (current?.unread ?? 0) : (summary?.unread ?? 0)));
   const isView = (view: View) => !isSettings && list.view === view && (!list.q || Boolean(thread));
 
   return (
@@ -250,7 +251,7 @@ export function Sidebar() {
                 icon={BuildingsIcon}
                 label={project.name}
                 count={project.unread}
-                isCurrent={scope === project.slug && !chosen}
+                isCurrent={scope === project.slug && !list.mailbox}
               />
               {scope === project.slug && project.mailboxes.length > 0 && (
                 <ul className="space-y-0.5 pt-0.5">

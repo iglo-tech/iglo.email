@@ -133,6 +133,17 @@ export function usePlace() {
 
   return {
     ...place,
+    withoutMailbox: () => {
+      const params = new URLSearchParams(location.search);
+      params.delete("mailbox");
+      params.delete("identity");
+      return {
+        to: { pathname: location.pathname, search: params.toString(), hash: location.hash },
+        state: state?.list
+          ? { ...state, list: { ...state.list, mailbox: undefined, identity: undefined } }
+          : state,
+      };
+    },
     openList: (list: ListRef) => void navigate(listPath(list)),
     /** One thread after another replaces the entry, so "back" always returns to the list. */
     openThread: (thread: ItemRef, list: ListRef = place.list) =>

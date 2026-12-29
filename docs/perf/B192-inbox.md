@@ -68,6 +68,30 @@ On 2026-12-28, `bun test/perf/inbox.ts --storage-only` ran on a shared Linux x64
 
 On the same 200,000-message fixture, the new first-page address and domain filters took 1.213 and 0.154 ms respectively. The matching synthetic messages were outgoing. A domain with no matches took 50.330 ms. SQLite walks `inbox_folder_box` in cursor order and probes `inbox_conversation` for each candidate until it fills the page or exhausts the folder. Rare identities can therefore cost more on larger mailboxes.
 
+### Internationalized senders in imported mail
+
+On 2026-12-28 the source archives for the preceding comparison were checked against Git. SHA-256 prefixes for `git archive` were `7ab48fd0fd9616c9` at `9318b2ea` and `2c80387817e0aa83` at `590e87da`. The latter was the control for this measurement. SHA-256 prefixes for `src/inbox/search.ts` and `store.ts` were `0454791fdc83c5bd` and `789ccb39f5be9267` before, `e98afa82ba0f328c` and `9abe96e7ab2670f7` after.
+
+The same synthetic fixture ran on each version with Bun 1.5.0 on a shared Linux x64 host and XFS. It had 200,000 one-message conversations in one mailbox, all with the same timestamp. The first 100,000 were sent and archived. Every thousandth sender alternated between `konto@bücher.example` and `konto@xn--bcher-kva.example`. Each remaining multiple of ten used the subdomain `eu.bücher.example`. The rest used the primary address. The remaining 100,000 conversations were incoming, every thousandth delivered to the ASCII alias. Timings are first-page medians in ms over seven runs after `ANALYZE` and warm-up, with a page size of 50.
+
+| Selection | Before | After |
+|---|---:|---:|
+| Sent, whole mailbox | 0.129 | 0.166 |
+| Sent, primary | 0.142 | 0.160 |
+| Sent, alias | 59.104 | 38.411 |
+| Sent, exact domain | 62.990 | 39.665 |
+| Sent, absent domain | 63.208 | 78.925 |
+| Archive, alias | 61.201 | 38.499 |
+| Archive, exact domain | 65.004 | 40.668 |
+| Archive, exact domain with `subject:sample` | 87.811 | 64.467 |
+| Inbox, alias | 32.173 | 31.579 |
+| Inbox, exact domain | 35.523 | 33.649 |
+| Inbox, absent domain | 66.757 | 66.860 |
+
+Sent and Archive previously returned only the 50 ASCII senders. Both now return all 100 in two pages, from ID 100000 down to 1000 in steps of 1000, with no duplicates, subdomains or further cursor. The matching first page fills after about half as many candidates. A miss still visits all 100,000 sent conversations and costs about 16 ms more here. The incoming controls returned the same 100 matches in the same order. The plans were unchanged across all eleven queries. SQLite scans `inbox_sent_box` or `inbox_folder_box` in cursor order and probes `inbox_conversation`. Only non-ASCII outgoing From addresses need the domain conversion. There are no additional writes or indexes.
+
+In a separate run of the original `bun test/perf/inbox.ts --storage-only` fixture after the fix, the mailbox Inbox, Sent and Drafts took 0.250, 0.218 and 0.302 ms. Its address, domain and absent domain queries took 2.160, 0.277 and 90.021 ms. Load varied between that run and the earlier run above. The paired fixture isolates the change in which senders match.
+
 ### Very long conversations
 
 The [second review](https://github.com/iglo-tech/iglo.email/pull/316#issuecomment-7952086443) measured a 10,000-message thread at `8c6d734c` under load. Opening it took 420–450 ms, marking it read 470 ms, restoring from spam 900 ms, adding a delivery 130–150 ms, merging on delivery 510 ms and claiming it for purge 410 ms. These operations remain synchronous and are follow-up work. The indexed page timings above cover many separate conversations.

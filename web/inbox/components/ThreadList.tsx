@@ -26,7 +26,7 @@ import type { Icon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { Link } from "react-router";
+import { Link, Navigate } from "react-router";
 import type { ProjectThread } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { IconButton } from "@/web/inbox/components/IconButton";
@@ -41,6 +41,7 @@ import {
   ownAddresses,
   prefetchThread,
   rowKey,
+  useMailboxes,
   useProjects,
   useSummary,
   useThreads,
@@ -476,7 +477,10 @@ function titleOf(list: ListRef, projects: ReadonlyArray<ProjectMailboxes>): [str
   const place =
     list.identity && list.identity === mailbox?.address
       ? `Only ${list.identity}`
-      : (list.identity ?? mailbox?.address ?? project?.name ?? (list.scope ? "" : "All projects"));
+      : (list.identity ??
+        mailbox?.address ??
+        (list.mailbox ? "Selected mailbox" : project?.name) ??
+        (list.scope ? "" : "All projects"));
   if (list.q) {
     return ["Search results", place];
   }
@@ -493,9 +497,12 @@ export function ThreadList({
   const client = useQueryClient();
   const summary = useSummary();
   const { projects, isPending: areProjectsPending } = useProjects();
+  const mailboxes = useMailboxes(list.mailbox ? list.scope : null);
+  const unresolved =
+    list.scope && list.mailbox && !mailboxes.data?.some((box) => box.uuid === list.mailbox);
   const threads = useThreads(list, summary.data?.projects);
   const triage = useTriage();
-  const { thread, compose } = usePlace();
+  const { thread, compose, withoutMailbox } = usePlace();
   const { ticked, clearSelected, returning, setReturning } = useUI();
   const rows = uniqueRows(threads.data?.pages.flatMap((page) => page.rows) ?? [], list.view);
   const failed = [...new Set(threads.data?.pages.flatMap((page) => page.failed))];
@@ -537,9 +544,17 @@ export function ThreadList({
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: keys.summary });
+    if (unresolved) {
+      void mailboxes.refetch();
+    }
     void threads.refetch();
   };
-  const loadError = threads.error ?? (list.scope ? null : summary.error);
+  // Back can restore a deleted mailbox. A pending or failed lookup cannot rule it out.
+  if (unresolved && mailboxes.isSuccess && !mailboxes.isStale && mailboxes.fetchStatus === "idle") {
+    return <Navigate replace {...withoutMailbox()} />;
+  }
+  const loadError =
+    threads.error ?? (unresolved ? mailboxes.error : null) ?? (list.scope ? null : summary.error);
   const isWaiting =
     threads.isPending && !loadError && (threads.fetchStatus !== "idle" || summary.isPending);
   const isOnlyProblem = rows.length === 0 && loadError;
@@ -660,7 +675,7 @@ export function ThreadList({
               Try again
             </Button>
           </div>
-        ) : isWaiting || (areProjectsPending && !summary.isError) ? (
+        ) : isWaiting || unresolved || (areProjectsPending && !summary.isError) ? (
           <ListSkeleton />
         ) : (
           <EmptyList list={list} />

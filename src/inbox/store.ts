@@ -182,6 +182,7 @@ export class InboxStore {
   ) {
     this.files = new InboxFiles(dir);
     this.threading = new Threading(db);
+    db.function("inbox_ascii_address", { deterministic: true, directOnly: true }, asciiAddress);
   }
   private one<T>(sql: string, ...args: Array<SQLQueryBindings>) {
     return this.db.query<T, Array<SQLQueryBindings>>(sql).get(...args);
