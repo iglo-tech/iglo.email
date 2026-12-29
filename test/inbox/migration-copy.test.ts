@@ -98,3 +98,26 @@ test("reject reused public UUIDs before publication", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("resume rejects different search documents under unchanged message IDs", async () => {
+  const { root, input, evidence } = await migrationFixture(2, ["alpha"]);
+  try {
+    const { copy, verify } = createMigrationCopy(evidence);
+    copy(input);
+    verify(input);
+    const db = openDatabase(input.staged, INSTANCE_DATABASE);
+    try {
+      db.run(`DELETE FROM inbox_messages_fts WHERE rowid IN (1,2);
+ INSERT INTO inbox_messages_fts(rowid,subject,sender,recipients,body)
+ SELECT 3-id,subject,from_name||' '||from_address,
+ (SELECT group_concat(value,' ') FROM json_tree(json_array(json(to_json),json(cc_json),json(bcc_json))) WHERE type='text'),text_body
+ FROM inbox_messages WHERE id IN (1,2)`);
+    } finally {
+      db.close();
+    }
+    copy(input);
+    expect(() => verify(input)).toThrow("verification failed");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
