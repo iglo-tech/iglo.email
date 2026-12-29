@@ -42,7 +42,7 @@ export function preflightPrimaryRetirement(original: string) {
   return {
     generationSha256: digest,
     hosts: inventory.hosts.filter((h) => h.project === "main").map((h) => h.hostname),
-    blockers: projectBlockers(root, inventory, projectDirectory(root, "main")),
+    ...projectBlockers(root, inventory, projectDirectory(root, "main")),
   };
 }
 
@@ -146,8 +146,8 @@ export function retireStagedPrimary(options: {
     if (present(live) !== prepared || present(quarantine) === prepared) {
       throw new Error("Mixed retirement directories");
     }
-    if (present(journal)) {
-      generationSha256(journal);
+    const journalDigest = present(journal) ? generationSha256(journal) : null;
+    if (journalDigest) {
       if (
         present(after) === retired ||
         readFileSync(record, "utf-8") !== binding + fileSha256(retired ? instance : after) ||
@@ -166,11 +166,15 @@ export function retireStagedPrimary(options: {
       JSON.stringify([current.projects, current.hosts, current.admin, current.settings]) !==
         JSON.stringify([projects, hosts, base.admin, base.settings]) ||
       current.pending ||
+      current.version < base.version ||
+      (source.requiresSharedInbox && !current.sharedInbox) ||
+      current.hold?.releasedAt !== null ||
+      (base.hold?.releasedAt === null && base.hold.since !== current.hold.since) ||
       (retired && !current.several)
     ) {
       throw new Error("Staged registry, administrator or settings mismatch");
     }
-    if (!retired && projectBlockers(staged, current, mainDirectory).length) {
+    if (!retired && projectBlockers(staged, current, mainDirectory).blockers.length) {
       throw new Error("Staged retirement blocked");
     }
     const proof = verify({
@@ -185,7 +189,8 @@ export function retireStagedPrimary(options: {
       proof.inboxParity !== true ||
       proof.unrelatedDataPreserved !== true ||
       generationSha256(original) !== source.generationSha256 ||
-      generationSha256(staged) !== digest
+      generationSha256(staged) !== digest ||
+      (present(journal) ? generationSha256(journal) : null) !== journalDigest
     ) {
       throw new Error("Retirement verification failed");
     }
