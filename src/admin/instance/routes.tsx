@@ -42,7 +42,7 @@ import {
 import type { InstanceProjects } from "@/admin/instance/projects";
 import type { InboxOverview } from "@/push/summary";
 import type { DomainManagement } from "@/inbox/domain-management";
-import { domainSnapshot } from "@/projects/domains";
+import { domainRevision, domainSnapshot } from "@/projects/domains";
 import { RegistryError } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
@@ -1067,12 +1067,21 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     "/api/instance/projects/:slug",
     api(async (context) => {
       const slug = context.params.slug ?? "";
+      const revision = deps.domains && domainRevision(context.app.db);
       const body = await jsonObject(context.request);
       // The admin types the slug (14-projects section 10): a delete names it twice.
       if (body.get("confirm") !== slug) {
         throw new HttpError(400, "Type the project's slug in `confirm` to delete it");
       }
-      const revalidate = () => auth.authorize(context.request);
+      const revalidate = () => {
+        auth.authorize(context.request);
+        if (revision !== undefined && revision !== domainRevision(context.app.db)) {
+          throw new HttpError(
+            409,
+            "Projects or domain assignments changed. Reload before deleting.",
+          );
+        }
+      };
       revalidate();
       const deleted = await refused(() => deps.projects.remove(slug, revalidate));
       if (!deleted) {
