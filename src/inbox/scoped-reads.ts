@@ -7,6 +7,7 @@ import { badge, selection, summaries } from "@/inbox/scoped-search";
 import type { Attribution, ScopedQuery, Snapshot } from "@/inbox/scoped-search";
 import { pageSize } from "@/inbox/search";
 import type { Address, Attachment, Folder, Message } from "@/inbox/types";
+import { must } from "@/invariant";
 import { domainRevision } from "@/projects/domains";
 import { HttpError } from "@/server/response";
 
@@ -136,30 +137,44 @@ export class ScopedInboxReads {
     private scope: InboxScope,
   ) {}
 
-  revision(): string {
-    const current = () =>
-      Bun.SHA256.hash(
+  private tokens() {
+    const current = () => {
+      const state = must(
+        this.db
+          .query<{ access: bigint; version: bigint }, []>(
+            "SELECT a.revision access,s.version FROM inbox_access_revision a JOIN inbox_state s USING(id) WHERE a.id=1",
+          )
+          .get(),
+        "inbox revisions",
+      );
+      const revision = Bun.SHA256.hash(
         JSON.stringify([
           this.scope.kind,
           this.scope.kind === "project" ? this.scope.id : null,
           domainRevision(this.db),
-          evidenceRevision(this.db),
-          this.db
-            .query<{ version: string }, []>(
-              "SELECT CAST(version AS TEXT) version FROM inbox_state WHERE id=1",
-            )
-            .get()?.version,
+          String(state.access),
         ]),
         "hex",
       );
+      const version = Bun.SHA256.hash(
+        JSON.stringify([revision, String(state.version), evidenceRevision(this.db)]),
+        "hex",
+      );
+      return { revision, version };
+    };
     return this.db.inTransaction ? current() : this.db.transaction(current)();
+  }
+  revision(): string {
+    return this.tokens().revision;
+  }
+  version(): string {
+    return this.tokens().version;
   }
   private read<T>(work: (snapshot: Snapshot) => T) {
     const run = () => {
-      const revision = this.revision();
       return work({
         db: this.db,
-        revision,
+        ...this.tokens(),
         owner: this.scope.kind === "owner",
         ...visibleMessages(this.db, this.scope),
       });
@@ -175,7 +190,12 @@ export class ScopedInboxReads {
       if (!summary) {
         return null;
       }
-      return { ...summary, revision: snapshot.revision, messages: details(snapshot, query, uuid) };
+      return {
+        ...summary,
+        revision: snapshot.revision,
+        version: snapshot.version,
+        messages: details(snapshot, query, uuid),
+      };
     });
   }
   message(uuid: string) {
@@ -192,6 +212,7 @@ export class ScopedInboxReads {
       return {
         unread: Number(count?.n ?? 0),
         revision: snapshot.revision,
+        version: snapshot.version,
         threads: limit === 0 ? [] : summaries(snapshot, { limit }, undefined, true).threads,
       };
     });

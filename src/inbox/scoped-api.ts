@@ -22,7 +22,7 @@ interface Call {
   revalidate(): void;
 }
 
-function filters(params: URLSearchParams, detail = false): ScopedQuery {
+export function filters(params: URLSearchParams, detail = false): ScopedQuery {
   const { identity, ...query } = threadQuery(params);
   const domain = params.get("domain"),
     address = params.get("address"),
