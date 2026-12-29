@@ -65,10 +65,11 @@ import {
   ok,
 } from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import PostalMime from "postal-mime";
+import { fileSha256 } from "@/projects/generation";
 import { must } from "@/invariant";
 import { envelope } from "@/test/bounces/ses-fixture";
 import { totp } from "@/test/e2e/totp";
@@ -147,7 +148,7 @@ const USERS = ["owner", "reader", "mailer", "scoped"] as const;
 type User = (typeof USERS)[number] | "disabled";
 
 /** Everything a release may change in an existing install. Extend it with the release that does. */
-const ALLOWED: Allowed = { superAdmin: [], settings: {} };
+const ALLOWED: Allowed = { superAdmin: [], settings: { "inbox.owner_senders": [] } };
 
 /** Other than the defaults, so that a lost or reset value shows. None of them calls out. */
 const INSTANCE_SETTINGS = {
@@ -1420,6 +1421,62 @@ async function instanceProjects(instance: InstanceClient) {
   return answers;
 }
 
+const saveMigrationInput = (path: string, value: unknown) =>
+  writeFile(path, JSON.stringify(value), { mode: 0o600 });
+
+/** Migrate a separate copy so the normal upgrade and legacy restore still run unchanged. */
+async function migrateOccupied(
+  directory: string,
+  previous: string,
+  current: string,
+  dataDir: string,
+  backup: string,
+) {
+  const original = join(directory, "cutover");
+  await cp(dataDir, original, { recursive: true, preserveTimestamps: true });
+  const plan = join(directory, "plan.json");
+  const approval = join(directory, "approval.json");
+  await saveMigrationInput(plan, {
+    version: 1,
+    projects: PROJECTS.map(({ slug }) => ({ slug })),
+    mappings: WITH_INBOX.map((project) => ({ domain: project + ".example.org", project })),
+    retirePrimary: false,
+    previousBinarySha256: fileSha256(previous),
+  });
+  const run = async (action: string, consent?: unknown) => {
+    const args = [
+      "inbox",
+      "migrate",
+      action,
+      "--data-dir",
+      original,
+      "--backup",
+      backup,
+      "--plan",
+      plan,
+    ];
+    if (consent) {
+      await saveMigrationInput(approval, consent);
+      args.push("--approval", approval);
+    }
+    const result = await command(current, args);
+    equal(result.code, 0, action);
+    return asBody<Record<string, unknown>>(JSON.parse(result.stdout));
+  };
+  const { sourceSha256, backupSha256, planSha256 } = await run("--dry-run");
+  const binding = { sourceSha256, backupSha256, planSha256 };
+  const { stagedSha256, disclosure } = await run("--prepare", { ...binding, action: "prepare" });
+  const published = await run("--publish", {
+    ...binding,
+    action: "publish",
+    stagedSha256,
+    disclosure,
+    historicalDisclosureReviewed: true,
+  });
+  equal(published.phase, "completed");
+  return original;
+}
+
 export async function checkUpgrade({ previous, current, directory: parent, log }: UpgradeCheck) {
   await mkdir(parent, { recursive: true });
   const directory = await mkdtemp(join(parent, "upgrade-"));
@@ -1580,9 +1637,52 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
     );
 
     equal((await command(previous, ["backup", "--data-dir", dataDir, "--output", backup])).code, 0);
+    const cutover = await migrateOccupied(directory, previous, current, dataDir, backup);
+    const quietCutover = asked();
+    server = await serve(current, cutover, outside.environment);
+    const shared = await inboxOf(server);
+    const registryAfter = await shared.call<{ staged: boolean; projects: Array<{ slug: string }> }>(
+      "GET",
+      "/api/instance/domain-mappings",
+    );
+    equal(registryAfter.staged, false);
+    deepStrictEqual(
+      registryAfter.projects.map((p) => p.slug).sort(),
+      PROJECTS.map((p) => p.slug).sort(),
+    );
+    for (const { box, question, answer, slug } of inboxes) {
+      const thread = await shared.call<{ mailbox_uuid: string; messages: Array<{ uuid: string }> }>(
+        "GET",
+        "/api/instance/inbox/threads/" + question,
+      );
+      equal(thread.mailbox_uuid, box.uuid);
+      ok(
+        thread.messages.some((m) => m.uuid === answer),
+        slug,
+      );
+      const project = must(
+        projects.find((p) => p.slug === slug),
+        slug,
+      );
+      const scope = await send(
+        server,
+        project.host,
+        token(project.tokens.owner),
+        "GET",
+        "/api/inbox/scope",
+      );
+      equal(scope.status, 200);
+      await scope.text();
+      const health = await send(server, project.host, {}, "GET", "/health");
+      ok(health.headers.get(HOLD), slug);
+      await health.text();
+    }
+    await server.stop();
+    server = undefined;
+    deepStrictEqual(asked(), quietCutover, "held cutover made an external request");
     // A restored backup is held, so two copies of it stand still: one answers as the previous
     // release, the other as the new one, however long either takes.
-    everyStateStored(backup);
+    everyStateStored(backup, cutover);
     const reference = join(directory, "reference");
     await cp(backup, reference, { recursive: true, preserveTimestamps: true });
     server = await serve(previous, reference, outside.environment);
