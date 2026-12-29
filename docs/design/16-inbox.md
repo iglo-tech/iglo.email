@@ -4,6 +4,16 @@
 
 This document specifies how `iglo.email` adds receiving mail, per-project mailboxes, 1:1 sending, central instance notifications with PWA Web Push, a one-off IMAP importer (API + MCP + CLI), and an embedded React SPA mail client — while keeping one compiled Bun + SQLite executable and strict project isolation ([D142](09-decisions.md#d142-one-instance-serves-several-projects-owner-2026-11-23)).
 
+### Staged instance storage
+
+Instance migration 0009 adds an empty copy of the Inbox schema alongside the existing intake tables. The singleton `inbox_generation` table stays empty on legacy instances. Only verified offline staging may assign its nonempty generation ID. Backups must preserve the ID and recovery must refuse mismatched generations. A marker alone never enables instance delivery.
+
+Project 0042 still applies the role grants and the same table definitions as before. Instance replay keys have an explicit integer primary key to preserve the original before semantic duplicates across database rewrites. Offline generation must preserve that order for each message. The first replay digest covers original MIME bytes. The file digest covers compressed bytes.
+
+`src/inbox/evidence.ts` accepts facts from trusted internal callers. It keeps original matches by source and indexes normalized recipients separately from editable identities. New instance deliveries supply evidence even when its state is unknown. A duplicate cannot promote unknown evidence. Conflicting verified recipient sets withdraw project visibility. The offline copier inserts threads before messages to seed message state and records source project identities independently of current assignments for restore holds.
+
+`src/inbox/scope.ts` resolves all matched domains in the caller's SQLite snapshot. The connection's temporary mapping cache follows registry and evidence revisions independently. The staged tables have no runtime reader or writer on the legacy mounts. [Storage measurements](../perf/instance-inbox-storage.md) cover both schemas.
+
 ## 1. Goal and phases
 
 Replace external business mailbox providers (Zoho Mail, Gmail "Send mail as", which Google switches off for external SMTP in January 2027) with a self-hosted inbox in `iglo.email`. The reader to design for is someone leaving Gmail who handles all their business mail here every day.
