@@ -25,7 +25,7 @@ export function directory(path: string) {
   check(lstatSync(path).isDirectory());
 }
 
-function flush(path: string) {
+export function flushDirectory(path: string) {
   const fd = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     fsyncSync(fd);
@@ -40,7 +40,7 @@ export function mailDirectory(root: string, verify: boolean) {
     if (!lstatSync(dir, { throwIfNoEntry: false })) {
       mkdirSync(dir, { mode: 0o700 });
     }
-    flush(root);
+    flushDirectory(root);
   }
   directory(dir);
   return dir;
@@ -110,9 +110,7 @@ export function transferFile(
       stored.size === stat.size &&
       digest(dest, buffer) === hash,
   );
-  if (!verify) {
-    flush(target);
-  }
+
   return name;
 }
 
