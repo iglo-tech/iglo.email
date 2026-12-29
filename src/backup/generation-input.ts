@@ -104,7 +104,7 @@ export function migrationApproval(
     keys.push("stagedSha256");
   }
   if (action === "publish") {
-    keys.push("historicalDisclosureReviewed");
+    keys.push("historicalDisclosureReviewed", "disclosure");
   }
   if (retire) {
     keys.push("retirement");
@@ -124,7 +124,16 @@ export function migrationApproval(
     return { ...binding, stagedSha256, rollback: true as const };
   }
   requireInput(row.get("historicalDisclosureReviewed") === true);
-  const approval = { ...binding, publish: true as const, stagedSha256 };
+  const totals = fields(row.get("disclosure"), ["byProject", "ownerOnly"]);
+  const count = (n: unknown) => {
+    requireInput(typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
+    return n;
+  };
+  const disclosure = {
+    byProject: list(totals.get("byProject")).map(count),
+    ownerOnly: count(totals.get("ownerOnly")),
+  };
+  const approval = { ...binding, publish: true as const, stagedSha256, disclosure };
   if (!retire) {
     return approval;
   }

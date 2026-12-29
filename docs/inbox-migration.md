@@ -85,9 +85,20 @@ iglo.email inbox migrate --prepare --data-dir "$DATA" --backup "$WHOLE" --plan p
 
 Preparation locks the stopped store, restores the backup privately, verifies
 parity and builds the sibling generation. It leaves service startup blocked.
-Review the returned `stagedSha256`, the domain report and proposed access
-before creating `publish.json`. Do not automate approval by piping the output
-into the next command.
+Review the returned `stagedSha256` and `disclosure` before creating
+`publish.json`. The `byProject` array gives distinct visible message counts
+in the exact order of the plan's `projects` array, including a zero for any
+retiring project. `ownerOnly` counts messages visible to no project. Each
+message counts once. In the example below, main sees zero messages, sales
+sees one, and five remain owner-only. Replace the example with the exact
+reviewed totals. Publication checks them against the staged store and the
+approved plan and generation digests.
+
+The legacy diagnostic's `counts.unresolved` describes evidence before
+assignment. For example, two verified signed domains may leave that diagnostic
+unresolved while both map to sales in this plan. The message then counts
+once for sales. Use the prepared disclosure for access review. Do not pipe
+the output into an automatic approval.
 
 ```json
 {
@@ -96,6 +107,7 @@ into the next command.
   "backupSha256":"<backupSha256>",
   "planSha256":"<planSha256>",
   "stagedSha256":"<stagedSha256>",
+  "disclosure":{"byProject":[0,1],"ownerOnly":5},
   "historicalDisclosureReviewed":true
 }
 ```
@@ -133,7 +145,10 @@ already approved exchange and immediately closes the rollback window.
 
 Before **any** writer reopens the store, rollback is available with the
 matching previous binary and a separate approval. Use the same four digests
-from publication, set `action` to `rollback` and omit all review fields.
+from publication, set `action` to `rollback` and omit `disclosure` and all
+review fields. If interrupted before or after directory exchange, repeat
+the same rollback command with the same approval and previous executable.
+The runner checks both fingerprints before completing the exchange.
 
 ```sh
 iglo.email inbox migrate --rollback --data-dir "$DATA" --previous-binary "$OLD_BINARY" --approval rollback.json

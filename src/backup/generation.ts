@@ -20,7 +20,8 @@ import type { Clock } from "@/clock";
 import { holdOfflineDirectory } from "@/db/instance-lock";
 import { instanceMigrations, productionMigrations, runMigrations } from "@/db/migrations";
 import { withLegacyEvidence } from "@/inbox/migration-evidence";
-import { createMigrationCopy } from "@/inbox/migration-copy";
+import { visibleMessages } from "@/inbox/scope";
+import { createMigrationCopy, originalDatabase } from "@/inbox/migration-copy";
 import { removeStagedMail } from "@/inbox/migration-cleanup";
 import { domainSnapshot, normalizeLocalDomain, updateDomains } from "@/projects/domains";
 import { checkedDirectory, fileSha256, generationSha256 } from "@/projects/generation";
@@ -35,6 +36,59 @@ export interface GenerationPlan {
   mappings: ReadonlyArray<{ domain: string; project: string | null }>;
   previousBinarySha256: string;
 }
+interface Disclosure {
+  byProject: ReadonlyArray<number>;
+  ownerOnly: number;
+}
+
+// In plan order so the public report never prints project slugs. The owner relation
+// attributes a message only if every proven domain maps to the same project.
+function disclosure(root: string, plan: GenerationPlan): Disclosure {
+  const db = originalDatabase(join(root, INSTANCE_DATABASE));
+  try {
+    return db.transaction(() => {
+      const { sql } = visibleMessages(db, { kind: "owner" });
+      const totals = new Map<string | null, number>();
+      for (const row of db
+        .query<{ project_slug: string | null; total: bigint }, []>(
+          `SELECT project_slug,count(DISTINCT id) total FROM (${sql}) GROUP BY project_slug`,
+        )
+        .iterate()) {
+        const count = Number(row.total);
+        if (!Number.isSafeInteger(count)) {
+          throw new Error("Unrepresentable disclosure count");
+        }
+        totals.set(row.project_slug, count);
+      }
+      const byProject = plan.projects.map(({ slug }) => {
+        const count = totals.get(slug) ?? 0;
+        totals.delete(slug);
+        return count;
+      });
+      const ownerOnly = totals.get(null) ?? 0;
+      totals.delete(null);
+      if (totals.size) {
+        throw new Error("Unexpected disclosure project");
+      }
+      return { byProject, ownerOnly };
+    })();
+  } finally {
+    db.close(true);
+  }
+}
+
+function requireDisclosure(root: string, plan: GenerationPlan, review: Disclosure) {
+  const actual = disclosure(root, plan);
+  if (
+    !review ||
+    actual.ownerOnly !== review.ownerOnly ||
+    actual.byProject.length !== review.byProject.length ||
+    actual.byProject.some((count, i) => count !== review.byProject[i])
+  ) {
+    throw new Error("Historical disclosure totals do not match");
+  }
+}
+
 export interface GenerationOptions<P extends GenerationPlan> {
   original: string;
   backup: string;
@@ -45,7 +99,12 @@ export interface GenerationOptions<P extends GenerationPlan> {
     | (Binding &
         (
           | { prepare: true }
-          | { publish: true; stagedSha256: string; retirement?: PrimaryRetirementPlan }
+          | {
+              publish: true;
+              disclosure: Disclosure;
+              stagedSha256: string;
+              retirement?: PrimaryRetirementPlan;
+            }
         ));
   steps: {
     inventory(original: string, plan: P): { blockers: ReadonlyArray<string> };
@@ -309,6 +368,7 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
               throw new Error("Missing migration journal");
             }
             requireBinding(journal, inputs);
+            requireDisclosure(original === root ? stage : root, plan, approval.disclosure);
             settle(paths, journal);
             return { ...inputs, phase: journal.phase, stagedSha256: journal.stagedSha256 };
           });
@@ -438,7 +498,12 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
           }
           verify();
           if ("prepare" in approval && approval.prepare === true) {
-            return { ...inputs, phase: j.phase, stagedSha256: j.stagedSha256 };
+            return {
+              ...inputs,
+              phase: j.phase,
+              stagedSha256: j.stagedSha256,
+              disclosure: disclosure(stage, plan),
+            };
           }
         }
         if (
@@ -450,6 +515,7 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
         ) {
           throw new Error("Explicit prepared generation approval required");
         }
+        requireDisclosure(stage, plan, approval.disclosure);
         if (plan.retirePrimary) {
           if (!approval.retirement || approval.retirement.stagedSha256 !== j.stagedSha256) {
             throw new Error("Missing retirement approval");
@@ -467,6 +533,9 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
           throw new Error("Unexpected retirement");
         }
         verify(plan.retirePrimary, plan.retirePrimary);
+        if (plan.retirePrimary) {
+          requireDisclosure(stage, plan, approval.disclosure);
+        }
         stopped(join(stage, INSTANCE_DATABASE), (db) => {
           if (
             !db
@@ -539,6 +608,7 @@ export function rollbackGeneration(
   original: string,
   previousBinaryPath: string,
   approval?: Binding & { stagedSha256: string },
+  checkpoint?: (phase: "reverting" | "exchanged") => void,
 ) {
   return recover(original, (paths, j) => {
     if (approval) {
@@ -547,12 +617,18 @@ export function rollbackGeneration(
         throw new Error("Different rollback generation");
       }
     }
-    if (j.phase !== "completed" || fileSha256(previousBinaryPath) !== j.previousBinarySha256) {
+    if (
+      (j.phase !== "completed" && j.phase !== "reverting") ||
+      fileSha256(previousBinaryPath) !== j.previousBinarySha256
+    ) {
       throw new Error("Rollback requires unopened generation and matching binary");
     }
-    settle(paths, j);
-    j.phase = "reverting";
-    save(paths, j);
-    settle(paths, j);
+    if (j.phase === "completed") {
+      settle(paths, j);
+      j.phase = "reverting";
+      save(paths, j);
+      checkpoint?.("reverting");
+    }
+    settle(paths, j, () => checkpoint?.("exchanged"));
   });
 }
