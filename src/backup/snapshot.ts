@@ -580,6 +580,7 @@ export function readWholeBackup<I, P>(
   supportedVersion: number,
   instance: (db: Database) => I,
   project: (db: Database, slug: string, shared: I) => P,
+  compatibleInstanceVersions: ReadonlyArray<number> = [instanceMigrations.length],
 ) {
   const root = backupTarget(path);
   if (!isWholeBackup(root)) {
@@ -588,7 +589,10 @@ export function readWholeBackup<I, P>(
   const checked = inspectWhole(root, clock, supportedVersion, true);
   for (const { inspection } of checked) {
     if (
-      inspection.schemaVersion !== inspection.supportedVersion ||
+      inspection.schemaVersion > inspection.supportedVersion ||
+      (inspection.kind === "instance"
+        ? !compatibleInstanceVersions.includes(inspection.schemaVersion)
+        : inspection.schemaVersion !== inspection.supportedVersion) ||
       inspection.missing.length ||
       !inspection.hold ||
       inspection.hold.releasedAt !== null ||

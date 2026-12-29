@@ -214,6 +214,7 @@ export function domainPreflight(path: string, clock: Clock) {
     productionMigrations.length,
     intakeEvidence,
     inventory,
+    [7, 8],
   );
   for (const rows of evidence.values()) {
     unmatchedCopies += rows.length;
