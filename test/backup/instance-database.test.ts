@@ -97,15 +97,15 @@ function replaceDatabase(path: string, version: number): void {
   }
 }
 
-test("this executable's instance schema is version 7, which the cases below are written for", () => {
-  expect(instanceMigrations.length).toBe(7);
+test("this executable's instance schema is version 10, which the cases below are written for", () => {
+  expect(instanceMigrations.length).toBe(10);
 });
 
 test("a pre-migration instance snapshot verifies as instance.db and migrates to the instance version", async () => {
   base = temporaryDirectory();
   const data = join(base, "data");
   instanceAt(data, 3);
-  // A start of this executable migrates it from 3 to 7 and leaves the snapshot of version 3.
+  // A start of this executable migrates it from 3 to 10 and leaves the snapshot of version 3.
   openInstanceDatabase(data, createRealClock()).close();
   const folder = join(data, "backups", "pre-migration");
   const snapshots = readdirSync(folder).filter((name) => name.startsWith("instance-"));
@@ -119,7 +119,7 @@ test("a pre-migration instance snapshot verifies as instance.db and migrates to 
   expect(verified.stdout).toContain(INSTANCE_HOLD);
   expect(verified.stdout).not.toContain(PROJECT_HOLD);
   expect(verified.stdout).toContain(
-    "Integrity: ok; the server migrates this backup to version 7\n",
+    "Integrity: ok; the server migrates this backup to version 10\n",
   );
 });
 
@@ -131,7 +131,7 @@ test("a current bare instance.db verifies with the instance wording and no uploa
 
   const verified = await runBackup(executable, ["--verify", bare]);
   expect(verified.exitCode, verified.stderr).toBe(0);
-  expect(verified.stdout).toContain("Schema version: 7\n");
+  expect(verified.stdout).toContain("Schema version: 10\n");
   expect(verified.stdout).not.toContain("Uploads:");
   expect(verified.stdout).toContain(INSTANCE_HOLD);
   expect(verified.stdout).not.toContain(PROJECT_HOLD);
@@ -140,13 +140,13 @@ test("a current bare instance.db verifies with the instance wording and no uploa
 
 test("a bare instance.db ahead of this executable is refused as ahead", async () => {
   base = temporaryDirectory();
-  const bare = instanceAt(join(base, "data"), 7);
-  setVersion(bare, 8);
+  const bare = instanceAt(join(base, "data"), 10);
+  setVersion(bare, 11);
 
   const verified = await runBackup(executable, ["--verify", bare]);
   expect(verified.exitCode, verified.stdout).toBe(1);
   expect(verified.stderr).toContain(
-    "Database version 8 is ahead of this executable, which supports 7: restore it with a newer one",
+    "Database version 11 is ahead of this executable, which supports 10: restore it with a newer one",
   );
   expect(verified.stdout).not.toContain("Integrity: ok");
 });
@@ -160,7 +160,7 @@ test("a bare instance.db at version 1, before its settings table, verifies", asy
   expect(verified.stdout).toContain("Schema version: 1\n");
   expect(verified.stdout).not.toContain("Uploads:");
   expect(verified.stdout).toContain(
-    "Integrity: ok; the server migrates this backup to version 7\n",
+    "Integrity: ok; the server migrates this backup to version 10\n",
   );
 });
 

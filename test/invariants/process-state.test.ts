@@ -5,6 +5,7 @@
 // each instance's own HTTP server: the instance API, the project API and the stand-ins' request
 // counts. A module-level map of projects, a shared dispatcher or rate, a shared SES snapshot or
 // a shared clock would show one instance's state in the other's answers.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -68,6 +69,7 @@ async function open(options: Options): Promise<Side> {
   });
   const admin = await adminCredentials();
   const dataDir = await mkdtemp(join(tmpdir(), `iglo-email-b149e-${options.name}-`));
+  registerLegacyPrimary(dataDir);
   const instance = await openInstance(
     {
       dataDir,

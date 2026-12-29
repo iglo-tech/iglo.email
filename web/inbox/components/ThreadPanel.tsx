@@ -412,9 +412,9 @@ function ThreadSkeleton() {
 }
 
 export function ThreadPanel({ thread: ref }: { readonly thread: ItemRef }) {
-  const { closeThread } = usePlace();
-  const thread = useThread(ref.slug, ref.uuid);
-  if (thread.data) {
+  const { closeThread, selection } = usePlace();
+  const thread = useThread(ref.slug, ref.uuid, selection);
+  if (thread.data && !hasStatus(thread.error, 404)) {
     return <ThreadView key={thread.data.uuid} slug={ref.slug} thread={thread.data} />;
   }
   const isGone = hasStatus(thread.error, 404);

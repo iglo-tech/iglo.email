@@ -41,10 +41,15 @@ import {
 } from "@/admin/instance/projects";
 import type { InstanceProjects } from "@/admin/instance/projects";
 import type { InboxOverview } from "@/push/summary";
+import type { DomainManagement } from "@/inbox/domain-management";
+import { domainRevision, domainSnapshot } from "@/projects/domains";
 import { RegistryError } from "@/projects/registry";
+import type { ProjectRecord } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
 import { SENDING_PATH, SendingBody } from "@/admin/instance/sending";
+import type { DmarcStats } from "@/deliverability/reports";
+import { dmarcPage } from "@/deliverability/routes";
 import { DELIVERABILITY_PATH, DeliverabilityBody } from "@/admin/instance/deliverability";
 import type { InstanceDeliverabilityState } from "@/admin/instance/deliverability";
 
@@ -54,6 +59,7 @@ const LOGIN_PATH = "/_/admin/instance/login";
 
 export interface InstanceRouteDeps {
   readonly auth: InstanceAuth;
+  readonly domains?: DomainManagement | undefined;
   adminCookies(request: Request, signIn: boolean): Array<string>;
   readonly tokens: HandoffTokens;
   /** `--root-url`, without a trailing slash. */
@@ -80,10 +86,15 @@ export interface InstanceRouteDeps {
    * (B143b): the Sending page. It may read the account on demand, as that endpoint does.
    */
   readonly forecast: () => Promise<CapacityAnswer>;
-  /** The primary project's SMTP test, or undefined without a primary project. */
-  readonly smtpTest: () => ((body: unknown, revalidate: () => void) => Promise<void>) | undefined;
+  readonly sendingProjects: () => ReadonlyArray<ProjectRecord>;
+  /** Omission keeps the legacy primary-project test. An explicit slug must resolve. */
+  readonly smtpTest: (
+    slug?: string,
+  ) => ((body: unknown, revalidate: () => void) => Promise<void>) | undefined;
   /** Account-wide and per-project 7-day SES deliverability snapshot (B191b, D207). */
   readonly deliverability?: () => InstanceDeliverabilityState;
+  /** Owner-wide shared-inbox DMARC aggregate statistics and recent failures. */
+  readonly dmarc?: (limit: number, offset: number) => DmarcStats;
 }
 
 /** The SES rate line's inputs from the account as it is now (B145b). */
@@ -102,10 +113,12 @@ export function instanceSettingsPage(
   rootUrl: string,
   ses?: SesRateLine,
   showInbox = false,
+  projects: ReadonlyArray<ProjectRecord> = [],
 ): string {
   const view = settingsPage(i18n, "instance", {
     canManage: true,
     canUpload: false,
+    projects,
     ses,
   });
   return renderAdminShell({
@@ -255,6 +268,64 @@ const noCredentials: Middleware = (context, next) => {
   }
   return next();
 };
+
+function mapping(value: unknown) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Object.keys(value).length !== 2 ||
+    !("domain" in value) ||
+    typeof value.domain !== "string" ||
+    !("project_id" in value) ||
+    (value.project_id !== null && typeof value.project_id !== "string")
+  ) {
+    throw new HttpError(400, "Expected domain and project_id or null");
+  }
+  return { domain: value.domain, project_id: value.project_id };
+}
+
+function domainResponse(snapshot: ReturnType<typeof domainSnapshot>) {
+  const response = ok(snapshot);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
+export function registerDomainRoutes(
+  router: Router,
+  auth: InstanceAuth,
+  domains?: DomainManagement,
+) {
+  const path = "/api/instance/domain-mappings";
+  router.route("GET", path, ({ request, app }) => {
+    auth.authorize(request);
+    return domainResponse(domains ? domains.snapshot() : domainSnapshot(app.db));
+  });
+  router.route("PUT", path, async ({ request, app }) => {
+    auth.authorize(request);
+    if (!domains) {
+      throw new HttpError(
+        409,
+        "Domain assignments are read-only until inbox migration is complete",
+      );
+    }
+    const body = await jsonObject(request);
+    const revision = body.get("revision");
+    const mappings = body.get("mappings");
+    if (body.size !== 2 || typeof revision !== "number" || !Array.isArray(mappings)) {
+      throw new HttpError(400, "Expected revision and mappings");
+    }
+    try {
+      return domainResponse(
+        domains.update(revision, mappings.map(mapping), app.clock, () => auth.authorize(request)),
+      );
+    } catch (error) {
+      if (error instanceof RegistryError) {
+        throw new HttpError(error.status, error.message);
+      }
+      throw error;
+    }
+  });
+}
 
 export function createInstanceRouter(deps: InstanceRouteDeps): Router {
   const { auth, tokens } = deps;
@@ -657,6 +728,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
           deps.rootUrl,
           sesRateLine(deps.ses),
           inboxOn(deps.settings),
+          deps.sendingProjects(),
         ),
         {
           headers: htmlHeaders,
@@ -893,7 +965,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       ),
     ),
   );
-  // The instance Settings page's test: the primary project's sender, from address and brand.
+  // The instance Settings page's test: the selected project's sender, from address and brand.
   router.route(
     "POST",
     "/api/instance/settings/smtp/test",
@@ -905,15 +977,32 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       } catch {
         throw new HttpError(400, "Invalid data.");
       }
-      const test = deps.smtpTest();
+      const slug =
+        value && typeof value === "object" && "project" in value ? value.project : undefined;
+      if (slug !== undefined && typeof slug !== "string") {
+        throw new HttpError(400, "Invalid project.");
+      }
+      const test = deps.smtpTest(slug);
       if (!test) {
         throw new HttpError(
           409,
-          "The SMTP test sends through the primary project, and there is none.",
+          "Select an available sending project. Create one on the Projects page if needed.",
         );
       }
       await test(value, () => auth.authorize(context.request));
       return ok([]);
+    }),
+  );
+  registerDomainRoutes(router, auth, deps.domains);
+  router.route(
+    "GET",
+    "/api/instance/deliverability/dmarc",
+    api((context) => {
+      const { page, per_page, offset } = dmarcPage(context);
+      const data = deps.dmarc
+        ? deps.dmarc(per_page, offset)
+        : { results: [], failures: [], total: 0, failed: 0 };
+      return ok({ ...data, page, per_page });
     }),
   );
   // The projects (B143a, D157): the lifecycle, serialized by the instance, with no restart.
@@ -1005,12 +1094,23 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     "/api/instance/projects/:slug",
     api(async (context) => {
       const slug = context.params.slug ?? "";
+      const revision = deps.domains && domainRevision(context.app.db);
       const body = await jsonObject(context.request);
       // The admin types the slug (14-projects section 10): a delete names it twice.
       if (body.get("confirm") !== slug) {
         throw new HttpError(400, "Type the project's slug in `confirm` to delete it");
       }
-      const deleted = await refused(() => deps.projects.remove(slug));
+      const revalidate = () => {
+        auth.authorize(context.request);
+        if (revision !== undefined && revision !== domainRevision(context.app.db)) {
+          throw new HttpError(
+            409,
+            "Projects or domain assignments changed. Reload before deleting.",
+          );
+        }
+      };
+      revalidate();
+      const deleted = await refused(() => deps.projects.remove(slug, revalidate));
       if (!deleted) {
         throw new HttpError(404, `No project ${slug}`);
       }

@@ -2,6 +2,8 @@ import { hostHasPort, validImapInclude, imapIncludes } from "@/inbox/imap-option
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { migrationHelp, runGeneration, heldSmoke } from "@/backup/generation-cli";
+import { domainPreflight } from "@/inbox/domain-preflight";
 import { createRealClock } from "@/clock";
 
 function interrupted() {
@@ -30,6 +32,7 @@ function record(value: unknown): value is {
   address?: unknown;
   aliases?: unknown;
   code?: unknown;
+  message?: unknown;
 } {
   return !!value && typeof value === "object";
 }
@@ -117,10 +120,42 @@ async function password() {
 }
 
 export async function runInbox(args: Array<string>) {
+  if (args[0] === "__held-smoke" || (args[0] === "migrate" && !args.includes("--help"))) {
+    try {
+      if (args[0] === "__held-smoke") {
+        await heldSmoke();
+      } else {
+        console.log(JSON.stringify(runGeneration(args.slice(1))));
+      }
+    } catch {
+      throw new Error(
+        "Offline inbox migration refused. Check the stopped generation, backup, plan, private approvals and recovery state.",
+      );
+    }
+    return;
+  }
+  const preflight = "iglo.email inbox domain-preflight --backup <whole-backup>";
+  if (args[0] === "domain-preflight" && !args.includes("--help")) {
+    if (args.length !== 3 || args[1] !== "--backup" || !args[2]?.trim()) {
+      throw new Error("Usage: " + preflight);
+    }
+    try {
+      console.log(JSON.stringify(domainPreflight(args[2], createRealClock())));
+    } catch {
+      throw new Error(
+        "Domain preflight failed. Supply a complete, sealed whole backup with compatible inbox schemas.",
+      );
+    }
+    return;
+  }
   const usage = new Error(
     "Usage: iglo.email inbox import-imap --url <project URL> --mailbox <address, alias or UUID> --host <host> --user <user> [--port 993] [--include " +
       imapIncludes.join(",") +
-      "]\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Address and alias lookup also need inbox:get. Use a mailbox UUID to skip lookup. Set IMAP_PASSWORD or enter it at the hidden prompt.",
+      "]\n       " +
+      preflight +
+      "\n       " +
+      migrationHelp +
+      "\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Address and alias lookup also need inbox:get. Use a mailbox UUID to skip lookup. Set IMAP_PASSWORD or enter it at the hidden prompt.",
   );
   if (args.includes("--help")) {
     console.log(usage.message);
@@ -176,13 +211,18 @@ export async function runInbox(args: Array<string>) {
     authorization: "Basic " + Buffer.from(token).toString("base64"),
     "content-type": "application/json",
   };
+  let revision: string | null = null;
   async function call(path: string, body?: unknown) {
+    const endpoint = new URL("/api/inbox/" + path, root);
     const init: RequestInit = { headers, redirect: "error" };
     if (body) {
+      if (revision !== null) {
+        endpoint.searchParams.set("revision", revision);
+      }
       init.method = "POST";
       init.body = JSON.stringify(body);
     }
-    const response = await fetch(new URL("/api/inbox/" + path, root), init).catch(() => {
+    const response = await fetch(endpoint, init).catch(() => {
       throw new Error("Cannot reach project");
     });
     if (!response.ok) {
@@ -191,6 +231,11 @@ export async function runInbox(args: Array<string>) {
         if (response.status === 401 || (record(error) && error.code === "invalid_credentials")) {
           throw new Error("Check IGLO_API_TOKEN (name:token) and the project URL.");
         }
+        if (record(error) && error.message === "Import scope unavailable") {
+          throw new Error(
+            "This project cannot verify the IMAP account. Ask the instance owner to import unclassified history.",
+          );
+        }
         throw new Error(
           path === "mailboxes"
             ? "Use a mailbox UUID or grant inbox:get for address lookup."
@@ -198,11 +243,17 @@ export async function runInbox(args: Array<string>) {
         );
       }
       if (response.status === 409 && path === "import/imap") {
+        const error: unknown = await response.json().catch(() => null);
+        if (!record(error) || error.message !== "An import is running") {
+          throw new Error(
+            "Inbox access changed or the import conflicted. Check the project and mailbox before starting again.",
+          );
+        }
         throw new Error(
           "An import is already running. Check progress with GET /api/inbox/import/jobs on this project.",
         );
       }
-      if (response.status === 404 && path === "mailboxes") {
+      if (response.status === 404 && (path === "mailboxes" || path === "import/jobs")) {
         throw new Error("Check the project URL and make sure the inbox is turned on.");
       }
       if (response.status === 404 && path === "import/imap") {
@@ -218,6 +269,9 @@ export async function runInbox(args: Array<string>) {
     const answer: unknown = await response.json().catch(() => null);
     if (!record(answer)) {
       throw new Error("Invalid project response");
+    }
+    if (path === "mailboxes" || path === "import/jobs") {
+      revision = response.headers.get("X-Inbox-Revision");
     }
     return answer.data;
   }
@@ -235,6 +289,9 @@ export async function runInbox(args: Array<string>) {
       throw new Error("Mailbox not found. Check --mailbox and the project URL.");
     }
     uuid = match.uuid;
+  } else {
+    // A UUID needs only inbox:manage. The jobs endpoint returns the same scope revision.
+    await call("import/jobs");
   }
   const secret = await password();
   const clock = createRealClock();

@@ -43,6 +43,7 @@ The MVP work plan (M0 to M6) is complete and merged: subscribers, lists, campaig
 - A streamed answer that waits for its source (a child process, the network, a pause between pages) is a `StreamedResponse` (`src/server/response.ts`): with a plain `Response` the connection is cut after about 10 s of waiting.
 - Application code logs only errors and things that need attention. No informational console output. CLI command output is fine.
 - Whether an address may be added or sent to is decided by `src/validation/policy.ts` (D206): subscriber creation, import, the public form and every send path call the project's address policy. Do not add a second address check elsewhere.
+- Shared Inbox project access is resolved only through `src/projects/domains.ts` (`normalizeLocalDomain`, `resolveDomain`) and durable per-message evidence (`src/inbox/scope.ts`, `docs/design/17-inbox-domains.md`): never infer project access from a mailbox, slug (`main`), HTTP host, or parsed headers, and never activate shared Inbox writes without the offline `iglo.email inbox migrate` cutover.
 - Formatting is `bun run format` (bun fmt). Do not run prettier on the repository: it formats differently and `format:check` fails.
 - Write a project migration so it can run twice (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, upserts): upgrade tests rewind `user_version` and start again.
 - Settings bind numbers as Go `int64`. A fractional setting needs `floatShape` in `src/settings/validate.ts`, and its stored value can read back as a raw JSON number (`floatValue`).

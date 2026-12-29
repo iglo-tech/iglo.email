@@ -3,6 +3,7 @@
 // longer holds the shutdown until Bun's own idle timeout, and a trickled one (which that timeout
 // never ends) no longer holds it at all. In process on a test clock for the bound, and on the
 // compiled executable for the signal path.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -80,6 +81,7 @@ const trickledShutdown = (
   test(`SIGTERM with a trickled upload to ${route} in flight exits cleanly within the 5 s bound`, async () => {
     const prepared = await prepareExecutable();
     const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b149a-shutdown-"));
+    registerLegacyPrimary(dataDir);
     const admin = await adminCredentials();
     const instance = await startInstance(prepared.executable, dataDir, admin);
     let trickling = true;

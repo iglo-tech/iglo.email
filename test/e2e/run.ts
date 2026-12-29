@@ -1,6 +1,6 @@
 // Runs the adapted listmonk Playwright specs in test/e2e/specs. `bun run e2e` builds first.
 // With no arguments every spec file runs, spread over E2E_WORKERS independent stacks (default 2):
-// each stack is its own server, data directory, SMTP sink and fresh-install instance, and takes
+// each stack is its own server, data directory, SMTP sink and administrator-less instance, and takes
 // the next spec file from the queue when it is free. Arguments go to Playwright, as in
 // `bun run e2e test/e2e/specs/login.e2e.js`, and then one stack runs them in order.
 import { readdir, rm, mkdir, writeFile, readFile } from "node:fs/promises";

@@ -90,6 +90,7 @@ function changed(list: number): Record<string, Record<string, unknown>> {
     instance: {
       "messaging.max_send_rate": 5,
       "inbox.enabled": true,
+      "inbox.owner_senders": ["owner@example.test"],
       "inbox.ses_topic_arns": ["arn:aws:sns:eu-west-1:123456789012:inbox"],
       "inbox.s3_bucket": "example-mail",
       "inbox.s3_prefix": "incoming/",
@@ -181,6 +182,7 @@ test("inbox AWS settings mask the secret on a round trip and refuse invalid chan
     "inbox.s3_secret_key": "bad",
     "inbox.s3_region": "wrong",
     "inbox.ses_topic_arns": ["invalid"],
+    "inbox.owner_senders": ["*@example.test"],
     "inbox.s3_prefix": "../",
     "inbox.s3_keep_days": -1,
   })) {

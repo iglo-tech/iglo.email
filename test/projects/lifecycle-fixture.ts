@@ -2,6 +2,7 @@
 // need a chosen moment (a held request body, a test clock, a paused backup). Every call goes
 // through HTTP with an explicit Host header (test/projects/fixture.ts `request`); the instance's
 // attention lines are read from its Logs page.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +56,7 @@ export async function openLifecycle(
   const admin = await adminCredentials();
   const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "iglo-email-b149a-")));
   if (options.dataDir === undefined) {
+    registerLegacyPrimary(dataDir);
     options.cleanup?.("the data", () => rm(dataDir, { recursive: true, force: true }));
   }
   options.before?.(dataDir);

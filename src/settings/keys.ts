@@ -42,6 +42,7 @@ export const settingSides: Readonly<Record<SettingKey, SettingsSide>> = {
   "marketing.min_interval": "project",
   "messaging.max_send_rate": "instance",
   "inbox.enabled": "instance",
+  "inbox.owner_senders": "instance",
   "inbox.ses_topic_arns": "instance",
   "inbox.s3_bucket": "instance",
   "inbox.s3_prefix": "instance",

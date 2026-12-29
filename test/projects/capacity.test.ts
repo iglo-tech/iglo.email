@@ -2,6 +2,7 @@
 // instance runs in this process on a test clock that never moves, with three projects and a
 // stand-in for SES v2 GetAccount. History and campaigns are seeded into each project's database;
 // every expected number below is worked out by hand from section 7's rules.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -59,6 +60,7 @@ beforeAll(async () => {
   });
   const admin = await adminCredentials();
   dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b145a-capacity-"));
+  registerLegacyPrimary(dataDir);
   instance = await openInstance(
     {
       dataDir,

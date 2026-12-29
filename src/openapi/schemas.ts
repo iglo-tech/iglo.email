@@ -1729,3 +1729,49 @@ function deliverabilitySchemas() {
     }),
   };
 }
+
+export function sharedSchemas() {
+  const { InboxMailboxInput: _input, ...common } = schemas;
+  const badge = object({ id: string, slug: string });
+  const summary = {
+    ...threadSummary,
+    draft_count: integer,
+    projects: array(badge),
+    has_owner_only: boolean,
+  };
+  const tokens = { revision: string, version: string };
+  const message = {
+    ...schemas.InboxMessage.properties,
+    project: nullable(badge),
+    is_starred: boolean,
+    folder: inboxFolder,
+    reply_to_message: nullable(uuid),
+    forward_message: nullable(uuid),
+  };
+  return {
+    ...common,
+    InboxScope: object({
+      scope: object({ kind: choice("project"), id: string }),
+      revision: string,
+      unread: integer,
+      mailboxes: array(
+        object({
+          mailbox_uuid: uuid,
+          thread_count: integer,
+          unread_count: integer,
+          draft_count: integer,
+        }),
+      ),
+    }),
+    InboxMailbox: object({ ...schemas.InboxMailbox.properties, draft_count: integer }),
+    InboxUnread: object({ ...tokens, unread: integer, threads: array(object(summary)) }),
+    InboxThreadPage: object({ ...tokens, threads: array(object(summary)), next: nullable(string) }),
+    InboxThread: object({ ...tokens, ...summary, messages: array(ref("InboxMessage")) }),
+    InboxMessage: object({ ...message, served_addresses: array(string) }),
+    InboxSendResult: object(message),
+    InboxThreadsPatch: input(
+      { ...schemas.InboxThreadsPatch.properties, messages: { ...array(uuid), minItems: 1 } },
+      ["uuids"],
+    ),
+  };
+}

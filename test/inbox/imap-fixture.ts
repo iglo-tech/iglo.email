@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { createRealClock } from "@/clock";
@@ -46,6 +47,7 @@ export async function fixture(withOther = false) {
     IGLO_EMAIL_API_TOKEN: token,
     NODE_EXTRA_CA_CERTS: join(directory, "cert.pem"),
   };
+  registerLegacyPrimary(data);
   const first = await startInstance(executable, data, admin, env);
   if (withOther) {
     const operator = (await instanceLogin(first.port, host, admin)).session!;

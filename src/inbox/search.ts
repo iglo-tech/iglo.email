@@ -57,11 +57,11 @@ function cursor(before: string) {
   }
   return [at, BigInt(id)];
 }
-function queryTerms(
+export function queryTerms(
   q: string,
   conditions: Array<string>,
   values: Array<SQLQueryBindings>,
-  drafts: boolean,
+  fields: { attachment: string; unread: string; at: string },
 ) {
   if (q.length > 2048) {
     throw new HttpError(400, "Query too long");
@@ -73,15 +73,11 @@ function queryTerms(
   const terms: Array<string> = [];
   for (const [token] of q.matchAll(/(?:[^\s"]+|"[^"]*")+/gu)) {
     if (token === "has:attachment") {
-      conditions.push(
-        drafts
-          ? "EXISTS(SELECT 1 FROM inbox_attachments WHERE message_id=d.id)"
-          : "t.has_attachments=1",
-      );
+      conditions.push(fields.attachment);
       continue;
     }
     if (token === "is:unread") {
-      conditions.push("t.unread_count>0");
+      conditions.push(fields.unread);
       continue;
     }
     const date = /^(before|after):(.*)$/.exec(token);
@@ -90,11 +86,7 @@ function queryTerms(
       if (!Number.isFinite(time)) {
         throw new HttpError(400, "Invalid date");
       }
-      conditions.push(
-        (drafts ? "d.message_at " : "t.last_message_at ") +
-          (date[1] === "before" ? "<" : ">=") +
-          " ?",
-      );
+      conditions.push(fields.at + " " + (date[1] === "before" ? "<" : ">=") + " ?");
       values.push(new Date(time).toISOString());
       continue;
     }
@@ -181,7 +173,13 @@ export function listQuery(
     if (!drafts) {
       conditions.push("t.message_count>0");
     }
-    const match = queryTerms(q, conditions, values, drafts);
+    const match = queryTerms(q, conditions, values, {
+      attachment: drafts
+        ? "EXISTS(SELECT 1 FROM inbox_attachments WHERE message_id=d.id)"
+        : "t.has_attachments=1",
+      unread: "t.unread_count>0",
+      at,
+    });
     if (match) {
       // For broad matches, walk threads in cursor order instead of sorting every hit.
       const hits = "SELECT rowid FROM inbox_messages_fts WHERE inbox_messages_fts MATCH ?";

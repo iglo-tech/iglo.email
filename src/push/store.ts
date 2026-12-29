@@ -1,5 +1,7 @@
 // Native (docs/design/16-inbox.md, sections 3.3 and 8): the push tables of instance.db.
 import type { Database, SQLQueryBindings } from "bun:sqlite";
+import { ScopedInboxReads } from "@/inbox/scoped-reads";
+import type { OwnerNotification } from "@/intake/loop";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import type { PushPayload, PushSubscriptionInput, PushSubscriptionRecord } from "@/inbox/types";
@@ -25,6 +27,32 @@ SELECT id,?,?,?,?,? FROM push_subscriptions WHERE true ON CONFLICT(subscription_
       new Date(now.getTime() + 86_400_000).toISOString(),
     ],
   ).changes;
+}
+
+export function createOwnerPush(db: Database) {
+  const owner = new ScopedInboxReads(db, { kind: "owner" });
+  return ({ message, thread, push }: OwnerNotification, now: Date) => {
+    if (!db.inTransaction) {
+      throw new Error("Push enqueue requires a transaction");
+    }
+    if (!db.query("SELECT 1 FROM push_subscriptions LIMIT 1").get()) {
+      return 0;
+    }
+    // The existing outbox requires text. An empty origin denotes a copy with no former project.
+    return enqueuePush(
+      db,
+      "",
+      {
+        id: message,
+        tag: message,
+        title: push.from.name || push.from.address,
+        body: [push.subject, push.snippet].filter(Boolean).join(" — ").slice(0, 300),
+        url: `/_/inbox/_/t/${thread}`,
+        badge: owner.unread(0).unread,
+      },
+      now,
+    );
+  };
 }
 
 /** Forgets everything queued, for every device. Runs in the caller's transaction. */
@@ -271,6 +299,12 @@ ORDER BY next_attempt_at,id LIMIT ?`,
     /** Whether a claimed row is still queued, and still this claim's. */
     holds: (claim: PushClaim) =>
       !!one("SELECT 1 FROM push_outbox WHERE id=? AND lease_until=?", claim.id, claim.lease),
+    defer(claim: PushClaim, at: Date) {
+      db.run(
+        "UPDATE push_outbox SET lease_until=NULL,next_attempt_at=? WHERE id=? AND lease_until=?",
+        [at.toISOString(), claim.id, claim.lease],
+      );
+    },
     discard: (claim: PushClaim) => writeTransaction(db, () => void remove(claim)),
     /** Forgets what is queued for one project. */
     forgetProject: (project: string) =>

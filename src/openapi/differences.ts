@@ -169,6 +169,42 @@ export const differences: Array<Difference> = [
     applies: ["PUT /api/roles/users/{id}", "PUT /api/roles/lists/{id}"],
   },
   {
+    area: "Shared Inbox owner senders",
+    summary:
+      "An unmapped local identity needs explicit instance authorization and validation. Only the owner can use it.",
+    applies: [],
+  },
+  {
+    area: "Local domain assignments",
+    summary:
+      "The instance administrator manages historical access by exact domain. Legacy mappings are read-only. Domain management is outside the project API and MCP.",
+    applies: ["/api/inbox"],
+  },
+  {
+    area: "Shared Inbox reads",
+    summary:
+      "After activation a project sees only copies whose complete evidence resolves exclusively to its current project ID. Counts, search, files and message links follow that scope.",
+    applies: ["/api/inbox"],
+  },
+  {
+    area: "Shared mailbox changes",
+    summary:
+      "After activation only the owner mount administers shared mailboxes. Project reads omit hidden identities and signatures.",
+    applies: ["/api/inbox/mailboxes"],
+  },
+  {
+    area: "Shared Inbox writes",
+    summary:
+      "After activation pass the current access revision on every mutation. Thread actions require the observed version or explicit message IDs, and attachment changes require the draft revision.",
+    applies: ["/api/inbox"],
+  },
+  {
+    area: "Shared Inbox imports",
+    summary:
+      "After activation project imports require independent proof. Without a provider, project submissions are refused and MCP omits both import tools.",
+    applies: ["/api/inbox/import", "POST /api/mcp"],
+  },
+  {
     area: "Inbox permissions and settings (B192a, D208)",
     summary:
       "Super Admin gains inbox:get, inbox:send and inbox:manage. Receiving settings are instance-wide and the S3 secret is masked.",

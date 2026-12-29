@@ -1,10 +1,11 @@
+import type { Evidence } from "@/inbox/evidence";
 import type { StoredFile } from "@/inbox/files";
 import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
 import { MAX_RAW } from "@/inbox/mime";
 import type { ChildCommand } from "@/inbox/child";
 import { parseImportedMessage, parseIncoming, parseInChild } from "@/inbox/parser";
-import { saveReports } from "@/deliverability/reports";
+import { hasReceipt, replayReceipt, saveReports } from "@/deliverability/reports";
 
 export interface Verdicts {
   spam?: string;
@@ -17,9 +18,11 @@ export interface Verdicts {
 export interface DeliveryMeta {
   mailbox: string;
   sourceDigest?: string;
+  evidence?: Evidence;
   swept?: boolean;
   repair?: string;
   beforeCommit?: () => void;
+  beforeReplay?: (message: string) => void;
   deliveredTo?: string;
   verdicts?: Verdicts;
   imported?: boolean;
@@ -79,28 +82,41 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
     if (bytes.length > MAX_RAW) {
       throw new RangeError("Message too large");
     }
-    const hash = "sha256:" + (meta.sourceDigest ?? Bun.SHA256.hash(bytes, "hex"));
+    const digest = (!meta.evidence && meta.sourceDigest) || Bun.SHA256.hash(bytes, "hex");
+    if (
+      meta.evidence &&
+      ((meta.sourceDigest && digest !== meta.sourceDigest) ||
+        (meta.evidence.digest !== null && meta.evidence.digest !== digest) ||
+        (meta.swept && meta.evidence.state === "complete"))
+    ) {
+      throw new Error("Unverified inbox source");
+    }
+    const hash = "sha256:" + digest;
     const replay = !meta.repair && store.duplicate(meta, hash);
     if (replay) {
-      meta.beforeCommit?.();
       return replay;
     }
     const incoming = meta.sourceDigest && !meta.imported && !meta.repair && !command;
+    if (incoming && hasReceipt(store.db, digest)) {
+      replayReceipt(store.db, digest, meta.evidence, meta.beforeCommit);
+      return { message: "dmarc:" + digest, thread: "", duplicate: true, push: null };
+    }
     const mail = incoming
       ? await parseIncoming(bytes, store.clock)
       : !command && meta.imported && meta.direction !== "outbound" && meta.deliveredTo === undefined
         ? await parseImportedMessage(bytes, store.clock)
         : await parseInChild(bytes, store.clock, command);
     store.checkActive();
-    if (incoming && meta.sourceDigest && mail.dmarc) {
-      meta.beforeCommit?.();
+    if (incoming && mail.dmarc) {
       const saved = saveReports(
         store.db,
-        meta.sourceDigest,
+        digest,
         mail.dmarc,
         (meta.receivedAt ?? store.clock.now()).toISOString(),
+        meta.evidence,
+        meta.beforeCommit,
       );
-      return { message: "dmarc:" + meta.sourceDigest, thread: "", duplicate: !saved, push: null };
+      return { message: "dmarc:" + digest, thread: "", duplicate: !saved, push: null };
     }
     const identity = mail.identity ?? hash;
     const files: Array<StoredFile> = [];
@@ -111,7 +127,9 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
         files.push(await store.files.put(part.bytes));
       }
       store.checkActive();
-      meta.beforeCommit?.();
+      if (!meta.evidence) {
+        meta.beforeCommit?.();
+      }
       if (meta.repair) {
         const { delivery, obsolete } = store.repair(
           meta.repair,

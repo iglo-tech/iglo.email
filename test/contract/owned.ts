@@ -1,4 +1,5 @@
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnGroup, stopGroup } from "@/test/reference/command";
@@ -136,6 +137,7 @@ export async function withProduction<T>(
   try {
     const copy = join(directory, "iglo.email");
     await copyFile(executable, copy);
+    registerLegacyPrimary(join(directory, "data"));
     // The first start takes a port from startOnFreePort, which retries on a new port when the
     // process reports its port in use. A restart reuses the port its predecessor just freed,
     // through restartOnPort, which retries on that same port because the origin must not change.

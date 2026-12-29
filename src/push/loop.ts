@@ -4,6 +4,7 @@
 import type { Database } from "bun:sqlite";
 import type { ErrorLogger } from "@/app";
 import type { Clock } from "@/clock";
+import { ScopedInboxReads } from "@/inbox/scoped-reads";
 import type { PushPayload } from "@/inbox/types";
 import { must } from "@/invariant";
 import { createLoop } from "@/loops/loop";
@@ -29,6 +30,14 @@ const REPORT_MS = 3_600_000;
 
 function queued(value: unknown): value is PushPayload {
   return typeof value === "object" && value !== null && "id" in value && "tag" in value;
+}
+
+function ownerLink(path: string) {
+  const url = URL.parse(path, "https://instance.invalid");
+  const thread = /^\/_\/inbox\/[a-z0-9_-]+\/t\/([a-f0-9-]{36})$/i.exec(url?.pathname ?? "")?.[1];
+  const draft = url?.searchParams.get("compose")?.split("/").at(-1);
+  const base = thread ? `/_/inbox/_/t/${thread}` : "/_/inbox";
+  return draft && /^[a-f0-9-]{36}$/i.test(draft) ? `${base}?compose=${draft}` : base;
 }
 
 /** What to tell the owner about an answer; never the endpoint. */
@@ -64,8 +73,12 @@ export function createPushLoop(options: {
   client: PushClient;
   /** Whether a project's mail is still to be announced: it exists and the inbox is on. */
   announces: (project: string) => boolean;
+  owner?: { held: () => boolean } | undefined;
 }) {
   const { db, clock, logger, store, client, announces } = options;
+  const owner = options.owner && new ScopedInboxReads(db, { kind: "owner" });
+  const held = () => sendingHeld(db) || !!options.owner?.held();
+  let badge: { version: string; unread: number } | undefined;
   // Kept by the device's uuid: a row id can come back after a removal.
   const active = new Map<string, number>();
   const running = new Set<Promise<void>>();
@@ -128,13 +141,30 @@ export function createPushLoop(options: {
     if (!queued(payload)) {
       return store.drop(claim, "The queued notification is unreadable");
     }
+    let notification = payload;
+    if (owner) {
+      if (!badge || badge.version !== owner.version()) {
+        badge = owner.unread(0);
+      }
+      notification = { ...payload, url: ownerLink(payload.url), badge: badge.unread };
+    }
+    let deferred = false;
     const result = await client.send(
       claim.target,
-      payload,
+      notification,
       (Date.parse(claim.expiresAt) - clock.now().getTime()) / 1000,
       abandon.signal,
-      () => store.holds(claim) && announces(claim.project),
+      () => {
+        if (!store.holds(claim) || !announces(claim.project)) {
+          return false;
+        }
+        deferred = held();
+        return !deferred;
+      },
     );
+    if (deferred) {
+      return store.defer(claim, new Date(clock.now().getTime() + POLL_MS));
+    }
     // Cut by the shutdown: the row keeps its lease and the next start sends it.
     if (!abandon.signal.aborted || result.status !== null) {
       settle(claim, result);
@@ -153,7 +183,7 @@ export function createPushLoop(options: {
       leaseMs: LEASE_MS,
       batchSize: MAX_SUBSCRIPTIONS * PER_SUBSCRIPTION,
       claim: (now, lease) => {
-        const claims = sendingHeld(db)
+        const claims = held()
           ? []
           : store.claim(now, lease, (device) =>
               (paused.get(device) ?? 0) > now.getTime()

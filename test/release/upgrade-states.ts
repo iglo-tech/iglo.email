@@ -20,6 +20,8 @@ export const UNSTORED: Record<string, string> = {
   test_sends: "the log of test mails",
   "ses_messages.kind=test": "SES events of test mails",
   "inbox_messages.status=sending": "only while a mail is handed over: needs a crash",
+  "inbox_message_state.evidence=conflicting": "requires contradictory verified originals",
+  "inbox_evidence_sources.state=conflicting": "requires contradictory verified originals",
   "inbox_import_jobs.status=running": "a stopping server ends its imports: needs a crash",
   ses_alerts: "needs a window of over 100 sent mails with SES events",
   analytics_summaries: "a cache of counts, off by default",
@@ -240,9 +242,16 @@ export function missingStates(dataDir: string): Array<string> {
   return [...allowed.difference(stored)].sort();
 }
 
+// A legacy backup has no instance messages, even when it already has the empty tables.
+const sharedState = (state: string) =>
+  state.startsWith("inbox_message_state.") || state.startsWith("inbox_evidence_sources.");
+
 /** Every state is stored by at least one project, or named in UNSTORED. */
-export function everyStateStored(dataDir: string) {
-  const missing = missingStates(dataDir);
+export function everyStateStored(dataDir: string, cutover: string) {
+  const missing = [
+    ...missingStates(dataDir).filter((state) => !sharedState(state)),
+    ...missingStates(cutover).filter(sharedState),
+  ];
   deepStrictEqual(
     missing.filter(
       (state) => !(state in UNSTORED) && !(must(state.split(".")[0], "table") in UNSTORED),

@@ -1,5 +1,6 @@
 // B35 (D89): Amazon SES is the only provider.
 // Public boundary tests for Mailgun removal, migration, existing history, and UI.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,7 +48,8 @@ test("2. Upgraded database drops stored bounce.mailgun row, GET /api/settings om
     () => rmSync(dataDir, { recursive: true, force: true }),
     () => rmSync(directory, { recursive: true, force: true }),
   );
-  // B138b layout: the earlier database is the primary project's, which a first start adopts.
+  // B138b layout: the earlier database is the registered primary project's.
+  registerLegacyPrimary(dataDir);
   const project = join(dataDir, "projects", "main");
   const before = openDatabase(project);
   runMigrations(before, project, new TestClock(), productionMigrations.slice(0, 18));

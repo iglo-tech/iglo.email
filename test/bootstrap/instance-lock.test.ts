@@ -1,4 +1,5 @@
 // One process per data directory (D69), through the compiled executable and real processes.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -117,6 +118,7 @@ function freshDirectories() {
 
 test("a second server refuses, before the database, and the first keeps serving", async () => {
   freshDirectories();
+  registerLegacyPrimary(data);
   const first = await serve();
   const client = apiClient(first.origin, await provisionAuthorization(first.origin));
   expect((await createSubscriber(client, 1)).status).toBe(200);
@@ -168,6 +170,7 @@ test("of two servers started together, exactly one serves", async () => {
 
 test("a killed server's lock is gone: the leftover file blocks nothing", async () => {
   freshDirectories();
+  registerLegacyPrimary(data);
   const first = await serve();
   const authorization = await provisionAuthorization(first.origin);
   await createSubscriber(apiClient(first.origin, authorization), 1);
@@ -187,6 +190,7 @@ test("a killed server's lock is gone: the leftover file blocks nothing", async (
 
 test("a stopped server's lock is released", async () => {
   freshDirectories();
+  registerLegacyPrimary(data);
   const first = await serve();
   forget(first);
   expect(await first.stop()).toBe(0);
@@ -248,6 +252,7 @@ test("two data directories run side by side", async () => {
 
 test("reads run beside a server, and the lock outlives them", async () => {
   freshDirectories();
+  registerLegacyPrimary(data);
   const server = await serve();
   const client = apiClient(server.origin, await provisionAuthorization(server.origin));
   await createSubscriber(client, 1);
@@ -276,6 +281,7 @@ test("reads run beside a server, and the lock outlives them", async () => {
 
 test("commands that write refuse beside a server, then work without one", async () => {
   freshDirectories();
+  registerLegacyPrimary(data);
   const server = await serve();
   const before = fileBytes(data);
   const password = "a-new-password";
@@ -312,6 +318,7 @@ test("a command leaves a directory without a database as it found it", async () 
 
 test("reset-totp refuses beside a server and leaves the database unchanged", async () => {
   freshDirectories();
+  registerLegacyPrimary(data);
   await serve();
   const before = fileBytes(data);
   const refused = await run(["reset-totp", "--data-dir", data, "--user", admin.user]);
@@ -323,6 +330,7 @@ test("reset-totp refuses beside a server and leaves the database unchanged", asy
 
 test("reset-totp names an unknown user, and says so when there is no TOTP to turn off", async () => {
   freshDirectories();
+  registerLegacyPrimary(data);
   const server = await serve();
   forget(server);
   await server.stop();

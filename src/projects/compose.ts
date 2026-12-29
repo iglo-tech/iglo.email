@@ -17,9 +17,10 @@ import type { InstanceBudgets } from "@/projects/budgets";
 import { createSourceLogger } from "@/projects/logger";
 import { createTranslation } from "@/i18n/i18n";
 import { createClientAddress } from "@/server/client-address";
+import { HttpError } from "@/server/response";
 import type { Router } from "@/server/router";
 import { inboxOn } from "@/inbox/switch";
-import { createProjectInbox } from "@/inbox/project";
+import type { legacyInboxFactory, InboxProjectAccess, InstanceInbox } from "@/inbox/project";
 import type { ProjectInbox } from "@/inbox/project";
 import type { InstanceAccess } from "@/inbox/api";
 import { createRouter } from "@/server/server";
@@ -122,6 +123,7 @@ import { createBounceStore } from "@/bounces/store";
 import { registerBounceRoutes } from "@/bounces/routes";
 import { createSesProject } from "@/bounces/ses-route";
 import type { SesProject } from "@/bounces/ses-route";
+import type { DmarcStats } from "@/deliverability/reports";
 import { createDeliverabilityStore } from "@/deliverability/store";
 import type { Range, Totals, WindowCounts } from "@/deliverability/store";
 import { createDeliverability } from "@/deliverability/service";
@@ -149,7 +151,8 @@ import { registerMcpRoutes } from "@/mcp/routes";
  * budget here is one budget for the process, never one per project (invariant 7).
  */
 export interface ProjectServices {
-  readonly inbox?: InstanceAccess;
+  readonly inbox: InstanceAccess;
+  readonly openInbox: ReturnType<typeof legacyInboxFactory> | null;
   readonly clock: Clock;
   readonly budgets: InstanceBudgets;
   /**
@@ -201,6 +204,8 @@ export interface ProjectServices {
     account(range: Range): WindowCounts;
     /** The freshest project's SES feed, for every host's `/health` header. */
     ingestion(): IngestionHealth;
+    /** Shared-inbox DMARC statistics reader when the instance Inbox is active. */
+    dmarc?: (projectDb: Database, limit: number, offset: number) => DmarcStats;
   };
   /**
    * Whether a request error is an expected one the log leaves out (B155a, D176): the instance's
@@ -256,7 +261,9 @@ export interface ProjectDeliverability {
 /** A wired project. main() binds `router` on `app`, then calls start(), then stop() and close(). */
 export interface Project {
   adminCookies(request: Request, signIn: boolean): Array<string>;
-  readonly inbox: ProjectInbox;
+  readonly inbox: ProjectInbox | undefined;
+  mountInbox(inbox: InstanceInbox): void;
+  readonly inboxAccess: InboxProjectAccess;
   readonly app: App;
   readonly db: Database;
   readonly router: Router;
@@ -295,7 +302,7 @@ export interface Project {
   syncAdmin(account: AdminAccount): void;
   /**
    * Sends the SMTP test mail of the instance settings page through this project's sender, with its
-   * default from address and brand (B139, D154). Only the primary project's is used.
+   * default from address and brand (B139, D154).
    */
   smtpTest(body: unknown, revalidate: () => void, stored: SavedServers): Promise<void>;
   /** This project's log lines, as its `GET /api/logs` serves them (the instance Logs page). */
@@ -1043,6 +1050,10 @@ export async function createProject(
       account: services.deliverability
         ? (range: Range) => must(services.deliverability, "account").account(range)
         : undefined,
+      dmarc: services.deliverability?.dmarc
+        ? (limit: number, offset: number) =>
+            must(services.deliverability?.dmarc, "dmarc")(db, limit, offset)
+        : undefined,
     });
     const sesProject = createSesProject({
       db,
@@ -1311,8 +1322,9 @@ export async function createProject(
       },
       settings: pages,
     });
-    registerOpenApiRoutes(router, auth);
+    registerOpenApiRoutes(router, auth, services.openInbox === null);
     registerMcpRoutes(router, {
+      sharedInbox: services.openInbox === null,
       auth,
       router,
       // B170 (D198): the registry's current name, read on each `initialize`.
@@ -1334,7 +1346,7 @@ export async function createProject(
         };
       },
     });
-    inbox = await createProjectInbox({
+    inbox = await services.openInbox?.({
       parser: budgets.inboxParser,
       downloads: budgets.inboxDownloads,
       renderSlots: budgets.inboxRender,
@@ -1361,11 +1373,28 @@ export async function createProject(
           : auth.clearCookies(request);
       },
       inbox,
+      mountInbox(shared) {
+        if (projectInbox) {
+          throw new Error("Cannot mount two Inbox stores");
+        }
+        shared.mountProject(router, options.slug, auth);
+      },
+      inboxAccess: {
+        held: () => restoreHold(db) !== null,
+        revalidate(context, permission) {
+          if (context.app !== app || !context.identity) {
+            throw new HttpError(403, "Invalid project context");
+          }
+          auth.revalidate(context, permission);
+        },
+        sender,
+        policy: addressPolicy,
+      },
       app,
       db,
       router,
       capacity: source,
-      ses: { ...must(ses, "ses"), inbox: projectInbox.ses },
+      ses: projectInbox ? { ...must(ses, "ses"), inbox: projectInbox.ses } : must(ses, "ses"),
       deliverability: {
         totals: (range) => must(deliverabilityStore, "deliverability").totals(range),
         window: (range) => must(deliverabilityStore, "deliverability").window(range),
@@ -1399,8 +1428,8 @@ export async function createProject(
           fail(new Error("Summary refresh failed")),
         );
         try {
-          projectInbox.recover();
-          projectInbox.start(fail);
+          projectInbox?.recover();
+          projectInbox?.start(fail);
           must(outbox, "outbox").start();
           must(runner, "runner").start();
           must(signups, "signups").start();
@@ -1443,7 +1472,7 @@ export async function createProject(
         const readerClose = must(analyticsReader, "analyticsReader").close();
         const messagingClose = must(sender, "sender").close();
         return [
-          projectInbox.stop(),
+          projectInbox?.stop(),
           importStop,
           recordsStop,
           maintenanceStop,

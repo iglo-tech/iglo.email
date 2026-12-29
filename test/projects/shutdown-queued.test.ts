@@ -4,6 +4,7 @@
 // instance's stop runs on the test clock past the 5 s close deadlines (the project sender's and the
 // emailer's). The held message is unknown and never resent; the waiting one stays queued and is sent
 // once after a reopen. Before B141a the sender's deadline, which fires first, made it unknown too. Through POST /api/tx, the send log and the SMTP sink.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -76,6 +77,7 @@ test("an orderly stop keeps a transactional send that waits for its SMTP connect
   const sink = await startSink({ hold: (to) => to.includes(HELD) });
   const clock = new TestClock();
   const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b141a-shutdown-"));
+  registerLegacyPrimary(dataDir);
   let app: Awaited<ReturnType<typeof open>> | undefined;
   try {
     app = await open(dataDir, admin, clock);

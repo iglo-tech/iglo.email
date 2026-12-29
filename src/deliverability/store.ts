@@ -151,8 +151,7 @@ export function createDeliverabilityStore(db: Database, clock: Clock) {
 
   return {
     dmarc(limit: number, offset: number) {
-      const stats = reportStats(db, limit, offset);
-      return { ...stats, results: stats.results.map((row) => numbers(row)) };
+      return reportStats(db, limit, offset);
     },
     /**
      * Records one SES event in the caller's write transaction: the message row on its first event,

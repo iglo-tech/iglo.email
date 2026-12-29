@@ -184,9 +184,9 @@ The realtime stream's own state (migration 36, [15-external-sources](15-external
 
 The project owns `inbox_mailboxes` and the unique receiving names in `inbox_addresses`. Conversations live in `inbox_threads`, with redirects for merges. `inbox_messages` holds received mail, drafts and outbound states. `inbox_replays` maps each uncompressed source digest to the message that accepted it in that mailbox, with separate keys for verdict-rejected mail. The project keeps attachment metadata in `inbox_attachments` and immutable files under `inbox/`; `inbox_removed_attachments` keeps the ids removed from a draft, so a late upload cannot bring a file back. `inbox_refs`, `inbox_contacts` and `inbox_messages_fts` support threading, address completion and search. `inbox_import_jobs` records progress without credentials. One `inbox_state` row holds the version for polling, the draft revision counter and the permanent sending flag. See [Inbox section 3](16-inbox.md#3-data-model).
 
-### Incoming DMARC aggregates (migration 44)
+### Incoming DMARC aggregates (migration 44; instance migration 10)
 
-Deliverability owns `dmarc_receipts` (one raw SHA-256 per project, receipt time and diagnostic code) and `dmarc_reports` (one summary per report identity). One project transaction inserts both. A receipt also satisfies intake's durable-copy check after a crash. A new wrapper can have a different receipt but the same summary. Both tables persist for the project's lifetime, independently of mailbox and S3 retention.
+Deliverability owns `dmarc_receipts` (one raw SHA-256, receipt time and diagnostic code) and `dmarc_reports` (one summary per report identity). In legacy project Inbox mode, one project transaction inserts both into `project.db`. In shared instance-owned Inbox mode (`instance.db`, migration 10), `dmarc_receipts` also carries an evidence state (`unknown` or `complete`), `dmarc_receipt_domains` stores the normalized proven local recipient domains for complete receipts, and `dmarc_reports` is keyed by `(receipt_digest, identity)` so independent receipts for different domains remain isolated while per-project and owner views deduplicate by `identity`. A receipt also satisfies intake's durable-copy check after a crash. A new wrapper can have a different receipt but the same summary. Both tables persist independently of mailbox and S3 retention.
 
 ## Instance database
 
@@ -200,6 +200,7 @@ Deliverability owns `dmarc_receipts` (one raw SHA-256 per project, receipt time 
 | `settings` (instance migration 3, B139) | `src/settings/instance.ts` | The instance settings, in the project `settings` table's shape; `restore.hold` here holds every project ([D158](09-decisions.md#d158-backup-and-restore-per-database-b144a-lead-2026-11-25)) |
 | `inbox_intake` (instance migration 7, B192a) | `src/intake/` | Unique SES id and bucket/key, pending recipients, verdicts, state, retry and lease times |
 | `push_vapid_key`, `push_subscriptions`, `push_outbox` (instance migration 7, B192a) | `src/push/` | One signing key, subscriptions by endpoint, one queued notification per subscription and deduplication key |
+| `dmarc_receipts`, `dmarc_receipt_domains`, `dmarc_reports` (instance migration 10) | `src/deliverability/reports.ts` | Shared-inbox DMARC aggregate receipts with evidence state, normalized proven local recipient domains and parsed report summaries keyed by `(receipt_digest, identity)` |
 
 The SES account snapshot, the dispatcher's grants and the handoff tokens are held in memory only.
 

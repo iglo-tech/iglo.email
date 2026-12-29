@@ -3,6 +3,7 @@
 // each enabled webhook whose target it refuses is named once on stderr and in the log buffer, by ID
 // and host. Through the compiled executable, with the data directory seeded as an earlier release
 // left it. No receiver and no DNS: the targets are IP literals, and the check only tests them.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises";
@@ -123,6 +124,7 @@ async function stopped(child: ReturnType<typeof start>) {
 /** An earlier release's data directory: one first start, then schema 23 with this key false. */
 async function earlierRelease(): Promise<string> {
   const dataDir = join(temporaryDirectory, crypto.randomUUID());
+  registerLegacyPrimary(dataDir);
   const first = await up(dataDir);
   await stopChild(first.child);
   const db = new Database(join(dataDir, "projects", "main", "iglo-email.db"), {

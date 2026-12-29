@@ -2,15 +2,17 @@
 // registry, one wired project per registered project, the routing table that picks a project by
 // `Host`, and the lifecycle that creates, edits and deletes projects while it runs. Native: listmonk
 // serves one database per process. main() owns the lock, the bind and the signals.
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { createRealClock } from "@/clock";
 import type { Clock } from "@/clock";
+import { heldProjectBackup } from "@/backup/snapshot";
 import { must } from "@/invariant";
 import { writeTransaction } from "@/db/transaction";
 import { openDatabase } from "@/db/connection";
 import { instanceMigrations, runMigrations } from "@/db/migrations";
-import { createApp } from "@/app";
+import { createApp, createErrorLogger } from "@/app";
 import { createInstanceRouter } from "@/admin/instance/routes";
 import type { InstanceProjects, ProjectSummary } from "@/admin/instance/projects";
 import { createTranslation } from "@/i18n/i18n";
@@ -21,18 +23,29 @@ import type { InstanceBudgets } from "@/projects/budgets";
 import { createIntake } from "@/intake/instance";
 import { createPush } from "@/push/routes";
 import type { PushTransport } from "@/push/client";
-import { enqueuePush } from "@/push/store";
+import { createOwnerPush, enqueuePush } from "@/push/store";
 import { createInboxApp } from "@/inbox/app";
+import { domainProjects } from "@/projects/domains";
+import { createDomainManagement } from "@/inbox/domain-management";
+import { createInstanceSender } from "@/inbox/instance-sender";
+import { createInstanceFeedback } from "@/inbox/ses";
+import {
+  createInstanceInbox,
+  checkProjectInbox,
+  verifiedInboxGeneration,
+  legacyInboxFactory,
+} from "@/inbox/project";
 import type { RoutedInbox } from "@/inbox/project";
 import { createProject } from "@/projects/compose";
 import { createDispatcher } from "@/messaging/dispatcher";
 import type { Dispatcher } from "@/messaging/dispatcher";
 import type { SMTPServer } from "@/messaging/email";
-import type { Project, ProjectOptions, ProjectServer } from "@/projects/compose";
+import type { Project, ProjectOptions, ProjectServer, ProjectServices } from "@/projects/compose";
 import { archiveDeleted, deletedSnapshots } from "@/projects/deleted";
 import type { ArchiveProgress, DeletedProject } from "@/projects/deleted";
 import {
   INSTANCE_DATABASE,
+  PROJECT_DATABASE,
   PROJECTS,
   oldLayoutMessage,
   preMigrationDirectory,
@@ -53,14 +66,14 @@ import { SES_PATH, registerSesRoute } from "@/bounces/ses-route";
 import { createSnsClient } from "@/bounces/ses";
 import type { SnsFetch } from "@/bounces/ses";
 import type { PageSite } from "@/public/layout";
-import { Router } from "@/server/router";
+import { Router, routingPath } from "@/server/router";
 import { operatorPage, operatorRedirect, pageRedirect } from "@/server/operator";
 import { ingestionHeader } from "@/server/server";
 import type { IngestionHealth } from "@/server/server";
 import { errorResponse, HttpError, ok } from "@/server/response";
 import { inboxOff, inboxOn, needsInbox } from "@/inbox/switch";
 import { defaults } from "@/settings/defaults";
-import { holdForInstance, refuseWhileHeld } from "@/settings/hold";
+import { holdForInstance, refuseWhileHeld, restoreHold, sendingHeld } from "@/settings/hold";
 import { sessionDuration } from "@/settings/duration";
 import { createInstanceSettings, instanceLoginSettings } from "@/settings/instance";
 import type { InstanceSettingsStore } from "@/settings/instance";
@@ -77,6 +90,7 @@ import type { Capacity } from "@/messaging/capacity";
 import { createSesAccount } from "@/messaging/ses-account";
 import { createAddressValidation } from "@/validation/validator";
 import type { AddressValidation } from "@/validation/validator";
+import { ownerReportStats, reportStats, sharedProjectReportStats } from "@/deliverability/reports";
 import { reputation, reputationRange, sumCounts } from "@/deliverability/reputation";
 import type { SesAccount } from "@/messaging/ses-account";
 
@@ -107,8 +121,8 @@ function emptyCustomScript(method: string): Response {
   });
 }
 
-/** The fresh install's one project (D151). Its name is the site name's default. */
-export const PRIMARY_SLUG = "main";
+/** The documented standalone restore location for backups from before projects. */
+const LEGACY_SLUG = "main";
 
 /** The Projects page's "sent" window. */
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -251,13 +265,30 @@ function savedServers(settings: Pick<InstanceSettingsStore, "read">): Array<SMTP
 }
 
 /**
- * Opens and migrates instance.db, registers the primary project on a fresh install, and wires every
- * registered project (none of their loops start yet: B52). The caller already holds the lock.
+ * Opens and migrates instance.db and wires every registered project before starting loops (B52).
+ * The caller already holds the lock.
  */
 export async function openInstance(config: InstanceConfig, clock: Clock) {
   const root = resolve(config.dataDir);
   const instanceHost = normalizeHostname(new URL(config.rootUrl).hostname);
+  const directories = projectDirectories(root);
+  const standalone = !existsSync(resolve(root, INSTANCE_DATABASE)) && directories.length > 0;
+  if (
+    standalone &&
+    (directories.length !== 1 ||
+      directories[0] !== LEGACY_SLUG ||
+      !heldProjectBackup(resolve(projectDirectory(root, LEGACY_SLUG), PROJECT_DATABASE)))
+  ) {
+    throw new Error(
+      "Project directories without instance.db: restore the matching instance.db or follow the standalone held backup instructions in docs/operations.md. No project was registered.",
+    );
+  }
   const db = openInstanceDatabase(root, clock);
+  let openInbox: ReturnType<typeof legacyInboxFactory> | null = null;
+  let generation: string | null = null;
+  let mail: Awaited<ReturnType<typeof createInstanceMail>> | undefined;
+  let domains: ReturnType<typeof createDomainManagement> | undefined;
+  const identities = new Map<string, string>();
   let registry: Registry | undefined;
   let budgets: InstanceBudgets | undefined;
   let account: AdminAccountStore | undefined;
@@ -351,30 +382,33 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   let intake: ReturnType<typeof createIntake> | undefined;
   let push: ReturnType<typeof createPush> | undefined;
   const inboxes = (): Array<RoutedInbox> =>
-    entries.map((entry) => {
-      const { mailboxFor, mailboxLookup, unread, deliver, copyState } = entry.project.inbox;
-      return {
-        slug: entry.record.slug,
-        name: entry.record.name,
-        mailboxFor,
-        mailboxLookup,
-        copyState,
-        routingHistory: entry.project.inbox.routingHistory,
-        unread,
-        deliver: (raw, meta) =>
-          counted(entry, () => {
-            refuseWhileHeld(entry.project.db);
-            return deliver(raw, meta);
-          }),
-      };
-    });
+    generation
+      ? []
+      : entries.map((entry) => {
+          const legacy = must(entry.project.inbox, "legacy inbox");
+          const { mailboxFor, mailboxLookup, unread, deliver, copyState } = legacy;
+          return {
+            slug: entry.record.slug,
+            name: entry.record.name,
+            mailboxFor,
+            mailboxLookup,
+            copyState,
+            routingHistory: legacy.routingHistory,
+            unread,
+            deliver: (raw, meta) =>
+              counted(entry, () => {
+                refuseWhileHeld(entry.project.db);
+                return deliver(raw, meta);
+              }),
+          };
+        });
   const heldElsewhere = (slug: string, value: string, domain: boolean) =>
     entries.some(
       (e) =>
         e.record.slug !== slug &&
         (domain
-          ? e.project.inbox.hasDomain(value)
-          : e.project.inbox.mailboxFor(value)?.catchAll === false),
+          ? e.project.inbox?.hasDomain(value)
+          : e.project.inbox?.mailboxFor(value)?.catchAll === false),
     );
   const wire = async (record: ProjectRecord) => {
     const admin = must(sync, "admin sync");
@@ -382,6 +416,19 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const host = requestHostname(request.headers.get("host"));
       return record.primary && (host === instanceHost || !hosts.has(host));
     };
+    const projectDeliverability: NonNullable<ProjectServices["deliverability"]> = {
+      account: (range) =>
+        sumCounts(entries.map((entry) => entry.project.deliverability.window(range))),
+      ingestion: () => instanceIngestion(),
+    };
+    if (generation) {
+      projectDeliverability.dmarc = (projectDb, limit, offset) => {
+        const id = identities.get(record.slug);
+        return id
+          ? sharedProjectReportStats(projectDb, db, id, limit, offset)
+          : reportStats(projectDb, limit, offset);
+      };
+    }
     const project = await createProject(
       {
         clock,
@@ -395,6 +442,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           onInstance(request) && instanceAuth.session(request)
             ? `/_/admin/instance/open/${record.slug}?${new URLSearchParams({ next })}`
             : undefined,
+        openInbox,
         inbox: {
           auth: () => instanceAuth,
           heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
@@ -411,11 +459,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         projects: () => entries.map(({ record: r }) => ({ slug: r.slug, name: r.name })),
         capacity: must(capacity, "capacity"),
         // B191 (D207): the account's reputation is every served project's messages together.
-        deliverability: {
-          account: (range) =>
-            sumCounts(entries.map((entry) => entry.project.deliverability.window(range))),
-          ingestion: () => instanceIngestion(),
-        },
+        deliverability: projectDeliverability,
         expectedError: cutRead,
         validation: must(validation, "validation"),
       },
@@ -423,6 +467,17 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     );
     // A restored instance.db holds every project's sending until it is released (D158).
     holdForInstance(project.db, db);
+    if (generation) {
+      try {
+        checkProjectInbox(project.db, projectDirectory(root, record.slug));
+        if (mail) {
+          project.mountInbox(mail.inbox);
+        }
+      } catch (error) {
+        await project.close();
+        throw error;
+      }
+    }
     return project;
   };
 
@@ -441,6 +496,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     await queue;
     await intake?.stop();
     await push?.stop();
+    await mail?.inbox.stop();
     for (const entry of entries.toReversed()) {
       await entry.project.close();
     }
@@ -466,7 +522,28 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   };
 
   try {
+    generation = verifiedInboxGeneration(db);
+    if (!generation) {
+      openInbox = legacyInboxFactory(db, root);
+    }
     registry = createRegistry(db, clock);
+    if (standalone) {
+      registry.add({
+        slug: LEGACY_SLUG,
+        name: defaults["app.site_name"],
+        hostname: instanceHost,
+        primary: true,
+      });
+    }
+    const api = config.seed.api;
+    if (
+      (api?.user !== undefined || api?.token !== undefined) &&
+      !registry.list().some((record) => record.primary)
+    ) {
+      throw new Error(
+        "IGLO_EMAIL_API_USER and IGLO_EMAIL_API_TOKEN require a primary project. Unset both, sign in as the instance administrator, then create an API user in the intended project.",
+      );
+    }
     settings = createInstanceSettings(db, clock);
     account = createAdminAccountStore(db, clock);
     const instanceKeys = settings;
@@ -514,23 +591,6 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         return { hardBounced, complained };
       },
     });
-    const directories = projectDirectories(root);
-    // A fresh install, or one whose first start stopped before its registry row: register the
-    // primary project. Its directory is created by its wiring, or used as it is (D151). An instance
-    // with an admin account has started before, so an empty registry there means every project
-    // was deleted, and nothing is registered again (D157).
-    if (
-      registry.list().length === 0 &&
-      account.get() === null &&
-      directories.every((name) => name === PRIMARY_SLUG)
-    ) {
-      registry.add({
-        slug: PRIMARY_SLUG,
-        name: defaults["app.site_name"],
-        hostname: instanceHost,
-        primary: true,
-      });
-    }
     registry.followInstanceHost(instanceHost);
     // B149b r2 (D165): a deleted project's snapshot is proof the instance served several projects,
     // for one that deleted it before the registry recorded that. A listing that fails proves
@@ -541,6 +601,22 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     }
     unsureOfSeveral = snapshots === "unlisted";
     const records = registry.list();
+    if (generation) {
+      for (const row of domainProjects(db)) {
+        identities.set(row.slug, row.id);
+      }
+      if (
+        identities.size !== records.length ||
+        records.some(
+          ({ slug }) =>
+            !identities.has(slug) ||
+            !directories.includes(slug) ||
+            !existsSync(resolve(projectDirectory(root, slug), PROJECT_DATABASE)),
+        )
+      ) {
+        throw new Error("Missing project or identity in Inbox generation");
+      }
+    }
     for (const name of directories) {
       if (!records.some((record) => record.slug === name)) {
         attention(`${PROJECTS}/${name} has no registry row: it is not served`);
@@ -636,11 +712,21 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         }
         let record: ProjectRecord;
         try {
+          domains?.assertPublication();
           record = registered.add({ ...input, name, hostname, extra });
         } catch (error) {
           await project.close();
           rmSync(directory, { recursive: true, force: true });
           throw error;
+        }
+        if (generation) {
+          identities.set(
+            record.slug,
+            must(
+              domainProjects(db).find((row) => row.slug === record.slug),
+              "Inbox identity",
+            ).id,
+          );
         }
         const entry = newEntry(record, project);
         if (server) {
@@ -687,8 +773,9 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
    * error, and the next delete finishes from the failed step (B149a, D164). Returns null for a slug
    * no project has.
    */
-  const remove = (slug: string): Promise<DeletedProject | null> =>
+  const remove = (slug: string, revalidate?: () => void): Promise<DeletedProject | null> =>
     serial(async () => {
+      revalidate?.();
       const left = stuck.get(slug);
       if (left) {
         return finishDelete(left);
@@ -697,10 +784,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       if (index === -1) {
         return null;
       }
-      intake?.retiring(
-        slug,
-        must(entries[index], "project entry").project.inbox.routingHistory(""),
-      );
+      domains?.assertDeletion(slug);
+      const legacy = must(entries[index], "project entry").project.inbox;
+      if (legacy) {
+        intake?.retiring(slug, legacy.routingHistory(""));
+      }
       const entry = must(entries.splice(index, 1)[0], "project entry");
       entry.removed = true;
       busy.add(slug);
@@ -740,9 +828,13 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       }
       if (!state.unregistered) {
         // Its queued notifications first: both can be done again if the step stops part way.
-        intake?.retireAddresses(slug);
-        push?.forget(slug);
+        if (!generation) {
+          intake?.retireAddresses(slug);
+          push?.forget(slug);
+        }
+        domains?.assertPublication();
         registered.remove(slug);
+        identities.delete(slug);
         state.unregistered = true;
       }
       const deleted = await archiveDeleted(root, slug, clock, state.archive);
@@ -834,59 +926,6 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       },
     },
   });
-  const instanceRouter = createInstanceRouter({
-    auth: instanceAuth,
-    adminCookies: (request, signIn) => primary?.project.adminCookies(request, signIn) ?? [],
-    tokens,
-    rootUrl: config.rootUrl.replace(/\/+$/, ""),
-    instanceHost,
-    projectRootUrl: rootUrlOf,
-    settings: instanceSettings,
-    projects,
-    inbox: () => (inboxOn(instanceSettings) ? must(push, "push").overview() : null),
-    // The login limit's address honours security.trusted_proxies, as a project's login does.
-    clientAddress: instanceClientAddress,
-    ses: sesAccount,
-    // The Sending page (B143b): the instance's forecast as no project, without a candidate.
-    forecast: () => must(capacity, "capacity").forecast(null, null),
-    smtpTest: () => {
-      const project = primary?.project;
-      return (
-        project &&
-        ((body, revalidate) => project.smtpTest(body, revalidate, savedServers(instanceSettings)))
-      );
-    },
-    deliverability: () => {
-      const now = clock.now();
-      const range = reputationRange(now);
-      const current = instanceSettings.read();
-      const num = (key: string, fallback: number) => {
-        const raw: unknown = current[key];
-        return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
-      };
-      const warnings = {
-        bounce: num("ses.warning_bounce_rate", 4) / 100,
-        complaint: num("ses.warning_complaint_rate", 0.08) / 100,
-      };
-      const staleHours = num("ses.events_stale_hours", 24);
-      const sorted = entries.toSorted((a, b) => (a.record.slug < b.record.slug ? -1 : 1));
-      const perProject = sorted.map((entry) => ({
-        entry,
-        counts: entry.project.deliverability.window(range),
-      }));
-      const ing = instanceIngestion();
-      return {
-        account: reputation(sumCounts(perProject.map((p) => p.counts)), range, warnings),
-        ingestion: { ...ing, stale_hours: staleHours },
-        projects: perProject.map(({ entry, counts }) => ({
-          slug: entry.record.slug,
-          name: entry.record.name,
-          reputation: reputation(counts, range, warnings),
-          ingestion: entry.project.deliverability.ingestion(),
-        })),
-      };
-    },
-  });
   const instanceApp = createApp({
     bootstrap: {
       host: config.listen.host,
@@ -932,22 +971,133 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     page: sesPage,
     clientAddress: instanceClientAddress,
   });
-  const intakeService = (intake = createIntake({
-    ...shared,
-    projectDeleted: (slug) => !registered.list().some((record) => record.slug === slug),
+  const intakeOptions = {
     sns: snsClient,
     attention,
     limit: sesLimit,
     endpoint: config.inboxEndpoint,
-    parser: must(budgets, "budgets").inboxParser,
-  }));
-  const pushService = (push = createPush({
-    ...shared,
-    counts: intakeService.counts,
-    transport: config.pushTransport,
-  }));
+  };
+  const resources = must(budgets, "budgets");
+  if (generation) {
+    try {
+      mail = await createInstanceMail({
+        ...shared,
+        ...intakeOptions,
+        budgets: resources,
+        verifiedGeneration: generation,
+        instanceSender: createInstanceSender({
+          db,
+          settings: instanceSettings.reader,
+          dispatcher: must(dispatcher, "dispatcher"),
+          validation: must(validation, "validation"),
+          ses: sesAccount,
+          rootUrl: config.rootUrl,
+        }),
+        projects: () => entries.map((e) => e.record),
+        counted: (slug, work) => {
+          const entry = entries.find((e) => e.record.slug === slug);
+          if (!entry) {
+            throw inboxOff();
+          }
+          return counted(entry, work);
+        },
+        project: (slug, id) =>
+          identities.get(slug) === id && !down.has(slug)
+            ? entries.find((e) => e.record.slug === slug)?.project.inboxAccess
+            : undefined,
+        // All origins are covered by the live project checks until an unheld deletion.
+        // During removal keep work deferred through registry publication.
+        originsReleased: () =>
+          !stopping && !stuck.size && !busy.size && entries.length === identities.size,
+        idle: (request, seconds) => server?.timeout(request, seconds),
+        transport: config.pushTransport,
+      });
+      intake = mail.intake;
+      push = mail.push;
+      domains = createDomainManagement(
+        db,
+        mail.inbox,
+        (slug) => entries.find((e) => e.record.slug === slug)?.project.db,
+      );
+      for (const entry of entries) {
+        entry.project.mountInbox(mail.inbox);
+      }
+    } catch (error) {
+      await closeAll();
+      throw error;
+    }
+  } else {
+    intake = createIntake({
+      ...shared,
+      ...intakeOptions,
+      projectDeleted: (slug) => !registered.list().some((record) => record.slug === slug),
+      parser: resources.inboxParser,
+    });
+    push = createPush({ ...shared, counts: intake.counts, transport: config.pushTransport });
+  }
+  const intakeService = intake;
+  const pushService = push;
+  const instanceRouter = createInstanceRouter({
+    auth: instanceAuth,
+    domains,
+    adminCookies: (request, signIn) => primary?.project.adminCookies(request, signIn) ?? [],
+    tokens,
+    rootUrl: config.rootUrl.replace(/\/+$/, ""),
+    instanceHost,
+    projectRootUrl: rootUrlOf,
+    settings: instanceSettings,
+    projects,
+    inbox: () => (inboxOn(instanceSettings) ? must(push, "push").overview() : null),
+    // The login limit's address honours security.trusted_proxies, as a project's login does.
+    clientAddress: instanceClientAddress,
+    ses: sesAccount,
+    // The Sending page (B143b): the instance's forecast as no project, without a candidate.
+    forecast: () => must(capacity, "capacity").forecast(null, null),
+    sendingProjects: () => entries.map((entry) => entry.record),
+    smtpTest: (slug) => {
+      const entry = slug === undefined ? primary : entries.find((e) => e.record.slug === slug);
+      return (
+        entry &&
+        ((body, revalidate) =>
+          counted(entry, () =>
+            entry.project.smtpTest(body, revalidate, savedServers(instanceSettings)),
+          ))
+      );
+    },
+    dmarc: (limit, offset) => ownerReportStats(db, limit, offset),
+    deliverability: () => {
+      const now = clock.now();
+      const range = reputationRange(now);
+      const current = instanceSettings.read();
+      const num = (key: string, fallback: number) => {
+        const raw: unknown = current[key];
+        return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+      };
+      const warnings = {
+        bounce: num("ses.warning_bounce_rate", 4) / 100,
+        complaint: num("ses.warning_complaint_rate", 0.08) / 100,
+      };
+      const staleHours = num("ses.events_stale_hours", 24);
+      const sorted = entries.toSorted((a, b) => (a.record.slug < b.record.slug ? -1 : 1));
+      const perProject = sorted.map((entry) => ({
+        entry,
+        counts: entry.project.deliverability.window(range),
+      }));
+      const ing = instanceIngestion();
+      return {
+        account: reputation(sumCounts(perProject.map((p) => p.counts)), range, warnings),
+        ingestion: { ...ing, stale_hours: staleHours },
+        projects: perProject.map(({ entry, counts }) => ({
+          slug: entry.record.slug,
+          name: entry.record.name,
+          reputation: reputation(counts, range, warnings),
+          ingestion: entry.project.deliverability.ingestion(),
+        })),
+      };
+    },
+  });
   const inboxApp = createInboxApp(instanceAuth, config.rootUrl);
-  registerSesRoute(sesRouter, {
+  const sesRoutes: Parameters<typeof registerSesRoute>[1] = {
     clock,
     settings: () => {
       const current = instanceSettings.read();
@@ -967,7 +1117,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     servedSeveral: () => unsureOfSeveral || registered.servedSeveral(),
     logger: instanceLogger,
     sns: snsClient,
-  });
+  };
+  if (mail) {
+    sesRoutes.feedback = createInstanceFeedback(mail.inbox);
+  }
+  registerSesRoute(sesRouter, sesRoutes);
 
   return {
     /** The instance host: `--root-url`'s host. */
@@ -989,7 +1143,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const claimed = hosts.get(hostname);
       const url = new URL(request.url);
       const { pathname } = url;
-      if (needsInbox(pathname) && !inboxOn(instanceSettings)) {
+      if (
+        needsInbox(pathname) &&
+        (!inboxOn(instanceSettings) || (mail && !claimed && hostname !== instanceHost))
+      ) {
         const response = errorResponse(inboxOff(), request.method);
         response.headers.set("X-Content-Type-Options", "nosniff");
         return Promise.resolve(response);
@@ -1020,12 +1177,22 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       if (redirect) {
         return Promise.resolve(redirect);
       }
+      if (
+        mail &&
+        (pathname.startsWith("/api/instance/inbox/") ||
+          pathname.startsWith("/api/instance/push/") ||
+          pathname === "/webhooks/service/ses/inbound")
+      ) {
+        return mail.handle(request, peerAddress);
+      }
       if (instanceOrigin) {
         const projectPath = /^\/api\/instance\/inbox\/projects\/([^/]+)\//.exec(pathname);
         if (projectPath) {
           const target = entries.find((e) => e.record.slug === projectPath[1]);
           return target
-            ? counted(target, () => target.project.inbox.handle(request, peerAddress))
+            ? counted(target, () =>
+                must(target.project.inbox, "legacy Inbox").handle(request, peerAddress),
+              )
             : Promise.resolve(new Response(null, { status: 404 }));
         }
         if (
@@ -1085,6 +1252,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       for (const entry of entries) {
         startProject(entry);
       }
+      mail?.inbox.start(onFail);
       intakeService.start(onFail);
       pushService.start(onFail);
     },
@@ -1099,6 +1267,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const stops = [
         intakeService.stop(),
         pushService.stop(),
+        mail?.inbox.stop(),
         ...entries.toReversed().flatMap((entry) => entry.project.stop()),
         sesAccount.stop(),
         must(validation, "validation").stop(),
@@ -1210,6 +1379,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         down.size === 0
           ? ok(true)
           : Response.json({ message: "Background work has stopped" }, { status: 503 });
+      const held = restoreHold(db);
+      if (held) {
+        response.headers.set("X-Iglo-Email-Hold", held.since);
+      }
       // B191 (D207): the freshest project's SES event feed.
       response.headers.set("X-Iglo-Email-Ses-Events", ingestionHeader(instanceIngestion()));
       return response;
@@ -1226,5 +1399,148 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       return pageRedirect(target.href);
     }
     return notFound();
+  }
+}
+
+/** Only verified generations use the instance database for mail. */
+export async function createInstanceMail(
+  options: Omit<Parameters<typeof createInstanceInbox>[0], "addressesChanged"> &
+    Pick<
+      Parameters<typeof createIntake>[0],
+      "auth" | "sns" | "attention" | "limit" | "endpoint"
+    > & {
+      projects: () => ReadonlyArray<Pick<ProjectRecord, "slug" | "name">>;
+      counted: (slug: string, work: () => Promise<Response>) => Promise<Response>;
+      transport?: PushTransport | undefined;
+    },
+) {
+  const { app, auth, settings, projects, counted, limit, attention, sns, endpoint, transport } =
+    options;
+  const inbox = await createInstanceInbox({
+    ...options,
+    addressesChanged: (): void => intake.addressesChanged(),
+  });
+  const shared = { app, auth, settings };
+  const intake = createIntake({
+    ...shared,
+    sns,
+    endpoint,
+    limit,
+    attention,
+    parser: options.budgets.inboxParser,
+    mailboxStore: "instance",
+    routing: inbox.routing,
+    held: inbox.held,
+    enqueueOwnerPush: createOwnerPush(app.db),
+  });
+  const push = createPush({
+    ...shared,
+    owner: { held: inbox.held, projects },
+    counts: intake.counts,
+    transport,
+  });
+  const router = new Router();
+  inbox.mountInstance(router, counted);
+  const host = new URL(app.bootstrap.rootUrl).hostname;
+  return {
+    inbox,
+    intake,
+    push,
+    async handle(request: Request, peer: string) {
+      const path = routingPath(new URL(request.url).pathname);
+      if (
+        !path ||
+        requestHostname(request.headers.get("host")) !== host ||
+        (needsInbox(path) && !inboxOn(settings))
+      ) {
+        return errorResponse(inboxOff(), request.method);
+      }
+      if (path.startsWith("/api/instance/push/") || path === "/api/instance/inbox/summary") {
+        return push.handle(request, peer);
+      }
+      if (
+        path === "/webhooks/service/ses/inbound" ||
+        /^\/api\/instance\/inbox\/(?:check|kept|waiting|unrouted)(?:\/|$)/.test(path)
+      ) {
+        return intake.handle(request, peer);
+      }
+      return router.handle(app, request, peer);
+    },
+  };
+}
+
+/** Offline probe on the disposable held clone. No listener, workers or persistent credentials. */
+export async function smokeInstanceMail(root: string): Promise<true> {
+  const db = new Database(resolve(root, INSTANCE_DATABASE), {
+    readonly: true,
+    safeIntegers: true,
+    strict: true,
+  });
+  try {
+    const generation = verifiedInboxGeneration(db);
+    if (!generation || !sendingHeld(db)) {
+      throw new Error("Expected a held Inbox generation");
+    }
+    const clock = createRealClock();
+    const rootUrl = "https://smoke.invalid";
+    const app = createApp({
+      db,
+      clock,
+      logger: createErrorLogger(),
+      i18n: createTranslation(),
+      bootstrap: {
+        host: "127.0.0.1",
+        port: 0,
+        rootUrl,
+        dataDir: root,
+        initialAdmin: { user: undefined, password: undefined },
+      },
+    });
+    const projects = domainProjects(db);
+    const access = {
+      held: () => true,
+      revalidate: () => {},
+      sender: { compose: () => undefined },
+      policy: { skipReason: () => "held" },
+    };
+    const inbox = await createInstanceInbox({
+      app,
+      verifiedGeneration: generation,
+      budgets: await createInstanceBudgets(clock),
+      auth: { authorize: () => ({ id: "smoke", csrf: "" }) },
+      settings: { read: () => ({ "inbox.enabled": true }), subscribe: () => () => {} },
+      originsReleased: () => false,
+      addressesChanged: () => {},
+      idle: () => {},
+      project: (slug, id) =>
+        projects.some((p) => p.slug === slug && p.id === id) ? access : undefined,
+    });
+    try {
+      const probe = async (router: Router, path: string) => {
+        const result = await router.handle(app, new Request(rootUrl + path + "/threads?limit=1"));
+        const revision = result.headers.get("X-Inbox-Revision");
+        await result.body?.cancel();
+        if (!result.ok || !revision) {
+          throw new Error("Held Inbox route failed");
+        }
+        return revision;
+      };
+      const router = new Router();
+      inbox.mountInstance(router, (_slug, work) => work());
+      const owner = await probe(router, "/api/instance/inbox");
+      for (const { slug } of projects) {
+        const local = new Router();
+        inbox.mountProject(local, slug, { middleware: () => (_context, next) => next() });
+        const mounted = await probe(router, "/api/instance/inbox/projects/" + slug);
+        if (mounted === owner || mounted !== (await probe(local, "/api/inbox"))) {
+          throw new Error("Inbox scope mismatch");
+        }
+      }
+      return true;
+    } finally {
+      await inbox.stop();
+    }
+  } finally {
+    db.close();
   }
 }

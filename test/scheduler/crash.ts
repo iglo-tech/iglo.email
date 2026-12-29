@@ -2,6 +2,7 @@
 // with its clock past the 5-minute lease, and show that no step is ever sent twice: a row claimed at
 // the kill ends `unknown`, every other row is sent once (checkSmtpCrash, B156).
 // Run with `bun run scheduler:crash`. Mail goes only to the loopback sink below.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
@@ -332,6 +333,7 @@ async function launchProduction(dir: string) {
   const sink = await startSink(true);
   const launched: Array<Launched> = [];
   // B138b layout: the seed writes the primary project's database, which production adopts.
+  registerLegacyPrimary(dir);
   const project = join(dir, "projects", "main");
   try {
     const seeded = launch(project, sink.port, {

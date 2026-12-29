@@ -1,14 +1,44 @@
+import { scopedImportRoutes } from "@/inbox/instance-import-api";
+import { scopedMailboxRoutes } from "@/inbox/scoped-mailboxes";
+import { scopedDraftRoutes } from "@/inbox/scoped-drafts";
+import { createLoop } from "@/loops/loop";
+import { PURGE_INTERVAL_MS } from "@/loops/purge";
+import { scopedWriteRoutes } from "@/inbox/scoped-write-api";
+import { ScopedInboxWrites } from "@/inbox/scoped-writes";
+import type { Router } from "@/server/router";
+import type { Authentication } from "@/users/auth";
+import type { Database } from "bun:sqlite";
+import { lstatSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import type { App } from "@/app";
+import type { InstanceBudgets } from "@/projects/budgets";
+import { domainRevision, domainProjects, resolveDomain } from "@/projects/domains";
+import { HttpError } from "@/server/response";
+import type { RequestContext } from "@/server/context";
+import type { InstanceAuth } from "@/users/instance-auth";
+import { holdRecord, sendingHeld } from "@/settings/hold";
+import { inboxOff, inboxOn } from "@/inbox/switch";
+import type { InboxScope } from "@/inbox/scope";
+import { ScopedInboxReads } from "@/inbox/scoped-reads";
+import { scopedReadRoutes } from "@/inbox/scoped-api";
+import { createRenderer } from "@/inbox/renderer";
 import type { ImportDownloads } from "@/inbox/imap-import";
-import { InboxStore } from "@/inbox/store";
+import {
+  InboxStore,
+  instanceMailGeneration,
+  checkInstanceInbox,
+  hasInboxData,
+} from "@/inbox/store";
 import { createInboxPurge } from "@/inbox/purge";
 import type { ParserSlot } from "@/inbox/deliver";
 import { createDelivery } from "@/inbox/deliver";
-import { createInboxApi } from "@/inbox/api";
+import { answerInbox, createInboxApi } from "@/inbox/api";
+import { createInstanceImport } from "@/inbox/instance-import";
 import { createInboxImport } from "@/inbox/import-routes";
 import type { Settlement } from "@/inbox/store";
 import type { InstanceSettingsReader } from "@/settings/instance";
 
-export async function createProjectInbox(
+async function createProjectInbox(
   options: Omit<Parameters<typeof createInboxApi>[0], "store" | "importer"> & {
     settings: InstanceSettingsReader;
     parser: ParserSlot;
@@ -16,6 +46,9 @@ export async function createProjectInbox(
   },
 ) {
   const { app, instance } = options;
+  if (!app.db.query("SELECT 1 FROM inbox_state WHERE id=1").get()) {
+    throw new Error("Missing legacy Inbox state");
+  }
   const store = new InboxStore(
     app.db,
     app.bootstrap.dataDir,
@@ -65,3 +98,337 @@ export type RoutedInbox = Pick<
   slug: string;
   name: string;
 };
+
+function refuseInboxFiles(root: string) {
+  const dir = join(root, "inbox");
+  const files = lstatSync(dir, { throwIfNoEntry: false });
+  if (files && (!files.isDirectory() || readdirSync(dir).length)) {
+    throw new Error("Mixed instance and project Inbox files");
+  }
+}
+export function checkProjectInbox(db: Database, root: string) {
+  refuseInboxFiles(root);
+  if (hasInboxData(db)) {
+    throw new Error("Mixed instance and project Inbox data");
+  }
+}
+
+function validInstant(value: string) {
+  const millis = Date.parse(value);
+  return Number.isFinite(millis) && new Date(millis).toISOString() === value;
+}
+
+export function verifiedInboxGeneration(db: Database) {
+  const marker = instanceMailGeneration(db);
+  if (marker === null) {
+    return null;
+  }
+  const hold = holdRecord(db);
+  if (
+    !hold ||
+    !validInstant(hold.since) ||
+    (hold.releasedAt !== null && !validInstant(hold.releasedAt)) ||
+    !db
+      .query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='inbox_composition_roots'")
+      .get() ||
+    !db.query("SELECT 1 FROM inbox_access_revision WHERE id=1").get() ||
+    db.query("PRAGMA foreign_key_check").get()
+  ) {
+    throw new Error("Unverified instance Inbox generation");
+  }
+  checkInstanceInbox(db);
+  return marker;
+}
+
+export function legacyInboxFactory(db: Database, root: string) {
+  refuseInboxFiles(root);
+  if (
+    instanceMailGeneration(db) !== null ||
+    !db
+      .query(`SELECT 1 FROM inbox_state WHERE id=1 AND version=0 AND sends_mail=0 AND draft_revision=0
+        AND NOT EXISTS (SELECT 1 FROM inbox_mailboxes)
+        AND NOT EXISTS (SELECT 1 FROM inbox_address_changes)
+        AND NOT EXISTS (SELECT 1 FROM inbox_messages)
+        AND NOT EXISTS (SELECT 1 FROM inbox_import_jobs)
+        AND NOT EXISTS (SELECT 1 FROM inbox_deleted)
+        AND NOT EXISTS (SELECT 1 FROM dmarc_receipts)`)
+      .get()
+  ) {
+    throw new Error("Instance Inbox data cannot be opened by the legacy runtime");
+  }
+  return createProjectInbox;
+}
+
+type Permission = "inbox:get" | "inbox:send" | "inbox:manage";
+type LegacyOptions = Parameters<typeof createInboxApi>[0];
+export interface InboxProjectAccess {
+  held(): boolean;
+  revalidate(context: RequestContext, permission: Permission): void;
+  sender: Pick<LegacyOptions["sender"], "compose">;
+  policy: Pick<LegacyOptions["policy"], "skipReason">;
+}
+
+export type InboxRouting = Omit<RoutedInbox, "slug" | "name" | "unread"> &
+  Pick<ScopedInboxReads, "unread">;
+
+interface InstanceOptions {
+  app: App;
+  settings: InstanceSettingsReader;
+  auth: Pick<InstanceAuth, "authorize">;
+  budgets: Pick<
+    InstanceBudgets,
+    "inboxParser" | "inboxDownloads" | "inboxRender" | "inboxTexts" | "attachments"
+  >;
+  idle: LegacyOptions["idle"];
+  /** Supplied only by the offline generation verifier, never from the marker itself. */
+  verifiedGeneration: string;
+  project: (slug: string, id: string) => InboxProjectAccess | undefined;
+  originsReleased(): boolean;
+  addressesChanged(): void;
+  instanceSender?: Parameters<typeof scopedDraftRoutes>[0]["instanceSender"];
+}
+
+export async function createInstanceInbox(options: InstanceOptions) {
+  const { app, settings, auth, budgets, project, verifiedGeneration } = options;
+  const { db, clock } = app;
+  const verified = () =>
+    !!verifiedGeneration.trim() && instanceMailGeneration(db) === verifiedGeneration;
+  if (!verified()) {
+    throw new Error("Unverified Inbox generation");
+  }
+  const store = new InboxStore(db, app.bootstrap.dataDir, clock);
+  const owner = { kind: "owner" } as const;
+  const reads = new ScopedInboxReads(db, owner);
+  const held = () =>
+    !verified() ||
+    sendingHeld(db) ||
+    !options.originsReleased() ||
+    domainProjects(db).some(({ slug, id }) => project(slug, id)?.held() !== false);
+  const prepared = !held();
+  if (prepared) {
+    await store.prepare();
+  }
+  const active = () => {
+    store.checkActive();
+    if (!verified() || !inboxOn(settings)) {
+      throw inboxOff();
+    }
+  };
+  const assertWritable = () => {
+    active();
+    if (!prepared || held()) {
+      throw new HttpError(503, "Inbox is held", {}, "held");
+    }
+  };
+  const receiveMail = createDelivery(store, undefined, budgets.inboxParser);
+  const routing: InboxRouting = {
+    mailboxLookup: () => store.mailboxLookup(),
+    mailboxFor: (address) => store.mailboxFor(address),
+    routingHistory: (since, digests) => store.routingHistory(since, digests),
+    copyState: store.copyState.bind(store),
+    unread: (limit) => reads.unread(limit),
+    async deliver(raw, meta) {
+      assertWritable();
+      return receiveMail(raw, {
+        ...meta,
+        beforeCommit() {
+          meta.beforeCommit?.();
+          assertWritable();
+        },
+      });
+    },
+  };
+  const grant = (scope: InboxScope, access: () => void) => {
+    const mapping = domainRevision(db);
+    const revalidate = () => {
+      active();
+      access();
+      if (domainRevision(db) !== mapping) {
+        throw new HttpError(409, "Inbox assignment changed");
+      }
+    };
+    revalidate();
+    const scoped = new ScopedInboxReads(db, scope);
+    return { scope, reads: scoped, revision: scoped.revision(), revalidate };
+  };
+  function authorizeOwner(request: Request) {
+    return grant(owner, () => auth.authorize(request));
+  }
+  function authorizeProject(
+    context: RequestContext,
+    slug: string,
+    mount: "instance" | "project",
+    permission: Permission,
+  ) {
+    active();
+    const target = domainProjects(db).find((row) => row.slug === slug);
+    const entry = target && project(slug, target.id);
+    if (!target || !entry) {
+      throw inboxOff();
+    }
+    return grant({ kind: "project", id: target.id }, () => {
+      if (project(slug, target.id) !== entry) {
+        throw inboxOff();
+      }
+      if (mount === "instance") {
+        auth.authorize(context.request);
+      } else {
+        entry.revalidate(context, permission);
+      }
+    });
+  }
+  function sendingProject(domain: string) {
+    assertWritable();
+    const target = resolveDomain(db, domain);
+    const entry = target && project(target.slug, target.id);
+    if (!target || !entry) {
+      throw new HttpError(403, "No sending policy for this identity");
+    }
+    const revision = domainRevision(db);
+    return {
+      id: target.id,
+      sender: entry.sender,
+      policy: entry.policy,
+      revalidate() {
+        assertWritable();
+        if (
+          domainRevision(db) !== revision ||
+          project(target.slug, target.id) !== entry ||
+          resolveDomain(db, domain)?.id !== target.id
+        ) {
+          throw new HttpError(409, "Inbox sender changed");
+        }
+      },
+    };
+  }
+  const renderer = createRenderer({ clock, slots: budgets.inboxRender });
+  const importer = createInstanceImport({
+    app,
+    store,
+    settings,
+    downloads: budgets.inboxDownloads,
+    deliver: routing.deliver,
+    assertWritable,
+  });
+  const ownerRoutes = scopedMailboxRoutes({
+    db,
+    store,
+    renderer,
+    assertWritable,
+    addressesChanged: () => options.addressesChanged(),
+  });
+  const drafts: Parameters<typeof scopedDraftRoutes>[0] = {
+    db,
+    store,
+    renderer,
+    attachments: budgets.attachments,
+    assertWritable,
+    sendingProject,
+  };
+  if (options.instanceSender) {
+    drafts.instanceSender = options.instanceSender;
+  }
+  const routes = [
+    ...scopedImportRoutes(importer),
+    ...scopedReadRoutes({ db, store, renderer, attachments: budgets.attachments }),
+    ...scopedWriteRoutes({ store, assertWritable, canChange: () => !held() }),
+    ...scopedDraftRoutes(drafts),
+  ];
+  const writes = new ScopedInboxWrites(store, owner, assertWritable, () => !held());
+  const purge = createLoop<Array<string>>({
+    db,
+    clock,
+    logger: app.logger,
+    intervalMs: PURGE_INTERVAL_MS,
+    leaseMs: 1,
+    pauseMs: 250,
+    batchSize: 25,
+    claim: (now, _, limit) =>
+      prepared && inboxOn(settings) && !held() ? writes.claimExpired(now, limit) : [],
+    process: (files) => store.files.discard(files),
+  });
+  const answer = async (
+    context: RequestContext,
+    route: (typeof routes)[number] | (typeof ownerRoutes)[number],
+    slug?: string,
+    mount: "instance" | "project" = "instance",
+  ) => {
+    const access =
+      slug === undefined
+        ? authorizeOwner(context.request)
+        : authorizeProject(context, slug, mount, route.permission);
+    if (route.method !== "GET") {
+      assertWritable();
+      if (context.url.searchParams.get("revision") !== access.revision) {
+        throw new HttpError(409, "Reload the Inbox");
+      }
+    }
+    return answerInbox(
+      context,
+      { texts: budgets.inboxTexts, idle: options.idle },
+      mount === "instance",
+      access.revalidate,
+      (call) => route.handler({ ...call, ...access }),
+    );
+  };
+  let started = false;
+  return {
+    store,
+    routing,
+    importer,
+    authorizeOwner,
+    authorizeProject,
+    sendingProject,
+    assertWritable,
+    held,
+    mountInstance(
+      router: Router,
+      counted: (slug: string, work: () => Promise<Response>) => Promise<Response>,
+    ) {
+      for (const route of ownerRoutes) {
+        router.route(route.method, "/api/instance/inbox" + route.path, (context) =>
+          answer(context, route),
+        );
+      }
+      for (const route of routes) {
+        router.route(route.method, "/api/instance/inbox" + route.path, (context) =>
+          answer(context, route),
+        );
+        router.route(route.method, "/api/instance/inbox/projects/:slug" + route.path, (context) => {
+          const slug = context.params.slug;
+          if (!slug) {
+            throw inboxOff();
+          }
+          return counted(slug, () => answer(context, route, slug));
+        });
+      }
+    },
+    mountProject(router: Router, slug: string, projectAuth: Pick<Authentication, "middleware">) {
+      for (const route of routes) {
+        router.route(
+          route.method,
+          "/api/inbox" + route.path,
+          (context) => answer(context, route, slug, "project"),
+          projectAuth.middleware(route.permission),
+        );
+      }
+    },
+    start(fail: (error: unknown) => void) {
+      store.checkActive();
+      if (started) {
+        return;
+      }
+      if (prepared && !held()) {
+        store.recover();
+      }
+      void purge.done.catch(() => fail(new Error("Inbox purge failed")));
+      purge.start();
+      started = true;
+    },
+    async stop() {
+      store.stop();
+      await Promise.all([purge.stop(), importer.stop()]);
+    },
+  };
+}
+export type InstanceInbox = Awaited<ReturnType<typeof createInstanceInbox>>;
