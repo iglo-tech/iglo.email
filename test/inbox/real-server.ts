@@ -13,6 +13,7 @@ import { must } from "@/invariant";
 import { certificate, imapServer } from "@/test/inbox/imap-server";
 import { mail } from "@/test/inbox/mail";
 import { read, wired } from "@/test/inbox/wired";
+import type { DeliveryMeta } from "@/inbox/deliver";
 import type { Mailbox } from "@/inbox/types";
 import { projectDirectory } from "@/projects/layout";
 import type { Slug } from "@/test/inbox/wired";
@@ -31,8 +32,16 @@ const controls: Record<string, (input: never) => unknown> = {
   /** What a browser needs to be the operator without the sign-in form. */
   session: () => f.operator.cookie,
   admin: () => f.admin,
-  deliver: ({ slug, raw, ...fields }: { slug: Slug; raw?: string } & Parameters<typeof mail>[0]) =>
-    f.deliver(slug, mailboxes[slug], raw ?? mail(fields)),
+  deliver: ({
+    slug,
+    raw,
+    meta,
+    ...fields
+  }: {
+    slug: Slug;
+    raw?: string;
+    meta?: Pick<DeliveryMeta, "deliveredTo" | "direction" | "folder">;
+  } & Parameters<typeof mail>[0]) => f.deliver(slug, mailboxes[slug], raw ?? mail(fields), meta),
   /** What reached the mail server, oldest first. */
   sent: () => f.sink.messages,
   aliases: async (addresses: Array<string>) => {
@@ -48,14 +57,16 @@ const controls: Record<string, (input: never) => unknown> = {
     f.endpoint.reject = (address) => address === to && "550 no such user";
   },
   /** An old mail server with these folders, each with its number of messages. Answers its port. */
-  imap: async (folders: Record<string, { flag?: string; count: number; to?: string }>) => {
+  imap: async (
+    folders: Record<string, { flag?: string; count: number; to?: string; from?: string }>,
+  ) => {
     const { cert } = certificate(certificates);
     setDefaultCACertificates([...getCACertificates("default"), cert.toString()]);
     await f.settings({ "webhooks.block_private_addresses": false });
     const server = await imapServer(
       certificates,
       Object.fromEntries(
-        Object.entries(folders).map(([name, { flag = "", count, to }]) => [
+        Object.entries(folders).map(([name, { flag = "", count, to, from }]) => [
           name,
           {
             flag,
@@ -65,6 +76,7 @@ const controls: Record<string, (input: never) => unknown> = {
                 mail({
                   id: `${name}-${uid}@example.net`,
                   subject: `${name} ${uid}`,
+                  ...(from && { from }),
                   ...(to && { to }),
                 }),
               ),

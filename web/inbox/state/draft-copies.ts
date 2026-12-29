@@ -178,6 +178,8 @@ export function claim(key: string): Promise<(() => void) | null> {
 }
 
 export interface DeviceDraft extends ItemRef {
+  readonly mailbox: string;
+  readonly from: string;
   readonly subject: string;
   readonly changed_at: string;
   /** False when the server has the draft, and only its last changes are missing there. */
@@ -191,6 +193,8 @@ export function localDrafts(): Array<DeviceDraft> {
     if (copy.touched && !newest.has(nameOf(ref))) {
       newest.set(nameOf(ref), {
         ...ref,
+        mailbox: copy.fields.mailbox,
+        from: copy.fields.from,
         subject: copy.fields.subject,
         changed_at: copy.changed_at,
         isNew: copy.revision === null,

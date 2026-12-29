@@ -5,7 +5,9 @@ import {
   composer,
   conversation,
   expect,
+  hold,
   oneFile,
+  PHONE,
   openInbox,
   row,
   saved,
@@ -552,6 +554,27 @@ test.describe("installed Inbox", () => {
   });
 });
 
+test("Reply still opens when the message loads during the click", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  await signIn();
+  const { thread } = await server.mock("deliver", { slug: "main", id: "early@example.net" });
+  const body = await hold(page, "**/document");
+  await openInbox(page, `/main/t/${thread}`);
+  await body.isAsked;
+  const view = conversation(page);
+  const answers = view.getByRole("group", { name: "Answer" });
+  await answers.getByRole("button", { name: "Reply", exact: true }).hover();
+  await page.mouse.down();
+  body.release();
+  await expect(view.locator("iframe")).toBeVisible();
+  await expect(view.frameLocator("iframe").getByText("Hi there")).toBeVisible();
+  await page.mouse.up();
+  await expect(composer(page, "Reply").getByRole("textbox", { name: "Message" })).toBeFocused();
+});
+
 test("a reply with a file reaches the mail server in its conversation", async ({
   page,
   server,
@@ -662,6 +685,256 @@ test("search finds a message, and archiving it can be undone", async ({ page, se
   await expect(row(page, "Lunch")).toBeVisible();
 });
 
+test("a shared mailbox filters by delivery and sender through search, back and project changes", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  const sales = "sales@example.org";
+  const vip = "sales+vip@example.org";
+  await server.mock("aliases", [sales, vip]);
+  const deliver = (subject, deliveredTo) =>
+    server.mock("deliver", {
+      slug: "main",
+      id: subject + "@example.net",
+      subject,
+      to: "team@example.com",
+      meta: { deliveredTo },
+    });
+  await deliver("Invoice", "sales+invoice@example.org");
+  await deliver("Offer", vip);
+  await deliver("Primary", "team@example.com");
+  await server.mock("deliver", {
+    slug: "main",
+    subject: "Receipt",
+    id: "sent@example.net",
+    from: sales,
+    to: "ana@example.net",
+    meta: { direction: "outbound", folder: "archive" },
+  });
+  await server.mock("deliver", { slug: "other", subject: "Elsewhere", id: "else@example.net" });
+  await signIn();
+  await openInbox(page, "/main/inbox");
+  const nav = page.getByRole("navigation", { name: "Mail", exact: true });
+  const link = (name) => nav.getByRole("link", { name, exact: true });
+  const toggle = nav.getByRole("button", { name: "Domains and addresses for team@example.com" });
+  await expect(toggle).toHaveText("2 domains · 3 addresses");
+  await toggle.press("Space");
+  await expect(toggle).toBeFocused();
+  await expect(link(sales)).toHaveCount(0);
+  await toggle.press("Enter");
+  await expect(toggle).toBeFocused();
+  await link("team@example.com (Primary)").click();
+  await expect(page.getByRole("heading", { name: "Inbox Only team@example.com" })).toBeVisible();
+  await expect(row(page, "Primary")).toBeVisible();
+  await expect(row(page, "Invoice")).toHaveCount(0);
+  await link("@example.org").click();
+  await expect(row(page, "Invoice")).toBeVisible();
+  await expect(row(page, "Offer")).toBeVisible();
+  await expect(row(page, "Primary")).toHaveCount(0);
+  await expect(row(page, "Elsewhere")).toHaveCount(0);
+  await link(vip).click();
+  await page.reload();
+  await expect(link(vip)).toHaveAttribute("aria-current", "page");
+  await expect(row(page, "Offer")).toBeVisible();
+  await expect(row(page, "Invoice")).toHaveCount(0);
+  await link(sales).click();
+  const search = page.getByRole("textbox", { name: "Search " + sales });
+  await search.fill("subject:invoice");
+  await search.press("Enter");
+  await expect(page.getByRole("heading", { name: "Search results " + sales })).toBeVisible();
+  await row(page, "Invoice").getByRole("link").click();
+  await conversation(page).getByRole("button", { name: "Back to the list" }).click();
+  await expect(search).toHaveValue("subject:invoice");
+  await expect(row(page, "Invoice").getByRole("link")).toBeFocused();
+  await expect(row(page, "Invoice")).toBeVisible();
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(row(page, "Offer")).toHaveCount(0);
+  await link("Sent").click();
+  await expect(row(page, "Receipt")).toBeVisible();
+  await link(vip).click();
+  await expect(page.getByRole("heading", { name: "Sent " + vip })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Nothing sent yet" })).toBeVisible();
+  await expect(row(page, "Receipt")).toHaveCount(0);
+  await nav.getByRole("link", { name: /^Other/ }).click();
+  await expect(row(page, "Elsewhere")).toBeVisible();
+  await expect(link(vip)).toHaveCount(0);
+  await expect(nav.getByText("hello@example.org")).toBeVisible();
+  await nav.getByRole("link", { name: /^All inboxes/ }).click();
+  await expect(row(page, "Invoice")).toBeVisible();
+  await expect(row(page, "Elsewhere")).toBeVisible();
+});
+
+for (const phone of [false, true]) {
+  test(`Back after deleting the selected mailbox clears its filter on ${phone ? "mobile" : "desktop"}`, async ({
+    page,
+    server,
+    signIn,
+  }) => {
+    if (phone) {
+      await page.setViewportSize(PHONE);
+    }
+    await server.mock("deliver", { slug: "main", id: "in@example.net", subject: "Still here" });
+    await server.mock("deliver", {
+      slug: "main",
+      id: "out@example.net",
+      subject: "Sent here",
+      from: "team@example.com",
+      meta: { direction: "outbound", folder: "archive" },
+    });
+    await signIn();
+    await openInbox(page, "/_/settings/mailboxes?edit=main");
+    const address = "second@example.com";
+    await page.getByRole("textbox", { name: "Address", exact: true }).fill(address);
+    await page.getByRole("button", { name: "Add an address" }).click();
+    await page.getByRole("textbox", { name: "Address 1" }).fill("info@example.org");
+    await page.getByRole("button", { name: "Add mailbox" }).click();
+    await expect(page.getByText("Mailbox added")).toBeVisible();
+    await openInbox(page, "/main/inbox");
+    const nav = page.getByRole("navigation", { name: "Mail", exact: true });
+    const choose = async (name) => {
+      if (phone) {
+        await page.getByRole("button", { name: "Menu", exact: true }).click();
+      }
+      await nav.getByRole("link", { name, exact: true }).click();
+    };
+    await choose(address);
+    if (phone) {
+      await choose("info@example.org");
+      await expect(page).toHaveURL(/identity=info%40example.org/);
+    }
+    await choose("Edit mailbox " + address);
+    await page.getByRole("button", { name: "Delete mailbox" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete mailbox" }).click();
+    await expect(page).toHaveURL(/\/settings\/mailboxes$/);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/main\/inbox$/);
+    await expect(row(page, "Still here")).toBeVisible();
+    const sent = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname.endsWith("/main/threads") && url.searchParams.get("view") === "sent";
+    });
+    await choose("Sent");
+    const params = new URL((await sent).url()).searchParams;
+    expect(params.has("mailbox") || params.has("identity")).toBe(false);
+    await expect(row(page, "Sent here")).toBeVisible();
+    await choose(/^Inbox\b/);
+    await expect(page).toHaveURL(/\/main\/inbox$/);
+    await expect(row(page, "Still here")).toBeVisible();
+  });
+}
+
+test("a scoped link keeps the mailbox and alias while its addresses load", async ({
+  page,
+  context,
+  server,
+  signIn,
+}) => {
+  const alias = "sales+vip@example.org";
+  await server.mock("aliases", [alias]);
+  await server.mock("deliver", {
+    slug: "main",
+    id: "offer@example.net",
+    subject: "VIP offer",
+    meta: { deliveredTo: alias },
+  });
+  await signIn();
+  const boxes = "/api/instance/inbox/projects/main/mailboxes";
+  const [{ uuid }] = (await (await page.request.get(boxes)).json()).data;
+  const query = new URLSearchParams({ mailbox: uuid, identity: alias });
+  const pending = await hold(page, "**" + boxes);
+  await openInbox(page, "/main/inbox?" + query);
+  await pending.isAsked;
+  await expect(row(page, "VIP offer")).toBeVisible();
+  await page.getByRole("link", { name: "Sent", exact: true }).click();
+  expect(new URL(page.url()).searchParams.toString()).toBe(query.toString());
+  pending.release();
+  await expect(page.getByRole("link", { name: alias })).toHaveAttribute("aria-current", "page");
+  await context.setOffline(true);
+  await page.goBack();
+  await expect(row(page, "VIP offer")).toBeVisible();
+  expect(new URL(page.url()).searchParams.toString()).toBe(query.toString());
+  await context.setOffline(false);
+  await expect(page.getByRole("link", { name: alias })).toHaveAttribute("aria-current", "page");
+});
+
+test("a failed mailbox lookup keeps the link until the selected project confirms the deletion", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  await server.mock("deliver", { slug: "main", id: "in@example.net", subject: "Invoice" });
+  await signIn();
+  const missing = crypto.randomUUID();
+  const filter = new URLSearchParams({
+    mailbox: missing,
+    identity: "sales@example.org",
+    q: "Invoice",
+  });
+  const other = await hold(page, "**/other/mailboxes");
+  await page.route("**/main/mailboxes", (route) =>
+    route.fulfill({ status: 403, json: { message: "Lookup failed" } }),
+  );
+  // A reachable server can answer even when the browser reports that it is offline.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "onLine", { value: false });
+  });
+  await openInbox(page, "/main/search?" + filter);
+  await expect(page.getByText("Lookup failed")).toBeVisible();
+  expect(new URL(page.url()).searchParams.toString()).toBe(filter.toString());
+  await expect(page.getByRole("heading", { name: "No mailbox yet" })).toHaveCount(0);
+  await page.unroute("**/main/mailboxes");
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page).toHaveURL(/\/main\/search\?q=Invoice$/);
+  await expect(row(page, "Invoice")).toBeVisible();
+  other.release();
+});
+
+test("phone menu fits long domains and edits the chosen mailbox", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  const domain = "a-very-long-domain-name-for-a-shared-mailbox.example.org";
+  const alias = "support@" + domain;
+  await server.mock("aliases", [alias]);
+  await page.setViewportSize(PHONE);
+  await signIn();
+  await openInbox(page, "/main/inbox");
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  await menu.click();
+  const nav = page.getByRole("navigation", { name: "Mail", exact: true });
+  const edit = nav.getByRole("link", { name: "Edit mailbox team@example.com" });
+  const address = nav.getByRole("link", { name: alias });
+  await expect(address).toBeVisible();
+  for (const target of [
+    edit,
+    address,
+    nav.getByRole("link", { name: "@" + domain, exact: true }),
+    nav.getByRole("button", { name: /Domains and addresses/ }),
+  ]) {
+    const rect = await target.boundingBox();
+    expect(rect.width).toBeGreaterThanOrEqual(44);
+    expect(rect.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await address.click();
+  await expect(menu).toBeFocused();
+  await expect(page.getByRole("button", { name: "Close the menu" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Inbox " + alias })).toBeVisible();
+  await menu.click();
+  await edit.click();
+  await expect(page.getByRole("heading", { name: "team@example.com" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Address 1" })).toHaveValue(alias);
+  await page.getByRole("textbox", { name: "Address 1" }).fill("support@example.org");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await openInbox(page, "/main/inbox");
+  await menu.click();
+  await expect(nav.getByRole("link", { name: "support@example.org" })).toBeVisible();
+  await expect(address).toHaveCount(0);
+});
+
 test("a mailbox is added and edited, and another project keeps its own", async ({
   page,
   signIn,
@@ -736,6 +1009,56 @@ test("an edit on another device is a question, not a loss", async ({
   expect(message.data).toContain("Subject: New hours");
 });
 
+async function importForm(page, port) {
+  await openInbox(page, "/_/settings/import");
+  await page.getByRole("combobox", { name: "Import from" }).click();
+  await page.getByRole("option", { name: "Another provider" }).click();
+  await page.getByRole("textbox", { name: "IMAP server" }).fill(`localhost:${port}`);
+  await page.getByRole("textbox", { name: "Email address there" }).fill("old@example.net");
+  return async (password) => {
+    await page.getByLabel("App password").fill(password);
+    await page.getByRole("button", { name: "Start import" }).click();
+  };
+}
+
+const sentFolder = (from) => ({ flag: String.raw`\Sent`, count: 1, from });
+
+test("the imported sender appears under both the alias and its domain", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  const alias = "konto@xn--bcher-kva.example";
+  await server.mock("aliases", ["konto@bücher.example"]);
+  const port = await server.mock("imap", {
+    Unicode: sentFolder("konto@bücher.example"),
+    ASCII: sentFolder(alias),
+    Other: sentFolder("konto@bucher.example"),
+  });
+  await signIn();
+  const run = await importForm(page, port);
+  await run("fixture-secret");
+  await expect(page.getByText(/^3 messages imported/)).toBeVisible();
+  await openInbox(page, "/main/sent");
+  const rows = page.getByRole("list", { name: "Conversations" }).getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  const nav = page.getByRole("navigation", { name: "Mail", exact: true });
+  await nav.getByRole("link", { name: alias, exact: true }).click();
+  await expect(row(page, "ASCII 1")).toBeVisible();
+  await expect(row(page, "Other 1")).toHaveCount(0);
+  await expect(row(page, "Unicode 1")).toBeVisible();
+  await expect(rows).toHaveCount(2);
+  await page.setViewportSize(PHONE);
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  await menu.click();
+  await nav.getByRole("link", { name: "@xn--bcher-kva.example", exact: true }).click();
+  await menu.click();
+  await nav.getByRole("link", { name: "Archive", exact: true }).click();
+  await expect(row(page, "Unicode 1")).toBeVisible();
+  await expect(row(page, "ASCII 1")).toBeVisible();
+  await expect(rows).toHaveCount(2);
+});
+
 test("an import reports skipped mail, deduplicates a second run and preserves the reply identity", async ({
   page,
   server,
@@ -748,15 +1071,7 @@ test("an import reports skipped mail, deduplicates a second run and preserves th
     Spam: { flag: String.raw`\Junk`, count: 2 },
   });
   await signIn();
-  await openInbox(page, "/_/settings/import");
-  await page.getByRole("combobox", { name: "Import from" }).click();
-  await page.getByRole("option", { name: "Another provider" }).click();
-  await page.getByRole("textbox", { name: "IMAP server" }).fill(`localhost:${port}`);
-  await page.getByRole("textbox", { name: "Email address there" }).fill("old@example.net");
-  const run = async (password) => {
-    await page.getByLabel("App password").fill(password);
-    await page.getByRole("button", { name: "Start import" }).click();
-  };
+  const run = await importForm(page, port);
   await run("wrong");
   await expect(
     page.getByRole("listitem").getByText("The mail server refused the sign-in"),

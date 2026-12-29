@@ -63,7 +63,7 @@ test("a mailbox is added, edited and deleted", async ({ page, server }) => {
   await expect(page.getByText("also hi@kite.example")).toBeVisible();
 
   await page.goto("/_/inbox/kite/inbox");
-  await page.getByRole("link", { name: "team@kite.example" }).click();
+  await page.getByRole("link", { name: "team@kite.example", exact: true }).click();
   await page.getByRole("button", { name: "Compose" }).click();
   await expect(composer(page).getByRole("textbox", { name: "Message" })).toContainText("Fly safe");
 

@@ -66,6 +66,8 @@ export type View = Folder | "sent" | "drafts" | "starred";
 export interface ThreadQuery {
   /** A mailbox uuid. Without it, every mailbox of the project. */
   readonly mailbox?: string;
+  /** With mailbox: the delivery address or sender, or @domain for all its addresses. */
+  readonly identity?: string;
   /** Default `inbox`; with `q` and no view, every folder but spam and trash. */
   readonly view?: View;
   readonly q?: string;

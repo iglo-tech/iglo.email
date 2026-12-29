@@ -500,19 +500,35 @@ const sender = (project: StoredProject, fields: DraftFields): Address => {
 
 const listThreads = (project: StoredProject, params: URLSearchParams) => {
   const mailbox = params.get("mailbox");
+  const identity = params.get("identity");
+  const selected = (address: string) =>
+    !identity || (identity.startsWith("@") ? address.endsWith(identity) : address === identity);
   const query = params.get("q")?.trim() ?? "";
   const named = asBody<View | null>(params.get("view"));
   const limit = Number(params.get("limit") ?? 50);
   let rows: Array<ThreadSummary>;
   if (named === "drafts") {
     rows = [...project.messages.values()].flatMap((message) => {
-      const row = message.status === "draft" ? draftRow(project, message) : undefined;
+      const row =
+        message.status === "draft" && selected(message.from.address)
+          ? draftRow(project, message)
+          : undefined;
       return row ? [row] : [];
     });
   } else {
     const view = named ?? (query ? "any" : "inbox");
     rows = [...project.threads.values()].flatMap((thread) => {
       if (!inView(project, thread, view) || (query && !matches(project, thread, query))) {
+        return [];
+      }
+      if (
+        identity &&
+        !messagesOf(project, thread.uuid).some((message) =>
+          message.direction === "inbound"
+            ? view !== "sent" && selected(message.deliveredTo)
+            : message.status !== "draft" && selected(message.from.address),
+        )
+      ) {
         return [];
       }
       const row = summarize(project, thread);

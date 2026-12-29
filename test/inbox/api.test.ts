@@ -470,6 +470,70 @@ test("threads are listed, changed and deleted; mailboxes with mail need a clear 
   }
 });
 
+test("identity filters use delivery and From within one mailbox, before paging conversations", async () => {
+  const sales = "sales@example.org";
+  const tagged = "sales+vip@example.org";
+  const box = await f.mailbox("main", "shared@example.com", {
+    aliases: [sales, tagged, "sales@eu.example.org"].map((address) => ({
+      address,
+      display_name: "",
+    })),
+    catch_all_domain: "example.com",
+  });
+  const receive = (id: string, deliveredTo: string, parent?: string) =>
+    f.deliver(
+      "main",
+      box.uuid,
+      mail({
+        id: id + "@example.net",
+        to: box.address,
+        subject: id,
+        headers: parent ? [`In-Reply-To: <${parent}@example.net>`] : [],
+      }),
+      { deliveredTo },
+    );
+  const first = await receive("First", "Sales+ticket@example.org");
+  await receive("Second", tagged, "First");
+  await receive("Third", sales, "First");
+  const second = await receive("Fourth", tagged);
+  await receive("Elsewhere", "sales@eu.example.org");
+  await receive("Catchall", "unknown@example.com");
+  const path = (identity: string, extra = "") =>
+    `?mailbox=${box.uuid}&identity=${encodeURIComponent(identity)}${extra}`;
+  const ids = async (identity: string, extra = "") =>
+    (await f.threads("main", path(identity, extra))).map((thread) => thread.uuid);
+  expect(await ids(sales)).toEqual([first.thread]);
+  expect(await ids(tagged)).toEqual([second.thread, first.thread]);
+  expect(await ids("@EXAMPLE.ORG")).toEqual([second.thread, first.thread]);
+  expect(await ids(box.address)).toEqual([]);
+  expect(await ids("@example.com")).toHaveLength(1);
+  expect(await ids(sales, "&q=subject:first")).toEqual([first.thread]);
+  expect(await ids(sales, "&q=subject:fourth")).toEqual([]);
+  const url = "/api/inbox/threads" + path("@example.org", "&limit=1");
+  const page = (await f.project<ThreadPage>("main", "GET", url)).data;
+  expect(page.threads.map((thread) => thread.uuid)).toEqual([second.thread]);
+  const rest = await f.project<ThreadPage>("main", "GET", url + "&before=" + page.next);
+  expect(rest.data.threads.map((thread) => thread.uuid)).toEqual([first.thread]);
+  expect(rest.data.next).toBeNull();
+  expect((await f.project<ThreadPage>("other", "GET", url)).data.threads).toEqual([]);
+  expect(await f.threads("main", `?mailbox=${team.uuid}&identity=@example.org`)).toEqual([]);
+  for (const invalid of ["identity=@example.org", `mailbox=${box.uuid}&identity=example.org`]) {
+    expect((await f.app("main", "GET", "/threads?" + invalid)).status).toBe(400);
+  }
+
+  const reply = (await f.draft("main", box, { from: box.address, reply_to_message: first.message }))
+    .data;
+  expect(await ids(box.address)).toEqual([]);
+  expect(await ids(sales, "&view=drafts")).toEqual([]);
+  expect(await ids("@example.com", "&view=drafts")).toEqual([first.thread]);
+  expect((await f.send("main", reply.uuid)).data.status).toBe("sent");
+  expect(await ids(box.address, "&view=sent")).toEqual([first.thread]);
+  expect(await ids(sales, "&view=sent")).toEqual([]);
+  expect(await ids("@example.org", "&view=sent")).toEqual([]);
+  expect(await ids(box.address)).toEqual([first.thread]);
+  expect(await ids(sales)).toEqual([first.thread]);
+});
+
 test("a plus alias answers under its own address", async () => {
   const { message, thread } = await f.deliver(
     "main",

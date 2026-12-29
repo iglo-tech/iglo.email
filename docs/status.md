@@ -457,6 +457,7 @@ One of these loses mail: a message whose 60 s run out ends all others at its mai
 - An unknown project in a conversation's address shows "There is no such project" and "This conversation is no longer here" side by side.
 - While receiving is off, reloading an `/_/inbox/…` page shows the raw 404 answer.
 - Undo after going to Settings leaves the focus on the page.
+- Opening the mailbox editor with the keyboard leaves focus on the page body. Tab then goes to Notifications ([#384](https://github.com/iglo-tech/iglo.email/pull/384)).
 - Split file handling out of `web/inbox/state/draft.ts`.
 
 **Admin pages** (found during B192)

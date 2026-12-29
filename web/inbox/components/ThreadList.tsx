@@ -26,7 +26,7 @@ import type { Icon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { Link } from "react-router";
+import { Link, Navigate } from "react-router";
 import type { ProjectThread } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { IconButton } from "@/web/inbox/components/IconButton";
@@ -41,6 +41,7 @@ import {
   ownAddresses,
   prefetchThread,
   rowKey,
+  useMailboxes,
   useProjects,
   useSummary,
   useThreads,
@@ -439,7 +440,14 @@ function ListSkeleton() {
 
 function DeviceDrafts({ list }: { readonly list: ListRef }) {
   const { openCompose } = usePlace();
-  const drafts = localDrafts().filter((draft) => !list.scope || draft.slug === list.scope);
+  const { identity } = list;
+  const drafts = localDrafts().filter(
+    (draft) =>
+      (!list.scope || draft.slug === list.scope) &&
+      (!list.mailbox || draft.mailbox === list.mailbox) &&
+      (!identity ||
+        (identity.startsWith("@") ? draft.from.endsWith(identity) : draft.from === identity)),
+  );
   return drafts.map((draft) => (
     <button
       key={draft.uuid}
@@ -466,7 +474,13 @@ function DeviceDrafts({ list }: { readonly list: ListRef }) {
 function titleOf(list: ListRef, projects: ReadonlyArray<ProjectMailboxes>): [string, string] {
   const project = projects.find((item) => item.slug === list.scope);
   const mailbox = project?.mailboxes.find((item) => item.uuid === list.mailbox);
-  const place = mailbox?.address ?? project?.name ?? (list.scope ? "" : "All projects");
+  const place =
+    list.identity && list.identity === mailbox?.address
+      ? `Only ${list.identity}`
+      : (list.identity ??
+        mailbox?.address ??
+        (list.mailbox ? "Selected mailbox" : project?.name) ??
+        (list.scope ? "" : "All projects"));
   if (list.q) {
     return ["Search results", place];
   }
@@ -483,9 +497,12 @@ export function ThreadList({
   const client = useQueryClient();
   const summary = useSummary();
   const { projects, isPending: areProjectsPending } = useProjects();
+  const mailboxes = useMailboxes(list.mailbox ? list.scope : null);
+  const unresolved =
+    list.scope && list.mailbox && !mailboxes.data?.some((box) => box.uuid === list.mailbox);
   const threads = useThreads(list, summary.data?.projects);
   const triage = useTriage();
-  const { thread, compose } = usePlace();
+  const { thread, compose, withoutMailbox } = usePlace();
   const { ticked, clearSelected, returning, setReturning } = useUI();
   const rows = uniqueRows(threads.data?.pages.flatMap((page) => page.rows) ?? [], list.view);
   const failed = [...new Set(threads.data?.pages.flatMap((page) => page.failed))];
@@ -527,9 +544,17 @@ export function ThreadList({
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: keys.summary });
+    if (unresolved) {
+      void mailboxes.refetch();
+    }
     void threads.refetch();
   };
-  const loadError = threads.error ?? (list.scope ? null : summary.error);
+  // Back can restore a deleted mailbox. A pending or failed lookup cannot rule it out.
+  if (unresolved && mailboxes.isSuccess && !mailboxes.isStale && mailboxes.fetchStatus === "idle") {
+    return <Navigate replace {...withoutMailbox()} />;
+  }
+  const loadError =
+    threads.error ?? (unresolved ? mailboxes.error : null) ?? (list.scope ? null : summary.error);
   const isWaiting =
     threads.isPending && !loadError && (threads.fetchStatus !== "idle" || summary.isPending);
   const isOnlyProblem = rows.length === 0 && loadError;
@@ -562,7 +587,9 @@ export function ThreadList({
                 className="flex min-w-0 items-baseline gap-2 text-base font-semibold text-kumo-default outline-none"
               >
                 <span className="shrink-0">{title}</span>
-                <span className="truncate text-sm font-normal text-kumo-subtle">{place}</span>
+                <span title={place} className="truncate text-sm font-normal text-kumo-subtle">
+                  {place}
+                </span>
               </h1>
             </div>
             {list.view === "inbox" && !list.mailbox && !list.q && Boolean(count) && (
@@ -648,7 +675,7 @@ export function ThreadList({
               Try again
             </Button>
           </div>
-        ) : isWaiting || (areProjectsPending && !summary.isError) ? (
+        ) : isWaiting || unresolved || (areProjectsPending && !summary.isError) ? (
           <ListSkeleton />
         ) : (
           <EmptyList list={list} />

@@ -2119,6 +2119,17 @@ Notifications page says so: allow it in the settings of the phone or browser fir
 
 ### 10. Every day
 
+Under **Mailboxes**, choose a project to see its mailboxes, even if it has only one. Choose a mailbox
+to see its whole Inbox, or expand the domain and address count beneath it. **Primary** selects only
+the main address. An alias selects that address, and **@domain** selects every address at that exact
+domain in this mailbox. Changing folders or searching keeps the selection. Choose the mailbox again
+to clear the address or domain filter, or the project to see all its mailboxes.
+
+Incoming mail matches the delivery address saved with the message, including blind copies. For IMAP
+imports that address may be the primary if the original recipient was unclear. Sent mail matches
+**From**. A conversation appears once even when several messages match. Drafts appear separately,
+each under its own **From** address.
+
 **Look at the instance Projects page** (`/_/admin/instance/projects`). Each project shows its unread count, and two
 warnings appear only when something needs you. You act on both in the app, under **Settings > Undelivered mail**:
 
@@ -2411,6 +2422,11 @@ needs. No role but the built-in Super Admin has these permissions until you add 
 | `inbox:get` | Reading mailboxes, conversations, attachments and contacts |
 | `inbox:send` | Drafts, sending, and marking or moving conversations |
 | `inbox:manage` | Changing a mailbox's name and signature, deleting mailboxes and conversations for good, imports |
+
+For one mailbox, take its UUID from `GET /api/inbox/mailboxes` and use
+`GET /api/inbox/threads?mailbox=<uuid>`. Add `&identity=sales%2Bvip%40example.org` for exactly
+`sales+vip@example.org` (encode a literal `+` as `%2B`), or `&identity=%40example.org` for that
+domain without subdomains. Both forms require `mailbox`. Omit `identity` to clear the filter.
 
 A token sees private correspondence, so treat it like a password. No project token can add a mailbox or
 add or change an address, because it could take over another project's address. Only the

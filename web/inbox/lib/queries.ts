@@ -185,6 +185,7 @@ export function useThreads(list: ListRef, projects: ReadonlyArray<ProjectSummary
     limit: PAGE_SIZE,
     view: list.view === "any" ? undefined : list.view,
     mailbox: list.mailbox,
+    identity: list.identity,
     q: list.q,
   };
   const start: Cursor = { next: new Map(), held: [] };

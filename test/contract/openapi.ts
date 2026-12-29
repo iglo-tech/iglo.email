@@ -886,7 +886,11 @@ export async function runOpenApiContract(target: {
     const sent = (await sendDraft(again)).body.data;
     check(sent.status === "sent", "inbox-sent");
     await op("GET /api/inbox/threads/{uuid}", { params: { uuid: sent.thread_uuid } });
-    await op("GET /api/inbox/threads", { query: "?view=sent&q=subject:contract" });
+    const sentPage = await op("GET /api/inbox/threads", {
+      query: `?view=sent&q=subject:contract&mailbox=${box}&identity=${fields.from}`,
+    });
+    check(sentPage.body.data.threads[0]?.uuid === sent.thread_uuid, "inbox-sent-identity");
+    await op("GET /api/inbox/threads", { query: "?identity=@inbox.example.test", expect: 400 });
     for (const [part, query] of [
       ["document", "?images=1"],
       ["quote", ""],

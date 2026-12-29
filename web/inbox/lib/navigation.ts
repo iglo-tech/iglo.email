@@ -9,6 +9,7 @@ export interface ListRef {
   readonly scope: string | null;
   readonly view: View | "any";
   readonly mailbox?: string;
+  readonly identity?: string;
   readonly q?: string;
 }
 
@@ -49,6 +50,9 @@ export function listPath(list: ListRef): string {
   }
   if (list.mailbox) {
     params.set("mailbox", list.mailbox);
+    if (list.scope && list.identity) {
+      params.set("identity", list.identity);
+    }
   }
   if (list.q) {
     params.set("q", list.q);
@@ -77,6 +81,7 @@ function readList(pathname: string, params: URLSearchParams): ListRef {
     scope: scope || null,
     view,
     mailbox: mailbox || undefined,
+    identity: (scope && mailbox && params.get("identity")) || undefined,
     q: q || undefined,
   };
 }
@@ -128,6 +133,17 @@ export function usePlace() {
 
   return {
     ...place,
+    withoutMailbox: () => {
+      const params = new URLSearchParams(location.search);
+      params.delete("mailbox");
+      params.delete("identity");
+      return {
+        to: { pathname: location.pathname, search: params.toString(), hash: location.hash },
+        state: state?.list
+          ? { ...state, list: { ...state.list, mailbox: undefined, identity: undefined } }
+          : state,
+      };
+    },
     openList: (list: ListRef) => void navigate(listPath(list)),
     /** One thread after another replaces the entry, so "back" always returns to the list. */
     openThread: (thread: ItemRef, list: ListRef = place.list) =>

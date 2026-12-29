@@ -143,9 +143,12 @@ SELECT id,uuid,id,1,CASE WHEN message_count=0 OR has_sent THEN 'outbound' ELSE '
     { q: "from:sender subject:sample" },
     { q: "is:unread" },
     { q: "has:attachment" },
+    { mailbox, identity: "sender@example.org" },
+    { mailbox, identity: "@example.org" },
+    { mailbox, identity: "@absent.example" },
   ];
   for (const query of queries) {
-    for (const filter of [query, { ...query, mailbox }]) {
+    for (const filter of query.mailbox ? [query] : [query, { ...query, mailbox }]) {
       const { sql, values } = listQuery(db, filter);
       const plan = db
         .query<{ detail: string }, typeof values>("EXPLAIN QUERY PLAN " + sql)
@@ -155,7 +158,7 @@ SELECT id,uuid,id,1,CASE WHEN message_count=0 OR has_sent THEN 'outbound' ELSE '
         throw new Error("Unindexed inbox query: " + plan.join(" | "));
       }
       console.log(
-        query.q ?? query.view,
+        query.identity ?? query.q ?? query.view,
         filter.mailbox ? "box" : "all",
         median(() => store.threads(filter), 5),
         plan.join(" | "),
