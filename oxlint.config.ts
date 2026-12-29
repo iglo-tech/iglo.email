@@ -209,7 +209,6 @@ export default defineConfig({
       files: [
         "src/admin/page.tsx", // rendered page config
         "src/admin/password-reset.tsx", // email message
-        "src/admin/system.ts", // system JSON for the admin page and API
         "src/admin/views/user.tsx", // rendered page links
         "src/bounces/store.ts", // bounce JSON in the API response
         "src/campaigns/routes.ts", // email message and preview
