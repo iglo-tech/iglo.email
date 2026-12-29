@@ -431,8 +431,16 @@ function isWholeBackup(path: string): boolean {
 }
 
 /** A whole backup: instance.db, then each project the manifest names, which its registry names too. */
-function inspectWhole(target: string, clock: Clock, supportedVersion: number): Array<Checked> {
+function inspectWhole(
+  target: string,
+  clock: Clock,
+  supportedVersion: number,
+  sealed = false,
+): Array<Checked> {
   const instanceFile = join(target, INSTANCE_DATABASE);
+  if (sealed) {
+    requireSealed(instanceFile);
+  }
   const instance = inspect(instanceFile, clock, supportedVersion, "instance");
   const { projects } = readManifest(target);
   if (!Array.isArray(projects) || !projects.every((slug) => typeof slug === "string")) {
@@ -473,6 +481,9 @@ function inspectWhole(target: string, clock: Clock, supportedVersion: number): A
       if (entry !== undefined && !entry.isDirectory()) {
         throw new Error(`${directory} is not a directory: not a backup`);
       }
+      if (sealed) {
+        requireSealed(join(directory, DATABASE));
+      }
       return {
         place,
         inspection: inspect(directory, clock, supportedVersion, "project", slug),
@@ -490,6 +501,14 @@ export function inspectBackup(
   clock: Clock,
   supportedVersion: number,
 ): Array<Checked> {
+  const target = backupTarget(path);
+  if (isWholeBackup(target)) {
+    return inspectWhole(target, clock, supportedVersion);
+  }
+  return [{ place: "", inspection: inspect(target, clock, supportedVersion) }];
+}
+
+function backupTarget(path: string) {
   const given = resolve(path);
   if (basename(given).startsWith(PARTIAL)) {
     throw new Error(`${path} is an interrupted backup, not a backup`);
@@ -518,10 +537,75 @@ export function inspectBackup(
   if (found.isDirectory()) {
     refuseOddEntries(target);
   }
-  if (isWholeBackup(target)) {
-    return inspectWhole(target, clock, supportedVersion);
+  return target;
+}
+
+// Even a read-only SQLite connection may create sidecars for a WAL database.
+// Published snapshots are sealed in rollback mode and have no companions.
+function requireSealed(file: string) {
+  if (
+    !lstatSync(file).isFile() ||
+    ["-wal", "-shm", "-journal"].some((suffix) =>
+      lstatSync(file + suffix, { throwIfNoEntry: false }),
+    )
+  ) {
+    throw new Error("Expected sealed database");
   }
-  return [{ place: "", inspection: inspect(target, clock, supportedVersion) }];
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const versions = Buffer.alloc(2);
+    if (readSync(fd, versions, 0, 2, 18) !== 2 || versions[0] !== 1 || versions[1] !== 1) {
+      throw new Error("Expected rollback journal format");
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readSnapshot<T>(file: string, visit: (db: Database) => T) {
+  const db = openSnapshot(file);
+  try {
+    if (db.query("PRAGMA foreign_key_check").get()) {
+      throw new Error("Broken references");
+    }
+    return visit(db);
+  } finally {
+    db.close(true);
+  }
+}
+
+export function readWholeBackup<I, P>(
+  path: string,
+  clock: Clock,
+  supportedVersion: number,
+  instance: (db: Database) => I,
+  project: (db: Database, slug: string, shared: I) => P,
+) {
+  const root = backupTarget(path);
+  if (!isWholeBackup(root)) {
+    throw new Error("Expected whole backup");
+  }
+  const checked = inspectWhole(root, clock, supportedVersion, true);
+  for (const { inspection } of checked) {
+    if (
+      inspection.schemaVersion !== inspection.supportedVersion ||
+      inspection.missing.length ||
+      !inspection.hold ||
+      inspection.hold.releasedAt !== null ||
+      !Number.isFinite(Date.parse(inspection.hold.since))
+    ) {
+      throw new Error("Expected complete current backup");
+    }
+  }
+  const shared = readSnapshot(join(root, INSTANCE_DATABASE), instance);
+  return {
+    shared,
+    projects: checked
+      .slice(1)
+      .map(({ place }) =>
+        readSnapshot(join(root, place, DATABASE), (db) => project(db, basename(place), shared)),
+      ),
+  };
 }
 
 /** Database writeback is advisory. The inbox helper must finish before publication. */
