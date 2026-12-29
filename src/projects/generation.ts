@@ -1,7 +1,7 @@
 // Offline only. The caller holds the instance lock and has closed every SQLite connection.
 import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { INSTANCE_DATABASE, PROJECT_DATABASE } from "@/projects/layout";
+import { INSTANCE_DATABASE, PROJECT_DATABASE, PROJECTS } from "@/projects/layout";
 
 export function checkedDirectory(path: string): string {
   const root = resolve(path);
@@ -33,6 +33,11 @@ export function fileSha256(path: string): string {
 
 /** Private plan material. Only the root process lock is volatile. */
 export function generationSha256(root: string): string {
+  return treeSha256(root);
+}
+
+/** Reconstruct the prepared fingerprint after either of the two staged renames. */
+export function treeSha256(root: string, before?: { instance: string; main: string }): string {
   const directory = checkedDirectory(root);
   const device = lstatSync(directory).dev;
   function digest(path: string): string {
@@ -44,8 +49,19 @@ export function generationSha256(root: string): string {
       return fileSha256(path);
     }
     const hash = new Bun.CryptoHasher("sha256");
-    for (const name of readdirSync(path).sort()) {
-      const child = join(path, name);
+    const names = readdirSync(path);
+    const projects = path === join(directory, PROJECTS);
+    if (before && projects && !names.includes("main")) {
+      names.push("main");
+    }
+    for (const name of names.sort()) {
+      let child = join(path, name);
+      if (before && projects && name === "main") {
+        child = before.main;
+      }
+      if (before && path === directory && name === INSTANCE_DATABASE) {
+        child = before.instance;
+      }
       const entry = lstatSync(child);
       if (path === directory && name === "iglo-email.lock") {
         if (!entry.isFile() || entry.nlink !== 1) {
