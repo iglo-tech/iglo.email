@@ -559,7 +559,8 @@ One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a 
 
 An instance operator with local read access to a complete backup can run
 `iglo.email inbox domain-preflight --backup <whole-backup>`. Keep the backup stationary and private.
-Use the executable for its schema versions. The command runs before server startup, reads only the
+Use a matching project schema and a legacy instance schema (7 or 8) known to the executable.
+Instance schema 9 and later are outside this diagnostic even if legacy tables remain. The command runs before server startup, reads only the
 given directory, and uses no API token, network, migration, or mapping table. It rejects live layouts,
 single-project snapshots, journal companions, WAL headers, released holds, schema differences,
 broken foreign keys and failures of whole-backup verification, including missing media and damaged

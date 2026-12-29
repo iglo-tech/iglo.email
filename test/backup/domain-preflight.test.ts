@@ -21,7 +21,7 @@ async function fixture() {
     out = join(base, "private-backup");
   const clock = new TestClock();
   const db = openDatabase(data, "instance.db");
-  runMigrations(db, data, clock, instanceMigrations);
+  runMigrations(db, data, clock, instanceMigrations.slice(0, 7));
   const registry = createRegistry(db, clock);
   for (const slug of ["main", "other"]) {
     registry.add({ slug, name: slug, hostname: slug + ".external.test", primary: slug === "main" });
@@ -246,7 +246,7 @@ const reject = (path: string) => {
   expect(result.code).toBe(1);
   expect(result.stdout).toBe("");
   expect(result.stderr).toBe(
-    "Domain preflight failed. Supply a complete, sealed whole backup at the current schema.\n",
+    "Domain preflight failed. Supply a complete, sealed whole backup with compatible inbox schemas.\n",
   );
 };
 
@@ -255,6 +255,15 @@ test("rejects live, partial, missing, WAL and incompatible inputs without change
   reject(data);
   reject(projectDirectory(out, "main"));
   reject(join(out, "private-path"));
+  for (const version of [6, 9, 7]) {
+    const instance = new Database(join(out, "instance.db"));
+    instance.run("PRAGMA user_version=" + version);
+    instance.close();
+    if (version !== 7) {
+      reject(out);
+    }
+  }
+  expect(run(out).code).toBe(0);
   const file = join(projectDirectory(out, "other"), PROJECT_DATABASE);
   writeFileSync(file + "-wal", "private");
   reject(out);
