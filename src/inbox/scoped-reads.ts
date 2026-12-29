@@ -136,9 +136,9 @@ export class ScopedInboxReads {
     private scope: InboxScope,
   ) {}
 
-  private read<T>(work: (snapshot: Snapshot) => T) {
-    const run = () => {
-      const revision = Bun.SHA256.hash(
+  revision(): string {
+    const current = () =>
+      Bun.SHA256.hash(
         JSON.stringify([
           this.scope.kind,
           this.scope.kind === "project" ? this.scope.id : null,
@@ -152,6 +152,11 @@ export class ScopedInboxReads {
         ]),
         "hex",
       );
+    return this.db.inTransaction ? current() : this.db.transaction(current)();
+  }
+  private read<T>(work: (snapshot: Snapshot) => T) {
+    const run = () => {
+      const revision = this.revision();
       return work({
         db: this.db,
         revision,

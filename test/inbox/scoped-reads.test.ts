@@ -148,6 +148,8 @@ test("only selected messages supply search hits, summaries, links, parts and sug
   expect(read.threads({ view: "starred" }).threads).toEqual([]);
   expect(read.threads({ ownerOnly: true }).threads).toEqual([]);
   expect(owner.threads({ domain: "alpha.test", q: "hidden" }).threads).toEqual([]);
+  expect(read.revision()).toBe(read.unread(0).revision);
+  expect(read.revision()).not.toBe(owner.revision());
   expect(read.unread().unread).toBe(0);
   expect(owner.unread().unread).toBe(1);
 });
