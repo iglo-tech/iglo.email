@@ -11,6 +11,7 @@ import { plain, normalize, untag, messageId, snippet, textOfClean, MAX_RAW } fro
 import type { ParsedMail, Part } from "@/inbox/mime";
 import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/threading";
 import { contacts, listThreads, pageSize } from "@/inbox/search";
+import { recordEvidence, replayEvidence } from "@/inbox/evidence";
 import { spam } from "@/inbox/deliver";
 import type { DeliveryMeta, Delivery } from "@/inbox/deliver";
 import type {
@@ -677,6 +678,27 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     } as const;
   }
   duplicate(meta: DeliveryMeta, hash: string): Delivery | null {
+    const replay = this.findReplay(meta, hash);
+    if (!replay) {
+      return null;
+    }
+    if (!meta.evidence) {
+      meta.beforeCommit?.();
+      return replay;
+    }
+    return writeTransaction(this.db, () => {
+      meta.beforeCommit?.();
+      return this.commitReplay(meta, hash);
+    });
+  }
+  private commitReplay(meta: DeliveryMeta, hash: string) {
+    const replay = this.findReplay(meta, hash);
+    if (replay && meta.evidence) {
+      replayEvidence(this.db, replay.message, meta.evidence, hash.slice("sha256:".length));
+    }
+    return replay;
+  }
+  private findReplay(meta: DeliveryMeta, hash: string): Delivery | null {
     const find = (key: string) =>
       this.one<MessageRow>(
         `SELECT ${fields} FROM inbox_messages WHERE id=(
@@ -751,6 +773,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     size: number,
   ) {
     return writeTransaction(this.db, () => {
+      if (meta.evidence) {
+        meta.beforeCommit?.();
+      }
       const row = required(this.row(uuid));
       const box = this.box(meta.mailbox);
       if (row.mailbox_id !== box.id || row.direction !== "inbound") {
@@ -767,6 +792,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       }
       const now = this.now();
       const original = must(files[0], "inbox source");
+      if (meta.evidence) {
+        replayEvidence(this.db, row.uuid, meta.evidence, sourceKey.slice("sha256:".length));
+      }
       const auth = meta.verdicts ?? {};
       const thread = this.threading.get(row.thread_id);
       const delivery = { message: row.uuid, thread: thread.uuid, duplicate: false, push: null };
@@ -878,7 +906,10 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     size: number,
   ): Delivery {
     return writeTransaction(this.db, () => {
-      const replay = this.duplicate(meta, hash);
+      if (meta.evidence) {
+        meta.beforeCommit?.();
+      }
+      const replay = this.commitReplay(meta, hash);
       if (replay) {
         return replay;
       }
@@ -916,6 +947,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         );
       const existing = find(identityKey) ?? (rejected && find(identity));
       if (existing) {
+        if (meta.evidence) {
+          replayEvidence(this.db, existing.uuid, meta.evidence, hash.slice("sha256:".length));
+        }
         this.remember(existing, sourceKey);
         return this.delivery(existing, meta, true);
       }
@@ -982,6 +1016,13 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         "inbox row",
       );
       this.remember(row, sourceKey);
+      if (meta.evidence) {
+        recordEvidence(this.db, row.uuid, meta.evidence);
+        this.db.run(
+          "UPDATE inbox_message_state SET folder=?,trashed_at=?,spam_trash=0,is_starred=? WHERE message_id=?",
+          [folder, folder === "trash" ? now.toISOString() : null, !!meta.starred, row.id],
+        );
+      }
       this.addParts(row.id, mail, files, auth.virus);
       if (folder !== "spam") {
         this.track(box.id, at, [mail.from, ...mail.to, ...mail.cc, ...mail.bcc, ...mail.replyTo]);

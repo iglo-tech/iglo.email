@@ -41,6 +41,7 @@ import {
 } from "@/admin/instance/projects";
 import type { InstanceProjects } from "@/admin/instance/projects";
 import type { InboxOverview } from "@/push/summary";
+import { domainSnapshot } from "@/projects/domains";
 import { RegistryError } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
@@ -914,6 +915,21 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       }
       await test(value, () => auth.authorize(context.request));
       return ok([]);
+    }),
+  );
+  router.route(
+    "GET",
+    "/api/instance/domain-mappings",
+    api((context) => ok(domainSnapshot(context.app.db))),
+  );
+  router.route(
+    "PUT",
+    "/api/instance/domain-mappings",
+    api(() => {
+      throw new HttpError(
+        409,
+        "Domain assignments are read-only until inbox migration is complete",
+      );
     }),
   );
   // The projects (B143a, D157): the lifecycle, serialized by the instance, with no restart.
