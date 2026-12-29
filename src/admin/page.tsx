@@ -13,6 +13,7 @@ import { restoreHold } from "@/settings/hold";
 import { assetVersion } from "@/server/asset-manifest";
 import type { Handler, RequestContext } from "@/server/context";
 import { HttpError } from "@/server/response";
+import { operatorPage, pageRedirect } from "@/server/operator";
 import type { Authentication } from "@/users/auth";
 import type { Identity } from "@/users/models";
 
@@ -181,13 +182,20 @@ export function createAdminPages(deps: {
         if (!(error instanceof HttpError)) {
           throw error;
         }
-        const next = new URLSearchParams({ next: context.url.pathname + context.url.search });
-        return new Response(null, {
-          status: 307,
-          headers: { Location: `/_/admin/login?${next}`, "Cache-Control": "no-store" },
-        });
+        const next = context.url.pathname + context.url.search;
+        const handoff = operatorPage(context.url.pathname)
+          ? auth.instanceHandoff(context.request, next)
+          : undefined;
+        return pageRedirect(handoff ?? `/_/admin/login?${new URLSearchParams({ next })}`, 307);
       }
       context.identity = identity;
+      // A paused form may belong to a different project user after a new login.
+      // This precondition can only refuse a page the normal session check already accepted.
+      const operator = String(identity.user.id);
+      const expected = context.request.headers.get("X-Iglo-Email-Page-User");
+      if (context.request.method === "HEAD" && expected !== null && expected !== operator) {
+        return new Response(null, { status: 412, headers: { "Cache-Control": "no-store" } });
+      }
       const i18n = context.app.i18n;
       try {
         if (permissions.length && !has(identity, permissions)) {
@@ -212,7 +220,7 @@ export function createAdminPages(deps: {
           assetVersion,
           i18n,
           ...(page.translationKeys ? { translationKeys: page.translationKeys } : {}),
-          config: { root_url: current.rootUrl, ...page.config },
+          config: { root_url: current.rootUrl, ...page.config, operator_id: operator },
           navigation: sidebar(page.pageId, i18n, can, context.app.clock.now(), {
             sources: current.sourcesEnabled === true,
             listRole: identity.user.list_role_id !== null,

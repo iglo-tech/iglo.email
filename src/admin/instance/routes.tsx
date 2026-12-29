@@ -11,6 +11,12 @@ import type { PageSite } from "@/public/layout";
 import { assetVersion } from "@/server/asset-manifest";
 import type { Handler, Middleware, RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
+import {
+  loginFormAction,
+  loginFormResponse,
+  pageRedirect,
+  registerOperatorPage,
+} from "@/server/operator";
 import { Router } from "@/server/router";
 import { strHasLen } from "@/server/validation";
 import { safeNext } from "@/users/handoff";
@@ -142,8 +148,9 @@ const htmlHeaders = { "Content-Type": "text/html; charset=UTF-8", "Cache-Control
 
 /** After a login: a safe local `next`, else the Projects page. */
 function loginNext(value: string | null): string {
-  const next = safeNext(value);
-  return next === "/_/admin" && value !== "/_/admin" ? PROJECTS_PATH : next;
+  const next = safeNext(value, PROJECTS_PATH);
+  const path = next.split(/[?#]/, 1)[0];
+  return path === LOGIN_PATH || path === `${LOGIN_PATH}/twofa` ? PROJECTS_PATH : next;
 }
 
 function plainNotFound(): Response {
@@ -307,7 +314,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       handler(context, auth.authorize(context.request));
 
   function loginPage(context: RequestContext, next: string, message = ""): Response {
-    const nonce = auth.nonce();
+    const nonce = auth.nonce(context.request);
     const i18n = context.app.i18n;
     const title = i18n.T("globals.buttons.login");
     const body = render(
@@ -320,9 +327,9 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
               IGLO_EMAIL_ADMIN_PASSWORD.
             </p>
           ) : null}
-          <form method="post" action={LOGIN_PATH} class="form">
+          <form method="post" action={loginFormAction(LOGIN_PATH, next)} class="form">
             <div>
-              <input type="hidden" name="nonce" value={nonce} />
+              <input type="hidden" name="nonce" value={nonce.value} />
               <input type="hidden" name="next" value={next} />
               <p>
                 <label for="username">{i18n.T("globals.fields.username")}</label>
@@ -347,13 +354,11 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         </section>
       </PublicShell>,
     );
-    return new Response(`<!DOCTYPE html>${body}`, {
-      headers: { ...htmlHeaders, "Set-Cookie": auth.nonceCookie(nonce) },
-    });
+    return loginFormResponse(body, nonce.cookies);
   }
 
   function twofaPage(context: RequestContext, token: string, next: string, message = "") {
-    const nonce = auth.nonce();
+    const nonce = auth.nonce(context.request);
     const i18n = context.app.i18n;
     const title = i18n.T("users.twoFA");
     const body = render(
@@ -361,10 +366,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         <section class="login">
           <h2>{title}</h2>
           <p>{i18n.T("users.totpCodeHelp")}</p>
-          <form method="post" action={`${LOGIN_PATH}/twofa`} class="form">
+          <form method="post" action={loginFormAction(`${LOGIN_PATH}/twofa`, next)} class="form">
             <input type="hidden" name="token" value={token} />
             <input type="hidden" name="next" value={next} />
-            <input type="hidden" name="nonce" value={nonce} />
+            <input type="hidden" name="nonce" value={nonce.value} />
             <div>
               <p>
                 <input
@@ -394,9 +399,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         </section>
       </PublicShell>,
     );
-    return new Response(`<!DOCTYPE html>${body}`, {
-      headers: { ...htmlHeaders, "Set-Cookie": auth.nonceCookie(nonce) },
-    });
+    return loginFormResponse(body, nonce.cookies);
   }
 
   const signedIn = (
@@ -412,8 +415,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     return new Response(null, { status: 302, headers });
   };
 
-  const getLogin: Handler = (context) =>
-    loginPage(context, loginNext(context.url.searchParams.get("next")));
+  const getLogin: Handler = (context) => {
+    const next = loginNext(context.url.searchParams.get("next"));
+    return auth.session(context.request) ? pageRedirect(next) : loginPage(context, next);
+  };
   const peer = (context: RequestContext) => deps.clientAddress?.(context) ?? context.peerAddress;
   const postLogin: Handler = async (context) => {
     auth.limit(peer(context));
@@ -453,12 +458,14 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     }
     return signedIn(context.request, result, next);
   };
+  const expiredChallenge = (request: Request, next: string) =>
+    pageRedirect(auth.session(request) ? next : `${LOGIN_PATH}?${new URLSearchParams({ next })}`);
   const getTwofa: Handler = (context) => {
     const token = context.url.searchParams.get("token") ?? "";
-    if (!auth.challengeExists(token)) {
-      return new Response(null, { status: 302, headers: { Location: LOGIN_PATH } });
-    }
-    return twofaPage(context, token, loginNext(context.url.searchParams.get("next")));
+    const next = loginNext(context.url.searchParams.get("next"));
+    return auth.challengeExists(token)
+      ? twofaPage(context, token, next)
+      : expiredChallenge(context.request, next);
   };
   const postTwofa: Handler = async (context) => {
     auth.limit(peer(context));
@@ -468,10 +475,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       throw new HttpError(403, "invalid nonce");
     }
     const token = fields.get("token") ?? "";
-    if (!auth.challengeExists(token)) {
-      return new Response(null, { status: 302, headers: { Location: LOGIN_PATH } });
-    }
     const next = loginNext(fields.get("next"));
+    if (!auth.challengeExists(token)) {
+      return expiredChallenge(context.request, next);
+    }
     const session = auth.verifyChallenge(token, (fields.get("totp_code") ?? "").trim());
     if (!session) {
       return twofaPage(context, token, next, context.app.i18n.T("globals.messages.invalidValue"));
@@ -511,7 +518,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
               type="button"
               class="outline small"
               data-testid="instance-logout"
-              x-on:click="logout"
+              x-on:click="onLogout('/_/admin/instance/login')"
             >
               {i18n.T("globals.buttons.logout")}
             </button>
@@ -779,21 +786,19 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     return new Response(html, { headers: htmlHeaders });
   });
 
-  router.route(
-    "GET",
-    "/_/admin/instance",
-    () => new Response(null, { status: 302, headers: { Location: PROJECTS_PATH } }),
+  registerOperatorPage(router, "/_/admin/instance", ({ url }) =>
+    pageRedirect(PROJECTS_PATH + url.search),
   );
-  router.route("GET", PROJECTS_PATH, projectsView);
-  router.route("GET", SENDING_PATH, sendingView);
-  router.route("GET", DELIVERABILITY_PATH, deliverabilityView);
-  router.route("GET", LOGS_PATH, logsView);
-  router.route("GET", LOGIN_PATH, getLogin);
+  registerOperatorPage(router, PROJECTS_PATH, projectsView);
+  registerOperatorPage(router, SENDING_PATH, sendingView);
+  registerOperatorPage(router, DELIVERABILITY_PATH, deliverabilityView);
+  registerOperatorPage(router, LOGS_PATH, logsView);
+  registerOperatorPage(router, LOGIN_PATH, getLogin);
   router.route("POST", LOGIN_PATH, postLogin);
-  router.route("GET", `${LOGIN_PATH}/twofa`, getTwofa);
+  registerOperatorPage(router, `${LOGIN_PATH}/twofa`, getTwofa);
   router.route("POST", `${LOGIN_PATH}/twofa`, postTwofa);
-  router.route("GET", ACCOUNT_PATH, account);
-  router.route("GET", SETTINGS_PATH, settingsView);
+  registerOperatorPage(router, ACCOUNT_PATH, account);
+  registerOperatorPage(router, SETTINGS_PATH, settingsView);
   router.route("GET", "/_/admin/instance/open/:slug", open);
 
   router.route(
@@ -803,7 +808,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       const device = text(await jsonObject(context.request), "push_subscription");
       auth.endSession(session.id, device);
       const response = ok(true);
-      for (const value of [...auth.clearCookies(), ...deps.adminCookies(context.request, false)]) {
+      for (const value of [
+        ...auth.clearCookies(context.request),
+        ...deps.adminCookies(context.request, false),
+      ]) {
         response.headers.append("Set-Cookie", value);
       }
       return response;

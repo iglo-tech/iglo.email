@@ -119,6 +119,9 @@ test("a settings reader sees no retry queue link and is refused the page", async
     const refused = await page.goto("/_/admin/settings/source-retries");
     expect(refused?.status()).toBe(403);
   } finally {
+    // The error page has no user menu. End the reader's session before switching accounts.
+    await page.goto("/_/admin");
+    await logout(page);
     await signIn(page);
     await sources(page, false);
   }

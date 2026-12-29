@@ -32,6 +32,7 @@ import type { LocalCopy, MissingFile } from "@/web/inbox/state/draft-copies";
 import { openNews } from "@/web/inbox/state/draft-news";
 import type { DraftNews } from "@/web/inbox/state/draft-news";
 import type { Submitted } from "@/web/inbox/state/outcome";
+import { useUI } from "@/web/inbox/state/ui";
 
 const LOCAL_MS = 250;
 const SAVE_MS = 1200;
@@ -1699,7 +1700,11 @@ export function hasUnsavedWork(): boolean {
   for (const session of open) {
     session.keepLocally();
   }
-  return hasUnkeptCopies() || open.some((session) => session.isUploading());
+  return (
+    useUI.getState().mailboxEdit !== null ||
+    hasUnkeptCopies() ||
+    open.some((session) => session.isUploading())
+  );
 }
 
 /** Starts a draft on this device. The server hears of it once something is typed or attached. */

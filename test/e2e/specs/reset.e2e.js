@@ -33,7 +33,10 @@ test("the mailed link sets a new password and logs in, once", async ({ page }) =
   const [mail] = await mailFor(user.email);
   expect(mail.subject).toBe("Reset your password");
   const target = link(mail);
-  await page.goto(target.pathname + target.search);
+  // A real reset link still works when another account already has a session here.
+  await login(page);
+  await page.goto(target.pathname + "/" + target.search);
+  await expect(page).toHaveURL(target.href);
 
   await page.getByLabel("New password").fill("e2e-new-password");
   await page.getByLabel("Repeat password").fill("e2e-other-password");

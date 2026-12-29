@@ -4,19 +4,17 @@
 // Adapted from hieunc229/mailflare public/sw.js (Copyright (C) the Mailflare authors, GNU AGPL v3).
 // Modified for iglo.email.
 import type { Envelope, PushPayload, PushSubscriptionInput, PushKey } from "@/inbox/types";
-import { appPath } from "@/web/inbox/lib/app-path";
+import { appPath, INBOX_PATH, isInboxPath } from "@/web/inbox/lib/app-path";
 import { deviceLabel } from "@/web/inbox/lib/device";
 
 declare const self: ServiceWorkerGlobalScope;
 declare const ICON_URL: string;
 declare const BADGE_URL: string;
 
-const START = "/_/inbox/";
-
 const offlinePage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Offline</title><style>:root{color-scheme:light dark}body{margin:0;min-height:100dvh;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;box-sizing:border-box;text-align:center;font:16px/1.5 system-ui,sans-serif;background:Canvas;color:CanvasText}h1{font-size:18px;margin:0}p{margin:0;max-width:320px;opacity:.7}a{margin-top:8px;padding:11px 20px;border-radius:8px;background:#1f5eff;color:#fff;text-decoration:none}</style></head><body><h1>You're offline</h1><p>Your mail will be here when you're connected again. Unsent drafts are safe on this device.</p><a href="">Try again</a></body></html>`;
 
 /** A notification never leads outside the app. */
-const target = (value: unknown): string => appPath(value, self.location.origin) ?? START;
+const target = (value: unknown): string => appPath(value, self.location.origin) ?? INBOX_PATH;
 
 function payload(data: PushMessageData | null): Partial<PushPayload> {
   try {
@@ -36,7 +34,7 @@ async function setBadge(count: unknown): Promise<void> {
 
 const appWindows = async () =>
   (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((client) =>
-    new URL(client.url).pathname.startsWith(START),
+    isInboxPath(new URL(client.url).pathname),
   );
 
 async function notify(event: PushEvent): Promise<void> {
@@ -144,21 +142,24 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data: unknown = event.notification.data;
   event.waitUntil(
-    open(target(typeof data === "object" && data !== null && "url" in data ? data.url : START)),
+    open(
+      target(typeof data === "object" && data !== null && "url" in data ? data.url : INBOX_PATH),
+    ),
   );
 });
 self.addEventListener("pushsubscriptionchange", (event) => {
   event.waitUntil(resubscribe(event));
 });
 self.addEventListener("fetch", (event) => {
-  if (event.request.mode !== "navigate") {
+  if (event.request.mode !== "navigate" || !isInboxPath(new URL(event.request.url).pathname)) {
     return;
   }
   event.respondWith(
-    fetch(event.request).catch(
+    fetch(event.request, { cache: "no-store" }).catch(
       () =>
         new Response(offlinePage, {
           headers: {
+            "Cache-Control": "no-store",
             "Content-Type": "text/html; charset=utf-8",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
           },

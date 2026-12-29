@@ -120,7 +120,7 @@ function HeldMail(props: { inbox: InboxOverview }) {
             )}{" "}
           </span>
         ) : null}
-        <a href="/_/inbox/">Open the inbox</a>
+        <a href="/_/inbox">Open the inbox</a>
       </p>
     </div>
   );
@@ -198,7 +198,7 @@ export function ProjectsBody(props: {
                             {" · "}
                             {typeof unread.get(project.slug) === "number" ? (
                               <a
-                                href={`/_/inbox/${encodeURIComponent(project.slug)}/`}
+                                href={`/_/inbox/${encodeURIComponent(project.slug)}`}
                                 aria-label={`Unread mail in ${project.name}: ${unread.get(project.slug)}`}
                               >
                                 {String(unread.get(project.slug))} unread

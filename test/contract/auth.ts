@@ -236,6 +236,18 @@ export async function runAuthContract(target: AuthTarget): Promise<void> {
     );
     const profile = await request(target, "/api/profile", { cookie: admin.session });
     check((await user(profile)).username === target.admin.user, "login-profile");
+    if (target.mode !== "reference") {
+      const next = "/_/admin/lists/?page=2&source=bookmark";
+      const bookmark = await request(target, "/_/admin/login?" + new URLSearchParams({ next }), {
+        cookie: admin.session,
+      });
+      check(
+        bookmark.status === 302 &&
+          bookmark.headers.get("location") === "/_/admin/lists?page=2&source=bookmark" &&
+          !bookmark.headers.has("set-cookie"),
+        "login-active-session-ui-bookmark",
+      );
+    }
     const escaped = await form(
       target,
       target.admin.user,

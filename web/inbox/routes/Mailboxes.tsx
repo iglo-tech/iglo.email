@@ -1,7 +1,7 @@
 import { Banner, Button, Input, Select, Switch, useKumoToastManager } from "@cloudflare/kumo";
 import { ArrowLeftIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import type { Alias, Mailbox, MailboxInput } from "@/inbox/types";
@@ -16,6 +16,8 @@ import { cleanHtml, textOf } from "@/web/inbox/lib/html";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { keys, useProjects } from "@/web/inbox/lib/queries";
 import type { ProjectMailboxes } from "@/web/inbox/lib/queries";
+import { useUI } from "@/web/inbox/state/ui";
+import type { MailboxEdit } from "@/web/inbox/state/ui";
 
 function MailboxCard({
   project,
@@ -177,13 +179,33 @@ function MailboxForm({
 }) {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
-  const [slug, setSlug] = useState(project.slug);
-  const [address, setAddress] = useState(mailbox?.address ?? suggested);
-  const [name, setName] = useState(mailbox?.display_name ?? "");
-  const [aliases, setAliases] = useState<ReadonlyArray<Alias>>(mailbox?.aliases ?? []);
-  const [isDefault, setDefault] = useState(mailbox?.is_default ?? false);
-  const [catchAll, setCatchAll] = useState(Boolean(mailbox?.catch_all_domain));
-  const [signature, setSignature] = useState(mailbox?.signature_html ?? "");
+  const [initial] = useState<MailboxEdit>(() => ({
+    target: `${project.slug}/${mailbox?.uuid ?? ""}`,
+    slug: project.slug,
+    address: mailbox?.address ?? suggested,
+    name: mailbox?.display_name ?? "",
+    aliases: mailbox?.aliases ?? [],
+    isDefault: mailbox?.is_default ?? false,
+    catchAll: Boolean(mailbox?.catch_all_domain),
+    signature: mailbox?.signature_html ?? "",
+  }));
+  const pending = useUI((state) => state.mailboxEdit);
+  const fields = pending?.target === initial.target ? pending : initial;
+  const { slug, address, name, aliases, isDefault, catchAll, signature } = fields;
+  const change = (patch: Partial<MailboxEdit>) => {
+    const ui = useUI.getState();
+    const current = ui.mailboxEdit?.target === initial.target ? ui.mailboxEdit : initial;
+    ui.setMailboxEdit({ ...current, ...patch });
+  };
+  useEffect(
+    () => () => {
+      const ui = useUI.getState();
+      if (!ui.isSignedOut && ui.mailboxEdit?.target === initial.target) {
+        ui.setMailboxEdit(null);
+      }
+    },
+    [initial],
+  );
   const [isBusy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const domain = mailbox?.catch_all_domain ?? domainOf(address.trim());
@@ -247,7 +269,7 @@ function MailboxForm({
                 label="Project"
                 className="w-full max-md:h-11"
                 value={slug}
-                onValueChange={(value: string | null) => value && setSlug(value)}
+                onValueChange={(value: string | null) => value && change({ slug: value })}
                 items={Object.fromEntries(projects.map((item) => [item.slug, item.name]))}
               />
             )}
@@ -258,7 +280,7 @@ function MailboxForm({
               placeholder="hello@example.com"
               className="w-full max-md:h-11"
               value={address}
-              onChange={(event) => setAddress(event.target.value)}
+              onChange={(event) => change({ address: event.target.value })}
             />
           </div>
         )}
@@ -268,9 +290,9 @@ function MailboxForm({
           autoComplete="name"
           className="w-full max-md:h-11"
           value={name}
-          onChange={(event) => setName(event.target.value)}
+          onChange={(event) => change({ name: event.target.value })}
         />
-        <AliasFields aliases={aliases} onChange={setAliases} />
+        <AliasFields aliases={aliases} onChange={(value) => change({ aliases: value })} />
         <div className="space-y-4">
           <Switch
             label={
@@ -279,13 +301,13 @@ function MailboxForm({
                 : "Also take mail to every other address at this domain"
             }
             checked={catchAll}
-            onCheckedChange={setCatchAll}
+            onCheckedChange={(value) => change({ catchAll: value })}
           />
           <Switch
             label="Write new messages from this mailbox by default"
             checked={isDefault}
             disabled={mailbox?.is_default}
-            onCheckedChange={setDefault}
+            onCheckedChange={(value) => change({ isDefault: value })}
           />
         </div>
         <div>
@@ -294,7 +316,7 @@ function MailboxForm({
             html={signature}
             label="Signature"
             placeholder="Added below every message you write"
-            onChange={setSignature}
+            onChange={(value) => change({ signature: value })}
           />
         </div>
         {problem && (

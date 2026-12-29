@@ -6,6 +6,7 @@ import type { PageSite } from "@/public/layout";
 import { assetVersion } from "@/server/asset-manifest";
 import type { Handler, RequestContext } from "@/server/context";
 import { HttpError } from "@/server/response";
+import { loginFormAction, loginFormResponse, operatorPage, pageRedirect } from "@/server/operator";
 import { strHasLen } from "@/server/validation";
 import type { Authentication } from "@/users/auth";
 import { readBody } from "@/users/input";
@@ -44,12 +45,29 @@ function sanitizeNext(value: string): string {
     const path = posix.normalize(decoded).replace(/\/+$/, "") || "/";
     // Clean the decoded path as upstream does, then preserve path delimiters
     // while escaping segment contents for a single, safe Location interpretation.
-    return path.startsWith("/") && !path.startsWith("//")
-      ? path.split("/").map(encodeURIComponent).join("/")
-      : "/";
+    if (!path.startsWith("/") || path.startsWith("//")) {
+      return "/";
+    }
+    if (path === "/_/admin/login" || path === "/_/admin/login/twofa") {
+      return "/_/admin";
+    }
+    const encoded = path.split("/").map(encodeURIComponent).join("/");
+    // Keep filters, tabs and nested handoff targets on UI links. Other destinations
+    // retain listmonk's path-only contract.
+    return operatorPage(encoded) ? encoded + url.search + url.hash : encoded;
   } catch {
     return "/";
   }
+}
+
+function loginNext(value: string | null): string {
+  const next = sanitizeNext(value ?? "");
+  return next === "/" ? "/_/admin" : next;
+}
+
+function expiredChallenge(next: string): Response {
+  const path = next.split(/[?#]/, 1)[0] ?? "";
+  return pageRedirect(operatorPage(path) ? next : "/_/admin");
 }
 
 function page(
@@ -59,7 +77,7 @@ function page(
   next: string,
   message = "",
 ): Response {
-  const nonce = auth.nonce();
+  const nonce = auth.nonce(context.request);
   const i18n = context.app.i18n;
   const title = i18n.T("globals.buttons.login");
   const body = render(
@@ -68,9 +86,9 @@ function page(
         <h2>{title}</h2>
         {/* D26 installs no first-account form; a fresh install says how to provision instead. */}
         {auth.provisioned() ? null : <p>{i18n.T("users.firstTimeProvision")}</p>}
-        <form method="post" action="/_/admin/login" class="form">
+        <form method="post" action={loginFormAction("/_/admin/login", next)} class="form">
           <div>
-            <input type="hidden" name="nonce" value={nonce} />
+            <input type="hidden" name="nonce" value={nonce.value} />
             <input type="hidden" name="next" value={next === "/" ? "/_/admin" : next} />
             <p>
               <label for="username">{i18n.T("globals.fields.username")}</label>
@@ -98,20 +116,19 @@ function page(
       </section>
     </PublicShell>,
   );
-  return new Response(`<!DOCTYPE html>${body}`, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/html; charset=UTF-8",
-      "Set-Cookie": auth.nonceCookie(nonce),
-      "Cache-Control": "no-store",
-    },
-  });
+  return loginFormResponse(body, nonce.cookies);
 }
 
 /** The sign-in and two-factor pages: the site's branding, read for each request (B121). */
 export function createLoginHandlers(auth: Authentication, site: () => PageSite) {
-  const getLogin: Handler = (context) =>
-    page(context, auth, site(), sanitizeNext(context.url.searchParams.get("next") ?? ""));
+  const getLogin: Handler = (context) => {
+    const target = loginNext(context.url.searchParams.get("next"));
+    if (!context.request.headers.has("authorization") && auth.session(context.request)) {
+      return pageRedirect(target);
+    }
+    const handoff = auth.instanceHandoff(context.request, target);
+    return handoff ? pageRedirect(handoff) : page(context, auth, site(), target);
+  };
   const postLogin: Handler = async (context) => {
     auth.limit(auth.clientAddress(context));
     auth.checkOrigin(context.request);
@@ -166,7 +183,7 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
     return new Response(null, { status: 302, headers });
   };
   function twofaPage(context: RequestContext, token: string, next: string, message = ""): Response {
-    const nonce = auth.nonce();
+    const nonce = auth.nonce(context.request);
     const i18n = context.app.i18n;
     const title = i18n.T("users.twoFA");
     const body = render(
@@ -174,10 +191,10 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
         <section class="login">
           <h2>{title}</h2>
           <p>{i18n.T("users.totpCodeHelp")}</p>
-          <form method="post" action="/_/admin/login/twofa" class="form">
+          <form method="post" action={loginFormAction("/_/admin/login/twofa", next)} class="form">
             <input type="hidden" name="token" value={token} />
             <input type="hidden" name="next" value={next} />
-            <input type="hidden" name="nonce" value={nonce} />
+            <input type="hidden" name="nonce" value={nonce.value} />
             <div>
               <p>
                 <input
@@ -207,21 +224,12 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
         </section>
       </PublicShell>,
     );
-    return new Response(`<!DOCTYPE html>${body}`, {
-      headers: {
-        "Content-Type": "text/html; charset=UTF-8",
-        "Set-Cookie": auth.nonceCookie(nonce),
-        "Cache-Control": "no-store",
-      },
-    });
+    return loginFormResponse(body, nonce.cookies);
   }
   const getTwofa: Handler = (context) => {
     const token = context.url.searchParams.get("token") ?? "";
-    if (!auth.challengeExists(token)) {
-      return Response.redirect(new URL("/_/admin", context.request.url), 302);
-    }
-    const next = sanitizeNext(context.url.searchParams.get("next") ?? "");
-    return twofaPage(context, token, next === "/" ? "/_/admin" : next);
+    const next = loginNext(context.url.searchParams.get("next"));
+    return auth.challengeExists(token) ? twofaPage(context, token, next) : expiredChallenge(next);
   };
   const postTwofa: Handler = async (context) => {
     auth.limit(auth.clientAddress(context));
@@ -237,11 +245,10 @@ export function createLoginHandlers(auth: Authentication, site: () => PageSite) 
       throw new HttpError(403, "invalid nonce");
     }
     const token = fields.get("token") ?? "";
+    const next = loginNext(fields.get("next"));
     if (!auth.challengeExists(token)) {
-      return Response.redirect(new URL("/_/admin", context.request.url), 302);
+      return expiredChallenge(next);
     }
-    const nextValue = sanitizeNext(fields.get("next") ?? "");
-    const next = nextValue === "/" ? "/_/admin" : nextValue;
     const session = auth.verifyChallenge(token, (fields.get("totp_code") ?? "").trim());
     if (!session) {
       return twofaPage(context, token, next, context.app.i18n.T("globals.messages.invalidValue"));

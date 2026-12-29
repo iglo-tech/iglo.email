@@ -1,7 +1,7 @@
 // The instance Account page (B140, D153). Native: listmonk has no instance. It talks to
 // /api/instance/** with the instance session's own CSRF cookie, `instance_csrf`, never the project's.
 import Alpine from '@alpinejs/csp';
-import { i18n, pushDevice } from '@/assets/admin/js/main.js';
+import { checkSession, i18n } from '@/assets/admin/js/main.js';
 import * as u from '@/assets/admin/js/utils.js';
 
 function instanceCsrf() {
@@ -21,7 +21,7 @@ async function call(uri, method, data) {
   });
   const out = await resp.json().catch(() => ({}));
   if (resp.status === 401) {
-    window.location.href = '/_/admin/instance/login';
+    void checkSession();
     throw new Error(out.message || resp.statusText);
   }
   if (!resp.ok) {
@@ -70,11 +70,6 @@ function instanceAccount() {
     async disableTotp() {
       await call('/account/twofa', 'DELETE', { password: this.disablePassword });
       u.reload({ message: i18n.t('globals.messages.done') });
-    },
-
-    async logout() {
-      await call('/logout', 'POST', { push_subscription: pushDevice() });
-      window.location.href = '/_/admin/instance/login';
     },
   };
 }

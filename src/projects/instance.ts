@@ -54,6 +54,7 @@ import { createSnsClient } from "@/bounces/ses";
 import type { SnsFetch } from "@/bounces/ses";
 import type { PageSite } from "@/public/layout";
 import { Router } from "@/server/router";
+import { operatorPage, operatorRedirect, pageRedirect } from "@/server/operator";
 import { ingestionHeader } from "@/server/server";
 import type { IngestionHealth } from "@/server/server";
 import { errorResponse, HttpError, ok } from "@/server/response";
@@ -377,6 +378,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     );
   const wire = async (record: ProjectRecord) => {
     const admin = must(sync, "admin sync");
+    const onInstance = (request: Request) => {
+      const host = requestHostname(request.headers.get("host"));
+      return record.primary && (host === instanceHost || !hosts.has(host));
+    };
     const project = await createProject(
       {
         clock,
@@ -384,12 +389,12 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         settings: must(settings, "instance settings").reader,
         dispatcher: must(dispatcher, "dispatcher"),
         instanceRootUrl: config.rootUrl,
-        instanceCookies: (request, login) => {
-          const host = requestHostname(request.headers.get("host"));
-          return record.primary && (host === instanceHost || !hosts.has(host))
-            ? instanceAuth.projectCookies(request, login)
-            : [];
-        },
+        instanceCookies: (request, login) =>
+          onInstance(request) ? instanceAuth.projectCookies(request, login) : [],
+        instanceHandoff: (request, next) =>
+          onInstance(request) && instanceAuth.session(request)
+            ? `/_/admin/instance/open/${record.slug}?${new URLSearchParams({ next })}`
+            : undefined,
         inbox: {
           auth: () => instanceAuth,
           heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
@@ -982,7 +987,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     dispatch(request: Request, peerAddress: string): Promise<Response> {
       const hostname = requestHostname(request.headers.get("host"));
       const claimed = hosts.get(hostname);
-      const { pathname } = new URL(request.url);
+      const url = new URL(request.url);
+      const { pathname } = url;
       if (needsInbox(pathname) && !inboxOn(instanceSettings)) {
         const response = errorResponse(inboxOff(), request.method);
         response.headers.set("X-Content-Type-Options", "nosniff");
@@ -993,6 +999,26 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const instanceOrigin = !claimed || hostname === instanceHost;
       if (pathname === "/_/inbox" || pathname.startsWith("/_/inbox/")) {
         return Promise.resolve(inboxApp(request, instanceOrigin ? null : claimed.record.slug));
+      }
+      // An extra hostname still serves public links. Open forms only where their Origin is
+      // accepted. Never redirect a credential, a handoff or a write across origins.
+      if (
+        claimed &&
+        hostname !== claimed.record.hostname &&
+        (request.method === "GET" || request.method === "HEAD") &&
+        !request.headers.has("authorization") &&
+        !url.searchParams.has("token")
+      ) {
+        const path = operatorPage(pathname);
+        if (path && path !== "/_/admin/handoff" && !path.startsWith("/_/admin/instance/open/")) {
+          const base = options(claimed.record).rootUrl.replace(/\/+$/, "");
+          // An explicit empty fragment prevents inheriting one from the other origin.
+          return Promise.resolve(pageRedirect(base + path + url.search + "#"));
+        }
+      }
+      const redirect = operatorRedirect(request.method, url);
+      if (redirect) {
+        return Promise.resolve(redirect);
       }
       if (instanceOrigin) {
         const projectPath = /^\/api\/instance\/inbox\/projects\/([^/]+)\//.exec(pathname);
@@ -1178,7 +1204,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
 
   /** Without a primary project: health, a way to the instance pages, and a 404 that names nothing. */
   function answerWithoutPrimary(request: Request): Response {
-    const { pathname } = new URL(request.url);
+    const { pathname, search } = new URL(request.url);
     if (pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
       const response =
         down.size === 0
@@ -1194,10 +1220,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     ) {
       const target = new URL(config.rootUrl);
       target.pathname = `${target.pathname.replace(/\/$/, "")}/_/admin/instance/projects`;
-      return new Response(null, {
-        status: 302,
-        headers: { Location: target.href },
-      });
+      if (pathname === "/_/admin") {
+        target.search = search;
+      }
+      return pageRedirect(target.href);
     }
     return notFound();
   }

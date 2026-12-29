@@ -22,11 +22,12 @@ test("enrols, is challenged at login, and disables", async ({ page }) => {
   await expect(page.getByTestId("twofa-enabled")).toBeVisible();
   await logout(page);
 
-  await page.goto("/_/admin/login");
+  await page.goto("/_/admin/lists/?q=test%2Fname&x=two");
   await page.getByLabel("Username").fill(user.username);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Login" }).click();
   await page.waitForURL("**/_/admin/login/twofa?**");
+  await expect(page.locator("input[name=next]")).toHaveValue("/_/admin/lists?q=test%2Fname&x=two");
 
   await page.locator("#totp_code").fill("000000");
   await page.getByRole("button", { name: "Continue" }).click();
@@ -34,7 +35,7 @@ test("enrols, is challenged at login, and disables", async ({ page }) => {
 
   await page.locator("#totp_code").fill(totp(secret));
   await page.getByRole("button", { name: "Continue" }).click();
-  await page.waitForURL("**/_/admin");
+  await expect(page).toHaveURL("/_/admin/lists?q=test%2Fname&x=two");
   await expect(page.locator(".user-label")).toHaveText(user.username);
 
   await page.goto("/_/admin/user/profile");

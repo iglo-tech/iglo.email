@@ -1551,7 +1551,7 @@ const editor = (key: string, lang: string, legend: string, keywords: string) => 
     <code-editor
       lang={lang}
       x-init={`setValue($el, form['appearance.${key}'])`}
-      x-on:input={`form['appearance.${key}'] = $event.target.value`}
+      x-on:input={`form['appearance.${key}'] = $el.value`}
     ></code-editor>
   </fieldset>
 );
