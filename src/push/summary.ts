@@ -84,16 +84,22 @@ export function createOwnerOverview(
 ) {
   const owner = new ScopedInboxReads(db, { kind: "owner" });
   const read = db.transaction(() => {
-    const { unread, revision } = owner.unread(0);
+    const { unread, revision, version } = owner.unread(0);
     const ids = new Map(domainSnapshot(db).projects.map(({ slug, id }) => [slug, id]));
     return {
       unread,
       revision,
-      version: revision,
+      version,
       projects: projects().map(({ slug, name }) => {
         const id = must(ids.get(slug), "active project identity");
         const scoped = new ScopedInboxReads(db, { kind: "project", id }).unread(0);
-        return { slug, name, unread: scoped.unread, version: scoped.revision };
+        return {
+          slug,
+          name,
+          unread: scoped.unread,
+          revision: scoped.revision,
+          version: scoped.version,
+        };
       }),
       threads: [],
       ...counts(),

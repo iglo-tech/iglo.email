@@ -78,7 +78,7 @@ export function createPushLoop(options: {
   const { db, clock, logger, store, client, announces } = options;
   const owner = options.owner && new ScopedInboxReads(db, { kind: "owner" });
   const held = () => sendingHeld(db) || !!options.owner?.held();
-  let badge: { revision: string; unread: number } | undefined;
+  let badge: { version: string; unread: number } | undefined;
   // Kept by the device's uuid: a row id can come back after a removal.
   const active = new Map<string, number>();
   const running = new Set<Promise<void>>();
@@ -143,7 +143,7 @@ export function createPushLoop(options: {
     }
     let notification = payload;
     if (owner) {
-      if (!badge || badge.revision !== owner.revision()) {
+      if (!badge || badge.version !== owner.version()) {
         badge = owner.unread(0);
       }
       notification = { ...payload, url: ownerLink(payload.url), badge: badge.unread };
