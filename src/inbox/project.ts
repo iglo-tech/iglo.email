@@ -16,14 +16,19 @@ import { domainRevision, domainSnapshot, resolveDomain } from "@/projects/domain
 import { HttpError } from "@/server/response";
 import type { RequestContext } from "@/server/context";
 import type { InstanceAuth } from "@/users/instance-auth";
-import { sendingHeld } from "@/settings/hold";
+import { holdRecord, sendingHeld } from "@/settings/hold";
 import { inboxOff, inboxOn } from "@/inbox/switch";
 import type { InboxScope } from "@/inbox/scope";
 import { ScopedInboxReads } from "@/inbox/scoped-reads";
 import { scopedReadRoutes } from "@/inbox/scoped-api";
 import { createRenderer } from "@/inbox/renderer";
 import type { ImportDownloads } from "@/inbox/imap-import";
-import { InboxStore } from "@/inbox/store";
+import {
+  InboxStore,
+  instanceMailGeneration,
+  checkInstanceInbox,
+  hasInboxData,
+} from "@/inbox/store";
 import { createInboxPurge } from "@/inbox/purge";
 import type { ParserSlot } from "@/inbox/deliver";
 import { createDelivery } from "@/inbox/deliver";
@@ -41,6 +46,9 @@ async function createProjectInbox(
   },
 ) {
   const { app, instance } = options;
+  if (!app.db.query("SELECT 1 FROM inbox_state WHERE id=1").get()) {
+    throw new Error("Missing legacy Inbox state");
+  }
   const store = new InboxStore(
     app.db,
     app.bootstrap.dataDir,
@@ -91,19 +99,42 @@ export type RoutedInbox = Pick<
   name: string;
 };
 
-function generation(db: Database) {
-  return db
-    .query<{ generation: string }, []>("SELECT generation FROM inbox_generation WHERE id=1")
-    .get()?.generation;
-}
-
-// The running binary has legacy consumers. Decide before opening even the first project.
-export function legacyInboxFactory(db: Database, root: string) {
+function refuseInboxFiles(root: string) {
   const dir = join(root, "inbox");
   const files = lstatSync(dir, { throwIfNoEntry: false });
+  if (files && (!files.isDirectory() || readdirSync(dir).length)) {
+    throw new Error("Mixed instance and project Inbox files");
+  }
+}
+export function checkProjectInbox(db: Database, root: string) {
+  refuseInboxFiles(root);
+  if (hasInboxData(db)) {
+    throw new Error("Mixed instance and project Inbox data");
+  }
+}
+
+export function verifiedInboxGeneration(db: Database) {
+  const marker = instanceMailGeneration(db);
+  if (marker === null) {
+    return null;
+  }
+  const hold = holdRecord(db);
   if (
-    generation(db) !== undefined ||
-    (files && (!files.isDirectory() || readdirSync(dir).length)) ||
+    !hold ||
+    hold.since === "unknown" ||
+    !db.query("SELECT 1 FROM inbox_access_revision WHERE id=1").get() ||
+    db.query("PRAGMA foreign_key_check").get()
+  ) {
+    throw new Error("Unverified instance Inbox generation");
+  }
+  checkInstanceInbox(db);
+  return marker;
+}
+
+export function legacyInboxFactory(db: Database, root: string) {
+  refuseInboxFiles(root);
+  if (
+    instanceMailGeneration(db) !== null ||
     !db
       .query(`SELECT 1 FROM inbox_state WHERE id=1 AND version=0 AND sends_mail=0 AND draft_revision=0
         AND NOT EXISTS (SELECT 1 FROM inbox_mailboxes)
@@ -150,7 +181,8 @@ interface InstanceOptions {
 export async function createInstanceInbox(options: InstanceOptions) {
   const { app, settings, auth, budgets, project, verifiedGeneration } = options;
   const { db, clock } = app;
-  const verified = () => !!verifiedGeneration.trim() && generation(db) === verifiedGeneration;
+  const verified = () =>
+    !!verifiedGeneration.trim() && instanceMailGeneration(db) === verifiedGeneration;
   if (!verified()) {
     throw new Error("Unverified Inbox generation");
   }

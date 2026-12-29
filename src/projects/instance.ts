@@ -28,7 +28,14 @@ import { createInboxApp } from "@/inbox/app";
 import { instanceMailGeneration, checkInstanceInbox } from "@/inbox/store";
 import { domainSnapshot } from "@/projects/domains";
 import { sendingHeld } from "@/settings/hold";
-import { createInstanceInbox, legacyInboxFactory } from "@/inbox/project";
+import { createDomainManagement } from "@/inbox/domain-management";
+import { createInstanceFeedback } from "@/inbox/ses";
+import {
+  createInstanceInbox,
+  checkProjectInbox,
+  verifiedInboxGeneration,
+  legacyInboxFactory,
+} from "@/inbox/project";
 import type { RoutedInbox } from "@/inbox/project";
 import { createProject } from "@/projects/compose";
 import { createDispatcher } from "@/messaging/dispatcher";
@@ -277,7 +284,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     );
   }
   const db = openInstanceDatabase(root, clock);
-  let openInbox: ReturnType<typeof legacyInboxFactory> | undefined;
+  let openInbox: ReturnType<typeof legacyInboxFactory> | null = null;
+  let generation: string | null = null;
+  let mail: Awaited<ReturnType<typeof createInstanceMail>> | undefined;
+  let domains: ReturnType<typeof createDomainManagement> | undefined;
+  const identities = new Map<string, string>();
   let registry: Registry | undefined;
   let budgets: InstanceBudgets | undefined;
   let account: AdminAccountStore | undefined;
@@ -371,30 +382,33 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   let intake: ReturnType<typeof createIntake> | undefined;
   let push: ReturnType<typeof createPush> | undefined;
   const inboxes = (): Array<RoutedInbox> =>
-    entries.map((entry) => {
-      const { mailboxFor, mailboxLookup, unread, deliver, copyState } = entry.project.inbox;
-      return {
-        slug: entry.record.slug,
-        name: entry.record.name,
-        mailboxFor,
-        mailboxLookup,
-        copyState,
-        routingHistory: entry.project.inbox.routingHistory,
-        unread,
-        deliver: (raw, meta) =>
-          counted(entry, () => {
-            refuseWhileHeld(entry.project.db);
-            return deliver(raw, meta);
-          }),
-      };
-    });
+    generation
+      ? []
+      : entries.map((entry) => {
+          const legacy = must(entry.project.inbox, "legacy inbox");
+          const { mailboxFor, mailboxLookup, unread, deliver, copyState } = legacy;
+          return {
+            slug: entry.record.slug,
+            name: entry.record.name,
+            mailboxFor,
+            mailboxLookup,
+            copyState,
+            routingHistory: legacy.routingHistory,
+            unread,
+            deliver: (raw, meta) =>
+              counted(entry, () => {
+                refuseWhileHeld(entry.project.db);
+                return deliver(raw, meta);
+              }),
+          };
+        });
   const heldElsewhere = (slug: string, value: string, domain: boolean) =>
     entries.some(
       (e) =>
         e.record.slug !== slug &&
         (domain
-          ? e.project.inbox.hasDomain(value)
-          : e.project.inbox.mailboxFor(value)?.catchAll === false),
+          ? e.project.inbox?.hasDomain(value)
+          : e.project.inbox?.mailboxFor(value)?.catchAll === false),
     );
   const wire = async (record: ProjectRecord) => {
     const admin = must(sync, "admin sync");
@@ -415,7 +429,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           onInstance(request) && instanceAuth.session(request)
             ? `/_/admin/instance/open/${record.slug}?${new URLSearchParams({ next })}`
             : undefined,
-        openInbox: must(openInbox, "Inbox generation"),
+        openInbox,
         inbox: {
           auth: () => instanceAuth,
           heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
@@ -444,6 +458,17 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     );
     // A restored instance.db holds every project's sending until it is released (D158).
     holdForInstance(project.db, db);
+    if (generation) {
+      try {
+        checkProjectInbox(project.db, projectDirectory(root, record.slug));
+        if (mail) {
+          project.mountInbox(mail.inbox);
+        }
+      } catch (error) {
+        await project.close();
+        throw error;
+      }
+    }
     return project;
   };
 
@@ -462,6 +487,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     await queue;
     await intake?.stop();
     await push?.stop();
+    await mail?.inbox.stop();
     for (const entry of entries.toReversed()) {
       await entry.project.close();
     }
@@ -487,7 +513,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   };
 
   try {
-    openInbox = legacyInboxFactory(db, root);
+    generation = verifiedInboxGeneration(db);
+    if (!generation) {
+      openInbox = legacyInboxFactory(db, root);
+    }
     registry = createRegistry(db, clock);
     if (standalone) {
       registry.add({
@@ -563,6 +592,22 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     }
     unsureOfSeveral = snapshots === "unlisted";
     const records = registry.list();
+    if (generation) {
+      for (const row of domainSnapshot(db).projects) {
+        identities.set(row.slug, row.id);
+      }
+      if (
+        identities.size !== records.length ||
+        records.some(
+          ({ slug }) =>
+            !identities.has(slug) ||
+            !directories.includes(slug) ||
+            !existsSync(resolve(projectDirectory(root, slug), PROJECT_DATABASE)),
+        )
+      ) {
+        throw new Error("Missing project or identity in Inbox generation");
+      }
+    }
     for (const name of directories) {
       if (!records.some((record) => record.slug === name)) {
         attention(`${PROJECTS}/${name} has no registry row: it is not served`);
@@ -658,11 +703,21 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         }
         let record: ProjectRecord;
         try {
+          domains?.assertPublication();
           record = registered.add({ ...input, name, hostname, extra });
         } catch (error) {
           await project.close();
           rmSync(directory, { recursive: true, force: true });
           throw error;
+        }
+        if (generation) {
+          identities.set(
+            record.slug,
+            must(
+              domainSnapshot(db).projects.find((row) => row.slug === record.slug),
+              "Inbox identity",
+            ).id,
+          );
         }
         const entry = newEntry(record, project);
         if (server) {
@@ -709,8 +764,9 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
    * error, and the next delete finishes from the failed step (B149a, D164). Returns null for a slug
    * no project has.
    */
-  const remove = (slug: string): Promise<DeletedProject | null> =>
+  const remove = (slug: string, revalidate?: () => void): Promise<DeletedProject | null> =>
     serial(async () => {
+      revalidate?.();
       const left = stuck.get(slug);
       if (left) {
         return finishDelete(left);
@@ -719,10 +775,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       if (index === -1) {
         return null;
       }
-      intake?.retiring(
-        slug,
-        must(entries[index], "project entry").project.inbox.routingHistory(""),
-      );
+      domains?.assertDeletion(slug);
+      const legacy = must(entries[index], "project entry").project.inbox;
+      if (legacy) {
+        intake?.retiring(slug, legacy.routingHistory(""));
+      }
       const entry = must(entries.splice(index, 1)[0], "project entry");
       entry.removed = true;
       busy.add(slug);
@@ -762,9 +819,13 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       }
       if (!state.unregistered) {
         // Its queued notifications first: both can be done again if the step stops part way.
-        intake?.retireAddresses(slug);
-        push?.forget(slug);
+        if (!generation) {
+          intake?.retireAddresses(slug);
+          push?.forget(slug);
+        }
+        domains?.assertPublication();
         registered.remove(slug);
+        identities.delete(slug);
         state.unregistered = true;
       }
       const deleted = await archiveDeleted(root, slug, clock, state.archive);
@@ -856,8 +917,112 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       },
     },
   });
+  const instanceApp = createApp({
+    bootstrap: {
+      host: config.listen.host,
+      port: config.listen.port,
+      dataDir: root,
+      rootUrl: config.rootUrl,
+      initialAdmin: config.seed.admin,
+    },
+    clock,
+    db,
+    logger: instanceLogger,
+    i18n: createTranslation(),
+  });
+  // SES notices (B142, D156): the instance's route, with the instance's bounce keys; each notice
+  // goes to the one project it names (14-projects section 8).
+  const sesRouter = new Router();
+  const sesProjects = () =>
+    entries
+      .toSorted((a, b) => (a.record.slug < b.record.slug ? -1 : 1))
+      .map((entry) => entry.project.ses);
+  const sesPage = () => primary?.project.ses.page() ?? instancePageSite(config.rootUrl);
+  // The SNS certificate fetches: the network, or a test's stand-in.
+  const snsOptions: Parameters<typeof createSnsClient>[0] = { clock };
+  if (config.snsFetch) {
+    snsOptions.fetch = config.snsFetch;
+  }
+  const snsClient = createSnsClient(snsOptions);
+  const shared = {
+    app: instanceApp,
+    auth: instanceAuth,
+    settings: instanceSettings.reader,
+    projects: inboxes,
+  };
+  // The bounce table's own peers: no project's slug is empty. The floor, or the largest
+  // project's setting, so one install's budget is unchanged.
+  const sesLimit = must(budgets, "budgets").limit("bounce", {
+    slug: "",
+    limit: () =>
+      Math.max(
+        must(budgets, "budgets").bounceWebhookPerMinute,
+        ...entries.map((entry) => entry.project.ses.bounceLimit()),
+      ),
+    page: sesPage,
+    clientAddress: instanceClientAddress,
+  });
+  const intakeOptions = {
+    sns: snsClient,
+    attention,
+    limit: sesLimit,
+    endpoint: config.inboxEndpoint,
+  };
+  const resources = must(budgets, "budgets");
+  if (generation) {
+    try {
+      mail = await createInstanceMail({
+        ...shared,
+        ...intakeOptions,
+        budgets: resources,
+        verifiedGeneration: generation,
+        projects: () => entries.map((e) => e.record),
+        counted: (slug, work) => {
+          const entry = entries.find((e) => e.record.slug === slug);
+          if (!entry) {
+            throw inboxOff();
+          }
+          return counted(entry, work);
+        },
+        project: (slug, id) =>
+          identities.get(slug) === id && !down.has(slug)
+            ? entries.find((e) => e.record.slug === slug)?.project.inboxAccess
+            : undefined,
+        // All origins are covered by the live project checks until an unheld deletion.
+        // During removal keep work deferred through registry publication.
+        originsReleased: () =>
+          !stopping && !stuck.size && !busy.size && entries.length === identities.size,
+        idle: (request, seconds) => server?.timeout(request, seconds),
+        transport: config.pushTransport,
+      });
+      intake = mail.intake;
+      push = mail.push;
+      domains = createDomainManagement(
+        db,
+        mail.inbox,
+        (slug) => entries.find((e) => e.record.slug === slug)?.project.db,
+      );
+      for (const entry of entries) {
+        entry.project.mountInbox(mail.inbox);
+      }
+    } catch (error) {
+      await closeAll();
+      throw error;
+    }
+  } else {
+    intake = createIntake({
+      ...shared,
+      ...intakeOptions,
+      projectDeleted: (slug) => !registered.list().some((record) => record.slug === slug),
+      parser: resources.inboxParser,
+    });
+    push = createPush({ ...shared, counts: intake.counts, transport: config.pushTransport });
+  }
+  const intakeService = intake;
+  const pushService = push;
   const instanceRouter = createInstanceRouter({
     auth: instanceAuth,
+    domains,
     adminCookies: (request, signIn) => primary?.project.adminCookies(request, signIn) ?? [],
     tokens,
     rootUrl: config.rootUrl.replace(/\/+$/, ""),
@@ -913,67 +1078,8 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       };
     },
   });
-  const instanceApp = createApp({
-    bootstrap: {
-      host: config.listen.host,
-      port: config.listen.port,
-      dataDir: root,
-      rootUrl: config.rootUrl,
-      initialAdmin: config.seed.admin,
-    },
-    clock,
-    db,
-    logger: instanceLogger,
-    i18n: createTranslation(),
-  });
-  // SES notices (B142, D156): the instance's route, with the instance's bounce keys; each notice
-  // goes to the one project it names (14-projects section 8).
-  const sesRouter = new Router();
-  const sesProjects = () =>
-    entries
-      .toSorted((a, b) => (a.record.slug < b.record.slug ? -1 : 1))
-      .map((entry) => entry.project.ses);
-  const sesPage = () => primary?.project.ses.page() ?? instancePageSite(config.rootUrl);
-  // The SNS certificate fetches: the network, or a test's stand-in.
-  const snsOptions: Parameters<typeof createSnsClient>[0] = { clock };
-  if (config.snsFetch) {
-    snsOptions.fetch = config.snsFetch;
-  }
-  const snsClient = createSnsClient(snsOptions);
-  const shared = {
-    app: instanceApp,
-    auth: instanceAuth,
-    settings: instanceSettings.reader,
-    projects: inboxes,
-  };
-  // The bounce table's own peers: no project's slug is empty. The floor, or the largest
-  // project's setting, so one install's budget is unchanged.
-  const sesLimit = must(budgets, "budgets").limit("bounce", {
-    slug: "",
-    limit: () =>
-      Math.max(
-        must(budgets, "budgets").bounceWebhookPerMinute,
-        ...entries.map((entry) => entry.project.ses.bounceLimit()),
-      ),
-    page: sesPage,
-    clientAddress: instanceClientAddress,
-  });
-  const intakeService = (intake = createIntake({
-    ...shared,
-    projectDeleted: (slug) => !registered.list().some((record) => record.slug === slug),
-    sns: snsClient,
-    attention,
-    limit: sesLimit,
-    endpoint: config.inboxEndpoint,
-    parser: must(budgets, "budgets").inboxParser,
-  }));
-  const pushService = (push = createPush({
-    ...shared,
-    counts: intakeService.counts,
-    transport: config.pushTransport,
-  }));
   const inboxApp = createInboxApp(instanceAuth, config.rootUrl);
-  registerSesRoute(sesRouter, {
+  const sesRoutes: Parameters<typeof registerSesRoute>[1] = {
     clock,
     settings: () => {
       const current = instanceSettings.read();
@@ -993,7 +1099,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     servedSeveral: () => unsureOfSeveral || registered.servedSeveral(),
     logger: instanceLogger,
     sns: snsClient,
-  });
+  };
+  if (mail) {
+    sesRoutes.feedback = createInstanceFeedback(mail.inbox);
+  }
+  registerSesRoute(sesRouter, sesRoutes);
 
   return {
     /** The instance host: `--root-url`'s host. */
@@ -1046,12 +1156,22 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       if (redirect) {
         return Promise.resolve(redirect);
       }
+      if (
+        mail &&
+        (pathname.startsWith("/api/instance/inbox/") ||
+          pathname.startsWith("/api/instance/push/") ||
+          pathname === "/webhooks/service/ses/inbound")
+      ) {
+        return mail.handle(request, peerAddress);
+      }
       if (instanceOrigin) {
         const projectPath = /^\/api\/instance\/inbox\/projects\/([^/]+)\//.exec(pathname);
         if (projectPath) {
           const target = entries.find((e) => e.record.slug === projectPath[1]);
           return target
-            ? counted(target, () => target.project.inbox.handle(request, peerAddress))
+            ? counted(target, () =>
+                must(target.project.inbox, "legacy Inbox").handle(request, peerAddress),
+              )
             : Promise.resolve(new Response(null, { status: 404 }));
         }
         if (
@@ -1111,6 +1231,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       for (const entry of entries) {
         startProject(entry);
       }
+      mail?.inbox.start(onFail);
       intakeService.start(onFail);
       pushService.start(onFail);
     },
@@ -1125,6 +1246,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       const stops = [
         intakeService.stop(),
         pushService.stop(),
+        mail?.inbox.stop(),
         ...entries.toReversed().flatMap((entry) => entry.project.stop()),
         sesAccount.stop(),
         must(validation, "validation").stop(),
@@ -1259,7 +1381,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   }
 }
 
-/** Shared-generation composition. openInstance cannot select this until cutover is verified. */
+/** Only verified generations use the instance database for mail. */
 export async function createInstanceMail(
   options: Omit<Parameters<typeof createInstanceInbox>[0], "addressesChanged"> &
     Pick<

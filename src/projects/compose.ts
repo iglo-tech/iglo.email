@@ -20,7 +20,7 @@ import { createClientAddress } from "@/server/client-address";
 import { HttpError } from "@/server/response";
 import type { Router } from "@/server/router";
 import { inboxOn } from "@/inbox/switch";
-import type { legacyInboxFactory, InboxProjectAccess } from "@/inbox/project";
+import type { legacyInboxFactory, InboxProjectAccess, InstanceInbox } from "@/inbox/project";
 import type { ProjectInbox } from "@/inbox/project";
 import type { InstanceAccess } from "@/inbox/api";
 import { createRouter } from "@/server/server";
@@ -151,7 +151,7 @@ import { registerMcpRoutes } from "@/mcp/routes";
  */
 export interface ProjectServices {
   readonly inbox: InstanceAccess;
-  readonly openInbox: ReturnType<typeof legacyInboxFactory>;
+  readonly openInbox: ReturnType<typeof legacyInboxFactory> | null;
   readonly clock: Clock;
   readonly budgets: InstanceBudgets;
   /**
@@ -258,7 +258,8 @@ export interface ProjectDeliverability {
 /** A wired project. main() binds `router` on `app`, then calls start(), then stop() and close(). */
 export interface Project {
   adminCookies(request: Request, signIn: boolean): Array<string>;
-  readonly inbox: ProjectInbox;
+  readonly inbox: ProjectInbox | undefined;
+  mountInbox(inbox: InstanceInbox): void;
   readonly inboxAccess: InboxProjectAccess;
   readonly app: App;
   readonly db: Database;
@@ -1337,7 +1338,7 @@ export async function createProject(
         };
       },
     });
-    inbox = await services.openInbox({
+    inbox = await services.openInbox?.({
       parser: budgets.inboxParser,
       downloads: budgets.inboxDownloads,
       renderSlots: budgets.inboxRender,
@@ -1364,6 +1365,12 @@ export async function createProject(
           : auth.clearCookies(request);
       },
       inbox,
+      mountInbox(shared) {
+        if (projectInbox) {
+          throw new Error("Cannot mount two Inbox stores");
+        }
+        shared.mountProject(router, options.slug, auth);
+      },
       inboxAccess: {
         held: () => restoreHold(db) !== null,
         revalidate(context, permission) {
@@ -1379,7 +1386,7 @@ export async function createProject(
       db,
       router,
       capacity: source,
-      ses: { ...must(ses, "ses"), inbox: projectInbox.ses },
+      ses: projectInbox ? { ...must(ses, "ses"), inbox: projectInbox.ses } : must(ses, "ses"),
       deliverability: {
         totals: (range) => must(deliverabilityStore, "deliverability").totals(range),
         window: (range) => must(deliverabilityStore, "deliverability").window(range),
@@ -1413,8 +1420,8 @@ export async function createProject(
           fail(new Error("Summary refresh failed")),
         );
         try {
-          projectInbox.recover();
-          projectInbox.start(fail);
+          projectInbox?.recover();
+          projectInbox?.start(fail);
           must(outbox, "outbox").start();
           must(runner, "runner").start();
           must(signups, "signups").start();
@@ -1457,7 +1464,7 @@ export async function createProject(
         const readerClose = must(analyticsReader, "analyticsReader").close();
         const messagingClose = must(sender, "sender").close();
         return [
-          projectInbox.stop(),
+          projectInbox?.stop(),
           importStop,
           recordsStop,
           maintenanceStop,
