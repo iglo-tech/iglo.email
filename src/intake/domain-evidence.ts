@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { routing } from "@/intake/store";
 import type { Row } from "@/intake/store";
-import { normalizeDomain } from "@/validation/settings";
+import { addressDomain } from "@/inbox/domain-name";
 
 export interface IntakeCopy {
   receipt: bigint;
@@ -11,6 +11,7 @@ export interface IntakeCopy {
   matches: Map<string, number>;
   source: "sns" | "sweep" | "upgraded";
   unmatched: boolean;
+  incomplete: boolean;
 }
 
 export function intakeEvidence(db: Database) {
@@ -21,6 +22,13 @@ export function intakeEvidence(db: Database) {
     const route = routing(row);
     const envelope = new Set(route.envelope);
     const source = row.source === "sweep" ? "sweep" : route.sweptAt === null ? "sns" : "upgraded";
+    const incomplete =
+      (row.state !== "delivered" && row.state !== "kept") ||
+      !!row.discarded ||
+      route.unknownReceipt ||
+      !!route.remaining.length ||
+      !!route.review.length ||
+      route.scanPending;
     for (const copy of route.copies) {
       let copies = projects.get(copy.project);
       if (!copies) {
@@ -31,11 +39,10 @@ export function intakeEvidence(db: Database) {
       let unmatched = !copy.served.length || !!copy.repairFailed;
       if (source !== "sweep") {
         for (const address of new Set(copy.served)) {
-          const at = address.lastIndexOf("@");
-          const domain = at > 0 && normalizeDomain(address.slice(at + 1));
-          if (!domain || !envelope.has(address)) {
+          if (!envelope.has(address)) {
             unmatched = true;
           } else {
+            const domain = addressDomain(address);
             matches.set(domain, (matches.get(domain) ?? 0) + 1);
           }
         }
@@ -48,6 +55,7 @@ export function intakeEvidence(db: Database) {
         matches,
         source,
         unmatched,
+        incomplete,
       });
     }
   }
