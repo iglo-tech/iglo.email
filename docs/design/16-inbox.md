@@ -630,8 +630,8 @@ ownership, chooses a default project, grants access or decides that a migration 
 `src/backup/generation.ts` takes a stopped legacy directory, a separate sealed
 whole backup and a JSON plan. The dry run reads immutable snapshots. It
 binds approval to the plan, source and backup fingerprints. A read-only
-backup can leave a zero-length WAL and its shared-memory index. Both are
-fingerprinted. Pending WAL frames and rollback journals block migration.
+backup can leave a zero-length WAL and its shared-memory index. Only validated private pairs beside generation databases are excluded
+from the fingerprint. Pending WAL frames and rollback journals block migration.
 The existing instance lock excludes writers. A second lock in the sibling
 `.inbox-migration` directory stays fixed across the exchange.
 
@@ -646,5 +646,6 @@ the shared writer lock finishes interrupted exchanges using both digests
 and records opening before permitting writes. Rollback requires the matching
 previous binary and stops being available on opening. The operator must
 start that binary after rollback. Hold release remains a separate stopped
-operation. The runner has no CLI entry point or automatic activation.
+operation. The [operator CLI](../inbox-migration.md) requires separate preparation
+and publication approvals. No migration runs automatically.
 See [storage measurements](../perf/inbox-generation.md).
