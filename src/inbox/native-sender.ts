@@ -1,19 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { domainToASCII } from "node:url";
-import { normalizeDomain } from "@/validation/settings";
-
-// IDNA conversion can parse URL delimiters. Never let a path, address or wildcard become a key.
-function normalizeLocalDomain(value: string): string | undefined {
-  const name = value.trim();
-  if (/[^a-zA-Z0-9.\-\u0080-\u{10ffff}]/u.test(name)) {
-    return;
-  }
-  const ascii = domainToASCII(name);
-  if (!ascii || ascii.startsWith("@") || ascii.startsWith("*.")) {
-    return;
-  }
-  return normalizeDomain(ascii);
-}
+import { normalizeLocalDomain } from "@/projects/domains";
 
 export function localAddress(recipient: string) {
   const at = recipient.lastIndexOf("@");

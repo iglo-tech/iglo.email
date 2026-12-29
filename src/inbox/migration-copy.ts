@@ -6,7 +6,8 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { entries } from "@/backup/inbox";
 import { writeTransaction } from "@/db/transaction";
-import { localAddress, readEvidence, recordEvidence, recordNativeEvidence } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
+import { readEvidence, recordEvidence, recordNativeEvidence } from "@/inbox/evidence";
 import type { Evidence } from "@/inbox/evidence";
 import {
   check,

@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { must } from "@/invariant";
-import { normalizeLocalDomain } from "@/projects/domains";
+import { historicalNativeSender, localAddress } from "@/inbox/native-sender";
 
 export interface Evidence {
   state: "complete" | "unknown" | "conflicting";
@@ -74,21 +74,6 @@ function copy(db: Database, uuid: string) {
       .get(uuid),
     "inbox copy",
   );
-}
-
-export function localAddress(recipient: string) {
-  const at = recipient.lastIndexOf("@");
-  const domain = normalizeLocalDomain(recipient.slice(at + 1));
-  const local = recipient.slice(0, at);
-  if (
-    !domain ||
-    at <= 0 ||
-    /[\p{Cc}]/u.test(recipient) ||
-    !/^(?:[^@"\\\s]|"(?:[^"\\]|\\.)*")+$/.test(local)
-  ) {
-    return;
-  }
-  return { domain, address: local.toLowerCase() + "@" + domain };
 }
 
 // raw_file_sha256 covers the zstd file. Only the first replay identifies the original MIME bytes.
@@ -206,13 +191,8 @@ function nativeRow(db: Database, uuid: string) {
 }
 
 export function historicalNativeEvidence(db: Database, uuid: string): Evidence | null {
-  const row = nativeRow(db, uuid);
-  if (
-    !row?.valid ||
-    row.source_kind !== null ||
-    row.source_message_id !== null ||
-    !localAddress(row.from_address)
-  ) {
+  const sender = historicalNativeSender(db, uuid);
+  if (!sender) {
     return null;
   }
   return {
@@ -221,7 +201,7 @@ export function historicalNativeEvidence(db: Database, uuid: string): Evidence |
     reason: "validated-from",
     source: uuid,
     digest: null,
-    matches: [{ recipient: row.from_address }],
+    matches: [{ recipient: sender.recipient }],
   };
 }
 

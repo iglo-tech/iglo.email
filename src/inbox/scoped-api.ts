@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { download, found, inlineImages, limitOf, threadQuery } from "@/inbox/api";
-import { localAddress, readEvidence } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
+import { readEvidence } from "@/inbox/evidence";
 import type { Renderer } from "@/inbox/renderer";
 import { visibleMessage } from "@/inbox/scope";
 import type { InboxScope } from "@/inbox/scope";

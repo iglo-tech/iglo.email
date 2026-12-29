@@ -2,7 +2,7 @@ import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
 import { untag } from "@/inbox/mime";
 import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
-import { localAddress } from "@/inbox/evidence";
+import { localAddress } from "@/inbox/native-sender";
 import type { Delivery, DeliveryMeta, ParserSlot } from "@/inbox/deliver";
 import { MailboxReadError, RawChecks } from "@/inbox/files";
 import type { RoutedInbox } from "@/inbox/project";
