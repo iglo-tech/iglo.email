@@ -58,8 +58,8 @@ export class ScopedInboxWrites {
     }
     const { sql, values } = selection(visibleMessages(db, this.scope), query, { uuids, messages });
     const rows = db
-      .query<Target & { requested: string }, Array<SQLQueryBindings>>(`${sql}
-      SELECT s.id,s.thread_id,m.uuid,s.project_id,s.folder,s.status,s.spam_trash,t.uuid requested
+      .query<Target & { requested: string; thread_uuid: string }, Array<SQLQueryBindings>>(`${sql}
+      SELECT s.id,s.thread_id,s.thread_uuid,m.uuid,s.project_id,s.folder,s.status,s.spam_trash,t.uuid requested
       FROM selected s JOIN inbox_messages m ON m.id=s.id
       JOIN inbox_threads t ON coalesce(t.merged_into,t.id)=s.thread_id
       WHERE t.uuid IN (SELECT value FROM json_each(?))`)
@@ -132,11 +132,13 @@ export class ScopedInboxWrites {
         }
       }
       db.run("UPDATE inbox_state SET version=version+1");
+      const affected = rows.filter((row) => !input.folder || row.folder !== input.folder);
       return {
         changed: threads.size,
-        messages: rows
-          .filter((row) => !input.folder || row.folder !== input.folder)
-          .map((row) => row.uuid),
+        messages: affected.map((row) => row.uuid),
+        previous: input.folder
+          ? affected.map(({ uuid, thread_uuid, folder }) => ({ uuid, thread_uuid, folder }))
+          : [],
         revision: new ScopedInboxReads(db, this.scope).revision(),
         version: new ScopedInboxReads(db, this.scope).version(),
       };
