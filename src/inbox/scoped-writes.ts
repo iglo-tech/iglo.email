@@ -1,0 +1,276 @@
+import type { SQLQueryBindings } from "bun:sqlite";
+import { writeTransaction } from "@/db/transaction";
+import { references } from "@/inbox/columns";
+import { visibleMessages } from "@/inbox/scope";
+import type { InboxScope } from "@/inbox/scope";
+import { ScopedInboxReads } from "@/inbox/scoped-reads";
+import { selection } from "@/inbox/scoped-search";
+import type { ScopedQuery } from "@/inbox/scoped-search";
+import type { InboxStore } from "@/inbox/store";
+import { discarded, MONTH, normalizedSubject, ref, Threading } from "@/inbox/threading";
+import type { Folder, ThreadsPatch } from "@/inbox/types";
+import { HttpError } from "@/server/response";
+import { refuseWhileHeld } from "@/settings/hold";
+
+interface Guard {
+  revision: string;
+  version?: string | null;
+}
+
+interface Target {
+  id: bigint;
+  thread_id: bigint;
+  uuid: string;
+  project_id: string | null;
+  folder: Folder;
+  status: string;
+  spam_trash: bigint;
+}
+
+export class ScopedInboxWrites {
+  constructor(
+    private store: InboxStore,
+    private scope: InboxScope,
+    private assertWritable: () => void,
+    private canChange: (uuid: string, projectId: string | null) => boolean,
+  ) {}
+
+  private check() {
+    this.store.checkActive();
+    this.assertWritable();
+    refuseWhileHeld(this.store.db);
+  }
+
+  private targets(
+    uuids: ReadonlyArray<string>,
+    guard: Guard,
+    query: ScopedQuery,
+    messages?: ReadonlyArray<string>,
+  ) {
+    this.check();
+    const { db } = this.store;
+    if (!uuids.length || uuids.length > 200) {
+      throw new HttpError(400, "Expected 1 to 200 threads");
+    }
+    const reads = new ScopedInboxReads(db, this.scope);
+    if (reads.revision() !== guard.revision || (!messages && reads.version() !== guard.version)) {
+      throw new HttpError(409, "Reload the conversation");
+    }
+    const { sql, values } = selection(visibleMessages(db, this.scope), query, uuids);
+    const rows = db
+      .query<Target & { requested: string }, Array<SQLQueryBindings>>(`${sql}
+      SELECT s.id,s.thread_id,m.uuid,s.project_id,s.folder,s.status,s.spam_trash,t.uuid requested
+      FROM selected s JOIN inbox_messages m ON m.id=s.id
+      JOIN inbox_threads t ON coalesce(t.merged_into,t.id)=s.thread_id
+      WHERE t.uuid IN (SELECT value FROM json_each(?))
+        AND (? IS NULL OR m.uuid IN (SELECT value FROM json_each(?)))`)
+      .all(...values, JSON.stringify(uuids), messages ? 1 : null, JSON.stringify(messages ?? []));
+    if (new Set(rows.map((r) => r.requested)).size !== new Set(uuids).size) {
+      throw new HttpError(404);
+    }
+    const selected = [...new Map(rows.map((row) => [row.id, row])).values()];
+    if (messages && selected.length !== new Set(messages).size) {
+      throw new HttpError(404);
+    }
+    if (selected.some((row) => !this.canChange(row.uuid, row.project_id))) {
+      throw new HttpError(503, "Inbox changes are held");
+    }
+    return selected;
+  }
+
+  patch(
+    input: ThreadsPatch,
+    guard: Guard,
+    query: ScopedQuery = {},
+    messages?: ReadonlyArray<string>,
+  ) {
+    this.check();
+    const { db, clock } = this.store;
+    return writeTransaction(db, () => {
+      const rows = this.targets(input.uuids, guard, query, messages);
+      const now = clock.now().toISOString();
+      const ids = JSON.stringify(rows.map((row) => String(row.id)));
+      const threads = new Set(rows.map((row) => row.thread_id));
+      if (input.read === true) {
+        db.run(
+          `UPDATE inbox_messages SET is_read=1 WHERE id IN (SELECT value FROM json_each(?)) AND is_read=0
+          AND (? IS NULL OR EXISTS(SELECT 1 FROM json_each(?) seen WHERE seen.value->>'uuid'=inbox_messages.uuid
+          AND seen.value->>'status'=inbox_messages.status AND seen.value->>'refused'=json_array_length(refused_json)))`,
+          [ids, input.seen ? 1 : null, JSON.stringify(input.seen ?? [])],
+        );
+      } else if (input.read === false) {
+        db.run(
+          `UPDATE inbox_messages SET is_read=0 WHERE id IN (
+          SELECT id FROM (SELECT id,row_number() OVER(PARTITION BY thread_id ORDER BY message_at DESC,id DESC) pos
+            FROM inbox_messages WHERE direction='inbound' AND id IN (SELECT value FROM json_each(?))) WHERE pos=1)`,
+          [ids],
+        );
+      }
+      if (input.starred !== undefined) {
+        db.run(
+          "UPDATE inbox_message_state SET is_starred=? WHERE message_id IN (SELECT value FROM json_each(?))",
+          [input.starred, ids],
+        );
+      }
+      if (input.folder) {
+        db.run(
+          `UPDATE inbox_message_state SET folder=?,trashed_at=?,spam_trash=(?='trash' AND (folder='spam' OR spam_trash=1))
+          WHERE message_id IN (SELECT value FROM json_each(?)) AND folder!=?`,
+          [input.folder, discarded(input.folder) ? now : null, input.folder, ids, input.folder],
+        );
+        const isolated = rows.filter((row) => row.folder === "spam" || row.spam_trash);
+        if (input.folder === "spam" || isolated.length) {
+          for (const thread of threads) {
+            this.rebuild(thread, now);
+          }
+          if (!discarded(input.folder)) {
+            const threading = new Threading(db);
+            for (const row of isolated) {
+              const thread = threading.register(threading.get(row.thread_id), now, row.id);
+              threading.refresh(thread.id, now);
+            }
+          }
+        }
+      }
+      db.run("UPDATE inbox_state SET version=version+1");
+      return {
+        changed: threads.size,
+        messages: rows
+          .filter((row) => !input.folder || row.folder !== input.folder)
+          .map((row) => row.uuid),
+        revision: new ScopedInboxReads(db, this.scope).revision(),
+        version: new ScopedInboxReads(db, this.scope).version(),
+      };
+    });
+  }
+
+  async deleteThreads(
+    uuids: ReadonlyArray<string>,
+    guard: Guard,
+    query: ScopedQuery = {},
+    messages?: ReadonlyArray<string>,
+  ) {
+    this.check();
+    const { db, clock } = this.store;
+    const result = writeTransaction(db, () => {
+      const rows = this.targets(uuids, guard, query, messages);
+      if (rows.some((row) => !discarded(row.folder) || this.busy(row))) {
+        throw new HttpError(409, "Move to trash and finish sending first");
+      }
+      return {
+        ...this.drop(rows, clock.now().toISOString()),
+        revision: new ScopedInboxReads(db, this.scope).revision(),
+        version: new ScopedInboxReads(db, this.scope).version(),
+      };
+    });
+    for (const files of result.files) {
+      await this.store.files.discard(files);
+    }
+    return { changed: result.changed, revision: result.revision, version: result.version };
+  }
+
+  private busy(row: Target) {
+    return row.status === "sending" || this.store.isSending(row.uuid);
+  }
+
+  claimExpired(now: Date, limit: number) {
+    const { db } = this.store;
+    if (this.scope.kind !== "owner" || !db.inTransaction) {
+      throw new Error("Owner purge requires a write transaction");
+    }
+    this.check();
+    const { sql, params } = visibleMessages(db, this.scope);
+    const rows: Array<Target> = [];
+    const cutoff = new Date(now.getTime() - MONTH).toISOString();
+    for (const row of db
+      .query<Target, Array<string>>(`WITH visible AS NOT MATERIALIZED (${sql})
+      SELECT id,thread_id,uuid,project_id,folder,status,spam_trash FROM visible
+      WHERE trashed_at<=? AND folder IN ('spam','trash') AND status NOT IN ('draft','sending')
+      ORDER BY trashed_at,id`)
+      .iterate(...params, cutoff)) {
+      if (rows.length >= limit) {
+        break;
+      }
+      if (!this.busy(row) && this.canChange(row.uuid, row.project_id)) {
+        rows.push(row);
+      }
+    }
+    return this.drop(rows, now.toISOString()).files;
+  }
+
+  private drop(rows: Array<Target>, now: string) {
+    const { db } = this.store;
+    const files: Array<Array<string>> = [];
+    for (const row of rows) {
+      files.push(
+        db
+          .query<
+            { file: string },
+            [bigint, bigint]
+          >(`SELECT raw_file file FROM inbox_messages WHERE id=? AND raw_file IS NOT NULL
+        UNION ALL SELECT file FROM inbox_attachments WHERE message_id=?`)
+          .all(row.id, row.id)
+          .map((a) => a.file),
+      );
+      db.run(
+        `INSERT OR IGNORE INTO inbox_deleted(mailbox_id,digest,deleted_at)
+        SELECT mailbox_id,substr(source_key,-64),? FROM inbox_replays WHERE message_id=?
+        UNION ALL SELECT mailbox_id,'identity:'||identity_key,? FROM inbox_messages WHERE id=? AND length(identity_key)=64`,
+        [now, row.id, now, row.id],
+      );
+      db.run("DELETE FROM inbox_messages WHERE id=?", [row.id]);
+    }
+    const threads = new Set(rows.map((row) => row.thread_id));
+    for (const thread of threads) {
+      this.rebuild(thread, now);
+    }
+    return { changed: threads.size, files };
+  }
+
+  // A reference can be supplied by several siblings. Rebuild only from survivors outside spam.
+  private rebuild(id: bigint, now: string) {
+    const { db } = this.store;
+    const threading = new Threading(db);
+    const thread = threading.get(id);
+    db.run("DELETE FROM inbox_refs WHERE thread_id=?", [thread.id]);
+    const links = db
+      .query<
+        {
+          subject: string;
+          rfc_message_id: string;
+          sent_message_id: string;
+          ses_id: string;
+          in_reply_to: string;
+          references_json: string;
+        },
+        [bigint]
+      >(
+        `SELECT m.subject,m.rfc_message_id,m.sent_message_id,m.ses_id,m.in_reply_to,m.references_json
+       FROM inbox_messages m JOIN inbox_message_state s ON s.message_id=m.id
+       WHERE m.thread_id=? AND m.status!='draft' AND s.folder!='spam' AND s.spam_trash=0 ORDER BY m.id`,
+      )
+      .all(thread.id);
+    const subject = links[0]?.subject ?? "";
+    db.run(
+      "UPDATE inbox_threads SET subject=?,normalized_subject=?,folder=?,spam_trash=0,trashed_at=NULL WHERE id=?",
+      [subject, normalizedSubject(subject), links.length ? "inbox" : "spam", thread.id],
+    );
+    const insert = db.query(
+      "INSERT OR IGNORE INTO inbox_refs(mailbox_id,ref,thread_id) VALUES(?,?,?)",
+    );
+    for (const row of links) {
+      for (const value of [
+        row.rfc_message_id,
+        row.sent_message_id,
+        row.ses_id ? "ses:" + row.ses_id : "",
+        row.in_reply_to,
+        ...references(row.references_json),
+      ]) {
+        if (value) {
+          insert.run(thread.mailbox_id, ref(value), thread.id);
+        }
+      }
+    }
+    threading.refresh(thread.id, now);
+  }
+}
