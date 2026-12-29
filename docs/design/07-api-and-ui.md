@@ -248,7 +248,18 @@ and the names of its template and sequence as they were when it was queued
 a send queued before that upgrade has no stored name and shows the live one until its template or sequence is deleted). Manual resend accepts empty
 input or JSON {}, creates at most one new child of a failed/unknown row, and
 repeated requests return the existing child. Other statuses or unavailable
-payload/policy return 409; missing individual rows return 404. This is a native
+payload/policy return 409; missing individual rows return 404. When a send
+exhausts its five connection-wait attempts without ever getting an SMTP
+connection (B193b, [D216](09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)),
+its final status is `failed` with `error: "connection_wait_timeout"` (distinct
+from `not_accepted`, `temporary_rejection`, and `not_permitted`), and
+synchronous `POST /api/tx` answers `200` with `status: "queued"` when a wait
+timeout returns the send to the outbox (replaying the same `idempotency_key`
+returns the same send row's current status without sending again). For 1:1
+inbox mail (which is not requeued), `status_detail` distinguishes a wait
+timeout (`"The mail server was too slow to take this message. It wasn't sent."`)
+from an unreachable server (`"The mail server could not be reached."`),
+permission refusals, and build errors. This is a native
 design contract, not a ported upstream send-log endpoint. Marketing production
 sending remains staged until M2.4's full policy.
 

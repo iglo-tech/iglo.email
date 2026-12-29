@@ -1135,63 +1135,78 @@ only: SES then refuses mail itself.
 
 ### Messages that wait too long for a connection
 
-A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server.
-Opening a new connection outside a routine 100-message rotation requires at least one second left for setup, encryption and login.
-With less time left, a message can still use a connection that's ready to send, or the replacement opened when a healthy connection rotates at its 100-message limit. A campaign message still waiting at 60 seconds ends as `failed`.
-**It never reached the mail server and is not sent again.**
+A message has 60 seconds from its turn in the queue to get a free connection to the mail server, and
+once it has a connection it gets 60 seconds to finish sending (still bounded by the client's 30-second
+inactivity cut-off). Opening a new connection outside a routine 100-message rotation requires at least
+one second of wait left for setup, encryption and login. With less wait left, a message can still use
+a ready connection or the replacement opened when a healthy connection rotates at its 100-message limit,
+and then gets its full 60 seconds on that connection.
 
-If the deadline passes during a send, the message ends as `unknown`. **It may have been delivered.**
-It is never sent again automatically. Only its connection closes. The next message can use a replacement,
-and messages on other connections and those still waiting keep their own deadlines. The same applies if
-the server takes the message and then stays silent for 30 seconds.
+When a queued campaign, sequence or transactional message spends 60 seconds waiting without ever getting
+a connection, **it never reached the mail server**: it goes back in the queue up to five total wait
+attempts (four requeues with 1, 2, 4 and 8 seconds of backoff). Right before each retry it is rechecked
+for consent and list membership (under the campaign's own opt-in rules), blocklist, deletion and
+address policy, so someone who unsubscribed while waiting gets nothing. For a sequence, the next step
+never overtakes a step that is still waiting. For a synchronous `POST /api/tx`, the first wait timeout
+returns `200` with `status: "queued"` while the outbox finishes delivery (replaying the same
+`idempotency_key` returns that row's current status without sending twice). If the mail server stays
+stuck across all five wait attempts, the message ends as `failed` with its own reason,
+`connection_wait_timeout`.
 
-**A high send rate or too few connections can overload a slow mail server.**
-In a [test with 150 readers](perf/B193a-stuck-message.md), the server took 1.5 seconds per message.
-At 100 a second over 2 connections, 130 were sent, 18 failed and 2 ended as `unknown`.
-The server accepted both of the uncertain messages. At the default 14 a second over 10 connections all 150 were sent.
+If the 60-second connection deadline passes *after* a message started on a connection, it ends as
+`unknown`. **It may have been delivered.** It is never sent again automatically. Only its connection
+closes. The next message can use a replacement, and messages on other connections and those still
+waiting keep their own deadlines. The same applies if the server takes the message and then stays
+silent for 30 seconds.
 
-Estimate it with *2 × send rate ÷ connections × seconds per message*. Above 60, messages fail. These limits are calculated, not measured,
-for one project sending alone; projects that send at the same time share the connections and reach them sooner:
+**A high send rate or too few connections can still saturate a slow mail server.**
+In a [test with 150 readers](perf/B193b-wait-for-connection.md), the server took 1.5 seconds per message.
+Even at 100 a second over 2 connections, waiting messages returned to the queue and all 150 were delivered
+once with zero failed and zero unknown. If a server stays permanently overloaded or silent across all
+five wait attempts, messages stop with `connection_wait_timeout` instead of looping forever.
 
-| Send rate | Connections | Fails from about |
-|---|---|---|
-| 14 a second (default) | 10 (default) | 21 seconds per message |
-| 50 a second | 10 | 6 seconds per message |
-| No limit (`0`; then 200 messages count instead of 2 × rate) | 10 | 3 seconds per message |
+**To avoid unnecessary wait retries,** in the instance settings raise **Max. connections** of the SMTP
+server as far as your mail server allows, or lower **Maximum send rate** under Performance.
 
-**To avoid it,** in the instance settings raise **Max. connections** of the SMTP server, as far as your mail server allows, or lower
-**Maximum send rate** under Performance.
+**To find failed campaign deliveries.** Until B193c adds an admin view and API endpoint, signs of
+permanent failures after a campaign finishes (or pauses at `app.max_send_errors`):
 
-**To find them.** The campaign ends as "finished" all the same (or pauses, after 1,000 errors with the default `app.max_send_errors`),
-and no admin page lists the readers. Signs of it:
+- On the Campaigns page the finished campaign shows less than 100% sent. `GET /api/campaigns/<id>` has
+  both numbers, `sent` and `to_send`. Skipped readers (for example someone who unsubscribed while
+  waiting) are missing from `sent` too: `GET /api/campaigns/<id>/skipped` lists them.
+- The project's Logs page has a line `error sending campaign message` for each final failure, without
+  the reader.
+- stderr has the reader's number: `[main] error sending message in campaign News: subscriber 12: proven-not-accepted at wait-timeout`
+  (when the 5-attempt wait limit was reached), `proven-not-accepted at recipients`/`setup`/`local`/`not-permitted`
+  for refusals or local errors, or `ambiguous at …` for an `unknown` delivery that may have been delivered.
 
-- On the Campaigns page the finished campaign shows less than 100% sent. `GET /api/campaigns/<id>` has both numbers, `sent` and `to_send`.
-  Skipped readers, for example someone who unsubscribed meanwhile, are missing from `sent` too: `GET /api/campaigns/<id>/skipped` lists them.
-- The project's Logs page has a line `error sending campaign message` for each, without the reader.
-- stderr has the reader's number: `[main] error sending message in campaign News: subscriber 12: proven-not-accepted at local`.
-  `ambiguous at …` is an `unknown` one, which may have been delivered.
-
-The database has them all. On the server, as the user that runs iglo.email, with the `sqlite3` tool (not part of iglo.email) and your own data directory,
-this shows who didn't get campaign 7 of the project `main` because its message ended as `failed`:
+The database has them all. On the server, as the user that runs iglo.email, with the `sqlite3` tool
+(not part of iglo.email) and your own data directory, this shows who didn't get campaign 7 of the
+project `main` because its message ended as `failed`, along with the reason (`connection_wait_timeout`
+vs `not_accepted` / `temporary_rejection` / `not_permitted` / `render_failed`):
 
 ```sh
 sqlite3 -readonly /var/lib/iglo.email/projects/main/iglo-email.db "
-SELECT s.email FROM campaign_deliveries d
+SELECT s.email, d.reason FROM campaign_deliveries d
 JOIN subscribers s ON s.id = d.subscriber_id
 WHERE d.campaign_id = 7 AND d.status = 'failed';"
 ```
 
-`failed` also covers messages that the mail server refused or that could not be built; stderr tells them apart.
+**Use this list only to see what happened. Don't build a new list from it and send again.** The query
+doesn't check consent: someone on it may have unsubscribed since, or never have confirmed.
 
-**Use this list only to see what happened. Don't build a new list from it and send again.** The query doesn't check consent: someone on it may have
-unsubscribed since, or never have confirmed. For now there is no safe way to send the campaign to only these readers.
+Transactional and sequence mail that exhausts its five wait attempts ends as `failed` with
+`error = "connection_wait_timeout"` on the project's **Send log** page (`/_/admin/sends`) and in
+`send.failed` webhooks. `POST /api/sends/<id>/resend` sends one again within 30 days.
 
-Transactional and sequence mail that waits too long ends as `failed` too, but you find it on the project's **Send log** page (`/_/admin/sends`) with
-the status "failed". `POST /api/sends/<id>/resend` sends one again within 30 days.
-
-An email written in the inbox can end the same way. The list of conversations says "Not sent", or "Maybe not sent" for an `unknown` one, which
-may have been delivered. Inside, [the message says what to do](#messages-and-what-to-do). The conversation comes to the Inbox as unread, so you see it also after closing the app. If only some recipients were
-refused, it says "Not sent to everyone". There is no push notification for these. For a message that only waited, the reason shown is "The mail server could not be reached.", although the server was only too slow.
+An email written in the inbox is **not** put back in a queue: its writer is told and can send again.
+The list of conversations says "Not sent", or "Maybe not sent" for an `unknown` one, which may have
+been delivered. Inside, [the message says what to do](#messages-and-what-to-do). The conversation
+comes to the Inbox as unread, so you see it also after closing the app. If only some recipients were
+refused, it says "Not sent to everyone". There is no push notification for these. For a message that
+only waited, the reason shown is `"The mail server was too slow to take this message. It wasn't sent."`;
+`"The mail server could not be reached."` is used only when the connection itself failed, and permission
+refusals or unbuildable messages each show their own text.
 
 ## Amazon SES bounces
 

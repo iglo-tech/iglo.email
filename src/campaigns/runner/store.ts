@@ -131,6 +131,7 @@ export function createRunnerStore(db: Database) {
       return q.get("pause-campaign").run(id, now, token, generation).changes > 0;
     },
     cancel(id: bigint, now: string): boolean {
+      q.get("clear-wait-queue").run(id);
       return q.get("cancel-campaign").run(id, now).changes > 0;
     },
     /**
@@ -153,6 +154,30 @@ export function createRunnerStore(db: Database) {
         to_send: number;
         runner_generation: bigint;
       } | null;
+    },
+    dueWaitQueue(
+      id: bigint,
+      now: string,
+      limit: number,
+    ): Array<{ subscriber_id: bigint; attempts: number }> {
+      return (
+        q.get("due-wait-queue").all(id, now, limit) as Array<{
+          subscriber_id: bigint;
+          attempts: bigint;
+        }>
+      ).map((row) => ({ subscriber_id: row.subscriber_id, attempts: Number(row.attempts) }));
+    },
+    dequeueWait(id: bigint, subscriberId: bigint): void {
+      q.get("dequeue-wait").run(id, subscriberId);
+    },
+    enqueueWait(id: bigint, subscriberId: bigint, attempts: number, nextAttemptAt: string): void {
+      q.get("enqueue-wait").run(id, subscriberId, attempts, nextAttemptAt);
+    },
+    nextWaitAt(id: bigint): string | null {
+      return (q.get("next-wait-at").get(id) as { at: string | null } | null)?.at ?? null;
+    },
+    clearWaitQueue(id: bigint): void {
+      q.get("clear-wait-queue").run(id);
     },
     close: () => q.close(),
   };

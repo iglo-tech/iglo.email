@@ -60,7 +60,7 @@ INSERT INTO campaign_deliveries (campaign_id, subscriber_id, status, at)
 VALUES (?1, ?2, 'claimed', ?3) ON CONFLICT DO NOTHING;
 
 -- name: set-delivery
--- The reason is set for a skipped delivery only (B116, D131); other outcomes store NULL.
+-- Stores the skip reason (B116, D131) or failure reason (B193b, D216), NULL otherwise.
 UPDATE campaign_deliveries SET status = ?3, at = ?4, reason = ?5
 WHERE campaign_id = ?1 AND subscriber_id = ?2 AND status = 'claimed'
   AND EXISTS (SELECT 1 FROM campaigns WHERE id = ?1 AND runner_lease = ?6);
@@ -111,3 +111,25 @@ SELECT (SELECT MAX(at) FROM (
 
 -- name: campaign-counts
 SELECT id, name, status, sent, to_send, runner_generation FROM campaigns WHERE id = ?;
+
+-- name: due-wait-queue
+SELECT subscriber_id, attempts FROM campaign_wait_queue
+WHERE campaign_id = ?1 AND next_attempt_at <= ?2
+ORDER BY next_attempt_at, subscriber_id
+LIMIT ?3;
+
+-- name: dequeue-wait
+DELETE FROM campaign_wait_queue WHERE campaign_id = ?1 AND subscriber_id = ?2;
+
+-- name: enqueue-wait
+INSERT INTO campaign_wait_queue (campaign_id, subscriber_id, attempts, next_attempt_at)
+VALUES (?1, ?2, ?3, ?4)
+ON CONFLICT (campaign_id, subscriber_id) DO UPDATE SET
+  attempts = excluded.attempts,
+  next_attempt_at = excluded.next_attempt_at;
+
+-- name: next-wait-at
+SELECT MIN(next_attempt_at) AS at FROM campaign_wait_queue WHERE campaign_id = ?1;
+
+-- name: clear-wait-queue
+DELETE FROM campaign_wait_queue WHERE campaign_id = ?1;

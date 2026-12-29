@@ -9,7 +9,7 @@ import { references } from "@/inbox/columns";
 import type { Composed, MessageHeaders, Outcome } from "@/messaging/email";
 import type { Sender } from "@/messaging/dispatcher";
 import { HttpError } from "@/server/response";
-import { refuseWhileHeld } from "@/settings/hold";
+import { refuseWhileHeld, sendingHeld } from "@/settings/hold";
 import type { ByteGate } from "@/tx/gate";
 import type { AddressPolicy } from "@/validation/policy";
 
@@ -48,7 +48,7 @@ function refusal(address: string, skipReason: string) {
     : text;
 }
 
-function settlement(outcome: Outcome): Settlement {
+function settlement(outcome: Outcome, held: boolean): Settlement {
   const refused = (outcome.refusals ?? []).map(({ address, reply }) => ({
     address,
     reason: reply,
@@ -68,7 +68,15 @@ function settlement(outcome: Outcome): Settlement {
     ? `The mail server refused the message: ${outcome.reply}`
     : outcome.stage === "not-started"
       ? "The server stopped before the message went out."
-      : "The mail server could not be reached.";
+      : outcome.stage === "wait-timeout"
+        ? "The mail server was too slow to take this message. It wasn't sent."
+        : outcome.stage === "not-permitted"
+          ? held
+            ? "Sending is on hold."
+            : "This message was not permitted to be sent."
+          : outcome.stage === "local"
+            ? "This message cannot be built from what it contains."
+            : "The mail server could not be reached.";
   return { status: "failed", detail: detail.slice(0, 1000), refused };
 }
 
@@ -229,7 +237,8 @@ export function createInboxSend(options: {
         try {
           let outcome: Settlement;
           try {
-            outcome = settlement(await message.send(stored).result);
+            const sent = await message.send(stored).result;
+            outcome = settlement(sent, sendingHeld(app.db));
           } catch {
             // The hold was placed in between: nothing was handed to the emailer.
             outcome = { status: "failed", detail: "Sending is on hold." };

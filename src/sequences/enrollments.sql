@@ -147,6 +147,9 @@ UPDATE enrollments SET due_at = ?1, claimed_until = NULL, retry_at = NULL,
   WHERE id = ?2 AND status = 'active' AND claimed_until = ?3;
 -- name: claimed-release
 UPDATE enrollments SET claimed_until = NULL, retry_at = ? WHERE id = ? AND status = 'active' AND claimed_until = ?;
+-- name: clear-retry
+-- D216 (B193b): a sequence step's send settled, so the next step can run without waiting out its retry backoff.
+UPDATE enrollments SET retry_at = NULL WHERE id = ? AND status = 'active' AND retry_at IS NOT NULL;
 -- name: claimed-source-retry
 -- D172: a transient source failure releases the claim for a retry and records its outage window.
 UPDATE enrollments SET claimed_until = NULL, retry_at = ?, error_since = ?, error_last = ?

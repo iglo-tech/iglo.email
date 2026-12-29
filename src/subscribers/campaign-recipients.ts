@@ -53,6 +53,18 @@ export function createCampaignRecipients(db: Database) {
       const recipient = q.get("campaign-recipient");
       return ids.map(({ id }) => recipient.get(id) as CampaignRecipient);
     },
+    /** Reads current subscriber rows by ID for messages returning from the wait queue. */
+    byIds(ids: ReadonlyArray<bigint>): Map<bigint, CampaignRecipient> {
+      const recipient = q.get("campaign-recipient-by-id");
+      const found = new Map<bigint, CampaignRecipient>();
+      for (const id of ids) {
+        const row = recipient.get(id) as CampaignRecipient | null;
+        if (row) {
+          found.set(row.id, row);
+        }
+      }
+      return found;
+    },
     /**
      * Whether the subscriber still qualifies, rechecked at the push. `unavailable`: no subscriber
      * now. `changed`: it has not the UUID and email its message was rendered for. `blocklisted`

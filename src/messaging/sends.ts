@@ -18,6 +18,12 @@ import type { StartCounts } from "@/messaging/capacity";
 
 export type SendSource = "tx" | "sequence";
 export type SendKind = "transactional" | "marketing";
+/**
+ * D216 (B193b): total wait-for-connection attempts before a message that never gets an SMTP
+ * connection ends `failed` with `connection_wait_timeout` (1 initial wait + 4 requeues with
+ * 1/2/4/8 s backoff). Kept separate from SMTP transient retry attempts.
+ */
+export const MAX_WAIT_ATTEMPTS = 5;
 export interface PreparedSend {
   source: SendSource;
   kind: SendKind;
@@ -310,6 +316,31 @@ export function createSends(options: {
     options.ended?.({ ...row, status, error });
   };
   let wake: (kinds: Woken) => void = noop;
+  let sequenceSettled: (enrollmentId: bigint) => void = noop;
+  const notifySequenceSettled = (ids: Iterable<bigint>, deferred = false) => {
+    const unique = [...new Set(ids)];
+    if (!unique.length) {
+      return;
+    }
+    const fire = () => {
+      for (const id of unique) {
+        sequenceSettled(id);
+      }
+      wake(null);
+    };
+    if (deferred) {
+      queueMicrotask(fire);
+    } else {
+      fire();
+    }
+  };
+  const clearWait = (sendId: bigint) => {
+    db.run("DELETE FROM send_waits WHERE send_id = ?", [sendId]);
+  };
+  const waitAttempts = (sendId: bigint) =>
+    db
+      .query<{ attempts: bigint }, [bigint]>("SELECT attempts FROM send_waits WHERE send_id = ?")
+      .get(sendId)?.attempts ?? 0n;
   const get = (id: bigint) => db.query<Row, [bigint]>("SELECT * FROM sends WHERE id = ?").get(id);
   const getPublic = (id: bigint) =>
     db.query<PublicRow, [bigint]>(`SELECT ${publicColumns} FROM sends WHERE id = ?`).get(id);
@@ -394,13 +425,24 @@ export function createSends(options: {
   function claimOne(time: Date, lease: Date, kind: SendKind): Row | null {
     const row = db
       .query<Row, [string, SendKind]>(
-        // The lowest queued id of `kind` that is new or due for retry. Each half reads
+        // The lowest queued id of `kind` that is new or due for retry, and not blocked behind an
+        // earlier still-waiting step of the same sequence enrollment (D216, B193b). Each half reads
         // idx_sends_due_kind (status, kind, next_attempt_at, id), so new rows are not sorted per
         // claim and a backlog of the other kind is not scanned (B141).
         `SELECT * FROM sends WHERE id = (SELECT min(id) FROM (
-           SELECT min(id) AS id FROM sends WHERE status='queued' AND kind=?2 AND next_attempt_at IS NULL
+           SELECT min(id) AS id FROM sends s
+             WHERE s.status='queued' AND s.kind=?2 AND s.next_attempt_at IS NULL
+               AND (s.enrollment_id IS NULL OR NOT EXISTS (
+                 SELECT 1 FROM sends p
+                 WHERE p.enrollment_id = s.enrollment_id AND p.id < s.id AND p.status IN ('queued', 'sending')
+               ))
            UNION ALL
-           SELECT min(id) FROM sends WHERE status='queued' AND kind=?2 AND next_attempt_at <= ?1))`,
+           SELECT min(id) FROM sends s
+             WHERE s.status='queued' AND s.kind=?2 AND s.next_attempt_at <= ?1
+               AND (s.enrollment_id IS NULL OR NOT EXISTS (
+                 SELECT 1 FROM sends p
+                 WHERE p.enrollment_id = s.enrollment_id AND p.id < s.id AND p.status IN ('queued', 'sending')
+               ))))`,
       )
       .get(time.toISOString(), kind);
     if (!row) {
@@ -421,7 +463,7 @@ export function createSends(options: {
    * row records only its dropped copy count. Callers in the claim transaction commit these
    * writes with the claim.
    */
-  function admit(row: Row): Message | null {
+  function admit(row: Row, settledEnrollments?: Array<bigint>): Message | null {
     let payload: ReturnType<typeof decodePayload>;
     try {
       if (!row.payload) {
@@ -433,15 +475,23 @@ export function createSends(options: {
         "UPDATE sends SET status='failed', error='payload_unavailable', claimed_until=NULL WHERE id=? AND status='sending'",
         [row.id],
       );
+      clearWait(row.id);
       ended(row, "failed", "payload_unavailable", changes);
+      if (changes && row.enrollment_id !== null) {
+        settledEnrollments?.push(row.enrollment_id);
+      }
       return null;
     }
     const reason = eligibility(row, payload.subscriberUuid);
     if (reason) {
-      db.run(
+      const { changes } = db.run(
         "UPDATE sends SET status='skipped', skip_reason=?, claimed_until=NULL WHERE id=? AND status='sending'",
         [reason, row.id],
       );
+      clearWait(row.id);
+      if (changes && row.enrollment_id !== null) {
+        settledEnrollments?.push(row.enrollment_id);
+      }
       return null;
     }
     // The journal text is decoded; the claimed row must not keep a second copy of it while the
@@ -456,19 +506,70 @@ export function createSends(options: {
     return { ...message, messageId: row.smtp_message_id };
   }
   /** Journals one SMTP outcome. Not-started outcomes are mapped to `unsent` by the caller first. */
-  function finish(row: Row, outcome: Outcome) {
+  function finish(row: Row, outcome: Outcome, settledEnrollments?: Array<bigint>) {
     const at = now();
+    const recordSettled = (changes: number) => {
+      if (changes && row.enrollment_id !== null) {
+        settledEnrollments?.push(row.enrollment_id);
+      }
+    };
+    if (outcome.status === "proven-not-accepted" && outcome.stage === "wait-timeout") {
+      // D216 (B193b): provably never got an SMTP connection. Return to the queue up to
+      // MAX_WAIT_ATTEMPTS total waits with 1/2/4/8 s backoff; admission rechecks eligibility
+      // fresh on each claim. Keep SMTP `attempts` separate from connection-wait timeouts.
+      const nextWait = waitAttempts(row.id) + 1n;
+      if (nextWait < BigInt(MAX_WAIT_ATTEMPTS)) {
+        const delay = 1000 * 2 ** (Number(nextWait) - 1);
+        const { changes } = db.run(
+          `UPDATE sends
+             SET status='queued',
+                 attempts=CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+                 attempted_at=CASE WHEN attempts <= 1 THEN NULL ELSE attempted_at END,
+                 error='connection_wait_timeout',
+                 next_attempt_at=?,
+                 claimed_until=NULL
+             WHERE id=? AND status='sending' AND payload IS NOT NULL`,
+          [new Date(clock.now().getTime() + delay).toISOString(), row.id],
+        );
+        if (changes) {
+          db.run(
+            "INSERT INTO send_waits(send_id, attempts) VALUES (?, ?) ON CONFLICT(send_id) DO UPDATE SET attempts = excluded.attempts",
+            [row.id, nextWait],
+          );
+        } else {
+          const skipped = db.run(
+            "UPDATE sends SET status='skipped', skip_reason='subscriber_unavailable', error=NULL, claimed_until=NULL, next_attempt_at=NULL WHERE id=? AND status='sending' AND payload IS NULL",
+            [row.id],
+          );
+          clearWait(row.id);
+          recordSettled(skipped.changes);
+        }
+        return;
+      }
+      clearWait(row.id);
+      const { changes } = db.run(
+        "UPDATE sends SET status='failed', error='connection_wait_timeout', claimed_until=NULL, next_attempt_at=NULL WHERE id=? AND status='sending'",
+        [row.id],
+      );
+      ended(row, "failed", "connection_wait_timeout", changes);
+      recordSettled(changes);
+      return;
+    }
     if (outcome.status === "accepted") {
-      db.run(
+      clearWait(row.id);
+      const { changes } = db.run(
         "UPDATE sends SET status='sent', sent_at=?, error=?, claimed_until=NULL WHERE id=? AND status='sending'",
         [at, outcome.rejected.length ? "partial_acceptance" : null, row.id],
       );
+      recordSettled(changes);
     } else if (outcome.status === "ambiguous") {
+      clearWait(row.id);
       const { changes } = db.run(
         "UPDATE sends SET status='unknown', error='uncertain', claimed_until=NULL WHERE id=? AND status='sending'",
         [row.id],
       );
       ended(row, "unknown", "uncertain", changes);
+      recordSettled(changes);
     } else if (row.kind === "transactional" && outcome.retry === "transient" && row.attempts < 5n) {
       const delay = 1000 * 2 ** (Number(row.attempts) - 1);
       // A row anonymized while sending has no payload to retry (D25, D80): it is skipped.
@@ -477,18 +578,27 @@ export function createSends(options: {
         [new Date(clock.now().getTime() + delay).toISOString(), row.id],
       );
       if (!changes) {
-        db.run(
+        const skipped = db.run(
           "UPDATE sends SET status='skipped', skip_reason='subscriber_unavailable', error=NULL, claimed_until=NULL, next_attempt_at=NULL WHERE id=? AND status='sending' AND payload IS NULL",
           [row.id],
         );
+        clearWait(row.id);
+        recordSettled(skipped.changes);
       }
     } else {
-      const error = outcome.retry === "transient" ? "temporary_rejection" : "not_accepted";
+      clearWait(row.id);
+      const error =
+        outcome.stage === "not-permitted"
+          ? "not_permitted"
+          : outcome.retry === "transient"
+            ? "temporary_rejection"
+            : "not_accepted";
       const { changes } = db.run(
         "UPDATE sends SET status='failed', error=?, claimed_until=NULL WHERE id=? AND status='sending'",
         [error, row.id],
       );
       ended(row, "failed", error, changes);
+      recordSettled(changes);
     }
   }
   /**
@@ -496,7 +606,7 @@ export function createSends(options: {
    * hold the claim goes back to `queued` without counting the attempt (the loop claims nothing
    * until release); any other throw fails the row. Both name the claim's lease.
    */
-  function unsent(row: Row, held: boolean) {
+  function unsent(row: Row, held: boolean, settledEnrollments?: Array<bigint>) {
     if (held) {
       db.run(
         "UPDATE sends SET status='queued', attempts=attempts-1, claimed_until=NULL WHERE id=? AND status='sending' AND claimed_until=?",
@@ -504,17 +614,21 @@ export function createSends(options: {
       );
       return;
     }
+    clearWait(row.id);
     const { changes } = db.run(
       "UPDATE sends SET status='failed', error='push_failed', claimed_until=NULL WHERE id=? AND status='sending' AND claimed_until=?",
       [row.id, row.claimed_until],
     );
     ended(row, "failed", "push_failed", changes);
+    if (changes && row.enrollment_id !== null) {
+      settledEnrollments?.push(row.enrollment_id);
+    }
   }
   /**
    * The one `sending` -> `unknown`/`interrupted` transition. With `expiredBefore`, only rows
    * whose lease ended by then; without, every `sending` row.
    */
-  function interrupt(expiredBefore?: string, live: ReadonlyArray<bigint> = []) {
+  function interrupt(expiredBefore?: string, live: ReadonlyArray<bigint> = []): Array<bigint> {
     const interrupted = db
       .query<Row, [string | null, string]>(
         `UPDATE sends SET status='unknown', error='interrupted', claimed_until=NULL, next_attempt_at=NULL
@@ -522,9 +636,15 @@ export function createSends(options: {
              AND id NOT IN (SELECT value FROM json_each(?2)) RETURNING *`,
       )
       .all(expiredBefore ?? null, JSON.stringify(live.map(Number)));
+    const settled: Array<bigint> = [];
     for (const row of interrupted) {
+      clearWait(row.id);
       ended(row, "unknown", "interrupted", 1);
+      if (row.enrollment_id !== null) {
+        settled.push(row.enrollment_id);
+      }
     }
+    return settled;
   }
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   /**
@@ -1041,6 +1161,15 @@ export function createSends(options: {
         )
         .get(enrollmentId, stepId);
     },
+    /** Whether this enrollment has an earlier sequence step still queued or sending (D216, B193b). */
+    hasPendingSequenceSend(enrollmentId: bigint): boolean {
+      const row = db
+        .query<{ has: number | bigint }, [bigint]>(
+          "SELECT EXISTS (SELECT 1 FROM sends WHERE enrollment_id = ? AND status IN ('queued', 'sending')) AS has",
+        )
+        .get(enrollmentId);
+      return Number(row?.has) === 1;
+    },
     /**
      * Marketing consent and frequency cap for a new marketing send, the same admission as
      * enqueue (queued rows reserve the cap): a consent skip reason, `frequency_cap`, or null.
@@ -1127,10 +1256,11 @@ export function createSends(options: {
       kind: SendKind,
       limit = ids.length,
     ): Array<Claimed> {
-      return writeTransaction(db, () => {
-        const claimed: Array<Claimed> = [];
+      const settled: Array<bigint> = [];
+      const claimed = writeTransaction(db, () => {
+        const list: Array<Claimed> = [];
         for (const id of ids) {
-          if (claimed.length >= limit) {
+          if (list.length >= limit) {
             break;
           }
           const changed = db.run(
@@ -1141,10 +1271,12 @@ export function createSends(options: {
             continue;
           }
           const row = must(get(id), "claimed send");
-          claimed.push({ row, message: admit(row) });
+          list.push({ row, message: admit(row, settled) });
         }
-        return claimed;
+        return list;
       });
+      notifySequenceSettled(settled);
+      return claimed;
     },
     resend,
     /** Public identity of a send for the unsubscribe and tracking pages. */
@@ -1256,7 +1388,8 @@ export function createSends(options: {
     },
     /** Startup: every row still `sending` was cut off by a restart. */
     recover() {
-      writeTransaction(db, interrupt);
+      const settled = writeTransaction(db, () => interrupt());
+      notifySequenceSettled(settled);
     },
     /**
      * Each outbox pass (D80), inside the caller's write transaction: a `sending` row whose lease
@@ -1265,7 +1398,7 @@ export function createSends(options: {
      * lease must not settle them, their own outcome will.
      */
     expireLeases(time: Date, live: ReadonlyArray<bigint> = []) {
-      interrupt(time.toISOString(), live);
+      notifySequenceSettled(interrupt(time.toISOString(), live), true);
     },
     /** Claim the lowest due row of `kind` inside the caller's write transaction. */
     claim(time: Date, lease: Date, kind: SendKind = "transactional"): Array<Row> {
@@ -1285,8 +1418,12 @@ export function createSends(options: {
     marketingDue(time: Date): boolean {
       const row = db
         .query<{ due: number | bigint }, [string]>(
-          `SELECT EXISTS (SELECT 1 FROM sends WHERE status='queued' AND kind='marketing'
-             AND (next_attempt_at IS NULL OR next_attempt_at <= ?)) AS due`,
+          `SELECT EXISTS (SELECT 1 FROM sends s WHERE s.status='queued' AND s.kind='marketing'
+             AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= ?)
+             AND (s.enrollment_id IS NULL OR NOT EXISTS (
+               SELECT 1 FROM sends p
+               WHERE p.enrollment_id = s.enrollment_id AND p.id < s.id AND p.status IN ('queued', 'sending')
+             ))) AS due`,
         )
         .get(time.toISOString());
       return Number(row?.due) === 1;
@@ -1299,13 +1436,15 @@ export function createSends(options: {
      */
     claimBatch(time: Date, lease: Date, limit: number, kind: SendKind): Array<Claimed> {
       const claimed: Array<Claimed> = [];
+      const settled: Array<bigint> = [];
       for (let i = 0; i < limit; i++) {
         const row = claimOne(time, lease, kind);
         if (!row) {
           break;
         }
-        claimed.push({ row, message: admit(row) });
+        claimed.push({ row, message: admit(row, settled) });
       }
+      notifySequenceSettled(settled, true);
       return claimed;
     },
     admit,
@@ -1317,22 +1456,29 @@ export function createSends(options: {
       if (!results.length) {
         return;
       }
+      const settled: Array<bigint> = [];
       writeTransaction(db, () => {
         for (const result of results) {
           if ("unsent" in result) {
-            unsent(result.row, result.unsent === "held");
+            unsent(result.row, result.unsent === "held", settled);
           } else {
-            finish(result.row, result.outcome);
+            finish(result.row, result.outcome, settled);
           }
         }
       });
+      notifySequenceSettled(settled);
     },
     /** The outbox's wake after a commit queued rows: it wakes the loop of each kind queued. */
     onWake(fn: (kinds: Woken) => void) {
       wake = fn;
     },
+    /** Called after commit when a sequence step send reaches a terminal state (D216, B193b). */
+    onSequenceSettled(fn: (enrollmentId: bigint) => void) {
+      sequenceSettled = fn;
+    },
     close() {
       wake = noop;
+      sequenceSettled = noop;
     },
   };
 }
