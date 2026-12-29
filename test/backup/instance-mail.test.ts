@@ -261,3 +261,24 @@ test("mixed legacy mail and a changed manifest are refused", () => {
   expect(() => createBackup({ ...options(), force: true })).toThrow("Mixed");
   expect(() => createBackup({ ...options(), project: "main", force: true })).toThrow("Mixed");
 });
+
+test("marked generation cannot include stale legacy mail files or change while copying", () => {
+  const dir = project();
+  cpSync(join(dataDir, "inbox"), join(dir, "inbox"), { recursive: true });
+  expect(() => createBackup(options())).toThrow("Mixed");
+  rmSync(join(dir, "inbox"), { recursive: true });
+  expect(() =>
+    createBackup({
+      ...options(),
+      beforePublish() {
+        store.db.run("UPDATE inbox_generation SET generation='other'");
+      },
+    }),
+  ).toThrow("generation changed");
+  expect(existsSync(output)).toBe(false);
+  createBackup(options());
+  cpSync(join(output, "inbox"), join(projectDirectory(output, "main"), "inbox"), {
+    recursive: true,
+  });
+  expect(verify).toThrow("Mixed");
+});
