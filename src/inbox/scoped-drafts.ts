@@ -113,15 +113,34 @@ function request(options: Options, call: Call) {
           : null,
     });
   }
-  function checkFile(uuid: string, id: string) {
-    const other = db
-      .query(
-        "SELECT 1 FROM inbox_attachments a JOIN inbox_messages m ON a.message_id=m.id WHERE a.uuid=? AND m.uuid<>?",
-      )
-      .get(id, uuid);
-    if (other) {
-      throw new HttpError(404);
-    }
+  function fileGuard(uuid: string, id: string): DraftGuard {
+    const check = () => {
+      guard.check();
+      visible(uuid);
+      const revisions = call.query.getAll("draft_revision");
+      const current = db
+        .query<{ revision: bigint }, [string]>(
+          "SELECT revision FROM inbox_messages WHERE uuid=? AND status='draft'",
+        )
+        .get(uuid);
+      if (!current) {
+        throw new HttpError(404);
+      }
+      if (revisions.length !== 1 || revisions[0] !== String(current.revision)) {
+        throw new HttpError(409, "Reload the draft");
+      }
+
+      const other = db
+        .query(
+          "SELECT 1 FROM inbox_attachments a JOIN inbox_messages m ON a.message_id=m.id WHERE a.uuid=? AND m.uuid<>?",
+        )
+        .get(id, uuid);
+      if (other) {
+        throw new HttpError(404);
+      }
+    };
+    check();
+    return { check, changed: () => guard.changed() };
   }
   async function send(uuid: string) {
     const message = reads.message(uuid);
@@ -176,14 +195,14 @@ function request(options: Options, call: Call) {
       guard: { check, changed: () => guard.changed() },
     });
     await sender(uuid, async () => seen);
-    auth();
+    guard.check();
     const result = reads.message(uuid);
     if (!result) {
       throw new HttpError(404);
     }
     return ok(result);
   }
-  return { guard, visible, identity, draftResult, checkFile, send };
+  return { guard, visible, identity, draftResult, fileGuard, send };
 }
 
 export function scopedDraftRoutes(options: Options) {
@@ -212,7 +231,7 @@ export function scopedDraftRoutes(options: Options) {
           ctx.visible(uuid);
         }
         const response = await run(call, ctx, uuid);
-        call.revalidate();
+        ctx.guard.check();
         response.headers.set("Cache-Control", "no-store");
         response.headers.set("X-Inbox-Revision", call.reads.revision());
         return response;
@@ -262,7 +281,7 @@ export function scopedDraftRoutes(options: Options) {
     }),
     route("PUT", "/drafts/:uuid/attachments/:attachment", async (call, ctx, uuid) => {
       const id = attachmentId(call);
-      ctx.checkFile(uuid, id);
+      const guard = ctx.fileGuard(uuid, id);
       const place = store.uploadPlace(uuid, id);
       if (place.held) {
         return ok(place.held);
@@ -273,15 +292,13 @@ export function scopedDraftRoutes(options: Options) {
       }
       const file = await uploadedFile(await call.body(uploads), type);
       const bytes = await file.bytes();
-      ctx.guard.check();
-      ctx.visible(uuid);
-      ctx.checkFile(uuid, id);
+      guard.check();
       const result = await store.addAttachment(
         place,
         file.name.slice(0, 512) || "attachment",
         file.type.split(";", 1)[0]?.trim().toLowerCase() || "application/octet-stream",
         bytes,
-        ctx.guard,
+        guard,
       );
       ctx.guard.check();
       ctx.visible(uuid);
@@ -289,8 +306,7 @@ export function scopedDraftRoutes(options: Options) {
     }),
     route("DELETE", "/drafts/:uuid/attachments/:attachment", async (call, ctx, uuid) => {
       const id = attachmentId(call);
-      ctx.checkFile(uuid, id);
-      await store.deleteAttachment(uuid, id, ctx.guard);
+      await store.deleteAttachment(uuid, id, ctx.fileGuard(uuid, id));
       return new Response(null, { status: 204 });
     }),
     route("POST", "/drafts/:uuid/send", (_call, ctx, uuid) => ctx.send(uuid)),
