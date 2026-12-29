@@ -1,4 +1,5 @@
 import { constants, Database } from "bun:sqlite";
+import type { SQLQueryBindings } from "bun:sqlite";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,7 +8,14 @@ import { entries } from "@/backup/inbox";
 import { writeTransaction } from "@/db/transaction";
 import { localAddress, readEvidence, recordEvidence } from "@/inbox/evidence";
 import type { Evidence } from "@/inbox/evidence";
-import { check, directory, mailDirectory, transferFile, verifyMime } from "@/inbox/migration-files";
+import {
+  check,
+  directory,
+  mailDirectory,
+  transferFile,
+  verifyMime,
+  flushDirectory,
+} from "@/inbox/migration-files";
 import { Threading } from "@/inbox/threading";
 import { must } from "@/invariant";
 import { domainSnapshot } from "@/projects/domains";
@@ -57,19 +65,26 @@ function string(value: unknown) {
   check(typeof value === "string");
   return value;
 }
+// Bun takes either SQLite URI flags or the safeIntegers option. Apply the
+// latter per statement so immutable WAL reads neither round IDs nor create sidecars.
+class Snapshot extends Database {
+  override query<T, P extends SQLQueryBindings | Array<SQLQueryBindings>>(sql: string) {
+    return super.query<T, P>(sql).safeIntegers(true);
+  }
+}
 function originalDatabase(path: string) {
   check(
     lstatSync(path).isFile() &&
       !lstatSync(path + "-wal", { throwIfNoEntry: false })?.size &&
       !lstatSync(path + "-journal", { throwIfNoEntry: false })?.size,
   );
-  return new Database(
+  return new Snapshot(
     pathToFileURL(path).href + "?immutable=1",
     constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI,
   );
 }
 function value(db: Database, sql: string) {
-  return integer(db.query<{ n: bigint }, []>(sql).safeIntegers(true).get()?.n);
+  return integer(db.query<{ n: bigint }, []>(sql).get()?.n);
 }
 function integrity(db: Database) {
   check(
@@ -110,7 +125,9 @@ function prepare(db: Database, input: Input, verify: boolean, slugs: Array<strin
     db.run("PRAGMA synchronous=FULL");
   }
   db.run("PRAGMA foreign_keys=ON");
-  db.run("ATTACH DATABASE ? AS progress", [input.progress]);
+  db.run("ATTACH DATABASE ? AS progress", [
+    verify ? pathToFileURL(input.progress).href + "?immutable=1" : input.progress,
+  ]);
   if (!verify) {
     check(
       db.query<{ journal_mode: string }, []>("PRAGMA progress.journal_mode=DELETE").get()
@@ -177,13 +194,11 @@ function batches(p: Project, pass: Pass, table: Table, fields: string, visit: (r
   const { db, source, verify, slug } = p;
   const removed = table === "removed_attachments";
   const keys = removed ? "message_id,uuid" : "rowid";
-  const query = source
-    .query<
-      Row,
-      [bigint, string] | [bigint]
-    >(`SELECT ${removed ? "message_id" : "rowid"} AS cursor,${fields}
- FROM inbox_${table} WHERE (${keys}) > ${removed ? "(?,?)" : "?"} ORDER BY ${keys} LIMIT 128`)
-    .safeIntegers(true);
+  const query = source.query<
+    Row,
+    [bigint, string] | [bigint]
+  >(`SELECT ${removed ? "message_id" : "rowid"} AS cursor,${fields}
+ FROM inbox_${table} WHERE (${keys}) > ${removed ? "(?,?)" : "?"} ORDER BY ${keys} LIMIT 128`);
   const saved = verify
     ? null
     : db
@@ -205,6 +220,9 @@ function batches(p: Project, pass: Pass, table: Table, fields: string, visit: (r
       count++;
     }
     if (!verify && count) {
+      if (pass === "messages" || pass === "attachments") {
+        flushDirectory(p.target);
+      }
       db.query("INSERT OR REPLACE INTO progress.cursor VALUES(?,?,?,?)").run(slug, pass, key, uuid);
     }
     return count;
@@ -292,6 +310,9 @@ function transfer(p: Project, table: Table) {
     if (table === "mailboxes") {
       mailboxDefault = integer(row.is_default) === 1n;
       row.is_default = 0n;
+    }
+    if (table === "messages" && row.raw_file === null) {
+      check(row.status === "draft" && row.raw_size === 0n);
     }
     if (table === "messages" && row.raw_file !== null) {
       row.raw_file = transferFile(
@@ -417,10 +438,7 @@ function verifyInstance(db: Database, original: string) {
     ] as const) {
       const count = "SELECT count(*) AS n FROM " + table;
       check(value(source, count) === value(db, count));
-      for (const row of source
-        .query<Row, []>("SELECT * FROM " + table)
-        .safeIntegers(true)
-        .iterate()) {
+      for (const row of source.query<Row, []>("SELECT * FROM " + table).iterate()) {
         compare(
           db,
           "SELECT * FROM " + table + " WHERE " + key + "=?",
@@ -467,12 +485,13 @@ function run(input: Input, classify: Classify, verify: boolean) {
   if (!journal) {
     writeFileSync(progress, "", { flag: "wx", mode: 0o600 });
   }
-  const db = new Database(dest, {
-    readwrite: !verify,
-    readonly: verify,
-    strict: true,
-    safeIntegers: true,
-  });
+  const db = verify
+    ? originalDatabase(dest)
+    : new Database(dest, {
+        readwrite: true,
+        strict: true,
+        safeIntegers: true,
+      });
   try {
     const { origins, done } = prepare(db, input, verify, slugs);
     if (!verify && done) {
@@ -506,7 +525,7 @@ function run(input: Input, classify: Classify, verify: boolean) {
           classify,
         };
         const state = must(
-          source.query<Row, []>("SELECT * FROM inbox_state WHERE id=1").safeIntegers(true).get(),
+          source.query<Row, []>("SELECT * FROM inbox_state WHERE id=1").get(),
           "state",
         );
         sends ||= integer(state.sends_mail);

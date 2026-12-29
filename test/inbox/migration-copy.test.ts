@@ -5,6 +5,7 @@ import { openDatabase } from "@/db/connection";
 import { createMigrationCopy } from "@/inbox/migration-copy";
 import { InboxStore } from "@/inbox/store";
 import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
+import { createRegistry } from "@/projects/registry";
 import { migrationFixture } from "@/test/inbox/migration-fixture";
 
 test("multiple legacy stores survive interruption, resume, and offline verification", async () => {
@@ -32,9 +33,18 @@ test("multiple legacy stores survive interruption, resume, and offline verificat
       for (const uuid of drafts) {
         expect(store.draft(uuid).attachments).toHaveLength(1);
       }
-      db.run("UPDATE inbox_imap_retry SET skipped=1");
+      expect(createRegistry(db, clock).remove("beta")).toBe(true);
     } finally {
       db.close();
+    }
+    const before = readdirSync(input.staged);
+    verify(input);
+    expect(readdirSync(input.staged)).toEqual(before);
+    const changed = openDatabase(input.staged, INSTANCE_DATABASE);
+    try {
+      changed.run("UPDATE inbox_imap_retry SET skipped=1");
+    } finally {
+      changed.close();
     }
     expect(() => verify(input)).toThrow("verification failed");
   } finally {
@@ -49,6 +59,41 @@ test("reject damaged legacy files without revealing source details", async () =>
     expect(() => createMigrationCopy(evidence).copy(input)).toThrow(
       /^Inbox migration copy failed$/,
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("zero legacy stores still verify the instance delivery queue", async () => {
+  const { root, input, evidence } = await migrationFixture(0, []);
+  try {
+    const { copy, verify } = createMigrationCopy(evidence);
+    copy(input);
+    verify(input);
+    const db = openDatabase(input.staged, INSTANCE_DATABASE);
+    try {
+      db.run("DELETE FROM push_outbox");
+    } finally {
+      db.close();
+    }
+    expect(() => verify(input)).toThrow("verification failed");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("reject reused public UUIDs before publication", async () => {
+  const { root, input, evidence, drafts } = await migrationFixture(1);
+  try {
+    const db = openDatabase(projectDirectory(input.original, "beta"));
+    try {
+      db.run("UPDATE inbox_messages SET uuid=? WHERE status='draft'", [drafts[0]!]);
+    } finally {
+      db.close();
+    }
+    const { copy, verify } = createMigrationCopy(evidence);
+    expect(() => copy(input)).toThrow("copy failed");
+    expect(() => verify(input)).toThrow("verification failed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

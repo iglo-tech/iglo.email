@@ -26,6 +26,10 @@ export async function migrationFixture(count: number, slugs = ["alpha", "beta"])
   const instance = openDatabase(original, INSTANCE_DATABASE);
   runMigrations(instance, original, clock, instanceMigrations.slice(0, 7));
   const registry = createRegistry(instance, clock);
+  instance.run(`INSERT INTO push_subscriptions(id,uuid,endpoint,p256dh,auth,label,created_at)
+ VALUES(1,'subscription','https://push.invalid/','key','auth','test','2026-01-01');
+ INSERT INTO push_outbox(subscription_id,project,dedupe,payload_json,next_attempt_at,expires_at)
+ VALUES(1,'alpha','copy','{}','2026-01-01','2026-01-02')`);
   const facts = new Map<string, Evidence>();
   const drafts: Array<string> = [];
   for (const slug of slugs) {
@@ -81,6 +85,13 @@ export async function migrationFixture(count: number, slugs = ["alpha", "beta"])
  INSERT INTO inbox_imap_retry VALUES(2,1,6,0),(3,1,11,1);
  INSERT INTO inbox_deleted VALUES(1,'deleted','2026-01-01');
  INSERT INTO inbox_removed_attachments SELECT id,'removed' FROM inbox_messages WHERE status='draft';
+ INSERT INTO inbox_replays(mailbox_id,source_key,message_id) SELECT mailbox_id,'alternate-'||id,id FROM inbox_messages WHERE direction='inbound';
+ INSERT INTO inbox_import_jobs(uuid,mailbox_id,status,host,username,created_at,updated_at)
+ VALUES(lower(hex(randomblob(16))),1,'completed','imap.invalid','test','2026-01-01','2026-01-02');
+ INSERT INTO inbox_threads(uuid,mailbox_id,subject,normalized_subject,folder,last_message_at,merged_into,created_at,updated_at)
+ SELECT lower(hex(randomblob(16))),mailbox_id,subject,normalized_subject,folder,last_message_at,id,created_at,updated_at FROM inbox_threads WHERE id=1;
+ UPDATE inbox_messages SET source_message_id=1 WHERE status='draft' AND id<>1;
+ UPDATE inbox_messages SET resend_draft_id=(SELECT id FROM inbox_messages WHERE status='draft') WHERE id=1 AND status!='draft';
  UPDATE inbox_state SET sends_mail=1;`);
     placeRestoreHold(db, "2026-01-01T00:00:00.000Z");
     db.close();
