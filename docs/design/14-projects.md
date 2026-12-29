@@ -132,15 +132,17 @@ data/
 - **CLI.** `backup` and `backup --release-hold` acted on the primary project under the one lock until B144a; since then they act on `instance.db` and every project, or one project with `--project` ([section 12, "As built"](#as-built-b144a)). `reset-password` and `reset-totp` act on the admin account and every copy for the admin's name, and on the primary project's user for any other (B140).
 - **Two databases.** Runtime creation writes the project database first, then its registry row. A crash between leaves an unregistered directory, reported and never served. A standalone restore already has its database. Startup registers it before admin bootstrap, so a failed bootstrap can be retried with that registry.
 
-### Staged local mail domains
+### Local mail domains
 
 Instance migration 8 gives each registry entry a random, immutable ID in `domain_projects`. Neither primary status nor a slug such as `main` identifies a placeholder. No project receives a domain automatically. Any placeholder retirement requires separate review before activation. Registry insertion creates the identity and deletion cascades through it to clear assignments in the same transaction. Even an immediate recreation with the same slug and timestamp gets a new ID. Migration replay preserves existing IDs and assignments. An empty registry needs no special case.
 
-`src/projects/domains.ts` owns the mapping. `normalizeLocalDomain` accepts a bare domain with the usual case, IDNA and trailing-dot normalization. `resolveDomain(db, domain)` returns the exact registered `{slug, id}` or null. Absence of a row means unassigned. Many domains may share one ID. Nothing inherits from a parent, wildcard, address, sender, project name, HTTP host or the number of projects. No existing mail or access path reads these assignments.
+`src/projects/domains.ts` owns the mapping. `normalizeLocalDomain` accepts a bare domain with the usual case, IDNA and trailing-dot normalization. `resolveDomain(db, domain)` returns the exact registered `{slug, id}` or null. Absence of a row means unassigned. Many domains may share one ID. Nothing inherits from a parent, wildcard, address, sender, project name, HTTP host or the number of projects. Legacy mail and access paths ignore these assignments.
 
-The running server exposes only a staged snapshot to the instance administrator. The offline module operation `updateDomains(db, revision, mappings)` changes only the supplied domains in one transaction. Explicit null clears a domain. Duplicate normalized keys, invalid domains, stale revisions and unknown project identities reject the whole batch. Reapplying an unchanged assignment keeps the revision.
+The legacy server exposes only a staged snapshot to the instance administrator. The active instance Inbox also accepts owner changes after checking the session, revision, restore holds, served projects and send handoff. The shared operation `updateDomains(db, revision, mappings)` changes only the supplied domains in one transaction. Explicit null clears a domain. Duplicate normalized keys, invalid domains, stale revisions and unknown project identities reject the whole batch. Reapplying an unchanged assignment keeps the revision.
 
-`domainRevision(db)` advances on project creation, deletion and each batch that changes assignments. Future consumers caching results must invalidate on revision change, check that the project is served and preserve its ID across asynchronous work. A slug alone cannot identify a previous registration. See the [storage measurements](../perf/domain-mappings.md).
+`domainRevision(db)` advances on project creation, deletion and each batch that changes assignments. Consumers caching results must invalidate on revision change, check that the project is served and preserve its ID across asynchronous work. A slug alone cannot identify a previous registration. See the [storage measurements](../perf/domain-mappings.md).
+
+Migration 9 retains the latest assignment change time per normalized domain for delayed intake review, including releases and project deletion. Existing assignments start at migration time. A receipt with unknown time checks for any change. An unchanged mapping preserves its timestamp. Clearing assignments leaves mailbox delivery routes and their own history intact.
 
 ## 4. Settings: instance and project
 
