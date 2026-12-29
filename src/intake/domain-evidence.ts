@@ -20,6 +20,9 @@ export function intakeEvidence(db: Database) {
     .query<Row, []>("SELECT * FROM inbox_intake WHERE recipients_json!='[]'")
     .iterate()) {
     for (const { project, link } of classify(row)) {
+      if (!project) {
+        throw new Error("Missing legacy intake project");
+      }
       let copies = projects.get(project);
       if (!copies) {
         copies = [];
