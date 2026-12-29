@@ -81,8 +81,11 @@ test.describe("Dashboard", () => {
     await expect(recent).toBeVisible();
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
-      const card = await recent.boundingBox();
-      const dashboard = await page.locator("section.dashboard").boundingBox();
+      // Measure both boxes in the same frame while the sidebar responds to the resize.
+      const { card, dashboard } = await recent.evaluate((element) => ({
+        card: element.getBoundingClientRect().toJSON(),
+        dashboard: element.closest("section.dashboard").getBoundingClientRect().toJSON(),
+      }));
       expect(card.width).toBeCloseTo(dashboard.width, 0);
       expect(card.x).toBeCloseTo(dashboard.x, 0);
       expect(card.x + card.width).toBeLessThanOrEqual(width);
