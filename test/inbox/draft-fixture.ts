@@ -46,6 +46,7 @@ export async function drafts(staged = true) {
   const sink: Array<string> = [];
   const state = {
     configured: false,
+    instanceSender: undefined as Parameters<typeof scopedDraftRoutes>[0]["instanceSender"],
     blocked: false,
     held: false,
     unknown: false,
@@ -123,7 +124,12 @@ export async function drafts(staged = true) {
       }
       return { ...transport, id: must(domainSnapshot(db).projects[0], "project").id };
     },
-    instanceSender: () => (state.configured ? { ...transport, address: primary } : undefined),
+    instanceSender: (address) =>
+      state.instanceSender
+        ? state.instanceSender(address)
+        : state.configured
+          ? { ...transport, address: primary }
+          : undefined,
   });
   function call(
     scope: InboxScope,

@@ -43,6 +43,7 @@ export const defaults = {
   // Native (B139, D154): the SES account's API access, an instance key. Validated, the secret masked,
   // stored; no sender reads them yet (B145, B142). Empty is none.
   "inbox.enabled": false,
+  "inbox.owner_senders": [],
   "inbox.ses_topic_arns": [],
   "inbox.s3_bucket": "",
   "inbox.s3_prefix": "inbound/",

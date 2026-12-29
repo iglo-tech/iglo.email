@@ -1806,6 +1806,30 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
      **[one exception](#mail-for-an-address-that-changed-hands)** that you should know before you move one. An address that nobody had before
      usually gets its waiting mail by itself.
 
+#### Owner sending from an unassigned domain
+
+In a verified shared Inbox, sending from an unassigned domain is off by default.
+An instance administrator can enable an exact address in **Instance Settings →
+Inbox → Send from unassigned domains**. Enter one address per line. The equivalent
+instance-session request is `PUT /api/instance/settings/inbox.owner_senders` with
+a JSON array such as `["support@example.org"]`. Send `[]` to revoke all entries.
+Wildcards and display names are refused. Each address must also be a current
+mailbox primary or alias when used. Verify the identity in SES before using it.
+
+Enable address validation and configure the instance SMTP server and SES
+account reader for the same sending account. The server requires an available
+SES quota reading, enabled sending and a clear quota guard. The shared dispatcher
+paces these messages alongside other transactional mail. Recipient rules, hard
+bounce and complaint history, restore holds and the operator session are checked
+again at handoff. A refusal before claim leaves the draft in place. If the
+outcome is unknown, check the provider before explicitly resending.
+
+Only the owner-wide Inbox can use this permission. Mapping a domain makes its
+project's sending policy apply immediately. An entry left on the list can take
+effect again after unmapping, so remove unused entries before changing
+assignments. The setting does not grant access to mail, create a mailbox or
+enable sending through the legacy Inbox.
+
 ### 5. AWS: subscription and receipt rule
 
 1. **Subscribe iglo.email.** In SNS, create a subscription on the new topic: protocol **HTTPS**,
