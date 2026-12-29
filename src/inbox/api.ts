@@ -116,7 +116,7 @@ export const uuids = (fields: Fields, name = "uuids", limit = 200) =>
     }
     return value;
   });
-function revisionOf(fields: Fields) {
+export function revisionOf(fields: Fields) {
   const revision = fields.get("revision");
   if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
     throw invalid("revision");
@@ -124,10 +124,10 @@ function revisionOf(fields: Fields) {
   return revision;
 }
 
-function seenDraft(fields: Fields): DraftSend {
+export function seenDraft(fields: Fields): DraftSend {
   return { revision: revisionOf(fields), attachments: uuids(fields, "attachments", 512) };
 }
-async function draftFields(fields: Fields, renderer: Renderer): Promise<DraftFields> {
+export async function draftFields(fields: Fields, renderer: Renderer): Promise<DraftFields> {
   return {
     mailbox: text(fields, "mailbox", 64),
     from: text(fields, "from", 512),
@@ -138,7 +138,7 @@ async function draftFields(fields: Fields, renderer: Renderer): Promise<DraftFie
     html: await renderer.written(text(fields, "html", MAX_HTML)),
   };
 }
-function draftOrigin(fields: Fields): DraftOrigin {
+export function draftOrigin(fields: Fields): DraftOrigin {
   const uuid = optional(fields, "uuid", () => text(fields, "uuid", 64));
   if (uuid !== undefined && !UUID.test(uuid)) {
     throw invalid("uuid");
@@ -350,7 +350,23 @@ export function download(
   return new Response(body, { headers });
 }
 
-async function uploadedFile(body: Uint8Array<ArrayBuffer>, type: string) {
+export function uploadRules(attachments: ByteGate): BodyRules {
+  return {
+    limit: MAX_UPLOAD,
+    free: 0,
+    async enter(bytes) {
+      const room = await attachments.acquire(bytes * UPLOAD_COPIES);
+      return (
+        room && {
+          grow: (more) => room.grow(more * UPLOAD_COPIES),
+          release: () => room.release(),
+        }
+      );
+    },
+    busy: () => new HttpError(429, "Too many attachments are being added. Try again."),
+  };
+}
+export async function uploadedFile(body: Uint8Array<ArrayBuffer>, type: string) {
   let form: FormData;
   try {
     form = await new Response(body, { headers: { "content-type": type } }).formData();
@@ -377,8 +393,8 @@ interface Call extends Pick<RequestContext, "request" | "params"> {
   body(rules: BodyRules): Promise<Uint8Array<ArrayBuffer>>;
 }
 
-const param = (call: Call, name = "uuid") => call.params[name] ?? "";
-function attachmentId(call: Call) {
+const param = (call: Pick<Call, "params">, name = "uuid") => call.params[name] ?? "";
+export function attachmentId(call: Pick<Call, "params">) {
   const id = param(call, "attachment");
   if (!UUID.test(id)) {
     throw invalid("attachment id");
@@ -450,20 +466,7 @@ export function createInboxApi(options: {
   };
   const send = createInboxSend({ ...options, renderer, stillOn });
   const instanceRouter = new Router();
-  const uploads: BodyRules = {
-    limit: MAX_UPLOAD,
-    free: 0,
-    async enter(bytes) {
-      const room = await attachments.acquire(bytes * UPLOAD_COPIES);
-      return (
-        room && {
-          grow: (more) => room.grow(more * UPLOAD_COPIES),
-          release: () => room.release(),
-        }
-      );
-    },
-    busy: () => new HttpError(429, "Too many attachments are being added. Try again."),
-  };
+  const uploads = uploadRules(attachments);
 
   function saveMailbox(input: MailboxInput, uuid?: string) {
     // The check and the write share one synchronous turn: of two projects asking for an address at

@@ -45,6 +45,7 @@ export function scopedWriteRoutes({
               "address",
               "identity",
               "revision",
+              "version",
             ].includes(key) ||
             query.getAll(key).length !== 1 ||
             (key !== "q" && !query.get(key))
@@ -60,11 +61,12 @@ export function scopedWriteRoutes({
         check();
         const fields = await call.json();
         const messages = fields.has("messages") ? uuids(fields, "messages", Infinity) : undefined;
+        const guard = { revision, version: query.get("version") };
         const writes = new ScopedInboxWrites(store, call.scope, check, canChange);
         const result =
           method === "PATCH"
-            ? writes.patch(threadsPatch(fields), revision, selected, messages)
-            : await writes.deleteThreads(uuids(fields), revision, selected, messages);
+            ? writes.patch(threadsPatch(fields), guard, selected, messages)
+            : await writes.deleteThreads(uuids(fields), guard, selected, messages);
         check();
         if (call.reads.revision() !== result.revision) {
           throw new HttpError(409, "Reload the conversation");

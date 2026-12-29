@@ -109,7 +109,7 @@ export function replayEvidence(db: Database, uuid: string, facts: Evidence, dige
   append(db, uuid, facts, true);
 }
 
-function append(db: Database, uuid: string, facts: Evidence, replay: boolean) {
+function append(db: Database, uuid: string, facts: Evidence, replay: boolean, native = false) {
   if (!db.inTransaction) {
     throw new Error("Evidence must commit with its message");
   }
@@ -117,7 +117,7 @@ function append(db: Database, uuid: string, facts: Evidence, replay: boolean) {
   if (
     (facts.digest !== null && !original(row.source_key, facts.digest)) ||
     (facts.state === "complete" &&
-      (!facts.matches.length || !facts.source || !facts.origin || !facts.digest))
+      (!facts.matches.length || !facts.source || !facts.origin || (!native && !facts.digest)))
   ) {
     throw new Error("Missing or mismatched inbox evidence");
   }
@@ -171,4 +171,148 @@ function append(db: Database, uuid: string, facts: Evidence, replay: boolean) {
   }
   db.run("UPDATE inbox_message_state SET evidence=? WHERE message_id=?", [state, row.id]);
   db.run("UPDATE inbox_evidence_revision SET revision=revision+1");
+}
+
+function nativeRow(db: Database, uuid: string) {
+  return db
+    .query<
+      {
+        id: bigint;
+        from_address: string;
+        valid: bigint;
+        source_kind: string | null;
+        source_message_id: bigint | null;
+        status: string;
+      },
+      [string]
+    >(
+      `SELECT id,from_address,source_kind,source_message_id,status,
+    EXISTS(SELECT 1 FROM inbox_addresses a WHERE a.mailbox_id=m.mailbox_id AND a.address=m.from_address) valid
+    FROM inbox_messages m WHERE uuid=? AND direction='outbound' AND identity_key IS NULL
+    AND dedupe_key='sent:'||uuid AND NOT EXISTS(SELECT 1 FROM inbox_replays WHERE message_id=m.id)`,
+    )
+    .get(uuid);
+}
+
+export function historicalNativeEvidence(db: Database, uuid: string): Evidence | null {
+  const row = nativeRow(db, uuid);
+  if (
+    !row?.valid ||
+    row.source_kind !== null ||
+    row.source_message_id !== null ||
+    !localAddress(row.from_address)
+  ) {
+    return null;
+  }
+  return {
+    state: "complete",
+    origin: "native",
+    reason: "validated-from",
+    source: uuid,
+    digest: null,
+    matches: [{ recipient: row.from_address }],
+  };
+}
+
+export function recordNativeEvidence(db: Database, uuid: string) {
+  const facts = must(historicalNativeEvidence(db, uuid), "verified native message");
+  append(db, uuid, facts, false, true);
+}
+
+// A copied quote or attachment outlives its source. Keep a separate, immutable snapshot
+// so later edits can replace From without discarding any of the source's restrictions.
+export function draftEvidence(db: Database, uuid: string, creating: boolean) {
+  if (!db.inTransaction) {
+    throw new Error("Missing draft transaction");
+  }
+  const row = must(nativeRow(db, uuid), "native draft");
+  if (row.status !== "draft") {
+    throw new Error("Frozen native From");
+  }
+  const from = row.valid && localAddress(row.from_address);
+  const previous = readEvidence(db, uuid);
+  let source = previous.sources.find((s) => s.origin === "native-source");
+  if (creating && row.source_message_id !== null) {
+    const parent = must(
+      db
+        .query<{ uuid: string; evidence: Evidence["state"] }, [bigint]>(
+          "SELECT uuid,evidence FROM inbox_messages m JOIN inbox_message_state s ON s.message_id=m.id WHERE m.id=?",
+        )
+        .get(row.source_message_id),
+      "composition source",
+    );
+    const matches = db
+      .query<{ recipient: string }, [bigint]>(
+        "SELECT address recipient FROM inbox_matches WHERE message_id=?",
+      )
+      .all(row.source_message_id);
+    source = {
+      origin: "native-source",
+      reason: row.source_kind ?? "derived",
+      state: parent.evidence,
+      source: parent.uuid,
+      digest: null,
+      matches,
+    };
+  } else if (
+    !source &&
+    (row.source_kind !== null ||
+      (!creating && !previous.sources.some((s) => s.origin === "native")))
+  ) {
+    source = {
+      origin: "native-source",
+      reason: "unproven",
+      state: "unknown",
+      source: uuid,
+      digest: null,
+      matches: [],
+    };
+  }
+  db.run("DELETE FROM inbox_matches WHERE message_id=?", [row.id]);
+  db.run("DELETE FROM inbox_evidence_sources WHERE message_id=?", [row.id]);
+  const state =
+    from && (!source || (source.state === "complete" && source.matches.length))
+      ? "complete"
+      : "unknown";
+  append(
+    db,
+    uuid,
+    {
+      origin: "native",
+      reason: from ? "validated-from" : "no-from",
+      state,
+      source: uuid,
+      digest: null,
+      matches: from ? [{ recipient: from.address }] : [],
+    },
+    false,
+    true,
+  );
+  if (source) {
+    db.run(
+      "INSERT INTO inbox_evidence_sources(message_id,origin,reason,source,state,matches) VALUES(?,?,?,?,?,?)",
+      [
+        row.id,
+        source.origin,
+        source.reason,
+        source.source,
+        source.state,
+        JSON.stringify(source.matches),
+      ],
+    );
+    for (const { recipient } of source.matches) {
+      const match = must(localAddress(recipient), "saved source match");
+      db.run("INSERT OR IGNORE INTO inbox_matches(message_id,domain,address) VALUES(?,?,?)", [
+        row.id,
+        match.domain,
+        match.address,
+      ]);
+    }
+  }
+  if (creating) {
+    db.run(
+      "UPDATE inbox_message_state SET folder='archive',trashed_at=NULL,spam_trash=0,is_starred=0 WHERE message_id=?",
+      [row.id],
+    );
+  }
 }

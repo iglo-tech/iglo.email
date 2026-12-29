@@ -33,6 +33,7 @@ export interface Snapshot {
   sql: string;
   params: Array<string>;
   revision: string;
+  version: string;
   owner: boolean;
 }
 
@@ -272,5 +273,5 @@ export function summaries(snapshot: Snapshot, query: ScopedQuery, detail?: strin
         [binding, last.last_message_at, drafts ? last.draft_uuid : last.uuid].join("|"),
       ).toString("base64url")
     : null;
-  return { threads, next, revision: snapshot.revision };
+  return { threads, next, revision: snapshot.revision, version: snapshot.version };
 }
