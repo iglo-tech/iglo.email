@@ -69,11 +69,11 @@ function attribution(row: Message, evidence: CopyEvidence | undefined) {
   if (evidence.sweep) {
     return { reason: "sweep" } as const;
   }
-  if (evidence.incomplete) {
-    return { reason: "incompleteReceipt" } as const;
-  }
   if (evidence.unmatched || !evidence.signed.size) {
     return { reason: "unmatchedCopy" } as const;
+  }
+  if (evidence.incomplete) {
+    return { reason: "incompleteReceipt" } as const;
   }
   return { domain: must(evidence.signed.values().next().value, "signed match") } as const;
 }
@@ -202,15 +202,33 @@ function inventory(db: Database, slug: string, intake: ReturnType<typeof intakeE
   };
 }
 
+function legacyIntake(db: Database) {
+  const version = must(
+    db.query<{ user_version: bigint }, []>("PRAGMA user_version").get(),
+    "instance schema",
+  );
+  if (
+    version.user_version === 9n &&
+    db
+      .query(`
+    SELECT 1 FROM inbox_generation UNION ALL SELECT 1 FROM inbox_mailboxes
+    UNION ALL SELECT 1 FROM inbox_messages LIMIT 1`)
+      .get()
+  ) {
+    throw new Error("Instance inbox generation present");
+  }
+  return intakeEvidence(db);
+}
+
 export function domainPreflight(path: string, clock: Clock) {
   let unmatchedCopies = 0;
   const { projects, shared: evidence } = readWholeBackup(
     path,
     clock,
     productionMigrations.length,
-    intakeEvidence,
+    legacyIntake,
     inventory,
-    [7, 8],
+    [7, 8, 9],
   );
   for (const rows of evidence.values()) {
     unmatchedCopies += rows.length;
