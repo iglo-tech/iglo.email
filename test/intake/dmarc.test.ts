@@ -137,12 +137,10 @@ test("kept reports are complete on repair and expire without a mailbox copy", as
 test("broken reports leave diagnostics, ordinary XML and DMARC discussion remain mail", async () => {
   const f = await fixture();
   try {
+    const reportName = "receiver.example!example.com!1700000000!1700086400.xml";
+    const oversized = gzipSync(Buffer.alloc(9 * 1024 * 1024));
     const cases = [
-      mail(
-        Buffer.from("bad"),
-        "receiver.example!example.com!1700000000!1700086400.xml.gz",
-        "Aggregate results",
-      ),
+      mail(Buffer.from("bad"), reportName + ".gz", "Aggregate results"),
       mail(Buffer.from(xml("bad").replace("<count>2", "<count>-2"))),
       mail(Buffer.from(xml("rows").replace("<count>2</count>", "<count>17</count></row><row>"))),
       mail(
@@ -150,9 +148,9 @@ test("broken reports leave diagnostics, ordinary XML and DMARC discussion remain
           xml("policies").replace("<spf>fail", "</policy_evaluated><policy_evaluated><spf>fail"),
         ),
       ),
-      mail(Buffer.from('<!DOCTYPE feedback [<!ENTITY x "no">]>' + xml("doctype"))),
-      mail(gzipSync(Buffer.alloc(9 * 1024 * 1024)), "bomb.gz"),
-      mail(zip.subarray(0, 100), "report.zip"),
+      mail(Buffer.from('<!DOCTYPE feedback [<!ENTITY x "no">]>' + xml("doctype")), reportName),
+      mail(oversized, reportName + ".gz"),
+      mail(zip.subarray(0, 100), reportName + ".zip"),
     ];
     for (const [i, raw] of cases.entries()) {
       const id = "broken" + i;
@@ -185,11 +183,24 @@ test("broken reports leave diagnostics, ordinary XML and DMARC discussion remain
         "\r\n\r\nWhat does this mean?",
     );
     f.s3.put("other-xml", mail(Buffer.from("<invoice/>"), "invoice.xml", subject));
-    for (const id of ["invoice", "talk", "question", "other-xml"]) {
+    // Python zipfile, one deflated invoice.pdf.
+    const invoiceZip = Buffer.from(
+      "UEsDBBQAAAAIANJmnV00il6eCgAAAAgAAAALAAAAaW52b2ljZS5wZGZTDXBx0zXUMwUAUEsBAhQDFAAAAAgA0madXTSKXp4KAAAACAAAAAsAAAAAAAAAAAAAAIABAAAAAGludm9pY2UucGRmUEsFBgAAAAABAAEAOQAAADMAAAAAAA==",
+      "base64",
+    );
+    f.s3.put("pdf", mail(invoiceZip, "invoice.zip", subject));
+    f.s3.put("order", mail(Buffer.from("PK order number 42"), "order.bin", subject));
+    f.s3.put("gzip", mail(oversized, "archive.gz", subject));
+    f.s3.put(
+      "survey",
+      mail(Buffer.from("<feedback><score>5</score></feedback>"), "survey.xml", subject),
+    );
+    const ordinary = ["invoice", "talk", "question", "other-xml", "pdf", "order", "gzip", "survey"];
+    for (const id of ordinary) {
       expect(await f.notify(id, [team])).toBe(200);
       await f.wait(() => !f.s3.has(id));
     }
-    expect(unread()).toBe(4);
+    expect(unread()).toBe(ordinary.length);
     expect(await stats(f)).toMatchObject({ total: 0, failed: cases.length });
   } finally {
     await f.close();

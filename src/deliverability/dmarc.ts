@@ -164,9 +164,6 @@ export interface Reports {
 
 export function reportsIn(mail: ParsedMail): Reports | undefined {
   const reports: Array<Report> = [];
-  const advertised = /^report domain:\s*\S+\s+submitter:\s*\S+\s+report-id:\s*\S+/i.test(
-    mail.subject,
-  );
   let input = MAX_INPUT;
   let output = MAX_XML;
   let error = "";
@@ -187,28 +184,21 @@ export function reportsIn(mail: ParsedMail): Reports | undefined {
     ) {
       continue;
     }
-    let identified = named || (advertised && archive);
     input -= part.bytes.length;
     if (++candidates > 16 || input < 0 || output <= 0) {
-      if (identified) {
+      if (named) {
         error = "size_limit";
       }
       continue;
     }
+    let identified = named;
     try {
       const data = unpack(part.bytes, output);
       if (!data) {
         throw new Error("Unsupported archive");
       }
       output -= data.length;
-      identified = named;
       const xml = new TextDecoder("utf-8", { fatal: true }).decode(data);
-      if (
-        advertised &&
-        /^\s*(?:<\?xml[^?]*\?>\s*)?(?:<!DOCTYPE\s+feedback\b|<feedback[\s/>])/.test(xml)
-      ) {
-        identified = true;
-      }
       reports.push(
         parse(xml, () => {
           identified = true;
