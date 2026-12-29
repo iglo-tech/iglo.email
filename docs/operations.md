@@ -2486,6 +2486,30 @@ A 200 response contains `data.message` and `data.thread` (UUIDs) and `data.dupli
 If a response is lost, repeat the request. A duplicate in the same mailbox, including a match
 from IMAP, returns the existing IDs and leaves the stored copy and flags unchanged. A permanently
 deleted match returns 409 and stays deleted. Errors use the usual `message` and `code` fields.
+
+##### Preflight a selected EML as the instance owner
+
+This workflow requires the staged shared Inbox generation. Use the primary origin, the instance
+administrator session cookie and its `X-CSRF-Token`. Read the current `X-Inbox-Revision` from
+the owner Inbox view. Both steps use `POST /api/instance/inbox/import/eml`, the same
+`message/rfc822` bytes and the same mailbox, flags, direction, folder and optional receipt
+time as above. Include `revision` in the query on both requests.
+
+1. Add `dry_run=true`. Inspect `data.messages`, `bytes`, `owner_only`, `proven`, `replays`
+   and `deleted` in the no-store response. Keep `data.checkpoint` private. This step checks
+   provenance and exact replay and deletion keys without creating a job, message or file.
+   The counts describe the submitted source. Semantic duplicates and deletion matches are
+   checked during delivery. An existing unclassified copy stays owner-only on replay.
+2. To apply, replace `dry_run=true` with `dry_run=false` and send the returned value in
+   `X-Inbox-Import-Checkpoint`. Never put it in a URL or logs. A missing or malformed header
+   returns 400. A changed original, selection, proof or domain revision returns 409. Refresh
+   the view and preflight again after a change. For a lost response, retry the same checked
+   request. A successful response has the usual UUIDs and duplicate flag.
+
+Omitting both the mode and header retains direct import. Project mounts reject the owner-only
+options even for proven mail. The [source verification rules](design/instance-import-adapters.md)
+apply to both steps. No header from the original message proves a local domain.
+
 Expect 400 for an empty body or invalid parameters, 403 for denied access, 404 for a missing
 mailbox or disabled inbox, 413 above the limit and 415 for the wrong media type. Upload serially.
 On 429 or 503, wait for `Retry-After` before retrying.

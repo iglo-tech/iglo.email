@@ -63,9 +63,41 @@ export function scopedImportRoutes(importer: Importer) {
       if (type.split(";", 1)[0]?.trim().toLowerCase() !== "message/rfc822") {
         throw new HttpError(415);
       }
+      const expected = call.request.headers.get("X-Inbox-Import-Checkpoint");
+      const dryRun = query.get("dry_run");
+      if ((dryRun !== null || expected !== null) && call.scope.kind !== "owner") {
+        throw new HttpError(403);
+      }
+      if (dryRun !== null || expected !== null) {
+        if (
+          query.getAll("dry_run").length !== 1 ||
+          dryRun !== (expected === null ? "true" : "false")
+        ) {
+          throw new HttpError(400, "Invalid import preflight");
+        }
+        query.delete("dry_run");
+      }
+      if (expected !== null && !/^[a-f0-9]{64}$/.test(expected)) {
+        throw new HttpError(400, "Invalid import checkpoint");
+      }
       const input = emlQuery(query);
       const raw = await call.body(access.emlBody);
-      return access.eml(raw, input, () => call.revalidate());
+      if (dryRun === "true") {
+        let checkpoint = "";
+        const totals = await access.dryRun([{ raw, input }], (value) => {
+          checkpoint = value;
+        });
+        return {
+          messages: totals.messages,
+          bytes: totals.bytes,
+          owner_only: totals.ownerOnly,
+          proven: totals.proven,
+          replays: totals.replays,
+          deleted: totals.deleted,
+          checkpoint,
+        };
+      }
+      return access.eml(raw, input, () => call.revalidate(), expected ?? undefined);
     }),
     route("POST", "/import/imap", async (call, access) => {
       const fields = await call.json();
