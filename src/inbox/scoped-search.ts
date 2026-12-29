@@ -39,9 +39,9 @@ export interface Snapshot {
 const files =
   "EXISTS(SELECT 1 FROM inbox_attachments WHERE message_id=m.id AND disposition!='embedded')";
 export function selection(
-  snapshot: Snapshot,
+  snapshot: Pick<Snapshot, "sql" | "params">,
   query: ScopedQuery,
-  detail?: string,
+  detail?: string | ReadonlyArray<string>,
   message?: string,
 ) {
   const values: Array<SQLQueryBindings> = [...snapshot.params];
@@ -53,11 +53,16 @@ export function selection(
     conditions.push("m.uuid=?");
     values.push(message);
   }
-  if (detail !== undefined) {
+  if (typeof detail === "string") {
     conditions.push(
       "m.thread_id=(SELECT coalesce(merged_into,id) FROM inbox_threads WHERE uuid=?)",
     );
     values.push(detail);
+  } else if (detail !== undefined) {
+    conditions.push(
+      "m.thread_id IN (SELECT coalesce(merged_into,id) FROM inbox_threads WHERE uuid IN (SELECT value FROM json_each(?)))",
+    );
+    values.push(JSON.stringify(detail));
   }
   if (query.mailbox !== undefined) {
     conditions.push("m.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?)");
@@ -103,7 +108,7 @@ export function selection(
   }
   return {
     sql: `WITH visible AS NOT MATERIALIZED (${snapshot.sql}),
-      selected AS (SELECT m.id,m.thread_id,m.message_at,m.status,m.is_read,m.folder,m.is_starred,
+      selected AS (SELECT m.id,m.thread_id,m.message_at,m.status,m.is_read,m.folder,m.spam_trash,m.is_starred,
       m.project_id,m.project_slug,t.uuid thread_uuid FROM visible m JOIN inbox_threads t ON t.id=m.thread_id
       WHERE ${conditions.join(" AND ")})`,
     values,
