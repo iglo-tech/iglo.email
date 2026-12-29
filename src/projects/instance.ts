@@ -7,6 +7,7 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Clock } from "@/clock";
 import { must } from "@/invariant";
+import { domainSnapshot, updateDomains } from "@/projects/domains";
 import { writeTransaction } from "@/db/transaction";
 import { openDatabase } from "@/db/connection";
 import { instanceMigrations, runMigrations } from "@/db/migrations";
@@ -843,6 +844,16 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     projectRootUrl: rootUrlOf,
     settings: instanceSettings,
     projects,
+    domains: {
+      read: () => domainSnapshot(db),
+      update: (body, revalidate) =>
+        serial(async () => {
+          revalidate();
+          return updateDomains(db, body, (slug) =>
+            entries.some((entry) => entry.record.slug === slug),
+          );
+        }),
+    },
     inbox: () => (inboxOn(instanceSettings) ? must(push, "push").overview() : null),
     // The login limit's address honours security.trusted_proxies, as a project's login does.
     clientAddress: instanceClientAddress,

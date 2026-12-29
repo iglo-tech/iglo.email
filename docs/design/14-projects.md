@@ -132,6 +132,14 @@ data/
 - **CLI.** `backup` and `backup --release-hold` acted on the primary project under the one lock until B144a; since then they act on `instance.db` and every project, or one project with `--project` ([section 12, "As built"](#as-built-b144a)). `reset-password` and `reset-totp` act on the admin account and every copy for the admin's name, and on the primary project's user for any other (B140).
 - **Two databases.** Two steps write both. Runtime `add` writes the project's database first, then its registry row: a crash between leaves a directory with no row, reported at start and never served. The fresh install writes the primary's row first, then its database: a crash between leaves a row whose project is created at the next start, and a crash before the row leaves at most `projects/main/`, which the next start adopts.
 
+### Staged local mail domains
+
+Instance migration 8 gives each nonprimary registry entry a random, immutable ID in `domain_projects`. The legacy primary role is excluded regardless of slug or display name. A nonprimary project may be named `main`. Registry insertion creates the identity and deletion cascades through it to clear assignments in the same transaction. Even an immediate recreation with the same slug and timestamp gets a new ID. Migration replay preserves existing IDs and assignments. An empty registry needs no special case.
+
+`src/projects/domains.ts` owns the mapping. `normalizeLocalDomain` accepts a bare domain with the usual case, IDNA and trailing-dot normalization. `resolveDomain(db, domain)` returns the exact registered `{slug, id}` or null. Absence of a row means unassigned. Many domains may share one ID. Nothing inherits from a parent, wildcard, address, sender, project name, HTTP host or the number of projects. No existing mail or access path reads these assignments.
+
+`domainRevision(db)` advances on eligible project creation, deletion and each batch that changes assignments. Future consumers caching results must invalidate on revision change, check that the project is served and preserve its ID across asynchronous work. A slug alone cannot identify a previous registration. See the [storage measurements](../perf/domain-mappings.md).
+
 ## 4. Settings: instance and project
 
 **Rule:**
