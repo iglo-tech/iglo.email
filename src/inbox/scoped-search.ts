@@ -42,14 +42,15 @@ const files =
 export function selection(
   snapshot: Pick<Snapshot, "sql" | "params">,
   query: ScopedQuery,
-  detail?: string | ReadonlyArray<string>,
+  detail?: string | { uuids: ReadonlyArray<string>; messages: ReadonlyArray<string> | undefined },
   message?: string,
 ) {
   const values: Array<SQLQueryBindings> = [...snapshot.params];
   const conditions = ["t.merged_into IS NULL"];
   const q = query.q?.trim() ?? "";
-  const view =
-    query.view ?? (q || detail !== undefined || message !== undefined ? undefined : "inbox");
+  const exact =
+    typeof detail === "string" || detail?.messages !== undefined || message !== undefined;
+  const view = query.view ?? (q || exact ? undefined : "inbox");
   if (message !== undefined) {
     conditions.push("m.uuid=?");
     values.push(message);
@@ -63,7 +64,11 @@ export function selection(
     conditions.push(
       "m.thread_id IN (SELECT coalesce(merged_into,id) FROM inbox_threads WHERE uuid IN (SELECT value FROM json_each(?)))",
     );
-    values.push(JSON.stringify(detail));
+    values.push(JSON.stringify(detail.uuids));
+    if (detail.messages) {
+      conditions.push("m.uuid IN (SELECT value FROM json_each(?))");
+      values.push(JSON.stringify(detail.messages));
+    }
   }
   if (query.mailbox !== undefined) {
     conditions.push("m.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?)");
