@@ -2,8 +2,10 @@
 // replaced; what is being sent beside it keeps its own time, and what waits keeps waiting. Through the
 // dispatcher's senders and the SMTP sink, on a test clock: only the clock ends a message here.
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
+import { createServer as createTLSServer, TLSSocket } from "node:tls";
 import { setImmediate } from "node:timers/promises";
 import { createDispatcher } from "@/messaging/dispatcher";
 import type { Dispatch, SMTPServer } from "@/messaging/email";
@@ -766,3 +768,363 @@ test("a single half-open retiring socket held past the waiter's deadline fails l
   expect(opens).toBe(2);
   expect(peak).toBe(1);
 });
+
+const tlsFixture = readFileSync("test/messaging/tls-fixture.md", "utf-8");
+const [tlsCert, tlsKey] = [...tlsFixture.matchAll(/```pem\n([\s\S]*?)```/g)].map(
+  (match) => match[1]!,
+);
+
+async function halfOpenTlsServer(
+  mode: "TLS" | "STARTTLS",
+  options: {
+    reject?: (to: string) => string | undefined;
+    rsetReply?: string;
+    holdData?: (to: string) => boolean;
+    quitHalfOpen?: boolean;
+  } = {},
+) {
+  const sockets = new Set<Socket>();
+  const data: Array<{ conn: number; to: string }> = [];
+  const held = new Map<string, Socket>();
+  let retired: Socket | undefined;
+  let clientFin = false;
+  let sawQuit = false;
+  let opens = 0;
+  let peak = 0;
+  let port = 0;
+
+  const wire = (raw: Socket, initial: Socket) => {
+    sockets.add(raw);
+    const id = ++opens;
+    peak = Math.max(peak, connectionsTo(port));
+    let active: Socket = initial;
+    let inData = false;
+    let to = "";
+    let buf = "";
+
+    const attach = (stream: Socket) => {
+      stream.on("error", () => {});
+      stream.on("end", () => {
+        if (raw === retired || stream === retired) {
+          clientFin = true;
+        } else {
+          stream.end();
+        }
+      });
+      stream.on("data", (chunk) => {
+        buf += chunk.toString("latin1");
+        for (let i = buf.indexOf("\r\n"); i >= 0; i = buf.indexOf("\r\n")) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (inData) {
+            if (line !== ".") {
+              continue;
+            }
+            inData = false;
+            data.push({ conn: id, to });
+            if (options.holdData?.(to)) {
+              held.set(to, active);
+            } else {
+              active.write("250 ok\r\n");
+            }
+          } else if (line.startsWith("EHLO")) {
+            active.write(
+              mode === "STARTTLS" && active === raw
+                ? "250-tls.test\r\n250 STARTTLS\r\n"
+                : "250 tls.test\r\n",
+            );
+          } else if (line === "STARTTLS" && mode === "STARTTLS" && active === raw) {
+            active.write("220 ready\r\n");
+            raw.removeAllListeners("data");
+            raw.removeAllListeners("end");
+            const secure = new TLSSocket(raw, {
+              isServer: true,
+              cert: tlsCert,
+              key: tlsKey,
+            });
+            sockets.add(secure);
+            active = secure;
+            attach(secure);
+            break;
+          } else if (line.startsWith("RCPT")) {
+            to = /<([^@]+)@/.exec(line)?.[1] ?? "";
+            const refusal = options.reject?.(to);
+            if (refusal) {
+              retired = active;
+              active.write(`${refusal}\r\n`);
+            } else {
+              active.write("250 ok\r\n");
+            }
+          } else if (line === "DATA") {
+            inData = true;
+            active.write("354 go\r\n");
+          } else if (line === "RSET") {
+            retired = active;
+            active.write(`${options.rsetReply ?? "250 ok"}\r\n`);
+          } else if (line === "QUIT") {
+            sawQuit = true;
+            if (options.quitHalfOpen) {
+              retired = active;
+              active.write("221 bye\r\n");
+            } else {
+              active.end("221 bye\r\n");
+            }
+          } else {
+            active.write("250 ok\r\n");
+          }
+        }
+      });
+    };
+
+    raw.on("close", () => sockets.delete(raw));
+    attach(active);
+    active.write("220 tls.test ESMTP\r\n");
+  };
+
+  const listener =
+    mode === "TLS"
+      ? createTLSServer({ cert: tlsCert, key: tlsKey, allowHalfOpen: true }, (socket) =>
+          wire(socket, socket),
+        )
+      : createServer({ allowHalfOpen: true }, (socket) => wire(socket, socket));
+
+  await new Promise<void>((resolve) => {
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const address = listener.address();
+  if (!address || typeof address === "string") {
+    throw new Error("missing address");
+  }
+  port = address.port;
+  watch.cleanup(`${mode} half-open server`, async () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    await new Promise<void>((resolve) => {
+      listener.close(() => resolve());
+    });
+  });
+  watch.cleanup(`${mode} half-open sockets`, withoutSocketLimits(port));
+
+  return {
+    server: (max_conns: number, idle_timeout = "15s"): SMTPServer => ({
+      ...patient(port, max_conns),
+      idle_timeout,
+      tls_type: mode,
+      tls_skip_verify: true,
+    }),
+    data,
+    held,
+    markRetired: (socket: Socket) => {
+      retired = socket;
+    },
+    endRetired: () => {
+      if (retired && !retired.writableEnded) {
+        retired.end();
+      }
+    },
+    clientFin: () => clientFin,
+    sawQuit: () => sawQuit,
+    opens: () => opens,
+    peak: () => peak,
+  };
+}
+
+for (const mode of ["TLS", "STARTTLS"] as const) {
+  for (const trigger of ["421", "rset-500"] as const) {
+    test(`${mode} ${trigger} half-open close (max_conns 2): sibling lane serves waiter instead of unknown`, async () => {
+      const peer = await halfOpenTlsServer(mode, {
+        holdData: (to) => to === "drop" || to === "other",
+        reject: (to) =>
+          trigger === "rset-500" && to === "refused" ? "550 no such user" : undefined,
+        rsetReply: trigger === "rset-500" ? "500 reset failed" : "250 ok",
+      });
+      const { clock, send } = sending(() => [peer.server(2)]);
+      const start = clock.now().getTime();
+      const elapsed = () => clock.now().getTime() - start;
+
+      const first = send("drop");
+      await waitWall(() => peer.held.has("drop"), { label: `${mode} conn 1 DATA` });
+      const other = send("other");
+      await waitWall(() => peer.held.has("other"), { label: `${mode} conn 2 DATA` });
+      const triggerSend = trigger === "rset-500" ? send("refused") : undefined;
+      const tail = send("tail");
+      await setImmediate();
+
+      clock.advance(59_202);
+      const dropSocket = peer.held.get("drop")!;
+      peer.markRetired(dropSocket);
+      dropSocket.write(trigger === "421" ? "421 shutting down\r\n" : "250 ok\r\n");
+      if (trigger === "421") {
+        expect((await first.result).status).toBe("ambiguous");
+      } else {
+        expect((await first.result).stage).toBe("smtp-complete");
+        expect((await triggerSend!.result).stage).toBe("recipients");
+      }
+      await waitWall(() => peer.clientFin(), { label: `${mode} client FIN after ${trigger}` });
+
+      let tailStage: string | undefined;
+      let otherStage: string | undefined;
+      let freshStage: string | undefined;
+      let releasedOther = false;
+      let freshSent = false;
+      void tail.result.then(({ stage }) => (tailStage = stage));
+      void other.result.then(({ stage }) => (otherStage = stage));
+      await untilState(
+        () => {
+          if (elapsed() >= 59_502 && !releasedOther) {
+            releasedOther = true;
+            peer.held.get("other")!.write("250 ok\r\n");
+          }
+          if (elapsed() >= 59_602 && !freshSent) {
+            freshSent = true;
+            void send("fresh").result.then(({ stage }) => (freshStage = stage));
+          }
+          if (elapsed() >= 60_202) {
+            peer.endRetired();
+          }
+          if (tailStage && otherStage && freshStage) {
+            return true;
+          }
+          clock.advance(5);
+          return false;
+        },
+        { label: `${mode} ${trigger} sibling handoff`, intervalMs: 5 },
+      );
+      peer.endRetired();
+      expect([otherStage, tailStage, freshStage]).toEqual([
+        "smtp-complete",
+        "smtp-complete",
+        "smtp-complete",
+      ]);
+      expect(peer.data.find((entry) => entry.to === "tail")).toEqual({ conn: 2, to: "tail" });
+      expect(peer.opens()).toBe(2);
+      expect(peer.peak()).toBe(2);
+    });
+
+    test(`${mode} ${trigger} delayed peer FIN (max_conns 1): waiter under 1 s fails locally without bypassing veto`, async () => {
+      const peer = await halfOpenTlsServer(mode, {
+        holdData: (to) => to === "drop",
+        reject: (to) =>
+          trigger === "rset-500" && to === "refused" ? "550 no such user" : undefined,
+        rsetReply: trigger === "rset-500" ? "500 reset failed" : "250 ok",
+      });
+      const { clock, send } = sending(() => [peer.server(1)]);
+      const start = clock.now().getTime();
+      const elapsed = () => clock.now().getTime() - start;
+
+      const first = send("drop");
+      await waitWall(() => peer.held.has("drop"), { label: `${mode} conn 1 DATA` });
+      const triggerSend = trigger === "rset-500" ? send("refused") : undefined;
+      const tail = send("tail");
+      await setImmediate();
+
+      clock.advance(59_202);
+      const dropSocket = peer.held.get("drop")!;
+      peer.markRetired(dropSocket);
+      dropSocket.write(trigger === "421" ? "421 shutting down\r\n" : "250 ok\r\n");
+      if (trigger === "421") {
+        expect((await first.result).status).toBe("ambiguous");
+      } else {
+        expect((await first.result).stage).toBe("smtp-complete");
+        expect((await triggerSend!.result).stage).toBe("recipients");
+      }
+      await waitWall(() => peer.clientFin(), { label: `${mode} client FIN after ${trigger}` });
+
+      let tailStage: string | undefined;
+      void tail.result.then(({ stage }) => (tailStage = stage));
+      await untilState(
+        () => {
+          // Close the retiring socket 300 ms later while tail still has 498 ms left: unhealthy-drop veto must hold.
+          if (elapsed() >= 59_502) {
+            peer.endRetired();
+          }
+          if (tailStage) {
+            return true;
+          }
+          clock.advance(5);
+          return false;
+        },
+        { label: `${mode} ${trigger} veto with 300 ms FIN`, intervalMs: 5 },
+      );
+      expect(tailStage).toBe("local");
+      expect(peer.data.some((entry) => entry.to === "tail")).toBe(false);
+      expect(peer.opens()).toBe(1);
+      expect((await send("after").result).stage).toBe("smtp-complete");
+      expect(peer.opens()).toBe(2);
+      expect(peer.peak()).toBe(1);
+    });
+  }
+
+  test(`${mode} 100th-message 550 + RSET 250 EMAXLIMIT half-open (max_conns 1): waiter fails locally`, async () => {
+    const peer = await halfOpenTlsServer(mode, {
+      holdData: (to) => to === "warm-99",
+      reject: (to) => (to === "refused-100" ? "550 no such user" : undefined),
+    });
+    const { clock, send } = sending(() => [peer.server(1)]);
+    for (let i = 1; i < 99; i++) {
+      expect((await send(`warm-${i}`).result).stage).toBe("smtp-complete");
+    }
+    const warm99 = send("warm-99");
+    await waitWall(() => peer.held.has("warm-99"), { label: `${mode} 99th message` });
+    const refused100 = send("refused-100");
+    const tail = send("tail");
+    await setImmediate();
+    clock.advance(59_202);
+    const socket = peer.held.get("warm-99")!;
+    peer.markRetired(socket);
+    socket.write("250 ok\r\n");
+    expect((await warm99.result).stage).toBe("smtp-complete");
+    expect((await refused100.result).stage).toBe("recipients");
+    await waitWall(() => peer.clientFin(), { label: `${mode} EMAXLIMIT client FIN` });
+    let tailStage: string | undefined;
+    void tail.result.then(({ stage }) => (tailStage = stage));
+    await untilState(
+      () => {
+        if (tailStage) {
+          return true;
+        }
+        clock.advance(5);
+        return false;
+      },
+      { label: `${mode} EMAXLIMIT waiter expires locally`, intervalMs: 5 },
+    );
+    expect(tailStage).toBe("local");
+    expect(peer.data.some((entry) => entry.to === "tail")).toBe(false);
+    expect(peer.opens()).toBe(1);
+    peer.endRetired();
+    expect((await send("after").result).stage).toBe("smtp-complete");
+    expect(peer.opens()).toBe(2);
+    expect(peer.peak()).toBe(1);
+  });
+
+  test(`${mode} idle QUIT 221 half-open before clock idleMs (max_conns 1): waiter fails locally instead of unknown`, async () => {
+    const peer = await halfOpenTlsServer(mode, { quitHalfOpen: true });
+    const { clock, send } = sending(() => [peer.server(1, "1s")]);
+    expect((await send("first").result).stage).toBe("smtp-complete");
+    await waitWall(() => peer.sawQuit() && peer.clientFin(), {
+      label: `${mode} idle QUIT 221 client FIN`,
+    });
+    // TestClock has NOT advanced idleMs (1s), yet Nodemailer already closed the idle session.
+    const tail = send("tail");
+    let tailStage: string | undefined;
+    void tail.result.then(({ stage }) => (tailStage = stage));
+    await untilState(
+      () => {
+        if (tailStage) {
+          return true;
+        }
+        clock.advance(500);
+        return false;
+      },
+      { label: `${mode} waiter expires locally on half-open QUIT`, intervalMs: 5 },
+    );
+    expect(tailStage).toBe("local");
+    expect(peer.data.some((entry) => entry.to === "tail")).toBe(false);
+    expect(peer.opens()).toBe(1);
+    peer.endRetired();
+    expect((await send("after").result).stage).toBe("smtp-complete");
+    expect(peer.opens()).toBe(2);
+    expect(peer.peak()).toBe(1);
+  });
+}

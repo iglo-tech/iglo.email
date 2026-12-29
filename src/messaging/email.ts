@@ -137,6 +137,9 @@ type SocketState = {
   onConnect: () => void;
   onEnding: () => void;
   onClose: () => void;
+  onSessionAvailable: () => void;
+  onSessionQuitting: () => void;
+  onSessionClosed: () => void;
 };
 type Transport = ReturnType<typeof makeTransport>;
 /**
@@ -150,6 +153,12 @@ type Lane = {
   busy: boolean;
   /** True only after Nodemailer released an open SMTP session for reuse. */
   ready: boolean;
+  /** True once Nodemailer's PoolResource reported its session available for the next send. */
+  available: boolean;
+  /** True once Nodemailer's idle timer began QUIT on this session. */
+  quitting: boolean;
+  /** True once Nodemailer closed its SMTP session (even if a TLS peer holds TCP half-open). */
+  sessionClosed: boolean;
   /** After an acceptance below MAX_MESSAGES, Nodemailer releases the session on its next turn. */
   releasing: boolean;
   /** Messages handed to this lane's current SMTP session (matched to Nodemailer's maxMessages). */
@@ -227,11 +236,46 @@ type Operation = {
   cancel(): void;
 };
 
+const noop = () => {};
+/**
+ * Silent logger passed to Nodemailer's public `logger` option to observe PoolResource session
+ * availability and closure across plain TCP, implicit TLS and STARTTLS without writing output.
+ */
+function poolLogger(state: SocketState) {
+  const inspect = (entry: unknown, message?: unknown) => {
+    if (typeof entry !== "object" || entry === null) {
+      return;
+    }
+    const { tnx, action } = entry as { tnx?: unknown; action?: unknown };
+    if (tnx === "connection" && action === "available") {
+      state.onSessionAvailable();
+    } else if (tnx === "connection" && action === "closed") {
+      state.onSessionClosed();
+    } else if (
+      tnx === "pool" &&
+      typeof message === "string" &&
+      message.startsWith("Closing connection ")
+    ) {
+      state.onSessionQuitting();
+    }
+  };
+  return {
+    level: noop,
+    trace: noop,
+    debug: inspect,
+    info: inspect,
+    warn: noop,
+    error: noop,
+    fatal: noop,
+  };
+}
+
 function makeTransport(s: SMTPServer, test: boolean, state: SocketState) {
   const wait = test ? 2000 : duration(s.wait_timeout, 5000);
   const method = s.auth_protocol === "cram" ? "CRAM-MD5" : s.auth_protocol.toUpperCase();
   const transport = nodemailer.createTransport({
     pool: true,
+    logger: poolLogger(state),
     // The public socket hook lets the owner terminate even a busy pooled connection.
     // Nodemailer upgrades this connected socket itself for implicit TLS and STARTTLS.
     getSocket(
@@ -619,6 +663,7 @@ export function createEmailer(options: {
       stopped: false,
       onConnect() {
         lane.messages = 0;
+        lane.sessionClosed = false;
       },
       onEnding() {
         if (!lane.busy && !state.stopped) {
@@ -633,19 +678,53 @@ export function createEmailer(options: {
         finishPool(pool);
         pump(pool);
       },
+      onSessionAvailable() {
+        if (!state.stopped && !lane.sessionClosed) {
+          lane.available = true;
+          lane.quitting = false;
+        }
+      },
+      onSessionQuitting() {
+        lane.ready = false;
+        lane.available = false;
+        lane.quitting = true;
+      },
+      onSessionClosed() {
+        lane.ready = false;
+        lane.available = false;
+        lane.quitting = false;
+        lane.sessionClosed = true;
+        if (!lane.busy && !state.stopped) {
+          dropLane(pool, lane, false);
+          pump(pool);
+        }
+      },
     };
     const lane: Lane = {
       state,
       transport: pool.createTransport(state),
       busy: false,
       ready: false,
+      available: false,
+      quitting: false,
+      sessionClosed: false,
       releasing: false,
       messages: 0,
       rotated: false,
       freeSince: 0,
     };
+    lane.transport.on("clear", () => {
+      state.onSessionClosed();
+    });
     lane.transport.on("idle", () => {
-      if (lane.busy || state.stopped || lane.rotated) {
+      if (
+        lane.busy ||
+        state.stopped ||
+        lane.rotated ||
+        !lane.available ||
+        lane.sessionClosed ||
+        lane.quitting
+      ) {
         return;
       }
       if (!socketOpen(state.socket)) {
@@ -675,17 +754,17 @@ export function createEmailer(options: {
       if (lane.busy || lane.state.stopped) {
         continue;
       }
-      if (!socketOpen(lane.state.socket)) {
+      if (lane.sessionClosed || !socketOpen(lane.state.socket)) {
         dropLane(pool, lane, false);
         continue;
       }
-      if (lane.ready) {
+      if (lane.ready || lane.quitting) {
         if (now - lane.freeSince >= pool.idleMs) {
           // A peer may leave QUIT unanswered even when this is the only connection.
           dropLane(pool, lane, true);
           continue;
         }
-        if (lane.transport.isIdle()) {
+        if (lane.ready && lane.available && lane.transport.isIdle()) {
           return { lane, releasing: false };
         }
       }
@@ -698,6 +777,8 @@ export function createEmailer(options: {
   /** Stop the library queue first. Even a closing socket still counts towards max_conns. */
   function dropLane(pool: Pool, lane: Lane, force: boolean) {
     lane.ready = false;
+    lane.available = false;
+    lane.quitting = false;
     lane.releasing = false;
     if (!lane.state.stopped) {
       lane.state.stopped = true;
@@ -755,7 +836,6 @@ export function createEmailer(options: {
       pool.rotations = 0;
       return;
     }
-    let waiting = false;
     for (const operation of Array.from(pool.operations)) {
       if (pool.active >= pool.limit) {
         break;
@@ -768,7 +848,6 @@ export function createEmailer(options: {
       if (left <= 0) {
         continue;
       }
-      waiting = true;
       const { lane: ready, releasing } = findReadyLane(pool, now);
       const canConnect = left >= NEW_CONNECTION_MS || pool.rotations > 0;
       const canOpen = canConnect && !releasing && pool.lanes.size < pool.limit;
@@ -787,7 +866,15 @@ export function createEmailer(options: {
       }
       operation.start(lane);
     }
-    pool.rotations = waiting
+    const now = options.clock.now().getTime();
+    let hasWaiter = false;
+    for (const operation of pool.operations) {
+      if (!operation.started && operation.deadline > now) {
+        hasWaiter = true;
+        break;
+      }
+    }
+    pool.rotations = hasWaiter
       ? Math.min(pool.rotations, Math.max(0, pool.limit - pool.lanes.size))
       : 0;
   }
@@ -895,10 +982,12 @@ export function createEmailer(options: {
           const planned =
             !lane.state.stopped && outcome.status === "accepted" && lane.messages >= MAX_MESSAGES;
           lane.rotated = planned;
-          lane.releasing = !lane.state.stopped && outcome.status === "accepted" && !planned;
-          if (!socketOpen(lane.state.socket)) {
+          lane.releasing =
+            !lane.state.stopped && !lane.sessionClosed && outcome.status === "accepted" && !planned;
+          if (lane.sessionClosed || !socketOpen(lane.state.socket)) {
             dropLane(pool, lane, false);
           } else if (!lane.state.stopped && !planned && lane.transport.isIdle()) {
+            lane.available = true;
             lane.ready = true;
           }
         }
@@ -1009,6 +1098,8 @@ export function createEmailer(options: {
           lane = taken;
           lane.busy = true;
           lane.ready = false;
+          lane.available = false;
+          lane.quitting = false;
           lane.releasing = false;
           const { transport } = lane;
           // The executor turns a synchronous throw from the transport into a rejection, so
