@@ -176,6 +176,9 @@ export function createRunnerStore(db: Database) {
     nextWaitAt(id: bigint): string | null {
       return (q.get("next-wait-at").get(id) as { at: string | null } | null)?.at ?? null;
     },
+    isWaiting(id: bigint, subscriberId: bigint): boolean {
+      return q.get("is-waiting").get(id, subscriberId) !== null;
+    },
     clearWaitQueue(id: bigint): void {
       q.get("clear-wait-queue").run(id);
     },

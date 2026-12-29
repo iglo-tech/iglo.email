@@ -11,7 +11,7 @@ The control (`before`) was built from a clean `git archive` export of B193a (`49
 | Input | Before (B193a) | After (B193b) |
 |---|---|---|
 | Base commit | `49e49ee2b327be7721322b5a2ff38de95b7d42e4` | `task/B193b-wait-for-connection` |
-| SHA-256 of `dist/iglo.email` | `85b85b085f57a0d019debda80bbe2441b48aa97c6d5802270bb4fdc951a4ccde` | `ccdcffa7637520670705e8efeeb396b738e9f059ef9e3b4dc4846cbe69e24481` |
+| SHA-256 of `dist/iglo.email` | `1b6dfc4a505b1682e4e3c74734eb6ca0fd0c98b58f2d31ad1ed2192f50f079bb` | `26356bf88ffe5aad88e1b020810a951038ff1af3b6ab64483303f529c3cebc29` |
 
 Both sides were exercised with the same compiled harnesses (`test/perf/stuck-connections.ts` and `test/perf/projects/throughput.ts`).
 
@@ -26,8 +26,8 @@ Each side ran one 150-reader campaign per scenario concurrently with separate da
 | Server | Rate | Limit | Build | Sent | Failed | Unknown | DATA | Accepted | Opened | Peak | Seconds |
 |---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Stuck transactional send | 100/s | 2 | Before | 150 | 0 | 0 | 150 | 150 | 4 | 2 | 53.1 |
-| Stuck transactional send | 100/s | 2 | After | 150 | 0 | 0 | 150 | 150 | 4 | 2 | 53.2 |
-| 1.5 s per message | 100/s | 2 | Before | 130 | 18 | 2 | 132 | 132 | 4 | 2 | 98.7 |
+| Stuck transactional send | 100/s | 2 | After | 150 | 0 | 0 | 150 | 150 | 4 | 2 | 53.1 |
+| 1.5 s per message | 100/s | 2 | Before | 130 | 18 | 2 | 132 | 132 | 4 | 2 | 98.8 |
 | 1.5 s per message | 100/s | 2 | After | 150 | 0 | 0 | 150 | 150 | 2 | 2 | 112.8 |
 | 1.5 s per message | 14/s | 10 | Before | 150 | 0 | 0 | 150 | 150 | 10 | 10 | 27.6 |
 | 1.5 s per message | 14/s | 10 | After | 150 | 0 | 0 | 150 | 150 | 10 | 10 | 27.6 |
@@ -53,16 +53,16 @@ Alternating runs with ten connections and no rate cap, timing 2,000 asynchronous
 
 | Pass | Outbox before | Outbox after | Campaign before | Campaign after |
 |---|---:|---:|---:|---:|
-| 1 | 104.4 | 103.6 | 1452.8 | 1390.1 |
-| 2 | 97.5 | 93.8 | 1480.7 | 1308.4 |
-| 3 | 99.9 | 99.5 | 1479.8 | 1342.1 |
-| Median | 99.9 | 99.5 | 1479.8 | 1342.1 |
+| 1 | 113.0 | 118.9 | 1466.6 | 1495.2 |
+| 2 | 115.6 | 119.1 | 1472.2 | 1392.3 |
+| 3 | 118.2 | 112.1 | 1539.3 | 1370.5 |
+| Median | 115.6 | 118.9 | 1472.2 | 1392.3 |
 
-Median outbox throughput is unchanged (`-0.4%`). Campaign median moved from `1479.8` to `1342.1 msg/s` (`3.38 s` to `3.73 s` for 5,000 recipients, `+0.35 s`) reflecting the per-batch `campaign_wait_queue` lookup and the fresh `addressRejected` check right before push.
+Median outbox throughput is within noise (`+2.9%`). Campaign median moved from `1472.2` to `1392.3 msg/s` (`3.40 s` to `3.59 s` for 5,000 recipients, `+0.19 s`) reflecting the per-batch `campaign_wait_queue` probe and the fresh `addressRejected` check right before push.
 
 ## Mutations
 
-Each required B193b mutation was applied temporarily against the implementation and run with `bun test --bail`; all 9 targeted variants failed their expected tests and were reverted cleanly.
+Each required B193b mutation (plus the R2 cursor wait-queue ownership mutation) was applied temporarily against the implementation and run with `bun test --bail`; all 10 targeted variants failed their expected tests and were reverted cleanly.
 
 | Mutation | Target | Observed failure |
 |---|---|---|
@@ -75,3 +75,4 @@ Each required B193b mutation was applied temporarily against the implementation 
 | 4. A message that wasn't permitted counts as one that waited | `src/messaging/email.ts` | `1:1 mail that wasn't permitted while waiting uses neither text and never goes out later` failed. |
 | 5a. The second eligibility check is left out | `src/campaigns/runner/runner.ts` | `eligibility recheck while waiting: unsubscribe (double vs single opt-in), blocklist, delete, and address policy` failed. |
 | 5b. The second eligibility check is left out | `src/messaging/sends.ts` | `eligibility recheck while waiting: unsubscribe (double vs single opt-in), blocklist, delete, and address policy` failed. |
+| 6. Cursor `isWaiting` guard is dropped | `src/campaigns/runner/runner.ts` | `cursor rewind across an active campaign_wait_queue row preserves backoff and wait attempts` failed. |

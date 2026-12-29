@@ -20,7 +20,7 @@ export interface Push {
   at: number;
   message: Message;
   to: string;
-  settle(status?: Outcome["status"]): void;
+  settle(status?: Outcome["status"], stage?: Outcome["stage"]): void;
 }
 
 export async function runnerFixture(
@@ -77,7 +77,7 @@ export async function runnerFixture(
         resolve = done;
       });
       let settled = false;
-      const settle = (status = control.outcome) => {
+      const settle = (status = control.outcome, stage?: Outcome["stage"]) => {
         if (settled) {
           return;
         }
@@ -86,7 +86,7 @@ export async function runnerFixture(
         resolve({
           messageId: message.messageId ?? "",
           status,
-          stage: status === "accepted" ? "smtp-complete" : "recipients",
+          stage: stage ?? (status === "accepted" ? "smtp-complete" : "recipients"),
           accepted: status === "accepted" ? [...message.to] : [],
           rejected: [],
         });

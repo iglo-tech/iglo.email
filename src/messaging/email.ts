@@ -1057,7 +1057,7 @@ export function createEmailer(options: {
           resolve(options.clock.sleep(ms, timeout.signal));
         }).then(
           () => {
-            if (settled) {
+            if (settled || timer !== timeout) {
               return;
             }
             if (operation) {
