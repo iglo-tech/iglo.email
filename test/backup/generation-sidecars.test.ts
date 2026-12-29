@@ -16,11 +16,12 @@ for (const action of ["restart", "rollback"]) {
     const { original, clock } = options;
     const dry = migrateGeneration(options);
     const prepared = migrateGeneration({ ...options, approval: { ...dry, prepare: true } });
-    if (!("stagedSha256" in prepared)) {
+    if (!("disclosure" in prepared)) {
       throw new Error("Missing staged generation");
     }
     const approval = {
       ...dry,
+      disclosure: must(prepared.disclosure, "disclosure"),
       publish: true as const,
       stagedSha256: must(prepared.stagedSha256, "stage"),
     };

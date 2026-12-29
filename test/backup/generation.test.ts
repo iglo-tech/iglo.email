@@ -121,13 +121,14 @@ test("checkpoint resume requires identical inputs and a second approval, then ro
   expect(() => migrateGeneration(prepare)).toThrow();
   writeFileSync(media, "media");
   const prepared = migrateGeneration(prepare);
-  if (!("stagedSha256" in prepared)) {
+  if (!("disclosure" in prepared)) {
     throw new Error("Missing prepared digest");
   }
   const publish = {
     ...options,
     approval: {
       ...dry,
+      disclosure: must(prepared.disclosure, "disclosure"),
       publish: true as const,
       stagedSha256: must(prepared.stagedSha256, "stage"),
     },
@@ -155,7 +156,11 @@ test("checkpoint resume requires identical inputs and a second approval, then ro
     expect(migrateGeneration(publish).phase).toBe("completed");
   }
   expect(() => rollbackGeneration(original, media)).toThrow("matching binary");
-  expect(rollbackGeneration(original, binary)).toBe("rolledBack");
+  expect(() =>
+    rollbackGeneration(original, binary, publish.approval, interrupt("reverting")),
+  ).toThrow("interrupted reverting");
+  expect(() => rollbackGeneration(original, media, publish.approval)).toThrow("matching binary");
+  expect(rollbackGeneration(original, binary, publish.approval)).toBe("rolledBack");
   expect(generationSha256(original)).toBe(dry.sourceSha256);
   expect(() => holdDataDirectory(original)).toThrow();
 });
@@ -166,11 +171,16 @@ test("explicit retirement and an interrupted exchange recover under the writer l
   const { original } = options;
   const dry = migrateGeneration(options);
   const prepared = migrateGeneration({ ...options, approval: { ...dry, prepare: true } });
-  if (!("stagedSha256" in prepared)) {
+  if (!("disclosure" in prepared)) {
     throw new Error("Missing prepared digest");
   }
   const stagedSha256 = must(prepared.stagedSha256, "stage");
-  const approval = { ...dry, publish: true as const, stagedSha256 };
+  const approval = {
+    ...dry,
+    disclosure: must(prepared.disclosure, "disclosure"),
+    publish: true as const,
+    stagedSha256,
+  };
   expect(() => migrateGeneration({ ...options, approval })).toThrow("retirement approval");
   const retirement = {
     action: "retire-primary-main",

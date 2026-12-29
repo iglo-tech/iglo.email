@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { must } from "@/invariant";
 import { createBackup } from "@/backup/snapshot";
 import { resolveDomain } from "@/projects/domains";
 import { instanceMigrations, runMigrations, productionMigrations } from "@/db/migrations";
@@ -10,8 +11,8 @@ import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/project
 import { holdRecord } from "@/settings/hold";
 import { createAdminAccountStore } from "@/users/account";
 
-export async function generationFixture(retirePrimary = false) {
-  const { root, input, clock } = await migrationFixture(2, ["main", "other"]);
+export async function generationFixture(retirePrimary = false, multipleDomains = false) {
+  const { root, input, clock, facts } = await migrationFixture(2, ["main", "other"]);
   const { original } = input;
   const backup = join(root, "backup");
   const binary = join(root, "previous");
@@ -21,6 +22,32 @@ export async function generationFixture(retirePrimary = false) {
   instance.run("UPDATE projects SET is_primary=1 WHERE slug='main'");
   if (retirePrimary) {
     runMigrations(instance, original, clock, instanceMigrations);
+  }
+  if (multipleDomains) {
+    const db = new Database(join(projectDirectory(original, "main"), PROJECT_DATABASE));
+    const mailbox = must(
+      db.query<{ uuid: string }, []>("SELECT uuid FROM inbox_mailboxes").get(),
+      "mailbox",
+    ).uuid;
+    db.close(true);
+    const message = must([...facts.keys()][0], "message");
+    const served = ["first@one.test", "second@two.test"];
+    const route = {
+      envelope: served,
+      remaining: [],
+      review: [],
+      sweptAt: null,
+      unknownReceipt: false,
+      scanPending: false,
+      hash: facts.get(message)?.digest,
+      copies: [{ project: "main", message, mailbox, served }],
+    };
+    const at = clock.now().toISOString();
+    instance.run(
+      `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,source,state,next_attempt_at,received_at,created_at,updated_at)
+    VALUES('receipt','bucket','key',?,'sns','kept',?,?,?,?)`,
+      [JSON.stringify(route), at, at, at, at],
+    );
   }
   instance.close(true);
   const project = projectDirectory(original, "main");
