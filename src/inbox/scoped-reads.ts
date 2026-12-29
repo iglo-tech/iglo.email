@@ -1,0 +1,269 @@
+import type { Database, SQLQueryBindings } from "bun:sqlite";
+import { addresses, refused, verdicts } from "@/inbox/columns";
+import { evidenceRevision } from "@/inbox/evidence";
+import { visibleMessages } from "@/inbox/scope";
+import type { InboxScope } from "@/inbox/scope";
+import { badge, selection, summaries } from "@/inbox/scoped-search";
+import type { Attribution, ScopedQuery, Snapshot } from "@/inbox/scoped-search";
+import { pageSize } from "@/inbox/search";
+import type { Address, Attachment, Folder, Message } from "@/inbox/types";
+import { domainRevision } from "@/projects/domains";
+import { HttpError } from "@/server/response";
+
+interface Detail extends Attribution {
+  uuid: string;
+  mailbox_uuid: string;
+  thread_uuid: string;
+  folder: Folder;
+  is_starred: bigint;
+  direction: Message["direction"];
+  status: Message["status"];
+  status_detail: string;
+  refused_json: string;
+  is_read: bigint;
+  from_name: string;
+  from_address: string;
+  to_json: string;
+  cc_json: string;
+  bcc_json: string;
+  reply_to_json: string;
+  delivered_to: string;
+  subject: string;
+  snippet: string;
+  message_at: string;
+  has_remote_images: bigint;
+  auth_json: string;
+  resend_draft_uuid: string | null;
+  source_uuid: string | null;
+  source_kind: string | null;
+  revision: bigint;
+  parts: string;
+}
+
+function parts(json: string): Array<Attachment> {
+  const values: unknown = JSON.parse(json);
+  if (!Array.isArray(values)) {
+    throw new Error("Invalid inbox attachments");
+  }
+  return values.map((value: unknown) => {
+    if (
+      !value ||
+      typeof value !== "object" ||
+      !("uuid" in value) ||
+      typeof value.uuid !== "string" ||
+      !("filename" in value) ||
+      typeof value.filename !== "string" ||
+      !("content_type" in value) ||
+      typeof value.content_type !== "string" ||
+      !("size" in value) ||
+      typeof value.size !== "number"
+    ) {
+      throw new Error("Invalid inbox attachment");
+    }
+    return {
+      uuid: value.uuid,
+      filename: value.filename,
+      content_type: value.content_type,
+      size: value.size,
+    };
+  });
+}
+
+function describe(m: Detail) {
+  const auth = verdicts(m.auth_json);
+  const checks = [auth.spf, auth.dkim, auth.dmarc];
+  const message: Message = {
+    uuid: m.uuid,
+    thread_uuid: m.thread_uuid,
+    mailbox_uuid: m.mailbox_uuid,
+    direction: m.direction,
+    status: m.status,
+    status_detail: m.status_detail,
+    refused: refused(m.refused_json),
+    is_read: !!m.is_read,
+    from: { name: m.from_name, address: m.from_address },
+    to: addresses(m.to_json),
+    cc: addresses(m.cc_json),
+    bcc: addresses(m.bcc_json),
+    reply_to: addresses(m.reply_to_json),
+    delivered_to: m.delivered_to,
+    subject: m.subject,
+    snippet: m.snippet,
+    message_at: m.message_at,
+    has_remote_images: !!m.has_remote_images,
+    sender_check: checks.includes("PASS")
+      ? "verified"
+      : checks.some(Boolean)
+        ? "unverified"
+        : "unchecked",
+    has_virus: auth.virus === "FAIL",
+    attachments: parts(m.parts),
+    resend_draft_uuid: m.resend_draft_uuid,
+    sent_revision: m.direction === "outbound" && m.status !== "draft" ? Number(m.revision) : null,
+  };
+  return {
+    ...message,
+    folder: m.folder,
+    is_starred: !!m.is_starred,
+    project: badge(m),
+    reply_to_message: m.source_kind === "reply" ? m.source_uuid : null,
+    forward_message: m.source_kind === "forward" ? m.source_uuid : null,
+  };
+}
+
+function details(snapshot: Snapshot, query: ScopedQuery, thread?: string, message?: string) {
+  const { sql, values } = selection(snapshot, query, thread, message);
+  return snapshot.db
+    .query<Detail, Array<SQLQueryBindings>>(`${sql}
+    SELECT s.*,b.uuid mailbox_uuid,m.uuid,m.status,m.direction,m.status_detail,m.refused_json,m.is_read,
+      m.from_name,m.from_address,m.to_json,m.cc_json,m.bcc_json,m.reply_to_json,m.subject,m.snippet,
+      m.message_at,m.has_remote_images,m.auth_json,m.revision,m.source_kind,
+      CASE WHEN ? OR EXISTS(SELECT 1 FROM inbox_matches WHERE message_id=m.id AND address=m.delivered_to)
+        THEN m.delivered_to ELSE '' END delivered_to,
+      (SELECT uuid FROM visible WHERE id=m.source_message_id) source_uuid,
+      (SELECT uuid FROM visible WHERE id=m.resend_draft_id AND status='draft') resend_draft_uuid,
+      (SELECT json_group_array(json_object('uuid',uuid,'filename',filename,'content_type',content_type,'size',size) ORDER BY id)
+       FROM inbox_attachments WHERE message_id=m.id AND disposition!='embedded') parts
+    FROM selected s JOIN inbox_messages m ON m.id=s.id JOIN inbox_mailboxes b ON b.id=m.mailbox_id
+    ORDER BY m.message_at,m.id`)
+    .all(...values, snapshot.owner)
+    .map(describe);
+}
+
+export class ScopedInboxReads {
+  constructor(
+    private db: Database,
+    private scope: InboxScope,
+  ) {}
+
+  revision(): string {
+    const current = () =>
+      Bun.SHA256.hash(
+        JSON.stringify([
+          this.scope.kind,
+          this.scope.kind === "project" ? this.scope.id : null,
+          domainRevision(this.db),
+          evidenceRevision(this.db),
+          this.db
+            .query<{ version: string }, []>(
+              "SELECT CAST(version AS TEXT) version FROM inbox_state WHERE id=1",
+            )
+            .get()?.version,
+        ]),
+        "hex",
+      );
+    return this.db.inTransaction ? current() : this.db.transaction(current)();
+  }
+  private read<T>(work: (snapshot: Snapshot) => T) {
+    const run = () => {
+      const revision = this.revision();
+      return work({
+        db: this.db,
+        revision,
+        owner: this.scope.kind === "owner",
+        ...visibleMessages(this.db, this.scope),
+      });
+    };
+    return this.db.inTransaction ? run() : this.db.transaction(run)();
+  }
+  threads(query: ScopedQuery = {}) {
+    return this.read((snapshot) => summaries(snapshot, query));
+  }
+  thread(uuid: string, query: Omit<ScopedQuery, "limit" | "before"> = {}) {
+    return this.read((snapshot) => {
+      const summary = summaries(snapshot, query, uuid).threads[0];
+      if (!summary) {
+        return null;
+      }
+      return { ...summary, revision: snapshot.revision, messages: details(snapshot, query, uuid) };
+    });
+  }
+  message(uuid: string) {
+    return this.read((snapshot) => details(snapshot, {}, undefined, uuid)[0] ?? null);
+  }
+  unread(limit = 20) {
+    return this.read((snapshot) => {
+      const { sql, values } = selection(snapshot, { view: "inbox" });
+      const count = this.db
+        .query<{ n: bigint }, Array<SQLQueryBindings>>(
+          `${sql} SELECT count(*) n FROM selected WHERE status!='draft' AND is_read=0`,
+        )
+        .get(...values);
+      return {
+        unread: Number(count?.n ?? 0),
+        revision: snapshot.revision,
+        threads: limit === 0 ? [] : summaries(snapshot, { limit }, undefined, true).threads,
+      };
+    });
+  }
+  mailboxCounts() {
+    return this.read(({ sql, params }) =>
+      this.db
+        .query<
+          { mailbox_uuid: string; threads: bigint; unread: bigint; drafts: bigint },
+          Array<string>
+        >(
+          `WITH visible AS NOT MATERIALIZED (${sql})
+      SELECT b.uuid mailbox_uuid,count(DISTINCT m.thread_id) threads,
+        count(*) FILTER(WHERE m.folder='inbox' AND m.status!='draft' AND m.is_read=0) unread,
+        count(*) FILTER(WHERE m.status='draft') drafts
+      FROM visible m JOIN inbox_mailboxes b ON b.id=m.mailbox_id
+      JOIN inbox_threads t ON t.id=m.thread_id AND t.merged_into IS NULL
+      GROUP BY b.uuid ORDER BY b.uuid`,
+        )
+        .all(...params)
+        .map((row) => ({
+          mailbox_uuid: row.mailbox_uuid,
+          thread_count: Number(row.threads),
+          unread_count: Number(row.unread),
+          draft_count: Number(row.drafts),
+        })),
+    );
+  }
+  contacts(q = "", mailbox?: string, limit?: number) {
+    return this.read(({ sql, params }) =>
+      this.db
+        .query<Address, Array<SQLQueryBindings>>(`WITH visible AS NOT MATERIALIZED (${sql}),
+      people AS (SELECT m.message_at,m.id,lower(trim(j.value->>'address')) address,j.value->>'name' name
+        FROM visible m, json_each(json_array(json_array(json_object('address',m.from_address,'name',m.from_name)),
+          json(m.to_json),json(m.cc_json),json(m.bcc_json),json(m.reply_to_json))) a,
+          json_each(a.value) j
+        WHERE m.folder!='spam' AND m.spam_trash=0 AND m.status!='draft'
+        ${mailbox === undefined ? "" : "AND m.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?)"}),
+      ranked AS (SELECT address,message_at,id,
+        first_value(name) OVER(PARTITION BY address ORDER BY name='' ASC,message_at DESC,id DESC) name,
+        row_number() OVER(PARTITION BY address ORDER BY message_at DESC,id DESC) position
+        FROM people WHERE address!='')
+      SELECT name,address FROM ranked WHERE position=1 AND
+        (instr(lower(address),lower(?)) OR instr(lower(name),lower(?)))
+        ORDER BY message_at DESC,id DESC,address LIMIT ?`)
+        .all(...params, ...(mailbox === undefined ? [] : [mailbox]), q, q, pageSize(limit)),
+    );
+  }
+  attachment(uuid: string) {
+    return this.read(({ sql, params }) => {
+      const row = this.db
+        .query<
+          Omit<Attachment, "size"> & {
+            size: bigint;
+            auth_json: string;
+            message_uuid: string;
+            content_id: string;
+            disposition: string;
+          },
+          Array<string>
+        >(`WITH visible AS NOT MATERIALIZED (${sql})
+        SELECT a.uuid,a.filename,a.size,a.content_type,a.content_id,a.disposition,m.uuid message_uuid,m.auth_json
+        FROM inbox_attachments a JOIN visible m ON m.id=a.message_id WHERE a.uuid=?`)
+        .get(...params, uuid);
+      if (!row) {
+        return null;
+      }
+      const { auth_json, size, ...part } = row;
+      if (verdicts(auth_json).virus === "FAIL") {
+        throw new HttpError(403);
+      }
+      return { ...part, size: Number(size) };
+    });
+  }
+}

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { entries } from "@/backup/inbox";
 import { writeTransaction } from "@/db/transaction";
-import { localAddress, readEvidence, recordEvidence } from "@/inbox/evidence";
+import { localAddress, readEvidence, recordEvidence, recordNativeEvidence } from "@/inbox/evidence";
 import type { Evidence } from "@/inbox/evidence";
 import {
   check,
@@ -72,7 +72,7 @@ class Snapshot extends Database {
     return super.query<T, P>(sql).safeIntegers(true);
   }
 }
-function originalDatabase(path: string) {
+export function originalDatabase(path: string) {
   check(
     lstatSync(path).isFile() &&
       !lstatSync(path + "-wal", { throwIfNoEntry: false })?.size &&
@@ -419,7 +419,11 @@ function finishProject(p: Project) {
     if (verify) {
       verifyFacts(db, id, uuid, facts);
     } else {
-      recordEvidence(db, uuid, facts);
+      if (facts.origin === "native") {
+        recordNativeEvidence(db, uuid);
+      } else {
+        recordEvidence(db, uuid, facts);
+      }
     }
   });
 }
