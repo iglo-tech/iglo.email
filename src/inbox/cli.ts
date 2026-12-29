@@ -2,6 +2,7 @@ import { hostHasPort, validImapInclude, imapIncludes } from "@/inbox/imap-option
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { migrationHelp, runGeneration, heldSmoke } from "@/backup/generation-cli";
 import { domainPreflight } from "@/inbox/domain-preflight";
 import { createRealClock } from "@/clock";
 
@@ -118,6 +119,20 @@ async function password() {
 }
 
 export async function runInbox(args: Array<string>) {
+  if (args[0] === "__held-smoke" || (args[0] === "migrate" && !args.includes("--help"))) {
+    try {
+      if (args[0] === "__held-smoke") {
+        await heldSmoke();
+      } else {
+        console.log(JSON.stringify(runGeneration(args.slice(1))));
+      }
+    } catch {
+      throw new Error(
+        "Offline inbox migration refused. Check the stopped generation, backup, plan, private approvals and recovery state.",
+      );
+    }
+    return;
+  }
   const preflight = "iglo.email inbox domain-preflight --backup <whole-backup>";
   if (args[0] === "domain-preflight" && !args.includes("--help")) {
     if (args.length !== 3 || args[1] !== "--backup" || !args[2]?.trim()) {
@@ -137,6 +152,8 @@ export async function runInbox(args: Array<string>) {
       imapIncludes.join(",") +
       "]\n       " +
       preflight +
+      "\n       " +
+      migrationHelp +
       "\nDrafts are imported as received mail in archive.\nSet IGLO_API_TOKEN to name:token with inbox:manage. Address and alias lookup also need inbox:get. Use a mailbox UUID to skip lookup. Set IMAP_PASSWORD or enter it at the hidden prompt.",
   );
   if (args.includes("--help")) {
