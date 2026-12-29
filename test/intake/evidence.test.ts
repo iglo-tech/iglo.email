@@ -2,7 +2,10 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createErrorLogger } from "@/app";
 import { createDelivery, ParserSlot } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
-import type { RoutedInbox } from "@/inbox/project";
+import { readEvidence } from "@/inbox/evidence";
+import { InboxStore } from "@/inbox/store";
+import { messageProjectId } from "@/inbox/scope";
+import { domainSnapshot, updateDomains } from "@/projects/domains";
 import { intakeLoops } from "@/intake/loop";
 import { intakeStore } from "@/intake/store";
 import {
@@ -17,10 +20,24 @@ import {
 } from "@/test/intake/fixture";
 
 let f: Awaited<ReturnType<typeof fixture>>;
+let box: InboxStore;
+let primary: string;
+let secondary: string;
 beforeEach(async () => {
   f = await fixture(false);
+  box = new InboxStore(f.instanceDb(), f.live.dataDir, f.clock);
+  await box.prepare();
+  primary = box.saveMailbox({ address: team, catch_all_domain: "example.com" }).uuid;
+  secondary = box.saveMailbox({
+    address: other,
+    aliases: [{ address: "alias@example.com", display_name: "Help" }],
+  }).uuid;
+  f.clock.advance(1);
 });
-afterEach(() => f.close());
+afterEach(() => {
+  box.db.close();
+  return f.close();
+});
 
 const alias = "sales@example.org";
 const tagged = "sales+orders@example.org";
@@ -41,23 +58,30 @@ async function queue(id: string, recipients: Array<string>, uncertain = false) {
 
 async function resume(
   run: (sink: {
-    deliveries: Array<DeliveryMeta>;
+    deliveries: Array<DeliveryMeta & { message: string }>;
     store: ReturnType<typeof intakeStore>;
     loops: ReturnType<typeof intakeLoops>;
+    notifications: Array<string>;
   }) => Promise<void>,
   change?: () => void,
 ) {
-  const db = f.instanceDb();
+  const db = box.db;
   const app = { db, clock: f.clock, logger: createErrorLogger() };
   const store = intakeStore(app, () => {});
-  const deliveries: Array<DeliveryMeta> = [];
+  const deliveries: Array<DeliveryMeta & { message: string }> = [];
+  const notifications: Array<string> = [];
   const parser = new ParserSlot();
-  const stores = [f.project(), f.project("alpha")];
-  const projects = stores.map((box, i): RoutedInbox => {
-    const deliver = createDelivery(box, undefined, parser);
-    return {
-      slug: i ? "alpha" : "main",
-      name: i ? "Alpha" : "Main",
+  const deliver = createDelivery(box, undefined, parser);
+  const loops = intakeLoops({
+    app,
+    store,
+    parser,
+    mailboxStore: "instance",
+    enqueueOwnerPush({ message }) {
+      expect(db.inTransaction).toBe(true);
+      notifications.push(message);
+    },
+    routing: {
       mailboxFor: box.mailboxFor.bind(box),
       mailboxLookup: box.mailboxLookup.bind(box),
       routingHistory: box.routingHistory.bind(box),
@@ -66,17 +90,10 @@ async function resume(
       async deliver(bytes, meta) {
         change?.();
         const result = await deliver(bytes, meta);
-        deliveries.push(meta);
+        deliveries.push({ ...meta, message: result.message });
         return result;
       },
-    };
-  });
-  const loops = intakeLoops({
-    app,
-    store,
-    parser,
-    projects: () => projects,
-    projectDeleted: () => false,
+    },
     active: () => true,
     attention: () => {},
     settings: () => ({
@@ -93,23 +110,14 @@ async function resume(
   });
   loops.start((error) => f.live.failures.push(error));
   try {
-    await run({ deliveries, store, loops });
+    await run({ deliveries, store, loops, notifications });
   } finally {
     await loops.stop();
-    for (const box of stores) {
-      box.db.close();
-    }
-    db.close();
   }
 }
 
 function addAlias() {
-  const main = f.project();
-  main.saveMailbox(
-    { aliases: [{ address: alias, display_name: "Sales" }] },
-    main.mailboxes()[0]!.uuid,
-  );
-  main.db.close();
+  box.saveMailbox({ aliases: [{ address: alias, display_name: "Sales" }] }, primary);
   f.clock.advance(1);
 }
 
@@ -117,7 +125,7 @@ test("each delivery carries exactly its signed destinations and original digest,
   addAlias();
   await queue("one", [tagged, catchAll, alias, other, tagged]);
   await queue("two", [team]);
-  await resume(async ({ deliveries, store, loops }) => {
+  await resume(async ({ deliveries, store, loops, notifications }) => {
     await f.wait(() => store.kept(0).length === 2);
     const digest = Bun.SHA256.hash(raw, "hex");
     expect(deliveries).toMatchObject([
@@ -136,9 +144,21 @@ test("each delivery carries exactly its signed destinations and original digest,
       { evidence: { state: "complete", source: "one", digest, matches: [{ recipient: other }] } },
       { evidence: { state: "complete", source: "two", digest, matches: [{ recipient: team }] } },
     ]);
+    expect(notifications).toEqual(deliveries.map((d) => d.message));
+    const first = deliveries[0]!.message;
+    expect(deliveries[2]!.message).toBe(first);
+    expect(readEvidence(box.db, first)).toEqual({
+      state: "conflicting",
+      sources: [deliveries[0]!.evidence, deliveries[2]!.evidence],
+    });
+    expect(readEvidence(box.db, deliveries[1]!.message)).toEqual({
+      state: "complete",
+      sources: [deliveries[1]!.evidence],
+    });
     store.queueRepair();
     loops.wake();
     await f.wait(() => store.repairProgress().waiting === 0);
+    expect(notifications).toHaveLength(3);
     expect(deliveries.slice(3)).toMatchObject(
       Array.from({ length: 3 }, () => ({
         repair: expect.any(String),
@@ -171,15 +191,14 @@ test("losing the second alias before commit stops the entire copy", async () => 
       expect(deliveries).toEqual([]);
     },
     () => {
-      const main = f.project();
-      main.saveMailbox({ aliases: [] }, main.mailboxes()[0]!.uuid);
-      main.db.close();
+      box.saveMailbox({ aliases: [] }, primary);
       removed = true;
     },
   );
 });
 
 test("visible recipients and replacement of a swept route by SNS provide no proof", async () => {
+  f.clock.advance(81 * minute);
   for (const id of ["late", "sweep"]) {
     f.s3.put(id, raw, 80);
     f.s3.errors.set("GET " + prefix + id, "AccessDenied");
@@ -215,22 +234,21 @@ test("parsed duplicates keep distinct digests and cannot repair or resurrect the
     loops.wake();
     await f.wait(() => store.repairProgress().waiting === 0);
     expect(deliveries).toHaveLength(3);
-    const main = f.project();
-    try {
-      const thread = main.unread(1).threads[0]!.uuid;
-      const messages = main.thread(thread)!.messages;
-      expect(messages).toHaveLength(1);
-      expect(await new Response(main.raw(messages[0]!.uuid)).text()).toBe(raw);
-      main.patch({ uuids: [thread], folder: "trash" });
-      await main.deleteThreads([thread]);
-      store.queueRepair();
-      loops.wake();
-      await f.wait(() => store.repairProgress().waiting === 0);
-      expect(deliveries).toHaveLength(3);
-      expect(main.unread(0).unread).toBe(0);
-    } finally {
-      main.db.close();
-    }
+    const thread = box.unread(1).threads[0]!.uuid;
+    const messages = box.thread(thread)!.messages;
+    expect(messages).toHaveLength(1);
+    expect(readEvidence(box.db, messages[0]!.uuid)).toEqual({
+      state: "complete",
+      sources: [deliveries[0]!.evidence],
+    });
+    expect(await new Response(box.raw(messages[0]!.uuid)).text()).toBe(raw);
+    box.patch({ uuids: [thread], folder: "trash" });
+    await box.deleteThreads([thread]);
+    store.queueRepair();
+    loops.wake();
+    await f.wait(() => store.repairProgress().waiting === 0);
+    expect(deliveries).toHaveLength(3);
+    expect(box.unread(0).unread).toBe(0);
   });
 });
 
@@ -238,9 +256,7 @@ test("approval of a delayed alias transfer delivers without granting access", as
   const moved = "alias@example.com";
   await queue("moved", [moved]);
   f.clock.advance(1000);
-  const alpha = f.project("alpha");
-  alpha.saveMailbox({ aliases: [] }, alpha.mailboxes()[0]!.uuid);
-  alpha.db.close();
+  box.saveMailbox({ aliases: [] }, secondary);
   await resume(async ({ deliveries, store, loops }) => {
     await f.wait(() => store.counts().unrouted === 1);
     const [row] = store.list(0, loops.outstandingReview);
@@ -268,4 +284,36 @@ test("an expired lease cannot commit the signed group", async () => {
       f.clock.advance(2 * minute);
     },
   );
+});
+
+test("the entire signed copy follows both domain assignments and survives repair", async () => {
+  addAlias();
+  await queue("mixed", [tagged, catchAll]);
+  await resume(async ({ deliveries, store, loops }) => {
+    await f.wait(() => store.kept(0).length === 1);
+    const uuid = deliveries[0]!.message;
+    const snapshot = domainSnapshot(box.db);
+    const a = snapshot.projects.find((p) => p.slug === "main")!.id;
+    const b = snapshot.projects.find((p) => p.slug === "alpha")!.id;
+    const mixed = updateDomains(box.db, snapshot.revision, [
+      { domain: "example.org", project_id: a },
+      { domain: "example.com", project_id: b },
+    ]);
+    expect(messageProjectId(box.db, uuid)).toBeNull();
+    const together = updateDomains(box.db, mixed.revision, [
+      { domain: "example.com", project_id: a },
+    ]);
+    expect(messageProjectId(box.db, uuid)).toBe(a);
+    box.saveMailbox({ aliases: [] }, primary);
+    store.queueRepair();
+    loops.wake();
+    await f.wait(() => store.repairProgress().waiting === 0);
+    expect(readEvidence(box.db, uuid)).toEqual({
+      state: "complete",
+      sources: [deliveries[0]!.evidence],
+    });
+    expect(messageProjectId(box.db, uuid)).toBe(a);
+    updateDomains(box.db, together.revision, [{ domain: "example.org", project_id: b }]);
+    expect(messageProjectId(box.db, uuid)).toBeNull();
+  });
 });

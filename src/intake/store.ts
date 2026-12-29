@@ -40,7 +40,7 @@ interface Routing {
   envelope: Array<string>;
   copies: Array<{
     mailbox: string;
-    project: string;
+    project?: string;
     message: string;
     served: Array<string>;
     repairFailed?: boolean;
@@ -58,8 +58,7 @@ function isCopy(value: unknown): value is Routing["copies"][number] {
     typeof value === "object" &&
     "mailbox" in value &&
     typeof value.mailbox === "string" &&
-    "project" in value &&
-    typeof value.project === "string" &&
+    (!("project" in value) || typeof value.project === "string") &&
     "message" in value &&
     typeof value.message === "string" &&
     (!("repairFailed" in value) || typeof value.repairFailed === "boolean") &&
@@ -455,7 +454,7 @@ export function intakeStore(
     record(
       row: Row,
       route: Routing,
-      notification: { slug: string; push: PushPayload } | null,
+      notification: { slug: string; push: PushPayload } | ((now: Date) => void) | null,
       regroup: boolean,
       keep: boolean,
       verdicts: Verdicts,
@@ -500,7 +499,9 @@ export function intakeStore(
             row.id,
           ],
         );
-        if (notification) {
+        if (typeof notification === "function") {
+          notification(now);
+        } else if (notification) {
           enqueuePush(db, notification.slug, notification.push, now);
         }
         return { kept, recipients, verdictJson, current: current && !regroup };
@@ -687,7 +688,12 @@ export function intakeStore(
           }
           const failures = failedRepairReasons(row.repair);
           if (failures) {
-            const projects = new Set(copies.filter((c) => c.repairFailed).map((c) => c.project));
+            const projects = new Set(
+              copies
+                .filter((c) => c.repairFailed)
+                .map((c) => c.project)
+                .filter(Boolean),
+            );
             const where = projects.size ? " in " + [...projects].join(", ") : "";
             reasons.push(`Mailbox repair failed${where}. ${failures.join(" ")}`);
           }

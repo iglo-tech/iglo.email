@@ -2,7 +2,7 @@ import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
 import { untag } from "@/inbox/mime";
 import { parseInChild, parseRoutingHeaders } from "@/inbox/parser";
-import type { Delivery, ParserSlot } from "@/inbox/deliver";
+import type { Delivery, DeliveryMeta, ParserSlot } from "@/inbox/deliver";
 import { MailboxReadError, RawChecks } from "@/inbox/files";
 import type { RoutedInbox } from "@/inbox/project";
 import type { PushPayload } from "@/inbox/types";
@@ -15,7 +15,28 @@ import { createLoop } from "@/loops/loop";
 import { HttpError } from "@/server/response";
 import type { Settings } from "@/settings/validate";
 
-function destination(projects: Array<RoutedInbox>, address: string) {
+type MailboxRouting = Omit<RoutedInbox, "slug" | "name" | "unread"> & {
+  unread(limit: number): { unread: number };
+};
+type Route = MailboxRouting & { slug?: string };
+export interface OwnerNotification {
+  message: string;
+  thread: string;
+  push: NonNullable<Delivery["push"]>;
+}
+export type IntakeRouting =
+  | {
+      mailboxStore: "instance";
+      routing: MailboxRouting;
+      enqueueOwnerPush: (notification: OwnerNotification, now: Date) => void;
+    }
+  | {
+      mailboxStore?: "project";
+      projects: () => Array<RoutedInbox>;
+      projectDeleted: (slug: string) => boolean;
+    };
+
+function destination(projects: Array<Route>, address: string) {
   let fallback;
   for (const project of projects) {
     const match = project.mailboxFor(address);
@@ -38,7 +59,7 @@ function* candidates(envelope: Array<string>, visible: Array<string>) {
   yield* visible;
 }
 
-function lookup(all: Array<RoutedInbox>, count: number) {
+function lookup(all: Array<Route>, count: number) {
   const routes =
     count > 1 ? all.map((project) => ({ ...project, mailboxFor: project.mailboxLookup() })) : all;
   return (address: string) => destination(routes, address);
@@ -96,11 +117,7 @@ function yieldToServer() {
   });
 }
 
-function payload(
-  projects: Array<RoutedInbox>,
-  slug: string,
-  delivery: Delivery,
-): PushPayload | null {
+function payload(projects: Array<Route>, slug: string, delivery: Delivery): PushPayload | null {
   const { message, thread, push } = delivery;
   if (!push) {
     return null;
@@ -139,7 +156,7 @@ class DamagedDuplicateError extends Error {
 
 async function checkedCopy(
   checks: RawChecks,
-  project: RoutedInbox,
+  project: Route,
   mailbox: string,
   digest: string,
   expected?: string,
@@ -155,18 +172,24 @@ async function checkedCopy(
   return state;
 }
 
-export function intakeLoops(options: {
-  app: Pick<App, "db" | "clock" | "logger">;
-  store: IntakeStore;
-  parser: ParserSlot;
-  projects: () => Array<RoutedInbox>;
-  projectDeleted: (slug: string) => boolean;
-  active: () => boolean;
-  settings: () => Settings;
-  storage: () => Transport;
-  attention: (line: string) => void;
-}) {
-  const { app, store, projects, active, settings, storage, attention } = options;
+export function intakeLoops(
+  options: IntakeRouting & {
+    app: Pick<App, "db" | "clock" | "logger">;
+    store: IntakeStore;
+    parser: ParserSlot;
+    active: () => boolean;
+    settings: () => Settings;
+    storage: () => Transport;
+    attention: (line: string) => void;
+  },
+) {
+  const { app, store, active, settings, storage, attention } = options;
+  const instance = options.mailboxStore === "instance";
+  const projects = (): Array<Route> => (instance ? [options.routing] : options.projects());
+  const projectDeleted = (slug: string | undefined) =>
+    !instance && slug !== undefined && options.projectDeleted(slug);
+  const recorded = (live: Array<Route>, slug: string | undefined): Route | undefined =>
+    instance ? options.routing : live.find((p) => p.slug === slug);
   const { db, clock, logger } = app;
   let running: Promise<boolean> | undefined;
   const keepDays = () => Number(settings()["inbox.s3_keep_days"]);
@@ -199,21 +222,20 @@ export function intakeLoops(options: {
     const digests =
       keys ?? (visible.length ? undefined : [...new Set(addresses.flatMap(routingKeys))]);
     const released = new Set(store.retiredSince(since, digests));
-    const previous = route.unknownReceipt
-      ? new Map<string, { project: string; at: string }>()
-      : null;
+    const previous =
+      route.unknownReceipt && !instance ? new Map<string, { project: string; at: string }>() : null;
     const assigned = new Map<string, { start: string; project: string }>();
     for (const project of projects()) {
       for (const { digest, assigned_at, released_at } of project.routingHistory(since, digests)) {
         if (released_at && released_at >= since) {
           if (previous && !previous.has(digest)) {
-            previous.set(digest, { project: project.slug, at: released_at });
+            previous.set(digest, { project: project.slug ?? digest, at: released_at });
           } else {
             released.add(digest);
           }
         }
         if (assigned_at) {
-          assigned.set(digest, { start: assigned_at, project: project.slug });
+          assigned.set(digest, { start: assigned_at, project: project.slug ?? digest });
         }
       }
     }
@@ -401,8 +423,8 @@ export function intakeLoops(options: {
       const target = group && destination(projects(), group.first);
       const prior = copies.get(mailbox);
       let copy = prior;
-      const project = prior ? projects().find((p) => p.slug === prior.project) : target?.project;
-      if (!project && prior && options.projectDeleted(prior.project)) {
+      const project = prior ? recorded(projects(), prior.project) : target?.project;
+      if (!project && prior && projectDeleted(prior.project)) {
         repair?.record("skipped", "Project deleted.");
         continue;
       }
@@ -412,7 +434,7 @@ export function intakeLoops(options: {
         continue;
       }
       store.matched(row);
-      let push = null;
+      let notification: Parameters<IntakeStore["record"]>[2] = null;
       try {
         const state = await checkedCopy(checks, project, mailbox, digest, copy?.message);
         check();
@@ -431,24 +453,7 @@ export function intakeLoops(options: {
             throw new Error("Repair target changed");
           }
           const reason = uncertain || (copy || existing ? "recovery" : "");
-          const evidence = {
-            state: reason ? ("unknown" as const) : ("complete" as const),
-            origin: "ses",
-            reason: reason || "signed-envelope",
-            source: row.ses_id,
-            digest,
-            matches:
-              signed && group
-                ? Array.from(group.addresses, (recipient) => {
-                    const match = planned.get(recipient);
-                    return match && !match.catchAll && match.address !== recipient
-                      ? { recipient, identity: match.address }
-                      : { recipient };
-                  })
-                : [],
-          };
-          const meta = {
-            evidence,
+          const meta: DeliveryMeta = {
             mailbox,
             sourceDigest: digest,
             swept: row.source === "sweep",
@@ -493,6 +498,24 @@ export function intakeLoops(options: {
               }
             },
           };
+          if (instance) {
+            meta.evidence = {
+              state: reason ? "unknown" : "complete",
+              origin: "ses",
+              reason: reason || "signed-envelope",
+              source: row.ses_id,
+              digest,
+              matches:
+                signed && group
+                  ? Array.from(group.addresses, (recipient) => {
+                      const match = planned.get(recipient);
+                      return match && !match.catchAll && match.address !== recipient
+                        ? { recipient, identity: match.address }
+                        : { recipient };
+                    })
+                  : [],
+            };
+          }
           const delivery = await project.deliver(raw, meta);
           message = delivery.message;
           if (!(await checkedCopy(checks, project, mailbox, digest, message)).stored) {
@@ -504,12 +527,25 @@ export function intakeLoops(options: {
             } else {
               repair.delivered++;
             }
-          } else {
-            push = payload(projects(), project.slug, delivery);
+          } else if (instance && delivery.push) {
+            const owner = { message, thread: delivery.thread, push: delivery.push };
+            notification = (now) => options.enqueueOwnerPush(owner, now);
+          } else if (!instance && project.slug) {
+            const push = payload(projects(), project.slug, delivery);
+            if (push) {
+              notification = { slug: project.slug, push };
+            }
           }
         }
         if (!copy) {
-          copy = { mailbox, project: project.slug, message, served: [] };
+          copy = {
+            mailbox,
+            message,
+            served: [],
+          };
+          if (!instance && project.slug) {
+            copy.project = project.slug;
+          }
           route.copies.push(copy);
         } else if (message !== copy.message || copy.repairFailed) {
           copy.message = message;
@@ -556,7 +592,6 @@ export function intakeLoops(options: {
         continue;
       }
       route.hash = digest;
-      const notification = push ? { slug: project.slug, push } : null;
       if (!store.record(row, route, notification, regroup, keepDays() > 0, verdicts)) {
         return false;
       }
@@ -636,9 +671,9 @@ export function intakeLoops(options: {
       if (!wanted(copy)) {
         continue;
       }
-      const project = live.find((p) => p.slug === copy.project);
+      const project = recorded(live, copy.project);
       if (!project) {
-        if (options.projectDeleted(copy.project)) {
+        if (projectDeleted(copy.project)) {
           continue;
         }
         throw new Error("Project unavailable");
@@ -700,7 +735,7 @@ export function intakeLoops(options: {
       !route.remaining.length &&
       !route.scanPending &&
       copies.length &&
-      copies.every((copy) => options.projectDeleted(copy.project))
+      copies.every((copy) => projectDeleted(copy.project))
     ) {
       for (const _copy of copies) {
         report.record("skipped", "Project deleted.");
