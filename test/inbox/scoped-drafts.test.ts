@@ -180,7 +180,7 @@ test("revoked policy and late hold stop a send before claim", async () => {
   expect(f.store.draft(draft.uuid).revision).toBe(draft.revision);
 });
 
-test("later conflicting receipt proof withdraws both an answer and its forward", async () => {
+test("conflicting receipt proof withdraws all copies even after an intermediate draft is deleted", async () => {
   const project = f.project();
   const reads = new ScopedInboxReads(f.db, project);
   const raw = Buffer.from(
@@ -203,8 +203,22 @@ test("later conflicting receipt proof withdraws both an answer and its forward",
   const source = await receive(alias);
   const answer = await create(project, { reply_to_message: source.message });
   const forwarded = await create(project, { forward_message: answer.uuid });
+  const middle = await create(project, { forward_message: source.message });
+  const survivor = await create(project, { forward_message: middle.uuid });
+  await f.call(project, "DELETE", edit, seen(middle), middle.uuid);
+  expect(reads.message(survivor.uuid)?.forward_message).toBeNull();
+  const next = await create(project, { forward_message: survivor.uuid });
+  const revision = reads.revision();
   expect(reads.message(forwarded.uuid)).not.toBeNull();
   await receive(primary);
+  expect(reads.revision()).not.toBe(revision);
+  expect(reads.message(survivor.uuid)).toBeNull();
+  expect(reads.message(next.uuid)).toBeNull();
+  expect(new ScopedInboxReads(f.db, owner).message(survivor.uuid)).not.toBeNull();
+  expect(await failure(f.call(project, "POST", send, seen(next), next.uuid))).toMatchObject({
+    status: 404,
+  });
+  expect(f.sink).toHaveLength(0);
   expect(reads.message(source.message)).toBeNull();
   expect(reads.message(answer.uuid)).toBeNull();
   expect(reads.message(forwarded.uuid)).toBeNull();
