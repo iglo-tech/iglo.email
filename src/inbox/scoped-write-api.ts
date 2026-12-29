@@ -1,0 +1,80 @@
+import { threadsPatch, uuids } from "@/inbox/api";
+import type { InboxScope } from "@/inbox/scope";
+import { filters } from "@/inbox/scoped-api";
+import type { ScopedInboxReads } from "@/inbox/scoped-reads";
+import { ScopedInboxWrites } from "@/inbox/scoped-writes";
+import type { InboxStore } from "@/inbox/store";
+import { HttpError, ok } from "@/server/response";
+
+interface Call {
+  query: URLSearchParams;
+  scope: InboxScope;
+  revision: string;
+  reads: ScopedInboxReads;
+  revalidate(): void;
+  json(): Promise<ReadonlyMap<string, unknown>>;
+}
+
+export function scopedWriteRoutes({
+  store,
+  assertWritable,
+  canChange,
+}: {
+  store: InboxStore;
+  assertWritable: () => void;
+  canChange: (uuid: string, projectId: string | null) => boolean;
+}) {
+  function route(method: "PATCH" | "DELETE", permission: "inbox:send" | "inbox:manage") {
+    return {
+      method,
+      path: "/threads",
+      permission,
+      async handler(call: Call) {
+        const { query, revision } = call;
+        if (query.get("revision") !== revision) {
+          throw new HttpError(409, "Reload the conversation");
+        }
+        for (const key of query.keys()) {
+          if (
+            ![
+              "view",
+              "mailbox",
+              "owner_only",
+              "q",
+              "domain",
+              "address",
+              "identity",
+              "revision",
+            ].includes(key) ||
+            query.getAll(key).length !== 1 ||
+            (key !== "q" && !query.get(key))
+          ) {
+            throw new HttpError(400, "Invalid thread filters");
+          }
+        }
+        const selected = filters(query, true);
+        const check = () => {
+          call.revalidate();
+          assertWritable();
+        };
+        check();
+        const fields = await call.json();
+        const messages = fields.has("messages") ? uuids(fields, "messages", Infinity) : undefined;
+        const writes = new ScopedInboxWrites(store, call.scope, check, canChange);
+        const result =
+          method === "PATCH"
+            ? writes.patch(threadsPatch(fields), revision, selected, messages)
+            : await writes.deleteThreads(uuids(fields), revision, selected, messages);
+        check();
+        if (call.reads.revision() !== result.revision) {
+          throw new HttpError(409, "Reload the conversation");
+        }
+        const response = ok(result);
+        response.headers.set("Cache-Control", "no-store");
+        response.headers.set("X-Inbox-Revision", result.revision);
+        return response;
+      },
+    };
+  }
+  return [route("PATCH", "inbox:send"), route("DELETE", "inbox:manage")];
+}
