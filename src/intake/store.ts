@@ -12,6 +12,7 @@ export const minute = 60_000;
 const day = 1440 * minute;
 export interface Row {
   id: bigint;
+  lease_until: string | null;
   ses_id: string;
   bucket: string;
   object_key: string;
@@ -32,7 +33,7 @@ export interface Row {
 }
 interface Routing {
   sweptAt: string | null;
-  unknownReceipt: boolean;
+  unknownReceipt: boolean | undefined;
   scanPending: boolean;
   review: Array<string>;
   remaining: Array<string>;
@@ -85,7 +86,10 @@ export function routing(row: Row): Routing {
   }
   return {
     sweptAt: value.sweptAt,
-    unknownReceipt: "unknownReceipt" in value && value.unknownReceipt === true,
+    unknownReceipt:
+      "unknownReceipt" in value && typeof value.unknownReceipt === "boolean"
+        ? value.unknownReceipt
+        : undefined,
     scanPending: "scanPending" in value && value.scanPending === true,
     review: "review" in value && strings(value.review) ? value.review : [],
     copies: value.copies,
@@ -365,6 +369,25 @@ export function intakeStore(
         .query("SELECT 1 FROM inbox_intake WHERE id=? AND source=? AND lease_until IS NOT NULL")
         .get(row.id, row.source);
     },
+    canCommit(row: Row) {
+      return !!db
+        .query(`SELECT 1 FROM inbox_intake WHERE id=? AND lease_until=? AND lease_until>?
+        AND source=? AND ses_id=? AND bucket=? AND object_key=? AND received_at=?
+        AND recipients_json=? AND verdicts_json=? AND discarded=?`)
+        .get(
+          row.id,
+          row.lease_until,
+          at(),
+          row.source,
+          row.ses_id,
+          row.bucket,
+          row.object_key,
+          row.received_at,
+          row.recipients_json,
+          row.verdicts_json,
+          row.discarded,
+        );
+    },
     due(now: string, days: number) {
       // For a kept row updated_at is the final delivery commit. Retries and repairs leave it alone.
       const cutoff = new Date(Math.max(0, Date.parse(now) - days * day)).toISOString();
@@ -454,6 +477,8 @@ export function intakeStore(
           const signed = routing(merged);
           signedEnvelope(route, signed.envelope, signed.unknownReceipt);
         }
+        const recipients = JSON.stringify(route);
+        const verdictJson = JSON.stringify(verdicts);
         const kept = (keep || row.repair === "queued") && !route.remaining.length;
         // Releasing the held recipients can leave an earlier mailbox repair unfinished.
         const resumeRepair = kept && !!failedRepairReasons(row.repair);
@@ -464,12 +489,12 @@ export function intakeStore(
             attempts=CASE WHEN ? THEN 0 ELSE attempts END,
             lease_until=CASE WHEN ? THEN NULL ELSE lease_until END WHERE id=?`,
           [
-            JSON.stringify(route),
+            recipients,
             route.remaining.length ? "pending" : kept ? "kept" : "delivered",
             now.toISOString(),
             resumeRepair,
             current,
-            JSON.stringify(verdicts),
+            verdictJson,
             kept,
             regroup || kept,
             row.id,
@@ -478,10 +503,14 @@ export function intakeStore(
         if (notification) {
           enqueuePush(db, notification.slug, notification.push, now);
         }
-        return { kept, current: current && !regroup };
+        return { kept, recipients, verdictJson, current: current && !regroup };
       });
-      if (result && result.kept) {
-        row.state = "kept";
+      if (result) {
+        row.recipients_json = result.recipients;
+        row.verdicts_json = result.verdictJson;
+        if (result.kept) {
+          row.state = "kept";
+        }
       }
       return result && result.current;
     },

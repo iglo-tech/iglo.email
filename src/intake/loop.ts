@@ -58,6 +58,38 @@ function wantedCopy(row: Row, route: ReturnType<typeof routing>) {
     !signed || copy.served.some((address) => signed.has(address));
 }
 
+function uncertainty(
+  row: Row,
+  route: ReturnType<typeof routing>,
+  planned: Map<string, NonNullable<ReturnType<typeof destination>>>,
+  review: Set<string>,
+  approved: Map<string, string>,
+  repair: boolean,
+) {
+  if (row.source !== "sns" || route.sweptAt !== null) {
+    return "sweep";
+  }
+  if (repair || row.discarded) {
+    return "recovery";
+  }
+  if (route.unknownReceipt !== false) {
+    return "unknown-receipt";
+  }
+  if (review.size || approved.size || route.review.length) {
+    return "ownership-review";
+  }
+  // A prior partial delivery cannot prove a fresh grouping, even when it now routes.
+  if (
+    route.scanPending ||
+    route.copies.length ||
+    planned.size !== route.envelope.length ||
+    !route.envelope.every((address) => planned.has(address))
+  ) {
+    return "incomplete-envelope";
+  }
+  return "";
+}
+
 function yieldToServer() {
   return new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -124,7 +156,7 @@ async function checkedCopy(
 }
 
 export function intakeLoops(options: {
-  app: App;
+  app: Pick<App, "db" | "clock" | "logger">;
   store: IntakeStore;
   parser: ParserSlot;
   projects: () => Array<RoutedInbox>;
@@ -245,9 +277,11 @@ export function intakeLoops(options: {
     review: Set<string>,
     approved: Map<string, string>,
     changed: ReturnType<typeof ownershipReview> | null,
+    signed: boolean,
   ) {
     const find = lookup(projects(), envelope.length + visible.length);
     const groups = new Map<string, { first: string; addresses: Set<string> }>();
+    const planned = new Map<string, NonNullable<ReturnType<typeof destination>>>();
     // A previous owner makes a visible address local even while it has no mailbox.
     const required = new Set(envelope);
     let scanned = 0;
@@ -274,6 +308,9 @@ export function intakeLoops(options: {
         continue;
       }
       required.add(address);
+      if (signed) {
+        planned.set(address, target);
+      }
       const group = groups.get(target.mailbox);
       if (group) {
         group.addresses.add(address);
@@ -281,7 +318,7 @@ export function intakeLoops(options: {
         groups.set(target.mailbox, { first: address, addresses: new Set([address]) });
       }
     }
-    return { groups, remaining: [...required] };
+    return { groups, remaining: [...required], planned };
   }
 
   async function deliver(
@@ -326,14 +363,17 @@ export function intakeLoops(options: {
     }
     const required = route.remaining.filter((address) => !served.has(address));
     const review = new Set(route.review);
-    const { groups, remaining } = await groupRecipients(
+    const signed = row.source === "sns" && route.sweptAt === null;
+    const { groups, remaining, planned } = await groupRecipients(
       check,
       required,
       visible,
       review,
       approved,
       required.length || visible.length ? ownershipReview(row, route, required, visible) : null,
+      signed,
     );
+    const uncertain = uncertainty(row, route, planned, review, approved, !!repair);
     route.review = [...review];
     route.remaining = remaining;
     if (repair && (remaining.length || route.scanPending)) {
@@ -387,7 +427,28 @@ export function intakeLoops(options: {
         } else if (!state.stored || !copy || (repair && (!expiry || copy.repairFailed))) {
           const existing =
             state.kind === "present" && (repair || !state.stored) ? state.uuid : undefined;
-          const delivery = await project.deliver(raw, {
+          if (existing && copy && existing !== copy.message) {
+            throw new Error("Repair target changed");
+          }
+          const reason = uncertain || (copy || existing ? "recovery" : "");
+          const evidence = {
+            state: reason ? ("unknown" as const) : ("complete" as const),
+            origin: "ses",
+            reason: reason || "signed-envelope",
+            source: row.ses_id,
+            digest,
+            matches:
+              signed && group
+                ? Array.from(group.addresses, (recipient) => {
+                    const match = planned.get(recipient);
+                    return match && !match.catchAll && match.address !== recipient
+                      ? { recipient, identity: match.address }
+                      : { recipient };
+                  })
+                : [],
+          };
+          const meta = {
+            evidence,
             mailbox,
             sourceDigest: digest,
             swept: row.source === "sweep",
@@ -398,21 +459,41 @@ export function intakeLoops(options: {
             verdicts,
             beforeCommit() {
               check();
-              if (
-                group &&
-                approved.get(group.first) !== mailbox &&
-                ownershipReview(row, route, [group.first])(group.first)
-              ) {
-                throw new Error("Address ownership changed");
+              if (!store.canCommit(row)) {
+                throw new Error("Intake source or lease changed");
               }
-              if (group && destination(projects(), group.first)?.mailbox !== mailbox) {
-                throw new Error("Recipient changed");
+              if (group) {
+                const addresses = reason ? [...group.addresses] : route.envelope;
+                const current = lookup(projects(), addresses.length);
+                const changed = signed
+                  ? ownershipReview(row, route, addresses)
+                  : ownershipReview(row, route, [], addresses);
+                for (const address of addresses) {
+                  const resolved = current(address);
+                  const match = planned.get(address);
+                  if (
+                    !resolved ||
+                    (match
+                      ? resolved.mailbox !== match.mailbox ||
+                        resolved.project.slug !== match.project.slug ||
+                        resolved.address !== match.address ||
+                        resolved.catchAll !== match.catchAll
+                      : resolved.mailbox !== mailbox || resolved.project.slug !== project.slug)
+                  ) {
+                    throw new Error("Recipient changed");
+                  }
+                  if (approved.get(address) !== resolved.mailbox && changed(address)) {
+                    throw new Error("Address ownership changed");
+                  }
+                }
               }
-              if (project.copyState(checks, mailbox, digest, existing).kind === "deleted") {
+              const current = project.copyState(checks, mailbox, digest, existing);
+              if (current.kind === "deleted" || current.kind === "mailbox_deleted") {
                 throw new Error("Copy was deleted during delivery");
               }
             },
-          });
+          };
+          const delivery = await project.deliver(raw, meta);
           message = delivery.message;
           if (!(await checkedCopy(checks, project, mailbox, digest, message)).stored) {
             throw new Error("Missing mailbox source");
