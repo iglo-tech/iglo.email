@@ -1315,8 +1315,9 @@ export async function createProject(
       },
       settings: pages,
     });
-    registerOpenApiRoutes(router, auth);
+    registerOpenApiRoutes(router, auth, services.openInbox === null);
     registerMcpRoutes(router, {
+      sharedInbox: services.openInbox === null,
       auth,
       router,
       // B170 (D198): the registry's current name, read on each `initialize`.

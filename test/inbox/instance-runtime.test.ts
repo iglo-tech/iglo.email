@@ -1,3 +1,4 @@
+import { openDatabase } from "@/db/connection";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -176,4 +177,87 @@ test("legacy startup tolerates an empty directory but refuses orphaned files", a
     message: "Mixed instance and project Inbox files",
   });
   expect(existsSync(raw)).toBe(true);
+});
+
+test("a project restore hold blocks mutation, mapping and deletion while preserving owner reads", async () => {
+  const { message } = await seed();
+  const first = await open();
+  await createProject(first, alpha);
+  await first.close(true);
+  live = undefined;
+  const project = openDatabase(projectDirectory(root, alpha.slug));
+  placeRestoreHold(project, clock.now().toISOString());
+  project.close();
+  const f = await open();
+  const read = await f.call("GET", base + "/messages/" + message);
+  expect(read.status).toBe(200);
+  const revision = read.headers.get("X-Inbox-Revision");
+  expect(
+    (
+      await f.call("POST", base + "/mailboxes?revision=" + revision, {
+        address: "foreign@beta.test",
+      })
+    ).status,
+  ).toBe(503);
+  const current = await data<{ revision: number; projects: Array<{ id: string }> }>(
+    await f.call("GET", mappings),
+  );
+  expect(
+    (
+      await f.call("PUT", mappings, {
+        revision: current.revision,
+        mappings: [{ domain: alpha.hostname, project_id: current.projects[0]!.id }],
+      })
+    ).status,
+  ).toBe(503);
+  expect((await deleteProject(f, alpha.slug)).status).toBe(409);
+  expect(f.instance.projects().map((p) => p.slug)).toEqual([alpha.slug]);
+});
+
+test("zero-project drafts retain an unmapped sender when handoff is denied", async () => {
+  await seed();
+  const f = await open();
+  const res = await f.call("GET", base + "/mailboxes");
+  const boxes = await data<Array<{ uuid: string; address: string }>>(res);
+  const box = boxes[0]!;
+  const token = res.headers.get("X-Inbox-Revision");
+  const saved = await f.call("POST", base + "/drafts?revision=" + token, {
+    mailbox: box.uuid,
+    from: box.address,
+    to: [{ name: "Ana", address: "ana@away.test" }],
+    cc: [],
+    bcc: [],
+    subject: "Owner draft",
+    html: "",
+  });
+  const draft = await data<{ uuid: string; revision: number }>(saved);
+  const path = base + "/drafts/" + draft.uuid;
+  const sent = await f.call(
+    "POST",
+    path + "/send?revision=" + saved.headers.get("X-Inbox-Revision"),
+    { revision: draft.revision, attachments: [] },
+  );
+  expect(sent.status).toBe(403);
+  expect(await data(await f.call("GET", path))).toMatchObject({
+    from: box.address,
+    subject: "Owner draft",
+  });
+});
+
+test("a second project mail store stops startup without cleaning either directory", async () => {
+  await seed();
+  const f = await open();
+  await createProject(f, alpha);
+  await f.close(true);
+  live = undefined;
+  const directory = projectDirectory(root, alpha.slug);
+  const db = openDatabase(directory);
+  const store = new InboxStore(db, directory, clock);
+  store.saveMailbox({ address: "other@alpha.test" });
+  db.close();
+  expect(await open().catch((error: unknown) => error)).toMatchObject({
+    message: "Mixed instance and project Inbox data",
+  });
+  expect(existsSync(join(directory, "inbox"))).toBe(false);
+  expect(existsSync(join(root, "inbox"))).toBe(true);
 });
