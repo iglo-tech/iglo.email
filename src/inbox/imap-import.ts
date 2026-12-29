@@ -7,7 +7,7 @@ import { lookup } from "node:dns/promises";
 import type { ImapFlow } from "imapflow";
 import type { Clock } from "@/clock";
 import { deletedImport } from "@/inbox/store";
-import type { createDelivery } from "@/inbox/deliver";
+import type { createDelivery, Delivery, DeliveryMeta } from "@/inbox/deliver";
 import { MAX_RAW } from "@/inbox/mime";
 import type { ImapImportInput, ImportFolder } from "@/inbox/types";
 import { blockedAddress } from "@/webhooks/address";
@@ -137,9 +137,20 @@ export class ImportDownloads {
   }
 }
 
+export interface ImapSource {
+  folder: string;
+  uidValidity: string;
+  uid: number;
+}
+export interface ImportPolicy {
+  audience: string;
+  check(): void;
+  copy(raw: Uint8Array, meta: DeliveryMeta, source: ImapSource): Promise<Delivery>;
+}
 interface Options {
+  policy?: ImportPolicy | undefined;
   db: Database;
-  ca?: Buffer;
+  ca?: Buffer | undefined;
   downloads: ImportDownloads;
   clock: Clock;
   signal: AbortSignal;
@@ -255,6 +266,7 @@ async function copy(
   size: number | undefined,
   row: Markers & { seq: number },
   options: Options,
+  validity: bigint,
   shifted: () => void,
 ) {
   if (size !== undefined && size > MAX_RAW) {
@@ -292,25 +304,32 @@ async function copy(
   if (!target) {
     return "skipped";
   }
-  const result = await options
-    .deliver(msg.source, {
-      mailbox: input.mailbox,
-      imported: true,
-      direction: target.sent ? "outbound" : "inbound",
-      folder: target.inbox ? "inbox" : "archive",
-      read: msg.flags?.has(String.raw`\Seen`) ?? false,
-      starred: msg.flags?.has(String.raw`\Flagged`) ?? false,
-      receivedAt:
-        msg.internalDate && typeof msg.internalDate !== "string"
-          ? msg.internalDate
-          : options.clock.now(),
-    })
-    .catch((error: unknown) => {
-      if (error === deletedImport) {
-        return null;
-      }
-      throw localFailure;
-    });
+  const meta: DeliveryMeta = {
+    mailbox: input.mailbox,
+    imported: true,
+    direction: target.sent ? "outbound" : "inbound",
+    folder: target.inbox ? "inbox" : "archive",
+    read: msg.flags?.has(String.raw`\Seen`) ?? false,
+    starred: msg.flags?.has(String.raw`\Flagged`) ?? false,
+    receivedAt:
+      msg.internalDate && typeof msg.internalDate !== "string"
+        ? msg.internalDate
+        : options.clock.now(),
+  };
+  const result = await (
+    options.policy
+      ? options.policy.copy(msg.source, meta, {
+          folder: folder.name,
+          uidValidity: String(validity),
+          uid,
+        })
+      : options.deliver(msg.source, meta)
+  ).catch((error: unknown) => {
+    if (error === deletedImport) {
+      return null;
+    }
+    throw localFailure;
+  });
   if (!result) {
     return "deleted";
   }
@@ -442,6 +461,7 @@ async function processMessage(
   item: Item,
   seen: GmailIds,
   options: Options,
+  validity: bigint,
   shifted: () => void,
 ) {
   const { uid } = item;
@@ -462,12 +482,13 @@ async function processMessage(
   if (!destination(input, folder, row)) {
     return "skipped";
   }
-  const entry = client.capabilities.has("X-GM-EXT-1") ? seen.lookup(row.emailId) : undefined;
+  const entry =
+    !options.policy && client.capabilities.has("X-GM-EXT-1") ? seen.lookup(row.emailId) : undefined;
   if (entry?.known) {
     return "duplicates";
   }
   const outcome = await options.downloads.run(options.signal, () =>
-    copy(client, folder, input, uid, row.size, row, options, shifted),
+    copy(client, folder, input, uid, row.size, row, options, validity, shifted),
   );
   if (
     !folder.all &&
@@ -530,7 +551,14 @@ export async function importImap(input: ImapImportInput, options: Options) {
   let checkedTail = false;
   let openingRetry = false;
   const deferred = new Map<number, bigint>();
-  const queue = retryPlan(options.db, input);
+  function check() {
+    try {
+      options.policy?.check();
+    } catch {
+      throw localFailure;
+    }
+  }
+  const queue = retryPlan(options.db, input, check);
   const unreadable = new Set<number>();
   let prior = queue.first();
   let retrying = false;
@@ -765,8 +793,14 @@ export async function importImap(input: ImapImportInput, options: Options) {
         }
         validity = box.uidValidity;
         try {
-          cursor ??= checkpoints(options.db, input, folder.name, validity, box.uidNext, () =>
-            save(state),
+          cursor ??= checkpoints(
+            options.db,
+            input,
+            folder.name,
+            validity,
+            box.uidNext,
+            () => save(state),
+            check,
           );
         } catch {
           throw localFailure;
@@ -830,6 +864,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
               prior,
               seen,
               options,
+              validity,
               shifted,
             );
             // New arrivals can hide a deletion in EXISTS. Check the last position in our snapshot.
@@ -917,6 +952,7 @@ export async function importImap(input: ImapImportInput, options: Options) {
             item,
             seen,
             options,
+            validity,
             shifted,
           );
           finishUid(active, outcome);

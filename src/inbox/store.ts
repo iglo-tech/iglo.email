@@ -698,6 +698,7 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
   private commitReplay(meta: DeliveryMeta, hash: string) {
     const replay = this.findReplay(meta, hash);
     if (replay && meta.evidence) {
+      meta.beforeReplay?.(replay.message);
       replayEvidence(this.db, replay.message, meta.evidence, hash.slice("sha256:".length));
     }
     return replay;
@@ -952,6 +953,7 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       const existing = find(identityKey) ?? (rejected && find(identity));
       if (existing) {
         if (meta.evidence) {
+          meta.beforeReplay?.(existing.uuid);
           replayEvidence(this.db, existing.uuid, meta.evidence, hash.slice("sha256:".length));
         }
         this.remember(existing, sourceKey);
