@@ -1,3 +1,7 @@
+import { receive } from "@/inbox/body";
+import type { Room } from "@/inbox/body";
+import { errorResponse, HttpError } from "@/server/response";
+import { readJson } from "@/test/read-body";
 import { scopedImportRoutes } from "@/inbox/instance-import-api";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -446,4 +450,107 @@ test("scoped routes require a fresh revision before and after upload and reject 
   expect(response.headers.get("X-Inbox-Revision")).toBe(revision);
   expect(response.headers.get("Cache-Control")).toBe("no-store");
   expect(messages()).toMatchObject([{ folder: "archive", project_id: null }]);
+});
+
+test("owner HTTP preflight keeps the original private, checks the selected source and writes only on apply", async () => {
+  const route = scopedImportRoutes(imports).find((r) => r.path === "/import/eml")!;
+  const owner = "/api/instance/inbox/import/eml";
+  const project = "/api/inbox/import/eml";
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const rooms = Array<Room>();
+      try {
+        return await route.handler({
+          request,
+          params: {},
+          query: url.searchParams,
+          scope: url.pathname === owner ? { kind: "owner" } : { kind: "project", id: a },
+          revision: "current",
+          reads: { revision: () => "current" },
+          revalidate: noop,
+          json: async () => new Map(),
+          body: (rules) => receive(request, rules, (room) => rooms.push(room)),
+        });
+      } catch (error) {
+        if (error instanceof HttpError) {
+          return errorResponse(error, request.method);
+        }
+        throw error;
+      } finally {
+        for (const room of rooms) {
+          room.release();
+        }
+      }
+    },
+  });
+  const original = raw("private");
+  const query = new URLSearchParams({
+    mailbox,
+    direction: "inbound",
+    folder: "archive",
+    read: "true",
+    starred: "false",
+    revision: "current",
+  });
+  const send = (path: string, extra: string, checkpoint?: string, bytes = original) => {
+    const headers = new Headers({ "Content-Type": "message/rfc822" });
+    if (checkpoint !== undefined) {
+      headers.set("X-Inbox-Import-Checkpoint", checkpoint);
+    }
+    return fetch(new URL(path + "?" + query.toString() + extra, server.url), {
+      method: "POST",
+      headers,
+      body: bytes,
+    });
+  };
+  const dry = "&dry_run=true";
+  const apply = "&dry_run=false";
+  const preflight = async () => {
+    const response = await send(owner, dry);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    return (await readJson<{ data: { checkpoint: string } }>(response)).data;
+  };
+  const initial = await preflight();
+  expect(initial).toEqual({
+    messages: 1,
+    bytes: original.length,
+    owner_only: 1,
+    proven: 0,
+    replays: 0,
+    deleted: 0,
+    checkpoint: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  expect(initial.checkpoint).not.toBe(Bun.SHA256.hash(original, "hex"));
+  proof(bind(original), "local@visible.test");
+  expect((await send(owner, apply, initial.checkpoint)).status).toBe(409);
+  const verified = await preflight();
+  expect(verified).toMatchObject({ proven: 1, owner_only: 0 });
+  expect((await send(project, dry)).status).toBe(403);
+  expect((await send(project, apply, verified.checkpoint)).status).toBe(403);
+  expect((await send(owner, apply)).status).toBe(400);
+  expect((await send(owner, "", verified.checkpoint)).status).toBe(400);
+  expect((await send(owner, dry + dry)).status).toBe(400);
+  expect((await send(owner, dry, verified.checkpoint)).status).toBe(400);
+  expect((await send(owner, apply, "invalid")).status).toBe(400);
+  expect((await send(owner, "&checkpoint=" + verified.checkpoint)).status).toBe(400);
+  const mismatch = await send(owner, apply, verified.checkpoint, raw("replacement"));
+  expect(mismatch.status).toBe(409);
+  expect(await mismatch.text()).not.toContain(verified.checkpoint);
+  query.set("read", "false");
+  expect((await send(owner, apply, verified.checkpoint)).status).toBe(409);
+  query.set("read", "true");
+  map(b);
+  expect((await send(owner, apply, verified.checkpoint)).status).toBe(409);
+  expect(messages()).toEqual([]);
+  expect(view().jobs()).toEqual([]);
+  const current = await preflight();
+  expect((await send(owner, apply, current.checkpoint)).status).toBe(200);
+  expect(await preflight()).toMatchObject({ replays: 1, checkpoint: current.checkpoint });
+  const retry = await send(owner, apply, current.checkpoint);
+  expect(await readJson(retry)).toMatchObject({ data: { duplicate: true } });
+  expect(messages().map((m) => m.project_id)).toEqual([b]);
 });
