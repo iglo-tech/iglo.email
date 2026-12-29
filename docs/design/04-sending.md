@@ -25,9 +25,12 @@ After a settings change the old pool drains within each message's own deadline.
 Each connection has its own reusable Nodemailer transport
 ([D216](09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)).
 A timeout closes only that message's connection. Other sends and waiters
-keep their deadlines. Closing sockets count towards the pool's `max_conns`
-until they close. A waiter with less than one second left can take a ready
-connection but cannot open a new one. If it never starts, it fails locally.
+keep their deadlines. Closing sockets count towards the pool's `max_conns` until they close and
+never capture queued waiters. Idle age begins when Nodemailer releases an
+open session (after any `RSET` finishes). A waiter with less than one second
+left can take a ready connection or the replacement from a healthy planned
+100-message rotation, but cannot open a new connection on a timed-out,
+failing or spare slot. If it never starts, it fails locally.
 Forced cancellation closes owned work and remains ambiguous unless
 non-acceptance was independently established. HTTP drainage must not postpone
 the messaging shutdown deadline. Injected-clock connection and queue tests,

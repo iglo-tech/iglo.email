@@ -2,6 +2,8 @@
 // replaced; what is being sent beside it keeps its own time, and what waits keeps waiting. Through the
 // dispatcher's senders and the SMTP sink, on a test clock: only the clock ends a message here.
 import { expect, test } from "bun:test";
+import { createServer } from "node:net";
+import type { Socket } from "node:net";
 import { setImmediate } from "node:timers/promises";
 import { createDispatcher } from "@/messaging/dispatcher";
 import type { Dispatch, SMTPServer } from "@/messaging/email";
@@ -10,7 +12,7 @@ import { sinkMessage, sinkServer } from "@/test/messaging/sender";
 import { TestClock } from "@/test/server/fixture";
 import { withoutSocketLimits } from "@/test/tx/patient";
 import { startSink } from "@/test/tx/sink";
-import { waitWall } from "@/test/wait";
+import { untilState, waitWall } from "@/test/wait";
 import { watchEachTest } from "@/test/watch-test";
 
 let clock = new TestClock();
@@ -24,7 +26,14 @@ const watch = watchEachTest({
 });
 
 /** A mail server that keeps back its final reply to every address starting with `held`. */
-async function mailServer(options: { ignore?: (verb: string) => boolean; reject?: string } = {}) {
+async function mailServer(
+  options: {
+    ignore?: (verb: string) => boolean;
+    reject?: string;
+    answer?: (verb: string) => string | undefined;
+    reply?: (message: { to: Array<string> }) => string | null;
+  } = {},
+) {
   const seen = { connections: 0, most: 0, held: 0, verbs: [] as Array<string> };
   let port = 0;
   const sink = await startSink({
@@ -37,13 +46,14 @@ async function mailServer(options: { ignore?: (verb: string) => boolean; reject?
     },
     reject: (to) => to === options.reject,
     ignore: (verb) => options.ignore?.(verb) ?? false,
+    reply: options.reply,
     answer(verb) {
       seen.verbs.push(verb);
       if (verb === "CONN") {
         seen.connections += 1;
         seen.most = Math.max(seen.most, connectionsTo(port));
       }
-      return undefined;
+      return options.answer?.(verb);
     },
   });
   port = sink.port;
@@ -373,24 +383,386 @@ test("one after the other, messages share one connection", async () => {
   expect(server.seen.connections).toBe(1);
 });
 
-test("the hundredth message retires its connection: a waiter with milliseconds left cannot open its replacement", async () => {
+test("a late successful reset past idle_timeout still reuses the connection for a waiting recipient", async () => {
+  let rsets = 0;
+  const server = await mailServer({
+    reject: "refused@example.test",
+    answer(verb) {
+      if (verb === "RSET") {
+        clock.advance(16_102);
+        rsets++;
+      }
+      return undefined;
+    },
+  });
+  const { send } = sending(() => [{ ...patient(server.port, 1), idle_timeout: "15s" }]);
+  const early1 = send("held-early1");
+  const early2 = send("held-early2");
+  const refused = send("refused");
+  const last = send("last");
+  await server.held(1, 1);
+  clock.advance(21_500);
+  server.release(1);
+  await server.held(1, 2);
+  clock.advance(21_500);
+  server.release(1);
+  expect((await refused.result).stage).toBe("recipients");
+  clock.advance(100);
+  await waitWall(() => rsets === 1, { label: "late reset completion" });
+  let lastStage: string | undefined;
+  void last.result.then(({ stage }) => (lastStage = stage));
+  await untilState(
+    () => {
+      if (lastStage) {
+        return true;
+      }
+      clock.advance(5);
+      return false;
+    },
+    { label: "fourth recipient after late reset", intervalMs: 5 },
+  );
+  expect(await stages([early1, early2, refused, last])).toEqual([
+    "smtp-complete",
+    "smtp-complete",
+    "recipients",
+    "smtp-complete",
+  ]);
+  expect(server.received()).toEqual([
+    "held-early1@example.test",
+    "held-early2@example.test",
+    "last@example.test",
+  ]);
+  expect(server.seen).toMatchObject({ connections: 1, most: 1 });
+});
+
+test("planned rotation at max_messages serves a waiter with under one second left", async () => {
+  const server = await mailServer();
+  const { clock, send } = sending(() => [{ ...patient(server.port, 1), idle_timeout: "15s" }]);
+  expect((await send("warm").result).stage).toBe("smtp-complete");
+  const sends = Array.from({ length: 100 }, (_, i) => send(`held-${i}`));
+  for (let i = 0; i < 99; i++) {
+    await server.held(1, i + 1);
+    clock.advance(598);
+    server.release(1);
+  }
+  let lastStage: string | undefined;
+  void sends[99]!.result.then(({ stage }) => (lastStage = stage));
+  await untilState(
+    () => {
+      if (server.heldOpen() === 1 || lastStage) {
+        return true;
+      }
+      clock.advance(5);
+      return false;
+    },
+    { label: "100th recipient on rotated connection", intervalMs: 5 },
+  );
+  if (server.heldOpen() === 1) {
+    clock.advance(598);
+    server.release(1);
+  }
+  expect(await stages(sends)).toEqual(Array(100).fill("smtp-complete"));
+  expect(server.seen).toMatchObject({ connections: 2, most: 1 });
+});
+
+test("a timed-out planned rotation does not cascade replacements to other waiters with under one second left", async () => {
   const server = await mailServer();
   const { clock, send } = sending(() => [patient(server.port, 1)]);
   for (let i = 1; i < 100; i++) {
     expect((await send(`reader-${i}`).result).stage).toBe("smtp-complete");
   }
   const last = send("held-100");
-  await server.held(1);
-  const late = send("late");
-  clock.advance(59_999);
+  await server.held(1, 1);
+  clock.advance(500);
+  const firstLate = send("held-first-late");
+  clock.advance(100);
+  const secondLate = send("second-late");
+  clock.advance(400);
   const fresh = send("held-fresh");
-  server.release();
+  // At 59.8 s: firstLate has 700 ms left, secondLate has 800 ms, fresh has 1.2 s.
+  clock.advance(58_800);
+  server.release(1);
   expect((await last.result).stage).toBe("smtp-complete");
+  // Planned rotation gives firstLate the replacement even with < 1 s left.
+  await server.held(1, 2);
+  // firstLate stalls and times out at 60.5 s; secondLate has 100 ms left and fresh has 500 ms.
+  clock.advance(700);
+  expect((await firstLate.result).stage).toBe("unknown");
+  // A fresh waiter with a full deadline arrives; secondLate and fresh (< 1 s left) are vetoed.
+  const healthy = send("held-healthy");
+  await server.held(1, 3);
+  clock.advance(500);
+  expect(await stages([secondLate, fresh])).toEqual(["local", "local"]);
+  server.release();
+  expect((await healthy.result).stage).toBe("smtp-complete");
+  expect(server.received()).not.toContain("second-late@example.test");
+  expect(server.received()).not.toContain("held-fresh@example.test");
+  expect(server.seen).toMatchObject({ connections: 3, most: 1 });
+});
+
+test("an unhealthy 421 drop vetoes replacement connections for waiters with under one second left", async () => {
+  const server = await mailServer({
+    reply: ({ to }) => (to.includes("drop@example.test") ? "421 shutting down" : "250 queued"),
+  });
+  const { clock, send } = sending(() => [patient(server.port, 1)]);
+  const slow = send("held-slow");
+  await server.held(1, 1);
+  const drop = send("drop");
+  clock.advance(500);
+  const late = send("late");
+  clock.advance(500);
+  const fresh = send("held-fresh");
+  // Release `slow` at 59.8 s: `drop` reuses the open connection and gets 421 (unhealthy drop).
+  clock.advance(58_800);
+  server.release(1);
+  expect((await slow.result).stage).toBe("smtp-complete");
+  expect((await drop.result).status).toBe("ambiguous");
+  // At 59.8 s, `late` has 700 ms left and `fresh` has 1200 ms left: only `fresh` opens connection 2.
   await server.held(1, 2);
   expect(server.received()).not.toContain("late@example.test");
-  clock.advance(1);
+  clock.advance(700);
   expect((await late.result).stage).toBe("local");
   server.release();
   expect((await fresh.result).stage).toBe("smtp-complete");
   expect(server.seen).toMatchObject({ connections: 2, most: 1 });
+});
+
+test("a retiring half-open socket stays charged and does not capture a waiter while another lane becomes ready", async () => {
+  const sockets = new Set<Socket>();
+  const data: Array<{ conn: number; to: string }> = [];
+  let retired: Socket | undefined;
+  let neighbour: Socket | undefined;
+  let clientFin = false;
+  let opens = 0;
+  let peak = 0;
+  let port = 0;
+  const listener = createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    const id = ++opens;
+    peak = Math.max(peak, connectionsTo(port));
+    socket.on("error", () => {});
+    socket.on("end", () => {
+      if (socket === retired) {
+        clientFin = true;
+      } else {
+        socket.end();
+      }
+    });
+    socket.on("close", () => sockets.delete(socket));
+    let inData = false;
+    let to = "";
+    let buf = "";
+    socket.write("220 halfopen.test ESMTP\r\n");
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("latin1");
+      for (let i = buf.indexOf("\r\n"); i >= 0; i = buf.indexOf("\r\n")) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        if (inData) {
+          if (line !== ".") {
+            continue;
+          }
+          inData = false;
+          data.push({ conn: id, to });
+          if (to === "max") {
+            retired = socket;
+          } else if (to === "other") {
+            neighbour = socket;
+          } else {
+            socket.write("250 ok\r\n");
+          }
+        } else if (line.startsWith("RCPT")) {
+          to = /<([^@]+)@/.exec(line)?.[1] ?? "";
+          socket.write("250 ok\r\n");
+        } else if (line === "DATA") {
+          inData = true;
+          socket.write("354 go\r\n");
+        } else if (line === "QUIT") {
+          socket.end("221 bye\r\n");
+        } else {
+          socket.write("250 ok\r\n");
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const address = listener.address();
+  if (!address || typeof address === "string") {
+    throw new Error("missing address");
+  }
+  port = address.port;
+  watch.cleanup("half-open server", async () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    await new Promise<void>((resolve) => {
+      listener.close(() => resolve());
+    });
+  });
+  watch.cleanup("half-open sockets", withoutSocketLimits(port));
+
+  const { clock, send } = sending(() => [{ ...patient(port, 2), idle_timeout: "15s" }]);
+  for (let i = 1; i < 100; i++) {
+    expect((await send(`warm-${i}`).result).stage).toBe("smtp-complete");
+  }
+  expect(opens).toBe(1);
+  const start = clock.now().getTime();
+  const elapsed = () => clock.now().getTime() - start;
+  const max = send("max");
+  await waitWall(() => !!retired, { label: "100th message on connection 1" });
+  const other = send("other");
+  await waitWall(() => !!neighbour, { label: "sibling message on connection 2" });
+  const tail = send("tail");
+  await setImmediate();
+  clock.advance(59_202);
+  retired!.write("250 ok\r\n");
+  expect((await max.result).stage).toBe("smtp-complete");
+  await waitWall(() => clientFin, { label: "client FIN on retiring socket" });
+
+  let tailStage: string | undefined;
+  let otherStage: string | undefined;
+  let freshStage: string | undefined;
+  let freshSent = false;
+  let releasedOther = false;
+  void tail.result.then(({ stage }) => (tailStage = stage));
+  void other.result.then(({ stage }) => (otherStage = stage));
+  await untilState(
+    () => {
+      if (elapsed() >= 59_502 && !releasedOther) {
+        releasedOther = true;
+        neighbour!.write("250 ok\r\n");
+      }
+      if (elapsed() >= 59_602 && !freshSent) {
+        freshSent = true;
+        void send("fresh").result.then(({ stage }) => (freshStage = stage));
+      }
+      if (elapsed() >= 60_202 && !retired!.writableEnded) {
+        retired!.end();
+      }
+      if (tailStage && otherStage && freshStage) {
+        return true;
+      }
+      clock.advance(5);
+      return false;
+    },
+    { label: "tail served by sibling lane", intervalMs: 5, progress: () => String(elapsed()) },
+  );
+  retired!.end();
+  expect([otherStage, tailStage, freshStage]).toEqual([
+    "smtp-complete",
+    "smtp-complete",
+    "smtp-complete",
+  ]);
+  expect(data.find((entry) => entry.to === "tail")).toEqual({ conn: 2, to: "tail" });
+  expect(opens).toBe(2);
+  expect(peak).toBe(2);
+});
+
+test("a single half-open retiring socket held past the waiter's deadline fails locally instead of becoming unknown", async () => {
+  const sockets = new Set<Socket>();
+  const data: Array<string> = [];
+  let retired: Socket | undefined;
+  let clientFin = false;
+  let opens = 0;
+  let peak = 0;
+  let port = 0;
+  const listener = createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    opens++;
+    peak = Math.max(peak, connectionsTo(port));
+    socket.on("error", () => {});
+    socket.on("end", () => {
+      if (socket === retired) {
+        clientFin = true;
+      } else {
+        socket.end();
+      }
+    });
+    socket.on("close", () => sockets.delete(socket));
+    let inData = false;
+    let to = "";
+    let buf = "";
+    socket.write("220 halfopen-one.test ESMTP\r\n");
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("latin1");
+      for (let i = buf.indexOf("\r\n"); i >= 0; i = buf.indexOf("\r\n")) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        if (inData) {
+          if (line !== ".") {
+            continue;
+          }
+          inData = false;
+          data.push(to);
+          if (to === "max") {
+            retired = socket;
+          } else {
+            socket.write("250 ok\r\n");
+          }
+        } else if (line.startsWith("RCPT")) {
+          to = /<([^@]+)@/.exec(line)?.[1] ?? "";
+          socket.write("250 ok\r\n");
+        } else if (line === "DATA") {
+          inData = true;
+          socket.write("354 go\r\n");
+        } else if (line === "QUIT") {
+          socket.end("221 bye\r\n");
+        } else {
+          socket.write("250 ok\r\n");
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const address = listener.address();
+  if (!address || typeof address === "string") {
+    throw new Error("missing address");
+  }
+  port = address.port;
+  watch.cleanup("single half-open server", async () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    await new Promise<void>((resolve) => {
+      listener.close(() => resolve());
+    });
+  });
+  watch.cleanup("single half-open sockets", withoutSocketLimits(port));
+
+  const { clock, send } = sending(() => [{ ...patient(port, 1), idle_timeout: "15s" }]);
+  for (let i = 1; i < 100; i++) {
+    expect((await send(`warm-${i}`).result).stage).toBe("smtp-complete");
+  }
+  expect(opens).toBe(1);
+  const max = send("max");
+  await waitWall(() => !!retired, { label: "100th message" });
+  const tail = send("tail");
+  await setImmediate();
+  clock.advance(59_202);
+  retired!.write("250 ok\r\n");
+  expect((await max.result).stage).toBe("smtp-complete");
+  await waitWall(() => clientFin, { label: "client FIN" });
+  let tailStage: string | undefined;
+  void tail.result.then(({ stage }) => (tailStage = stage));
+  await untilState(
+    () => {
+      if (tailStage) {
+        return true;
+      }
+      clock.advance(5);
+      return false;
+    },
+    { label: "tail expires locally while socket stays half-open", intervalMs: 5 },
+  );
+  expect(tailStage).toBe("local");
+  expect(data).not.toContain("tail");
+  expect(opens).toBe(1);
+  retired!.end();
+  expect((await send("after").result).stage).toBe("smtp-complete");
+  expect(opens).toBe(2);
+  expect(peak).toBe(1);
 });

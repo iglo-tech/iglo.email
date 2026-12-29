@@ -1136,8 +1136,8 @@ only: SES then refuses mail itself.
 ### Messages that wait too long for a connection
 
 A message has 60 seconds from its turn in the queue, including the wait for a free connection to the mail server.
-Opening a new connection requires at least one second left for setup, encryption and login.
-With less time left, a message can still use a connection that's ready to send. A campaign message still waiting at 60 seconds ends as `failed`.
+Opening a new connection outside a routine 100-message rotation requires at least one second left for setup, encryption and login.
+With less time left, a message can still use a connection that's ready to send, or the replacement opened when a healthy connection rotates at its 100-message limit. A campaign message still waiting at 60 seconds ends as `failed`.
 **It never reached the mail server and is not sent again.**
 
 If the deadline passes during a send, the message ends as `unknown`. **It may have been delivered.**
