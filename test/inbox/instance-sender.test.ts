@@ -77,12 +77,17 @@ test("the instance allowlist, suppression, quota and shared transactional rate a
     expect(settings.read()["inbox.owner_senders"]).toEqual([]);
     for (const invalid of [
       "*@unmapped.test",
+      "owner@bücher.test/foo",
+      "owner@unmapped.test/path",
+      "owner@[127.0.0.1]",
       "Name <owner@unmapped.test>",
       "@unmapped.test",
       "owner@unmapped.test\r\n",
     ]) {
       expect(() => save([invalid])).toThrow();
     }
+    save(["team@bücher.test"]);
+    expect(settings.read()["inbox.owner_senders"]).toEqual(["team@xn--bcher-kva.test"]);
     save(["else@unmapped.test"]);
     expect(await refusal()).toMatchObject({ status: 403 });
     save([primary], false);

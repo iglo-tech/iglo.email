@@ -17,7 +17,8 @@ import { parseProxy } from "@/server/client-address";
 import { HttpError } from "@/server/response";
 import { settingSides } from "@/settings/keys";
 import { sanitizeEmail } from "@/subscribers/email";
-import { asciiAddress, normalizeValidationSettings } from "@/validation/settings";
+import { normalizeLocalDomain } from "@/projects/domains";
+import { normalizeValidationSettings } from "@/validation/settings";
 import type { SettingKey } from "@/settings/keys";
 import { normalizePreferenceFields, preferenceFieldShape } from "@/public/preference-fields";
 import {
@@ -811,10 +812,12 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   const senders = new Set<string>();
   for (const value of next["inbox.owner_senders"]) {
     const address = typeof value === "string" && !/[\p{Cc}*]/u.test(value) && sanitizeEmail(value);
-    if (!address || !validFromAddress(address)) {
+    const at = address ? address.lastIndexOf("@") : -1;
+    const domain = address && normalizeLocalDomain(address.slice(at + 1));
+    if (!address || !domain || !validFromAddress(address)) {
       return fail("Enter complete Inbox sender addresses without display names or wildcards.");
     }
-    senders.add(asciiAddress(address));
+    senders.add(address.slice(0, at + 1) + domain);
   }
   next["inbox.owner_senders"] = [...senders];
   const prefix = next["inbox.s3_prefix"];
