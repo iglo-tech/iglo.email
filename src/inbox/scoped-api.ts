@@ -146,24 +146,29 @@ export function scopedReadRoutes({
   }
 
   type Handler = (call: Call, uuid: string, check: () => void) => Response | Promise<Response>;
-  function get(path: string, handle: Handler) {
+  function get(path: string, handle: Handler, verify?: (call: Call, uuid: string) => void) {
     return {
       method: "GET" as const,
       path,
       permission: "inbox:get" as const,
       async handler(call: Call) {
+        const uuid = call.params.uuid ?? "";
         const check = () => {
           call.revalidate();
           if (call.reads.revision() !== call.revision) {
             throw new HttpError(409, "Inbox changed");
           }
+          verify?.(call, uuid);
         };
         check();
         if (call.query.has("revision") && call.query.get("revision") !== call.revision) {
           throw new HttpError(409, "Inbox changed");
         }
-        const response = await handle(call, call.params.uuid ?? "", check);
-        check();
+        const result = handle(call, uuid, check);
+        const response = "then" in result ? await result : result;
+        if ("then" in result) {
+          check();
+        }
         response.headers.set("Cache-Control", "no-store");
         response.headers.set("X-Inbox-Revision", call.revision);
         return response;
@@ -201,46 +206,56 @@ export function scopedReadRoutes({
     get("/contacts", ({ reads, query }) =>
       ok(reads.contacts(query.get("q") ?? "", query.get("mailbox") || undefined, limitOf(query))),
     ),
-    get("/messages/:uuid/document", (call, uuid, check) => {
-      authorize(call, uuid);
-      const verify = () => {
-        check();
-        authorize(call, uuid);
-      };
-      return renderer.document(
-        async () => {
-          verify();
-          const { html_body: html, text_body: text } = store.body(uuid);
-          return { html, text, inline: await inlineImages(store, attachments, uuid, verify) };
-        },
-        () => {
-          verify();
-          return store.body(uuid).text_body;
-        },
-        call.query.get("images") === "1",
-      );
-    }),
-    get("/messages/:uuid/quote", async (call, uuid, check) => {
-      authorize(call, uuid);
-      return ok({
-        html: await renderer.quote(() => {
-          check();
-          authorize(call, uuid);
-          const { html_body: html, text_body: text } = store.body(uuid);
-          return { html, text };
-        }),
-      });
-    }),
-    get("/messages/:uuid/raw", (call, uuid, check) => {
-      authorize(call, uuid);
-      return download(guarded(store.raw(uuid), check), {
-        filename: "message.eml",
-        content_type: "message/rfc822",
-      });
-    }),
+    get(
+      "/messages/:uuid/document",
+      (call, uuid, check) => {
+        return renderer.document(
+          async () => {
+            check();
+            const { html_body: html, text_body: text } = store.body(uuid);
+            return { html, text, inline: await inlineImages(store, attachments, uuid, check) };
+          },
+          () => {
+            check();
+            return store.body(uuid).text_body;
+          },
+          call.query.get("images") === "1",
+        );
+      },
+      authorize,
+    ),
+    get(
+      "/messages/:uuid/quote",
+      async (_call, uuid, check) => {
+        return ok({
+          html: await renderer.quote(() => {
+            check();
+            const { html_body: html, text_body: text } = store.body(uuid);
+            return { html, text };
+          }),
+        });
+      },
+      authorize,
+    ),
+    get(
+      "/messages/:uuid/raw",
+      (_call, uuid, check) => {
+        return download(guarded(store.raw(uuid), check), {
+          filename: "message.eml",
+          content_type: "message/rfc822",
+        });
+      },
+      authorize,
+    ),
     get("/attachments/:uuid", ({ reads }, uuid, check) => {
       const file = found(reads.attachment(uuid));
-      return download(guarded(store.attachment(uuid).stream, check), file);
+      const verify = () => {
+        check();
+        if (reads.attachment(uuid)?.message_uuid !== file.message_uuid) {
+          throw new HttpError(404);
+        }
+      };
+      return download(guarded(store.attachment(uuid).stream, verify), file);
     }),
   ];
 }

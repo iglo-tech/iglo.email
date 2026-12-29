@@ -169,7 +169,7 @@ function fullAddress(value: string) {
   }
   return address;
 }
-async function mailboxInput(fields: Fields, renderer: Renderer): Promise<MailboxInput> {
+export async function mailboxInput(fields: Fields, renderer: Renderer): Promise<MailboxInput> {
   const input: Writable<MailboxInput> = {};
   if (fields.get("address") !== undefined) {
     input.address = fullAddress(text(fields, "address", 512));
