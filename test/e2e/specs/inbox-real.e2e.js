@@ -47,25 +47,532 @@ test("a link in a notification leads through the sign-in to its conversation", a
   server,
 }) => {
   const { thread } = await server.mock("deliver", { slug: "main", id: "a@example.net" });
-  await page.goto(`/_/inbox/main/t/${thread}`);
+  const inboxRequests = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/_/inbox/static/") || path.startsWith("/api/instance/inbox/")) {
+      inboxRequests.push(path);
+    }
+  });
+  const path = `/_/inbox/main/t/${thread}`;
+  const query = "?q=A%2FB+%26+C&view=one&view=two";
+  await page.goto(path + "/" + query);
   await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=/);
+  await expect(page.locator("input[name=next]")).toHaveValue(path + query);
+  await expect(page.locator("#root")).toHaveCount(0);
+  expect(inboxRequests).toEqual([]);
   const { user, password } = await server.mock("admin");
+  await page.locator("input[name=username]").fill(user);
+  await page.locator("input[name=password]").fill("a wrong password");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".error")).toBeVisible();
+  await expect(page.locator("input[name=next]")).toHaveValue(path + query);
+  expect(inboxRequests).toEqual([]);
   await page.locator("input[name=username]").fill(user);
   await page.locator("input[name=password]").fill(password);
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(`${server.origin}/_/inbox/main/t/${thread}`);
+  await expect(page).toHaveURL(server.origin + path + query);
   await expect(conversation(page).getByRole("heading", { name: "Question" })).toBeVisible();
   await expect(conversation(page).frameLocator("iframe").getByText("Hi there")).toBeVisible();
+  expect(inboxRequests.some((file) => file.endsWith(".js"))).toBe(true);
+  await page.reload();
+  await expect(page).toHaveURL(server.origin + path + query);
+  await expect(conversation(page).getByRole("heading", { name: "Question" })).toBeVisible();
 
   const apps = page.getByRole("navigation", { name: "Applications" });
   await apps.getByRole("link", { name: "Admin" }).click();
   await expect(page).toHaveURL(`${server.origin}/_/admin`);
-  await page.goto("/_/admin/instance");
+  await page.goto("/_/admin/login/");
+  await expect(page).toHaveURL(`${server.origin}/_/admin`);
+  await page.goto("/_/admin/instance/login/");
+  await expect(page).toHaveURL(`${server.origin}/_/admin/instance/projects`);
   await apps.getByRole("link", { name: "Inbox" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/inbox`);
+  await page.getByRole("link", { name: "Other", exact: true }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/inbox/other/inbox`);
+  await page.getByRole("link", { name: "All inboxes" }).click();
+  await expect(page).toHaveURL(`${server.origin}/_/inbox`);
   await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=%2F_%2Finbox%2F$/);
+  await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=%2F_%2Finbox$/);
+  inboxRequests.length = 0;
   await page.goto("/_/inbox/");
   await expect(page).toHaveURL(/\/_\/admin\/instance\/login\?next=/);
+  await page.reload();
+  await expect(page.getByTestId("instance-login")).toBeVisible();
+  expect(inboxRequests).toEqual([]);
+  await page.goto("/_");
+  await expect(page.getByLabel("Username")).toBeVisible();
+});
+
+test("the instance session alone gets back to Admin through the server", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  await signIn();
+  await openInbox(page, "/");
+  await page
+    .getByRole("navigation", { name: "Applications" })
+    .getByRole("link", { name: "Admin" })
+    .click();
+  await expect(page).toHaveURL(`${server.origin}/_/admin`);
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
+  await page.reload();
+  await expect(page.getByTestId("project-switcher")).toBeVisible();
+});
+
+for (const broadcast of [true, false]) {
+  test(`signing out in a second tab closes the open inbox ${broadcast ? "right away" : "on Back without tab messages"}`, async ({
+    page,
+    server,
+    signIn,
+    context,
+  }) => {
+    if (!broadcast) {
+      await context.addInitScript(() => {
+        delete window.BroadcastChannel;
+      });
+    }
+    await signIn();
+    const mail = "/_/inbox/main/inbox?q=bookmark";
+    await page.goto(mail);
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    const settings = "/_/inbox/_/settings/mailboxes";
+    await expect(page).toHaveURL(server.origin + settings);
+    const other = await context.newPage();
+    await openInbox(other);
+    await other.getByRole("button", { name: "Sign out" }).click();
+    await expect(other.getByTestId("instance-login")).toBeVisible();
+    if (!broadcast) {
+      await page.goBack();
+    }
+    const target = broadcast ? settings : mail;
+    await expect(page).toHaveURL(
+      server.origin + "/_/admin/instance/login?next=" + encodeURIComponent(target),
+    );
+    await expect(page.locator("input[name=next]")).toHaveValue(target);
+    await expect(page.locator("#root, [role=alertdialog]")).toHaveCount(0);
+    await expect(page.getByText("Your mail didn't load")).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("instance-login")).toBeVisible();
+    const { user, password } = await server.mock("admin");
+    await other.locator("input[name=username]").fill(user);
+    await other.locator("input[name=password]").fill(password);
+    await other.keyboard.press("Enter");
+    await expect(other).toHaveURL(server.origin + "/_/inbox");
+    await page.reload();
+    await expect(page).toHaveURL(server.origin + target);
+  });
+}
+
+test("Inbox logout closes Dashboard and Projects while an unfinished form waits for the same account", async ({
+  page,
+  server,
+  context,
+  signIn,
+}) => {
+  await signIn();
+  await openInbox(page);
+  await page
+    .getByRole("navigation", { name: "Applications" })
+    .getByRole("link", { name: "Admin" })
+    .click();
+  await page.reload();
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
+  const instance = await context.newPage();
+  await instance.goto("/_/admin/instance/projects?page=2");
+  await expect(instance.locator('[data-testid="project-row"][data-slug="main"]')).toBeVisible();
+  const editor = await context.newPage();
+  await editor.goto("/_/admin/lists/new");
+  const name = editor.locator('input[name="name"]');
+  await name.fill("Unfinished list");
+  const check = editor.waitForResponse(
+    (response) => response.request().method() === "HEAD" && response.url() === editor.url(),
+  );
+  await editor.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect((await check).status()).toBe(200);
+  await expect(name).toHaveValue("Unfinished list");
+
+  const inbox = await context.newPage();
+  await openInbox(inbox);
+  await inbox.getByRole("button", { name: "Sign out" }).click();
+  await expect(inbox.getByTestId("instance-login")).toBeVisible();
+  await expect(page).toHaveURL(server.origin + "/_/admin/login?next=%2F_%2Fadmin");
+  await expect(page.getByTestId("stat-subscribers")).toHaveCount(0);
+  await expect(instance.getByTestId("instance-login")).toBeVisible();
+  await expect(instance.locator('input[name="next"]')).toHaveValue(
+    "/_/admin/instance/projects?page=2",
+  );
+  const paused = editor.getByRole("dialog", { name: "Sign in to resume editing" });
+  await expect(paused).toBeVisible();
+  await expect(paused.getByRole("alert")).toBeHidden();
+  await editor.keyboard.press("Escape");
+  await paused.getByRole("button", { name: "Resume editing" }).click();
+  await expect(paused.getByRole("alert")).toBeVisible();
+  const [login] = await Promise.all([
+    context.waitForEvent("page"),
+    paused.getByRole("link", { name: "Sign in" }).click(),
+  ]);
+  const { user, password } = await server.mock("admin");
+  await login.locator("input[name=username]").fill(user);
+  await login.locator("input[name=password]").fill(password);
+  await login.keyboard.press("Enter");
+  await expect(login).toHaveURL(server.origin + "/_/admin/lists/new");
+  await editor.bringToFront();
+  await editor.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(paused).toHaveCount(0);
+  await expect(name).toHaveValue("Unfinished list");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toHaveURL(/\/_\/admin\/lists\/\d+$/);
+  await expect(editor.getByRole("heading", { name: "Unfinished list", exact: true })).toBeVisible();
+});
+
+test("Dashboard logout ends the surviving instance session after a password change", async ({
+  page,
+  context,
+  server,
+}) => {
+  const { user, password } = await server.mock("admin");
+  await page.goto("/_/admin");
+  await page.getByLabel("Username").fill(user);
+  await page.getByLabel("Password").fill(password);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
+  const account = await context.newPage();
+  await account.goto("/_/admin/instance/account");
+  await account.locator("[name=current]").fill(password);
+  await account.locator("[name=password]").fill(password + "-changed");
+  await account.locator("[name=password2]").fill(password + "-changed");
+  const changed = account.waitForResponse("**/api/instance/account/password");
+  await account.getByTestId("instance-password-save").click();
+  expect((await changed).status()).toBe(200);
+  const status = async (path) => (await page.request.get(server.origin + path)).status();
+  expect(await status("/api/profile")).toBe(403);
+  expect(await status("/api/instance/account")).toBe(200);
+  await page.locator(".user-trigger").click();
+  const logout = page.waitForResponse(/\/api\/(instance\/)?logout$/);
+  await page.getByRole("menuitem", { name: "Logout" }).click();
+  expect((await logout).status()).toBe(200);
+  await expect(page.getByLabel("Username")).toBeVisible();
+  expect(await status("/api/profile")).toBe(403);
+  expect(await status("/api/instance/account")).toBe(401);
+  await page.goto("/_/inbox");
+  await expect(page.getByTestId("instance-login")).toBeVisible();
+});
+
+test("a failed Dashboard logout reports the failure and leaves the page open", async ({
+  page,
+  signIn,
+  server,
+}) => {
+  await signIn();
+  await page.goto("/_/admin");
+  await page.route("**/api/instance/logout", (route) => route.fulfill({ status: 503 }));
+  await page.locator(".user-trigger").click();
+  await page.getByRole("menuitem", { name: "Logout" }).click();
+  await expect(page.getByText("Couldn't sign out. Please try again.")).toBeVisible();
+  await expect(page).toHaveURL(server.origin + "/_/admin");
+  expect((await page.request.get(server.origin + "/api/instance/account")).status()).toBe(200);
+  expect((await page.request.get(server.origin + "/api/profile")).status()).toBe(200);
+});
+
+test("an expired save keeps the form and asks the server to reopen the same page", async ({
+  page,
+  context,
+  server,
+}) => {
+  const { user, password } = await server.mock("admin");
+  await page.goto("/_/admin/lists/new");
+  await page.getByLabel("Username").fill(user);
+  await page.getByLabel("Password").fill(password);
+  await page.keyboard.press("Enter");
+  await page.waitForURL("**/_/admin/lists/new");
+  const name = page.locator('input[name="name"]');
+  await name.fill("Unfinished after expiry");
+  await server.mock("pass", { seconds: 7 * 86_400 });
+  const saving = page.waitForResponse("**/api/lists");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const refusal = await saving;
+  expect(refusal.status()).toBe(403);
+  expect(await refusal.json()).toMatchObject({ code: "invalid_credentials" });
+  const paused = page.getByRole("dialog", { name: "Sign in to resume editing" });
+  await expect(paused).toBeVisible();
+  await expect(name).toHaveValue("Unfinished after expiry");
+  await expect(paused.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", page.url());
+  const [login] = await Promise.all([
+    context.waitForEvent("page"),
+    paused.getByRole("link", { name: "Sign in" }).click(),
+  ]);
+  await login.getByLabel("Username").fill(user);
+  await login.getByLabel("Password").fill(password);
+  await login.keyboard.press("Enter");
+  await expect(login).toHaveURL(server.origin + "/_/admin/lists/new");
+  await paused.getByRole("button", { name: "Resume editing" }).click();
+  await expect(paused).toHaveCount(0);
+  await expect(name).toHaveValue("Unfinished after expiry");
+  const retry = page.waitForResponse("**/api/lists");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await retry).status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Unfinished after expiry" })).toBeVisible();
+});
+
+test("pasting into Appearance without typing survives a logout in Inbox", async ({
+  page,
+  context,
+  signIn,
+  server,
+}) => {
+  await signIn();
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
+  await page.goto("/_/admin/instance/settings#tab=appearance");
+  const css = page.locator("code-editor[lang=css] [role=textbox]");
+  const text = "/* pasted into Appearance */";
+  await css.click();
+  await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+  await page.keyboard.press("Control+v");
+  await expect(css).toHaveText(text);
+  const other = await context.newPage();
+  await openInbox(other);
+  await other.getByRole("button", { name: "Sign out" }).click();
+  const paused = page.getByRole("dialog", { name: "Sign in to resume editing" });
+  await expect(paused).toBeVisible();
+  const { user, password } = await server.mock("admin");
+  await other.getByLabel("Username").fill(user);
+  await other.getByLabel("Password").fill(password);
+  await other.keyboard.press("Enter");
+  await expect(other).toHaveURL(server.origin + "/_/inbox");
+  await paused.getByRole("button", { name: "Resume editing" }).click();
+  await expect(paused).toHaveCount(0);
+  await expect(css).toHaveText(text);
+  const saved = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/instance/settings") && response.request().method() === "PUT",
+  );
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await saved).status()).toBe(200);
+  await page.reload();
+  await expect(css).toHaveText(text);
+});
+
+test("unfinished mailbox settings stay in this window until the instance signs in again", async ({
+  page,
+  context,
+  signIn,
+  server,
+}) => {
+  await signIn();
+  await openInbox(page, "/_/settings/mailboxes?edit=main");
+  const address = page.getByRole("textbox", { name: "Address", exact: true });
+  const name = page.getByRole("textbox", { name: "Your name" });
+  const signature = page.getByRole("textbox", { name: "Signature" });
+  await address.fill("pending@example.com");
+  await name.fill("Pending mailbox");
+  await signature.click();
+  await page.keyboard.type("Working signature");
+  const other = await context.newPage();
+  await openInbox(other);
+  await other.getByRole("button", { name: "Sign out" }).click();
+  await expect(other.getByTestId("instance-login")).toBeVisible();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("only in this window");
+  await expect(page.locator("main, [contenteditable=true], input")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("Working signature");
+  await dialog.getByRole("button", { name: "I've signed in" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(address).toHaveCount(0);
+  const { user, password } = await server.mock("admin");
+  await other.getByLabel("Username").fill(user);
+  await other.getByLabel("Password").fill(password);
+  await other.keyboard.press("Enter");
+  await expect(other).toHaveURL(server.origin + "/_/inbox");
+  await dialog.getByRole("button", { name: "I've signed in" }).click();
+  await expect(address).toHaveValue("pending@example.com");
+  await expect(name).toHaveValue("Pending mailbox");
+  await expect(signature).toContainText("Working signature");
+  const before = await page.request.get("/api/instance/inbox/projects/main/mailboxes");
+  expect((await before.json()).data.map((box) => box.address)).toEqual(["team@example.com"]);
+  await page.getByRole("button", { name: "Add mailbox" }).click();
+  await page.getByRole("button", { name: "Edit pending@example.com" }).click();
+  await page.reload();
+  await expect(name).toHaveValue("Pending mailbox");
+  await expect(signature).toContainText("Working signature");
+});
+
+test("returning to Dashboard ignores temporary errors and rechecks expiry without tab messages", async ({
+  page,
+  server,
+  signIn,
+  context,
+}) => {
+  await context.addInitScript(() => {
+    delete window.BroadcastChannel;
+  });
+  await signIn();
+  await page.goto("/_/admin/");
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
+  const url = page.url();
+  const check = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const navigations = [];
+  page.on("framenavigated", (frame) => navigations.push(frame.url()));
+  await page.route(url, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  const unavailable = page.waitForResponse(url);
+  await check();
+  expect((await unavailable).status()).toBe(503);
+  const confirmed = page.waitForResponse(url);
+  await check();
+  expect((await confirmed).status()).toBe(200);
+  await expect(page.getByTestId("stat-subscribers")).toBeVisible();
+  expect(navigations).toEqual([]);
+  await server.mock("pass", { seconds: 7 * 86_400 });
+  await check();
+  await expect(page).toHaveURL(server.origin + "/_/admin/login?next=%2F_%2Fadmin");
+  await expect(page.getByLabel("Username")).toBeVisible();
+});
+
+for (const instance of [false, true]) {
+  test(`${instance ? "Instance" : "Project"} logout closes an open Inbox through the server`, async ({
+    page,
+    context,
+    server,
+    signIn,
+  }) => {
+    await signIn();
+    await openInbox(page, "/main/inbox?q=bookmark");
+    const admin = await context.newPage();
+    if (instance) {
+      await admin.goto("/_/admin/instance/account");
+      await admin.getByTestId("instance-logout").click();
+    } else {
+      await admin.goto("/_/admin");
+      await admin.locator(".user-trigger").click();
+      await admin.getByRole("menuitem", { name: "Logout" }).click();
+    }
+    await expect(admin.getByLabel("Username")).toBeVisible();
+    await expect(page).toHaveURL(
+      server.origin + "/_/admin/instance/login?next=%2F_%2Finbox%2Fmain%2Finbox%3Fq%3Dbookmark",
+    );
+    await expect(page.getByTestId("instance-login")).toBeVisible();
+    await expect(page.locator("#root")).toHaveCount(0);
+  });
+}
+
+test("a draft saved on this device survives expiry and a fresh server login", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  await signIn();
+  const panel = await compose(page, "Original");
+  await saved(panel);
+  const draft = new URL(page.url());
+  expect(draft.searchParams.get("compose")).toBeTruthy();
+  await server.mock("pass", { seconds: 7 * 86_400 });
+  const subject = panel.getByRole("textbox", { name: "Subject" });
+  await subject.fill("Still writing");
+  await expect(page.getByTestId("instance-login")).toBeVisible();
+  await expect(page.locator("input[name=next]")).toHaveValue(draft.pathname + draft.search);
+  await expect(page.locator("#root")).toHaveCount(0);
+  const { user, password } = await server.mock("admin");
+  await page.locator("input[name=username]").fill(user);
+  await page.locator("input[name=password]").fill(password);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(draft.href);
+  await expect(subject).toHaveValue("Still writing");
+  await saved(panel);
+});
+
+test("a suspended Inbox goes back through the server before displaying its screen", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  await signIn();
+  await openInbox(page);
+  await server.mock("pass", { seconds: 7 * 86_400 });
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })),
+  );
+  await expect(page.locator("main")).toBeHidden();
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
+  );
+  await expect(page.getByTestId("instance-login")).toBeVisible();
+  await expect(page.locator("#root")).toHaveCount(0);
+});
+
+test.describe("installed Inbox", () => {
+  test.use({ serviceWorkers: "allow" });
+
+  test("offline and expired reloads never restore the signed-in app", async ({
+    page,
+    server,
+    context,
+    signIn,
+  }) => {
+    await page.goto("/_/admin/instance/login");
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register("/_/inbox/sw.js", { scope: "/_/inbox/" });
+    });
+    await signIn();
+    const manifest = await (await page.request.get("/_/inbox/manifest.webmanifest")).json();
+    expect(manifest).toMatchObject({ start_url: "/_/inbox", id: "/_/inbox/", scope: "/_/" });
+    await page.goto(manifest.start_url);
+    await expect(page.getByRole("main")).toBeVisible();
+    await page.waitForFunction(() => navigator.serviceWorker.controller);
+    await expect
+      .poll(() =>
+        page.evaluate(async () =>
+          (await navigator.serviceWorker.getRegistrations()).map(({ scope }) => scope),
+        ),
+      )
+      .toEqual([server.origin + "/_/inbox"]);
+    expect(await page.evaluate(async () => (await navigator.serviceWorker.ready).scope)).toBe(
+      server.origin + "/_/inbox",
+    );
+    const script = await page.locator('script[type="module"]').getAttribute("src");
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "You're offline" })).toBeVisible();
+    await expect(page.locator("#root,script")).toHaveCount(0);
+    expect(await page.evaluate(() => caches.keys())).toEqual([]);
+    await context.setOffline(false);
+    await page.getByRole("link", { name: "Try again" }).click();
+    await expect(page.getByRole("main")).toBeVisible();
+    await server.mock("pass", { seconds: 7 * 86_400 });
+    await page.reload();
+    await expect(page).toHaveURL(server.origin + "/_/admin/instance/login?next=%2F_%2Finbox");
+    await expect(page.getByTestId("instance-login")).toBeVisible();
+    await expect(page.locator("#root")).toHaveCount(0);
+    expect(
+      await page.evaluate(() =>
+        performance
+          .getEntriesByType("resource")
+          .some(({ name }) => name.includes("/_/inbox/static/")),
+      ),
+    ).toBe(false);
+    expect(await page.evaluate(async (file) => (await fetch(file)).status, script)).toBe(401);
+  });
+});
+
+test("Reply still opens when the message loads during the click", async ({
+  page,
+  server,
+  signIn,
+}) => {
+  await signIn();
+  const { thread } = await server.mock("deliver", { slug: "main", id: "early@example.net" });
+  const body = await hold(page, "**/document");
+  await openInbox(page, `/main/t/${thread}`);
+  await body.isAsked;
+  const view = conversation(page);
+  const answers = view.getByRole("group", { name: "Answer" });
+  await answers.getByRole("button", { name: "Reply", exact: true }).hover();
+  await page.mouse.down();
+  body.release();
+  await expect(view.locator("iframe")).toBeVisible();
+  await expect(view.frameLocator("iframe").getByText("Hi there")).toBeVisible();
+  await page.mouse.up();
+  await expect(composer(page, "Reply").getByRole("textbox", { name: "Message" })).toBeFocused();
 });
 
 test("a reply with a file reaches the mail server in its conversation", async ({

@@ -140,13 +140,25 @@ function component() {
 
     // ===============
     // Event handlers.
+    async _save(path, method) {
+      try {
+        return await api('lists.save', path, method, this._payload());
+      } catch (error) {
+        if (error.code !== 'invalid_credentials') throw error;
+        // api() reported the refusal and asked the server about this page. Keep the form.
+        return null;
+      }
+    },
+
     async onSubmitNew() {
-      const data = await api('lists.save', '/lists', 'POST', this._payload());
+      const data = await this._save('/lists', 'POST');
+      if (data === null) return;
       u.redirect(`${urls.admin}/lists/${data.id}`, { message: i18n.ts('globals.messages.created', { name: data.name }) });
     },
 
     async onSubmitUpdate() {
-      const data = await api('lists.save', `/lists/${this.form.id}`, 'PUT', this._payload());
+      const data = await this._save(`/lists/${this.form.id}`, 'PUT');
+      if (data === null) return;
       this.form = makeFormFromList(data);
       u.reload({ message: i18n.ts('globals.messages.updated', { name: data.name }) });
     },

@@ -89,6 +89,8 @@ from the stack. `mock("<control>", {...})` makes that server deliver mail, fail 
 `inbox-real.e2e.js` runs the app on the real instance instead (`test/inbox/real-server.ts`, two
 projects and a loopback mail sink), for what the mock can only assume. Its controls stand for the
 outside world: arriving mail, the mail server's answers and what it received.
+Both fixtures use the server's Inbox page and asset checks. The real instance also exercises
+bookmarks, login and reload, tab switching and logout, installed worker upgrades and offline opens.
 
 ## Adapting an upstream spec
 

@@ -7,7 +7,7 @@ const running = () =>
 
 export async function hasNewRelease(): Promise<boolean> {
   try {
-    const response = await fetch("/_/inbox/", { cache: "no-store" });
+    const response = await fetch("/_/inbox", { cache: "no-store", redirect: "error" });
     const offered = SCRIPT.exec(await response.text())?.[1];
     return offered !== undefined && offered !== running();
   } catch {

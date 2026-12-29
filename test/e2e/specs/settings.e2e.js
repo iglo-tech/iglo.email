@@ -1030,12 +1030,27 @@ test("saves the admin appearance on the instance and the public code on its Proj
     .getByRole("group", { name: "Custom JavaScript", exact: true })
     .getByRole("textbox");
   await expect(css).toHaveCount(0);
+  const prior = {
+    "appearance.admin.custom_css": "/* previous admin theme */",
+    "appearance.admin.custom_js": "window.adminCustom = 2;",
+  };
+  for (const [key, value] of Object.entries(prior)) {
+    expect((await instanceCall(page, `/api/instance/settings/${key}`, "PUT", value)).status).toBe(
+      200,
+    );
+  }
   await onInstance(page);
   await tab(page, "Appearance").click();
   await expect(page.getByTestId("appearance-warning")).toContainText("every signed-in admin page");
+  await expect(css).toHaveText(prior["appearance.admin.custom_css"]);
+  await expect(js).toHaveText(prior["appearance.admin.custom_js"]);
   await css.fill("/* admin settings test */");
   await js.fill("window.adminCustom = 1;");
   await save(page);
+  await page.reload();
+  await tab(page, "Appearance").click();
+  await expect(css).toHaveText("/* admin settings test */");
+  await expect(js).toHaveText("window.adminCustom = 1;");
   await page.goto("/_/admin/instance/projects");
   await page.getByTestId("project-edit").first().click();
   await page.getByTestId("project-custom-css").fill("/* public settings test */");

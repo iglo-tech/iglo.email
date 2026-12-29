@@ -73,6 +73,17 @@ or re-role the copy (`403`), and no other project user may take its name (`409`)
 sessions are the `instance_session` and `instance_csrf` cookies, beside a project's `session` and
 `csrf` on the instance host.
 
+Open `/_` for the dashboard. Bookmarks ending in a slash redirect to the same page without it.
+Login keeps the destination and its query. A valid session skips the matching sign-in form.
+For a reverse proxy, forward `/_` and `/_/*` unchanged, preserving the query and cookies.
+Do not cache redirects, private pages or Inbox bundles. The worker, manifest and icons remain
+available for installation and updates. An existing `/_/inbox/` installation continues to work.
+
+Other open tabs check with the server when you sign out or return to a tab. An unfinished admin
+form or mailbox edit stays in its tab behind a sign-in prompt. Use the same account in the new
+tab, then return to the form to resume editing and save. Reloading or closing the original tab
+discards those unsaved changes.
+
 The same first start can also create an API user for a script or an app, with
 `IGLO_EMAIL_API_USER` and `IGLO_EMAIL_API_TOKEN`: it is a user of the primary project, created
 while that project has no users, with the Super Admin role, and its token is the value you give.
@@ -413,6 +424,10 @@ marketing mail, running campaigns and messages sent in the last 24 hours; **New 
   never changes;
 - optional **extra hostnames**, which serve the project too but are never used for new links.
 
+Admin bookmarks on an extra hostname open on the project's main hostname so the sign-in form
+uses the configured origin. Sessions stay on their original hosts. Existing subscriber links
+on the extra hostname continue to work there.
+
 The project is created, migrated and seeded as a fresh install (default templates and settings,
 and the admin's copy), and serves its hostname at once. Its root URL is the instance root URL with
 the host replaced: scheme, port and path are kept. Only the primary project may have the instance
@@ -429,7 +444,8 @@ identity in the instance's SES account ([Sending with Amazon SES](#sending-with-
 one for the whole account ([Amazon SES bounces](#amazon-ses-bounces)).
 
 **What is the instance's and what is a project's.** The instance host (the root URL's) serves the
-instance pages after their own login, `/_/admin/instance/login`:
+instance pages with the instance session. Either administrator sign-in on the shared host starts it.
+A project session alone cannot open these pages.
 
 | Page | Path | What |
 |---|---|---|
@@ -1426,7 +1442,8 @@ work the same with or without it.
 **What it does.** Amazon SES receives a message, scans it, writes it to a private S3 bucket and
 sends a notice through SNS. iglo.email fetches the message, stores it in the project's data
 directory, notifies your devices and deletes the S3 copy. You read, search, answer and write in one
-app for every project. You can copy old mail in from another provider over IMAP.
+app for every project. You can copy old mail in from another provider over IMAP or
+[import selected original messages](#import-one-eml-file).
 
 **What it does not do.** There is no IMAP or SMTP server for Outlook, Apple Mail or other mail
 apps, no calendar, contacts app or file storage, no rules or labels, and no continuous sync with
@@ -1746,7 +1763,7 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
 2. **Save**, then press **Check connection**. It tests the saved values. No mail is waiting
    yet, so the right answer now is "S3 listed the prefix but found no mail to test read access. If it
    looks empty, check the prefix (for example inbound/)." The other answers are under [Messages and what to do](#messages-and-what-to-do).
-3. Open the app at `https://news.example.com/_/inbox/` and sign in with the instance admin account.
+3. Open the app at `https://news.example.com/_/inbox` and sign in with the instance admin account.
    Under **Settings > Mailboxes**, choose **Add mailbox** beside the project the address belongs to.
    Enter `hello@trial.example.com` under **Address** and press **Add mailbox**.
 
@@ -2075,7 +2092,7 @@ There is nothing to get from a store.
 
 **iPhone and iPad** (iOS or iPadOS 16.4 or newer):
 
-1. In **Safari**, open `https://news.example.com/_/inbox/` and sign in.
+1. In **Safari**, open `https://news.example.com/_/inbox` and sign in.
 2. Tap Share, then **Add to Home Screen**. Keep "Open as Web App" on if it is shown, and tap Add.
    ([Apple's steps](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/ios))
 3. Open the app **from the Home Screen** and sign in again if it asks. Notifications work only there. In a
@@ -2415,6 +2432,43 @@ A token sees private correspondence, so treat it like a password. No project tok
 add or change an address, because it could take over another project's address. Only the
 instance admin does that, in the app. **Deleting a mailbox does change where later mail goes:** a token with `inbox:manage` can do it, and mail to its
 addresses then goes to the catch-all of the domain, which can belong to another project, or waits for you. The instance settings refuse API tokens too.
+
+#### Import one EML file
+
+Use this when only part of an export belongs in a mailbox. Extract and select the original files
+locally. Check the target project and mailbox before uploading. The server stores each file in the
+mailbox you name, even if none of its headers name that address. It does no filtering or discovery.
+
+With the inbox enabled, use a project API user with `inbox:manage`. Get the existing mailbox UUID
+from `GET /api/inbox/mailboxes` with `inbox:get` if needed. Send one nonempty file of at most
+40 MiB per request. This example prompts for the API token as the password.
+
+```sh
+box=11111111-2222-4333-8444-555555555555
+curl --fail-with-body --user importer --header 'Content-Type: message/rfc822' \
+  --data-binary @selected.eml \
+  "https://project.example.test/api/inbox/import/eml?mailbox=$box&direction=inbound&folder=inbox&read=false&starred=true&received_at=2024-01-11T12:00:00Z"
+```
+
+Supply each query parameter once. Use `direction=inbound` for received mail and `direction=outbound`
+for historical Sent mail. Choose `folder=inbox` or `folder=archive` (usually archive for Sent).
+Conversations follow normal threading rules. Both `read` and `starred` take `true` or `false`.
+Only `received_at` is optional. Give it in UTC with seconds or milliseconds and a trailing `Z`.
+It defaults to import time. As with IMAP, the message's own Date wins if it falls between 1970
+and one day after that receipt time.
+
+A 200 response contains `data.message` and `data.thread` (UUIDs) and `data.duplicate` (boolean).
+If a response is lost, repeat the request. A duplicate in the same mailbox, including a match
+from IMAP, returns the existing IDs and leaves the stored copy and flags unchanged. A permanently
+deleted match returns 409 and stays deleted. Errors use the usual `message` and `code` fields.
+Expect 400 for an empty body or invalid parameters, 403 for denied access, 404 for a missing
+mailbox or disabled inbox, 413 above the limit and 415 for the wrong media type. Upload serially.
+On 429 or 503, wait for `Retry-After` before retrying.
+
+Each body is treated as one message. ZIP files, mailbox archives and multipart upload forms are
+unsupported. As with IMAP, a malformed message can be kept with its original and a parse warning.
+This synchronous import creates no job, sends no mail, fires no webhooks and queues no push
+notification. It supplies no trusted delivery address or sender authentication result.
 
 ### AWS and provider references
 

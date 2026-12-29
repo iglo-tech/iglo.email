@@ -1,6 +1,9 @@
 import { hostHasPort, validImapInclude } from "@/inbox/imap-options";
 import type { App } from "@/app";
 import type { InboxStore } from "@/inbox/store";
+import { deletedImport } from "@/inbox/store";
+import type { BodyRules } from "@/inbox/body";
+import { MAX_RAW } from "@/inbox/mime";
 import type { createDelivery } from "@/inbox/deliver";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
@@ -125,6 +128,27 @@ export function createInboxImport(options: {
   const { db, clock } = app;
   const now = () => clock.now().toISOString();
   let running: { uuid: string; controller: AbortController; done: Promise<void> } | undefined;
+  let uploading = false;
+  const emlBody: BodyRules = {
+    limit: MAX_RAW,
+    free: 0,
+    busy: () => new HttpError(429, "Another import is in progress. Try again."),
+    async enter() {
+      const release = !running && !uploading && options.downloads.tryAcquire();
+      if (!release) {
+        return null;
+      }
+      uploading = true;
+      return {
+        // A download slot covers a whole message, including one of unknown length.
+        grow: () => true,
+        release() {
+          uploading = false;
+          release();
+        },
+      };
+    },
+  };
   let pending: { uuid: string; status: string; error: string; finished: string } | undefined;
   let latest: Progress | undefined;
   function finalize() {
@@ -231,6 +255,9 @@ export function createInboxImport(options: {
     if (running) {
       throw new HttpError(409, "An import is running");
     }
+    if (uploading) {
+      throw emlBody.busy();
+    }
     const uuid = crypto.randomUUID();
     const result = db.run(
       "INSERT INTO inbox_import_jobs(uuid,mailbox_id,status,host,username,created_at,updated_at) SELECT ?,id,'running',?,?,?,? FROM inbox_mailboxes WHERE uuid=?",
@@ -256,6 +283,36 @@ export function createInboxImport(options: {
   }
   return {
     start,
+    emlBody,
+    async eml(
+      raw: Uint8Array,
+      input: {
+        mailbox: string;
+        direction: "inbound" | "outbound";
+        folder: "inbox" | "archive";
+        read: boolean;
+        starred: boolean;
+        receivedAt?: Date;
+      },
+      recheck: () => void,
+    ) {
+      store.checkActive();
+      recheck();
+      if (!raw.length) {
+        throw new HttpError(400, "Empty message");
+      }
+      const { message, thread, duplicate } = await deliver(raw, {
+        ...input,
+        imported: true,
+        beforeCommit: recheck,
+      }).catch((error: unknown) => {
+        if (error === deletedImport) {
+          throw new HttpError(409, "Message permanently deleted from this mailbox");
+        }
+        throw error;
+      });
+      return { message, thread, duplicate };
+    },
     jobs,
     get,
     async cancel(uuid: string) {

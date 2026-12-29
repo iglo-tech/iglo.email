@@ -2,7 +2,7 @@
 // deletes projects through /api/instance/projects with the instance session's own CSRF cookie,
 // `instance_csrf`, then reloads: the page arrives with its rows.
 import Alpine from '@alpinejs/csp';
-import { config, i18n } from '@/assets/admin/js/main.js';
+import { checkSession, config, i18n } from '@/assets/admin/js/main.js';
 import * as u from '@/assets/admin/js/utils.js';
 
 function instanceCsrf() {
@@ -22,7 +22,7 @@ async function call(uri, method, data) {
   });
   const out = await resp.json().catch(() => ({}));
   if (resp.status === 401) {
-    window.location.href = '/_/admin/instance/login';
+    void checkSession();
     throw new Error(out.message || resp.statusText);
   }
   if (!resp.ok) {

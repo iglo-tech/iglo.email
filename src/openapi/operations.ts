@@ -1923,6 +1923,41 @@ const imap = {
 
 const inbox: Array<Operation> = [
   {
+    route: "POST /api/inbox/import/eml",
+    id: "inboxImportEml",
+    tag: "Inbox",
+    summary: "Import one original message (up to 40 MiB) into an existing mailbox.",
+    description:
+      "Send the raw bytes of one .eml file. Outbound records historical Sent mail without sending it. A duplicate in this mailbox returns the existing message and thread unchanged, including matches from IMAP. A permanent deletion is 409. Retry a busy import (429) later.",
+    native: true,
+    permissions: ["inbox:manage"],
+    query: [
+      { name: "mailbox", required: true, schema: { ...string, format: "uuid" } },
+      { name: "direction", required: true, schema: { enum: ["inbound", "outbound"] } },
+      { name: "folder", required: true, schema: { enum: ["inbox", "archive"] } },
+      { name: "read", required: true, schema: boolean },
+      { name: "starred", required: true, schema: boolean },
+      {
+        name: "received_at",
+        schema: {
+          ...string,
+          format: "date-time",
+          pattern: String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$`,
+        },
+        description:
+          "Original receipt in UTC with Z and seconds or milliseconds. Defaults to import time. Used when the message Date is missing or implausible.",
+      },
+    ],
+    bodyType: "message/rfc822",
+    body: { ...string, minLength: 1, contentMediaType: "message/rfc822" },
+    errors: [400, 404, 409, 413, 415, 429, 503],
+    data: object({
+      message: { ...string, format: "uuid" },
+      thread: { ...string, format: "uuid" },
+      duplicate: boolean,
+    }),
+  },
+  {
     route: "GET /api/inbox/mailboxes",
     id: "getInboxMailboxes",
     tag: "Inbox",

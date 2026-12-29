@@ -130,7 +130,7 @@ export const row = (page, subject) =>
     .filter({ hasText: subject });
 export const conversation = (page) => page.getByRole("region", { name: "Conversation" });
 
-export async function openInbox(page, path = "/") {
+export async function openInbox(page, path = "") {
   await page.goto(`/_/inbox${path}`);
   await expect(page.getByRole("main")).toBeVisible();
 }

@@ -855,6 +855,38 @@ const synced = (page) =>
       response.url().endsWith("/push/subscriptions") && response.request().method() === "POST",
   );
 
+test("a push subscription keeps its registration when the launch address changes", async ({
+  page,
+  context,
+  server,
+}) => {
+  await allowPush(context);
+  await openInbox(page, "/_/settings/notifications");
+  await page.getByRole("button", { name: "Turn on notifications" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "this device" })).toBeVisible();
+  const endpoint = await subscription(page);
+  await page.evaluate(async () => {
+    await (await navigator.serviceWorker.ready).unregister();
+    await navigator.serviceWorker.register("/_/inbox/sw.js", { scope: "/_/inbox/" });
+  });
+  const renewed = synced(page);
+  await openInbox(page);
+  expect((await renewed).status()).toBeLessThan(300);
+  expect(await subscription(page)).toBe(endpoint);
+  expect(await devicesHere(page)).toBe(1);
+  const scopes = () =>
+    page.evaluate(async () =>
+      (await navigator.serviceWorker.getRegistrations()).map(({ scope }) => scope).sort(),
+    );
+  await expect.poll(scopes).toEqual([server.origin + "/_/inbox", server.origin + "/_/inbox/"]);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL("/_/admin/instance/login?next=%2F_%2Finbox");
+  expect(await subscription(page)).toBeNull();
+  await server.mock("signIn");
+  await openInbox(page);
+  await expect.poll(scopes).toEqual([server.origin + "/_/inbox"]);
+});
+
 test("a removed device stays off until someone turns it on there", async ({ page, context }) => {
   await allowPush(context);
   await openInbox(page, "/_/settings/notifications");
@@ -945,7 +977,7 @@ test("signing out ends notifications here first", async ({ page, context, server
   });
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByText("Sign in")).toBeVisible();
-  expect(page.url()).toContain("/_/admin/instance/login?next=%2F_%2Finbox%2F");
+  await expect(page).toHaveURL("/_/admin/instance/login?next=%2F_%2Finbox");
   expect(asked).toEqual(["DELETE", "POST"]);
   expect(await subscription(page)).toBeNull();
 
@@ -1111,8 +1143,11 @@ test("a session that ended by itself ends notifications in this browser", async 
   await page.getByRole("button", { name: "Turn on notifications" }).click();
   await expect(page.getByRole("listitem").filter({ hasText: "this device" })).toBeVisible();
   await server.mock("signOut");
-  await page.reload();
-  await expect(page.getByRole("alertdialog")).toContainText("You've been signed out");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page).toHaveURL(
+    "/_/admin/instance/login?next=%2F_%2Finbox%2F_%2Fsettings%2Fnotifications",
+  );
+  await expect(page.locator("#root")).toHaveCount(0);
   await expect.poll(() => subscription(page)).toBeNull();
   await server.mock("signIn");
   await page.goto("/_/inbox/");
@@ -1178,11 +1213,11 @@ test("coming back after a release offers a reload and never does it by itself", 
   const comeBack = () =>
     page.evaluate(() => void document.dispatchEvent(new Event("visibilitychange")));
   const reload = page.getByRole("button", { name: "Reload" });
-  const looked = page.waitForResponse("**/_/inbox/");
+  const looked = page.waitForResponse("**/_/inbox");
   await comeBack();
   await looked;
   await expect(reload).toHaveCount(0);
-  await page.route("**/_/inbox/", async (route) => {
+  await page.route("**/_/inbox", async (route) => {
     const response = await route.fetch();
     const body = (await response.text()).replace(/main-\w+\.js/, "main-newer.js");
     await route.fulfill({ response, body });
@@ -1231,18 +1266,28 @@ test.describe("the service worker", () => {
     expect(await push(worker, JSON.stringify(message))).toEqual([{ ...shown, data }]);
     expect(await push(worker, JSON.stringify(message))).toEqual([{ ...shown, data }]);
     expect(await worker.evaluate(() => self.badge)).toBe(3);
+    for (const [url, destination] of [
+      ["/_/inbox/", "/_/inbox"],
+      ["/_/inbox/?view=starred", "/_/inbox?view=starred"],
+      ["/_/inbox/acme/t/acme-redesign/?q=x%2Fy", "/_/inbox/acme/t/acme-redesign?q=x%2Fy"],
+      ["/_/inbox-other/private", "/_/inbox"],
+    ]) {
+      expect(await push(worker, JSON.stringify({ ...message, url }))).toEqual([
+        { ...shown, data: { url: destination } },
+      ]);
+    }
     const outside = { ...message, tag: "message-2", url: "https://evil.example/_/inbox/" };
     expect(await push(worker, JSON.stringify(outside))).toContainEqual({
       ...shown,
       tag: "message-2",
-      data: { url: "/_/inbox/" },
+      data: { url: "/_/inbox" },
     });
     // iOS ends a subscription whose push shows nothing, so a broken one is shown too.
     expect(await push(worker, "not json")).toContainEqual({
       title: "New email",
       body: "Open your inbox to read it.",
       tag: "",
-      data: { url: "/_/inbox/" },
+      data: { url: "/_/inbox" },
     });
   });
 
@@ -1271,6 +1316,13 @@ test.describe("the service worker", () => {
     await expect(conversation(page).getByRole("heading", { level: 2 })).toHaveText(
       "New website for Fjord Hotel",
     );
+    await worker.evaluate(() => {
+      const notification = { data: { url: "/_/inbox/?view=starred" }, close: () => undefined };
+      const event = new self.ExtendableEvent("notificationclick");
+      event.waitUntil = (promise) => void promise.catch(() => undefined);
+      self.dispatchEvent(Object.assign(event, { notification }));
+    });
+    await expect(page).toHaveURL("/_/inbox?view=starred");
     expect(context.pages()).toHaveLength(1);
   });
 

@@ -2,7 +2,7 @@
 // and kind the earlier release's schema allows, made through its API, or named in UNSTORED with the
 // reason it is not. `missingStates` reads the schema, so a new value cannot be forgotten.
 import { Database } from "bun:sqlite";
-import { deepStrictEqual, equal } from "node:assert/strict";
+import { deepStrictEqual, equal, notDeepStrictEqual } from "node:assert/strict";
 import { join } from "node:path";
 import { must } from "@/invariant";
 import { untilState } from "@/test/wait";
@@ -19,11 +19,8 @@ export const UNSTORED: Record<string, string> = {
   source_stream_retries: "needs an external database",
   test_sends: "the log of test mails",
   "ses_messages.kind=test": "SES events of test mails",
-  // Not in v2.5.2. Once the previous release has the inbox, the check must configure and fill it.
-  inbox_import_jobs: "the inbox is off",
-  inbox_intake: "the inbox is off",
-  inbox_messages: "the inbox is off",
-  inbox_threads: "the inbox is off",
+  "inbox_messages.status=sending": "only while a mail is handed over: needs a crash",
+  "inbox_import_jobs.status=running": "a stopping server ends its imports: needs a crash",
   ses_alerts: "needs a window of over 100 sent mails with SES events",
   analytics_summaries: "a cache of counts, off by default",
   mat_list_subscriber_stats: "unused: lists are counted when read",
@@ -53,6 +50,17 @@ export const mailServers = (open: () => boolean) => ({
   reply: ({ to }: { to: Array<string> }) =>
     to.some((address) => is(address, "lost")) ? null : "250 queued",
 });
+
+/** What is filled must differ from the settings of a new install: a lost value comes back as those. */
+export function otherThan(fresh: Record<string, unknown>, filled: Record<string, unknown>) {
+  for (const [key, value] of Object.entries(filled)) {
+    notDeepStrictEqual(
+      value,
+      fresh[key],
+      `${key} is filled with its default, so losing it is unseen`,
+    );
+  }
+}
 
 export type Request = <T = { id: number; uuid: string }>(
   method: string,

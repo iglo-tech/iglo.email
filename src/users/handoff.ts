@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import type { Clock } from "@/clock";
 import type { Handler } from "@/server/context";
 import { HttpError } from "@/server/response";
+import { operatorPage } from "@/server/operator";
 import type { Router } from "@/server/router";
 import type { Authentication } from "@/users/auth";
 import type { UserStore } from "@/users/store";
@@ -29,21 +30,25 @@ function unsafe(text: string): boolean {
  * A handoff target: a local path that starts with one `/`. Backslashes and control characters, also
  * percent-encoded, and a path that decodes to `//` are refused; anything refused becomes `/_/admin`.
  */
-export function safeNext(value: string | null): string {
+export function safeNext(value: string | null, fallback = "/_/admin"): string {
   if (!value || value.length > 2000 || !value.startsWith("/") || value.startsWith("//")) {
-    return "/_/admin";
+    return fallback;
   }
   if (unsafe(value)) {
-    return "/_/admin";
+    return fallback;
   }
   const path = value.split(/[?#]/, 1)[0] ?? "";
   let decoded: string;
   try {
     decoded = decodeURIComponent(path);
   } catch {
-    return "/_/admin";
+    return fallback;
   }
-  return unsafe(decoded) ? "/_/admin" : value;
+  if (unsafe(decoded)) {
+    return fallback;
+  }
+  const page = operatorPage(path);
+  return page ? page + value.slice(path.length) : value;
 }
 
 /** The instance's tokens, in memory only: a restart spends them all. */
