@@ -2,9 +2,10 @@
 import { parserArgument, runParser } from "@/inbox/parser";
 import { renderArgument, runRenderer } from "@/inbox/renderer";
 import { runInbox } from "@/inbox/cli";
-import { writeSync } from "node:fs";
+import { writeFileSync, writeSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { createRealClock } from "@/clock";
+import { applyOomScoreAdj } from "@/process-memory";
 import { holdDataDirectory } from "@/db/instance-lock";
 import { helpText, parseBootstrap, versionText } from "@/config/bootstrap";
 import type { Router } from "@/server/router";
@@ -31,6 +32,18 @@ function reportPort(port: number | undefined): void {
   } catch {
     // No reader for stdout: the line is lost, and nothing else depends on it.
   }
+}
+
+// Docker's exec-form health check sees neither serve's flags nor the port the OS picked.
+function reportHealthListener(listener: URL): void {
+  const local = new URL(listener);
+  if (local.hostname === "0.0.0.0") {
+    local.hostname = "127.0.0.1";
+  } else if (local.hostname === "[::]") {
+    local.hostname = "[::1]";
+  }
+  // Docker gives each container a fresh private tmpfs here, even with --read-only.
+  writeFileSync("/dev/shm/iglo.email-listener", local.host, { flag: "wx", mode: 0o400 });
 }
 
 /**
@@ -77,6 +90,7 @@ export async function main(inspect?: (router: Router) => void): Promise<void> {
     return;
   }
 
+  applyOomScoreAdj(process.env.IGLO_EMAIL_OOM_SCORE_ADJ);
   const config = bootstrap.config;
   const clock = createRealClock();
   // An earlier layout is refused before the lock, so nothing is written to it (D142).
@@ -111,6 +125,14 @@ export async function main(inspect?: (router: Router) => void): Promise<void> {
     const server = serveRouted({ host: config.host, port: config.port }, (request, peer) =>
       composed.dispatch(request, peer),
     );
+    if (process.env.IGLO_EMAIL_IMAGE_HEALTHCHECK === "1") {
+      try {
+        reportHealthListener(server.url);
+      } catch (error) {
+        await server.stop(true);
+        throw error;
+      }
+    }
     composed.attach(server);
     // A port of 0 is known only now, so the one line that names it comes right after the bind (D144).
     if (bootstrap.config.port === 0) {

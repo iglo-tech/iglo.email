@@ -275,9 +275,10 @@ export function gateSteps(plan: Plan): Array<GateStep> {
     shell("e2e", "release.yml e2e (former job), D96", `E2E_WORKERS=2 ${run("e2e")}`),
     {
       name: "image-smoke",
-      title: "release.yml image-smoke (former job), x64",
+      title: "Docker image smoke, amd64 and arm64",
       kind: "task",
-      describe: "docker build linux/amd64 from dist/release, --version, /health within 60 s",
+      describe:
+        "docker build both images, --version, GET /health, curl and Docker health transitions",
       scripts: [],
       task: imageSmoke,
     },
@@ -381,28 +382,75 @@ async function arm64({ gate, version, log, sh }: StepContext): Promise<void> {
   expect("containers left", (await sh(`docker ps -aq --filter name=${name}`)).trim(), "", true);
 }
 
-async function imageSmoke({ gate, version, commit, log, sh }: StepContext): Promise<void> {
+async function imageSmoke(context: StepContext): Promise<void> {
+  const { gate, sh } = context;
   const cwd = join(gate, "exp-c");
-  const tag = `${containerPrefix}smoke-${process.pid}:${version}`;
-  const name = `${containerPrefix}smoke-${process.pid}`;
   await sh("cd dist/release && sha256sum --check --strict SHA256SUMS", cwd);
   await sh(
     "install -D -m 0755 dist/release/iglo.email-linux-x64 dist/docker/amd64/iglo.email",
     cwd,
   );
+  await sh(
+    `install -D -m 0755 ${join(gate, "arm64", "iglo.email")} dist/docker/arm64/iglo.email`,
+    cwd,
+  );
+  await smokePlatform(context, "amd64");
+  await smokePlatform(context, "arm64");
+}
+
+async function smokePlatform(
+  { version, commit, log, sh }: StepContext,
+  arch: "amd64" | "arm64",
+): Promise<void> {
+  const name = `${containerPrefix}smoke-${arch}-${process.pid}`;
+  const tag = `${name}:${version}`;
+  const platform = `--platform linux/${arch}`;
+  const port = arch === "amd64" ? 9000 : 9080;
+  const listen = arch === "amd64" ? "" : `-e IGLO_EMAIL_PORT=${port}`;
+  const timeout = arch === "amd64" ? 60_000 : 180_000;
+  const waitForHealth = async (target: "healthy" | "unhealthy") => {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      const state = (await sh(`docker inspect -f '{{.State.Health.Status}}' ${name}`)).trim();
+      if (state === target) {
+        return;
+      }
+      await Bun.sleep(1000);
+    }
+    await sh(`docker inspect -f '{{json .State.Health}}' ${name}`);
+    throw new Error(`${arch} container did not become ${target}`);
+  };
   try {
     await sh(
-      `docker build --quiet --platform linux/amd64 --build-arg VERSION=${version} --build-arg REVISION=${commit} -t ${tag} .`,
-      cwd,
+      `docker build --quiet ${platform} --build-arg VERSION=${version} --build-arg REVISION=${commit} -t ${tag} .`,
     );
-    expect("--version", (await sh(`docker run --rm ${tag} --version`)).trim(), version, true);
+    expect(
+      "--version",
+      (await sh(`docker run --rm ${platform} ${tag} --version`)).trim(),
+      version,
+      true,
+    );
+    expect(
+      "exec-form HEALTHCHECK",
+      (await sh(`docker image inspect -f '{{index .Config.Healthcheck.Test 0}}' ${tag}`)).trim(),
+      "CMD",
+      true,
+    );
     await sh(
-      `docker run -d --name ${name} -p 127.0.0.1::9000 -e IGLO_EMAIL_ROOT_URL=http://127.0.0.1 ${tag}`,
+      `docker run -d ${platform} --read-only --name ${name} -p 127.0.0.1::${port} ${listen} --health-interval=1s --health-retries=1 -e IGLO_EMAIL_ROOT_URL=http://127.0.0.1 ${tag}`,
     );
-    const address = (await sh(`docker port ${name} 9000/tcp`)).trim().split("\n")[0] ?? "";
-    const body = await healthWithin(`http://${address}/health`, 60_000);
+    const address = (await sh(`docker port ${name} ${port}/tcp`)).trim().split("\n")[0] ?? "";
+    const body = await healthWithin(`http://${address}/health`, timeout);
     expect("/health", body.trim(), '{"data":true}', true);
-    log(`amd64 /health: ${body.trim()}`);
+    log(`${arch} /health: ${body.trim()}`);
+    const curl = `docker exec ${name} curl -qfsS --max-time 3 http://127.0.0.1:${port}`;
+    expect("curl /health", (await sh(`${curl}/health`)).trim(), body.trim(), true);
+    await sh(`status=0; ${curl}/api/health || status=$?; test "$status" = 22`);
+    await waitForHealth("healthy");
+    await sh(`docker kill -s STOP ${name}`);
+    await waitForHealth("unhealthy");
+    await sh(`docker kill -s CONT ${name}`);
+    await waitForHealth("healthy");
   } finally {
     await sh(`docker rm -f -v ${name} >/dev/null 2>&1 || true`);
     await sh(`docker image rm ${tag} >/dev/null 2>&1 || true`);

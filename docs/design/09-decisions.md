@@ -3100,3 +3100,10 @@ The gated host verifies the public image by digest. Before publishing the draft 
 - The owner wants one path rule for the operator UI. Use `/_/admin`, `/_/admin/instance` and `/_/inbox/`, including authentication pages and assets. Keep subscriber links, webhooks, health and APIs at their existing paths. The inbox manifest covers `/_/` so login remains in the installed app. Its worker controls only `/_/inbox/`.
 - Keep the server-rendered admin and the React inbox. Both display the same Admin and Inbox tabs when mail is enabled for the instance administrator. Either completed administrator login on the shared origin starts both host-only sessions. Each API checks its own CSRF token. Either logout ends both presented sessions. A project session by itself never authorizes instance requests. Separate project hosts keep the single-use handoff.
 - The owner removed the render duration and source link from the admin sidebar. The source offer moves to Profile, superseding D127's sidebar placement.
+
+## D217. Container health and Linux memory pressure (2026-12-29)
+
+- The owner removed the dashboard’s System card. Host load, container CPU limits and process memory describe different scopes. The recent campaigns card takes the full row. The dashboard APIs stay the same.
+- Keep the non-root distroless image and the same release executable (D89). Build HTTP-only curl from checksum-pinned upstream source for both architectures. It adds no shell or proxy support. Include its license in the image.
+- Docker’s exec form cannot expand variables, and flags can override them. In the image, `serve` records only the bound local address and port in the container’s private `/dev/shm`. Curl reads it as data to request `/health`. This covers port 0 and read-only roots without writing to backups.
+- Where a supervisor cannot set the Linux OOM adjustment, `IGLO_EMAIL_OOM_SCORE_ADJ` can raise it for the server and its children. The server verifies the minimum before opening storage. It never lowers an inherited adjustment or requests a privilege. By default it leaves the value alone.
