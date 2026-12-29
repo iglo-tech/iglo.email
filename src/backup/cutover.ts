@@ -1,3 +1,6 @@
+import { Database } from "bun:sqlite";
+import { instanceMailGeneration } from "@/inbox/store";
+import { INSTANCE_DATABASE } from "@/projects/layout";
 import { dlopen, FFIType } from "bun:ffi";
 import {
   closeSync,
@@ -34,6 +37,8 @@ export interface Binding {
 export interface Journal extends Binding {
   version: 1;
   root: string;
+  controlId: string;
+  generation: string;
   previousBinarySha256: string;
   phase: Phase;
   mappingsSha256?: string;
@@ -62,7 +67,22 @@ export function locations(original: string) {
 }
 export type Locations = ReturnType<typeof locations>;
 
+export function controlId(path: string) {
+  const stat = lstatSync(path, { bigint: true });
+  if (
+    !stat.isDirectory() ||
+    stat.uid !== BigInt(process.geteuid?.() ?? -1) ||
+    (stat.mode & 0o777n) !== 0o700n
+  ) {
+    throw new Error("Unowned migration control directory");
+  }
+  return [stat.dev, stat.ino].join(":");
+}
+
 export function save(paths: Locations, journal: Journal) {
+  if (controlId(paths.control) !== journal.controlId) {
+    throw new Error("Replaced migration directory");
+  }
   const temporary = paths.record + ".new";
   rmSync(temporary, { force: true });
   writeFileSync(temporary, JSON.stringify(journal), { mode: 0o600, flag: "wx" });
@@ -81,7 +101,11 @@ export function loadJournal(paths: Locations): Journal | undefined {
     throw new Error("Invalid migration journal");
   }
   const value: unknown = JSON.parse(readFileSync(paths.record, "utf-8"));
-  if (!validJournal(value) || value.root !== paths.root) {
+  if (
+    !validJournal(value) ||
+    value.root !== paths.root ||
+    value.controlId !== controlId(paths.control)
+  ) {
     throw new Error("Invalid migration journal");
   }
   return value;
@@ -95,6 +119,11 @@ function validJournal(j: unknown): j is Journal {
     j.version !== 1 ||
     !("root" in j) ||
     typeof j.root !== "string" ||
+    !("controlId" in j) ||
+    typeof j.controlId !== "string" ||
+    !("generation" in j) ||
+    typeof j.generation !== "string" ||
+    !j.generation ||
     !("phase" in j) ||
     typeof j.phase !== "string"
   ) {
@@ -214,9 +243,11 @@ export function lockExisting(path: string, acquire: Acquire) {
 }
 
 export function withControl<T>(paths: Locations, acquire: Acquire, create: boolean, work: () => T) {
-  if (create && !lstatSync(paths.control, { throwIfNoEntry: false })) {
+  if (create) {
     mkdirSync(paths.control, { mode: 0o700 });
     syncPath(dirname(paths.root));
+  } else if (!loadJournal(paths)) {
+    throw new Error("Missing migration journal");
   }
   const control = lockExisting(paths.control, acquire);
   try {
@@ -252,7 +283,24 @@ export function writerLock(original: string, acquire: Acquire): InstanceLock {
       throw new Error("Missing migration journal");
     }
     if (j.phase === "opened") {
-      return lockExisting(paths.root, acquire);
+      const lock = lockExisting(paths.root, acquire);
+      try {
+        const db = new Database(join(paths.root, INSTANCE_DATABASE), {
+          readonly: true,
+          safeIntegers: true,
+        });
+        try {
+          if (instanceMailGeneration(db) !== j.generation) {
+            throw new Error("Mismatched active inbox generation");
+          }
+        } finally {
+          db.close(true);
+        }
+        return lock;
+      } catch (error) {
+        lock.release();
+        throw error;
+      }
     }
     if (!["completed", "publishing", "reverting"].includes(j.phase)) {
       throw new Error("Offline migration requires operator recovery");

@@ -121,7 +121,7 @@ function compare(source: Database, target: Database, mode: Comparison) {
     ) {
       continue;
     }
-    if (instance && ["domain_revision", "domain_mappings"].includes(name)) {
+    if (instance && ["domain_revision", "domain_mappings", "domain_changes"].includes(name)) {
       continue;
     }
     if (mode === "retired" && name === "several_projects") {

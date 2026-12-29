@@ -1,7 +1,9 @@
 import { Database } from "bun:sqlite";
 import { cpSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import {
+  controlId,
   locations,
   loadJournal,
   lockExisting,
@@ -22,7 +24,7 @@ import { createMigrationCopy } from "@/inbox/migration-copy";
 import { removeStagedMail } from "@/inbox/migration-cleanup";
 import { domainSnapshot, normalizeLocalDomain, updateDomains } from "@/projects/domains";
 import { checkedDirectory, fileSha256, generationSha256 } from "@/projects/generation";
-import { INSTANCE_DATABASE } from "@/projects/layout";
+import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import { preflightPrimaryRetirement, retireStagedPrimary } from "@/projects/retirement";
 import type { PrimaryRetirementPlan } from "@/projects/retirement";
 import { placeRestoreHold } from "@/settings/hold";
@@ -38,11 +40,13 @@ export interface GenerationOptions<P extends GenerationPlan> {
   backup: string;
   clock: Clock;
   plan: P;
-  approval?: Binding &
-    (
-      | { prepare: true }
-      | { publish: true; stagedSha256: string; retirement?: PrimaryRetirementPlan }
-    );
+  approval?:
+    | undefined
+    | (Binding &
+        (
+          | { prepare: true }
+          | { publish: true; stagedSha256: string; retirement?: PrimaryRetirementPlan }
+        ));
   steps: {
     inventory(original: string, plan: P): { blockers: ReadonlyArray<string> };
     smoke(heldCopy: string): true;
@@ -50,12 +54,13 @@ export interface GenerationOptions<P extends GenerationPlan> {
   checkpoint?: (phase: Phase | "exchanged") => void;
 }
 
-function tree(path: string, flush = false): bigint {
+function tree(path: string, flush = false, top = true): bigint {
   const stat = lstatSync(path, { bigint: true });
   let bytes = stat.size;
   if (stat.isDirectory()) {
     for (const child of readdirSync(path)) {
-      bytes += tree(join(path, child), flush);
+      // Closing another descriptor to the SQLite lock drops this process's fcntl lock.
+      bytes += tree(join(path, child), flush && !(top && child === "iglo-email.lock"), false);
     }
   } else if (!stat.isFile() || stat.nlink !== 1n) {
     throw new Error("Unsafe migration file");
@@ -117,7 +122,14 @@ function binding<P extends GenerationPlan>(
   }
   const planSha256 = new Bun.SHA256()
     .update(
-      JSON.stringify([1, instanceMigrations.length, productionMigrations.length, backup, plan]),
+      JSON.stringify([
+        1,
+        instanceMigrations,
+        productionMigrations,
+        locations(options.original).root,
+        backup,
+        plan,
+      ]),
     )
     .digest("hex");
   return {
@@ -147,7 +159,7 @@ function assignments(plan: GenerationPlan) {
   return domains;
 }
 
-function applyMappings(db: Database, plan: GenerationPlan) {
+function applyMappings(db: Database, plan: GenerationPlan, clock: Clock) {
   const snapshot = domainSnapshot(db);
   const projects = new Map(snapshot.projects.map(({ slug, id }) => [slug, id]));
   const domains = assignments(plan);
@@ -158,7 +170,7 @@ function applyMappings(db: Database, plan: GenerationPlan) {
     }
     return { domain, project_id };
   });
-  const after = changes.length ? updateDomains(db, snapshot.revision, changes) : snapshot;
+  const after = changes.length ? updateDomains(db, snapshot.revision, changes, clock) : snapshot;
   const expected = changes
     .filter((item) => item.project_id !== null)
     .sort((a, b) => (a.domain < b.domain ? -1 : 1));
@@ -210,9 +222,25 @@ function inspect<P extends GenerationPlan>(
   return { inputs, slugs };
 }
 
-function checkSpace(root: string, backup: string) {
-  const fs = statfsSync(dirname(root), { bigint: true });
-  if (fs.bavail * fs.bsize < tree(root) * 3n + tree(backup)) {
+function checkSpace(root: string, backup: string, plan: GenerationPlan) {
+  const parent = dirname(root);
+  const fs = statfsSync(parent, { bigint: true });
+  const scratch = process.env.SQLITE_TMPDIR || tmpdir();
+  const temp = statfsSync(scratch, { bigint: true });
+  // Estimate one rebuilt index and a sort run from the source database sizes.
+  const indexes =
+    2n *
+    plan.projects.reduce(
+      (sum, p) =>
+        sum +
+        lstatSync(join(projectDirectory(root, p.slug), PROJECT_DATABASE), { bigint: true }).size,
+      0n,
+    );
+  const shared = lstatSync(parent).dev === lstatSync(scratch).dev;
+  if (
+    temp.bavail * temp.bsize < indexes ||
+    fs.bavail * fs.bsize < tree(root) * 3n + tree(backup) + (shared ? indexes : 0n)
+  ) {
     throw new Error("Insufficient migration space");
   }
 }
@@ -238,7 +266,7 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
   }
   if (!approval) {
     const { inputs } = inspect(root, backup, options);
-    checkSpace(root, backup);
+    checkSpace(root, backup, plan);
     return { ...inputs, phase: "dryRun" as const };
   }
   return locked(root, () => {
@@ -254,9 +282,9 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
       ) {
         throw new Error("Expected an unused staging location and preparation approval");
       }
-      checkSpace(root, backup);
+      checkSpace(root, backup, plan);
     }
-    return withControl(paths, holdOfflineDirectory, true, () => {
+    return withControl(paths, holdOfflineDirectory, initial !== undefined, () => {
       let current = loadJournal(paths);
       if (current) {
         requireBinding(current, approval);
@@ -264,6 +292,15 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
           throw new Error("Migration window closed");
         }
         if (current.phase === "publishing" || current.phase === "completed") {
+          if (
+            !(
+              "publish" in approval &&
+              approval.publish === true &&
+              approval.stagedSha256 === current.stagedSha256
+            )
+          ) {
+            throw new Error("Missing matching publication approval");
+          }
           return locked(stage, () => {
             const original = generationSha256(root) === current?.sourceSha256 ? root : stage;
             const { inputs } = inspect(original, backup, options);
@@ -280,6 +317,9 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
       const { inputs, slugs } = initial ?? inspect(root, backup, options);
       requireBinding(inputs, approval);
       if (!current) {
+        if (!initial) {
+          throw new Error("Missing migration journal");
+        }
         if (
           !("prepare" in approval && approval.prepare === true) ||
           lstatSync(stage, { throwIfNoEntry: false }) ||
@@ -287,11 +327,13 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
         ) {
           throw new Error("Expected preparation approval and empty staging location");
         }
-        checkSpace(root, backup);
+        checkSpace(root, backup, plan);
         current = {
           ...inputs,
           version: 1,
           root,
+          controlId: controlId(control),
+          generation: crypto.randomUUID(),
           phase: "rehearsing",
           previousBinarySha256: plan.previousBinarySha256,
         };
@@ -319,7 +361,7 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
             name: "instance",
           });
           placeRestoreHold(db, clock.now().toISOString());
-          j.mappingsSha256 = applyMappings(db, plan);
+          j.mappingsSha256 = applyMappings(db, plan, clock);
         });
         tree(building, true);
         advance("copying");
@@ -364,12 +406,26 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
           return { backupRestored: true, inboxParity: true, unrelatedDataPreserved: true } as const;
         }
         if (j.phase === "cleaning") {
+          // A kill during the marker commit leaves SQLite to replay its own journal.
+          if (lstatSync(join(stage, INSTANCE_DATABASE + "-journal"), { throwIfNoEntry: false })) {
+            update(stage, (db) => {
+              const version = db
+                .query<{ user_version: bigint }, []>("PRAGMA user_version")
+                .get()?.user_version;
+              if (version !== BigInt(instanceMigrations.length)) {
+                throw new Error("Unrecognized staged database");
+              }
+              // A kill before SQLite syncs its journal header can leave a cold journal.
+              // Commit an unchanged header through SQLite so it cleans up both cases.
+              db.run("PRAGMA user_version=" + version);
+            });
+          }
           removeStagedMail(stage, slugs);
           verify();
           update(stage, (db) =>
             db.run(
               "INSERT INTO inbox_generation(id,generation) VALUES(1,?) ON CONFLICT DO NOTHING",
-              [crypto.randomUUID()],
+              [j.generation],
             ),
           );
           tree(stage, true);
@@ -414,12 +470,13 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
         stopped(join(stage, INSTANCE_DATABASE), (db) => {
           if (
             !db
-              .query("SELECT 1 FROM inbox_generation WHERE id=1 AND length(trim(generation))>0")
-              .get()
+              .query("SELECT 1 FROM inbox_generation WHERE id=1 AND generation=?")
+              .get(j.generation)
           ) {
             throw new Error("Missing inbox generation");
           }
         });
+        j.publishedSha256 = generationSha256(stage);
         const smoke = join(control, "smoke");
         rmSync(smoke, { recursive: true, force: true });
         clone(stage, smoke);
@@ -436,6 +493,8 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
             },
           });
           verifyWhole(stage, rehearsal, clock, true);
+          rmSync(smoke, { recursive: true });
+          clone(stage, smoke);
           if (steps.smoke(smoke) !== true) {
             throw new Error("Held smoke failed");
           }
@@ -444,7 +503,9 @@ export function migrateGeneration<P extends GenerationPlan>(options: GenerationO
           rmSync(smoke, { recursive: true, force: true });
         }
         tree(stage, true);
-        j.publishedSha256 = generationSha256(stage);
+        if (generationSha256(stage) !== j.publishedSha256) {
+          throw new Error("Generation changed during smoke");
+        }
         requireBinding(j, binding(root, backup, options));
         advance("publishing");
         settle(paths, j, () => options.checkpoint?.("exchanged"));
@@ -474,8 +535,18 @@ export function recoverGeneration(original: string) {
   return recover(original, settle);
 }
 
-export function rollbackGeneration(original: string, previousBinaryPath: string) {
+export function rollbackGeneration(
+  original: string,
+  previousBinaryPath: string,
+  approval?: Binding & { stagedSha256: string },
+) {
   return recover(original, (paths, j) => {
+    if (approval) {
+      requireBinding(j, approval);
+      if (approval.stagedSha256 !== j.stagedSha256) {
+        throw new Error("Different rollback generation");
+      }
+    }
     if (j.phase !== "completed" || fileSha256(previousBinaryPath) !== j.previousBinarySha256) {
       throw new Error("Rollback requires unopened generation and matching binary");
     }
