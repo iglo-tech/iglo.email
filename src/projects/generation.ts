@@ -1,6 +1,6 @@
 // Offline only. The caller holds the instance lock and has closed every SQLite connection.
 import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { INSTANCE_DATABASE, PROJECT_DATABASE, PROJECTS } from "@/projects/layout";
 
 export function checkedDirectory(path: string): string {
@@ -31,7 +31,24 @@ export function fileSha256(path: string): string {
   }
 }
 
-/** Private plan material. Only the root process lock is volatile. */
+/** Never open or remove these files. A read-only backup can create both even with no WAL frames. */
+function requireCheckpointedPair(path: string, db: string, device: number) {
+  const file = join(path, db);
+  const wal = lstatSync(file + "-wal", { throwIfNoEntry: false });
+  const shm = lstatSync(file + "-shm", { throwIfNoEntry: false });
+  if (
+    !wal ||
+    wal.size !== 0 ||
+    !shm ||
+    [wal, shm, lstatSync(file)].some(
+      (stat) => !stat.isFile() || stat.nlink !== 1 || stat.dev !== device,
+    )
+  ) {
+    throw new Error("Close and checkpoint generation databases before retirement");
+  }
+}
+
+/** Private plan material. The root lock and checkpointed SQLite indexes are volatile. */
 export function generationSha256(root: string): string {
   return treeSha256(root);
 }
@@ -51,6 +68,12 @@ export function treeSha256(root: string, before?: { instance: string; main: stri
     const hash = new Bun.CryptoHasher("sha256");
     const names = readdirSync(path);
     const projects = path === join(directory, PROJECTS);
+    const db =
+      path === directory
+        ? INSTANCE_DATABASE
+        : dirname(path) === join(directory, PROJECTS) || path === before?.main
+          ? PROJECT_DATABASE
+          : null;
     if (before && projects && !names.includes("main")) {
       names.push("main");
     }
@@ -69,21 +92,17 @@ export function treeSha256(root: string, before?: { instance: string; main: stri
         }
         continue;
       }
-      // A read-only whole backup can leave an empty WAL and its shared-memory index.
-      // Both still participate in the fingerprint. No pending frames are admissible.
-      if (
-        [INSTANCE_DATABASE, PROJECT_DATABASE].some(
-          (db) =>
-            name === db + "-journal" ||
-            ([db + "-wal", db + "-shm"].includes(name) &&
-              !(
-                lstatSync(join(path, db + "-wal"), { throwIfNoEntry: false })?.size === 0 &&
-                lstatSync(join(path, db + "-shm"), { throwIfNoEntry: false })?.isFile() &&
-                lstatSync(join(path, db), { throwIfNoEntry: false })?.isFile()
-              )),
-        )
-      ) {
-        throw new Error("Close and checkpoint generation databases before retirement");
+      const companion = [INSTANCE_DATABASE, PROJECT_DATABASE].find(
+        (base) => name === base + "-wal" || name === base + "-shm" || name === base + "-journal",
+      );
+      if (companion) {
+        if (name === companion + "-journal") {
+          throw new Error("Close and checkpoint generation databases before retirement");
+        }
+        requireCheckpointedPair(path, companion, device);
+        if (companion === db) {
+          continue;
+        }
       }
       hash.update(
         JSON.stringify([name, entry.isDirectory() ? "directory" : "file", digest(child)]),
