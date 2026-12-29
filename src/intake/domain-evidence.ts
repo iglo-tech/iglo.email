@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { routing } from "@/intake/store";
 import type { Row } from "@/intake/store";
+import { SLUG_PATTERN } from "@/projects/registry";
 import { addressDomain } from "@/inbox/domain-name";
 
 export interface IntakeCopy {
@@ -32,6 +33,9 @@ export function intakeEvidence(db: Database) {
       !!route.review.length ||
       route.scanPending;
     for (const copy of route.copies) {
+      if (!copy.project || !SLUG_PATTERN.test(copy.project)) {
+        throw new Error("Missing legacy intake project");
+      }
       let copies = projects.get(copy.project);
       if (!copies) {
         copies = [];

@@ -576,9 +576,10 @@ ownership, chooses a default project, grants access or decides that a migration 
 - Each project lists current mailbox addresses, aliases and catch-all registrations as counts per
   domain. It also includes historical domains evidenced by messages. HTTP hosts and the primary
   project have no role. Only exact host names qualify. Rule prefixes such as `*.` fail the check.
-- A native outbound row has the generated dedupe key `sent:<its own UUID>`. Its stored compose
-  identity was checked against that mailbox when saved. This covers drafts and every send state,
-  even after an alias was removed. Imported Sent mail lacks that key. Its From is untrusted.
+- A native outbound row has the generated dedupe key `sent:<its own UUID>`. Its sender must be a
+  valid local address still registered to that mailbox. Only independent messages with no source
+  kind, source message, identity key or replay qualify. A reply, forward, resend or removed alias
+  cannot establish a domain from its From alone. Legacy intake copies require a project slug.
 - Project `intake` joins retained copies by project, mailbox UUID, message UUID and source digest.
   `tombstonedCopies` have a mailbox deletion marker for that digest. `missingCopies` lack a surviving
   mailbox or message. `sourceMismatches` have no corresponding replay. `linkedCopies` have a replay,
@@ -600,7 +601,7 @@ ownership, chooses a default project, grants access or decides that a migration 
   is empty. No RFC Message-ID join, visible recipients, inbound
   sender, body, mailbox fallback or `delivered_to` supplies evidence.
 - `unresolved.reasons` partitions unresolved messages in priority order. `importedSent` covers
-  non-native outbound mail. `noRetainedCopy` includes inbound imports and expired or cleared intake.
+  outbound imports. `unverifiedOutbound` covers other outbound rows without verified evidence. `noRetainedCopy` includes inbound imports and expired or cleared intake.
   The store has no durable inbound import marker. `sourceMismatch` means no byte-exact link.
   `multipleSignedDomains` preserves ambiguity even
   within one mailbox. `snsAfterSweep` means the notice replaced a sweep envelope. `sweep` includes
