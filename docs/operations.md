@@ -2516,6 +2516,37 @@ deleted match returns 409 and stays deleted. Errors use the usual `message` and 
 
 ##### Preflight a selected EML as the instance owner
 
+With the shared Inbox enabled, sign in as the instance administrator. Open **Inbox → Settings →
+Import mail → Import selected EML files** and choose the destination mailbox. Select one or more
+originals of up to 40 MiB each. Without a metadata file, the selected direction, folder, read and
+starred flags apply to every original. The normal message date rule applies.
+
+For mixed selections choose a local JSON file containing one record per original. Each record must
+have exactly these fields. Replace the illustrative digest and size with the lowercase SHA-256 and
+byte count of the exact file. Filenames and order do not matter.
+
+```json
+[
+  {
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "size": 1234,
+    "direction": "inbound",
+    "folder": "inbox",
+    "read": false,
+    "starred": true,
+    "received_at": "2024-01-11T12:00:00Z"
+  }
+]
+```
+
+Choose **Preflight files**. The browser checks the entire selection locally, then uploads one
+original at a time for verification. The JSON file stays on the device. Review the mailbox and
+counts, then choose **Import** to submit the checked originals. The browser keeps no persistent
+copy. After an interruption, check the selection again and retry. Existing copies keep their
+flags. A matching record supplies import metadata only and grants no project access.
+
+**HTTP clients**
+
 This workflow requires the staged shared Inbox generation. Use the primary origin, the instance
 administrator session cookie and its `X-CSRF-Token`. Read the current `X-Inbox-Revision` from
 the owner Inbox view. Both steps use `POST /api/instance/inbox/import/eml`, the same

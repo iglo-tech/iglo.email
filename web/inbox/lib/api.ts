@@ -33,6 +33,7 @@ import type {
   WaitingMessage,
 } from "@/inbox/types";
 
+import type { EmlFields } from "@/web/inbox/lib/eml";
 import { active, checkSummary, revoke, useAccess } from "@/web/inbox/lib/access";
 import type { ProjectLabel, Summary } from "@/web/inbox/lib/access";
 import type { ListRef } from "@/web/inbox/lib/navigation";
@@ -373,6 +374,66 @@ function upload(
     form.set("file", file);
     call.send(form);
   });
+}
+
+interface Preflight {
+  checkpoint: string;
+  owner_only: number;
+  replays: number;
+  deleted: number;
+}
+interface Imported {
+  duplicate: boolean;
+}
+export async function uploadOriginal(
+  mailbox: string,
+  fields: EmlFields,
+  bytes: ArrayBuffer,
+  signal: AbortSignal,
+  checkpoint?: string,
+) {
+  const headers = requestHeaders("POST", false);
+  headers.set("Content-Type", "message/rfc822");
+  if (checkpoint !== undefined) {
+    headers.set("X-Inbox-Import-Checkpoint", checkpoint);
+  }
+  const path =
+    "/import/eml" +
+    query({
+      mailbox,
+      direction: fields.direction,
+      folder: fields.folder,
+      read: String(fields.read),
+      starred: String(fields.starred),
+      received_at: fields.received_at,
+      dry_run: String(checkpoint === undefined),
+    });
+  const response = await send(
+    endpoint("", path),
+    { method: "POST", body: bytes, headers, signal, redirect: "error" },
+    TIMEOUT_MS,
+  );
+  if (
+    !active() ||
+    useAccess.getState().revoked ||
+    response.headers.get("X-Inbox-Revision") !== useAccess.getState().revisions?.get("")
+  ) {
+    throw new ApiError(409, "Inbox access changed. Reload the page.");
+  }
+  const result = dataOf<Preflight | Imported>(await response.text());
+  if (checkpoint === undefined) {
+    if (
+      !result ||
+      !("checkpoint" in result) ||
+      !/^[a-f0-9]{64}$/.test(result.checkpoint) ||
+      ![result.owner_only, result.replays, result.deleted].every((n) => n === 0 || n === 1)
+    ) {
+      throw offline();
+    }
+  } else if (!result || !("duplicate" in result) || typeof result.duplicate !== "boolean") {
+    throw offline();
+  }
+  return result;
 }
 
 export const api = {

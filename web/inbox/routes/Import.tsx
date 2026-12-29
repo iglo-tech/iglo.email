@@ -11,6 +11,8 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ImapImportInput, ImportJob } from "@/inbox/types";
+import { active } from "@/web/inbox/lib/access";
+import { SelectedMail } from "@/web/inbox/components/SelectedMail";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
 import { api, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { messageDate, plural } from "@/web/inbox/lib/format";
@@ -416,6 +418,12 @@ export function ImportSettings() {
       <p role="status" className="sr-only">
         {followed && spokenState(followed.job, followed.lost)}
       </p>
+      {active() && projects[0]?.slug === "" && projects[0].mailboxes.length > 0 && (
+        <>
+          <SelectedMail mailboxes={projects[0].mailboxes} />
+          <h2 className="mb-2 text-base font-semibold">Import from an IMAP account</h2>
+        </>
+      )}
       <p className="mb-6 text-sm text-kumo-subtle">
         Copy your old mail here. Nothing changes in the old account, and you can run it again later:
         only new mail is added.
