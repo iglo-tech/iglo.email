@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { rollbackGeneration } from "@/backup/generation";
 import { generationFixture } from "@/test/backup/generation-fixture";
 import { generationSha256 } from "@/projects/generation";
 import { must } from "@/invariant";
@@ -24,9 +25,13 @@ function digest(output: string, name: string) {
   return must(new RegExp('"' + name + '":"([a-f0-9]{64})"').exec(output)?.[1], name);
 }
 test("compiled offline operator command keeps inputs private and requires separate approvals through rollback", async () => {
-  using f = await generationFixture();
+  using f = await generationFixture(false, true);
   const { root, options, binary } = f;
   const { original, backup, plan } = options;
+  plan.mappings.push(
+    { domain: "one.test", project: "other" },
+    { domain: "two.test", project: "other" },
+  );
   const input = join(root, "plan.json"),
     approval = join(root, "approval.json");
   const common = ["--data-dir", original, "--backup", backup, "--plan", input];
@@ -49,10 +54,24 @@ test("compiled offline operator command keeps inputs private and requires separa
   chmodSync(approval, 0o600);
   const prepared = command(["--prepare", ...approved]);
   const stagedSha256 = digest(prepared, "stagedSha256");
+  expect(prepared).toContain('"unresolved":6');
+  expect(prepared).toContain('"disclosure":{"byProject":[0,1],"ownerOnly":5}');
   const publication = { ...binding, action: "publish", stagedSha256 };
   write(publication);
   command(["--publish", ...approved], false);
   write({ ...publication, historicalDisclosureReviewed: true });
+  command(["--publish", ...approved], false);
+  write({
+    ...publication,
+    historicalDisclosureReviewed: true,
+    disclosure: { byProject: [1, 0], ownerOnly: 5 },
+  });
+  command(["--publish", ...approved], false);
+  write({
+    ...publication,
+    historicalDisclosureReviewed: true,
+    disclosure: { byProject: [0, 1], ownerOnly: 5 },
+  });
   const result = command(["--publish", ...approved]);
   expect(result).toContain('"phase":"completed"');
   expect(command(["--publish", ...approved])).toBe(result);
@@ -65,6 +84,16 @@ test("compiled offline operator command keeps inputs private and requires separa
     "--previous-binary",
     binary,
   ];
+  command(rollback, false);
+  write({ ...binding, action: "rollback", stagedSha256 });
+  expect(() =>
+    rollbackGeneration(original, binary, publication, (phase) => {
+      if (phase === "exchanged") {
+        throw new Error("after exchange");
+      }
+    }),
+  ).toThrow("after exchange");
+  write({ ...binding, action: "rollback", stagedSha256: "0".repeat(64) });
   command(rollback, false);
   write({ ...binding, action: "rollback", stagedSha256 });
   expect(command(rollback)).toContain('"phase":"rolledBack"');

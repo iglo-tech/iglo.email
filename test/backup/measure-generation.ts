@@ -15,12 +15,17 @@ const { options } = f;
 const before = bytes(options.original);
 const dry = migrateGeneration(options);
 const prepared = migrateGeneration({ ...options, approval: { ...dry, prepare: true } });
-if (!("stagedSha256" in prepared)) {
+if (!("disclosure" in prepared)) {
   throw new Error("Not prepared");
 }
 const done = migrateGeneration({
   ...options,
-  approval: { ...dry, stagedSha256: must(prepared.stagedSha256, "stage"), publish: true },
+  approval: {
+    ...dry,
+    stagedSha256: must(prepared.stagedSha256, "stage"),
+    disclosure: must(prepared.disclosure, "disclosure"),
+    publish: true,
+  },
 });
 console.log({
   before,
