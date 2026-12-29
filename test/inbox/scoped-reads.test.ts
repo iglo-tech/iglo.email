@@ -612,3 +612,58 @@ test("default thread actions use the inbox list selection and never include arch
   await change.deleteThreads([a.thread], guard(read), { view: "trash" });
   expect(read.thread(a.thread)).toBeNull();
 });
+
+test("undo restores the prior folder of each search hit across multiple conversations", async () => {
+  const { read, first } = projects();
+  const a = await receive("one", [alpha]);
+  const b = await receive("two", [extra], "<one@example.org>", { folder: "archive" });
+  const c = await receive("three", [alpha]);
+  const hidden = await receive("hidden", [beta], "<one@example.org>");
+  const patch = must(
+    scopedWriteRoutes({ store, assertWritable() {}, canChange: () => true }).find(
+      (route) => route.method === "PATCH",
+    ),
+    "patch",
+  );
+  const page = read.threads({ q: "body" });
+  expect(page.threads).toHaveLength(2);
+  const call = (fields: Record<string, unknown>, query: string) =>
+    patch.handler({
+      query: new URLSearchParams("revision=" + page.revision + "&" + query),
+      scope: { kind: "project", id: first.id },
+      revision: read.revision(),
+      reads: read,
+      revalidate() {},
+      async json() {
+        return new Map(Object.entries(fields));
+      },
+    });
+  const response = await call(
+    { uuids: [a.thread, c.thread], folder: "trash" },
+    "q=body&version=" + page.version,
+  );
+  const { data } = await readJson<{ data: ReturnType<ScopedInboxWrites["patch"]> }>(response);
+  expect(new Set(data.previous)).toEqual(
+    new Set([
+      { uuid: a.message, thread_uuid: a.thread, folder: "inbox" },
+      { uuid: b.message, thread_uuid: a.thread, folder: "archive" },
+      { uuid: c.message, thread_uuid: c.thread, folder: "inbox" },
+    ]),
+  );
+  expect(read.threads({ view: "trash" }).threads).toHaveLength(2);
+  expect(owner.message(hidden.message)?.folder).toBe("inbox");
+  expect(
+    await failure(
+      call({ uuids: [a.thread, c.thread], messages: [b.message], folder: "archive" }, ""),
+    ),
+  ).toMatchObject({ status: 404 });
+  expect(read.message(b.message)?.folder).toBe("trash");
+  for (const [folder, entries] of Map.groupBy(data.previous, (row) => row.folder)) {
+    const uuids = [...new Set(entries.map((row) => row.thread_uuid))];
+    const messages = entries.map((row) => row.uuid);
+    expect((await call({ uuids, messages, folder }, "")).status).toBe(200);
+  }
+  expect(read.message(a.message)?.folder).toBe("inbox");
+  expect(read.message(b.message)?.folder).toBe("archive");
+  expect(read.message(c.message)?.folder).toBe("inbox");
+});
