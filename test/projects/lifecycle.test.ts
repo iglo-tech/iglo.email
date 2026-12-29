@@ -2,6 +2,7 @@
 // deleted while the compiled executable runs, through /api/instance/projects with the instance
 // session, and the Projects and Logs pages. The primary project is the fresh install's `main` on the
 // instance host (127.0.0.1); every other project names its host in an explicit Host header.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -141,6 +142,7 @@ beforeAll(async () => {
   prepared = await prepareExecutable();
   sink = await startSink();
   dataDir = join(prepared.directory, "data");
+  registerLegacyPrimary(dataDir);
   server = await startInstance(prepared.executable, dataDir, admin);
   port = server.port;
   operator = (await instanceLogin(port, PRIMARY, admin)).session!;
@@ -601,6 +603,7 @@ test("the Logs page shows the instance's lines and every project's, labelled", a
 
 test("a leftover directory is reported and never served; deleting the primary leaves none", async () => {
   const own = join(prepared.directory, "leftover");
+  registerLegacyPrimary(own);
   const first = await startInstance(prepared.executable, own, admin);
   expect((await first.stop()).code).toBe(0);
   mkdirSync(join(own, "projects", "stray"));

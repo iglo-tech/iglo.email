@@ -301,13 +301,13 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
     />
   );
 
-  const answers = newest && (
+  const answers = !inline && newest && (
     <div
       role="group"
       aria-label="Answer"
       data-answers
       tabIndex={-1}
-      className="flex gap-2 outline-none"
+      className="safe-bottom flex shrink-0 gap-2 border-t border-kumo-line px-3 pt-2 outline-none [--edge:0.5rem] md:px-6"
     >
       <Button
         className="max-md:h-11 max-md:flex-1 max-md:justify-center"
@@ -373,21 +373,17 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
             run.messages.map(show)
           ),
         )}
-        <div className="px-4 pt-2 pb-8 max-md:hidden md:px-6">
-          {inline ? (
+        {inline && (
+          <div className="px-6 pt-2 pb-8">
             <ErrorBoundary key={inline.uuid}>
               <Suspense fallback={<ComposerLoading />}>
                 <Composer draft={inline} isInline />
               </Suspense>
             </ErrorBoundary>
-          ) : (
-            answers
-          )}
-        </div>
+          </div>
+        )}
       </div>
-      <div className="safe-bottom shrink-0 border-t border-kumo-line px-3 pt-2 [--edge:0.5rem] md:hidden">
-        {answers}
-      </div>
+      {answers}
     </section>
   );
 }
@@ -416,9 +412,9 @@ function ThreadSkeleton() {
 }
 
 export function ThreadPanel({ thread: ref }: { readonly thread: ItemRef }) {
-  const { closeThread } = usePlace();
-  const thread = useThread(ref.slug, ref.uuid);
-  if (thread.data) {
+  const { closeThread, selection } = usePlace();
+  const thread = useThread(ref.slug, ref.uuid, selection);
+  if (thread.data && !hasStatus(thread.error, 404)) {
     return <ThreadView key={thread.data.uuid} slug={ref.slug} thread={thread.data} />;
   }
   const isGone = hasStatus(thread.error, 404);

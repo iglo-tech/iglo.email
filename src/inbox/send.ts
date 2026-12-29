@@ -1,7 +1,6 @@
 import { Readable } from "node:stream";
-import type { App } from "@/app";
 import { sesAcceptance } from "@/inbox/ses";
-import type { InboxStore, Settlement } from "@/inbox/store";
+import type { DraftGuard, InboxStore, Settlement } from "@/inbox/store";
 import type { Address, Draft, DraftSend, Message } from "@/inbox/types";
 import { SMALL_TEXT } from "@/inbox/renderer";
 import type { Renderer } from "@/inbox/renderer";
@@ -108,7 +107,7 @@ const seenOf = ({ revision, attachments }: Draft): DraftSend => ({
   attachments: attachments.map(({ uuid }) => uuid),
 });
 export function createInboxSend(options: {
-  app: App;
+  guard?: DraftGuard;
   store: InboxStore;
   policy: Pick<AddressPolicy, "skipReason">;
   sender: Pick<Sender, "compose">;
@@ -118,7 +117,7 @@ export function createInboxSend(options: {
   /** Throws once the inbox is off. */
   stillOn: () => void;
 }) {
-  const { app, store, policy, sender, renderer, stillOn } = options;
+  const { store, policy, sender, renderer, stillOn } = options;
   const running = new Map<string, Promise<Message>>();
 
   async function compose(draft: Draft, from: Address, refuse: () => void) {
@@ -132,6 +131,7 @@ export function createInboxSend(options: {
           '<blockquote type="cite" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">',
         )}</div>`;
     const text = await renderer.plain(markup);
+    options.guard?.check();
     store.draft(draft.uuid, seenOf(draft));
     const html = markup();
     const body = store.body(draft.uuid);
@@ -180,7 +180,8 @@ export function createInboxSend(options: {
 
   /** Everything that can refuse the draft comes first; from `beginSend` on it is a sent message. */
   async function deliver(uuid: string, seen: DraftSend): Promise<Message> {
-    refuseWhileHeld(app.db);
+    refuseWhileHeld(store.db);
+    options.guard?.check();
     const draft = store.draft(uuid, seen);
     const recipients = [...draft.to, ...draft.cc, ...draft.bcc].map(listed);
     if (!recipients.length) {
@@ -189,12 +190,25 @@ export function createInboxSend(options: {
     if (recipients.length > MAX_RECIPIENTS) {
       throw new HttpError(400, `A message can have at most ${MAX_RECIPIENTS} recipients.`);
     }
-    for (const { address } of recipients) {
-      const reason = policy.skipReason(address);
-      if (reason) {
-        throw new HttpError(400, refusal(address, reason));
+    const allowed = () => {
+      for (const { address } of recipients) {
+        const reason = policy.skipReason(address);
+        if (reason) {
+          throw new HttpError(400, refusal(address, reason));
+        }
       }
-    }
+    };
+    allowed();
+    const guard = options.guard;
+    const handoff = guard && {
+      check() {
+        guard.check();
+        allowed();
+      },
+      changed() {
+        guard.changed();
+      },
+    };
     const mailbox = store.mailboxes().find((box) => box.uuid === draft.mailbox);
     const from = [mailbox, ...(mailbox?.aliases ?? [])].find((own) => own?.address === draft.from);
     if (!from) {
@@ -204,8 +218,12 @@ export function createInboxSend(options: {
     const message = await compose(draft, { name: from.display_name, address: from.address }, () => {
       off = true;
       stillOn();
+      if (handoff) {
+        allowed();
+      }
       off = false;
     });
+    options.guard?.check();
     const files = draft.attachments.reduce((sum, part) => sum + part.size, 0);
     const written = store.body(uuid).html_body.length;
     // The markup and its plain text are held until the message is out. Ordinary ones never wait.
@@ -216,6 +234,7 @@ export function createInboxSend(options: {
       throw new HttpError(429, "Too many large messages are being sent. Try again.");
     }
     try {
+      options.guard?.check();
       if (
         await store.beginSend(
           uuid,
@@ -223,13 +242,18 @@ export function createInboxSend(options: {
           message.messageId,
           lines(message.raw(), stillOn),
           from.display_name,
+          handoff,
         )
       ) {
         const stored = Readable.from(store.raw(uuid));
         try {
           let outcome: Settlement;
           try {
-            outcome = settlement(await message.send(stored).result);
+            handoff?.check();
+            const dispatch = message.send(stored);
+            outcome = await dispatch.result.then(settlement, (): Settlement => ({
+              status: "unknown",
+            }));
           } catch {
             // The hold was placed in between: nothing was handed to the emailer.
             outcome = { status: "failed", detail: "Sending is on hold." };
@@ -262,6 +286,7 @@ export function createInboxSend(options: {
   return async (uuid: string, seen: () => Promise<DraftSend>): Promise<Message> => {
     if (!running.has(uuid) && find(uuid).status === "draft") {
       const body = await seen();
+      options.guard?.check();
       if (!running.has(uuid) && find(uuid).status === "draft") {
         const work = deliver(uuid, body).finally(() => running.delete(uuid));
         running.set(uuid, work);

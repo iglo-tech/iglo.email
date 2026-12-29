@@ -1,5 +1,6 @@
 // A `backup` killed midway through a large snapshot: nothing that looks complete is left. Its own
 // file so that the slow cases run in a parallel worker beside the rest of test/backup/backup.test.ts.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +34,7 @@ beforeAll(async () => {
   seeded = temporaryDirectory();
   const template = join(seeded, "data");
   // B138b layout: uploads are the primary project's, under projects/main/.
+  registerLegacyPrimary(template);
   mkdirSync(join(template, "projects", "main", "uploads"), { recursive: true });
   await (await startServer(executable, template)).stop();
   seedSubscribers(template, 300_000);

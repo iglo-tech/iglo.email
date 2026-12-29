@@ -1,10 +1,10 @@
-// B192f: `/_/inbox/` from the instance (docs/design/16-inbox.md, section 8): who gets the app, who is
+// B192f: `/_/inbox` from the instance (docs/design/16-inbox.md, section 8): who gets the app, who is
 // sent elsewhere, and the compressed files.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { must } from "@/invariant";
 import { takesGzip } from "@/server/assets";
 import { instanceLogin } from "@/test/projects/admin-fixture";
-import { logIn, request } from "@/test/projects/fixture";
+import { logIn, projectOnly, request } from "@/test/projects/fixture";
 import { createProject, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { OTHER, wired } from "@/test/inbox/wired";
 import type { Wired } from "@/test/inbox/wired";
@@ -50,7 +50,7 @@ test("operator pages and assets are served only below the proxy prefix", async (
   const manifest = await visit("/_/inbox/manifest.webmanifest");
   expect(await manifest.json()).toMatchObject({
     scope: "/_/",
-    start_url: "/_/inbox/",
+    start_url: "/_/inbox",
     id: "/_/inbox/",
   });
 });
@@ -60,17 +60,13 @@ test("one primary admin login opens all three surfaces with app navigation", asy
   for (const path of ["/_/admin", "/_/admin/instance/projects", "/_/admin/instance/settings"]) {
     const page = await visit(path, { headers: { cookie } });
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain('href="/_/inbox/"');
+    expect(await page.text()).toContain('href="/_/inbox"');
   }
-  expect((await visit("/_/inbox/", { headers: { cookie } })).status).toBe(200);
+  expect((await visit("/_/inbox", { headers: { cookie } })).status).toBe(200);
 });
 
 test("with a session every path under /_/inbox/ is the app's page", async () => {
-  for (const path of [
-    "/_/inbox/",
-    "/_/inbox/main/inbox",
-    "/_/inbox/main/t/unknown?compose=reply",
-  ]) {
+  for (const path of ["/_/inbox", "/_/inbox/main/inbox", "/_/inbox/main/t/unknown?compose=reply"]) {
     const page = await visit(path, signedIn());
     expect(page.status).toBe(200);
     expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
@@ -79,7 +75,14 @@ test("with a session every path under /_/inbox/ is the app's page", async () => 
     expect(page.headers.get("x-content-type-options")).toBe("nosniff");
     expect(await page.text()).toContain("/_/inbox/static/main-");
   }
-  expect(where(await visit("/_/inbox?x=1", signedIn()))).toEqual([302, "/_/inbox/?x=1"]);
+  for (const path of ["/_/inbox", "/_/inbox/main/inbox", "/_/inbox/_/settings/mailboxes"]) {
+    for (const init of [{}, signedIn(), signedIn({ method: "HEAD" })]) {
+      expect(where(await visit(path + "/?q=a%2Fb&x=1", init))).toEqual([
+        308,
+        path + "?q=a%2Fb&x=1",
+      ]);
+    }
+  }
   const post = await visit("/_/inbox/main/inbox", signedIn({ method: "POST" }));
   expect([post.status, post.headers.get("allow")]).toEqual([405, "GET, HEAD"]);
 });
@@ -87,7 +90,9 @@ test("with a session every path under /_/inbox/ is the app's page", async () => 
 test("without a session a page leads to the sign-in, which comes back to it", async () => {
   const path = "/_/inbox/main/t/0b0e?compose=reply&q=from%3Aana";
   const ended = { headers: { cookie: `instance_session=${"a".repeat(43)}` } };
-  for (const init of [{}, ended]) {
+  const { cookie } = projectOnly(await logIn(f.port, PRIMARY, f.admin));
+  const header = signedIn({ headers: { authorization: "Bearer ignored" } });
+  for (const init of [{}, ended, { headers: { cookie } }, header, { method: "HEAD" }]) {
     const answer = await visit(path, init);
     const location = must(answer.headers.get("location"), "location");
     expect(answer.status).toBe(302);
@@ -100,11 +105,14 @@ test("without a session a page leads to the sign-in, which comes back to it", as
   expect(where(response)).toEqual([302, path]);
 });
 
-test("the files a browser fetches without cookies need no session", async () => {
-  const page = await (await visit("/_/inbox/", signedIn())).text();
+test("installation and worker updates work without a session, but private bundles require it", async () => {
+  const page = await (await visit("/_/inbox", signedIn())).text();
   const files = page.match(/\/_\/inbox\/static\/[^"]+/g) ?? [];
-  expect(files.length).toBeGreaterThan(2);
-  for (const path of ["/_/inbox/sw.js", "/_/inbox/manifest.webmanifest", ...files]) {
+  const icons = files.filter((path) => path.endsWith(".png"));
+  const bundles = files.filter((path) => /\.(js|css)$/.test(path));
+  expect(icons.length).toBeGreaterThan(0);
+  expect(bundles.length).toBeGreaterThan(1);
+  for (const path of ["/_/inbox/sw.js", "/_/inbox/manifest.webmanifest", ...icons]) {
     const answer = await visit(path);
     expect([path, answer.status]).toEqual([path, 200]);
     expect(answer.headers.get("x-content-type-options")).toBe("nosniff");
@@ -112,7 +120,31 @@ test("the files a browser fetches without cookies need no session", async () => 
       path.startsWith("/_/inbox/static/") ? "public, max-age=31536000, immutable" : "no-cache",
     );
   }
+  expect((await visit("/_/inbox/sw.js")).headers.get("service-worker-allowed")).toBe("/_/inbox");
+  const project = projectOnly(await logIn(f.port, PRIMARY, f.admin));
+  for (const path of bundles) {
+    for (const method of ["GET", "HEAD"]) {
+      const allowed = await visit(path, signedIn({ method }));
+      expect(allowed.status).toBe(200);
+      expect(allowed.headers.get("cache-control")).toContain("no-store");
+      const header = signedIn({ method, headers: { authorization: "Bearer ignored" } });
+      expect((await visit(path, header)).status).toBe(401);
+      for (const cookie of [
+        "",
+        project.cookie,
+        "instance_csrf=present",
+        `instance_session=${"x".repeat(43)}`,
+      ]) {
+        const denied = await visit(path, { method, headers: { cookie } });
+        expect(denied.status).toBe(401);
+        expect(denied.headers.get("cache-control")).toContain("no-store");
+        expect(await denied.text()).toBe("");
+      }
+      expect((await visit(path.replace(".", "%2E"), { method })).status).toBe(401);
+    }
+  }
   expect((await visit("/_/inbox/static/none.js")).status).toBe(404);
+  expect((await visit(bundles[0] + "/", signedIn())).status).toBe(404);
 });
 
 test("the page, the manifest and the worker have no second address", async () => {
@@ -135,10 +167,11 @@ test("a project may be called static", async () => {
   await createProject(f, { slug: "static", name: "Static", hostname: "static.example.test" });
   expect(where(await visit("/_/inbox", {}, "static.example.test"))).toEqual([
     302,
-    `http://${PRIMARY}/_/inbox/static/`,
+    `http://${PRIMARY}/_/inbox/static`,
   ]);
   const thread = "/_/inbox/static/t/5eed0000-0000-4000-8000-000000000001";
-  for (const path of ["/_/inbox/static", "/_/inbox/static/", "/_/inbox/static/inbox", thread]) {
+  expect(where(await visit("/_/inbox/static/", signedIn()))).toEqual([308, "/_/inbox/static"]);
+  for (const path of ["/_/inbox/static", "/_/inbox/static/inbox", thread]) {
     const page = await visit(path, signedIn());
     expect([path, page.status]).toEqual([path, 200]);
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
@@ -150,7 +183,14 @@ test("a project's own host leads to its mail on the instance host", async () => 
   for (const path of ["/_/inbox", "/_/inbox/", "/_/inbox/main/t/0b0e", "/_/inbox/sw.js"]) {
     expect(where(await visit(path, signedIn(), OTHER))).toEqual([
       302,
-      `http://${PRIMARY}/_/inbox/other/`,
+      `http://${PRIMARY}/_/inbox/other`,
+    ]);
+  }
+  const query = "?compose=other%2F123&q=word+two";
+  for (const path of ["/_/inbox/other", "/_/inbox/other/t/0b0e"]) {
+    expect(where(await visit(path + "/" + query, {}, OTHER))).toEqual([
+      302,
+      `http://${PRIMARY}${path}${query}`,
     ]);
   }
 });
@@ -164,15 +204,18 @@ test("off, nothing under /_/inbox is there, whoever asks", async () => {
     }
   }
   await f.settings({ "inbox.enabled": true });
-  expect((await visit("/_/inbox/", signedIn())).status).toBe(200);
+  expect((await visit("/_/inbox", signedIn())).status).toBe(200);
 });
 
 test("scripts and styles go out compressed to a client that takes gzip", async () => {
-  const page = await (await visit("/_/inbox/", signedIn())).text();
+  const page = await (await visit("/_/inbox", signedIn())).text();
   const script = must(/\/_\/inbox\/static\/main-[^"]+\.js/.exec(page)?.[0], "script");
   for (const path of [script, "/_/inbox/sw.js", "/_/admin/static/oat.min.css"]) {
     const get = (coding: string, method = "GET") =>
-      visit(path, { method, headers: { "accept-encoding": coding }, decompress: false });
+      visit(path, {
+        ...signedIn({ method, headers: { "accept-encoding": coding } }),
+        decompress: false,
+      });
     const plain = await get("identity");
     const packed = await get("br, gzip;q=0.5");
     const body = new Uint8Array(await packed.arrayBuffer());

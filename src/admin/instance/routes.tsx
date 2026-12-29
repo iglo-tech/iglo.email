@@ -11,6 +11,12 @@ import type { PageSite } from "@/public/layout";
 import { assetVersion } from "@/server/asset-manifest";
 import type { Handler, Middleware, RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
+import {
+  loginFormAction,
+  loginFormResponse,
+  pageRedirect,
+  registerOperatorPage,
+} from "@/server/operator";
 import { Router } from "@/server/router";
 import { strHasLen } from "@/server/validation";
 import { safeNext } from "@/users/handoff";
@@ -35,7 +41,10 @@ import {
 } from "@/admin/instance/projects";
 import type { InstanceProjects } from "@/admin/instance/projects";
 import type { InboxOverview } from "@/push/summary";
+import type { DomainManagement } from "@/inbox/domain-management";
+import { domainRevision, domainSnapshot } from "@/projects/domains";
 import { RegistryError } from "@/projects/registry";
+import type { ProjectRecord } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
 import { SENDING_PATH, SendingBody } from "@/admin/instance/sending";
@@ -48,6 +57,7 @@ const LOGIN_PATH = "/_/admin/instance/login";
 
 export interface InstanceRouteDeps {
   readonly auth: InstanceAuth;
+  readonly domains?: DomainManagement | undefined;
   adminCookies(request: Request, signIn: boolean): Array<string>;
   readonly tokens: HandoffTokens;
   /** `--root-url`, without a trailing slash. */
@@ -74,8 +84,11 @@ export interface InstanceRouteDeps {
    * (B143b): the Sending page. It may read the account on demand, as that endpoint does.
    */
   readonly forecast: () => Promise<CapacityAnswer>;
-  /** The primary project's SMTP test, or undefined without a primary project. */
-  readonly smtpTest: () => ((body: unknown, revalidate: () => void) => Promise<void>) | undefined;
+  readonly sendingProjects: () => ReadonlyArray<ProjectRecord>;
+  /** Omission keeps the legacy primary-project test. An explicit slug must resolve. */
+  readonly smtpTest: (
+    slug?: string,
+  ) => ((body: unknown, revalidate: () => void) => Promise<void>) | undefined;
   /** Account-wide and per-project 7-day SES deliverability snapshot (B191b, D207). */
   readonly deliverability?: () => InstanceDeliverabilityState;
 }
@@ -96,10 +109,12 @@ export function instanceSettingsPage(
   rootUrl: string,
   ses?: SesRateLine,
   showInbox = false,
+  projects: ReadonlyArray<ProjectRecord> = [],
 ): string {
   const view = settingsPage(i18n, "instance", {
     canManage: true,
     canUpload: false,
+    projects,
     ses,
   });
   return renderAdminShell({
@@ -142,8 +157,9 @@ const htmlHeaders = { "Content-Type": "text/html; charset=UTF-8", "Cache-Control
 
 /** After a login: a safe local `next`, else the Projects page. */
 function loginNext(value: string | null): string {
-  const next = safeNext(value);
-  return next === "/_/admin" && value !== "/_/admin" ? PROJECTS_PATH : next;
+  const next = safeNext(value, PROJECTS_PATH);
+  const path = next.split(/[?#]/, 1)[0];
+  return path === LOGIN_PATH || path === `${LOGIN_PATH}/twofa` ? PROJECTS_PATH : next;
 }
 
 function plainNotFound(): Response {
@@ -249,6 +265,64 @@ const noCredentials: Middleware = (context, next) => {
   return next();
 };
 
+function mapping(value: unknown) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Object.keys(value).length !== 2 ||
+    !("domain" in value) ||
+    typeof value.domain !== "string" ||
+    !("project_id" in value) ||
+    (value.project_id !== null && typeof value.project_id !== "string")
+  ) {
+    throw new HttpError(400, "Expected domain and project_id or null");
+  }
+  return { domain: value.domain, project_id: value.project_id };
+}
+
+function domainResponse(snapshot: ReturnType<typeof domainSnapshot>) {
+  const response = ok(snapshot);
+  response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
+export function registerDomainRoutes(
+  router: Router,
+  auth: InstanceAuth,
+  domains?: DomainManagement,
+) {
+  const path = "/api/instance/domain-mappings";
+  router.route("GET", path, ({ request, app }) => {
+    auth.authorize(request);
+    return domainResponse(domains ? domains.snapshot() : domainSnapshot(app.db));
+  });
+  router.route("PUT", path, async ({ request, app }) => {
+    auth.authorize(request);
+    if (!domains) {
+      throw new HttpError(
+        409,
+        "Domain assignments are read-only until inbox migration is complete",
+      );
+    }
+    const body = await jsonObject(request);
+    const revision = body.get("revision");
+    const mappings = body.get("mappings");
+    if (body.size !== 2 || typeof revision !== "number" || !Array.isArray(mappings)) {
+      throw new HttpError(400, "Expected revision and mappings");
+    }
+    try {
+      return domainResponse(
+        domains.update(revision, mappings.map(mapping), app.clock, () => auth.authorize(request)),
+      );
+    } catch (error) {
+      if (error instanceof RegistryError) {
+        throw new HttpError(error.status, error.message);
+      }
+      throw error;
+    }
+  });
+}
+
 export function createInstanceRouter(deps: InstanceRouteDeps): Router {
   const { auth, tokens } = deps;
   const router = new Router();
@@ -307,7 +381,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       handler(context, auth.authorize(context.request));
 
   function loginPage(context: RequestContext, next: string, message = ""): Response {
-    const nonce = auth.nonce();
+    const nonce = auth.nonce(context.request);
     const i18n = context.app.i18n;
     const title = i18n.T("globals.buttons.login");
     const body = render(
@@ -320,9 +394,9 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
               IGLO_EMAIL_ADMIN_PASSWORD.
             </p>
           ) : null}
-          <form method="post" action={LOGIN_PATH} class="form">
+          <form method="post" action={loginFormAction(LOGIN_PATH, next)} class="form">
             <div>
-              <input type="hidden" name="nonce" value={nonce} />
+              <input type="hidden" name="nonce" value={nonce.value} />
               <input type="hidden" name="next" value={next} />
               <p>
                 <label for="username">{i18n.T("globals.fields.username")}</label>
@@ -347,13 +421,11 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         </section>
       </PublicShell>,
     );
-    return new Response(`<!DOCTYPE html>${body}`, {
-      headers: { ...htmlHeaders, "Set-Cookie": auth.nonceCookie(nonce) },
-    });
+    return loginFormResponse(body, nonce.cookies);
   }
 
   function twofaPage(context: RequestContext, token: string, next: string, message = "") {
-    const nonce = auth.nonce();
+    const nonce = auth.nonce(context.request);
     const i18n = context.app.i18n;
     const title = i18n.T("users.twoFA");
     const body = render(
@@ -361,10 +433,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         <section class="login">
           <h2>{title}</h2>
           <p>{i18n.T("users.totpCodeHelp")}</p>
-          <form method="post" action={`${LOGIN_PATH}/twofa`} class="form">
+          <form method="post" action={loginFormAction(`${LOGIN_PATH}/twofa`, next)} class="form">
             <input type="hidden" name="token" value={token} />
             <input type="hidden" name="next" value={next} />
-            <input type="hidden" name="nonce" value={nonce} />
+            <input type="hidden" name="nonce" value={nonce.value} />
             <div>
               <p>
                 <input
@@ -394,9 +466,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         </section>
       </PublicShell>,
     );
-    return new Response(`<!DOCTYPE html>${body}`, {
-      headers: { ...htmlHeaders, "Set-Cookie": auth.nonceCookie(nonce) },
-    });
+    return loginFormResponse(body, nonce.cookies);
   }
 
   const signedIn = (
@@ -412,8 +482,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     return new Response(null, { status: 302, headers });
   };
 
-  const getLogin: Handler = (context) =>
-    loginPage(context, loginNext(context.url.searchParams.get("next")));
+  const getLogin: Handler = (context) => {
+    const next = loginNext(context.url.searchParams.get("next"));
+    return auth.session(context.request) ? pageRedirect(next) : loginPage(context, next);
+  };
   const peer = (context: RequestContext) => deps.clientAddress?.(context) ?? context.peerAddress;
   const postLogin: Handler = async (context) => {
     auth.limit(peer(context));
@@ -453,12 +525,14 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     }
     return signedIn(context.request, result, next);
   };
+  const expiredChallenge = (request: Request, next: string) =>
+    pageRedirect(auth.session(request) ? next : `${LOGIN_PATH}?${new URLSearchParams({ next })}`);
   const getTwofa: Handler = (context) => {
     const token = context.url.searchParams.get("token") ?? "";
-    if (!auth.challengeExists(token)) {
-      return new Response(null, { status: 302, headers: { Location: LOGIN_PATH } });
-    }
-    return twofaPage(context, token, loginNext(context.url.searchParams.get("next")));
+    const next = loginNext(context.url.searchParams.get("next"));
+    return auth.challengeExists(token)
+      ? twofaPage(context, token, next)
+      : expiredChallenge(context.request, next);
   };
   const postTwofa: Handler = async (context) => {
     auth.limit(peer(context));
@@ -468,10 +542,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       throw new HttpError(403, "invalid nonce");
     }
     const token = fields.get("token") ?? "";
-    if (!auth.challengeExists(token)) {
-      return new Response(null, { status: 302, headers: { Location: LOGIN_PATH } });
-    }
     const next = loginNext(fields.get("next"));
+    if (!auth.challengeExists(token)) {
+      return expiredChallenge(context.request, next);
+    }
     const session = auth.verifyChallenge(token, (fields.get("totp_code") ?? "").trim());
     if (!session) {
       return twofaPage(context, token, next, context.app.i18n.T("globals.messages.invalidValue"));
@@ -511,7 +585,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
               type="button"
               class="outline small"
               data-testid="instance-logout"
-              x-on:click="logout"
+              x-on:click="onLogout('/_/admin/instance/login')"
             >
               {i18n.T("globals.buttons.logout")}
             </button>
@@ -650,6 +724,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
           deps.rootUrl,
           sesRateLine(deps.ses),
           inboxOn(deps.settings),
+          deps.sendingProjects(),
         ),
         {
           headers: htmlHeaders,
@@ -779,21 +854,19 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     return new Response(html, { headers: htmlHeaders });
   });
 
-  router.route(
-    "GET",
-    "/_/admin/instance",
-    () => new Response(null, { status: 302, headers: { Location: PROJECTS_PATH } }),
+  registerOperatorPage(router, "/_/admin/instance", ({ url }) =>
+    pageRedirect(PROJECTS_PATH + url.search),
   );
-  router.route("GET", PROJECTS_PATH, projectsView);
-  router.route("GET", SENDING_PATH, sendingView);
-  router.route("GET", DELIVERABILITY_PATH, deliverabilityView);
-  router.route("GET", LOGS_PATH, logsView);
-  router.route("GET", LOGIN_PATH, getLogin);
+  registerOperatorPage(router, PROJECTS_PATH, projectsView);
+  registerOperatorPage(router, SENDING_PATH, sendingView);
+  registerOperatorPage(router, DELIVERABILITY_PATH, deliverabilityView);
+  registerOperatorPage(router, LOGS_PATH, logsView);
+  registerOperatorPage(router, LOGIN_PATH, getLogin);
   router.route("POST", LOGIN_PATH, postLogin);
-  router.route("GET", `${LOGIN_PATH}/twofa`, getTwofa);
+  registerOperatorPage(router, `${LOGIN_PATH}/twofa`, getTwofa);
   router.route("POST", `${LOGIN_PATH}/twofa`, postTwofa);
-  router.route("GET", ACCOUNT_PATH, account);
-  router.route("GET", SETTINGS_PATH, settingsView);
+  registerOperatorPage(router, ACCOUNT_PATH, account);
+  registerOperatorPage(router, SETTINGS_PATH, settingsView);
   router.route("GET", "/_/admin/instance/open/:slug", open);
 
   router.route(
@@ -803,7 +876,10 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       const device = text(await jsonObject(context.request), "push_subscription");
       auth.endSession(session.id, device);
       const response = ok(true);
-      for (const value of [...auth.clearCookies(), ...deps.adminCookies(context.request, false)]) {
+      for (const value of [
+        ...auth.clearCookies(context.request),
+        ...deps.adminCookies(context.request, false),
+      ]) {
         response.headers.append("Set-Cookie", value);
       }
       return response;
@@ -885,7 +961,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       ),
     ),
   );
-  // The instance Settings page's test: the primary project's sender, from address and brand.
+  // The instance Settings page's test: the selected project's sender, from address and brand.
   router.route(
     "POST",
     "/api/instance/settings/smtp/test",
@@ -897,17 +973,23 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       } catch {
         throw new HttpError(400, "Invalid data.");
       }
-      const test = deps.smtpTest();
+      const slug =
+        value && typeof value === "object" && "project" in value ? value.project : undefined;
+      if (slug !== undefined && typeof slug !== "string") {
+        throw new HttpError(400, "Invalid project.");
+      }
+      const test = deps.smtpTest(slug);
       if (!test) {
         throw new HttpError(
           409,
-          "The SMTP test sends through the primary project, and there is none.",
+          "Select an available sending project. Create one on the Projects page if needed.",
         );
       }
       await test(value, () => auth.authorize(context.request));
       return ok([]);
     }),
   );
+  registerDomainRoutes(router, auth, deps.domains);
   // The projects (B143a, D157): the lifecycle, serialized by the instance, with no restart.
   router.route(
     "GET",
@@ -997,12 +1079,23 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
     "/api/instance/projects/:slug",
     api(async (context) => {
       const slug = context.params.slug ?? "";
+      const revision = deps.domains && domainRevision(context.app.db);
       const body = await jsonObject(context.request);
       // The admin types the slug (14-projects section 10): a delete names it twice.
       if (body.get("confirm") !== slug) {
         throw new HttpError(400, "Type the project's slug in `confirm` to delete it");
       }
-      const deleted = await refused(() => deps.projects.remove(slug));
+      const revalidate = () => {
+        auth.authorize(context.request);
+        if (revision !== undefined && revision !== domainRevision(context.app.db)) {
+          throw new HttpError(
+            409,
+            "Projects or domain assignments changed. Reload before deleting.",
+          );
+        }
+      };
+      revalidate();
+      const deleted = await refused(() => deps.projects.remove(slug, revalidate));
       if (!deleted) {
         throw new HttpError(404, `No project ${slug}`);
       }

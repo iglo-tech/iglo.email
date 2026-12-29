@@ -634,9 +634,15 @@ test("signed out on a full device, the window can stay open with its text", asyn
   await subject(panel).fill("Session over, still here");
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("only in this window");
+  await expect(page.locator("main")).toHaveCount(0);
   await expect(dialog.getByRole("link", { name: "Sign in" })).toHaveAttribute("target", "_blank");
+  const denied = page.waitForResponse("**/api/instance/inbox/summary");
+  await dialog.getByRole("button", { name: "I've signed in" }).click();
+  expect((await denied).status()).toBe(401);
+  await expect(dialog.getByRole("alert")).toBeVisible();
   await server.mock("signIn");
   await dialog.getByRole("button", { name: "I've signed in" }).click();
+  await expect(subject(panel)).toHaveValue("Session over, still here");
   await subject(panel).fill("Session over, back again");
   await saved(panel);
   expect(await outbound(server, "Session over, back again")).toHaveLength(1);

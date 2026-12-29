@@ -42,10 +42,14 @@ Start the HTTP server. Bootstrap options override their environment equivalents:
 A port of 0 binds a port the OS chooses, and prints one line, "listening on port <port>", once it
 is bound. It needs --root-url, because the root URL is set before the bind.
 
+IGLO_EMAIL_OOM_SCORE_ADJ sets a minimum Linux OOM score adjustment (0 to 1000) for the server
+and its children. Leave it unset to keep the inherited value.
+
 IGLO_EMAIL_ADMIN_USER and IGLO_EMAIL_ADMIN_PASSWORD create the admin account on a start while
 instance.db has no admin account; once it exists they are not read. Without them and without an
 account, public health is available but login is denied.
-IGLO_EMAIL_API_USER and IGLO_EMAIL_API_TOKEN create an API user with the Super Admin role in the
+A fresh instance has no projects. Create one at /_/admin/instance/projects.
+Only with a primary project, IGLO_EMAIL_API_USER and IGLO_EMAIL_API_TOKEN create an API user with the Super Admin role in the
 primary project while that project has no users, with that token; set both or neither. Nothing
 is printed. Remove them afterwards.
 `;

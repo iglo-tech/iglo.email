@@ -1923,6 +1923,41 @@ const imap = {
 
 const inbox: Array<Operation> = [
   {
+    route: "POST /api/inbox/import/eml",
+    id: "inboxImportEml",
+    tag: "Inbox",
+    summary: "Import one original message (up to 40 MiB) into an existing mailbox.",
+    description:
+      "Send the raw bytes of one .eml file. Outbound records historical Sent mail without sending it. A duplicate in this mailbox returns the existing message and thread unchanged, including matches from IMAP. A permanent deletion is 409. Retry a busy import (429) later.",
+    native: true,
+    permissions: ["inbox:manage"],
+    query: [
+      { name: "mailbox", required: true, schema: { ...string, format: "uuid" } },
+      { name: "direction", required: true, schema: { enum: ["inbound", "outbound"] } },
+      { name: "folder", required: true, schema: { enum: ["inbox", "archive"] } },
+      { name: "read", required: true, schema: boolean },
+      { name: "starred", required: true, schema: boolean },
+      {
+        name: "received_at",
+        schema: {
+          ...string,
+          format: "date-time",
+          pattern: String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$`,
+        },
+        description:
+          "Original receipt in UTC with Z and seconds or milliseconds. Defaults to import time. Used when the message Date is missing or implausible.",
+      },
+    ],
+    bodyType: "message/rfc822",
+    body: { ...string, minLength: 1, contentMediaType: "message/rfc822" },
+    errors: [400, 404, 409, 413, 415, 429, 503],
+    data: object({
+      message: { ...string, format: "uuid" },
+      thread: { ...string, format: "uuid" },
+      duplicate: boolean,
+    }),
+  },
+  {
     route: "GET /api/inbox/mailboxes",
     id: "getInboxMailboxes",
     tag: "Inbox",
@@ -1975,6 +2010,12 @@ const inbox: Array<Operation> = [
     permissions: ["inbox:get"],
     query: [
       { name: "mailbox", schema: string, description: "A mailbox uuid; without it, every one." },
+      {
+        name: "identity",
+        schema: string,
+        description:
+          "Requires mailbox. An address or @domain matching recorded deliveries or outgoing From. Sent matches outgoing mail only and drafts match their own From.",
+      },
       {
         name: "view",
         schema: { enum: ["inbox", "archive", "spam", "trash", "sent", "drafts", "starred"] },
@@ -2243,3 +2284,145 @@ export const operations: Array<Operation> = [
   ...settings,
   ...mcp,
 ];
+
+/** Only a verified shared generation mounts these project operations. */
+export function sharedOperations(): Array<Operation> {
+  const reads: Array<Operation> = [
+    {
+      route: "GET /api/inbox/scope",
+      id: "getInboxScope",
+      summary: "Current project access revision, unread messages and mailbox counts.",
+      data: ref("InboxScope"),
+      tag: "Inbox",
+      native: true,
+      permissions: ["inbox:get"],
+    },
+    {
+      route: "GET /api/inbox/unread",
+      id: "getInboxUnread",
+      summary: "Unread count and newest unread conversations. Use limit=0 for counts only.",
+      query: [{ name: "limit", schema: { ...integer, minimum: 0, maximum: 100 } }],
+      data: ref("InboxUnread"),
+      tag: "Inbox",
+      native: true,
+      permissions: ["inbox:get"],
+    },
+    {
+      route: "GET /api/inbox/messages/{uuid}",
+      id: "getInboxMessage",
+      summary: "One visible message with its current project and proven local addresses.",
+      data: ref("InboxMessage"),
+      tag: "Inbox",
+      native: true,
+      permissions: ["inbox:get"],
+    },
+  ];
+  const filters: Array<Parameter> = [
+    ...q("mailbox", "q"),
+    {
+      name: "view",
+      schema: { enum: ["inbox", "archive", "spam", "trash", "sent", "drafts", "starred"] },
+      description:
+        "List default is inbox. Without a view, search omits spam and trash. Detail without filters returns all visible siblings.",
+    },
+    {
+      name: "identity",
+      schema: string,
+      description: "Address or @domain. Requires mailbox and excludes domain and address.",
+    },
+    { name: "domain", schema: string, description: "Exact local domain in verified evidence." },
+    { name: "address", schema: string, description: "Exact local address in the same match." },
+    {
+      name: "owner_only",
+      schema: { enum: ["0", "1"] },
+      description: "1 selects owner-only messages, always empty for a project.",
+    },
+  ];
+  const shared: Array<Operation> = [];
+  for (const op of [...operations, ...reads]) {
+    if (op.tag !== "Inbox") {
+      shared.push(op);
+      continue;
+    }
+    const write = !op.route.startsWith("GET ");
+    if (write && op.route.includes("/mailboxes")) {
+      continue;
+    }
+    const query: Array<Parameter> = [];
+    const next = {
+      ...op,
+      query,
+      errors: [...new Set([...(op.errors ?? []), 400, 404, 409, ...(write ? [503] : [])])],
+    };
+    query.push({
+      name: "revision",
+      required: write,
+      schema: string,
+      description:
+        "Opaque access revision from GET /api/inbox/scope or X-Inbox-Revision. Reload on 409. Separate from the draft revision in JSON.",
+    });
+    if (op.route.includes("/threads")) {
+      query.push(...filters);
+      if (op.id === "getInboxThreads") {
+        query.push(...(op.query ?? []).filter(({ name }) => name === "before" || name === "limit"));
+      }
+      if (write) {
+        query.push({
+          name: "version",
+          schema: string,
+          description:
+            "Required from the page or detail unless the body selects explicit message UUIDs in messages.",
+        });
+        next.description =
+          "Repeat the selection filters. All targets must be visible and match, or the whole request fails.";
+        const result = { changed: integer, revision: string, version: string };
+        if (op.id === "updateInboxThreads") {
+          next.summary = "Mark, star or move selected messages atomically.";
+          next.data = object({
+            ...result,
+            messages: array(string),
+            previous: array(
+              object({
+                uuid: string,
+                thread_uuid: string,
+                folder: { enum: ["inbox", "archive", "spam", "trash"] },
+              }),
+            ),
+          });
+        } else {
+          next.body = object({ uuids: inboxUuids, messages: { ...array(string), minItems: 1 } }, [
+            "messages",
+          ]);
+          next.data = object(result);
+        }
+      }
+    } else {
+      query.push(...(op.query ?? []));
+    }
+    if (op.route.includes("/drafts/{uuid}/attachments/")) {
+      query.push({
+        name: "draft_revision",
+        required: true,
+        schema: integer,
+        description: "Current numeric draft revision.",
+      });
+      next.description =
+        "Use a client-chosen lowercase UUID. A foreign attachment is unavailable (404).";
+    }
+    if (op.id === "sendInboxDraft") {
+      next.data = ref("InboxSendResult");
+      next.description =
+        "Supply the numeric draft revision and attachment IDs. The From must still belong to this project. Check the message after an uncertain outcome. Never retry a send automatically.";
+    }
+    if (op.id === "getInboxMailboxes") {
+      next.description =
+        "Eligible identities only. Hidden primaries have empty address and display name. Signatures and default marks are withheld. Only the instance owner can change mailboxes.";
+    }
+    if (op.route.includes("/import/")) {
+      next.description =
+        "A project needs independent proof for the account and each IMAP item, or for the selected EML. No proof provider is configured in this release, so project submissions are refused (403). Job reads and cancellation exclude owner jobs.";
+    }
+    shared.push(next);
+  }
+  return shared;
+}

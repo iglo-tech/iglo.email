@@ -4,6 +4,23 @@
 
 This document specifies how `iglo.email` adds receiving mail, per-project mailboxes, 1:1 sending, central instance notifications with PWA Web Push, a one-off IMAP importer (API + MCP + CLI), and an embedded React SPA mail client — while keeping one compiled Bun + SQLite executable and strict project isolation ([D142](09-decisions.md#d142-one-instance-serves-several-projects-owner-2026-11-23)).
 
+### Legacy and shared storage
+
+An empty installation starts without a project. No slug has special Inbox rights. Before offline activation the per-project sections below describe the running system. After activation this section and the [shared HTTP contract](#shared-http-contract) supersede their storage, access and routing rules. A schema upgrade, enabling Inbox or reading the domain registry never initiates a cutover.
+
+The active generation stores mail, replay keys, imports, original files and attachments once at the instance. The owner can use it with zero projects. A full backup carries the generation and shared files together. A project snapshot cannot restore them. A held generation permits reads and blocks writes, delivery and sending until release. Project deletion removes its assignments and preserves the mail.
+
+Mailbox delivery still follows exact, untagged and catch-all routes. Current domain assignments decide access separately. A project sees a copy only when every proven local domain resolves to that same live project ID. Missing, mixed, conflicting or incomplete evidence keeps the copy owner-only. Sweeps and unverified imports cannot establish rights. Reassignment changes access to history immediately. A shared thread keeps its UUID, but each view derives search results, counts, flags, participants and links from its selected messages. Push links use owner scope. The global unread count includes each unread Inbox message once.
+
+
+Instance migration 0009 adds an empty copy of the Inbox schema alongside the existing intake tables. The singleton `inbox_generation` table stays empty on legacy instances. Only verified offline staging may assign its nonempty generation ID. Backups must preserve the ID and recovery must refuse mismatched generations. A marker alone never enables instance delivery.
+
+Project 0042 still applies the role grants and the same table definitions as before. Instance replay keys have an explicit integer primary key to preserve the original before semantic duplicates across database rewrites. Offline generation must preserve that order for each message. The first replay digest covers original MIME bytes. The file digest covers compressed bytes.
+
+`src/inbox/evidence.ts` accepts facts from trusted internal callers. It keeps original matches by source and indexes normalized recipients separately from editable identities. New instance deliveries supply evidence even when its state is unknown. A duplicate cannot promote unknown evidence. Conflicting verified recipient sets withdraw project visibility. The offline copier inserts threads before messages to seed message state and records source project identities independently of current assignments for restore holds.
+
+`src/inbox/scope.ts` resolves all matched domains in the caller's SQLite snapshot. The connection's temporary mapping cache follows registry and evidence revisions independently. The staged tables have no runtime reader or writer on the legacy mounts. [Storage measurements](../perf/instance-inbox-storage.md) cover both schemas.
+
 ## 1. Goal and phases
 
 Replace external business mailbox providers (Zoho Mail, Gmail "Send mail as", which Google switches off for external SMTP in January 2027) with a self-hosted inbox in `iglo.email`. The reader to design for is someone leaving Gmail who handles all their business mail here every day.
@@ -11,7 +28,7 @@ Replace external business mailbox providers (Zoho Mail, Gmail "Send mail as", wh
 ### Phase 1 (this document)
 - **SES inbound:** mail arrives through an SES receipt rule that writes the raw message to S3 and publishes an SNS notice. S3 holds the message until it is durably stored here, and longer if the instance keeps delivered originals ([D211](09-decisions.md#d211-temporary-retention-of-delivered-originals-in-s3-owner-2026-12-22)).
 - **Per-project mailboxes and aliases, 1:1 sending:** compose, reply, reply-all, forward, drafts, attachments, `From` picker, through the instance's SES configuration.
-- **Embedded React app at `/_/inbox/` on the instance host:** adapted from `cloudflare/agentic-inbox` (Apache-2.0).
+- **Embedded React app at `/_/inbox` on the instance host:** adapted from `cloudflare/agentic-inbox` (Apache-2.0).
 - **Central overview and Web Push** for every project from one installed app, with no third-party relay.
 - **One-off IMAP importer** through API, MCP and CLI.
 
@@ -295,6 +312,20 @@ A separate identity digest covers the normalized id, Date, From, Subject and eac
 
 ## 7. HTTP API
 
+### Shared HTTP contract
+
+The project host serves `/api/inbox` under project credentials and permissions. On the instance host the administrator session and CSRF protect both `/api/instance/inbox/projects/:slug` (same project restriction) and `/api/instance/inbox` (owner). Only the owner mount changes or deletes shared mailboxes. The owner can use `GET /api/instance/domain-mappings` before activation with `staged: true`. Only an activated generation accepts `PUT` with the numeric registry revision and a batch of `{domain, project_id}` changes. Use null to unmap. Holds and active handoff prevent publication.
+
+Read `GET /scope` for the opaque access revision and mailbox counts, `GET /unread` for recent unread threads and `GET /messages/:uuid` for one visible message. Project mailbox data omits signatures and hides foreign identities. A hidden primary has blank address and display name. Thread lists, details and mutations accept `domain`, `address` and `owner_only=1` alongside folder, mailbox and search. The older `identity` filter requires a mailbox and excludes domain and address. A project cannot widen its scope with a filter. Thread summaries expose `projects`, `has_owner_only` and `draft_count`. Messages expose a nullable project and verified served addresses.
+
+Pass `revision` from the same scope as a query parameter on each mutation. Successful calls return `X-Inbox-Revision`. Access changes require refreshing the view. Ordinary reads accept the revision guard too, except import job reads which take no query. For thread actions repeat the filters and include the page or detail `version` in the query, or supply explicit `messages` UUIDs alongside `uuids` in JSON. Missing targets reject the batch. Draft revision in JSON remains a separate number. Attachment writes also need `draft_revision` in the query. A stale guard returns 409.
+
+The selected From and any reply or forward source constrain visibility. An unmapped sender requires owner access, an exact registered identity listed in `inbox.owner_senders`, address validation and confirmed SES capacity. A mapped identity uses its own project's policy. A missing sender may remain on an owner draft. Never resend automatically.
+
+Project imports require independent proof for the IMAP account and each item, or the exact selected EML. The production composition supplies no proof provider. Project submissions therefore fail with 403 even with a current revision. Owner imports stay owner-only without proof. The project CLI uses the access revision from mailbox lookup or job history and cannot switch to owner scope. Shared MCP omits IMAP start and status. Legacy MCP retains both. Neither mode exposes correspondence or domain management through MCP.
+
+### Legacy HTTP contract
+
 One set of handlers (`src/inbox/api.ts`), mounted twice:
 
 | Mount | For | Authentication |
@@ -310,7 +341,7 @@ The instance hands the request to that project's handler; the handler only ever 
 | Method and path | Does |
 |---|---|
 | `GET/POST /mailboxes`, `PUT/DELETE /mailboxes/:uuid` | mailboxes with aliases, signature, catch-all. A mailbox with mail is deleted only with `?delete_mail=true` |
-| `GET /threads?mailbox=&view=inbox\|sent\|drafts\|starred\|archive\|spam\|trash&q=&before=&limit=` | thread list; `q` searches every folder but spam and trash unless `view` names one, with `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `before:`, `after:` |
+| `GET /threads?mailbox=&identity=&view=inbox\|sent\|drafts\|starred\|archive\|spam\|trash&q=&before=&limit=` | thread list; `q` searches every folder but spam and trash unless `view` names one, with `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `before:`, `after:` |
 | `GET /threads/:uuid` | the thread and its messages, without bodies' HTML |
 | `PATCH /threads` | `{ uuids, read?, seen?, starred?, folder? }`, up to 200 threads in one transaction. `seen` is for an automatic `read: true`: `[{ uuid, status, refused }]`, the messages the page showed, with the number of refused recipients. Only those that are still so are marked read; what came or changed since stays unread |
 | `DELETE /threads` | `{ uuids }`: forever, only from trash or spam |
@@ -322,11 +353,13 @@ The instance hands the request to that project's handler; the handler only ever 
 | `POST /drafts/:uuid/send` | `{ revision, attachments }`: the revision and the attachment uuids on the writer's screen. `409`, and nothing sent, when either differs. `404` when it was deleted. Once the draft is no longer a draft, a repeated call answers the message's state, whatever the body says. `Message.sent_revision` is the revision that was submitted, null for drafts and received mail |
 | `POST /messages/:uuid/resend` | section 6 |
 | `GET /contacts?q=` | addresses from the mailbox's own mail, most recent first |
+| `POST /import/eml` | [one selected original](../operations.md#import-one-eml-file), with `inbox:manage` |
 | `POST /import/imap`, `GET /import/jobs`, `GET /import/jobs/:uuid`, `DELETE /import/jobs/:uuid` | section 10 |
 
 What the app relies on, beyond the table (the comments in `types.ts` are the full contract):
 
 - A repeated `POST /drafts` for a draft that was submitted is `404`, and so is one that replies to or forwards a message that is gone. The app asks which: a reply goes on as a new message and says so, and a forward isn't saved, since its files can't be copied.
+- With a mailbox UUID, `identity` selects an exact address or an exact domain prefixed with `@`. It matches the stored `delivered_to` on inbound mail (including blind copies, with unregistered plus tags already stripped) and From on outbound mail. Imports use the identity recorded at import, which may be the primary when the envelope was unavailable. Unicode and ASCII spellings of the same domain match without rewriting imported From addresses. Plus tags in a stored sender remain part of the address. Sent matches only outbound messages. Drafts match their own From. Other lists ignore drafts for identity matching. The filter and search both apply to the conversation before pagination, so different messages may satisfy them. Each conversation appears once, except for the existing per-draft rows in Drafts.
 - A draft's `Message.uuid` in its thread is the draft's own `uuid`.
 - The server keeps one `<div data-quote="">` at the end of a draft, and bounded `colspan` and `rowspan` on table cells, also in what "Send again" copies. `GET /messages/:uuid/quote` strips `data-quote` and `data-signature` from the original, so nothing in it passes for either.
 - Adding or removing an attachment leaves `revision` alone. That is why sending and deleting name the attachments too.
@@ -345,18 +378,19 @@ Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance
 
 **Attachment ids.** The app chooses an attachment's id (a lowercase UUID, else 400) before it uploads, as it does for a draft, so after a lost answer it can simply ask again. `PUT` with an id the draft already has answers that attachment without reading the body, whatever file it carries; of two uploads running together the first to finish is kept and the other answers the same. `DELETE` ends the id for that draft, also when no file has arrived yet, and answers 204 each time: an upload still running or arriving later is 409, and its file is dropped. An id that another draft or message uses is 409 too, so 409 always means that this id will not work on this draft. An upload that was stopped or refused leaves nothing, and its id can be used again. 404 means there is no editable draft. An upload belongs to the draft it began on: when that one is deleted meanwhile it is 404 and its file is dropped, also when a new draft has the same id by then. That comes before anything about the attachment's id. Forward and "Send again" treat the message they copy the same way, from the moment the request has been read, and a stored file that is missing or damaged is 400 only while its message is there; saving, sending and deleting a draft are covered by its `revision`, which no two drafts share.
 
-**The off switch.** While `inbox.enabled` is off, every inbox route answers `404 unknown endpoint` on both mounts, on every host and before any login: the project's `/api/inbox`, `/api/instance/inbox/*`, `/api/instance/push/*`, `/_/inbox/` and the receiving webhook. Only `POST /api/instance/inbox/check` works, because it is how the inbox is set up. The instance asks `src/inbox/switch.ts` before it routes, by path, so a new route under those paths is covered without a check of its own. A request that waits (for its body, for files, for the renderer) asks again before it acts. A send asks just before it claims the draft, and again when its SMTP connection is ready: before the claim the draft stays a draft, after it the message is `failed` with a reason that says so. A message already handed to SMTP finishes and records its result. Mail, drafts and mailboxes stay stored and are back when the inbox is on again. A request that had passed its last check when the inbox went off (a push subscription, a forward, "Send again", an upload) may still finish saving just after; nothing is sent by it, and nothing can be read while the inbox is off.
+**The off switch.** While `inbox.enabled` is off, every inbox route answers `404 unknown endpoint` on both mounts, on every host and before any login: the project's `/api/inbox`, `/api/instance/inbox/*`, `/api/instance/push/*`, `/_/inbox` and the receiving webhook. Only `POST /api/instance/inbox/check` works, because it is how the inbox is set up. The instance asks `src/inbox/switch.ts` before it routes, by path, so a new route under those paths is covered without a check of its own. A request that waits (for its body, for files, for the renderer) asks again before it acts. A send asks just before it claims the draft, and again when its SMTP connection is ready: before the claim the draft stays a draft, after it the message is `failed` with a reason that says so. A message already handed to SMTP finishes and records its result. Mail, drafts and mailboxes stay stored and are back when the inbox is on again. A request that had passed its last check when the inbox went off (a push subscription, a forward, "Send again", an upload) may still finish saving just after; nothing is sent by it, and nothing can be read while the inbox is off.
 
 ## 8. One installed app, one push subscription
 
 Service workers, push subscriptions, cookies and installed apps all belong to one origin, and an iPhone opens other origins in a separate browser sheet without the app's cookies. So **the app lives on one origin: the instance host.** The owner installs it once, signs in once with the instance account, and every notification opens inside it.
 
-- `/_/inbox/` lists every project. URLs are `/_/inbox/<slug>/<view>` and `/_/inbox/<slug>/t/<thread-uuid>`; "All inboxes" is the start page.
-- The instance host can also be the primary project's host. There `/_/inbox/` is the instance's. No project-authored code runs on that origin (D200).
-- On a project's own host `/_/inbox` and every path under it redirect to `/_/inbox/<slug>/` on the instance host. Data stays separate per project; only the app is shared. Project users without the instance account have the API in Phase 1, not the app.
-- **Manifest** `/_/inbox/manifest.webmanifest`: `id` and `start_url` `/_/inbox/`, `scope` `/_/`, `display: standalone`, PNG icons 192, 512 and maskable, `apple-touch-icon`. The scope is `/_/` so that the sign-in page, outside `/_/inbox/`, stays in the app and shares its cookies.
-- **Service worker** `/_/inbox/sw.js`, scope `/_/inbox/`, `Cache-Control: no-cache`: `push`, `notificationclick` and `pushsubscriptionchange`. It caches no mail.
-- The manifest, `sw.js`, icons and bundles are served without a session, because browsers fetch them without cookies and a redirect breaks worker updates. Without a session, every other `/_/inbox/` page redirects to the instance sign-in, which returns to the thread the notification named.
+- `/_/inbox` lists every project. URLs are `/_/inbox/<slug>/<view>` and `/_/inbox/<slug>/t/<thread-uuid>`; "All inboxes" is the start page.
+- The instance host can also be the primary project's host. There `/_/inbox` is the instance's. No project-authored code runs on that origin (D200).
+- On a project's own host `/_/inbox` redirects to `/_/inbox/<slug>` on the instance host. A link into the same project keeps its path and query there. Data stays separate per project; only the app is shared. Project users without the instance account have the API in Phase 1, not the app.
+- **Manifest** `/_/inbox/manifest.webmanifest`: `id` stays `/_/inbox/` for existing installs, `start_url` is `/_/inbox`, `scope` `/_/`, `display: standalone`, PNG icons 192, 512 and maskable, `apple-touch-icon`. The scope is `/_/` so that the sign-in page, outside `/_/inbox`, stays in the app and shares its cookies.
+- **Service worker** `/_/inbox/sw.js`, scope `/_/inbox`, `Cache-Control: no-cache`: `push`, `notificationclick` and `pushsubscriptionchange`. Navigation goes to the network. The worker stores no private app or mail and offers a script-free retry page offline. A previous `/_/inbox/` registration remains while it owns a push subscription.
+- The server checks the instance session before serving the page, scripts and styles. All carry `Cache-Control: no-store`. Without a session the page redirects to sign-in with its return path and query, and a bundle request receives `401`. The manifest, `sw.js` and icons stay public for installation and worker updates (D215).
+- Back, Forward and another tab signing out prompt a fresh summary request. An API `401` removes the mail screen. The server's page check decides whether to return to sign-in. When the device cannot store a draft or a mailbox has unsaved edits, a separate window handles sign-in and the first window waits for a successful summary request before showing mail again. Mailbox edits live only in that window until the operator saves or cancels them. A suspended document reloads through the server on restoration.
 
 **Overview:** `GET /api/instance/inbox/summary` gives the unread total, the count per project, the newest unread threads across projects, late messages (`waiting`: not delivered 10 minutes after they arrived, or after a failed attempt), `unrouted` messages and a separate `kept` count of delivered originals. The instance admin’s Projects page shows the kept count. The app counts only waiting and unrouted messages as undelivered.
 
@@ -424,6 +458,8 @@ Email HTML is hostile. Independent layers, any one of which holds alone against 
 
 ## 10. One-off IMAP importer
 
+The project import instructions in this section apply before activation. After activation see the [shared HTTP contract](#shared-http-contract).
+
 - `POST /api/inbox/import/imap` (`inbox:manage`), MCP tools `inbox_import_imap` and `inbox_import_status`, and `iglo.email inbox import-imap --url <project url> --mailbox <address> --host <host> --user <user>` with the password from `IMAP_PASSWORD` or a prompt, never an argument. One process owns the data directory, so the CLI is a client of the running server: `--url` is the project's root URL and `IGLO_API_TOKEN` an API user's `name:token` with `inbox:manage`. `--project` is not needed, since the host names it.
 - `imapflow` over TLS on 993, certificate checked, private addresses refused as for webhooks (`webhooks.block_private_addresses`). The password lives in memory for the job; imapflow's logger is off; errors are mapped to fixed texts, so no server reply or credential reaches a log, a row or an API answer.
 - **Folders** follow special use. Import inbox and sent first, then ordinary folders and All Mail. Skip trash and junk folders themselves. Their subfolders follow their own roles. The only optional value is `drafts`, selected with `--include drafts` or `include: ["drafts"]`.
@@ -462,6 +498,12 @@ All previously recorded source digests match byte-for-byte, including known tran
 
 Both mounts see current in-memory counts. Progress is checkpointed about once a second and at folder boundaries. The final update writes all counters with the terminal state. If that write fails, the project retains the result without credentials and retries before the next job operation. A clean stop loses nothing. After a kill, the next run downloads again what came in after the last checkpoint, not just the interrupted message: up to 26 messages in the review's runs, with the interrupted job's `imported` count up to six short. The delivery checks recognize them, so no mail is lost or doubled. Failures count toward progress and the first 100 retain the folder, UID and a fixed reason. A folder that could not be read has an `error` and the job ends as failed even if other folders finish. The CLI prints both kinds of failure. A malformed message the shared parser can preserve still has its original source. See [measurements](../perf/B192-inbox.md).
 
+### Selected files
+
+The two mounts also accept a single raw message over HTTP. The caller selects the file and mailbox. No job, source account or checkpoint is needed. The first bytes reserve one of the same two download slots until delivery finishes. A file upload gets 429 if both are busy or the project already has an import in progress. An IMAP start during a file upload also gets 429. The shared body reader applies the 40 MiB limit to declared and streamed lengths.
+
+The handler checks access after reading the body and again before committing. It passes only the selected mailbox, direction, folder, flags and optional receipt time to the same imported delivery used by IMAP. This keeps live mail first in the parser, stores the original and attachments with ordinary backup coverage, and preserves mailbox-local replay and permanent deletion checks across both sources. A deleted match returns 409. No upload supplies an envelope recipient, sender identity or authentication verdict.
+
 ## 11. The app (`web/inbox/`)
 
 - **Base:** `cloudflare/agentic-inbox` at `48039bb` (Apache-2.0): React 19, Tailwind 4, `@cloudflare/kumo`, Phosphor icons, TipTap, Zustand, TanStack Query, React Router in library mode, DOMPurify. The AI agent and MCP panels, server rendering and Workers code are not taken. Push and mobile patterns come from `hieunc229/mailflare` (AGPL-3.0). Adapted files keep their notices and say they were changed; both licenses are bundled.
@@ -471,7 +513,8 @@ Both mounts see current in-memory counts. Progress is checkpointed about once a 
 
 ### As built (B192f)
 
-- **Addresses:** `/_/inbox/` is every project's mail, `/_/inbox/<slug>/<view>` one project's, `/_/inbox/<slug>/t/<uuid>` a conversation, `/_/inbox/_/settings/<page>` the settings. `?compose=<slug>/<uuid>` opens a draft over any list or conversation, so reload, back and links work everywhere. Compose in Settings opens over "All inboxes", and closing it leads back to Settings. "All inboxes" merges one cursor per project in the browser; a project that fails to load is named and the others still show.
+- **Addresses:** `/_/inbox` is every project's mail, `/_/inbox/<slug>/<view>` one project's, `/_/inbox/<slug>/t/<uuid>` a conversation, `/_/inbox/_/settings/<page>` the settings. `?compose=<slug>/<uuid>` opens a draft over any list or conversation, so reload, back and links work everywhere. Compose in Settings opens over "All inboxes", and closing it leads back to Settings. "All inboxes" merges one cursor per project in the browser; a project that fails to load is named and the others still show.
+- **Mailboxes** shows every mailbox of the selected project, even its only one. The pencil opens that mailbox's editor. Expand the domain and address count to see the primary, aliases and any catch-all domain. Choosing a domain or address retains the folder and search. Folder changes keep the identity. The mailbox link returns to its whole inbox. If Back or a saved link names a missing mailbox, a successful, current mailbox list for that project clears both filters while preserving the folder and search. A pending or failed lookup leaves the link intact. Unread totals stay with the mailbox, project and All inboxes.
 - **Drafts** go to the server shortly after every change. These rules decide everything else (`state/draft.ts`, `state/draft-copies.ts`):
   - **Nothing is deleted unasked.** The app deletes a file or a draft only when the writer clicked exactly that. The server's list of files is the truth: it is shown whenever a save or a read brings it, and never made to match the screen. Saving again, recovering a draft and answering a question delete nothing.
   - **Two deletions happen without a click**, and the server checks them: closing a forward this window made and nobody used (no typing, no file added or removed), and removing the source after a draft moved to another project. Like "Delete draft" they name the revision and the files. A move creates the new draft first and asks for the deletion once. On a `409` the draft stays: a move says that there are two drafts now, and "Delete draft" shows what changed and asks again.
@@ -486,6 +529,7 @@ Both mounts see current in-memory counts. Progress is checkpointed about once a 
   - **A save the server refuses** (`422`: the text could not be cleaned) stays on the device and the composer says so. A busy server (`429`) is asked again, for signatures too. A `404` on a deletion means deleted elsewhere or sent, and is never reported as "deleted"; when the draft's first `POST` got no answer, it means the server doesn't have it.
   - **Whether the browser can keep text is decided once**, at the start, and for good at the first write that fails (`lib/storage.ts`). From then on nothing is written to it: the app says so once, everything else works, and what isn't on the server lives as long as the window. Leaving the page asks first while there is such text or an upload, also of a composer already closed.
 - **The quoted original never goes through the editor.** It is one block at the end of the draft's HTML, `<div data-quote="">`, with the attribution or the forward header and the server's quote. The composer shows it below the text as it will be sent, tables included, and appends it unchanged to whatever the writer types. "Remove quoted text" is the only thing that takes it out, and can be taken back until the composer closes. Being part of the draft's HTML, it is in every save, copy on the device, comparison and recovery; the conflict question names a quote that differs. Pictures in it are left out, and it says so. Only a last top-level block with the mark counts; anything else is ordinary text. The editor itself has no tables: a table pasted into the writer's text becomes a line per row, with " | " between cells.
+- **Reply, Reply all and Forward** stay below the scrolling conversation so a message loading or changing height can't move them during a click. On a wide screen the editor opens inline after the messages and the buttons return when it closes.
 - **Answering twice:** Reply or Reply all on a message with a reply already begun, on the server or only on this device, opens that one and says so.
 - **Sending** waits for uploads and removals under way and stops when one failed. Every file on the screen when Send was pressed has to be attached, unless the writer removed it: a new or a missing one is named, and the writer sends again. "Send without this file" locks the text from the click too. The request names the revision and those files, so a change from another window is never sent unseen. A send that didn't happen brings its reason into view and moves the focus there. The text is locked meanwhile. The header, the notice and the toasts go by one state: sent, not sent (the server refused it, still has the draft, or was never asked) or "We don't know yet if this was sent".
 - **A lost answer to Send** (no connection or a `5xx`) is looked up at once, then every 10 seconds, when the connection returns and on "Check now". The app saves the same text again with the revision it sent. If that works, the message wasn't sent, and the new revision makes the server refuse the lost request should it still arrive. A `404` means it is no draft any more, and the app asks what became of it, as below. The text stays locked until this is known; closing the composer says that it isn't.
@@ -506,7 +550,7 @@ Both mounts see current in-memory counts. Progress is checkpointed about once a 
 - **Oldest browser:** iOS 16.4, the first with web push. `web/inbox/tsconfig.json` types the app's own code against ES2023, and `test/inbox/safari.test.ts` looks through the built scripts, dependencies included, for calls that Safari 16.4 lacks, by MDN's compatibility data. The build replaces `light-dark()`, which Safari has since 17.5.
 - **Cost of the build** (12 threads, three runs each): assets 0.16-0.23 s before, 0.96-1.39 s after; `bun run build` 6.5-9.0 s before, 8.0-9.2 s after; executable 96.9 MB before, 98.9 MB after. Gzip: start 288 KB of script and 27 KB of styles, editor 156 KB and composer 13 KB on first use, Settings 19 KB, service worker 2 KB.
 - **Long lists:** 468 rows scroll at a median of 25 ms and a 95th percentile of 86 ms a frame with the CPU slowed four times, older pages loading meanwhile; a 60-message thread at 17 ms and 25 ms. Rows carry their quick actions only while pointed at or focused.
-- **Tests:** `test/inbox/mock-server.ts` is the API in memory with the real policies of section 9; `test/e2e/specs/inbox-*.e2e.js` drive the app against it. `bun test/inbox/mock-server.ts 8080` starts it for a look at `http://localhost:8080/_/inbox/`.
+- **Tests:** `test/inbox/mock-server.ts` is the API in memory with the real policies of section 9; `test/e2e/specs/inbox-*.e2e.js` drive the app against it. `bun test/inbox/mock-server.ts 8080` starts it for a look at `http://localhost:8080/_/inbox`.
 - **Known limits:** shortcuts do not work while the focus is inside a message's frame; a first `POST` or a move whose answer is lost can leave an unused second draft; the files a deleted draft had are named only on the device that recovered it; a subscription the push service ended before the app reported its replacement shows as off until turned on again; Drafts has no bulk selection.
 
 ## 12. Security invariants
@@ -523,7 +567,7 @@ Both mounts see current in-memory counts. Progress is checkpointed about once a 
 
 ## 13. Tasks
 
-One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a also lands the shared seams**, so the parallel tasks fill in their own files instead of all editing `compose.ts` and `instance.ts`: the `inbox` member of `Project` with start, stop and recovery hooks; the dispatch points for `/_/inbox/`, push, intake and the inbox mount; the permissions; the `inbox.*` keys; the CLI entry; and `enqueuePush(db, …)`, which writes `push_outbox` inside the caller's transaction (b and c call it, e sends the rows); and `addressesChanged`, which c calls when a mailbox or alias is added, to make `unrouted` rows due and wake intake. MCP tools are generated from the OpenAPI document, so c excludes the inbox operations there (Phase 2) and d leaves its two in.
+One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a also lands the shared seams**, so the parallel tasks fill in their own files instead of all editing `compose.ts` and `instance.ts`: the `inbox` member of `Project` with start, stop and recovery hooks; the dispatch points for `/_/inbox`, push, intake and the inbox mount; the permissions; the `inbox.*` keys; the CLI entry; and `enqueuePush(db, …)`, which writes `push_outbox` inside the caller's transaction (b and c call it, e sends the rows); and `addressesChanged`, which c calls when a mailbox or alias is added, to make `unrouted` rows due and wake intake. MCP tools are generated from the OpenAPI document, so c excludes the inbox operations there (Phase 2) and d leaves its two in.
 
 | Task | Scope | Owns |
 |---|---|---|
@@ -532,7 +576,7 @@ One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a 
 | **B192c** | HTTP API on both mounts, permissions, `render.ts`, 1:1 sending, SMTP reply in `Outcome`, bounce claims, OpenAPI | `src/inbox/{api,send,render}.ts`, `src/messaging/{email,dispatcher}.ts`, `src/bounces/ses-route.ts` |
 | **B192d** | IMAP importer: API, MCP, CLI | `src/inbox/{imap-import,import-routes}.ts`, the CLI command |
 | **B192e** | VAPID, encryption, push loop and routes, summary and its part of the admin Projects page | `src/push/*`, the `/api/instance/push` and summary routes |
-| **B192f** | The app with its service worker and manifest, its build, `/_/inbox/` serving and redirects, browser checks | `web/inbox/*`, `scripts/assets-build.ts` |
+| **B192f** | The app with its service worker and manifest, its build, `/_/inbox` serving and redirects, browser checks | `web/inbox/*`, `scripts/assets-build.ts` |
 | **B192h** | `inbox/` in backup, verify, restore and the deleted-project archive | `src/backup/*`, `src/projects/deleted.ts` |
 | **B192i** | Keeping delivered originals in S3 for a time, repair from them, ownership checks after a restore ([D211](09-decisions.md#d211-temporary-retention-of-delivered-originals-in-s3-owner-2026-12-22)) | `src/intake/*`, `src/inbox/store.ts` |
 | **B192g** | Setup guide, compiled-binary end-to-end test, final documentation | `docs/operations.md`, `test/inbox/acceptance.test.ts` |
@@ -541,5 +585,90 @@ One PR each. B192a first; then b, c, d, e, f and h in parallel; g last. **B192a 
 
 - **Guide:** [Inbox: receiving mail and 1:1 email](../operations.md#inbox-receiving-mail-and-11-email). It starts with every change in AWS, in DNS, at the old host and here, numbered, each with its way back, so an owner can approve them before anyone starts. It never uses a backup to undo a move, because that would take back every project.
 - **End to end:** `test/inbox/acceptance.test.ts` drives the compiled executable: mail arrives, a device is notified, an answer with a file goes out, the reply joins the conversation, and old mail is imported. S3, SNS, SMTP, IMAP and the push service are local stand-ins, and the test runs in a network namespace that has only loopback (`test/loopback-only.ts`).
-- **Upgrade:** the release gate's `upgrade` step fills three projects with the previous release, then lets the new executable take over the data directory and its backup (`test/release/upgrade-check.ts`).
+- **Upgrade:** the release gate's [upgrade check](../briefs/B100.md#steps) fills three projects with the previous release. Two have mailboxes and one has none. It compares the inbox API answers and downloadable files, then exercises the inbox on the original directory and after releasing a restored backup's hold (`test/release/upgrade-check.ts`, `test/release/upgrade-inbox.ts`).
 - **Not tested:** real AWS, DNS, mail hosts, push services and phones.
+
+## Offline domain preflight
+
+An instance operator with local read access to a complete backup can run
+`iglo.email inbox domain-preflight --backup <whole-backup>`. Keep the backup stationary and private.
+Use a matching project schema and an instance schema (7, 8 or 9) known to the executable.
+Schema 9 requires an empty generation table and no instance mailboxes or messages. A marked
+generation is outside this diagnostic even if legacy tables remain. The command runs before server startup, reads only the
+given directory, and uses no API token, network, migration, or mapping table. It rejects live layouts,
+single-project snapshots, journal companions, WAL headers, released holds, schema differences,
+broken foreign keys and failures of whole-backup verification, including missing media and damaged
+inbox files. Failure exits 1 with a generic error and no partial JSON. The operator supplies a trusted,
+consistent backup. These checks cannot authenticate its origin or prove that separately captured
+databases represent the same instant.
+
+Success exits 0 and prints one JSON object. Treat the report as private. Project slugs identify
+**where rows are stored**. A normalized ASCII domain may appear in several projects. Nothing assigns
+ownership, chooses a default project, grants access or decides that a migration is safe.
+
+- Each project lists current mailbox addresses, aliases and catch-all registrations as counts per
+  domain. It also includes historical domains evidenced by messages. HTTP hosts and the primary
+  project have no role. Only exact host names qualify. Rule prefixes such as `*.` fail the check.
+- A native outbound row has the generated dedupe key `sent:<its own UUID>`. Its sender must be a
+  valid local address still registered to that mailbox. Only independent messages with no source
+  kind, source message, identity key or replay qualify. A reply, forward, resend or removed alias
+  cannot establish a domain from its From alone. Legacy intake copies require a project slug.
+- Project `intake` joins retained copies by project, mailbox UUID, message UUID and source digest.
+  `tombstonedCopies` have a mailbox deletion marker for that digest. `missingCopies` lack a surviving
+  mailbox or message. `sourceMismatches` have no corresponding replay. `linkedCopies` have a replay,
+  with `distinctOriginals` counting distinct byte digests across those links. `duplicateCopies` are
+  links to a later, different original deduplicated into the same message. Their domains never
+  transfer to the stored original. The first mailbox replay identifies the stored bytes. Backup
+  verification separately checks the compressed file. Top-level `unmatchedCopies` counts references
+  to projects absent from this backup.
+- Among linked copies, `signedRecipients` counts distinct served addresses per copy also present
+  in the SNS envelope, including separate aliases and tagged recipients. `signedReceipts` counts
+  distinct notices with such a match. `upgradedCopies` had a sweep before SNS. `sweepCopies` still
+  have only sweep evidence. Only byte-exact links contribute to a domain's `signedMatches`, once
+  per message per distinct matched domain, including ambiguous matches and late SNS notices.
+  This measure overlaps unresolved mail. A received message counts toward a domain's message
+  totals only with one matched domain, all served addresses matched, no sweep history and no
+  failed copy repair on those exact links. The receipt must be delivered or kept, with known
+  arrival, no discard, no remaining recipients or review and no pending scan. Every signed envelope
+  recipient must appear among the served addresses across all copies, even when the remaining list
+  is empty. No RFC Message-ID join, visible recipients, inbound
+  sender, body, mailbox fallback or `delivered_to` supplies evidence.
+- `unresolved.reasons` partitions unresolved messages in priority order. `importedSent` covers
+  outbound imports. `unverifiedOutbound` covers other outbound rows without verified evidence. `noRetainedCopy` includes inbound imports and expired or cleared intake.
+  The store has no durable inbound import marker. `sourceMismatch` means no byte-exact link.
+  `multipleSignedDomains` preserves ambiguity even
+  within one mailbox. `snsAfterSweep` means the notice replaced a sweep envelope. `sweep` includes
+  sweep-only delivery. `unmatchedCopy` covers missing or unmatched served addresses and failed
+  repairs. `incompleteReceipt` covers unfinished, discarded or uncertain routing.
+  Project `imports` counts retained jobs and sums their reported imports, independent of surviving mail.
+- Status, unread and attachment counts and attachment bytes follow each message. Thread counts,
+  folders and stars count distinct conversations containing those messages in each bucket. A thread
+  can occur in several buckets. `crossDomainThreads` counts conversations with at least two distinct
+  compose or signed match domains, including a single multi-domain delivery. Unresolved mail can hide
+  further overlap. The report inventories surviving rows only. It cannot reconstruct erased routing,
+  deleted originals, historical ownership or receipt-time permissions.
+
+### Offline generation boundary
+
+`src/backup/generation.ts` takes a stopped legacy directory, a separate sealed
+whole backup and a JSON plan. The dry run reads immutable snapshots. It
+binds approval to the plan, source and backup fingerprints. A read-only
+backup can leave a zero-length WAL and its shared-memory index. Only validated private pairs beside generation databases are excluded
+from the fingerprint. Pending WAL frames and rollback journals block migration.
+The existing instance lock excludes writers. A second lock in the sibling
+`.inbox-migration` directory stays fixed across the exchange.
+
+Preparation rehearses the backup, applies the explicit complete mapping
+plan to a private copy, copies and verifies mail, cleans the staged projects
+and returns a digest for separate approval. Any primary retirement needs its
+own matching archive and external review. The runner checks the new whole
+backup and calls the required smoke adapter on an isolated held copy.
+A synchronized publication record precedes Linux `RENAME_EXCHANGE`.
+The `.inbox-generation` sibling then contains the original. Startup under
+the shared writer lock finishes interrupted exchanges using both digests
+and records opening before permitting writes. Rollback requires the matching
+previous binary and stops being available on opening. The operator must
+start that binary after rollback. Hold release remains a separate stopped
+operation. The [operator CLI](../inbox-migration.md) requires separate preparation
+and publication approvals. No migration runs automatically.
+See [storage measurements](../perf/inbox-generation.md).

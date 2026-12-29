@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { createRealClock } from "@/clock";
@@ -46,6 +47,7 @@ export async function fixture(withOther = false) {
     IGLO_EMAIL_API_TOKEN: token,
     NODE_EXTRA_CA_CERTS: join(directory, "cert.pem"),
   };
+  registerLegacyPrimary(data);
   const first = await startInstance(executable, data, admin, env);
   if (withOther) {
     const operator = (await instanceLogin(first.port, host, admin)).session!;
@@ -105,9 +107,24 @@ export async function fixture(withOther = false) {
     ).toBe(200);
   }
   return {
-    api: (path: string, body: unknown, authorization = "Basic " + btoa("importer:" + token)) =>
+    eml: (body: Uint8Array<ArrayBuffer>) =>
+      request(
+        live.port,
+        host,
+        base + `eml?mailbox=${mailbox}&direction=inbound&folder=inbox&read=false&starred=false`,
+        {
+          method: "POST",
+          headers: {
+            cookie: session.cookie,
+            "x-csrf-token": session.csrf,
+            "content-type": "message/rfc822",
+          },
+          body,
+        },
+      ),
+    api: (path: string, body?: unknown, authorization = "Basic " + btoa("importer:" + token)) =>
       request(live.port, host, path, {
-        method: "POST",
+        method: body === undefined ? "GET" : "POST",
         headers: { authorization, "content-type": "application/json" },
         body: JSON.stringify(body),
       }),

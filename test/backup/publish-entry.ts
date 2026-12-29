@@ -35,6 +35,7 @@ const actions: Record<string, () => void> = {
     const db = new Database(join(dirname(dirname(path!)), "instance.db"));
     try {
       db.run("PRAGMA busy_timeout = 5000");
+      db.run("PRAGMA foreign_keys = ON");
       db.transaction(() => {
         db.query("DELETE FROM hostnames WHERE project = ?").run(basename(path!));
         db.query("DELETE FROM projects WHERE slug = ?").run(basename(path!));
@@ -51,6 +52,7 @@ const actions: Record<string, () => void> = {
     const db = new Database(instanceDatabase());
     try {
       db.run("PRAGMA busy_timeout = 5000");
+      db.run("PRAGMA foreign_keys = ON");
       db.transaction(() => {
         const row = asBody<{ name: string; created_at: string; is_primary: number }>(
           db.query("SELECT name, created_at, is_primary FROM projects WHERE slug = ?").get(slug),
@@ -87,6 +89,7 @@ const actions: Record<string, () => void> = {
     const db = new Database(instanceDatabase());
     try {
       db.run("PRAGMA busy_timeout = 5000");
+      db.run("PRAGMA foreign_keys = ON");
       db.transaction(() => {
         db.query("DELETE FROM hostnames WHERE project = ?").run(slug);
         db.query("DELETE FROM projects WHERE slug = ?").run(slug);

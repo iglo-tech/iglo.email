@@ -1,3 +1,4 @@
+import { DomainSettings } from "@/web/inbox/routes/Domains";
 import { cn } from "@cloudflare/kumo";
 import { ListIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
@@ -14,6 +15,7 @@ import { useUI } from "@/web/inbox/state/ui";
 
 const sections: ReadonlyArray<{ id: string; label: string; content: () => ReactNode }> = [
   { id: "mailboxes", label: "Mailboxes", content: MailboxSettings },
+  { id: "domains", label: "Domains", content: DomainSettings },
   { id: "notifications", label: "Notifications", content: NotificationSettings },
   { id: "import", label: "Import mail", content: ImportSettings },
   { id: "unrouted", label: "Undelivered mail", content: UnroutedSettings },

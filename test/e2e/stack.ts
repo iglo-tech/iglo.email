@@ -1,5 +1,5 @@
 // What the adapted specs and the agent-browser check run against: dist/iglo.email on a generated
-// data directory, the loopback SMTP sink, and a second instance that never gets an administrator.
+// data directory, the loopback SMTP sink, and a second instance that never gets an administrator. Both use a registered legacy primary.
 import { resolve } from "node:path";
 import { childrenOf } from "@/test/progress";
 import { withProduction } from "@/test/contract/owned";
@@ -69,7 +69,7 @@ export async function withStack(run: (stack: Stack) => Promise<number>): Promise
 }
 
 /**
- * `count` independent stacks, each with its own server, data directory, SMTP sink and fresh-install
+ * `count` independent stacks, each with its own server, data directory, SMTP sink and administrator-less
  * instance. Specs change settings that every user of a server shares (SMTP, captcha, tracking,
  * trusted URLs), so parallel runs never share a server; they share nothing but the executable.
  */

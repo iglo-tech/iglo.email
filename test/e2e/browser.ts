@@ -86,12 +86,11 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
       "markup injected from campaign name",
       value('document.querySelectorAll("[data-testid=campaign-row] b").length'),
     );
-    see(
-      "system card",
-      value(
-        String.raw`document.querySelector("[data-testid=system]").innerText.replace(/\s+/g, " ")`,
-      ),
+    check(
+      value('document.querySelector("[data-testid=stat-campaigns]")?.innerText === "1"'),
+      "campaign count",
     );
+    check(value('!document.querySelector("[data-testid=system]")'), "no system card");
     shot("dashboard");
     check(made > 0, "user created");
     logout();
@@ -191,6 +190,7 @@ process.exitCode = await withStack(async ({ origin, blankOrigin, mailbox }) => {
     );
     shot("instance-projects");
     browser("click", "[data-testid=project-edit][data-slug=browser]");
+    browser("wait", "[data-testid=project-edit-dialog][open]");
     browser("fill", "[data-testid=project-edit-extra]", "");
     see(
       "removing an extra hostname warns",

@@ -8,10 +8,10 @@ throwaway user and mount namespace, so `/etc`, `/var/lib` and `/var/backups` the
 copies.
 
 One server is an **instance**: one process, one data directory, one SMTP (Amazon SES)
-configuration, one admin account and one send queue. It serves one or more **projects**, each an
+configuration, one admin account and one send queue. It serves zero or more **projects**, each an
 audience with its own database, users, API tokens and hostname ([14-projects](design/14-projects.md),
-D142). A fresh install is an instance with one project, the primary project `main`, on the root
-URL's host, and behaves as a single install did. Where this guide says "the server", it means the
+D142). A fresh instance has no projects. Sign in at `/_/admin/instance/login` and create the first
+project on the Projects page. Where this guide says "the server", it means the
 instance; [Projects](#projects) covers adding more.
 
 ## Install
@@ -73,7 +73,20 @@ or re-role the copy (`403`), and no other project user may take its name (`409`)
 sessions are the `instance_session` and `instance_csrf` cookies, beside a project's `session` and
 `csrf` on the instance host.
 
-The same first start can also create an API user for a script or an app, with
+Open `/_` on a project host for its dashboard. Without a primary project, the instance host takes you to Projects. Bookmarks ending in a slash redirect to the same page without it.
+Login keeps the destination and its query. A valid session skips the matching sign-in form.
+For a reverse proxy, forward `/_` and `/_/*` unchanged, preserving the query and cookies.
+Do not cache redirects, private pages or Inbox bundles. The worker, manifest and icons remain
+available for installation and updates. An existing `/_/inbox/` installation continues to work.
+
+Other open tabs check with the server when you sign out or return to a tab. An unfinished admin
+form or mailbox edit stays in its tab behind a sign-in prompt. Use the same account in the new
+tab, then return to the form to resume editing and save. Reloading or closing the original tab
+discards those unsaved changes.
+
+Create API credentials on the Users page of the project that the script or app will use.
+Leave both API variables unset on a fresh install. Startup refuses either variable without a
+primary project. A registered primary project still supports provisioning with
 `IGLO_EMAIL_API_USER` and `IGLO_EMAIL_API_TOKEN`: it is a user of the primary project, created
 while that project has no users, with the Super Admin role, and its token is the value you give.
 Like every API user it works only on its own project's host. Set both or neither. Nothing is printed, so keep the token where you keep your
@@ -102,7 +115,7 @@ UMask=0077
 WantedBy=multi-user.target
 ```
 
-Put the admin and API variables in `/etc/iglo.email/env`, owned by root, mode 0640, group `iglo-email`,
+Put the admin variables in `/etc/iglo.email/env`, owned by root, mode 0640, group `iglo-email`,
 and remove them after the first start. systemd reads this file as root; a shell run as the account
 needs the group. Start the service with the variables in place, then remove them and restart it.
 `enable` makes the unit start at boot; without it the service stays down after a reboot:
@@ -112,7 +125,7 @@ systemctl enable --now iglo.email
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:9000/health
 ```
 
-When it prints `{"data":true}`, the first start has created the administrator and any API user; then
+When it prints `{"data":true}`, the first start with those variables has created the administrator; then
 remove the variables and restart:
 
 ```sh
@@ -131,8 +144,8 @@ container registry on every release: `ghcr.io/iglo-tech/iglo.email:<version>`, a
 a version without `-` once that release has been verified and published. GitHub creates such a package as private on its first push, and its owner
 must once set the visibility to public (package settings) before the documented anonymous
 `docker pull` works. The `ghcr.io/iglo-tech/iglo.email` package was made public for `0.1.0` on
-2026-11-09. It only wraps the release executable of the same version;
-nothing is built inside it. It runs as the non-root user 65532, keeps its data in the volume
+2026-11-09. It wraps the unchanged release executable of the same version.
+It runs as the non-root user 65532, keeps its data in the volume
 `/data`, listens on port 9000 and has no shell. Prerelease versions are not for production.
 
 ```sh
@@ -143,20 +156,34 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ROOT_URL=https://news.example.com \
   -e IGLO_EMAIL_ADMIN_USER=admin \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
-  -e IGLO_EMAIL_API_USER=provisioning \
-  -e IGLO_EMAIL_API_TOKEN='a-48-character-token-of-letters-and-digits-only' \
-  ghcr.io/iglo-tech/iglo.email:2.7.0
+  ghcr.io/iglo-tech/iglo.email:2.9.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
 out of your shell history. The admin variables are read only while the instance has no admin
-account, and the API variables only while the primary project has no users: after the first start,
+account. After the first start,
 recreate the container without them. Put the [reverse proxy](#reverse-proxy-and-tls) in front of the published
 port. The image sets `IGLO_EMAIL_HOST=0.0.0.0` so that the published port reaches the server, so
-publish it only where it should be reachable. The image has no `HEALTHCHECK`, since it has no HTTP
-client: have the orchestrator or the proxy probe `GET /health` (`200` and `{"data":true}`).
-Everything else in this guide applies; the data directory is `/data`, and one container runs per
+publish it only where it should be reachable. The data directory is `/data`, and one container runs per
 volume ([one process per data directory](#one-process-per-data-directory)).
+
+Images after 2.7.0 include HTTP-only curl. Its license and contributor list are in
+`/usr/share/doc/curl/`. Check `docker exec iglo-email curl --version` against
+[curl’s security notices](https://curl.se/docs/security.html) when updating.
+
+Let Docker run the image's built-in `HEALTHCHECK`. It uses curl to send `GET /health` inside
+the container, bypassing proxies. It follows the actual listen host and port, including command-line
+overrides. The default probe runs every 30 seconds with a 5-second timeout, a 30-second start
+period and three attempts. Check Docker’s result or make a separate request on the default port
+with these commands.
+
+```sh
+docker inspect --format '{{.State.Health.Status}}' iglo-email
+docker exec iglo-email curl -fsS --max-time 3 http://127.0.0.1:9000/health
+```
+
+The image supports `--read-only` with a writable `/data` volume. Keep Docker’s default private
+`/dev/shm` mount for the listener address. It holds no credentials and stays out of backups.
 
 Commands that need the data directory run in a second container on the same volume, which is
 only right for those that do not [refuse beside a running server](#one-process-per-data-directory).
@@ -200,6 +227,7 @@ tag.
 | `--host` | `IGLO_EMAIL_HOST` | `127.0.0.1` |
 | `--data-dir` | `IGLO_EMAIL_DATA_DIR` | `./data` |
 | `--root-url` | `IGLO_EMAIL_ROOT_URL` | `http://<host>:<port>` |
+| | `IGLO_EMAIL_OOM_SCORE_ADJ` | inherited |
 | | `IGLO_EMAIL_ADMIN_USER` | none |
 | | `IGLO_EMAIL_ADMIN_PASSWORD` | none |
 | | `IGLO_EMAIL_API_USER` | none |
@@ -210,6 +238,12 @@ set it to the public URL, with its scheme (`https://news.example.com`). Its host
 host. Every other project's root URL is the same URL with that project's hostname in place of the
 host, so scheme, port and path are shared. It is the one setting that needs a restart.
 Everything else is a setting, which applies at once ([Settings](#settings-instance-and-project)).
+
+On Linux, set `IGLO_EMAIL_OOM_SCORE_ADJ` only if you want the kernel to prefer stopping the
+server over other processes under memory pressure. Use decimal digits from `0` to `1000`,
+without a sign. This is a minimum. A higher inherited adjustment stays in effect. The server
+verifies it before opening the data directory on each start and its child processes inherit it.
+An invalid or unavailable adjustment stops startup. Leave it unset to keep the supervisor’s value.
 
 ### Settings: instance and project
 
@@ -306,7 +340,7 @@ every later login with it failed. The original is gone, so enter such a secret a
   iglo-email.lock       the instance lock; holds no data and stays after the server stops
   instance.db           the project registry, with -wal and -shm while it is open
   projects/
-    main/               the primary project; a fresh install has only this one
+    main/               example of an existing primary project
       iglo-email.db     the project's database, with -wal and -shm while it is open
       stage/            IDs of a large subscriber selection while it runs; empty at rest
       uploads/          media files
@@ -385,6 +419,8 @@ command prints its own options with `--help`.
 |---|---|
 | `iglo.email [serve]` | Runs the instance: every registered project, the instance pages and the send queue |
 | `iglo.email backup [--project <slug>] [--output <path>] [--force]` | Snapshots `instance.db` and every project, or one project, beside a running server ([Backups](#backups)) |
+| `iglo.email inbox migrate --help` | [Offline inbox migration](inbox-migration.md) with a stopped whole backup, private approvals, staged verification and rollback before opening. |
+| `iglo.email inbox domain-preflight --backup <whole-backup>` | Prints a private [inbox domain inventory](design/16-inbox.md#offline-domain-preflight) as JSON. Run offline as an authorized operator on a stationary whole backup with the current project schema and supported instance schema 7, 8 or unmarked 9 with empty instance mail. No migration or ownership assignment. |
 | `iglo.email backup --verify <path>` | Checks a backup read-only and prints its versions and holds |
 | `iglo.email backup --release-hold --consent-reconciled [--project <slug>]` | Ends a restored database's hold: `instance.db`'s, or that project's; exits 3 while a database is still held ([Restore](#restore)) |
 | `iglo.email reset-password --user <name>` | Sets a password read from stdin. The admin's name changes the admin account in `instance.db` and its copy in every project, and removes every push device; any other name is a user of the primary project ([Locked out](#locked-out-of-a-restored-install)) |
@@ -400,7 +436,8 @@ admin resets it from that project's Users page, or the user takes the email rese
 One server runs several projects ([14-projects](design/14-projects.md), D142): each has its own
 database, subscribers, lists, campaigns, templates, users and API credentials, and its own hostnames.
 SMTP, the send rate and the SES account are the instance's ([Settings](#settings-instance-and-project)).
-A fresh install has one, the primary project `main`, on the root URL's host.
+The registry starts empty. Creating the first project works exactly like adding another.
+Existing installations keep their registered projects, including any primary project named `main`.
 
 **Adding a project** needs no restart. On the instance host, `/_/admin/instance/projects` (the
 Projects page, after the instance login) lists every project with its hostnames and its queued
@@ -412,6 +449,10 @@ marketing mail, running campaigns and messages sent in the last 24 hours; **New 
 - a **hostname**: lowercase, no port; every new link and Message-ID of the project uses it, and it
   never changes;
 - optional **extra hostnames**, which serve the project too but are never used for new links.
+
+Admin bookmarks on an extra hostname open on the project's main hostname so the sign-in form
+uses the configured origin. Sessions stay on their original hosts. Existing subscriber links
+on the extra hostname continue to work there.
 
 The project is created, migrated and seeded as a fresh install (default templates and settings,
 and the admin's copy), and serves its hostname at once. Its root URL is the instance root URL with
@@ -429,7 +470,8 @@ identity in the instance's SES account ([Sending with Amazon SES](#sending-with-
 one for the whole account ([Amazon SES bounces](#amazon-ses-bounces)).
 
 **What is the instance's and what is a project's.** The instance host (the root URL's) serves the
-instance pages after their own login, `/_/admin/instance/login`:
+instance pages with the instance session. Either administrator sign-in on the shared host starts it.
+A project session alone cannot open these pages.
 
 | Page | Path | What |
 |---|---|---|
@@ -638,6 +680,8 @@ above has the same settings for nginx.
    without a token and fails the step, naming the collection, when anything comes back
    ([D172](design/09-decisions.md#d172-sequences-and-conditions-on-a-source-b150c-lead-2026-11-25)).
 4. **Health probe.** `GET /health` answers `200` with `{"data":true}` and needs no credential.
+   Keep the image’s health check when the platform supports it. Leave any shell-based override
+   off because there is no `/bin/sh`. An external HTTP probe can use the same path.
    Its `X-Iglo-Email-Ses-Events` header tells whether SES events are arriving ([SES events and deliverability](#ses-events-and-deliverability)).
 5. **One container per volume.** Each data directory has one server ([one process per data
    directory](#one-process-per-data-directory)). A rolling deploy that starts the new container
@@ -949,7 +993,7 @@ pages each step follows are listed under [References](#references); they were ch
 4. **Create SMTP credentials and add the server.** In SES, open SMTP settings and choose Create SMTP
    credentials. The SMTP user name and password are not your AWS login, and SES shows the password
    only once, so download the credentials then. Set SMTP servers on the instance Settings page under
-   SMTP, then send a test from there (it goes out from the primary project's default address). The defaults are placeholders. Add a server with host
+   SMTP, choose a sending project and send a test from its default address. The defaults are placeholders. Add a server with host
    `email-smtp.<region>.amazonaws.com`, port 587 with STARTTLS (or 465 with TLS), and those
    credentials. Change the default `app.from_email` (`Newsletter <noreply@example.com>`, the
    placeholder for a new install in `src/settings/defaults.ts`) to an address on the verified
@@ -1429,7 +1473,8 @@ work the same with or without it.
 **What it does.** Amazon SES receives a message, scans it, writes it to a private S3 bucket and
 sends a notice through SNS. iglo.email fetches the message, stores it in the project's data
 directory, notifies your devices and deletes the S3 copy. You read, search, answer and write in one
-app for every project. You can copy old mail in from another provider over IMAP.
+app for every project. You can copy old mail in from another provider over IMAP or
+[import selected original messages](#import-one-eml-file).
 
 **What it does not do.** There is no IMAP or SMTP server for Outlook, Apple Mail or other mail
 apps, no calendar, contacts app or file storage, no rules or labels, and no continuous sync with
@@ -1749,7 +1794,7 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
 2. **Save**, then press **Check connection**. It tests the saved values. No mail is waiting
    yet, so the right answer now is "S3 listed the prefix but found no mail to test read access. If it
    looks empty, check the prefix (for example inbound/)." The other answers are under [Messages and what to do](#messages-and-what-to-do).
-3. Open the app at `https://news.example.com/_/inbox/` and sign in with the instance admin account.
+3. Open the app at `https://news.example.com/_/inbox` and sign in with the instance admin account.
    Under **Settings > Mailboxes**, choose **Add mailbox** beside the project the address belongs to.
    Enter `hello@trial.example.com` under **Address** and press **Add mailbox**.
 
@@ -1764,6 +1809,30 @@ Do this before you subscribe the topic, because a confirmation from an unlisted 
    - When an address goes to another mailbox or project, mail that still waits for it waits for [your decision](#10-every-day), with
      **[one exception](#mail-for-an-address-that-changed-hands)** that you should know before you move one. An address that nobody had before
      usually gets its waiting mail by itself.
+
+#### Owner sending from an unassigned domain
+
+In a verified shared Inbox, sending from an unassigned domain is off by default.
+An instance administrator can enable an exact address in **Instance Settings →
+Inbox → Send from unassigned domains**. Enter one address per line. The equivalent
+instance-session request is `PUT /api/instance/settings/inbox.owner_senders` with
+a JSON array such as `["support@example.org"]`. Send `[]` to revoke all entries.
+Wildcards and display names are refused. Each address must also be a current
+mailbox primary or alias when used. Verify the identity in SES before using it.
+
+Enable address validation and configure the instance SMTP server and SES
+account reader for the same sending account. The server requires an available
+SES quota reading, enabled sending and a clear quota guard. The shared dispatcher
+paces these messages alongside other transactional mail. Recipient rules, hard
+bounce and complaint history, restore holds and the operator session are checked
+again at handoff. A refusal before claim leaves the draft in place. If the
+outcome is unknown, check the provider before explicitly resending.
+
+Only the owner-wide Inbox can use this permission. Mapping a domain makes its
+project's sending policy apply immediately. An entry left on the list can take
+effect again after unmapping, so remove unused entries before changing
+assignments. The setting does not grant access to mail, create a mailbox or
+enable sending through the legacy Inbox.
 
 ### 5. AWS: subscription and receipt rule
 
@@ -2078,7 +2147,7 @@ There is nothing to get from a store.
 
 **iPhone and iPad** (iOS or iPadOS 16.4 or newer):
 
-1. In **Safari**, open `https://news.example.com/_/inbox/` and sign in.
+1. In **Safari**, open `https://news.example.com/_/inbox` and sign in.
 2. Tap Share, then **Add to Home Screen**. Keep "Open as Web App" on if it is shown, and tap Add.
    ([Apple's steps](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/ios))
 3. Open the app **from the Home Screen** and sign in again if it asks. Notifications work only there. In a
@@ -2104,6 +2173,17 @@ service ended the subscription. Mail still arrives. Tap **Turn on**. If the perm
 Notifications page says so: allow it in the settings of the phone or browser first.
 
 ### 10. Every day
+
+Under **Mailboxes**, choose a project to see its mailboxes, even if it has only one. Choose a mailbox
+to see its whole Inbox, or expand the domain and address count beneath it. **Primary** selects only
+the main address. An alias selects that address, and **@domain** selects every address at that exact
+domain in this mailbox. Changing folders or searching keeps the selection. Choose the mailbox again
+to clear the address or domain filter, or the project to see all its mailboxes.
+
+Incoming mail matches the delivery address saved with the message, including blind copies. For IMAP
+imports that address may be the primary if the original recipient was unclear. Sent mail matches
+**From**. A conversation appears once even when several messages match. Drafts appear separately,
+each under its own **From** address.
 
 **Look at the instance Projects page** (`/_/admin/instance/projects`). Each project shows its unread count, and two
 warnings appear only when something needs you. You act on both in the app, under **Settings > Undelivered mail**:
@@ -2398,10 +2478,107 @@ needs. No role but the built-in Super Admin has these permissions until you add 
 | `inbox:send` | Drafts, sending, and marking or moving conversations |
 | `inbox:manage` | Changing a mailbox's name and signature, deleting mailboxes and conversations for good, imports |
 
+For one mailbox, take its UUID from `GET /api/inbox/mailboxes` and use
+`GET /api/inbox/threads?mailbox=<uuid>`. Add `&identity=sales%2Bvip%40example.org` for exactly
+`sales+vip@example.org` (encode a literal `+` as `%2B`), or `&identity=%40example.org` for that
+domain without subdomains. Both forms require `mailbox`. Omit `identity` to clear the filter.
+
 A token sees private correspondence, so treat it like a password. No project token can add a mailbox or
 add or change an address, because it could take over another project's address. Only the
 instance admin does that, in the app. **Deleting a mailbox does change where later mail goes:** a token with `inbox:manage` can do it, and mail to its
 addresses then goes to the catch-all of the domain, which can belong to another project, or waits for you. The instance settings refuse API tokens too.
+
+#### Import one EML file
+
+Use this when only part of an export belongs in a mailbox. Extract and select the original files
+locally. Check the target project and mailbox before uploading. The server stores each file in the
+mailbox you name, even if none of its headers name that address. It does no filtering or discovery.
+
+With the inbox enabled, use a project API user with `inbox:manage`. Get the existing mailbox UUID
+from `GET /api/inbox/mailboxes` with `inbox:get` if needed. Send one nonempty file of at most
+40 MiB per request. This example prompts for the API token as the password.
+
+```sh
+box=11111111-2222-4333-8444-555555555555
+curl --fail-with-body --user importer --header 'Content-Type: message/rfc822' \
+  --data-binary @selected.eml \
+  "https://project.example.test/api/inbox/import/eml?mailbox=$box&direction=inbound&folder=inbox&read=false&starred=true&received_at=2024-01-11T12:00:00Z"
+```
+
+Supply each query parameter once. Use `direction=inbound` for received mail and `direction=outbound`
+for historical Sent mail. Choose `folder=inbox` or `folder=archive` (usually archive for Sent).
+Conversations follow normal threading rules. Both `read` and `starred` take `true` or `false`.
+Only `received_at` is optional. Give it in UTC with seconds or milliseconds and a trailing `Z`.
+It defaults to import time. As with IMAP, the message's own Date wins if it falls between 1970
+and one day after that receipt time.
+
+A 200 response contains `data.message` and `data.thread` (UUIDs) and `data.duplicate` (boolean).
+If a response is lost, repeat the request. A duplicate in the same mailbox, including a match
+from IMAP, returns the existing IDs and leaves the stored copy and flags unchanged. A permanently
+deleted match returns 409 and stays deleted. Errors use the usual `message` and `code` fields.
+
+##### Preflight a selected EML as the instance owner
+
+With the shared Inbox enabled, sign in as the instance administrator. Open **Inbox → Settings →
+Import mail → Import selected EML files** and choose the destination mailbox. Select one or more
+originals of up to 40 MiB each. Without a metadata file, the selected direction, folder, read and
+starred flags apply to every original. The normal message date rule applies.
+
+For mixed selections choose a local JSON file containing one record per original. Each record must
+have exactly these fields. Replace the illustrative digest and size with the lowercase SHA-256 and
+byte count of the exact file. Filenames and order do not matter.
+
+```json
+[
+  {
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "size": 1234,
+    "direction": "inbound",
+    "folder": "inbox",
+    "read": false,
+    "starred": true,
+    "received_at": "2024-01-11T12:00:00Z"
+  }
+]
+```
+
+Choose **Preflight files**. The browser checks the entire selection locally, then uploads one
+original at a time for verification. The JSON file stays on the device. Review the mailbox and
+counts, then choose **Import** to submit the checked originals. The browser keeps no persistent
+copy. After an interruption, check the selection again and retry. Existing copies keep their
+flags. A matching record supplies import metadata only and grants no project access.
+
+**HTTP clients**
+
+This workflow requires the staged shared Inbox generation. Use the primary origin, the instance
+administrator session cookie and its `X-CSRF-Token`. Read the current `X-Inbox-Revision` from
+the owner Inbox view. Both steps use `POST /api/instance/inbox/import/eml`, the same
+`message/rfc822` bytes and the same mailbox, flags, direction, folder and optional receipt
+time as above. Include `revision` in the query on both requests.
+
+1. Add `dry_run=true`. Inspect `data.messages`, `bytes`, `owner_only`, `proven`, `replays`
+   and `deleted` in the no-store response. Keep `data.checkpoint` private. This step checks
+   provenance and exact replay and deletion keys without creating a job, message or file.
+   The counts describe the submitted source. Semantic duplicates and deletion matches are
+   checked during delivery. An existing unclassified copy stays owner-only on replay.
+2. To apply, replace `dry_run=true` with `dry_run=false` and send the returned value in
+   `X-Inbox-Import-Checkpoint`. Never put it in a URL or logs. A missing or malformed header
+   returns 400. A changed original, selection, proof or domain revision returns 409. Refresh
+   the view and preflight again after a change. For a lost response, retry the same checked
+   request. A successful response has the usual UUIDs and duplicate flag.
+
+Omitting both the mode and header retains direct import. Project mounts reject the owner-only
+options even for proven mail. The [source verification rules](design/instance-import-adapters.md)
+apply to both steps. No header from the original message proves a local domain.
+
+Expect 400 for an empty body or invalid parameters, 403 for denied access, 404 for a missing
+mailbox or disabled inbox, 413 above the limit and 415 for the wrong media type. Upload serially.
+On 429 or 503, wait for `Retry-After` before retrying.
+
+Each body is treated as one message. ZIP files, mailbox archives and multipart upload forms are
+unsupported. As with IMAP, a malformed message can be kept with its original and a parse warning.
+This synchronous import creates no job, sends no mail, fires no webhooks and queues no push
+notification. It supplies no trusted delivery address or sender authentication result.
 
 ### AWS and provider references
 
@@ -2475,6 +2652,7 @@ and the project registry:
 monday/                      mode 0700
   instance.db                mode 0600, the snapshot, with the restore hold in it
   iglo-email-backup.json     mode 0600, the projects it holds, as the registry names them
+  inbox/                     mode 0700, only when instance mail has files, each file mode 0600
   projects/                  mode 0700
     main/                    mode 0700, one project's backup, as below
     newsletter/
@@ -2665,6 +2843,18 @@ is per database (D158):
 - A restored **`instance.db`** holds sending in every project until it is released, since its
   SMTP, SES and rate settings and its registry are those of the snapshot.
 
+**Staged instance mail.** When offline migration has assigned an Inbox generation,
+restore the entire verified backup to a fresh sibling directory with the server stopped.
+Keep the root manifest, `instance.db`, root `inbox/` when present, and all registered
+project directories together. Run `backup --verify` on the staged directory before
+opening any database. It checks the generation, a combined SHA-256 of the database
+snapshots, holds, file hashes, attachment lengths and decompressed message sizes.
+Keep an independently trusted backup copy. The manifest detects accidental mixing
+and does not authenticate the backup. Preserve the old directory and switch the
+entire directory together. Only start a version that supports the staged generation.
+Reconcile deliveries before releasing holds. A project-only backup contains no
+instance mail, and a bare instance database cannot recover it.
+
 Restore one project from a whole backup's `projects/<slug>/` or from a `--project` backup.
 Allow room on the data disk for the original and the staged copy, plus a third copy if
 the backup is on the same disk.
@@ -2687,7 +2877,7 @@ Keep the entire project together, including the inbox. Preserve the service
 account ownership and restrict project directories to 0700 and files to 0600 before starting.
 If interrupted between the moves, finish the second move or put the original directory back.
 
-Restore the instance: the server reads `instance.db` alone, with no `-wal` or `-shm` beside it.
+For a legacy instance without shared mail, the server reads `instance.db` alone, with no `-wal` or `-shm` beside it.
 
 ```sh
 systemctl stop iglo.email
@@ -2837,9 +3027,12 @@ login off or converts the user to an API user, so an old key never comes back.
   enroll it again on the Account page.
 - **On a new host,** restore the whole backup: `instance.db` and every `projects/<slug>/`, into an
   empty data directory, then start. A project needs a registry row to be served: `projects/main/`
-  alone in an empty data directory is adopted as the primary project at the first start (with the
-  admin variables set, as on any first start); any other slug is created on the Projects page with
-  its slug and hostname and then has its directory replaced, as for a [deleted project](#projects).
+  alone in a new data directory is accepted only for a held project backup with no `instance.db`.
+  It is registered as the primary before admin setup, so a failed admin setup can be retried.
+  Other project directories without `instance.db` stop startup. Restore the matching instance backup.
+  With an existing registry, unregistered directories are reported and stay offline. For a single
+  project on another host, create the project on the Projects page with
+  its slug and hostname and then replace its directory, as for a [deleted project](#projects).
 - **Uploads.** If a project's upload directory is a mount, restore into it with
   `cp -a monday/projects/<slug>/uploads/. <mount>/`. The extra `iglo-email-backup.json` in a
   restored directory is harmless. If `upload_path` is absolute and the data directory moved, media
@@ -3451,10 +3644,8 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
 - TLS with a certificate from a certificate authority: the nginx example ran with a self-signed
   test certificate only, since issuing one needs a public domain.
 - A restore from real off-site storage.
-- Running on Linux arm64: the server as a service, and the published `linux/arm64` image. Each
-  release's gate builds and runs the arm64 executable under QEMU emulation (`--version` and
-  `/health`) on an x86-64 host; no native arm64 machine runs it, and the published image itself
-  was run only on amd64.
+- Native Linux arm64. The release gate runs the arm64 executable and a locally built
+  `linux/arm64` image under QEMU on an x86-64 host. The published image itself was run only on amd64.
 - The [inbox setup](#inbox-receiving-mail-and-11-email) against a live AWS account, mail host or phone. On
   2026-12-23 its steps ran on the compiled executable with stand-ins for S3, SNS, SMTP and IMAP, and the app in
   desktop Chromium, also at phone size. The AWS console, DNS, spam placement, installing on a real phone and

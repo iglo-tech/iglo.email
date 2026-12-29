@@ -1,6 +1,7 @@
 // The restore hold through the compiled executable, the SMTP sink and a webhook receiver. A
 // restored database has lost later deliveries and later opt-outs, so it must send nothing, by any
 // path, until an operator says so. docs/design/09-decisions.md (D67) names the paths.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, readdirSync } from "node:fs";
@@ -127,6 +128,7 @@ async function stack() {
   base = temporaryDirectory();
   dataDir = join(base, "data");
   // B138b layout: the primary project's uploads.
+  registerLegacyPrimary(dataDir);
   mkdirSync(join(dataDir, "projects", "main", "uploads"), { recursive: true });
   sink = await startSink();
   receiver = Bun.serve({

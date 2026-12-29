@@ -10,7 +10,7 @@
 import Alpine from '@alpinejs/csp';
 import { read } from '@/assets/admin/js/listing.js';
 import {
-  api, config, csrfToken, i18n, urls,
+  api, config, csrfToken, i18n, markEdited, urls,
 } from '@/assets/admin/js/main.js';
 import * as u from '@/assets/admin/js/utils.js';
 
@@ -31,7 +31,7 @@ const smtpTemplates = {
 // Settings edited as one entry per line.
 const lineKeys = [
   'app.from_email', 'privacy.domain_blocklist', 'privacy.domain_allowlist',
-  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns',
+  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns', 'inbox.owner_senders',
   'sources.private_hosts', 'validation.disposable_lists', 'validation.known_providers',
   'validation.dns_servers',
 ];
@@ -460,6 +460,7 @@ function component() {
     // ===============
     // Preference center fields (B147, D160).
     addPreferenceField() {
+      markEdited();
       this.form['privacy.preference_fields'].push({
         key: '', label: '', type: 'text', editable: true, required: false, min: null, max: null,
         options: [], strOptions: '',
@@ -474,12 +475,14 @@ function component() {
       if (!(await u.confirm())) {
         return;
       }
+      markEdited();
       this.form['privacy.preference_fields'].splice(n, 1);
     },
 
     // ===============
     // SMTP.
     addSMTP() {
+      markEdited();
       this.form.smtp.push({
         name: '', enabled: true, exclude_from_default: false, host: '', hello_hostname: '', port: 587, auth_protocol: 'none',
         username: '', password: '', email_headers: [], strEmailHeaders: '[]', savedHeaders: '[]', showHeaders: false,
@@ -497,6 +500,7 @@ function component() {
       if (!(await u.confirm())) {
         return;
       }
+      markEdited();
       this.form.smtp.splice(n, 1);
     },
 
@@ -505,6 +509,7 @@ function component() {
     // unless auth is none. A new server (no uuid) has no saved password to protect, so it is not marked.
     // Comparing the host with the form's would miss a host typed by hand before the template.
     fillSMTP(n, key) {
+      markEdited();
       this.form.smtp[n] = {
         ...this.form.smtp[n],
         ...smtpTemplates[key],
@@ -552,7 +557,11 @@ function component() {
 
     // The form's values, unsaved. The API reads a masked password or DKIM key as the saved one, and
     // asks for the password again when the host or the login changed (D210).
-    async doSMTPTest(item, n) {
+    async doSMTPTest(item, n, event) {
+      const select = event.currentTarget.closest('.card').querySelector('[data-smtp-project]');
+      if (!select.reportValidity()) {
+        return;
+      }
       if (!this.isTestEnabled(item)) {
         u.toast(i18n.t('settings.smtp.testEnterEmail'), 'warning');
         this.$nextTick(() => {
@@ -569,7 +578,7 @@ function component() {
       }
       this.errMsg = '';
       try {
-        await api('settings.testSMTP', `${base}/smtp/test`, 'POST', { ...body, email: this.testEmail });
+        await api('settings.testSMTP', `${base}/smtp/test`, 'POST', { ...body, email: this.testEmail, project: select.value });
         u.toast(i18n.t('campaigns.testSent'));
       } catch (err) {
         this.errMsg = err.message;
@@ -621,6 +630,7 @@ function component() {
     },
 
     clearImage(key) {
+      markEdited();
       this.form[key] = '';
     },
 

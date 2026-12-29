@@ -169,6 +169,42 @@ export const differences: Array<Difference> = [
     applies: ["PUT /api/roles/users/{id}", "PUT /api/roles/lists/{id}"],
   },
   {
+    area: "Shared Inbox owner senders",
+    summary:
+      "An unmapped local identity needs explicit instance authorization and validation. Only the owner can use it.",
+    applies: [],
+  },
+  {
+    area: "Local domain assignments",
+    summary:
+      "The instance administrator manages historical access by exact domain. Legacy mappings are read-only. Domain management is outside the project API and MCP.",
+    applies: ["/api/inbox"],
+  },
+  {
+    area: "Shared Inbox reads",
+    summary:
+      "After activation a project sees only copies whose complete evidence resolves exclusively to its current project ID. Counts, search, files and message links follow that scope.",
+    applies: ["/api/inbox"],
+  },
+  {
+    area: "Shared mailbox changes",
+    summary:
+      "After activation only the owner mount administers shared mailboxes. Project reads omit hidden identities and signatures.",
+    applies: ["/api/inbox/mailboxes"],
+  },
+  {
+    area: "Shared Inbox writes",
+    summary:
+      "After activation pass the current access revision on every mutation. Thread actions require the observed version or explicit message IDs, and attachment changes require the draft revision.",
+    applies: ["/api/inbox"],
+  },
+  {
+    area: "Shared Inbox imports",
+    summary:
+      "After activation project imports require independent proof. Without a provider, project submissions are refused and MCP omits both import tools.",
+    applies: ["/api/inbox/import", "POST /api/mcp"],
+  },
+  {
     area: "Inbox permissions and settings (B192a, D208)",
     summary:
       "Super Admin gains inbox:get, inbox:send and inbox:manage. Receiving settings are instance-wide and the S3 secret is masked.",
@@ -179,6 +215,12 @@ export const differences: Array<Difference> = [
     summary:
       "listmonk has no inbox: every /api/inbox route is native, and answers 404 while the instance setting `inbox.enabled` is off, whatever the credentials. A 1:1 message passes the address policy but not the subscriber's status, runs no template and is never tracked, retried or listed under /api/sends. Its bounces and complaints stay on the message: they add no bounce record and change no subscriber.",
     applies: ["/api/inbox", "GET /api/bounces"],
+  },
+  {
+    area: "Inbox address filter",
+    summary:
+      "With a mailbox, identity filters conversations by delivery address or sender. An @domain matches every address at that exact domain in the mailbox.",
+    applies: ["GET /api/inbox/threads"],
   },
   {
     area: "Inbound mail (B192b, D209)",
@@ -195,7 +237,7 @@ export const differences: Array<Difference> = [
   {
     area: "Inbox app and compressed files (B192f, D208)",
     summary:
-      "The instance host serves the inbox app at /_/inbox/ with the instance session, and a project's own host redirects there. All of it is 404 while the inbox is off. Embedded scripts, styles, SVG and HTML are sent gzipped to a client that accepts it.",
+      "The instance host checks the session before serving /_/inbox or its bundles. The worker, manifest and icons are public. A project's own host redirects to its mail on the instance host. All of it is 404 while the inbox is off. Embedded scripts, styles, SVG and HTML are sent gzipped to a client that accepts it.",
     applies: [],
   },
   {
@@ -982,7 +1024,7 @@ export const differences: Array<Difference> = [
   {
     area: "Operator UI (D214)",
     summary:
-      "Operator pages and assets live under /_/. On the shared origin a completed administrator login sets both host-only sessions, each with its own CSRF token. Either logout revokes both sessions presented. Project-only users get only a project session.",
+      "Operator pages have slashless URLs under /_/. The /_ shortcut opens the dashboard. A valid session skips the login form and returns to the local UI destination with its query. On the shared origin a completed administrator login sets both host-only sessions, each with its own CSRF token. Either logout revokes both sessions presented. Project-only users get only a project session.",
     applies: [],
   },
   {

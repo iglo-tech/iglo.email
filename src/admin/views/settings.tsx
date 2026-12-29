@@ -827,14 +827,30 @@ function Media({ t, side }: { t: Translation; side: SettingsSide }) {
   );
 }
 
-function SmtpTest({ t }: { t: Translation }) {
+type SendingProjects = ReadonlyArray<{ slug: string; name: string; primary: boolean }>;
+
+function SmtpTest({ t, projects }: { t: Translation; projects: SendingProjects }) {
+  if (!projects.length) {
+    return (
+      <template x-if="smtpTestItem === n">
+        <p>Create a project on the Projects page before sending a test.</p>
+      </template>
+    );
+  }
   return (
     <template x-if="smtpTestItem === n">
       <fieldset class="card mb-8 mt-8">
-        <p>
-          <strong>{t.T("settings.general.fromEmail")}</strong>: the default address of the primary
-          project
-        </p>
+        <label data-field="">
+          Sending project (uses its default From address)
+          <select data-smtp-project="" required>
+            {!projects.some((p) => p.primary) ? <option value="">Choose a project</option> : null}
+            {projects.map((p) => (
+              <option value={p.slug} selected={p.primary}>
+                {p.name} ({p.slug})
+              </option>
+            ))}
+          </select>
+        </label>
         <fieldset class="group">
           <legend>{t.T("settings.smtp.toEmail")}</legend>
           <input
@@ -848,7 +864,7 @@ function SmtpTest({ t }: { t: Translation }) {
             type="button"
             data-variant="primary"
             x-bind:disabled="isLoading('settings.testSMTP')"
-            {...{ "x-on:click.prevent": "doSMTPTest(item, n)" }}
+            {...{ "x-on:click.prevent": "doSMTPTest(item, n, $event)" }}
           >
             {t.T("settings.smtp.sendTest")}
           </button>
@@ -862,7 +878,15 @@ function SmtpTest({ t }: { t: Translation }) {
     </template>
   );
 }
-function Smtp({ t, canManage }: { t: Translation; canManage: boolean }) {
+function Smtp({
+  t,
+  canManage,
+  projects,
+}: {
+  t: Translation;
+  canManage: boolean;
+  projects: SendingProjects;
+}) {
   const off = "!item.enabled";
   const none = "item.auth_protocol === 'none'";
   return (
@@ -919,7 +943,7 @@ function Smtp({ t, canManage }: { t: Translation; canManage: boolean }) {
               </div>
             </summary>
             <div class="accordion-body">
-              <SmtpTest t={t} />
+              <SmtpTest t={t} projects={projects} />
               <div>
                 <fieldset class="card" x-bind:disabled={off}>
                   <legend>{t.T("globals.fields.host")}</legend>
@@ -1207,6 +1231,23 @@ function Inbox() {
           <code>/webhooks/service/ses/inbound</code> on this instance. Leave raw delivery off. Leave
           Message encryption off in SES and use the S3 bucket’s server-side encryption.
         </p>
+      </fieldset>
+      <fieldset class="card" data-keywords="inbox owner sender unmapped from address">
+        <legend>Send from unassigned domains</legend>
+        <label data-field="">
+          Allowed sender addresses
+          <textarea
+            rows="3"
+            name="inbox.owner_senders"
+            x-model="form['inbox.owner_senders']"
+            placeholder="team@example.org"
+          ></textarea>
+          <Hint>
+            Enter one exact mailbox address or alias per line. Leave empty to block sending from
+            unassigned domains. Only the instance owner can send from these addresses in the shared
+            Inbox. Address validation and SES quota checks must be available.
+          </Hint>
+        </label>
       </fieldset>
       <fieldset
         class="card"
@@ -1551,7 +1592,7 @@ const editor = (key: string, lang: string, legend: string, keywords: string) => 
     <code-editor
       lang={lang}
       x-init={`setValue($el, form['appearance.${key}'])`}
-      x-on:input={`form['appearance.${key}'] = $event.target.value`}
+      x-on:input={`form['appearance.${key}'] = $el.value`}
     ></code-editor>
   </fieldset>
 );
@@ -1643,6 +1684,7 @@ export function settingsPage(
     canManage: boolean;
     canUpload: boolean;
     instanceSettingsUrl?: string;
+    projects?: SendingProjects;
     /** The instance side's SES rate line (B145b). */
     ses?: SesRateLine | undefined;
     /** D188: the project side shows the source tab only while the sources module is on. */
@@ -1672,7 +1714,11 @@ export function settingsPage(
         ],
         ["security", t.T("globals.terms.security"), <Security t={t} side={side} />],
         ["media", t.T("settings.media.title"), <Media t={t} side={side} />],
-        ["smtp", t.T("settings.smtp.name"), <Smtp t={t} canManage={canManage} />],
+        [
+          "smtp",
+          t.T("settings.smtp.name"),
+          <Smtp t={t} canManage={canManage} projects={options.projects ?? []} />,
+        ],
         ["bounces", t.T("globals.terms.bounces"), <Bounces t={t} side={side} />],
         ["ses", "Amazon SES", <Ses />],
         ["inbox", "Inbox", <Inbox />],

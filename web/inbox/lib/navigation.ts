@@ -1,5 +1,6 @@
-// Where the app is, read from the URL (docs/design/16-inbox.md, section 8): `/` for every project,
-// `/<slug>/<view>`, `/<slug>/t/<thread>`, and `?compose=<slug>/<draft>` over any of them.
+// Project links retain their slug. Owner links use /_/t/<uuid> or ?compose=<uuid>.
+// The empty mount prefix is internal to the client and never a project slug.
+import { active } from "@/web/inbox/lib/access";
 import { useLocation, useNavigate } from "react-router";
 import type { View } from "@/inbox/types";
 
@@ -9,6 +10,8 @@ export interface ListRef {
   readonly scope: string | null;
   readonly view: View | "any";
   readonly mailbox?: string;
+  readonly ownerOnly?: boolean;
+  readonly identity?: string;
   readonly q?: string;
 }
 
@@ -50,6 +53,12 @@ export function listPath(list: ListRef): string {
   if (list.mailbox) {
     params.set("mailbox", list.mailbox);
   }
+  if (list.ownerOnly && !list.scope) {
+    params.set("owner_only", "1");
+  }
+  if (((list.scope && list.mailbox) || active()) && list.identity) {
+    params.set("identity", list.identity);
+  }
   if (list.q) {
     params.set("q", list.q);
   }
@@ -57,10 +66,10 @@ export function listPath(list: ListRef): string {
   return params.size > 0 ? `${path}?${params}` : path;
 }
 
-export const threadPath = (thread: ItemRef): string => `/${thread.slug}/t/${thread.uuid}`;
+export const threadPath = (thread: ItemRef): string => `/${thread.slug || "_"}/t/${thread.uuid}`;
 
 /** Settings belong to no project, and `_` can't be the name of one. */
-const isSettings = (pathname: string): boolean => pathname.startsWith("/_/");
+const isSettings = (pathname: string): boolean => pathname.startsWith("/_/settings/");
 
 export const settingsPath = (section = "mailboxes"): string => `/_/settings/${section}`;
 
@@ -77,6 +86,8 @@ function readList(pathname: string, params: URLSearchParams): ListRef {
     scope: scope || null,
     view,
     mailbox: mailbox || undefined,
+    identity: ((active() || (scope && mailbox)) && params.get("identity")) || undefined,
+    ownerOnly: active() && !scope && params.get("owner_only") === "1",
     q: q || undefined,
   };
 }
@@ -85,12 +96,16 @@ const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 /** The draft becomes part of a request's path, so nothing but a uuid is taken from the address. */
 function readItem(value: string | null): ItemRef | null {
+  if (active() && value && UUID.test(value)) {
+    return { slug: "", uuid: value };
+  }
   const [slug, uuid, ...rest] = value?.split("/") ?? [];
   return slug && uuid && rest.length === 0 && UUID.test(uuid) ? { slug, uuid } : null;
 }
 
 export interface Place {
   readonly list: ListRef;
+  readonly selection?: ListRef;
   readonly thread: ItemRef | null;
   readonly compose: ItemRef | null;
   readonly isAnswer: boolean;
@@ -99,9 +114,15 @@ export interface Place {
 export function readPlace(pathname: string, search: string, state: EntryState | null): Place {
   const params = new URLSearchParams(search);
   const [, slug = "", kind, uuid] = pathname.split("/");
-  const thread = kind === "t" && slug && uuid ? { slug, uuid } : null;
+  const thread =
+    kind === "t" && slug && uuid && (active() ? UUID.test(uuid) : /^[a-z0-9-]+$/i.test(uuid))
+      ? { slug: active() && slug === "_" ? "" : slug, uuid }
+      : null;
+  const selection =
+    thread && (!active() || (state?.list?.scope ?? "") === thread.slug) ? state?.list : undefined;
   return {
-    list: thread ? (state?.list ?? inboxOf(slug)) : readList(pathname, params),
+    selection,
+    list: thread ? (selection ?? inboxOf(thread.slug || null)) : readList(pathname, params),
     thread,
     compose: readItem(params.get("compose")),
     isAnswer: thread !== null && state?.isAnswer === true,
@@ -119,7 +140,7 @@ export function usePlace() {
     const params = new URLSearchParams(location.search);
     params.delete("compose");
     if (draft) {
-      params.set("compose", `${draft.slug}/${draft.uuid}`);
+      params.set("compose", !draft.slug ? draft.uuid : `${draft.slug}/${draft.uuid}`);
     }
     const search = params.toString().replace("%2F", "/");
     // Settings have no place for a composer. Closing it leads back to them.
@@ -128,6 +149,17 @@ export function usePlace() {
 
   return {
     ...place,
+    withoutMailbox: () => {
+      const params = new URLSearchParams(location.search);
+      params.delete("mailbox");
+      params.delete("identity");
+      return {
+        to: { pathname: location.pathname, search: params.toString(), hash: location.hash },
+        state: state?.list
+          ? { ...state, list: { ...state.list, mailbox: undefined, identity: undefined } }
+          : state,
+      };
+    },
     openList: (list: ListRef) => void navigate(listPath(list)),
     /** One thread after another replaces the entry, so "back" always returns to the list. */
     openThread: (thread: ItemRef, list: ListRef = place.list) =>

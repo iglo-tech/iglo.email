@@ -10,10 +10,12 @@ export function checkpoints(
   validity: bigint,
   uidNext: number | undefined,
   saveProgress: () => void,
+  check?: () => void,
 ) {
   const source = sourceKey(input, path);
   const key = [input.mailbox, source, String(validity)] as const;
   const folder = writeTransaction(db, () => {
+    check?.();
     db.run(
       "DELETE FROM inbox_imap_folders WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND source=? AND (validity<>? OR high_uid>=?)",
       [...key, uidNext ?? null],
@@ -39,6 +41,7 @@ export function checkpoints(
       return false;
     }
     writeTransaction(db, () => {
+      check?.();
       for (const [uid, outcome] of pending) {
         if (outcome !== "imported" && outcome !== "duplicates" && outcome !== "Gone at source") {
           insert.run(folder.id, uid, Number(outcome === "skipped"));
@@ -65,6 +68,7 @@ export function checkpoints(
     advance(uid: number) {
       flush();
       if (uid > high) {
+        check?.();
         db.run("UPDATE inbox_imap_folders SET high_uid=? WHERE id=?", [uid, folder.id]);
         high = uid;
       }
@@ -82,7 +86,7 @@ function sourceKey(input: ImapImportInput, path: string) {
 
 // UID zero represents a folder we could not open or enumerate. Only the retry
 // order survives a restart. New exceptions wait until the next scan.
-export function retryPlan(db: Database, input: ImapImportInput) {
+export function retryPlan(db: Database, input: ImapImportInput, check?: () => void) {
   db.run(
     "CREATE TEMP TABLE IF NOT EXISTS imap_scan(position INTEGER PRIMARY KEY,folder INTEGER,uid INTEGER,skipped INTEGER)",
   );
@@ -139,6 +143,7 @@ export function retryPlan(db: Database, input: ImapImportInput) {
       discard.run(index);
       const source = sourceKey(input, path);
       writeTransaction(db, () => {
+        check?.();
         db.run(
           "INSERT OR IGNORE INTO inbox_imap_folders(mailbox_id,source,validity) VALUES((SELECT id FROM inbox_mailboxes WHERE uuid=?),?,'')",
           [input.mailbox, source],
@@ -149,6 +154,7 @@ export function retryPlan(db: Database, input: ImapImportInput) {
       });
     },
     opened(id: bigint) {
+      check?.();
       db.run("DELETE FROM inbox_imap_retry WHERE folder_id=? AND uid=0", [id]);
     },
   };

@@ -41,6 +41,10 @@ function localVerdict(email: string, facts: ProjectAddressFacts, withStatus: boo
   };
 }
 
+export function sendPolicy(validation: Pick<AddressValidation, "check">) {
+  return { skipReason: (email: string) => rejectedReason(validation.check(email, null)) };
+}
+
 export function createAddressPolicy(options: {
   validation: AddressValidation | undefined;
   facts: ProjectAddressFacts;
@@ -84,8 +88,7 @@ export function createAddressPolicy(options: {
      * instance's checks only: the project's domain lists apply when an address is admitted, as in
      * listmonk, and never stopped a send to a stored subscriber.
      */
-    skipReason: (email: string): string | null =>
-      validation ? rejectedReason(validation.check(email, null)) : null,
+    skipReason: validation ? sendPolicy(validation).skipReason : () => null,
   };
 }
 export type AddressPolicy = ReturnType<typeof createAddressPolicy>;

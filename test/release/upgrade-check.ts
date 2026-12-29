@@ -1,31 +1,61 @@
 // The release gate's upgrade check (docs/briefs/B100.md step 11): the previous release fills a data
-// directory with three projects and stops in the middle of a campaign and of each sequence. The new
-// executable takes the directory over, and also the backup the previous release wrote of it. What
-// both answer through the API is compared in full (upgrade-snapshot.ts), and so is every mail.
-// Everything goes through the executables' own HTTP API, command line and SMTP.
+// directory with three projects, two of them with an inbox, and stops in the middle of a campaign
+// and of each sequence. The new executable takes the directory over, and also the backup the
+// previous release wrote of it. The gate uses the latest published release as its starting point.
+// Both executables run with only loopback, with a local SMTP sink, webhook receiver and stand-ins
+// for S3, SNS, IMAP and push. The previous executable must have the inbox API (v2.6.0 or later).
 //
-// What it covers, by the tables that hold it. "Compared" is the held copy's API answers, old
-// release against new.
+// "Compared" means comparing API answers on a held backup, old release against new.
+// upgrade-snapshot.ts reads the previous release's project GET operations except LIVE,
+// normalizes volatile fields and checks the expected HTTP statuses. ALLOWED lists deliberate
+// additions. On the live directory and after releasing the hold we compare again before using the
+// inbox, excluding data that changes as sending resumes (standingStill, MAIL_COUNTS, instanceInbox).
+// The SMTP check compares the recipients and normalized contents of non-inbox mail to the previous
+// release's models. Inbox mail has separate envelope and subject checks. For the saved reply and
+// forward we also check the delivered HTML, text, sender name and ordinary attachments.
+// A setting left at its default can be reset undetected. In particular, the archive and wipe stay
+// enabled, and only blog disables the unsubscribe header. The inbox uses a custom S3 prefix.
+//
+// What it covers, by the tables that hold it:
 // - Compared: address_rules, bounces, campaigns, campaign_deliveries, campaign_lists,
 //   campaign_views, enrollments, events, link_clicks, lists, media, projects, roles, sends,
 //   sequences, sequence_steps, ses_events, ses_messages, settings, subscriber_lists, subscribers,
 //   templates, users, webhooks, webhook_deliveries, and the dashboard's and lists' counts. A row of
-//   every status and kind the schema allows is stored; upgrade-states.ts checks that, and lists
-//   the values that have none in UNSTORED.
+//   each status and kind in the schema's CHECK ... IN lists must be stored somewhere in the backup
+//   or accounted for in UNSTORED (upgrade-states.ts).
 // - Compared and used: campaign_media and the files (the bytes over HTTP, and in the campaign
 //   mails), links (in the mails), sessions and API tokens, a disabled user and token, a second
 //   factor, hostnames, admin_account, webhook secrets (a signed delivery), a switched-off webhook,
 //   suppressions and suppression_keys (someone who wiped themselves is created again and joins no
 //   list), the idempotency keys of sends, a queued send, campaigns due after the takeover, paused
-//   and cancelled ones (no mail), and every link of the mails the previous release delivered:
+//   and cancelled ones (no more mail), and links from the previous release's mail:
 //   view pixel and tracked link (counted, for a campaign, a sequence and a transactional mail),
 //   view in browser, archive, unsubscribe, opt-in confirmation.
-// - Not covered: secrets the API only masks (SMTP, S3 and bounce passwords), source_stream_*
+// - The inbox (upgrade-inbox.ts), compared and used: inbox_mailboxes with aliases and a catch-all,
+//   inbox_threads in every folder and view and one merged into another, inbox_messages with their
+//   documents, drafts, inbox_contacts and searches including draft text. Draft sources return 404
+//   and virus-blocked sources and attachments return 403. Only downloadable bytes are hashed. Also
+//   inbox_import_jobs, inbox_intake, inbox_repair_report, push_vapid_key, push_subscriptions and
+//   push_outbox, and the settings with the S3 secret (it signs requests that the stand-in verifies).
+//   After the takeover mail that S3 refused or lost arrives, undelivered mail gets a mailbox, an
+//   answer finds its old conversation (inbox_refs), old drafts go out with their files, an old mail
+//   bounces, known and deleted mail does not come back, an import finds only what is new, and queued
+//   notifications arrive once with the thread URLs the previous release queued.
+// - The inbox switch is one for the whole instance. So the third project has no mailbox and stays
+//   empty (empty collections, 404 for unknown UUIDs). A copy with the inbox switched off returns
+//   404 on the tested inbox routes and matches the held backup after re-enabling it.
+// - The held backup, as docs/design/16-inbox.md has it (sections 4.3, 6 and 8): reading works, a
+//   notice, a retry, a repair, the connection check, a test notification and an answer are 503, the
+//   draft stays, and the stand-ins see no requests, including ones they would reject. After the
+//   release it goes on as above.
+// - Not covered: secrets the API only masks (SMTP, media S3 and bounce passwords), source_stream_*
 //   (needs an external database), disposable_* (downloaded lists), test_sends, ses_alerts,
 //   bounce_receipts (repeated SES notices), admin_sessions, the instance admin's second factor,
 //   hostnames a project had before, S3 uploads, the public subscription form, the preferences and
-//   export pages, rendered admin pages, a crash during the takeover. The inbox and push tables did
-//   not exist in v2.5.2: only that they stay off is checked.
+//   export pages, rendered admin pages, a crash during the takeover. Of the inbox: the id SES gives
+//   in its SMTP reply (only a real SES host is read for it; the ids come from SES's notices),
+//   inbox_retired_addresses (needs a deleted project), inbox_sweep_failure and a failed repair,
+//   encrypted originals, and the app in a browser.
 import {
   deepStrictEqual,
   equal,
@@ -35,16 +65,40 @@ import {
   ok,
 } from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import PostalMime from "postal-mime";
+import { fileSha256 } from "@/projects/generation";
 import { must } from "@/invariant";
 import { envelope } from "@/test/bounces/ses-fixture";
-import { startSnsTunnel } from "@/test/bounces/sns-tunnel";
 import { totp } from "@/test/e2e/totp";
+import { endsWithParent } from "@/test/ends-with-parent";
+import { isLoopbackOnly, loopbackOnly } from "@/test/loopback-only";
 import { asBody } from "@/test/read-body";
 import { readyOnPortZero, stopChild } from "@/test/serve-port";
 import { instanceClient } from "@/test/settings/instance-client";
+import type { InstanceClient } from "@/test/settings/instance-client";
+import {
+  attention,
+  fillInbox,
+  heldInbox,
+  inboxIsOff,
+  inboxMail,
+  instanceInbox,
+  isInboxSender,
+  leaveInbox,
+  openInbox,
+  queuedPushes,
+  sentAfter,
+  sentBefore,
+  startInbox,
+  useInbox,
+  WITH_INBOX,
+  WORD,
+} from "@/test/release/upgrade-inbox";
+import type { FilledInbox, Inbox } from "@/test/release/upgrade-inbox";
+import { startOutside } from "@/test/release/upgrade-outside";
 import {
   parse,
   readPaths,
@@ -59,6 +113,7 @@ import {
   addSequences,
   everyStateStored,
   mailServers,
+  otherThan,
   PEOPLE,
   person,
   switchOff,
@@ -93,19 +148,7 @@ const USERS = ["owner", "reader", "mailer", "scoped"] as const;
 type User = (typeof USERS)[number] | "disabled";
 
 /** Everything a release may change in an existing install. Extend it with the release that does. */
-const ALLOWED: Allowed = {
-  superAdmin: ["inbox:get", "inbox:send", "inbox:manage"],
-  settings: {
-    "inbox.enabled": false,
-    "inbox.ses_topic_arns": [],
-    "inbox.s3_bucket": "",
-    "inbox.s3_prefix": "inbound/",
-    "inbox.s3_keep_days": 0,
-    "inbox.s3_region": "",
-    "inbox.s3_access_key": "",
-    "inbox.s3_secret_key": "",
-  },
-};
+const ALLOWED: Allowed = { superAdmin: [], settings: { "inbox.owner_senders": [] } };
 
 /** Other than the defaults, so that a lost or reset value shows. None of them calls out. */
 const INSTANCE_SETTINGS = {
@@ -116,6 +159,8 @@ const INSTANCE_SETTINGS = {
   "bounce.postmark": { enabled: false, username: "postmark", password: "synthetic-secret" },
   "ses.cost_per_1000": 0.12,
   "ses.warning_bounce_rate": 3.5,
+  "ses.warning_complaint_rate": 0.07,
+  "ses.events_stale_hours": 12,
   "ses.events_retention_days": 60,
   // The webhook receiver is on loopback.
   "webhooks.block_private_addresses": false,
@@ -128,6 +173,12 @@ const INSTANCE_SETTINGS = {
   "security.session_duration": "5d",
   "appearance.admin.custom_css": "body { color: teal; }",
 };
+/** Of the project settings below, those the check itself needs at their default. */
+const USED = new Set([
+  "app.enable_public_archive",
+  "privacy.allow_wipe",
+  "privacy.unsubscribe_header",
+]);
 const sender = (slug: string) => `letters@${slug}.example.org`;
 const projectSettings = (slug: string) => ({
   "app.site_name": `Letters ${slug}`,
@@ -227,13 +278,15 @@ interface Filled {
 async function serve(
   executable: string,
   dataDir: string,
+  environment: Record<string, string>,
   admin?: Admin,
-  environment: Record<string, string> = {},
 ): Promise<Server> {
-  const child = Bun.spawn([executable, "serve", "--port", "0", "--root-url", "http://127.0.0.1"], {
+  const command = [executable, "serve", "--port", "0", "--root-url", "http://127.0.0.1"];
+  const child = Bun.spawn(endsWithParent(...command), {
     cwd: dataDir,
     env: {
       PATH: "",
+      TMPDIR: tmpdir(),
       IGLO_EMAIL_DATA_DIR: dataDir,
       ...environment,
       ...(admin
@@ -265,8 +318,8 @@ async function serve(
 }
 
 async function command(executable: string, args: Array<string>) {
-  const child = Bun.spawn([executable, ...args], {
-    env: { PATH: "" },
+  const child = Bun.spawn(endsWithParent(executable, ...args), {
+    env: { PATH: "", TMPDIR: tmpdir() },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -387,17 +440,23 @@ const MOVES = [
   "/api/dashboard/counts",
   "/api/dashboard/campaigns",
 ].map((path) => new RegExp(`^${path.replaceAll(/\{\w+\}/g, "[^/?]+")}(?:\\?|$)`));
-const moves = (path: string) => MOVES.some((operation) => operation.test(path));
+/** Campaigns that neither run nor come due stand still, though others in the list do not. */
+const moves = (path: string, { draft, finished, scheduled, paused, cancelled, scoped }: Filled) =>
+  MOVES.some((operation) => operation.test(path)) &&
+  ![draft, finished, scheduled, paused, cancelled, scoped].some(
+    (id) => path === `/api/campaigns/${id}`,
+  );
 const MAIL_COUNTS = new Set(["sent_24h", "running_campaigns", "queued_marketing"]);
 const rows = (answer: Snapshot[string]) =>
   asBody<{ data: { total: number; results: Array<Record<string, unknown>> } }>(answer).data;
 /** This and the switched-off webhook's deliveries change in one row only. */
 const ARCHIVE = /^\/api\/public\/archive\?/;
 /** What such an install must answer as before: all but MOVES, and those two without that row. */
-function standingStill(all: Snapshot, { slug, down }: Filled): Snapshot {
+function standingStill(all: Snapshot, project: Filled): Snapshot {
+  const { slug, down } = project;
   return Object.fromEntries(
     Object.entries(all)
-      .filter(([path]) => !moves(path))
+      .filter(([path]) => !moves(path, project))
       .map(([path, answer]) => {
         if (ARCHIVE.test(path)) {
           // The campaign that comes due joins the archive when it starts.
@@ -527,10 +586,10 @@ export async function whole(
     .replaceAll(message.to.join(), "<reader>");
 }
 
-/** Every mail since `from`, one line for each copy, sorted; each must look like its model. */
+/** Non-inbox mail since `from`, one line per copy. Each must look like its model. */
 async function mails(sink: Sink, from: number, names: ReadonlyMap<string, string>) {
   const lines: Array<string> = [];
-  for (const message of sink.messages.slice(from)) {
+  for (const message of sink.messages.slice(from).filter((mail) => !isInboxSender(mail.from))) {
     const title = subject(message.data);
     const [kind = "", slug] = title.split(" ");
     const model = sink.messages.find(({ data }) => subject(data) === `${MODELS[kind]} ${slug}`);
@@ -966,10 +1025,9 @@ async function fill(
     "GET",
     "/api/settings",
   );
-  await call(server, host, session, "PUT", "/api/settings", {
-    ...settings,
-    ...projectSettings(slug),
-  });
+  const wanted = projectSettings(slug);
+  otherThan(settings, Object.fromEntries(Object.entries(wanted).filter(([key]) => !USED.has(key))));
+  await call(server, host, session, "PUT", "/api/settings", { ...settings, ...wanted });
   const list = await post("/api/lists", { name: "News", type: "public", optin: "single" });
   const other = await post("/api/lists", { name: "Staff", type: "private", optin: "single" });
   const emails = readers(slug);
@@ -1230,6 +1288,7 @@ async function fill(
       to: day(30),
       email: must(emails[0], "first reader"),
       externalId: `app-${emails[0]}`,
+      inbox: null,
     },
   };
 }
@@ -1348,23 +1407,8 @@ async function permissions(server: Server, project: Filled) {
   );
 }
 
-function instanceLogin(server: Server, admin: Admin) {
-  return instanceClient(`http://127.0.0.1:${server.port}`, admin, {}, undefined, server.adminPath);
-}
-
-/** Off until someone configures it, also for a Super Admin. */
-async function inboxIsOff(server: Server, admin: Admin, projects: Array<Filled>) {
-  const instance = await instanceLogin(server, admin);
-  equal((await instance.read())["inbox.enabled"], false, "inbox.enabled");
-  for (const project of projects) {
-    const owner = token(project.tokens.owner);
-    equal(await status(server, project.host, owner, "GET", "/api/inbox/mailboxes"), 404, "inbox");
-  }
-}
-
 /** Every project and its custom styles. */
-async function instanceProjects(server: Server, admin: Admin) {
-  const instance = await instanceLogin(server, admin);
+async function instanceProjects(instance: InstanceClient) {
   const read = async (path: string) => {
     const response = await instance.call(path);
     equal(response.status, 200, path);
@@ -1377,6 +1421,62 @@ async function instanceProjects(server: Server, admin: Admin) {
   return answers;
 }
 
+const saveMigrationInput = (path: string, value: unknown) =>
+  writeFile(path, JSON.stringify(value), { mode: 0o600 });
+
+/** Migrate a separate copy so the normal upgrade and legacy restore still run unchanged. */
+async function migrateOccupied(
+  directory: string,
+  previous: string,
+  current: string,
+  dataDir: string,
+  backup: string,
+) {
+  const original = join(directory, "cutover");
+  await cp(dataDir, original, { recursive: true, preserveTimestamps: true });
+  const plan = join(directory, "plan.json");
+  const approval = join(directory, "approval.json");
+  await saveMigrationInput(plan, {
+    version: 1,
+    projects: PROJECTS.map(({ slug }) => ({ slug })),
+    mappings: WITH_INBOX.map((project) => ({ domain: project + ".example.org", project })),
+    retirePrimary: false,
+    previousBinarySha256: fileSha256(previous),
+  });
+  const run = async (action: string, consent?: unknown) => {
+    const args = [
+      "inbox",
+      "migrate",
+      action,
+      "--data-dir",
+      original,
+      "--backup",
+      backup,
+      "--plan",
+      plan,
+    ];
+    if (consent) {
+      await saveMigrationInput(approval, consent);
+      args.push("--approval", approval);
+    }
+    const result = await command(current, args);
+    equal(result.code, 0, action);
+    return asBody<Record<string, unknown>>(JSON.parse(result.stdout));
+  };
+  const { sourceSha256, backupSha256, planSha256 } = await run("--dry-run");
+  const binding = { sourceSha256, backupSha256, planSha256 };
+  const { stagedSha256, disclosure } = await run("--prepare", { ...binding, action: "prepare" });
+  const published = await run("--publish", {
+    ...binding,
+    action: "publish",
+    stagedSha256,
+    disclosure,
+    historicalDisclosureReviewed: true,
+  });
+  equal(published.phase, "completed");
+  return original;
+}
+
 export async function checkUpgrade({ previous, current, directory: parent, log }: UpgradeCheck) {
   await mkdir(parent, { recursive: true });
   const directory = await mkdtemp(join(parent, "upgrade-"));
@@ -1386,47 +1486,75 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
   await mkdir(dataDir, { recursive: true });
   const admin = { user: "upgrade-admin", password: crypto.randomUUID() };
   let upgraded = false;
-  const sink = await startSink(mailServers(() => upgraded));
-  /** Serves the certificate the SES events are signed with; nothing else is reachable through it. */
-  const sns = await startSnsTunnel();
+  let connections = 0;
+  const sink = await startSink({
+    ...mailServers(() => upgraded),
+    answer(verb) {
+      connections += Number(verb === "CONN");
+      return undefined;
+    },
+  });
+  const outside = await startOutside(directory);
+  const inboxOf = async ({ port, adminPath }: Server) => {
+    const origin = `http://127.0.0.1:${port}`;
+    const client = await instanceClient(origin, admin, {}, undefined, adminPath);
+    return openInbox({ origin, client, outside, sink });
+  };
   const names = new Map<string, string>();
   const hooks = hookReceiver();
+  /** Every request an install made of anyone, also one that was refused. */
+  const asked = () => ({ ...outside.seen(), smtp: connections, webhooks: hooks.got.length });
   let server: Server | undefined;
   try {
     // v2.6.0 predates the /_/ prefix. Probe only the previous executable, which can
     // also be the current build in the self-test.
-    server = await serve(previous, dataDir, admin, sns.environment);
+    server = await serve(previous, dataDir, outside.environment, admin);
     const page = await fetch(`http://127.0.0.1:${server.port}/_/admin/instance/login`, {
       redirect: "manual",
     });
     await page.body?.cancel();
     const previousPath = page.status === 404 ? "/admin" : "/_/admin";
     server.adminPath = previousPath;
-    const old = await instanceLogin(server, admin);
+    const oldInbox = await inboxOf(server);
+    const old = oldInbox.client;
     await old.useSink(sink.port, { username: "", password: "", email_headers: [] });
-    await old.update((current) => ({
-      ...current,
-      ...INSTANCE_SETTINGS,
-      "messaging.max_send_rate": 0,
-    }));
-    const projects: Array<Filled> = [];
+    await old.update((current) => {
+      otherThan(current, INSTANCE_SETTINGS);
+      return { ...current, ...INSTANCE_SETTINGS, "messaging.max_send_rate": 0 };
+    });
+    const initialProjects = await old.call("/api/instance/projects");
+    equal(initialProjects.status, 200);
+    const { data } = asBody<{ data: Array<{ slug: string }> }>(await initialProjects.json());
+    const made: Array<Filled> = [];
     for (const place of PROJECTS) {
-      if (place.slug !== "main") {
+      if (!data.some((project) => project.slug === place.slug)) {
         const { slug, host: hostname } = place;
-        const made = await old.call("/api/instance/projects", "POST", {
+        const added = await old.call("/api/instance/projects", "POST", {
           name: slug,
           slug,
           hostname,
-          extra: [extraHost(hostname)],
+          ...(slug === "main" ? { primary: true } : { extra: [extraHost(hostname)] }),
         });
-        equal(made.status, 200, `project ${slug}: ${await made.text()}`);
+        equal(added.status, 200, `project ${slug}: ${await added.text()}`);
       }
       const css = await old.call(`/api/instance/projects/${place.slug}/appearance`, "PUT", {
         custom_css: "body { color: navy; }",
       });
       equal(css.status, 200, `appearance: ${await css.text()}`);
-      projects.push(await fill(server, place, admin, sink, names, hooks));
+      made.push(await fill(server, place, admin, sink, names, hooks));
     }
+    await startInbox(oldInbox);
+    const inboxes: Array<FilledInbox> = [];
+    for (const slug of WITH_INBOX) {
+      inboxes.push(await fillInbox(oldInbox, slug));
+    }
+    const queued = await leaveInbox(oldInbox, previousPath === "/admin" ? "/inbox" : "/_/inbox");
+    const projects = made.map((project): Filled => {
+      const inbox = inboxes.find(({ slug }) => slug === project.slug);
+      return inbox
+        ? { ...project, known: { ...project.known, inbox: { word: WORD, merged: [inbox.merged] } } }
+        : project;
+    });
     const main = must(projects[0], "main project");
     for (const project of projects) {
       await finishes(server, sink, project, project.finished);
@@ -1456,14 +1584,16 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       await call(server, ...receipt(project, "queued", person(project.slug, "later")));
     }
     // Two mail servers of the Others campaign fail on purpose.
-    await server.stop(
-      projects.flatMap(({ slug, refused, lost }) => [
+    await server.stop([
+      ...projects.flatMap(({ slug, refused, lost }) => [
         `[${slug}] error sending message in campaign Others: subscriber ${refused}: proven-not-accepted at recipients`,
         `[${slug}] error sending message in campaign Others: subscriber ${lost}: ambiguous at unknown`,
       ]),
-    );
+      ...attention(),
+    ]);
     server = undefined;
     upgraded = true;
+    const bucketAsBefore = outside.remember();
     const before = sink.messages.length;
     const pacedBefore = got(sink, "Paced main");
     ok(pacedBefore.length < audience("main").length, "the campaign ended before the upgrade");
@@ -1501,18 +1631,63 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       ].sort(),
       "mails of the previous release",
     );
+    deepStrictEqual(inboxMail(sink, 0), sentBefore(), "inbox mail of the previous release");
     log(
       `previous release: 3 projects, stopped after ${pacedBefore.length} of ${audience("main").length} mails`,
     );
 
     equal((await command(previous, ["backup", "--data-dir", dataDir, "--output", backup])).code, 0);
+    const cutover = await migrateOccupied(directory, previous, current, dataDir, backup);
+    const quietCutover = asked();
+    server = await serve(current, cutover, outside.environment);
+    const shared = await inboxOf(server);
+    const registryAfter = await shared.call<{ staged: boolean; projects: Array<{ slug: string }> }>(
+      "GET",
+      "/api/instance/domain-mappings",
+    );
+    equal(registryAfter.staged, false);
+    deepStrictEqual(
+      registryAfter.projects.map((p) => p.slug).sort(),
+      PROJECTS.map((p) => p.slug).sort(),
+    );
+    for (const { box, question, answer, slug } of inboxes) {
+      const thread = await shared.call<{ mailbox_uuid: string; messages: Array<{ uuid: string }> }>(
+        "GET",
+        "/api/instance/inbox/threads/" + question,
+      );
+      equal(thread.mailbox_uuid, box.uuid);
+      ok(
+        thread.messages.some((m) => m.uuid === answer),
+        slug,
+      );
+      const project = must(
+        projects.find((p) => p.slug === slug),
+        slug,
+      );
+      const scope = await send(
+        server,
+        project.host,
+        token(project.tokens.owner),
+        "GET",
+        "/api/inbox/scope",
+      );
+      equal(scope.status, 200);
+      await scope.text();
+      const health = await send(server, project.host, {}, "GET", "/health");
+      ok(health.headers.get(HOLD), slug);
+      await health.text();
+    }
+    await server.stop();
+    server = undefined;
+    deepStrictEqual(asked(), quietCutover, "held cutover made an external request");
     // A restored backup is held, so two copies of it stand still: one answers as the previous
     // release, the other as the new one, however long either takes.
-    everyStateStored(backup);
+    everyStateStored(backup, cutover);
     const reference = join(directory, "reference");
     await cp(backup, reference, { recursive: true, preserveTimestamps: true });
-    server = await serve(previous, reference);
+    server = await serve(previous, reference, outside.environment);
     server.adminPath = previousPath;
+    await logIn(server, main.host, "guarded", admin.password, main.factor);
     const port = server;
     const paths = await readPaths((path) =>
       send(port, main.host, token(main.tokens.owner), "GET", path),
@@ -1522,17 +1697,21 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       const all = await answers(server, project, paths);
       stored.set(project.slug, all);
     }
-    const settings = await (await instanceLogin(server, admin)).read();
+    const readInbox = await inboxOf(server);
+    const settings = await readInbox.client.read();
     for (const [key, value] of Object.entries(INSTANCE_SETTINGS)) {
       if (key !== "bounce.postmark") {
         deepStrictEqual(settings[key], value, `the previous release's ${key}`);
       }
     }
-    const registry = await instanceProjects(server, admin);
+    const registry = await instanceProjects(readInbox.client);
+    const mailboxes = await instanceInbox(readInbox);
+    const movingInbox = await instanceInbox(readInbox, true);
+    await readInbox.client.put("inbox.enabled", false);
     await server.stop();
     server = undefined;
     /** `moving`: this install sends meanwhile, so what counts or lists mail is left out. */
-    const kept = async (now: Server, moving = false) => {
+    const kept = async (now: Server, inbox: Inbox, moving = false) => {
       for (const project of projects) {
         const before = must(stored.get(project.slug), "snapshot");
         const after = await answers(now, project, paths);
@@ -1543,18 +1722,36 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
           project.slug,
         );
       }
-      const instance = await instanceLogin(now, admin);
-      sameInstanceSettings(settings, await instance.read(), ALLOWED);
+      sameInstanceSettings(settings, await inbox.client.read(), ALLOWED);
       const count = (value: unknown): unknown =>
         moving
           ? JSON.parse(JSON.stringify(value), (key, item: unknown) =>
               MAIL_COUNTS.has(key) ? undefined : item,
             )
           : value;
-      deepStrictEqual(count(await instanceProjects(now, admin)), count(registry), "projects");
+      deepStrictEqual(count(await instanceProjects(inbox.client)), count(registry), "projects");
+      deepStrictEqual(
+        await instanceInbox(inbox, moving),
+        moving ? movingInbox : mailboxes,
+        "the instance's inbox",
+      );
     };
 
-    server = await serve(current, dataDir);
+    // An install that had turned its inbox off again.
+    server = await serve(current, reference, outside.environment);
+    const offInbox = await inboxOf(server);
+    await inboxIsOff(offInbox);
+    for (const project of projects) {
+      const owner = token(project.tokens.owner);
+      equal(await status(server, project.host, owner, "GET", "/api/inbox/mailboxes"), 404, "inbox");
+    }
+    await offInbox.client.put("inbox.enabled", true);
+    await kept(server, offInbox);
+    await server.stop();
+
+    outside.takePushes(true);
+    let pushed = outside.push.received.length;
+    server = await serve(current, dataDir, outside.environment);
     for (const project of projects) {
       await permissions(server, project);
       await logIn(server, project.host, "reader", admin.password);
@@ -1565,15 +1762,23 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       });
       notEqual(former.status, 302, "the login of a disabled user");
     }
+    const path: string = `${server.adminPath}/login`;
     for (const { slug, host } of projects.slice(1)) {
-      const extra = await status(server, extraHost(host), {}, "GET", `${server.adminPath}/login`);
-      equal(extra, 200, `the second hostname of ${slug}`);
+      const extra = await send(server, extraHost(host), {}, "GET", path);
+      equal(extra.status, 302, `the second hostname of ${slug}`);
+      equal(extra.headers.get("location"), `http://${host}${path}#`, `login URL of ${slug}`);
+      const page = await send(server, host, {}, "GET", path);
+      equal(page.status, 200, `login page of ${slug}`);
+      const html = await page.text();
+      ok(html.includes(projectSettings(slug)["app.site_name"]), `login site of ${slug}`);
+      ok(html.includes(`<form method="post" action="${path}"`), `login form of ${slug}`);
+      ok(html.includes('name="password"'), `password field of ${slug}`);
     }
-    await inboxIsOff(server, admin, projects);
-    const instance = await instanceLogin(server, admin);
-    equal((await instance.read())["messaging.max_send_rate"], RATE, "send rate");
-    await kept(server, true);
-    await instance.put("messaging.max_send_rate", 0);
+    const liveInbox = await inboxOf(server);
+    equal((await liveInbox.client.read())["messaging.max_send_rate"], RATE, "send rate");
+    await kept(server, liveInbox, true);
+    await useInbox(liveInbox, inboxes, pushed);
+    await liveInbox.client.put("messaging.max_send_rate", 0);
     await finishes(server, sink, main, main.paced);
     for (const project of projects) {
       await staysGone(server, project, hooks);
@@ -1624,28 +1829,33 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       ].sort(),
       "mails after the upgrade",
     );
-    log(`upgraded: data, users and tokens kept, ${sink.messages.length - before} mails, inbox off`);
+    deepStrictEqual(inboxMail(sink, before), sentAfter(), "inbox mail after the upgrade");
+    deepStrictEqual(queuedPushes(outside, pushed), queued, "queued notifications");
+    log(`upgraded: data, users, tokens and inboxes kept, ${sink.messages.length - before} mails`);
 
     const verified = await command(current, ["backup", "--verify", backup]);
     equal(verified.code, 0, "verify");
     match(verified.stdout, /^Integrity: ok/m);
     await cp(backup, restored, { recursive: true, preserveTimestamps: true });
     const held = sink.messages.length;
-    server = await serve(current, restored);
+    bucketAsBefore();
+    const quiet = asked();
+    server = await serve(current, restored, outside.environment);
     for (const project of projects) {
       const health = await send(server, project.host, {}, "GET", "/health");
       ok(health.headers.get(HOLD), `${project.slug} is not held`);
       await permissions(server, project);
       equal(await status(server, ...receipt(project, "held")), 503, "a send while held");
     }
+    const onHold = await inboxOf(server);
+    await heldInbox(onHold, inboxes);
     // Before the comparison, which would only name an extra send.
     await Bun.sleep(QUIET_MS);
     deepStrictEqual(await mails(sink, held, names), [], "a held restore sent mail");
-    await kept(server);
-    await inboxIsOff(server, admin, projects);
+    await kept(server, onHold);
     await server.stop();
     server = undefined;
-    deepStrictEqual(await mails(sink, held, names), [], "a held restore sent mail");
+    deepStrictEqual(asked(), quiet, "requests of a held restore, by who got them");
     const release = (...args: Array<string>) =>
       command(current, [
         "backup",
@@ -1659,8 +1869,12 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       equal((await release("--project", slug)).code, 3, `release of ${slug}`);
     }
     equal((await release()).code, 0, "release of instance.db");
-    server = await serve(current, restored);
-    await (await instanceLogin(server, admin)).put("messaging.max_send_rate", 0);
+    pushed = outside.push.received.length;
+    server = await serve(current, restored, outside.environment);
+    const released = await inboxOf(server);
+    await kept(server, released, true);
+    await useInbox(released, inboxes, pushed);
+    await released.client.put("messaging.max_send_rate", 0);
     await finishes(server, sink, main, main.paced);
     for (const project of projects) {
       await staysGone(server, project, hooks);
@@ -1687,17 +1901,20 @@ export async function checkUpgrade({ previous, current, directory: parent, log }
       ].sort(),
       "mails after the release of the hold",
     );
+    deepStrictEqual(inboxMail(sink, held), sentAfter(), "inbox mail after the release of the hold");
+    deepStrictEqual(queuedPushes(outside, pushed), queued, "queued notifications");
     deepStrictEqual(
       hooks.got.flatMap(({ slug }) => (slug.endsWith(FAILS) ? [slug] : [])).sort(),
       projects.map(({ slug }) => `${slug}${FAILS}`).sort(),
       "calls of the webhooks that were switched off after one",
     );
     log(`backup: held until released, then ${sink.messages.length - held} mails left`);
+    deepStrictEqual(outside.refused, [], "requests to a host without a stand-in");
     await rm(directory, { recursive: true, force: true });
   } finally {
     await server?.kill();
     await sink.close();
-    await sns.close();
+    await outside.close();
     await hooks.close();
   }
 }
@@ -1707,5 +1924,19 @@ if (import.meta.main) {
   if (!previous || !current || !directory) {
     throw new Error("Usage: bun test/release/upgrade-check.ts <previous> <current> <directory>");
   }
-  await checkUpgrade({ previous, current, directory, log: console.log });
+  if (isLoopbackOnly()) {
+    await checkUpgrade({ previous, current, directory, log: console.log });
+  } else {
+    // Again, where a request that misses the stand-ins of upgrade-outside.ts reaches nobody.
+    // bwrap ends with this process but not what it runs, which setpriv ends with bwrap.
+    const { command, env } = loopbackOnly([
+      "/usr/bin/setpriv",
+      "--pdeathsig",
+      "KILL",
+      process.execPath,
+      ...process.argv.slice(1),
+    ]);
+    const child = Bun.spawn(command, { env, stdio: ["ignore", "inherit", "inherit"] });
+    process.exitCode = await child.exited;
+  }
 }

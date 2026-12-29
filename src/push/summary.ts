@@ -1,4 +1,8 @@
 // Native (docs/design/16-inbox.md, section 8): the overview of every project's unread mail.
+import type { Database } from "bun:sqlite";
+import { ScopedInboxReads } from "@/inbox/scoped-reads";
+import { domainSnapshot } from "@/projects/domains";
+import { must } from "@/invariant";
 import type { ErrorLogger } from "@/app";
 import type { RoutedInbox } from "@/inbox/project";
 import type { InboxSummary, ProjectThread } from "@/inbox/types";
@@ -71,4 +75,35 @@ export function createOverview(options: {
       };
     },
   };
+}
+
+export function createOwnerOverview(
+  db: Database,
+  projects: () => ReadonlyArray<{ slug: string; name: string }>,
+  counts: () => { waiting: number; unrouted: number; kept: number },
+) {
+  const owner = new ScopedInboxReads(db, { kind: "owner" });
+  const read = db.transaction(() => {
+    const { unread, revision, version } = owner.unread(0);
+    const ids = new Map(domainSnapshot(db).projects.map(({ slug, id }) => [slug, id]));
+    return {
+      unread,
+      revision,
+      version,
+      projects: projects().map(({ slug, name }) => {
+        const id = must(ids.get(slug), "active project identity");
+        const scoped = new ScopedInboxReads(db, { kind: "project", id }).unread(0);
+        return {
+          slug,
+          name,
+          unread: scoped.unread,
+          revision: scoped.revision,
+          version: scoped.version,
+        };
+      }),
+      threads: [],
+      ...counts(),
+    };
+  });
+  return { counts: () => read(), summary: (receiving: boolean) => ({ ...read(), receiving }) };
 }

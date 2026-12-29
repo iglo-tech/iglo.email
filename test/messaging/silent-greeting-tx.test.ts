@@ -1,5 +1,6 @@
 // B118a item 3, through the compiled executable's HTTP API: a transactional send to an SMTP server
 // that never greets is proven not sent, so the send answers `queued` for a retry, not `unknown`.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
@@ -26,6 +27,7 @@ afterAll(() => removeDirectory(build));
 test("a transactional send to a server that never greets answers queued, not unknown", async () => {
   const base = temporaryDirectory();
   const silent = await silentServer("1s");
+  registerLegacyPrimary(join(base, "data"));
   const server = await startServer(executable, join(base, "data"));
   try {
     const client = apiClient(server.origin, await provisionAuthorization(server.origin));

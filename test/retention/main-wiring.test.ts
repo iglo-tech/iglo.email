@@ -1,6 +1,7 @@
 // The retention loop the server really starts (src/main.ts): every owner's purge is on its list.
 // Old rows are written into a stopped data directory, the compiled executable starts on it, and
 // the first pass must remove the expired rows of each owner and leave the live ones.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -35,6 +36,7 @@ test("the server's first retention pass runs every owner's purge", async () => {
   const dataDir = join(base, "data");
   try {
     // A first run makes the schema, a subscriber and an API user.
+    registerLegacyPrimary(dataDir);
     const first = await startServer(executable, dataDir);
     const client = apiClient(first.origin, await provisionAuthorization(first.origin));
     const created = await createSubscriber(client, 1);

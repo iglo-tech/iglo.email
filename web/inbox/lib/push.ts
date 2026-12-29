@@ -4,10 +4,11 @@
 // AGPL v3). Modified for iglo.email.
 import type { PushSubscriptionInput, PushSubscriptionRecord } from "@/inbox/types";
 import { api, hasStatus } from "@/web/inbox/lib/api";
+import { INBOX_PATH } from "@/web/inbox/lib/app-path";
 import { deviceLabel } from "@/web/inbox/lib/device";
 import { forget, recall, remember } from "@/web/inbox/lib/storage";
 
-const SCOPE = "/_/inbox/";
+const previousScope = INBOX_PATH + "/";
 
 const isApple = () =>
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -28,12 +29,28 @@ export const supportsPush = (): boolean =>
   "Notification" in window;
 
 export async function registerWorker(): Promise<ServiceWorkerRegistration | undefined> {
-  return "serviceWorker" in navigator
-    ? navigator.serviceWorker.register("/_/inbox/sw.js", { scope: SCOPE, updateViaCache: "none" })
-    : undefined;
+  if (!("serviceWorker" in navigator)) {
+    return undefined;
+  }
+  const registration = await navigator.serviceWorker.register("/_/inbox/sw.js", {
+    scope: INBOX_PATH,
+    updateViaCache: "none",
+  });
+  // Subscriptions belong to a registration. Keep the old one until its device is
+  // unsubscribed, including when a user first launches from the slashless URL.
+  const old = await navigator.serviceWorker.getRegistration(previousScope);
+  if (
+    old?.scope === location.origin + previousScope &&
+    !(await old.pushManager?.getSubscription())
+  ) {
+    await old.unregister();
+  }
+  return registration;
 }
 
-const manager = async () => (await navigator.serviceWorker.getRegistration(SCOPE))?.pushManager;
+// This URL matches both scopes. The more specific one owns any existing subscription.
+const manager = async () =>
+  (await navigator.serviceWorker.getRegistration(previousScope))?.pushManager;
 
 const currentSubscription = async () =>
   supportsPush() ? await (await manager())?.getSubscription() : undefined;
@@ -123,7 +140,8 @@ export async function enablePush(): Promise<PushSubscriptionRecord | "denied" | 
     return permission === "denied" ? "denied" : "dismissed";
   }
   await registerWorker();
-  const push = (await navigator.serviceWorker.ready).pushManager;
+  const ready = await navigator.serviceWorker.ready;
+  const push = (await manager()) ?? ready.pushManager;
   const { public_key: key } = await api.pushKey();
   const old = await push.getSubscription();
   if (old && !sameKey(old, key)) {

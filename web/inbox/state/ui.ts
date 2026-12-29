@@ -4,14 +4,27 @@
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
 import { create } from "zustand";
-import type { ProjectThread } from "@/inbox/types";
+import type { Alias, ProjectThread } from "@/inbox/types";
 import { pushHasEnded, setPushHasEnded } from "@/web/inbox/lib/push";
 import { rowKey } from "@/web/inbox/lib/queries";
+
+/** Only in this window. A lost session unmounts the form along with the rest of the app. */
+export interface MailboxEdit {
+  readonly target: string;
+  readonly slug: string;
+  readonly address: string;
+  readonly name: string;
+  readonly aliases: ReadonlyArray<Alias>;
+  readonly isDefault: boolean;
+  readonly catchAll: boolean;
+  readonly signature: string;
+}
 
 interface UIState {
   readonly isSidebarOpen: boolean;
   readonly isHelpOpen: boolean;
   readonly isSignedOut: boolean;
+  readonly mailboxEdit: MailboxEdit | null;
   /**
    * `pending` from the click on Sign out, when nothing can be written any more. `done` once the server
    * has ended the session, and the writer was asked about unsaved work before.
@@ -35,6 +48,7 @@ interface UIState {
   setSidebar: (open: boolean) => void;
   setHelp: (open: boolean) => void;
   setSignedOut: (isSignedOut: boolean) => void;
+  setMailboxEdit: (edit: MailboxEdit | null) => void;
   setSignOut: (signOut: UIState["signOut"]) => void;
   setNewRelease: () => void;
   setPushEnded: (ended: boolean) => void;
@@ -49,6 +63,7 @@ export const useUI = create<UIState>((set) => ({
   isSidebarOpen: false,
   isHelpOpen: false,
   isSignedOut: false,
+  mailboxEdit: null,
   signOut: "no",
   hasNewRelease: false,
   hasPushEnded: pushHasEnded(),
@@ -59,6 +74,7 @@ export const useUI = create<UIState>((set) => ({
   setSidebar: (isSidebarOpen) => set({ isSidebarOpen }),
   setHelp: (isHelpOpen) => set({ isHelpOpen }),
   setSignedOut: (isSignedOut) => set({ isSignedOut }),
+  setMailboxEdit: (mailboxEdit) => set({ mailboxEdit }),
   setSignOut: (signOut) => set({ signOut }),
   setNewRelease: () => set({ hasNewRelease: true }),
   setPushEnded: (hasPushEnded) => {

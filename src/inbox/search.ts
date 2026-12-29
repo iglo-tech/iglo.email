@@ -57,11 +57,11 @@ function cursor(before: string) {
   }
   return [at, BigInt(id)];
 }
-function queryTerms(
+export function queryTerms(
   q: string,
   conditions: Array<string>,
   values: Array<SQLQueryBindings>,
-  drafts: boolean,
+  fields: { attachment: string; unread: string; at: string },
 ) {
   if (q.length > 2048) {
     throw new HttpError(400, "Query too long");
@@ -73,15 +73,11 @@ function queryTerms(
   const terms: Array<string> = [];
   for (const [token] of q.matchAll(/(?:[^\s"]+|"[^"]*")+/gu)) {
     if (token === "has:attachment") {
-      conditions.push(
-        drafts
-          ? "EXISTS(SELECT 1 FROM inbox_attachments WHERE message_id=d.id)"
-          : "t.has_attachments=1",
-      );
+      conditions.push(fields.attachment);
       continue;
     }
     if (token === "is:unread") {
-      conditions.push("t.unread_count>0");
+      conditions.push(fields.unread);
       continue;
     }
     const date = /^(before|after):(.*)$/.exec(token);
@@ -90,11 +86,7 @@ function queryTerms(
       if (!Number.isFinite(time)) {
         throw new HttpError(400, "Invalid date");
       }
-      conditions.push(
-        (drafts ? "d.message_at " : "t.last_message_at ") +
-          (date[1] === "before" ? "<" : ">=") +
-          " ?",
-      );
+      conditions.push(fields.at + " " + (date[1] === "before" ? "<" : ">=") + " ?");
       values.push(new Date(time).toISOString());
       continue;
     }
@@ -140,6 +132,32 @@ export function listQuery(
       );
       values.push(query.mailbox);
     }
+    if (query.identity) {
+      // Filter the conversation before paging. Several deliveries can match the same identity.
+      const sender = view === "sent";
+      // Imported From keeps its original domain. Only non-ASCII senders need an IDNA lookup.
+      const from = `CASE WHEN octet_length(m.from_address)=length(m.from_address)
+        THEN m.from_address ELSE inbox_ascii_address(m.from_address) END`;
+      const field = drafts
+        ? "d.from_address"
+        : sender
+          ? from
+          : `CASE m.direction WHEN 'inbound' THEN m.delivered_to ELSE ${from} END`;
+      const domain = query.identity.startsWith("@");
+      const match = domain ? `substr(${field}, -length(?))=?` : `${field}=?`;
+      if (drafts) {
+        conditions.push(match);
+      } else {
+        const sent = sender ? " AND m.direction='outbound'" : "";
+        conditions.push(
+          `EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=t.id AND m.status!='draft'${sent} AND ${match})`,
+        );
+      }
+      if (domain) {
+        values.push(query.identity);
+      }
+      values.push(query.identity);
+    }
     if (onlyUnread) {
       conditions.push("t.folder='inbox' AND t.unread_count>0");
     } else if (view === "sent") {
@@ -155,7 +173,13 @@ export function listQuery(
     if (!drafts) {
       conditions.push("t.message_count>0");
     }
-    const match = queryTerms(q, conditions, values, drafts);
+    const match = queryTerms(q, conditions, values, {
+      attachment: drafts
+        ? "EXISTS(SELECT 1 FROM inbox_attachments WHERE message_id=d.id)"
+        : "t.has_attachments=1",
+      unread: "t.unread_count>0",
+      at,
+    });
     if (match) {
       // For broad matches, walk threads in cursor order instead of sorting every hit.
       const hits = "SELECT rowid FROM inbox_messages_fts WHERE inbox_messages_fts MATCH ?";

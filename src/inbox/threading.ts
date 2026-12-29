@@ -34,6 +34,7 @@ export interface ThreadRow {
   message_count: bigint;
 }
 interface Link {
+  scoped?: boolean;
   mailbox: bigint;
   ids: Array<string>;
   subject: string;
@@ -103,6 +104,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING *`)
 WHERE t.mailbox_id=? AND t.normalized_subject=? AND t.merged_into IS NULL AND t.folder!='spam' AND t.spam_trash=0
 AND t.last_message_at BETWEEN ? AND ? AND EXISTS (
  SELECT 1 FROM inbox_messages m WHERE m.thread_id=t.id AND m.status!='draft' AND
+ ${link.scoped ? "EXISTS(SELECT 1 FROM inbox_message_state s WHERE s.message_id=m.id AND s.folder!='spam' AND s.spam_trash=0) AND" : ""}
  ((m.direction='inbound' AND m.from_address=?) OR (m.direction='outbound' AND
  EXISTS(SELECT 1 FROM json_each(m.to_json) WHERE json_extract(value,'$.address')=? COLLATE NOCASE))))
 ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)

@@ -10,7 +10,7 @@ import type { PushTransport } from "@/push/client";
 import { importReceiverKey } from "@/push/encrypt";
 import { createPushLoop, delivered, expired, pushError } from "@/push/loop";
 import { createPushStore, OTHER_KEY } from "@/push/store";
-import { createOverview } from "@/push/summary";
+import { createOverview, createOwnerOverview } from "@/push/summary";
 import { createVapid } from "@/push/vapid";
 import type { RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
@@ -116,14 +116,21 @@ async function subscription(request: Request): Promise<PushSubscriptionInput> {
   return fields;
 }
 
-export function createPush(options: {
-  app: App;
-  auth: InstanceAuth;
-  settings: InstanceSettingsReader;
-  projects: () => Array<RoutedInbox>;
-  counts: () => { waiting: number; unrouted: number; kept: number };
-  transport?: PushTransport | undefined;
-}) {
+type PushMode =
+  | { owner?: undefined; projects: () => Array<RoutedInbox> }
+  | {
+      owner: { held: () => boolean; projects: () => ReadonlyArray<{ slug: string; name: string }> };
+    };
+
+export function createPush(
+  options: PushMode & {
+    app: App;
+    auth: InstanceAuth;
+    settings: InstanceSettingsReader;
+    counts: () => { waiting: number; unrouted: number; kept: number };
+    transport?: PushTransport | undefined;
+  },
+) {
   const { app, auth, settings } = options;
   const { clock, db, logger } = app;
   const store = createPushStore(db, clock);
@@ -132,14 +139,25 @@ export function createPush(options: {
   const vapid = createVapid({ store, clock, subject: subject.href.replace(/\/+$/, "") });
   const client = createPushClient({ vapid, clock, transport: options.transport });
   const announces = (project: string) =>
-    inboxOn(settings) && options.projects().some(({ slug }) => slug === project);
-  const loop = createPushLoop({ db, clock, logger, store, client, announces });
-
-  const overview = createOverview({
-    projects: options.projects,
-    counts: options.counts,
+    inboxOn(settings) &&
+    (!!options.owner || options.projects().some(({ slug }) => slug === project));
+  const loop = createPushLoop({
+    db,
+    clock,
     logger,
+    store,
+    client,
+    announces,
+    owner: options.owner,
   });
+
+  const overview = options.owner
+    ? createOwnerOverview(db, options.owner.projects, options.counts)
+    : createOverview({
+        projects: options.projects,
+        counts: options.counts,
+        logger,
+      });
 
   const stopping = new AbortController();
 
@@ -157,6 +175,9 @@ export function createPush(options: {
 
   async function test(context: RequestContext): Promise<Response> {
     refuseWhileHeld(db);
+    if (options.owner?.held()) {
+      throw new HttpError(503);
+    }
     const target = store.target(context.params.uuid ?? "");
     if (!target) {
       throw new HttpError(404);
@@ -169,12 +190,18 @@ export function createPush(options: {
       id,
       title: "iglo.email",
       body: "Notifications work on this device.",
-      url: "/_/inbox/",
+      url: "/_/inbox",
       tag: id,
       badge: overview.counts().unread,
     };
     const signal = AbortSignal.any([context.request.signal, stopping.signal]);
-    const result = await client.send(target, payload, TEST_TTL, signal);
+    const result = await client.send(
+      target,
+      payload,
+      TEST_TTL,
+      signal,
+      () => !options.owner?.held(),
+    );
     // Cut by a shutdown or a client that left, whatever had arrived: nothing is recorded.
     if (signal.aborted) {
       return ok({ accepted: false, error: "The test was interrupted" } satisfies PushTest);
@@ -224,7 +251,11 @@ export function createPush(options: {
   return {
     handle: (request: Request, peer: string) => router.handle(app, request, peer),
     /** A deleted project's queued notifications. */
-    forget: (slug: string) => store.forgetProject(slug),
+    forget: (slug: string) => {
+      if (!options.owner) {
+        store.forgetProject(slug);
+      }
+    },
     /** Unread per project and the intake's counts, for the Projects page. */
     overview: overview.counts,
     start(_fail: (error: unknown) => void) {

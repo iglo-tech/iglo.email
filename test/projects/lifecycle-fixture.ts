@@ -2,6 +2,7 @@
 // need a chosen moment (a held request body, a test clock, a paused backup). Every call goes
 // through HTTP with an explicit Host header (test/projects/fixture.ts `request`); the instance's
 // attention lines are read from its Logs page.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,6 +49,8 @@ export async function openLifecycle(
     pushTransport?: InstanceConfig["pushTransport"];
     /** Puts the port in the instance's root URL, as a browser needs it: it sends an Origin. */
     forBrowser?: boolean;
+    /** Whether a fresh data directory gets a legacy primary project before `before` runs. */
+    seedPrimary?: boolean;
     /** Takes what closes each part as soon as it is there, also when the rest never opens. */
     cleanup?: Cleanup;
   } = {},
@@ -55,6 +58,9 @@ export async function openLifecycle(
   const admin = await adminCredentials();
   const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), "iglo-email-b149a-")));
   if (options.dataDir === undefined) {
+    if (options.seedPrimary ?? true) {
+      registerLegacyPrimary(dataDir);
+    }
     options.cleanup?.("the data", () => rm(dataDir, { recursive: true, force: true }));
   }
   options.before?.(dataDir);

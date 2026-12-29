@@ -5,6 +5,7 @@
 // statement prints EXPLAIN QUERY PLAN, its count, and the median and worst of `runs` timed reads.
 // `before` is the statement B143a shipped, copied here; `after` is src/analytics/activity.ts's,
 // read through createProjectActivity, the function the Projects page and its API call.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,6 +22,7 @@ const AFTER =
   "SELECT count(*) AS total FROM sends WHERE status = 'sent' AND coalesce(attempted_at, sent_at) >= ?1";
 
 const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b149a-activity-"));
+registerLegacyPrimary(dataDir);
 try {
   const admin = await adminCredentials();
   const instance = await openInstance(

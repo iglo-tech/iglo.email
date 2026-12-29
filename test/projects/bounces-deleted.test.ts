@@ -2,6 +2,7 @@
 // served more than one project. After a project is deleted, the one project left must not act on
 // its own subscriber for a late notice about mail the deleted project sent. An instance that has
 // only ever served one project keeps the lookup. Compiled executable, signed SNS through the tunnel.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -161,6 +162,7 @@ beforeAll(async () => {
   prepared = await prepareExecutable();
   tunnel = await startSnsTunnel();
   dataDir = join(prepared.directory, "data");
+  registerLegacyPrimary(dataDir);
   // A fresh install: the primary project alone.
   await start();
   await configure();
@@ -409,6 +411,7 @@ async function freshInstall(name: string) {
     await stop();
   }
   dataDir = join(prepared.directory, name);
+  registerLegacyPrimary(dataDir);
   await start();
   await configure();
 }
@@ -515,6 +518,7 @@ async function unlistable(
     await stop();
   }
   dataDir = join(prepared.directory, name);
+  registerLegacyPrimary(dataDir);
   const path = join(dataDir, "backups", "deleted");
   mkdirSync(join(dataDir, "backups"), { recursive: true });
   prepare(path);

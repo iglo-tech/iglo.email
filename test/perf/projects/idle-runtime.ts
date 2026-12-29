@@ -7,6 +7,7 @@
 // A fresh install (the primary project), then `projects - 1` creates through the instance API, one
 // after another, timed. Reported: the creates' durations, VmRSS five seconds after the last create,
 // and VmRSS and CPU time (user + system, from /proc) after `minutes` of idling, also per minute.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
@@ -24,6 +25,7 @@ const TICKS = 100;
 const admin = { user: "measure-admin", password: "measure-admin-password" };
 
 const dataDir = mkdtempSync(join(scratch, "idle-runtime-"));
+registerLegacyPrimary(dataDir);
 const rss = (pid: number) =>
   Number(/^VmRSS:\s*(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf-8"))?.[1] ?? 0);
 const cpuSeconds = (pid: number) => {

@@ -2,8 +2,20 @@
 // earlier layout, an instance without a primary project, and the routing table changing while it
 // runs. The layout and no-primary cases run the compiled executable on port 0; the routing table is
 // changed through the instance's own function in process, since nothing outside it changes it yet.
+import { instanceCall, instanceLogin } from "@/test/projects/admin-fixture";
+import { exitOf } from "@/test/serve-port";
+import { startSink } from "@/test/tx/sink";
+import { runBackup } from "@/test/backup/fixture";
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +26,7 @@ import { serveRouted } from "@/server/server";
 import { readJson } from "@/test/read-body";
 import {
   adminCredentials,
+  createApiUser,
   logIn,
   prepareExecutable,
   registerProjects,
@@ -38,8 +51,140 @@ afterAll(async () => {
 
 const dataDirectory = () => join(prepared.directory, crypto.randomUUID());
 
-test("a fresh install is an instance with one primary project, and behaves as one install", async () => {
+test("the admin can sign in before creating the first project, which keeps its own host and API user", async () => {
   const dataDir = dataDirectory();
+  const host = "127.0.0.1";
+  const project = "letters.example.test";
+  const first = await startInstance(prepared.executable, dataDir, admin);
+  try {
+    expect((await request(first.port, host, "/health")).status).toBe(200);
+    expect((await request(first.port, host, "/api/settings")).status).toBe(404);
+    const session = (await instanceLogin(first.port, host, admin)).session!;
+    const list = await instanceCall(first.port, host, session, "GET", "/api/instance/projects");
+    expect(await list.json()).toEqual({ data: [] });
+    const refused = await instanceCall(
+      first.port,
+      host,
+      session,
+      "POST",
+      "/api/instance/settings/smtp/test",
+      {},
+    );
+    expect(refused.status).toBe(409);
+  } finally {
+    await first.stop();
+  }
+  expect(existsSync(join(dataDir, "projects"))).toBe(false);
+  const output = dataDirectory();
+  const snapshot = await runBackup(prepared.executable, [
+    "--data-dir",
+    dataDir,
+    "--output",
+    output,
+  ]);
+  expect(snapshot.exitCode).toBe(0);
+  expect((await runBackup(prepared.executable, ["--verify", output])).exitCode).toBe(0);
+  const restored = await startInstance(prepared.executable, output, admin);
+  try {
+    expect((await request(restored.port, host, "/health")).headers.has("x-iglo-email-hold")).toBe(
+      true,
+    );
+    expect((await instanceLogin(restored.port, host, admin)).session).toBeDefined();
+  } finally {
+    await restored.stop();
+  }
+  const recovered = { ...admin, password: crypto.randomUUID() };
+  const reset = Bun.spawn(
+    [prepared.executable, "reset-password", "--data-dir", dataDir, "--user", admin.user],
+    {
+      env: { PATH: "" },
+      stdin: Buffer.from(recovered.password),
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  expect(await exitOf(reset, "admin recovery")).toBe(0);
+  const again = await startInstance(prepared.executable, dataDir, admin);
+  const sink = await startSink();
+  let authorization = "";
+  try {
+    const session = (await instanceLogin(again.port, host, recovered)).session!;
+    const call = (path: string, body: unknown) =>
+      instanceCall(again.port, host, session, "POST", "/api/instance/" + path, body);
+    expect(
+      (await call("projects", { slug: "letters", name: "Letters", hostname: project })).status,
+    ).toBe(200);
+    const login = await logIn(again.port, project, recovered);
+    authorization = await createApiUser(again.port, project, login, "letters-api");
+    const testBody = {
+      email: "reader@example.test",
+      host,
+      port: sink.port,
+      tls_type: "none",
+      auth_protocol: "none",
+    };
+    for (const slug of [undefined, "missing"]) {
+      expect((await call("settings/smtp/test", { ...testBody, project: slug })).status).toBe(409);
+    }
+    expect((await call("settings/smtp/test", { ...testBody, project: "letters" })).status).toBe(
+      200,
+    );
+    expect(sink.messages).toHaveLength(1);
+  } finally {
+    await again.stop();
+    await sink.close();
+  }
+  expect(readdirSync(join(dataDir, "projects"))).toEqual(["letters"]);
+  const live = await startInstance(prepared.executable, dataDir, admin);
+  try {
+    const headers = { authorization };
+    expect((await request(live.port, project, "/api/lists", { headers })).status).toBe(200);
+    expect((await request(live.port, host, "/api/lists", { headers })).status).toBe(404);
+  } finally {
+    await live.stop();
+  }
+});
+
+test("project credentials and ambiguous standalone directories never create a project", async () => {
+  for (const slug of [null, "main", "other"]) {
+    const dataDir = dataDirectory();
+    if (slug) {
+      mkdirSync(join(dataDir, "projects", slug), { recursive: true });
+    }
+    const token = "x".repeat(48);
+    const child = spawnInstance(prepared.executable, dataDir, admin, {
+      IGLO_EMAIL_API_USER: "fixture",
+      IGLO_EMAIL_API_TOKEN: token,
+    });
+    expect(await exitOf(child, "invalid startup")).toBe(1);
+    const error = await new Response(child.stderr).text();
+    expect(error).toContain(slug ? "without instance.db" : "require a primary project");
+    expect(error).not.toContain(token);
+    if (slug) {
+      expect(readdirSync(join(dataDir, "projects", slug))).toEqual([]);
+    }
+  }
+});
+
+test("losing instance.db does not turn a live project into a standalone restore", async () => {
+  const dataDir = dataDirectory();
+  registerLegacyPrimary(dataDir);
+  const server = await startInstance(prepared.executable, dataDir, admin);
+  expect((await server.stop()).code).toBe(0);
+  const registry = join(dataDir, "instance.db");
+  const file = join(dataDir, "projects", "main", "iglo-email.db");
+  const original = Bun.hash(readFileSync(file));
+  renameSync(registry, registry + ".saved");
+  const failed = spawnInstance(prepared.executable, dataDir, admin);
+  expect(await exitOf(failed, "missing registry")).toBe(1);
+  expect(await new Response(failed.stderr).text()).toContain("without instance.db");
+  expect(existsSync(registry)).toBe(false);
+  expect(Bun.hash(readFileSync(file))).toBe(original);
+});
+
+test("a registered legacy primary still serves unclaimed hosts across restarts", async () => {
+  const dataDir = dataDirectory();
+  registerLegacyPrimary(dataDir);
   const server = await startInstance(prepared.executable, dataDir, admin);
   try {
     const health = await request(server.port, "127.0.0.1", "/health");
@@ -98,6 +243,17 @@ test("without a primary project: health answers, /_/admin redirects, anything el
         expect(admin.status).toBe(302);
         expect(admin.headers.get("location")).toBe("http://127.0.0.1/_/admin/instance/projects");
       }
+      const query = "?page=2&source=bookmark";
+      for (const [path, destination] of [
+        ["/_/", "/_"],
+        ["/_", "/_/admin"],
+        ["/_/admin/", "/_/admin"],
+        ["/_/admin", "http://127.0.0.1/_/admin/instance/projects"],
+      ] as const) {
+        const entry = await request(server.port, host, path + query);
+        expect(entry.headers.get("location")).toBe(destination + query);
+        expect(entry.headers.get("cache-control")).toContain("no-store");
+      }
       // The Projects page (B143a) is the instance's: without a session it goes to the login.
       const projects = await request(server.port, host, "/_/admin/instance/projects");
       expect(projects.status).toBe(307);
@@ -122,6 +278,7 @@ test("without a primary project: health answers, /_/admin redirects, anything el
 
 test("a project added and removed while the instance runs is served, then answers as an unclaimed host", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-routing-"));
+  registerLegacyPrimary(dataDir);
   let instance: Instance | undefined;
   let server: ReturnType<typeof serveRouted> | undefined;
   const failures: Array<unknown> = [];
@@ -186,6 +343,7 @@ test("a project added and removed while the instance runs is served, then answer
 
 test("a project cannot take the instance host, a second primary or a taken hostname", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-routing-"));
+  registerLegacyPrimary(dataDir);
   const instance = await openInstance(
     {
       dataDir,

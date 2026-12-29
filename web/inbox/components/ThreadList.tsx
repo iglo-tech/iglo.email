@@ -3,6 +3,8 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
+import { Attribution } from "@/web/inbox/components/Attribution";
+import { active } from "@/web/inbox/lib/access";
 import { Button, Checkbox, cn, Loader } from "@cloudflare/kumo";
 import {
   ArchiveIcon,
@@ -26,7 +28,7 @@ import type { Icon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { Link } from "react-router";
+import { Link, Navigate } from "react-router";
 import type { ProjectThread } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { IconButton } from "@/web/inbox/components/IconButton";
@@ -41,6 +43,7 @@ import {
   ownAddresses,
   prefetchThread,
   rowKey,
+  useMailboxes,
   useProjects,
   useSummary,
   useThreads,
@@ -125,7 +128,7 @@ function ThreadRow({
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse" && !isDrafts) {
           setPointedAt(true);
-          prefetchThread(client, row.project, row.uuid);
+          prefetchThread(client, row.project, row.uuid, list);
         }
       }}
       onPointerLeave={() => setPointedAt(false)}
@@ -201,7 +204,7 @@ function ThreadRow({
             <time dateTime={row.last_message_at}>{listDate(row.last_message_at)}</time>
           </span>
         </div>
-        <div className="mt-0.5 flex items-center gap-2 max-md:pr-9">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 max-md:pr-9">
           <Link
             to={threadPath(ref)}
             draggable={false}
@@ -219,6 +222,7 @@ function ThreadRow({
               {projectName}
             </span>
           )}
+          <Attribution row={row} />
         </div>
       </div>
 
@@ -374,7 +378,7 @@ const emptyTexts: Record<ListRef["view"], [Icon, string, string]> = {
 
 function EmptyList({ list }: { readonly list: ListRef }) {
   const summary = useSummary();
-  const { projects, isPending } = useProjects();
+  const { projects, isPending } = useProjects(list.scope);
   const { startNew } = useCompose();
   const inScope = projects.filter((project) => !list.scope || project.slug === list.scope);
   const [Glyph, title, text] = list.q ? emptyTexts.any : emptyTexts[list.view];
@@ -439,7 +443,16 @@ function ListSkeleton() {
 
 function DeviceDrafts({ list }: { readonly list: ListRef }) {
   const { openCompose } = usePlace();
-  const drafts = localDrafts().filter((draft) => !list.scope || draft.slug === list.scope);
+  const { identity } = list;
+  const drafts = localDrafts().filter(
+    (draft) =>
+      (active()
+        ? draft.slug === (list.scope ?? "") && !list.ownerOnly
+        : !list.scope || draft.slug === list.scope) &&
+      (!list.mailbox || draft.mailbox === list.mailbox) &&
+      (!identity ||
+        (identity.startsWith("@") ? draft.from.endsWith(identity) : draft.from === identity)),
+  );
   return drafts.map((draft) => (
     <button
       key={draft.uuid}
@@ -464,13 +477,24 @@ function DeviceDrafts({ list }: { readonly list: ListRef }) {
 }
 
 function titleOf(list: ListRef, projects: ReadonlyArray<ProjectMailboxes>): [string, string] {
-  const project = projects.find((item) => item.slug === list.scope);
+  const project = projects.find((item) => item.slug === (list.scope ?? ""));
   const mailbox = project?.mailboxes.find((item) => item.uuid === list.mailbox);
-  const place = mailbox?.address ?? project?.name ?? (list.scope ? "" : "All projects");
+  const place =
+    list.identity && list.identity === mailbox?.address
+      ? `Only ${list.identity}`
+      : (list.identity ??
+        (mailbox?.address || mailbox?.aliases[0]?.address) ??
+        (list.mailbox ? "Selected mailbox" : project?.name) ??
+        (list.scope ? "" : "All projects"));
+  const context = list.ownerOnly
+    ? list.identity || list.mailbox
+      ? "Owner only · " + place
+      : "Owner only"
+    : place;
   if (list.q) {
-    return ["Search results", place];
+    return ["Search results", context];
   }
-  return [VIEWS.find(({ view }) => view === list.view)?.label ?? "Inbox", place];
+  return [VIEWS.find(({ view }) => view === list.view)?.label ?? "Inbox", context];
 }
 
 export function ThreadList({
@@ -482,10 +506,16 @@ export function ThreadList({
 }) {
   const client = useQueryClient();
   const summary = useSummary();
-  const { projects, isPending: areProjectsPending } = useProjects();
+  const { projects, isPending: areProjectsPending } = useProjects(list.scope);
+  const mailboxes = useMailboxes(list.mailbox ? list.scope : null);
+  const unresolved =
+    !active() &&
+    list.scope &&
+    list.mailbox &&
+    !mailboxes.data?.some((box) => box.uuid === list.mailbox);
   const threads = useThreads(list, summary.data?.projects);
   const triage = useTriage();
-  const { thread, compose } = usePlace();
+  const { thread, compose, withoutMailbox } = usePlace();
   const { ticked, clearSelected, returning, setReturning } = useUI();
   const rows = uniqueRows(threads.data?.pages.flatMap((page) => page.rows) ?? [], list.view);
   const failed = [...new Set(threads.data?.pages.flatMap((page) => page.failed))];
@@ -527,9 +557,17 @@ export function ThreadList({
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: keys.summary });
+    if (unresolved) {
+      void mailboxes.refetch();
+    }
     void threads.refetch();
   };
-  const loadError = threads.error ?? (list.scope ? null : summary.error);
+  // Back can restore a deleted mailbox. A pending or failed lookup cannot rule it out.
+  if (unresolved && mailboxes.isSuccess && !mailboxes.isStale && mailboxes.fetchStatus === "idle") {
+    return <Navigate replace {...withoutMailbox()} />;
+  }
+  const loadError =
+    threads.error ?? (unresolved ? mailboxes.error : null) ?? (list.scope ? null : summary.error);
   const isWaiting =
     threads.isPending && !loadError && (threads.fetchStatus !== "idle" || summary.isPending);
   const isOnlyProblem = rows.length === 0 && loadError;
@@ -537,9 +575,14 @@ export function ThreadList({
     isOnlyProblem &&
     hasStatus(loadError, 404) &&
     summary.data?.projects.every((project) => project.slug !== list.scope);
-  const count = summary.data?.projects
-    .filter((project) => !list.scope || project.slug === list.scope)
-    .reduce((sum, project) => sum + project.unread, 0);
+  const count =
+    list.ownerOnly || list.identity
+      ? 0
+      : !list.scope
+        ? summary.data?.unread
+        : summary.data?.projects
+            .filter((project) => !list.scope || project.slug === list.scope)
+            .reduce((sum, project) => sum + project.unread, 0);
 
   return (
     <section aria-label={title} className="flex h-full min-h-0 flex-col bg-kumo-base">
@@ -562,7 +605,9 @@ export function ThreadList({
                 className="flex min-w-0 items-baseline gap-2 text-base font-semibold text-kumo-default outline-none"
               >
                 <span className="shrink-0">{title}</span>
-                <span className="truncate text-sm font-normal text-kumo-subtle">{place}</span>
+                <span title={place} className="truncate text-sm font-normal text-kumo-subtle">
+                  {place}
+                </span>
               </h1>
             </div>
             {list.view === "inbox" && !list.mailbox && !list.q && Boolean(count) && (
@@ -615,7 +660,9 @@ export function ThreadList({
                 row={row}
                 own={own}
                 list={list}
-                projectName={!list.scope && projects.length > 1 ? nameOf(row.project) : undefined}
+                projectName={
+                  !active() && !list.scope && projects.length > 1 ? nameOf(row.project) : undefined
+                }
                 isNarrow={isNarrow}
                 isOpen={
                   list.view === "drafts"
@@ -648,7 +695,7 @@ export function ThreadList({
               Try again
             </Button>
           </div>
-        ) : isWaiting || (areProjectsPending && !summary.isError) ? (
+        ) : isWaiting || unresolved || (areProjectsPending && !summary.isError) ? (
           <ListSkeleton />
         ) : (
           <EmptyList list={list} />

@@ -2,7 +2,7 @@ import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
 import type { SnsClient } from "@/bounces/ses";
 import type { ParserSlot } from "@/inbox/deliver";
-import type { RoutedInbox } from "@/inbox/project";
+import type { IntakeRouting } from "@/intake/loop";
 import type { Middleware } from "@/server/context";
 import { Router } from "@/server/router";
 import { HttpError, ok } from "@/server/response";
@@ -22,36 +22,27 @@ const messageId = (value: string) => {
   return Number(value);
 };
 
-export function createIntake({
-  app,
-  auth,
-  settings,
-  projects,
-  projectDeleted,
-  sns,
-  endpoint,
-  parser,
-  attention,
-  limit,
-}: {
-  app: App;
-  auth: InstanceAuth;
-  settings: InstanceSettingsReader;
-  projects: () => Array<RoutedInbox>;
-  projectDeleted: (slug: string) => boolean;
-  sns: SnsClient;
-  endpoint: string | undefined;
-  parser: ParserSlot;
-  attention: (line: string) => void;
-  limit: Middleware;
-}) {
+export function createIntake(
+  options: IntakeRouting & {
+    app: App;
+    auth: InstanceAuth;
+    settings: InstanceSettingsReader;
+    sns: SnsClient;
+    endpoint: string | undefined;
+    parser: ParserSlot;
+    attention: (line: string) => void;
+    limit: Middleware;
+  },
+) {
+  const { app, auth, settings, sns, endpoint, parser, attention, limit } = options;
   const store = intakeStore(app, attention);
   let refused = createRefusalLog(app.clock, attention);
   const router = new Router();
   const stop = new AbortController();
   const enabled = () => inboxOn(settings);
-  const held = () => stop.signal.aborted || sendingHeld(app.db);
-  const active = () => enabled() && !held();
+  const stopped = () => stop.signal.aborted || sendingHeld(app.db);
+  const held = () => stopped() || (options.mailboxStore === "instance" && options.held());
+  const active = () => enabled() && !stopped();
   const current = () => {
     if (!enabled()) {
       throw new HttpError(404);
@@ -67,10 +58,8 @@ export function createIntake({
   const slot = new ListingSlot();
   const client = () => storage(slot, settings.read(), endpoint, app.clock, stop.signal);
   const loops = intakeLoops({
-    app,
+    ...options,
     store,
-    projects,
-    projectDeleted,
     settings: () => settings.read(),
     storage: client,
     parser,
@@ -178,6 +167,9 @@ export function createIntake({
     }
     const { cancel, result } = checking;
     const message = await result;
+    if (held()) {
+      throw new HttpError(503, "Receiving mail is on hold.");
+    }
     if (cancel.signal.aborted) {
       return ok("Inbox settings changed. Check again.");
     }

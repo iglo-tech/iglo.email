@@ -4,6 +4,7 @@ import { must } from "@/invariant";
 import { assets } from "@/server/asset-manifest";
 import { assetResponse, embeddedFile } from "@/server/assets";
 import type { AssetRequest } from "@/server/assets";
+import { inboxStaticFile } from "@/server/operator";
 
 const pagePolicy = [
   "default-src 'none'",
@@ -20,9 +21,6 @@ const pagePolicy = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-/** Every file has an extension, and no page has a dot: a project can be called `static` too. */
-const staticFile = /^\/_\/inbox\/static\/.*(?:\.|%2e)/i;
-
 const fixedFile = (name: string, request: AssetRequest, headers: Record<string, string> = {}) =>
   embeddedFile(must(assets[`/inbox-fixed/static/${name}`], name), request, {
     "Cache-Control": "no-cache",
@@ -30,23 +28,25 @@ const fixedFile = (name: string, request: AssetRequest, headers: Record<string, 
     ...headers,
   });
 
-/**
- * The files browsers fetch without cookies, so they are served without a session: the bundles and
- * icons, the manifest and the service worker. Undefined for any other path.
- */
-export function inboxFile(path: string, request: AssetRequest): Response | undefined {
+/** Installation and worker updates need no login. The app's bundles need the page's session. */
+export function inboxFile(
+  path: string,
+  request: AssetRequest,
+  session: () => boolean,
+): Response | undefined {
   const { method } = request;
   if (method === "GET" || method === "HEAD") {
     if (path === "/_/inbox/sw.js") {
       return fixedFile("sw.js", request, {
         "Content-Security-Policy": "default-src 'none'; connect-src 'self'",
+        "Service-Worker-Allowed": "/_/inbox",
       });
     }
     if (path === "/_/inbox/manifest.webmanifest") {
       return fixedFile("manifest.webmanifest", request);
     }
   }
-  return staticFile.test(path) ? assetResponse(path, request) : undefined;
+  return inboxStaticFile.test(path) ? assetResponse(path, request, session) : undefined;
 }
 
 /** The app's page, the answer to every other GET under /_/inbox/ with a session. */

@@ -28,7 +28,7 @@ test("all projects' mail is one list, and a project narrows it", async ({ page }
   await page.getByRole("link", { name: "Acme Studio" }).click();
   await expect(page).toHaveURL(/\/_\/inbox\/acme\/inbox$/);
   await expect(row(page, "Oferta na kawę")).toHaveCount(0);
-  await page.getByRole("link", { name: /billing@acme\.example/ }).click();
+  await page.getByRole("link", { name: /^billing@acme\.example/ }).click();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("billing@acme.example");
   await expect(row(page, "New website for Fjord Hotel")).toHaveCount(0);
 });
@@ -1176,11 +1176,32 @@ test("an empty mailbox and a session that ended say what to do", async ({ page, 
   await expect(page.getByRole("heading", { name: "You're all caught up" })).toBeVisible();
   await server.mock("signOut");
   await page.getByRole("button", { name: "Refresh" }).click();
-  const dialog = page.getByRole("alertdialog", { name: "You've been signed out" });
-  await expect(dialog.getByRole("link", { name: "Sign in" })).toHaveAttribute(
-    "href",
-    "/_/admin/instance/login?next=%2F_%2Finbox%2Fkite%2Finbox",
-  );
+  await expect(page).toHaveURL("/_/admin/instance/login?next=%2F_%2Finbox%2Fkite%2Finbox");
+  await expect(page.locator("#root")).toHaveCount(0);
+});
+
+test("a refused API with a valid page session never sends the window through a reload loop", async ({
+  page,
+  server,
+}) => {
+  await openInbox(page, "/kite/inbox");
+  await expect(page.getByRole("heading", { name: "You're all caught up" })).toBeVisible();
+  const navigations = [];
+  page.on("framenavigated", (frame) => navigations.push(frame.url()));
+  await server.mock("fail", { path: "/summary", status: 401, times: 1 });
+  await page.getByRole("button", { name: "Refresh" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Check your sign-in" });
+  await expect(dialog).toBeVisible();
+  await expect(page.locator("main")).toHaveCount(0);
+  await page.route("**/api/instance/inbox/summary", (route) => route.fulfill({ status: 204 }), {
+    times: 1,
+  });
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(page.locator("main")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "You're all caught up" })).toBeVisible();
+  expect(navigations).toEqual([]);
 });
 
 test.describe("on a phone", () => {

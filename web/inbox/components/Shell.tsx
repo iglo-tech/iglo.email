@@ -4,7 +4,10 @@
 // From cloudflare/agentic-inbox app/routes/mailbox.tsx and app/components/MailboxSplitView.tsx at
 // 48039bb. Modified for iglo.email.
 
-import { Button, cn, Dialog } from "@cloudflare/kumo";
+import { ProjectNames } from "@/web/inbox/components/Attribution";
+import { active, useAccess } from "@/web/inbox/lib/access";
+import { LoadError, Loading } from "@/web/inbox/components/Loading";
+import { Button, cn, Toasty } from "@cloudflare/kumo";
 import { PencilSimpleIcon, WifiSlashIcon, XIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -12,7 +15,7 @@ import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { part } from "@/web/inbox/lib/part";
-import { appPath } from "@/web/inbox/lib/app-path";
+import { appPath, INBOX_PATH } from "@/web/inbox/lib/app-path";
 import { AppTabs } from "@/web/inbox/components/AppTabs";
 import { Header } from "@/web/inbox/components/Header";
 import { HelpDialog } from "@/web/inbox/components/HelpDialog";
@@ -25,7 +28,7 @@ import { invalidateProject, keys, useFreshness, useSummary } from "@/web/inbox/l
 import { registerWorker, showBadge, syncPush } from "@/web/inbox/lib/push";
 import { hasNewRelease } from "@/web/inbox/lib/release";
 import { useCompose } from "@/web/inbox/state/compose";
-import { hasUnsavedWork, saveLeftovers } from "@/web/inbox/state/draft";
+import { saveLeftovers } from "@/web/inbox/state/draft";
 import { useEnableNotifications } from "@/web/inbox/state/notifications";
 import { focusShown, isFocusLost } from "@/web/inbox/state/focus";
 import { focusRow, useShortcuts } from "@/web/inbox/state/shortcuts";
@@ -58,7 +61,8 @@ function useWorker(): void {
     } else if (data.type === "open" && "url" in data) {
       const path = appPath(data.url, location.origin);
       if (path) {
-        void navigate(path.slice("/_/inbox".length));
+        const relative = path.slice(INBOX_PATH.length);
+        void navigate(relative.startsWith("/") ? relative : "/" + relative);
       }
     }
   });
@@ -156,29 +160,6 @@ function useLeftovers(): void {
   }, []);
 }
 
-/** Asks before the window closes with something that is nowhere else, also after its composer closed. */
-function useUnloadWarning(): void {
-  useEffect(() => {
-    const ask = (event: BeforeUnloadEvent) => {
-      if (hasUnsavedWork() && useUI.getState().signOut !== "done") {
-        event.preventDefault();
-      }
-    };
-    // The browser can bring this page back as it was left.
-    const comeBack = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        useUI.getState().setSignOut("no");
-      }
-    };
-    window.addEventListener("beforeunload", ask);
-    window.addEventListener("pageshow", comeBack);
-    return () => {
-      window.removeEventListener("beforeunload", ask);
-      window.removeEventListener("pageshow", comeBack);
-    };
-  }, []);
-}
-
 function StorageNotice() {
   const isWorking = useIsStorageWorking();
   const [isDismissed, setDismissed] = useState(false);
@@ -200,8 +181,7 @@ function Banners() {
   const isStoring = useIsStorageWorking();
   const isOnline = useIsOnline();
   const { isError, data } = useSummary();
-  const isSignedOut = useUI((state) => state.isSignedOut);
-  if (isOnline && (isSignedOut || !(isError && data))) {
+  if (isOnline && !(isError && data)) {
     return null;
   }
   return (
@@ -216,38 +196,6 @@ function Banners() {
           ? "You're offline. What you write is kept on this device."
           : "You're offline. Keep this window open: what you write isn't saved."}
     </p>
-  );
-}
-
-function SignedOutDialog() {
-  const { isSignedOut, setSignedOut } = useUI();
-  const isStoring = useIsStorageWorking();
-  const { pathname, search } = useLocation();
-  const next = encodeURIComponent(`/_/inbox${pathname}${search}`);
-  return (
-    <Dialog.Root open={isSignedOut} role="alertdialog">
-      <Dialog size="sm" className="p-6">
-        <Dialog.Title className="mb-2 text-base font-semibold">You've been signed out</Dialog.Title>
-        <Dialog.Description className="mb-6 text-sm text-kumo-subtle">
-          {isStoring
-            ? "Sign in again to carry on. What you were writing is kept on this device."
-            : "What you were writing is only in this window. Sign in in another one, then come back here."}
-        </Dialog.Description>
-        <a
-          href={`/_/admin/instance/login?next=${next}`}
-          target={isStoring ? undefined : "_blank"}
-          rel="noreferrer"
-          className="flex h-11 items-center justify-center rounded-md bg-kumo-brand text-sm font-medium text-white no-underline"
-        >
-          Sign in
-        </a>
-        {!isStoring && (
-          <Button className="mt-3 h-11 w-full justify-center" onClick={() => setSignedOut(false)}>
-            I've signed in
-          </Button>
-        )}
-      </Dialog>
-    </Dialog.Root>
   );
 }
 
@@ -391,7 +339,7 @@ function MailScreen() {
   );
 }
 
-export function Shell() {
+function LoadedShell() {
   const client = useQueryClient();
   const { pathname } = useLocation();
   const summary = useSummary();
@@ -402,8 +350,7 @@ export function Shell() {
   useWorker();
   useReleaseCheck();
   useLeftovers();
-  useUnloadWarning();
-  const isSettings = pathname.startsWith("/_/");
+  const isSettings = pathname.startsWith("/_/settings/");
   const { compose } = usePlace();
   const showMobileTabs = isSettings || compose === null;
   const isSigningOut = useUI((state) => state.signOut !== "no");
@@ -418,6 +365,10 @@ export function Shell() {
 
   useEffect(() => {
     const refresh = () => {
+      if (active()) {
+        void invalidateProject(client, "");
+        return;
+      }
       for (const project of client.getQueryData<{ projects: Array<{ slug: string }> }>(keys.summary)
         ?.projects ?? []) {
         void invalidateProject(client, project.slug);
@@ -469,7 +420,54 @@ export function Shell() {
         </main>
       </div>
       <HelpDialog />
-      <SignedOutDialog />
     </div>
+  );
+}
+
+export function Shell() {
+  const summary = useSummary();
+  const { revoked, savedOwnerDraft } = useAccess();
+  const client = useQueryClient();
+  const { list, compose } = usePlace();
+  const reopen =
+    compose?.slug === "" && compose.uuid === savedOwnerDraft ? savedOwnerDraft : undefined;
+  useEffect(() => {
+    if (revoked) {
+      client.clear();
+      document.title = "Inbox";
+      // Start a new window lifetime so no pending action can inherit the new revision.
+      if (reopen) {
+        location.replace(INBOX_PATH + "?compose=" + encodeURIComponent(reopen));
+      }
+    }
+  }, [revoked, client, reopen]);
+  if (revoked) {
+    return (
+      <main className="p-6 text-center">
+        <p role="alert">Inbox access changed. Reopen your inbox to see current mail.</p>
+        <a
+          className="underline"
+          href={INBOX_PATH + (list.scope ? "/" + encodeURIComponent(list.scope) + "/inbox" : "")}
+        >
+          Reopen inbox
+        </a>
+      </main>
+    );
+  }
+  if (!summary.data) {
+    return summary.isError ? (
+      <LoadError error={summary.error} onRetry={() => void summary.refetch()} />
+    ) : (
+      <Loading label="Loading your mail" />
+    );
+  }
+  return (
+    <Toasty>
+      <ProjectNames
+        value={new Map(summary.data.projects.map((project) => [project.slug, project.name]))}
+      >
+        <LoadedShell />
+      </ProjectNames>
+    </Toasty>
   );
 }

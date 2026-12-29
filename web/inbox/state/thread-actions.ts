@@ -1,14 +1,12 @@
 // Moving, starring and marking threads: shown at once, sent to the server, and put back when the
 // server refuses. A move can be taken back.
 import { useKumoToastManager } from "@cloudflare/kumo";
+import { must } from "@/invariant";
 import { useQueryClient } from "@tanstack/react-query";
-import type {
-  Folder,
-  ProjectThread,
-  SeenMessage,
-  ThreadsChanged,
-  ThreadsPatch,
-} from "@/inbox/types";
+import type { Folder, ProjectThread, SeenMessage, ThreadsPatch } from "@/inbox/types";
+import { active } from "@/web/inbox/lib/access";
+import type { ScopedRow } from "@/web/inbox/lib/access";
+import type { Changed } from "@/web/inbox/lib/api";
 import { api, ApiError, errorText, hasStatus, isUnanswered } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import { changeCached, invalidateProject, keys, rowKey } from "@/web/inbox/lib/queries";
@@ -22,14 +20,19 @@ const UNANSWERED_MS = 20_000;
 /** The API's limit for one request. */
 const BATCH = 200;
 
-function grouped<K extends string>(
-  rows: ReadonlyArray<ProjectThread>,
-  keyOf: (row: ProjectThread) => K,
-): Map<K, Array<ProjectThread>> {
-  const groups = new Map<K, Array<ProjectThread>>();
+function grouped<K extends string, T>(
+  rows: ReadonlyArray<T>,
+  keyOf: (row: T) => K,
+): Map<K, Array<T>> {
+  const groups = new Map<K, Array<T>>();
   for (const row of rows) {
     const key = keyOf(row);
-    groups.set(key, [...(groups.get(key) ?? []), row]);
+    const group = groups.get(key);
+    if (group) {
+      group.push(row);
+    } else {
+      groups.set(key, [row]);
+    }
   }
   return groups;
 }
@@ -40,12 +43,13 @@ interface Result {
   /** How many of them the server says it changed. */
   readonly changed: number;
   readonly error?: unknown;
+  readonly previous?: Changed["previous"];
 }
 
 /** Waits for every request: one can fail while the others are carried out. */
 async function eachBatch(
   rows: ReadonlyArray<ProjectThread>,
-  send: (slug: string, uuids: Array<string>) => Promise<ThreadsChanged>,
+  send: (slug: string, uuids: Array<string>, row: ScopedRow) => Promise<Changed>,
 ): Promise<Array<Result>> {
   const batches: Array<Array<ProjectThread>> = [];
   for (const group of grouped(rows, (row) => row.project).values()) {
@@ -57,15 +61,16 @@ async function eachBatch(
   const answers = await Promise.allSettled(
     batches.map((batch) =>
       send(
-        batch[0]?.project ?? "",
+        must(batch[0], "thread batch").project,
         batch.map((row) => row.uuid),
+        must(batch[0], "thread batch"),
       ),
     ),
   );
   return batches.map((batch, index) => {
     const answer = answers[index];
     if (answer?.status === "fulfilled") {
-      return { rows: batch, changed: answer.value.changed };
+      return { rows: batch, changed: answer.value.changed, previous: answer.value.previous };
     }
     const error: unknown = answer?.reason;
     return { rows: batch, changed: 0, error };
@@ -87,8 +92,19 @@ const patchOf = (change: RowChange): Omit<ThreadsPatch, "uuids"> => ({
   read: change.read,
 });
 
-const patch = (rows: ReadonlyArray<ProjectThread>, change: RowChange) =>
-  eachBatch(rows, (slug, uuids) => api.patchThreads(slug, { uuids, ...patchOf(change) }));
+const patch = (
+  rows: ReadonlyArray<ProjectThread>,
+  change: RowChange,
+  messages?: ReadonlyArray<string>,
+) =>
+  eachBatch(rows, (slug, uuids, row) =>
+    api.patchThreads(
+      slug,
+      { uuids, ...patchOf(change), messages: messages ?? row.exact },
+      messages ? undefined : row.selection,
+      messages ? undefined : row.version,
+    ),
+  );
 
 const MAX_NAME = 80;
 
@@ -233,7 +249,27 @@ export function useThreadActions() {
       isTakenBack = true;
       withdraw();
       // The undo waits for the move, or the server could carry them out the other way round.
-      const moved = rowsOf((await pending).filter((result) => !isRefusal(result)));
+      const results = await pending;
+      if (active()) {
+        for (const result of results) {
+          for (const [previous, entries] of grouped(result.previous ?? [], (item) => item.folder)) {
+            const threads = new Set(entries.map((item) => item.thread_uuid));
+            const group = result.rows.filter((row) => threads.has(row.uuid));
+            await run(
+              group,
+              () => () => undefined,
+              () =>
+                patch(
+                  group,
+                  { folder: previous },
+                  entries.map((item) => item.uuid),
+                ),
+            );
+          }
+        }
+        return;
+      }
+      const moved = rowsOf(results.filter((result) => !isRefusal(result)));
       const left = moved.filter((row) => !isDeleted(row));
       if (left.length === 0 && moved.length > 0) {
         toasts.add({ title: "Already deleted" });
@@ -297,7 +333,14 @@ export function useThreadActions() {
         [row],
         () => changeCached(client, [row], { read: true }),
         () =>
-          eachBatch([row], (slug, uuids) => api.patchThreads(slug, { uuids, read: true, seen })),
+          eachBatch([row], (slug, uuids, target) =>
+            api.patchThreads(
+              slug,
+              { uuids, read: true, seen, messages: target.exact },
+              target.selection,
+              target.version,
+            ),
+          ),
         () => true,
       ),
     deleteForever: async (rows: ReadonlyArray<ProjectThread>) => {
@@ -306,7 +349,9 @@ export function useThreadActions() {
         () => changeCached(client, rows, "remove"),
         async () => {
           setDeleted(rows, "yes");
-          const answers = await eachBatch(rows, (slug, uuids) => api.deleteThreads(slug, uuids));
+          const answers = await eachBatch(rows, (slug, uuids, target) =>
+            api.deleteThreads(slug, uuids, target.selection, target.version, target.exact),
+          );
           for (const answer of answers.filter(hasFailed)) {
             setDeleted(answer.rows, isRefusal(answer) ? "no" : "unsure");
           }

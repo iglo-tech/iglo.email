@@ -65,6 +65,8 @@ afterAll(async () => {
 type Way = "declared" | "undeclared";
 const WAYS: ReadonlyArray<Way> = ["declared", "undeclared"];
 const JSON_TYPE = "application/json";
+const eml = () =>
+  `/import/eml?mailbox=${team.uuid}&direction=inbound&folder=archive&read=true&starred=false`;
 /** One request with `body`, as a stream when its length is not declared. */
 async function send<T>(
   way: Way,
@@ -139,6 +141,9 @@ for (const way of WAYS) {
     expect(missing.status).toBe(404);
     expect(missing.message).toBe("Mailbox not found");
     expect((await send(way, "POST", "/import/imap", input, "text/plain")).status).toBe(415);
+    expect((await send(way, "POST", eml(), mail({ subject: way }), "message/rfc822")).status).toBe(
+      200,
+    );
     const address = `${way}@example.com`;
     const box = await json<Mailbox>("POST", "/mailboxes", { address });
     const named = await json<Mailbox>("PUT", `/mailboxes/${box.uuid}`, { display_name: "Żółw" });
@@ -170,6 +175,7 @@ for (const way of WAYS) {
       [200, "POST", "/drafts", padded(16 * MEBIBYTE), JSON_TYPE],
       [413, "POST", "/drafts", padded(16 * MEBIBYTE + 1), JSON_TYPE],
       [413, "POST", "/import/imap", padded(16 * MEBIBYTE + 1), JSON_TYPE],
+      [413, "POST", eml(), Buffer.alloc(40 * MEBIBYTE + 1), "message/rfc822"],
       [413, "POST", `/drafts/${draft.uuid}/send`, padded(17 * MEBIBYTE), JSON_TYPE],
       [413, "PUT", file, upload(26 * MEBIBYTE), FORM],
       [200, "PUT", file, upload(24 * MEBIBYTE), FORM],
@@ -195,6 +201,7 @@ test("a body that has not ended is refused with its first byte past the limit", 
   const { data: draft } = await f.draft("main", team);
   for (const [method, path, type, limit] of [
     ["POST", "/drafts", JSON_TYPE, MAX_WRITTEN],
+    ["POST", eml(), "message/rfc822", 40 * MEBIBYTE],
     ["PUT", newFile(draft.uuid), FORM, MAX_UPLOAD],
   ] as const) {
     // Nothing follows until the answer is there, so a server that waits for more never gives one.

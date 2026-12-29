@@ -728,13 +728,23 @@ export async function runOpenApiContract(target: {
         (sendStatus = (await send("GET", `/api/sends/${failedId}`)).body.data.status) === "failed",
       { label: "failed-send-wait", progress: () => sendStatus, stallMs: 10_000 },
     );
-    // B192c (D208): the inbox. Only the instance adds a mailbox. Nothing receives mail here, so the
-    // conversations are the ones it writes: one the server refuses, sent again, and one it takes.
+    // B192c (D208): the inbox. Only the instance adds a mailbox.
     // While the inbox is off its routes are not there.
     const whileOff = await send("GET", "/api/inbox/mailboxes");
     check(whileOff.status === 404, `inbox-off ${whileOff.status}`);
     await configure("PUT", "/api/settings/inbox.enabled", { body: true });
     const instance = await instanceClient(target.baseUrl, target.admin);
+    const registry = "/api/instance/domain-mappings";
+    const snapshot = await instance.call(registry);
+    check(snapshot.status === 200, "legacy-registry");
+    const { data } = asBody<{ data: { staged: boolean; revision: number } }>(await snapshot.json());
+    check(data.staged && !document.paths["/api/inbox/scope"], "legacy-inbox-mode");
+    const refusedMapping = await instance.call(registry, "PUT", {
+      revision: data.revision,
+      mappings: [{ domain: "inbox.example.test", project_id: null }],
+    });
+    check(refusedMapping.status === 409, "legacy-read-only-mappings");
+    await refusedMapping.text();
     const added = await instance.call("/api/instance/inbox/projects/main/mailboxes", "POST", {
       address: "team@inbox.example.test",
       display_name: "Team",
@@ -747,6 +757,18 @@ export async function runOpenApiContract(target: {
       expect: 403,
     });
     await op("GET /api/inbox/mailboxes");
+    const eml = {
+      query: `?mailbox=${box}&direction=inbound&folder=archive&read=true&starred=false`,
+      headers: { "content-type": "message/rfc822" },
+      raw: "From: sender@example.test\r\nSubject: History\r\n\r\nArchived letter",
+    };
+    const imported = await op("POST /api/inbox/import/eml", eml);
+    check(imported.body.data.duplicate === false, "eml-first-copy");
+    const replay = await op("POST /api/inbox/import/eml", eml);
+    check(
+      replay.body.data.duplicate && replay.body.data.message === imported.body.data.message,
+      "eml-retry",
+    );
     const privateTargets = "/api/settings/webhooks.block_private_addresses";
     check(
       (await configure("PUT", privateTargets, { body: true })).status === 200,
@@ -875,7 +897,11 @@ export async function runOpenApiContract(target: {
     const sent = (await sendDraft(again)).body.data;
     check(sent.status === "sent", "inbox-sent");
     await op("GET /api/inbox/threads/{uuid}", { params: { uuid: sent.thread_uuid } });
-    await op("GET /api/inbox/threads", { query: "?view=sent&q=subject:contract" });
+    const sentPage = await op("GET /api/inbox/threads", {
+      query: `?view=sent&q=subject:contract&mailbox=${box}&identity=${fields.from}`,
+    });
+    check(sentPage.body.data.threads[0]?.uuid === sent.thread_uuid, "inbox-sent-identity");
+    await op("GET /api/inbox/threads", { query: "?identity=@inbox.example.test", expect: 400 });
     for (const [part, query] of [
       ["document", "?images=1"],
       ["quote", ""],

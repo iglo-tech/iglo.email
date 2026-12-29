@@ -38,11 +38,27 @@ test("the dashboard renders the upstream shell without caching", async () => {
   expect(html).toContain("/_/admin/static/js/views/dashboard.js?v=");
   expect(html).toContain('href="/_/admin/user/profile"');
   expect(html).toContain('<a href="/_/admin" aria-current="page">');
-  expect(html).toContain('data-testid="system"');
-  for (const key of ["Uptime", "App memory", "CPU cores"]) {
-    expect(html).toContain(key);
-  }
   expect(html).toContain('"globals.terms.draft":"Draft"');
+});
+
+test("the dashboard shows campaign activity without host or process statistics", async () => {
+  const limited = await userWith(f, cookie, "campaign-reader", ["campaigns:get"]);
+  for (const session of [cookie, limited]) {
+    const response = await get(f, "/_/admin", session);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    for (const stat of ["lists", "subscribers", "campaigns", "messages"]) {
+      expect(html).toContain(`data-testid="stat-${stat}"`);
+    }
+    for (const title of ["Recent campaigns", "Campaign views", "Link clicks"]) {
+      expect(html).toContain(title);
+    }
+    expect(html.includes('href="/_/admin/sends?status=sent"')).toBe(session === cookie);
+    expect(html).not.toContain('data-testid="system"');
+    for (const label of ["Uptime", "App memory", "System memory", "CPU load", "CPU cores"]) {
+      expect(html).not.toContain(label);
+    }
+  }
 });
 
 test("navigation is filtered by permission and a denied view says why", async () => {

@@ -184,6 +184,16 @@ async function verify(source: string): Promise<void> {
     const { origin, health } = started;
     expectEqual("/health status", health.status, 200);
     expectEqual("/health body", await health.text(), '{"data":true}\n');
+    expectEqual("No project before setup", (await fetch(`${origin}/api/health`)).status, 404);
+    const { instanceClient } = await import("@/test/settings/instance-client");
+    const instance = await instanceClient(origin, { user: username, password });
+    const created = await instance.call("/api/instance/projects", "POST", {
+      slug: "smoke",
+      name: "Smoke",
+      hostname: "127.0.0.1",
+      primary: true,
+    });
+    expectEqual("First project", created.status, 200);
     expectEqual("Anonymous /api/health", (await fetch(`${origin}/api/health`)).status, 403);
 
     const cookie = await login(origin, username, password);

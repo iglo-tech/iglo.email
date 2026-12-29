@@ -33,6 +33,7 @@ export const HANDWRITTEN_COVERAGE = {
 
 /** Operations no tool exposes, each with its reason. Adding an endpoint means adding it here or leaving it generated. */
 export const EXCLUDED_OPERATIONS = {
+  inboxImportEml: "An operator uploads a selected original message as raw bytes over HTTP.",
   inboxImportJobs: "The app lists jobs. Agents follow the UUID returned at start.",
   inboxImportCancel: "Stopping a running import is an operator action.",
   // Not agent actions: anonymous, health and document endpoints, the MCP endpoint itself, provider webhooks.
@@ -117,4 +118,13 @@ export const EXCLUDED_OPERATIONS = {
 
   // Whole-settings replace: each key changes through updateSettingByKey, one at a time.
   updateSettings: "Replaces every setting at once; settings change one key at a time.",
+} satisfies Record<string, string>;
+
+/** In addition to the exclusions shared with legacy projects. */
+export const SHARED_INBOX_EXCLUSIONS = {
+  getInboxScope: "Private mailbox counts and access state for the Inbox client.",
+  getInboxUnread: "Private correspondence and unread summaries.",
+  getInboxMessage: "Private correspondence and local delivery evidence.",
+  inboxImportImap: "No trusted project account proof provider is configured.",
+  inboxImportStatus: "Without verified project jobs, only the instance owner can inspect imports.",
 } satisfies Record<string, string>;

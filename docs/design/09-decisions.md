@@ -3102,6 +3102,18 @@ The gated host verifies the public image by digest. Before publishing the draft 
 - Keep the server-rendered admin and the React inbox. Both display the same Admin and Inbox tabs when mail is enabled for the instance administrator. Either completed administrator login on the shared origin starts both host-only sessions. Each API checks its own CSRF token. Either logout ends both presented sessions. A project session by itself never authorizes instance requests. Separate project hosts keep the single-use handoff.
 - The owner removed the render duration and source link from the admin sidebar. The source offer moves to Profile, superseding D127's sidebar placement.
 
+## D215. Slashless operator pages and server-checked sign-in (owner, 2026-12-28)
+
+- The owner wants one address for each operator page and the server to check access before loading the app. A slash after the last path segment previously sent Admin to its error page and login bookmarks showed a form even with a valid session.
+- `/_` opens the dashboard. Operator page reads with a trailing slash redirect to the slashless address, keeping the query. This updates D214's Inbox launch address to `/_/inbox`. Installed apps keep the same manifest ID. API routes, subscriber links, webhooks and assets keep their own routing.
+- The server checks the relevant live session on each login page. An existing instance session can reopen the primary project through its normal handoff. Project access alone never starts an instance session. A pending second factor still needs its code, and reset links still work.
+- For Settings and campaign editor bookmarks, the login and second-factor forms post to the current page. The browser keeps the tab fragment through sign-in without sending it to the server. Handoffs to another host keep an explicit form action.
+- The server checks the instance session before returning the Inbox document or bundles. Only the worker, manifest and icons support anonymous installation and updates. Offline navigation offers a retry page with no application code. A session loss closes the mail screen. A window holding the only copy of a draft can resume after the server confirms a new sign-in.
+- A logout in another tab prompts a server check. An untouched admin page reloads through the server on session loss. An unfinished form waits behind a modal until the server confirms access for the original account. The project page's `HEAD` check can include the original user ID as a precondition. It never authenticates the request.
+- Removing a tag counts as an edit even when no text changed. Loading saved tags and focusing a list selector leave the form untouched. While editing is paused, tapping the backdrop cannot dismiss the modal and editor shortcuts cannot save the form. After signing back in, the operator must explicitly save any changes, including a save refused at expiry.
+- Several tabs can reach login at once. A form carries a server-generated HMAC of an HttpOnly cookie and the login path. Each project and the instance have their own in-memory key. Tabs normally share a cookie. If several first requests arrive before the browser has it, each initial response also binds its form to a separate HttpOnly cookie. Logout clears these bindings and replaces the shared cookie.
+- Admin uses the instance logout endpoint when its CSRF cookie is available. If there is no instance session, Admin uses project logout. Each endpoint verifies its own session and CSRF token and ends both sessions on the instance origin. A failed logout stays on the page and reports the error.
+
 ## D216. A message ends only through its own time or outcome (B193, 2026-12-26)
 
 [B193](../briefs/B193.md) amends [D49](#d49-activate-bounded-smtp-tests-without-global-log-disclosure). B193a and B193b share this record.
@@ -3120,3 +3132,10 @@ A message has 60 seconds from its send slot, including time waiting for a connec
 A message can still spend its entire 60 seconds waiting and fail without reaching the server. B193b covers the handling of those messages.
 
 The regression cases exercise the SMTP sink, the inbox and sends APIs, the dispatcher across projects, shutdown and restart. See the [measurements and mutations](../perf/B193a-stuck-message.md).
+
+## D217. Container health and Linux memory pressure (2026-12-29)
+
+- The owner removed the dashboard’s System card. Host load, container CPU limits and process memory describe different scopes. The recent campaigns card takes the full row. The dashboard APIs stay the same.
+- Keep the non-root distroless image and the same release executable (D89). Build HTTP-only curl from checksum-pinned upstream source for both architectures. It adds no shell or proxy support. Include its license in the image.
+- Docker’s exec form cannot expand variables, and flags can override them. In the image, `serve` records only the bound local address and port in the container’s private `/dev/shm`. Curl reads it as data to request `/health`. This covers port 0 and read-only roots without writing to backups.
+- Where a supervisor cannot set the Linux OOM adjustment, `IGLO_EMAIL_OOM_SCORE_ADJ` can raise it for the server and its children. The server verifies the minimum before opening storage. It never lowers an inherited adjustment or requests a privilege. By default it leaves the value alone.

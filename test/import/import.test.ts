@@ -1,5 +1,6 @@
 // M1.9 behavior through HTTP on a real server process: CSV corners, limits, and what a stop, a
 // shutdown or a crash leaves. The corpus shared with upstream is in test/contract/import.ts.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -229,6 +230,7 @@ describe("one server", () => {
   };
   beforeAll(async () => {
     dataDir = temporary();
+    registerLegacyPrimary(dataDir);
     const served = await serve(dataDir);
     ({ origin } = served);
     ({ pid } = served.child);
@@ -609,6 +611,7 @@ describe("one server", () => {
 describe("process lifecycle", () => {
   test("SIGTERM stops an import between batches and the next start is clean", async () => {
     const dataDir = temporary();
+    registerLegacyPrimary(dataDir);
     const { child, c } = await running(dataDir);
     child.kill("SIGTERM");
     expect(await child.exited).toBe(0);
@@ -624,6 +627,7 @@ describe("process lifecycle", () => {
 
   test("after a crash nothing resumes and the sweep removes the upload", async () => {
     const dataDir = temporary();
+    registerLegacyPrimary(dataDir);
     const { child, c } = await running(dataDir);
     child.kill("SIGKILL");
     await child.exited;

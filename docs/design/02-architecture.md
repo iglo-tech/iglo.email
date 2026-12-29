@@ -23,7 +23,7 @@ These conventions are the same as [iglo.monitor](https://github.com/iglo-tech/ig
 
 - Bun as runtime and package manager (`bun.lock`), with no npm or Node fallback paths.
 - SQLite as the only database, opened from `--data-dir`.
-- One compiled executable per platform (linux-x64, linux-arm64) and one multi-arch Docker image wrapping it (D89). Releases are built on `v*` tags.
+- One compiled executable per platform (linux-x64, linux-arm64) and one multi-arch Docker image wrapping it (D89). The image includes HTTP-only curl for its local health check (D217). Releases are built on `v*` tags.
 - `oxlint` and `oxfmt`, plus a pre-commit format hook.
 - Renovate for dependency updates.
 - `@/` path aliases and no relative imports. Import from the module that owns a symbol, with no barrel files.
@@ -155,7 +155,8 @@ process-global mutable request state. No language HTTP endpoint exists until aut
 
 ## Configuration
 
-- **Bootstrap settings come from flags and environment variables:** `--port`, `--host`, `--data-dir`, `--root-url`, the admin account (`IGLO_EMAIL_ADMIN_USER` and `IGLO_EMAIL_ADMIN_PASSWORD`, used while `instance.db` has no account, [D153](09-decisions.md#d153-one-admin-b140-lead-2026-11-24)), and an initial API user of the primary project with the Super Admin role (`IGLO_EMAIL_API_USER` and `IGLO_EMAIL_API_TOKEN`, D106, used while the primary project has no users). Each pair is both or neither. `--root-url`'s host is the instance host.
+- On Linux, `IGLO_EMAIL_OOM_SCORE_ADJ` optionally sets a minimum OOM score adjustment for `serve` before it opens the data directory. Its helpers inherit the adjustment (D217).
+- **Bootstrap settings come from flags and environment variables:** `--port`, `--host`, `--data-dir`, `--root-url`, the admin account (`IGLO_EMAIL_ADMIN_USER` and `IGLO_EMAIL_ADMIN_PASSWORD`, used while `instance.db` has no account, [D153](09-decisions.md#d153-one-admin-b140-lead-2026-11-24)), and an initial API user of the primary project with the Super Admin role (`IGLO_EMAIL_API_USER` and `IGLO_EMAIL_API_TOKEN`, D106, refused without a primary and used while the primary project has no users). Each pair is both or neither. `--root-url`'s host is the instance host.
 - **Everything else is a setting,** edited in the admin UI, as in listmonk, in one of two tables ([D154](09-decisions.md#d154-settings-split-b139-lead-2026-11-25)): instance settings in `instance.db` (SMTP servers, the send rate, the SES API keys, bounce processing, proxies and sessions, the admin appearance), changed on the instance host only; project settings in each project's database (site, sender, privacy, public pages, bounce actions, uploads, the public appearance). A project reads both, re-reading each on every call, so a change applies without a restart.
 - **No `config.toml`.** Secrets in settings (SMTP passwords, webhook secrets) are stored as given. The data directory must be protected by the host.
 
@@ -166,7 +167,7 @@ data/
   iglo-email.lock      instance lock (D69); no data; one for the whole directory
   instance.db          (+ -wal, -shm) the project registry and hostnames, instance settings, admin account
   projects/
-    <slug>/            one project; a fresh install has one, `main`, the primary project
+    <slug>/            one directory per registered project, created on demand
       iglo-email.db    (+ -wal, -shm) the project's whole schema
       stage/           IDs of a running large subscriber selection (D62); empty at rest
       uploads/         media files
@@ -179,7 +180,7 @@ data/
 A data directory with `iglo-email.db` at its root is the earlier layout: start refuses it with one
 message, writes nothing and converts nothing ([D142](09-decisions.md#d142-one-instance-serves-several-projects-owner-2026-11-23)).
 One instance serves several projects by `Host` ([Instance and projects](#instance-and-projects)); a
-fresh install is an instance with one primary project, `main`, and behaves as one install did.
+fresh install has an empty registry. The administrator can create the first project without a restart.
 
 Startup refuses the earlier layout, takes the instance lock, opens and migrates `instance.db` (its own
 manifest, `migrations/instance/`), then for each registered project opens its `iglo-email.db`,

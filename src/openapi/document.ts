@@ -4,9 +4,9 @@ import packageJson from "@/../package.json";
 import { must } from "@/invariant";
 import { differences } from "@/openapi/differences";
 import { excluded } from "@/openapi/excluded";
-import { operations } from "@/openapi/operations";
+import { operations as legacyOperations, sharedOperations } from "@/openapi/operations";
 import type { Operation } from "@/openapi/operations";
-import { nullable, object, schemas } from "@/openapi/schemas";
+import { nullable, object, schemas, sharedSchemas } from "@/openapi/schemas";
 import { errorCodesFor } from "@/server/error-codes";
 
 const error = { $ref: "#/components/responses/Error" };
@@ -90,7 +90,18 @@ function statusesOf(operation: Operation): Array<number> {
   return [...statuses].sort((a, b) => a - b);
 }
 
-function build(operation: Operation) {
+function build(operation: Operation, sharedInbox: boolean) {
+  const headers =
+    sharedInbox && operation.tag === "Inbox"
+      ? {
+          headers: {
+            "X-Inbox-Revision": {
+              description: "Current access revision for this scope.",
+              schema: { type: "string" },
+            },
+          },
+        }
+      : {};
   const content = operation.answer
     ? Object.fromEntries(
         Object.entries(operation.answer).map(([type, schema]) => [type, { schema }]),
@@ -139,8 +150,8 @@ function build(operation: Operation) {
         }
       : {}),
     responses: {
-      ...(content ? { 200: { description: "OK", content } } : {}),
-      ...(operation.empty ? { 204: { description: "Done." } } : {}),
+      ...(content ? { 200: { description: "OK", content, ...headers } } : {}),
+      ...(operation.empty ? { 204: { description: "Done.", ...headers } } : {}),
       ...Object.fromEntries(
         statusesOf(operation).map((status) => [
           status,
@@ -153,11 +164,12 @@ function build(operation: Operation) {
 }
 
 /** The document as text. Cheap, and the route builds it once, on the first request. */
-export function buildDocument(): string {
+export function buildDocument(sharedInbox = false): string {
+  const operations = sharedInbox ? sharedOperations() : legacyOperations;
   const paths: Record<string, Record<string, ReturnType<typeof build>>> = {};
   for (const operation of operations) {
     const [method = "", path = ""] = operation.route.split(" ");
-    (paths[path] ??= {})[method.toLowerCase()] = build(operation);
+    (paths[path] ??= {})[method.toLowerCase()] = build(operation, sharedInbox);
   }
   // One named response per status, shared by every operation that documents it (B131). Its
   // envelope is inline: the codes a status can send are its own, not a schema of their own.
@@ -199,7 +211,7 @@ export function buildDocument(): string {
         Error: { description: retryGuidance, content: errorContent },
         ...statusResponses,
       },
-      schemas,
+      schemas: sharedInbox ? sharedSchemas() : schemas,
     },
     "x-deliberate-differences": differences.map(({ area, summary }) => ({ area, summary })),
     "x-excluded-routes": excluded,

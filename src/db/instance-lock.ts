@@ -4,9 +4,10 @@
 // fcntl lock: the kernel drops it when the process dies however that happens, no child inherits it,
 // and it belongs to the file, so every path to one directory meets the same lock. The main database
 // cannot carry it, since the read-only helpers (D62) and `backup` must keep reading that file.
+import { writerLock } from "@/backup/cutover";
 import { Database } from "bun:sqlite";
 import { must } from "@/invariant";
-import { mkdirSync, truncateSync } from "node:fs";
+import { mkdirSync, realpathSync, truncateSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const LOCK = "iglo-email.lock";
@@ -60,7 +61,21 @@ export function holdDataDirectory(
   /** The wait between attempts; a test replaces it to release a holder at a known moment. */
   pause: (milliseconds: number) => void = Bun.sleepSync,
 ): InstanceLock {
+  const requested = resolve(dataDir);
+  mkdirSync(requested, { recursive: true });
+  const real = realpathSync(requested);
+  return writerLock(real, (directory) =>
+    holdOfflineDirectory(directory, pause, directory === real ? requested : directory),
+  );
+}
+
+export function holdOfflineDirectory(
+  dataDir: string,
+  pause: (milliseconds: number) => void = Bun.sleepSync,
+  reported?: string,
+): InstanceLock {
   const directory = resolve(dataDir);
+  const display = reported ?? directory;
   mkdirSync(directory, { recursive: true });
   const path = join(directory, LOCK);
   let emptied = false;
@@ -72,7 +87,7 @@ export function holdDataDirectory(
       const { code, message } = error as { code?: string; message: string };
       if (code === "SQLITE_BUSY") {
         if (busy++ === BUSY_RETRIES) {
-          throw new Error(`${directory} is in use by another iglo.email process: stop it first`, {
+          throw new Error(`${display} is in use by another iglo.email process: stop it first`, {
             cause: error,
           });
         }

@@ -61,6 +61,7 @@ const nativeKeys: Record<SettingsSide, ReadonlyArray<string>> = {
     "validation.dns_servers",
     "security.trusted_proxies",
     "inbox.enabled",
+    "inbox.owner_senders",
     "inbox.ses_topic_arns",
     "inbox.s3_bucket",
     "inbox.s3_prefix",

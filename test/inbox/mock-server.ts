@@ -32,7 +32,7 @@ import type {
   WaitingMessage,
   View,
 } from "@/inbox/types";
-import { inboxFile, inboxPage } from "@/server/inbox-app";
+import { createInboxApp } from "@/inbox/app";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import { projects as seed, unrouted as seedUnrouted } from "@/test/inbox/fixtures";
 import type { SeedProject } from "@/test/inbox/fixtures";
@@ -500,19 +500,35 @@ const sender = (project: StoredProject, fields: DraftFields): Address => {
 
 const listThreads = (project: StoredProject, params: URLSearchParams) => {
   const mailbox = params.get("mailbox");
+  const identity = params.get("identity");
+  const selected = (address: string) =>
+    !identity || (identity.startsWith("@") ? address.endsWith(identity) : address === identity);
   const query = params.get("q")?.trim() ?? "";
   const named = asBody<View | null>(params.get("view"));
   const limit = Number(params.get("limit") ?? 50);
   let rows: Array<ThreadSummary>;
   if (named === "drafts") {
     rows = [...project.messages.values()].flatMap((message) => {
-      const row = message.status === "draft" ? draftRow(project, message) : undefined;
+      const row =
+        message.status === "draft" && selected(message.from.address)
+          ? draftRow(project, message)
+          : undefined;
       return row ? [row] : [];
     });
   } else {
     const view = named ?? (query ? "any" : "inbox");
     rows = [...project.threads.values()].flatMap((thread) => {
       if (!inView(project, thread, view) || (query && !matches(project, thread, query))) {
+        return [];
+      }
+      if (
+        identity &&
+        !messagesOf(project, thread.uuid).some((message) =>
+          message.direction === "inbound"
+            ? view !== "sent" && selected(message.deliveredTo)
+            : message.status !== "draft" && selected(message.from.address),
+        )
+      ) {
         return [];
       }
       const row = summarize(project, thread);
@@ -725,6 +741,10 @@ export function startMockServer(port = 0) {
   const faults: Faults = { sends: [], fail: undefined, delay: 0 };
   let receiving = true;
   let signedIn = true;
+  const inbox = createInboxApp(
+    { session: () => (signedIn ? { id: "mock", csrf: CSRF } : null) },
+    "http://127.0.0.1",
+  );
 
   const projectOf = (slug: string) => {
     const project = projects.get(slug);
@@ -1478,16 +1498,14 @@ export function startMockServer(port = 0) {
     if (url.pathname === "/_/admin/instance/login") {
       return new Response("Sign in", { headers: { "Content-Type": "text/html" } });
     }
-    const asset = inboxFile(url.pathname, request);
-    if (asset) {
-      return asset;
+    if (url.pathname === "/_/inbox" || url.pathname.startsWith("/_/inbox/")) {
+      const response = inbox(request, null);
+      if (response.headers.get("content-type")?.startsWith("text/html")) {
+        response.headers.append("Set-Cookie", `instance_csrf=${CSRF}; Path=/; SameSite=Lax`);
+      }
+      return response;
     }
-    if (url.pathname.startsWith("/_/inbox")) {
-      const page = inboxPage(request);
-      page.headers.append("Set-Cookie", `instance_csrf=${CSRF}; Path=/; SameSite=Lax`);
-      return page;
-    }
-    return Response.redirect("/_/inbox/", 302);
+    return Response.redirect("/_/inbox", 302);
   };
 
   return Bun.serve({
