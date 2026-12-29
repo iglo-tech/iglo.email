@@ -1575,7 +1575,7 @@ function hasSettings(db: Database): boolean {
 }
 
 /** A database's own hold, read-only; a database with no settings table has none. */
-function heldNow(path: string): boolean {
+function heldNow(path: string, projectOnly = false): boolean {
   if (!statSync(path, { throwIfNoEntry: false })) {
     return false;
   }
@@ -1585,14 +1585,22 @@ function heldNow(path: string): boolean {
     safeIntegers: true,
   });
   try {
-    if (!hasSettings(db)) {
+    if (
+      !hasSettings(db) ||
+      (projectOnly && (!hasTable(db, "subscribers") || hasTable(db, "projects")))
+    ) {
       return false;
     }
     const record = holdRecord(db);
-    return !!record && record.releasedAt === null;
+    return !!record && record.releasedAt === null && (!projectOnly || record.since !== "unknown");
   } finally {
     db.close(true);
   }
+}
+
+/** Only a held project snapshot qualifies for the standalone, pre-instance restore layout. */
+export function heldProjectBackup(path: string): boolean {
+  return !!lstatSync(path, { throwIfNoEntry: false })?.isFile() && heldNow(path, true);
 }
 
 export interface ReleaseOptions {

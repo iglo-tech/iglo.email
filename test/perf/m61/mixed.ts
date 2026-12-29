@@ -9,6 +9,7 @@
 // Usage: bun run perf:mixed [events|baseline|mixed ...]. M61_WINDOW_MS (default 300000),
 // M61_CONCURRENCY and M61_RATE (campaign workers, default 8 x 10), M61_TX_PER_SECOND (2),
 // M61_AUDIENCE (campaign subscribers; default enough for the configured maximum rate).
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
@@ -121,6 +122,7 @@ async function availablePort() {
 
 /** The compiled server over a fresh data directory. */
 async function startServer(directory: string) {
+  registerLegacyPrimary(join(directory, "data"));
   const port = await availablePort();
   const origin = `http://127.0.0.1:${port}`;
   let stderr = "";

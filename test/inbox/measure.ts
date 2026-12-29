@@ -5,6 +5,7 @@
 // `drafts` saves drafts of 3.9 MB at the same moment and reads the peak memory. `render` opens an ordinary message and each hostile shape while another client asks for a small
 // answer every 5 ms; `send` sends messages with 25 MiB of random files each to a slow
 // server and reads the peak memory.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,6 +25,7 @@ import { startSink } from "@/test/tx/sink";
 
 const [executable = "dist/iglo.email", mode = "render"] = process.argv.slice(2);
 const dataDir = mkdtempSync(join(tmpdir(), "inbox-measure-"));
+registerLegacyPrimary(dataDir);
 const admin = { user: "measure-admin", password: "measure-password" };
 async function start() {
   const child = Bun.spawn(

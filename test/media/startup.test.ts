@@ -1,4 +1,5 @@
 // What the server does with an upload directory it finds at startup.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +24,7 @@ function temporary() {
  * its stderr; a start that is ready is stopped, and its stderr is returned.
  */
 async function bootOnce(dataDir: string) {
+  registerLegacyPrimary(dataDir);
   const child = Bun.spawn(
     [
       process.execPath,

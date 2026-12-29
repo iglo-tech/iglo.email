@@ -43,6 +43,7 @@ import type { InstanceProjects } from "@/admin/instance/projects";
 import type { InboxOverview } from "@/push/summary";
 import { domainSnapshot } from "@/projects/domains";
 import { RegistryError } from "@/projects/registry";
+import type { ProjectRecord } from "@/projects/registry";
 import type { SesAccount } from "@/messaging/ses-account";
 import type { CapacityAnswer } from "@/messaging/capacity";
 import { SENDING_PATH, SendingBody } from "@/admin/instance/sending";
@@ -81,8 +82,11 @@ export interface InstanceRouteDeps {
    * (B143b): the Sending page. It may read the account on demand, as that endpoint does.
    */
   readonly forecast: () => Promise<CapacityAnswer>;
-  /** The primary project's SMTP test, or undefined without a primary project. */
-  readonly smtpTest: () => ((body: unknown, revalidate: () => void) => Promise<void>) | undefined;
+  readonly sendingProjects: () => ReadonlyArray<ProjectRecord>;
+  /** Omission keeps the legacy primary-project test. An explicit slug must resolve. */
+  readonly smtpTest: (
+    slug?: string,
+  ) => ((body: unknown, revalidate: () => void) => Promise<void>) | undefined;
   /** Account-wide and per-project 7-day SES deliverability snapshot (B191b, D207). */
   readonly deliverability?: () => InstanceDeliverabilityState;
 }
@@ -103,10 +107,12 @@ export function instanceSettingsPage(
   rootUrl: string,
   ses?: SesRateLine,
   showInbox = false,
+  projects: ReadonlyArray<ProjectRecord> = [],
 ): string {
   const view = settingsPage(i18n, "instance", {
     canManage: true,
     canUpload: false,
+    projects,
     ses,
   });
   return renderAdminShell({
@@ -658,6 +664,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
           deps.rootUrl,
           sesRateLine(deps.ses),
           inboxOn(deps.settings),
+          deps.sendingProjects(),
         ),
         {
           headers: htmlHeaders,
@@ -894,7 +901,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       ),
     ),
   );
-  // The instance Settings page's test: the primary project's sender, from address and brand.
+  // The instance Settings page's test: the selected project's sender, from address and brand.
   router.route(
     "POST",
     "/api/instance/settings/smtp/test",
@@ -906,11 +913,16 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       } catch {
         throw new HttpError(400, "Invalid data.");
       }
-      const test = deps.smtpTest();
+      const slug =
+        value && typeof value === "object" && "project" in value ? value.project : undefined;
+      if (slug !== undefined && typeof slug !== "string") {
+        throw new HttpError(400, "Invalid project.");
+      }
+      const test = deps.smtpTest(slug);
       if (!test) {
         throw new HttpError(
           409,
-          "The SMTP test sends through the primary project, and there is none.",
+          "Select an available sending project. Create one on the Projects page if needed.",
         );
       }
       await test(value, () => auth.authorize(context.request));

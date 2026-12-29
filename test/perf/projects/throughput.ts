@@ -9,6 +9,7 @@
 // `messaging.max_send_rate` is 0 (no cap, D92) and, on a build that still has them (before B141),
 // the campaign pacing keys are raised out of the way, so the numbers are the loops' own throughput.
 // One JSON line per run goes to stdout.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { asBody } from "@/test/read-body";
@@ -27,6 +28,7 @@ const token = "Measure0123456789Measure0123456789Measure0123456";
 
 const sink = await startSink({ discardData: true });
 const dataDir = mkdtempSync(join(scratch, "throughput-"));
+registerLegacyPrimary(dataDir);
 const child = Bun.spawn(
   [executable, "--port", "0", "--root-url", portZeroRootUrl, "--data-dir", dataDir],
   {

@@ -8,10 +8,10 @@ throwaway user and mount namespace, so `/etc`, `/var/lib` and `/var/backups` the
 copies.
 
 One server is an **instance**: one process, one data directory, one SMTP (Amazon SES)
-configuration, one admin account and one send queue. It serves one or more **projects**, each an
+configuration, one admin account and one send queue. It serves zero or more **projects**, each an
 audience with its own database, users, API tokens and hostname ([14-projects](design/14-projects.md),
-D142). A fresh install is an instance with one project, the primary project `main`, on the root
-URL's host, and behaves as a single install did. Where this guide says "the server", it means the
+D142). A fresh instance has no projects. Sign in at `/_/admin/instance/login` and create the first
+project on the Projects page. Where this guide says "the server", it means the
 instance; [Projects](#projects) covers adding more.
 
 ## Install
@@ -73,7 +73,7 @@ or re-role the copy (`403`), and no other project user may take its name (`409`)
 sessions are the `instance_session` and `instance_csrf` cookies, beside a project's `session` and
 `csrf` on the instance host.
 
-Open `/_` for the dashboard. Bookmarks ending in a slash redirect to the same page without it.
+Open `/_` on a project host for its dashboard. Without a primary project, the instance host takes you to Projects. Bookmarks ending in a slash redirect to the same page without it.
 Login keeps the destination and its query. A valid session skips the matching sign-in form.
 For a reverse proxy, forward `/_` and `/_/*` unchanged, preserving the query and cookies.
 Do not cache redirects, private pages or Inbox bundles. The worker, manifest and icons remain
@@ -84,7 +84,9 @@ form or mailbox edit stays in its tab behind a sign-in prompt. Use the same acco
 tab, then return to the form to resume editing and save. Reloading or closing the original tab
 discards those unsaved changes.
 
-The same first start can also create an API user for a script or an app, with
+Create API credentials on the Users page of the project that the script or app will use.
+Leave both API variables unset on a fresh install. Startup refuses either variable without a
+primary project. A registered primary project still supports provisioning with
 `IGLO_EMAIL_API_USER` and `IGLO_EMAIL_API_TOKEN`: it is a user of the primary project, created
 while that project has no users, with the Super Admin role, and its token is the value you give.
 Like every API user it works only on its own project's host. Set both or neither. Nothing is printed, so keep the token where you keep your
@@ -113,7 +115,7 @@ UMask=0077
 WantedBy=multi-user.target
 ```
 
-Put the admin and API variables in `/etc/iglo.email/env`, owned by root, mode 0640, group `iglo-email`,
+Put the admin variables in `/etc/iglo.email/env`, owned by root, mode 0640, group `iglo-email`,
 and remove them after the first start. systemd reads this file as root; a shell run as the account
 needs the group. Start the service with the variables in place, then remove them and restart it.
 `enable` makes the unit start at boot; without it the service stays down after a reboot:
@@ -123,7 +125,7 @@ systemctl enable --now iglo.email
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:9000/health
 ```
 
-When it prints `{"data":true}`, the first start has created the administrator and any API user; then
+When it prints `{"data":true}`, the first start with those variables has created the administrator; then
 remove the variables and restart:
 
 ```sh
@@ -154,14 +156,12 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ROOT_URL=https://news.example.com \
   -e IGLO_EMAIL_ADMIN_USER=admin \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
-  -e IGLO_EMAIL_API_USER=provisioning \
-  -e IGLO_EMAIL_API_TOKEN='a-48-character-token-of-letters-and-digits-only' \
   ghcr.io/iglo-tech/iglo.email:2.7.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
 out of your shell history. The admin variables are read only while the instance has no admin
-account, and the API variables only while the primary project has no users: after the first start,
+account. After the first start,
 recreate the container without them. Put the [reverse proxy](#reverse-proxy-and-tls) in front of the published
 port. The image sets `IGLO_EMAIL_HOST=0.0.0.0` so that the published port reaches the server, so
 publish it only where it should be reachable. The data directory is `/data`, and one container runs per
@@ -340,7 +340,7 @@ every later login with it failed. The original is gone, so enter such a secret a
   iglo-email.lock       the instance lock; holds no data and stays after the server stops
   instance.db           the project registry, with -wal and -shm while it is open
   projects/
-    main/               the primary project; a fresh install has only this one
+    main/               example of an existing primary project
       iglo-email.db     the project's database, with -wal and -shm while it is open
       stage/            IDs of a large subscriber selection while it runs; empty at rest
       uploads/          media files
@@ -434,7 +434,8 @@ admin resets it from that project's Users page, or the user takes the email rese
 One server runs several projects ([14-projects](design/14-projects.md), D142): each has its own
 database, subscribers, lists, campaigns, templates, users and API credentials, and its own hostnames.
 SMTP, the send rate and the SES account are the instance's ([Settings](#settings-instance-and-project)).
-A fresh install has one, the primary project `main`, on the root URL's host.
+The registry starts empty. Creating the first project works exactly like adding another.
+Existing installations keep their registered projects, including any primary project named `main`.
 
 **Adding a project** needs no restart. On the instance host, `/_/admin/instance/projects` (the
 Projects page, after the instance login) lists every project with its hostnames and its queued
@@ -990,7 +991,7 @@ pages each step follows are listed under [References](#references); they were ch
 4. **Create SMTP credentials and add the server.** In SES, open SMTP settings and choose Create SMTP
    credentials. The SMTP user name and password are not your AWS login, and SES shows the password
    only once, so download the credentials then. Set SMTP servers on the instance Settings page under
-   SMTP, then send a test from there (it goes out from the primary project's default address). The defaults are placeholders. Add a server with host
+   SMTP, choose a sending project and send a test from its default address. The defaults are placeholders. Add a server with host
    `email-smtp.<region>.amazonaws.com`, port 587 with STARTTLS (or 465 with TLS), and those
    credentials. Change the default `app.from_email` (`Newsletter <noreply@example.com>`, the
    placeholder for a new install in `src/settings/defaults.ts`) to an address on the verified
@@ -2929,9 +2930,12 @@ login off or converts the user to an API user, so an old key never comes back.
   enroll it again on the Account page.
 - **On a new host,** restore the whole backup: `instance.db` and every `projects/<slug>/`, into an
   empty data directory, then start. A project needs a registry row to be served: `projects/main/`
-  alone in an empty data directory is adopted as the primary project at the first start (with the
-  admin variables set, as on any first start); any other slug is created on the Projects page with
-  its slug and hostname and then has its directory replaced, as for a [deleted project](#projects).
+  alone in a new data directory is accepted only for a held project backup with no `instance.db`.
+  It is registered as the primary before admin setup, so a failed admin setup can be retried.
+  Other project directories without `instance.db` stop startup. Restore the matching instance backup.
+  With an existing registry, unregistered directories are reported and stay offline. For a single
+  project on another host, create the project on the Projects page with
+  its slug and hostname and then replace its directory, as for a [deleted project](#projects).
 - **Uploads.** If a project's upload directory is a mount, restore into it with
   `cp -a monday/projects/<slug>/uploads/. <mount>/`. The extra `iglo-email-backup.json` in a
   restored directory is harmless. If `upload_path` is absolute and the data directory moved, media

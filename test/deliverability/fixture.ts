@@ -2,6 +2,7 @@
 // fetches SNS certificates from a stand-in (test/bounces/ses-fixture.ts). Sends and campaigns are
 // seeded into a project's database, as test/projects/capacity.test.ts seeds them; everything else
 // goes through the HTTP API.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -50,6 +51,7 @@ export async function sesFixture(): Promise<SesFixture> {
   const net = network();
   const admin = await adminCredentials();
   const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b191-"));
+  registerLegacyPrimary(dataDir);
   const instance: Instance = await openInstance(
     {
       dataDir,

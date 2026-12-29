@@ -1,4 +1,5 @@
 // Real production process with fixture-seeded disposable databases and owned SMTP peers.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
@@ -30,6 +31,12 @@ await assertOwnedMailpit(sink);
 const marker = `m08${sink.runId.replaceAll("-", "")}${randomBytes(4).toString("hex")}`;
 const mailpit = new Mailpit(sink, marker);
 const dir = await mkdtemp(join(tmpdir(), "iglo-production-outbox-"));
+function scenario(name: string) {
+  const dataDir = join(dir, name);
+  registerLegacyPrimary(dataDir);
+  return dataDir;
+}
+
 const active = new Set<ChildProcessWithoutNullStreams>();
 const admin = { user: "fixture-admin", password: "fixture-admin-password" };
 async function stop(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) {
@@ -235,7 +242,7 @@ async function terminal(origin: string, credentials: { user: string; token: stri
 }
 try {
   // One queued row, one interrupted claim, and one completed row survive fixture termination.
-  const dataDir = join(dir, "reopen");
+  const dataDir = scenario("reopen");
   let seed = await fixture(dataDir, sink.port);
   await seed.call("/fixture/settings", "POST", "");
   const queued = await seed.call("/fixture/enqueue", "POST", {
@@ -305,7 +312,7 @@ try {
     "PASS actual production queued reopen, immutable bytes, stable ID and terminal restart\n",
   );
 
-  const interruptedDir = join(dir, "interrupted");
+  const interruptedDir = scenario("interrupted");
   seed = await fixture(interruptedDir, sink.port);
   await seed.call("/fixture/settings", "POST", "");
   const interrupted = await seed.call("/fixture/enqueue", "POST", {
@@ -338,7 +345,7 @@ try {
 
   const relay = await faultRelay(sink, "hold-final");
   try {
-    const heldDir = join(dir, "held");
+    const heldDir = scenario("held");
     seed = await fixture(heldDir, relay.port);
     await seed.call("/fixture/settings", "POST", "");
     const held = await seed.call("/fixture/enqueue", "POST", {
@@ -419,8 +426,8 @@ try {
   const isolateRelay = await faultRelay(sink, "hold-final");
   const secondSink = await localSink();
   try {
-    const aDir = join(dir, "isolation-a"),
-      bDir = join(dir, "isolation-b");
+    const aDir = scenario("isolation-a"),
+      bDir = scenario("isolation-b");
     const aSeed = await fixture(aDir, isolateRelay.port);
     await aSeed.call("/fixture/settings", "POST", "");
     const aRow = await aSeed.call("/fixture/enqueue", "POST", {

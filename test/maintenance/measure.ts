@@ -3,6 +3,7 @@
 // pixel every 5 ms (one short write on the server's thread) and a second process watches the write
 // lock (test/maintenance/measure-probe.ts). Each operation runs once, as each consumes its rows.
 // Usage: bun run build && bun test/maintenance/measure.ts [subscribers]
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -16,6 +17,7 @@ const subscribers = Number(process.argv[2] ?? 1_000_000);
 const base = join(repository, "upstream/measurements");
 mkdirSync(base, { recursive: true });
 const dataDir = mkdtempSync(join(base, "m46-"));
+registerLegacyPrimary(dataDir);
 
 const admin = { user: "measure-admin", password: "measure-admin-password" };
 const YEAR = 365 * 86_400_000;

@@ -6,6 +6,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Clock } from "@/clock";
+import { heldProjectBackup } from "@/backup/snapshot";
 import { must } from "@/invariant";
 import { writeTransaction } from "@/db/transaction";
 import { openDatabase } from "@/db/connection";
@@ -34,6 +35,7 @@ import { archiveDeleted, deletedSnapshots } from "@/projects/deleted";
 import type { ArchiveProgress, DeletedProject } from "@/projects/deleted";
 import {
   INSTANCE_DATABASE,
+  PROJECT_DATABASE,
   PROJECTS,
   oldLayoutMessage,
   preMigrationDirectory,
@@ -61,7 +63,7 @@ import type { IngestionHealth } from "@/server/server";
 import { errorResponse, HttpError, ok } from "@/server/response";
 import { inboxOff, inboxOn, needsInbox } from "@/inbox/switch";
 import { defaults } from "@/settings/defaults";
-import { holdForInstance, refuseWhileHeld } from "@/settings/hold";
+import { holdForInstance, refuseWhileHeld, restoreHold } from "@/settings/hold";
 import { sessionDuration } from "@/settings/duration";
 import { createInstanceSettings, instanceLoginSettings } from "@/settings/instance";
 import type { InstanceSettingsStore } from "@/settings/instance";
@@ -108,8 +110,8 @@ function emptyCustomScript(method: string): Response {
   });
 }
 
-/** The fresh install's one project (D151). Its name is the site name's default. */
-export const PRIMARY_SLUG = "main";
+/** The documented standalone restore location for backups from before projects. */
+const LEGACY_SLUG = "main";
 
 /** The Projects page's "sent" window. */
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -252,12 +254,24 @@ function savedServers(settings: Pick<InstanceSettingsStore, "read">): Array<SMTP
 }
 
 /**
- * Opens and migrates instance.db, registers the primary project on a fresh install, and wires every
- * registered project (none of their loops start yet: B52). The caller already holds the lock.
+ * Opens and migrates instance.db and wires every registered project before starting loops (B52).
+ * The caller already holds the lock.
  */
 export async function openInstance(config: InstanceConfig, clock: Clock) {
   const root = resolve(config.dataDir);
   const instanceHost = normalizeHostname(new URL(config.rootUrl).hostname);
+  const directories = projectDirectories(root);
+  const standalone = !existsSync(resolve(root, INSTANCE_DATABASE)) && directories.length > 0;
+  if (
+    standalone &&
+    (directories.length !== 1 ||
+      directories[0] !== LEGACY_SLUG ||
+      !heldProjectBackup(resolve(projectDirectory(root, LEGACY_SLUG), PROJECT_DATABASE)))
+  ) {
+    throw new Error(
+      "Project directories without instance.db: restore the matching instance.db or follow the standalone held backup instructions in docs/operations.md. No project was registered.",
+    );
+  }
   const db = openInstanceDatabase(root, clock);
   let openInbox: ReturnType<typeof legacyInboxFactory> | undefined;
   let registry: Registry | undefined;
@@ -471,6 +485,23 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   try {
     openInbox = legacyInboxFactory(db, root);
     registry = createRegistry(db, clock);
+    if (standalone) {
+      registry.add({
+        slug: LEGACY_SLUG,
+        name: defaults["app.site_name"],
+        hostname: instanceHost,
+        primary: true,
+      });
+    }
+    const api = config.seed.api;
+    if (
+      (api?.user !== undefined || api?.token !== undefined) &&
+      !registry.list().some((record) => record.primary)
+    ) {
+      throw new Error(
+        "IGLO_EMAIL_API_USER and IGLO_EMAIL_API_TOKEN require a primary project. Unset both, sign in as the instance administrator, then create an API user in the intended project.",
+      );
+    }
     settings = createInstanceSettings(db, clock);
     account = createAdminAccountStore(db, clock);
     const instanceKeys = settings;
@@ -518,23 +549,6 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         return { hardBounced, complained };
       },
     });
-    const directories = projectDirectories(root);
-    // A fresh install, or one whose first start stopped before its registry row: register the
-    // primary project. Its directory is created by its wiring, or used as it is (D151). An instance
-    // with an admin account has started before, so an empty registry there means every project
-    // was deleted, and nothing is registered again (D157).
-    if (
-      registry.list().length === 0 &&
-      account.get() === null &&
-      directories.every((name) => name === PRIMARY_SLUG)
-    ) {
-      registry.add({
-        slug: PRIMARY_SLUG,
-        name: defaults["app.site_name"],
-        hostname: instanceHost,
-        primary: true,
-      });
-    }
     registry.followInstanceHost(instanceHost);
     // B149b r2 (D165): a deleted project's snapshot is proof the instance served several projects,
     // for one that deleted it before the registry recorded that. A listing that fails proves
@@ -853,11 +867,15 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     ses: sesAccount,
     // The Sending page (B143b): the instance's forecast as no project, without a candidate.
     forecast: () => must(capacity, "capacity").forecast(null, null),
-    smtpTest: () => {
-      const project = primary?.project;
+    sendingProjects: () => entries.map((entry) => entry.record),
+    smtpTest: (slug) => {
+      const entry = slug === undefined ? primary : entries.find((e) => e.record.slug === slug);
       return (
-        project &&
-        ((body, revalidate) => project.smtpTest(body, revalidate, savedServers(instanceSettings)))
+        entry &&
+        ((body, revalidate) =>
+          counted(entry, () =>
+            entry.project.smtpTest(body, revalidate, savedServers(instanceSettings)),
+          ))
       );
     },
     deliverability: () => {
@@ -1214,6 +1232,10 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
         down.size === 0
           ? ok(true)
           : Response.json({ message: "Background work has stopped" }, { status: 503 });
+      const held = restoreHold(db);
+      if (held) {
+        response.headers.set("X-Iglo-Email-Hold", held.since);
+      }
       // B191 (D207): the freshest project's SES event feed.
       response.headers.set("X-Iglo-Email-Ses-Events", ingestionHeader(instanceIngestion()));
       return response;

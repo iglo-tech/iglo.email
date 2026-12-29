@@ -3,6 +3,7 @@
 // instance Sending page in each of its states. Not a test: run it
 // with `bun test/projects/capacity-serve.ts`, read the printed URLs and credentials, stop it with
 // Ctrl-C. It uses a temporary data directory and port 0 for both servers; nothing reaches AWS.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -64,6 +65,7 @@ const ses = Bun.serve({
   },
 });
 const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b145a-serve-"));
+registerLegacyPrimary(dataDir);
 const admin = await adminCredentials();
 const clock = createRealClock();
 // The root URL names the port, so the admin's origin check accepts the browser: a free port first.
