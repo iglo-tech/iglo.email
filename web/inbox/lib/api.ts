@@ -10,6 +10,7 @@ import type {
   DraftSend,
   DraftUpdate,
   Envelope,
+  Folder,
   ImapImportInput,
   ImportJob,
   Mailbox,
@@ -45,7 +46,9 @@ export interface Registry extends MappingUpdate {
   staged: boolean;
   projects: ReadonlyArray<ProjectLabel>;
 }
-export type Changed = ThreadsChanged & { messages?: ReadonlyArray<string> };
+export type Changed = ThreadsChanged & {
+  previous?: ReadonlyArray<{ uuid: string; thread_uuid: string; folder: Folder }>;
+};
 
 const TIMEOUT_MS = 30_000;
 /** Sending waits for the mail server's answer. */

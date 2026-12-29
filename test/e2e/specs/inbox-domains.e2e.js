@@ -58,7 +58,16 @@ async function scoped(page, server, zero = false) {
     }
     if (path.endsWith("/threads")) {
       if (request.method() !== "GET") {
-        return reply({ changed: 1, messages: ["one"], revision, version: "next" });
+        const { uuids, folder } = request.postDataJSON();
+        const previous =
+          folder === "trash"
+            ? [
+                { uuid: "a1", thread_uuid: uuids[0], folder: "archive" },
+                { uuid: "a2", thread_uuid: uuids[0], folder: "inbox" },
+                { uuid: "b1", thread_uuid: uuids[1], folder: "inbox" },
+              ]
+            : [];
+        return reply({ changed: uuids.length, previous, revision, version: "next" });
       }
       return reply({
         threads: searchParams.has("owner_only") ? rows.filter((r) => r.has_owner_only) : rows,
@@ -174,7 +183,7 @@ test("a transfer names both projects and requires confirmation", async ({ page, 
   const { requests } = await scoped(page, server);
   await openInbox(page, "/_/settings/domains");
   await page.getByRole("button", { name: "Edit acme.example" }).click();
-  await page.getByLabel("Project", { exact: true }).selectOption("b");
+  await page.getByRole("combobox", { name: "Project" }).selectOption("b");
   await page.getByRole("button", { name: "Review change" }).click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("acme → northwind");
@@ -186,4 +195,31 @@ test("a transfer names both projects and requires confirmation", async ({ page, 
     revision: 8,
     mappings: [{ domain: "acme.example", project_id: "b" }],
   });
+});
+
+test("Undo restores each folder in a mixed search across two threads", async ({ page, server }) => {
+  const { requests } = await scoped(page, server);
+  await openInbox(page, "?q=hotel");
+  for (const name of [subject, "Issue 48"]) {
+    await row(page, name).getByRole("checkbox").click();
+  }
+  await page
+    .getByRole("toolbar", { name: "Selected conversations" })
+    .getByRole("button", { name: "Move to trash" })
+    .click();
+  await page.getByRole("button", { name: "Undo" }).click();
+  const changes = () => requests.filter((item) => item.method === "PATCH");
+  await expect.poll(() => changes().length).toBe(3);
+  const [move, archive, inbox] = changes();
+  expect(move.body.folder).toBe("trash");
+  expect(move.searchParams.get("q")).toBe("hotel");
+  expect(archive.body).toEqual({
+    folder: "archive",
+    uuids: [move.body.uuids[0]],
+    messages: ["a1"],
+  });
+  expect(inbox.body).toEqual({ folder: "inbox", uuids: move.body.uuids, messages: ["a2", "b1"] });
+  for (const action of [archive, inbox]) {
+    expect(Object.fromEntries(action.searchParams)).toEqual({ revision: "owner" });
+  }
 });
