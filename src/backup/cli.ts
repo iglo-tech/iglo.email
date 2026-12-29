@@ -109,7 +109,9 @@ function print(databases: Array<Checked>): void {
         line(`Schema version: ${report.schemaVersion}`) +
         line(`Database: ${report.databaseBytes} bytes`) +
         (report.kind === "instance"
-          ? ""
+          ? report.mailFiles
+            ? line(`Mail: ${report.mailFiles} files`)
+            : ""
           : line(`Uploads: ${report.uploadFiles} files, ${report.uploadBytes} bytes`) +
             line(`Mail: ${report.mailFiles} files`)) +
         (report.hold

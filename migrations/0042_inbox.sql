@@ -1,13 +1,3 @@
-UPDATE roles SET permissions=json_insert(permissions,'$[#]','inbox:get')
-WHERE id=1 AND type='user' AND name='Super Admin'
-AND NOT EXISTS (SELECT 1 FROM json_each(permissions) WHERE value='inbox:get');
-UPDATE roles SET permissions=json_insert(permissions,'$[#]','inbox:send')
-WHERE id=1 AND type='user' AND name='Super Admin'
-AND NOT EXISTS (SELECT 1 FROM json_each(permissions) WHERE value='inbox:send');
-UPDATE roles SET permissions=json_insert(permissions,'$[#]','inbox:manage')
-WHERE id=1 AND type='user' AND name='Super Admin'
-AND NOT EXISTS (SELECT 1 FROM json_each(permissions) WHERE value='inbox:manage');
-
 CREATE TABLE IF NOT EXISTS inbox_state (
  id INTEGER PRIMARY KEY CHECK(id=1), sends_mail INTEGER NOT NULL DEFAULT 0,
  draft_revision INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0

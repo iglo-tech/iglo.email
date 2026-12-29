@@ -24,7 +24,17 @@
 // hold (D67), and an upload path that resolves to the copied files if the live one went through an
 // alias, which a backup does not keep.
 import { Database } from "bun:sqlite";
-import { checkInbox, copyInbox, flushMail, entries, inboxBytes } from "@/backup/inbox";
+import { checkInstanceInbox, hasInboxData, instanceMailGeneration } from "@/inbox/store";
+import {
+  checkRawSizes,
+  digestFile,
+  checkInbox,
+  copyInbox,
+  flushMail,
+  entries,
+  inboxBytes,
+  requireEmptyInbox,
+} from "@/backup/inbox";
 import { must } from "@/invariant";
 import {
   chmodSync,
@@ -152,6 +162,8 @@ interface Manifest {
   slug?: unknown;
   uploads?: unknown;
   projects?: unknown;
+  generation?: unknown;
+  databases?: unknown;
 }
 
 /**
@@ -213,8 +225,7 @@ function readManifest(directory: string): Manifest {
       throw new Error(`${path} is not a manifest: not a backup`);
     }
     // Each field is checked where it is used: `uploads` by a project's check, `projects` by a whole one.
-    const { uploads, projects, slug } = parsed as Manifest;
-    return { uploads, projects, slug };
+    return parsed;
   } finally {
     closeSync(descriptor);
   }
@@ -348,6 +359,17 @@ function inspect(
     }
     // A directory holds a project's database; a bare file is either kind, told by its schema.
     const kind = given ?? (!stats.isDirectory() && isInstanceSchema(db) ? "instance" : "project");
+    if (kind === "project" && (isInstanceSchema(db) || hasTable(db, "inbox_generation"))) {
+      throw new Error("An instance database cannot be a project backup");
+    }
+    if (
+      kind === "instance" &&
+      !given &&
+      schemaVersion <= instanceMigrations.length &&
+      instanceMailGeneration(db)
+    ) {
+      throw new Error("Instance mail requires a whole backup");
+    }
     const supportedVersion = kind === "instance" ? instanceMigrations.length : projectVersion;
     const settingsFrom = kind === "instance" ? INSTANCE_SETTINGS_FROM : PROJECT_SETTINGS_FROM;
     // The hold is in the settings table, which every schema of this executable from `settingsFrom`
@@ -401,7 +423,7 @@ function inspect(
     ) {
       throw new Error("Invalid project slug in backup manifest");
     }
-    report.mailFiles = checkInbox(db, target, project ?? slug);
+    report.mailFiles = checkInbox(db, target, project ?? slug, flushChildArgument);
     const uploads = uploadedFiles(uploadDirectory);
     const held = new Set(uploads.map(({ name }) => name));
     report.uploadFiles = uploads.length;
@@ -430,11 +452,35 @@ function isWholeBackup(path: string): boolean {
   );
 }
 
+function databaseDigest(root: string, projects: Array<string>) {
+  const digest = new Bun.SHA256();
+  const buffer = Buffer.alloc(128 * 1024);
+  for (const path of [
+    INSTANCE_DATABASE,
+    ...projects.map((slug) => join(PROJECTS, slug, DATABASE)),
+  ]) {
+    digest.update(digestFile(join(root, path), buffer));
+  }
+  return digest.digest("hex");
+}
+
 /** A whole backup: instance.db, then each project the manifest names, which its registry names too. */
-function inspectWhole(target: string, clock: Clock, supportedVersion: number): Array<Checked> {
+function inspectWhole(
+  target: string,
+  clock: Clock,
+  supportedVersion: number,
+  sealed = false,
+): Array<Checked> {
   const instanceFile = join(target, INSTANCE_DATABASE);
+  const { projects, generation, databases } = readManifest(target);
+  if (sealed || generation !== undefined) {
+    requireSealed(instanceFile);
+  }
   const instance = inspect(instanceFile, clock, supportedVersion, "instance");
-  const { projects } = readManifest(target);
+  if (generation !== undefined && instance.schemaVersion > instance.supportedVersion) {
+    throw new Error("Unsupported inbox generation");
+  }
+  let shared = false;
   if (!Array.isArray(projects) || !projects.every((slug) => typeof slug === "string")) {
     throw new Error(`${join(target, MANIFEST)} names no projects: not a backup`);
   }
@@ -451,6 +497,20 @@ function inspectWhole(target: string, clock: Clock, supportedVersion: number): A
   if (instance.schemaVersion <= instanceMigrations.length) {
     const db = openSnapshot(instanceFile);
     try {
+      const marker = instanceMailGeneration(db);
+      shared = marker !== null;
+      if ((marker ?? undefined) !== generation || (!shared && databases !== undefined)) {
+        throw new Error("Mismatched inbox generation");
+      }
+      if (shared) {
+        checkInstanceInbox(db);
+        if (db.query("PRAGMA foreign_key_check").get()) {
+          throw new Error("Broken instance references");
+        }
+      }
+      if (shared || lstatSync(join(target, "inbox"), { throwIfNoEntry: false })) {
+        instance.mailFiles = checkInbox(db, target, null, flushChildArgument);
+      }
       const registered = registeredSlugs(db);
       if (registered.join("\n") !== projects.join("\n")) {
         throw new Error(
@@ -462,7 +522,7 @@ function inspectWhole(target: string, clock: Clock, supportedVersion: number): A
       db.close(true);
     }
   }
-  return [
+  const checked = [
     { place: INSTANCE_DATABASE, inspection: instance },
     ...projects.map((slug: string) => {
       const place = join(PROJECTS, slug);
@@ -473,12 +533,40 @@ function inspectWhole(target: string, clock: Clock, supportedVersion: number): A
       if (entry !== undefined && !entry.isDirectory()) {
         throw new Error(`${directory} is not a directory: not a backup`);
       }
+      if (sealed || shared) {
+        requireSealed(join(directory, DATABASE));
+      }
       return {
         place,
         inspection: inspect(directory, clock, supportedVersion, "project", slug),
       };
     }),
   ];
+  if (shared) {
+    for (const { inspection, place } of checked) {
+      if (
+        !inspection.hold ||
+        inspection.hold.releasedAt !== null ||
+        !Number.isFinite(Date.parse(inspection.hold.since)) ||
+        inspection.schemaVersion !== inspection.supportedVersion ||
+        inspection.missing.length
+      ) {
+        throw new Error("Expected complete held inbox generation");
+      }
+      if (place !== INSTANCE_DATABASE) {
+        requireEmptyInbox(join(target, place), basename(place));
+        readSnapshot(join(target, place, DATABASE), (db) => {
+          if (hasInboxData(db)) {
+            throw new Error("Mixed instance and project inbox data");
+          }
+        });
+      }
+    }
+    if (databaseDigest(target, projects) !== databases) {
+      throw new Error("Mismatched inbox database snapshots");
+    }
+  }
+  return checked;
 }
 
 /**
@@ -490,6 +578,14 @@ export function inspectBackup(
   clock: Clock,
   supportedVersion: number,
 ): Array<Checked> {
+  const target = backupTarget(path);
+  if (isWholeBackup(target)) {
+    return inspectWhole(target, clock, supportedVersion);
+  }
+  return [{ place: "", inspection: inspect(target, clock, supportedVersion) }];
+}
+
+function backupTarget(path: string) {
   const given = resolve(path);
   if (basename(given).startsWith(PARTIAL)) {
     throw new Error(`${path} is an interrupted backup, not a backup`);
@@ -518,15 +614,93 @@ export function inspectBackup(
   if (found.isDirectory()) {
     refuseOddEntries(target);
   }
-  if (isWholeBackup(target)) {
-    return inspectWhole(target, clock, supportedVersion);
+  return target;
+}
+
+// Even a read-only SQLite connection may create sidecars for a WAL database.
+// Published snapshots are sealed in rollback mode and have no companions.
+function requireSealed(file: string) {
+  if (
+    !lstatSync(file).isFile() ||
+    ["-wal", "-shm", "-journal"].some((suffix) =>
+      lstatSync(file + suffix, { throwIfNoEntry: false }),
+    )
+  ) {
+    throw new Error("Expected sealed database");
   }
-  return [{ place: "", inspection: inspect(target, clock, supportedVersion) }];
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const versions = Buffer.alloc(2);
+    if (readSync(fd, versions, 0, 2, 18) !== 2 || versions[0] !== 1 || versions[1] !== 1) {
+      throw new Error("Expected rollback journal format");
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readSnapshot<T>(file: string, visit: (db: Database) => T) {
+  const db = openSnapshot(file);
+  try {
+    if (db.query("PRAGMA foreign_key_check").get()) {
+      throw new Error("Broken references");
+    }
+    return visit(db);
+  } finally {
+    db.close(true);
+  }
+}
+
+export function readWholeBackup<I, P>(
+  path: string,
+  clock: Clock,
+  supportedVersion: number,
+  instance: (db: Database) => I,
+  project: (db: Database, slug: string, shared: I) => P,
+  compatibleInstanceVersions: ReadonlyArray<number> = [instanceMigrations.length],
+) {
+  const root = backupTarget(path);
+  if (!isWholeBackup(root)) {
+    throw new Error("Expected whole backup");
+  }
+  const checked = inspectWhole(root, clock, supportedVersion, true);
+  for (const { inspection } of checked) {
+    if (
+      inspection.schemaVersion > inspection.supportedVersion ||
+      (inspection.kind === "instance"
+        ? !compatibleInstanceVersions.includes(inspection.schemaVersion)
+        : inspection.schemaVersion !== inspection.supportedVersion) ||
+      inspection.missing.length ||
+      !inspection.hold ||
+      inspection.hold.releasedAt !== null ||
+      !Number.isFinite(Date.parse(inspection.hold.since))
+    ) {
+      throw new Error("Expected complete current backup");
+    }
+  }
+  const shared = readSnapshot(join(root, INSTANCE_DATABASE), instance);
+  return {
+    shared,
+    projects: checked
+      .slice(1)
+      .map(({ place }) =>
+        readSnapshot(join(root, place, DATABASE), (db) => project(db, basename(place), shared)),
+      ),
+  };
 }
 
 /** Database writeback is advisory. The inbox helper must finish before publication. */
 export async function runFlushChild(): Promise<void> {
   const path = must(process.argv[3], "flush path");
+  if (process.argv[4] === "raw-sizes") {
+    const db = openSnapshot(join(path, INSTANCE_DATABASE));
+    try {
+      await checkRawSizes(db, path);
+    } finally {
+      db.close(true);
+    }
+    process.exit(0);
+  }
   if (process.argv[4] === "mail") {
     await flushMail(path, Number(process.argv[5]), Number(process.argv[6]));
     process.exit(0);
@@ -592,6 +766,8 @@ export interface BackupOptions {
    * that step (B172). The command line never sets it.
    */
   beforeSeal?: () => void;
+  /** Runs after an instance snapshot, before copying immutable mail files. */
+  beforeInstanceSeal?: () => void;
   warn: (message: string) => void;
 }
 
@@ -840,6 +1016,9 @@ function checkBoundaries(output: string, root: string, uploads: Array<string>): 
     throw new Error(`The output ${output} is inside the upload directory`);
   }
   // Where a restore reads (D158): a backup there could be taken for a project, or for instance.db.
+  if (inside(output, join(root, "inbox")) || inside(output, join(root, "stage"))) {
+    throw new Error("The output is inside instance mail storage");
+  }
   const projects = join(root, PROJECTS);
   if (inside(output, projects)) {
     throw new Error(
@@ -1202,6 +1381,7 @@ export function createBackup(options: BackupOptions): BackupReport {
   try {
     // Every database is opened, and every check that can refuse is made, before any folder is.
     const instancePath = join(dataDir, INSTANCE_DATABASE);
+    const instanceId = fileId(instancePath);
     const instance = openSource(instancePath, instanceMigrations.length);
     const root = realpathSync(dataDir);
     sources.push({
@@ -1211,6 +1391,10 @@ export function createBackup(options: BackupOptions): BackupReport {
       data: root,
       db: instance,
     });
+    const generation = instanceMailGeneration(instance);
+    if (whole && !generation) {
+      requireEmptyInbox(root, null);
+    }
     const rows = registeredProjects(instance);
     const registered = rows.map(({ slug }) => slug);
     unpublished = whole ? registered : undefined;
@@ -1234,14 +1418,31 @@ export function createBackup(options: BackupOptions): BackupReport {
       });
       const db = openSource(path, options.supportedVersion);
       const data = realpathSync(directory);
-      sources.push({
+      const projectSource: Source = {
         place: whole ? join(PROJECTS, slug) : "",
         file: DATABASE,
         path,
         data,
         db,
-        uploads: uploadRoot(data, storedUploadPath(db)),
-      });
+      };
+      sources.push(projectSource);
+      if (
+        isInstanceSchema(db) ||
+        hasTable(db, "inbox_generation") ||
+        (generation && hasInboxData(db))
+      ) {
+        throw new Error("Mixed instance and project inbox data");
+      }
+      if (generation) {
+        requireEmptyInbox(data, slug);
+      }
+      projectSource.uploads = uploadRoot(data, storedUploadPath(db));
+      if (
+        inside(projectSource.uploads, join(root, "inbox")) ||
+        inside(projectSource.uploads, join(root, "stage"))
+      ) {
+        throw new Error("Project uploads overlap instance mail");
+      }
     }
     // A project's backup has no instance.db.
     const included = whole ? sources : sources.slice(1);
@@ -1266,8 +1467,8 @@ export function createBackup(options: BackupOptions): BackupReport {
     for (const { db, uploads, data, place } of included) {
       const pages = single<bigint>(db, "page_count") - single<bigint>(db, "freelist_count");
       needed += Number(pages * single<bigint>(db, "page_size"));
-      if (uploads) {
-        needed += inboxBytes(db, data, options.project ?? basename(place));
+      if (uploads || generation) {
+        needed += inboxBytes(db, data, uploads ? (options.project ?? basename(place)) : null);
       }
       needed += uploads ? uploadedFiles(uploads).reduce((sum, { size }) => sum + size, 0) : 0;
     }
@@ -1324,15 +1525,23 @@ export function createBackup(options: BackupOptions): BackupReport {
           flusher.kill();
           flusher = undefined;
           if (source.uploads === undefined) {
+            options.beforeInstanceSeal?.();
             sealInstance(snapshot, since);
-            sync(snapshot);
-            return undefined;
+          } else {
+            options.beforeSeal?.();
+            sealed = sealSnapshot(snapshot, since, source.data);
           }
-          options.beforeSeal?.();
-          sealed = sealSnapshot(snapshot, since, source.data);
           const db = openSnapshot(snapshot);
           try {
-            complete = copyInbox(db, target, source, flushChildArgument, slug);
+            if (!source.uploads && instanceMailGeneration(db) !== generation) {
+              throw new Error("Inbox generation changed during backup");
+            }
+            if (source.uploads && generation && hasInboxData(db)) {
+              throw new Error("Mixed instance and project inbox data");
+            }
+            complete =
+              (!source.uploads && !generation) ||
+              copyInbox(db, target, source, flushChildArgument, source.uploads ? slug : null);
           } finally {
             db.close(true);
           }
@@ -1370,7 +1579,10 @@ export function createBackup(options: BackupOptions): BackupReport {
           throw new RegistryChangedError();
         }
         const manifest = join(made.path, MANIFEST);
-        writeFileSync(manifest, `${JSON.stringify({ projects: registered })}\n`, {
+        const contents = generation
+          ? { projects: registered, generation, databases: databaseDigest(made.path, registered) }
+          : { projects: registered };
+        writeFileSync(manifest, `${JSON.stringify(contents)}\n`, {
           mode: 0o600,
           flag: "wx",
         });
@@ -1396,6 +1608,12 @@ export function createBackup(options: BackupOptions): BackupReport {
     // (D200): a slug deleted and created again is a change too. The open handles kept the old
     // databases while the uploads were read from the new directories, so each project's creation
     // time, directory and database file must still be the ones recorded before the copy.
+    if (
+      instanceMailGeneration(instance) !== generation ||
+      (generation && fileId(instancePath) !== instanceId)
+    ) {
+      throw new Error("Inbox generation changed during backup");
+    }
     const now = registeredProjects(instance);
     const unchanged = sameProjects(identities, now, { output });
     if (whole && (now.map(({ slug }) => slug).join("\n") !== registered.join("\n") || !unchanged)) {
@@ -1575,7 +1793,7 @@ function hasSettings(db: Database): boolean {
 }
 
 /** A database's own hold, read-only; a database with no settings table has none. */
-function heldNow(path: string): boolean {
+function heldNow(path: string, projectOnly = false): boolean {
   if (!statSync(path, { throwIfNoEntry: false })) {
     return false;
   }
@@ -1585,14 +1803,22 @@ function heldNow(path: string): boolean {
     safeIntegers: true,
   });
   try {
-    if (!hasSettings(db)) {
+    if (
+      !hasSettings(db) ||
+      (projectOnly && (!hasTable(db, "subscribers") || hasTable(db, "projects")))
+    ) {
       return false;
     }
     const record = holdRecord(db);
-    return !!record && record.releasedAt === null;
+    return !!record && record.releasedAt === null && (!projectOnly || record.since !== "unknown");
   } finally {
     db.close(true);
   }
+}
+
+/** Only a held project snapshot qualifies for the standalone, pre-instance restore layout. */
+export function heldProjectBackup(path: string): boolean {
+  return !!lstatSync(path, { throwIfNoEntry: false })?.isFile() && heldNow(path, true);
 }
 
 export interface ReleaseOptions {

@@ -3,7 +3,8 @@
 `bun run e2e` builds the executable and runs `specs/*.e2e.js` with Playwright in the Chromium
 under `~/.cache/ms-playwright`. It starts `E2E_WORKERS` independent stacks (default 2), each with
 its own server on a generated data directory, loopback SMTP sink and a second, administrator-less
-instance for the fresh-install case. Spec files are the unit of work: each stack takes the next
+instance for the unprovisioned login case. Both stacks explicitly register a legacy primary project
+so the project routes work on loopback. A fresh production instance starts with no projects. Spec files are the unit of work: each stack takes the next
 file from a queue, longest first, and runs it serially with one Playwright process, so tests inside
 a file keep their order and their shared setup. Specs change settings every user of a server shares
 (SMTP, captcha, tracking, trusted URLs, and `reset` in the subscribers files empties every list), so

@@ -31,7 +31,7 @@ const smtpTemplates = {
 // Settings edited as one entry per line.
 const lineKeys = [
   'app.from_email', 'privacy.domain_blocklist', 'privacy.domain_allowlist',
-  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns',
+  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns', 'inbox.owner_senders',
   'sources.private_hosts', 'validation.disposable_lists', 'validation.known_providers',
   'validation.dns_servers',
 ];
@@ -557,7 +557,11 @@ function component() {
 
     // The form's values, unsaved. The API reads a masked password or DKIM key as the saved one, and
     // asks for the password again when the host or the login changed (D210).
-    async doSMTPTest(item, n) {
+    async doSMTPTest(item, n, event) {
+      const select = event.currentTarget.closest('.card').querySelector('[data-smtp-project]');
+      if (!select.reportValidity()) {
+        return;
+      }
       if (!this.isTestEnabled(item)) {
         u.toast(i18n.t('settings.smtp.testEnterEmail'), 'warning');
         this.$nextTick(() => {
@@ -574,7 +578,7 @@ function component() {
       }
       this.errMsg = '';
       try {
-        await api('settings.testSMTP', `${base}/smtp/test`, 'POST', { ...body, email: this.testEmail });
+        await api('settings.testSMTP', `${base}/smtp/test`, 'POST', { ...body, email: this.testEmail, project: select.value });
         u.toast(i18n.t('campaigns.testSent'));
       } catch (err) {
         this.errMsg = err.message;

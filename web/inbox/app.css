@@ -50,6 +50,10 @@ body {
   input:not([type="checkbox"]):not([type="radio"]),
   textarea,
   select,
+  .thread-row a:has(+ .thread-projects) {
+    flex-basis: min(12rem, 100%);
+  }
+
   .ProseMirror {
     font-size: 16px !important;
   }

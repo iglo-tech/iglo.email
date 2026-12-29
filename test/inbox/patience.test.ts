@@ -1,6 +1,7 @@
 // B192c: over real HTTP, a request that waits in line, for a mail server or for a push service gets
 // its answer. Bun would cut a connection that is silent for 10 s; the server stops that clock while
 // it works on a request (test/server/slow-request.test.ts has every kind of request).
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -77,6 +78,7 @@ test("the executable answers all who wait behind messages that take as long as t
   const build = await prepareExecutable();
   watch.cleanup("the executable", build.cleanup);
   const dataDir = await mkdtemp(join(tmpdir(), "inbox-patience-"));
+  registerLegacyPrimary(dataDir);
   watch.cleanup("the data", () => rm(dataDir, { recursive: true, force: true }));
   const admin = await adminCredentials();
   const child = spawnInstance(build.executable, dataDir, admin);

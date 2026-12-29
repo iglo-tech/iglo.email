@@ -238,7 +238,7 @@ export async function restoredInstance(executable, sourceDataDir) {
     }
     const dataDir = join(directory, "data");
     // B144a layout (docs/operations.md, Restore): a whole backup holds the primary project at
-    // projects/main/, which is restored alone as projects/main/ of the new data directory.
+    // projects/main/, restored alone with its hold intact. This is the legacy standalone restore.
     await cp(join(snapshot, "projects", "main"), join(dataDir, "projects", "main"), {
       recursive: true,
     });

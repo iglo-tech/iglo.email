@@ -109,14 +109,14 @@ const people = (fields: Fields, name: string): Array<Address> =>
     const person = record(item, name);
     return { name: text(person, "name", 512), address: text(person, "address", 512) };
   });
-const uuids = (fields: Fields, name = "uuids", limit = 200) =>
+export const uuids = (fields: Fields, name = "uuids", limit = 200) =>
   list(fields, name, limit).map((value) => {
     if (typeof value !== "string") {
       throw invalid(name);
     }
     return value;
   });
-function revisionOf(fields: Fields) {
+export function revisionOf(fields: Fields) {
   const revision = fields.get("revision");
   if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
     throw invalid("revision");
@@ -124,10 +124,10 @@ function revisionOf(fields: Fields) {
   return revision;
 }
 
-function seenDraft(fields: Fields): DraftSend {
+export function seenDraft(fields: Fields): DraftSend {
   return { revision: revisionOf(fields), attachments: uuids(fields, "attachments", 512) };
 }
-async function draftFields(fields: Fields, renderer: Renderer): Promise<DraftFields> {
+export async function draftFields(fields: Fields, renderer: Renderer): Promise<DraftFields> {
   return {
     mailbox: text(fields, "mailbox", 64),
     from: text(fields, "from", 512),
@@ -138,7 +138,7 @@ async function draftFields(fields: Fields, renderer: Renderer): Promise<DraftFie
     html: await renderer.written(text(fields, "html", MAX_HTML)),
   };
 }
-function draftOrigin(fields: Fields): DraftOrigin {
+export function draftOrigin(fields: Fields): DraftOrigin {
   const uuid = optional(fields, "uuid", () => text(fields, "uuid", 64));
   if (uuid !== undefined && !UUID.test(uuid)) {
     throw invalid("uuid");
@@ -169,7 +169,7 @@ function fullAddress(value: string) {
   }
   return address;
 }
-async function mailboxInput(fields: Fields, renderer: Renderer): Promise<MailboxInput> {
+export async function mailboxInput(fields: Fields, renderer: Renderer): Promise<MailboxInput> {
   const input: Writable<MailboxInput> = {};
   if (fields.get("address") !== undefined) {
     input.address = fullAddress(text(fields, "address", 512));
@@ -216,7 +216,7 @@ function seenMessage(value: unknown): SeenMessage {
   }
   return { uuid: text(fields, "uuid", 64), status, refused };
 }
-function threadsPatch(fields: Fields): ThreadsPatch {
+export function threadsPatch(fields: Fields): ThreadsPatch {
   const patch: Writable<ThreadsPatch> = { uuids: uuids(fields) };
   if (fields.has("folder")) {
     const folder = text(fields, "folder", 16);
@@ -239,14 +239,14 @@ function threadsPatch(fields: Fields): ThreadsPatch {
   }
   return patch;
 }
-function limitOf(query: URLSearchParams) {
+export function limitOf(query: URLSearchParams) {
   const value = query.get("limit");
   if (value !== null && !/^\d{1,3}$/.test(value)) {
     throw invalid("limit");
   }
   return value === null ? undefined : Number(value);
 }
-function emlQuery(query: URLSearchParams) {
+export function emlQuery(query: URLSearchParams) {
   const allowed = new Set(["mailbox", "direction", "folder", "read", "starred", "received_at"]);
   for (const key of query.keys()) {
     if (!allowed.delete(key)) {
@@ -294,7 +294,7 @@ function emlQuery(query: URLSearchParams) {
   }
   return { ...input, receivedAt };
 }
-function threadQuery(params: URLSearchParams): ThreadQuery {
+export function threadQuery(params: URLSearchParams): ThreadQuery {
   const query: Writable<ThreadQuery> = {};
   const view = params.get("view");
   if (view) {
@@ -328,7 +328,7 @@ function threadQuery(params: URLSearchParams): ThreadQuery {
 }
 
 /** One file for saving, never for showing: whatever it is, it is not a page of this origin. */
-function download(
+export function download(
   body: ReadableStream,
   file: { filename: string; content_type: string; size?: number },
 ) {
@@ -350,7 +350,23 @@ function download(
   return new Response(body, { headers });
 }
 
-async function uploadedFile(body: Uint8Array<ArrayBuffer>, type: string) {
+export function uploadRules(attachments: ByteGate): BodyRules {
+  return {
+    limit: MAX_UPLOAD,
+    free: 0,
+    async enter(bytes) {
+      const room = await attachments.acquire(bytes * UPLOAD_COPIES);
+      return (
+        room && {
+          grow: (more) => room.grow(more * UPLOAD_COPIES),
+          release: () => room.release(),
+        }
+      );
+    },
+    busy: () => new HttpError(429, "Too many attachments are being added. Try again."),
+  };
+}
+export async function uploadedFile(body: Uint8Array<ArrayBuffer>, type: string) {
   let form: FormData;
   try {
     form = await new Response(body, { headers: { "content-type": type } }).formData();
@@ -377,19 +393,44 @@ interface Call extends Pick<RequestContext, "request" | "params"> {
   body(rules: BodyRules): Promise<Uint8Array<ArrayBuffer>>;
 }
 
-const param = (call: Call, name = "uuid") => call.params[name] ?? "";
-function attachmentId(call: Call) {
+const param = (call: Pick<Call, "params">, name = "uuid") => call.params[name] ?? "";
+export function attachmentId(call: Pick<Call, "params">) {
   const id = param(call, "attachment");
   if (!UUID.test(id)) {
     throw invalid("attachment id");
   }
   return id;
 }
-function found<T>(value: T | null): T {
+export function found<T>(value: T | null): T {
   if (value === null) {
     throw new HttpError(404);
   }
   return value;
+}
+
+/** The inline images of a message, by Content-ID, as `data:` URLs. */
+export async function inlineImages(
+  store: InboxStore,
+  attachments: ByteGate,
+  uuid: string,
+  recheck?: () => void,
+) {
+  const embedded = store.attachments(uuid).filter((part) => part.disposition === "embedded");
+  const size = embedded.reduce((sum, part) => sum + part.size, 0);
+  const held = size ? await attachments.acquire(size * DOCUMENT_COPIES) : null;
+  const images = new Map<string, string>();
+  try {
+    // Without room for them the message still opens; its images show again on the next load.
+    for (const part of held ? embedded : []) {
+      recheck?.();
+      const bytes = await new Response(store.attachment(part.uuid).stream).bytes();
+      recheck?.();
+      images.set(part.content_id, `data:${part.content_type};base64,${bytes.toBase64()}`);
+    }
+  } finally {
+    held?.release();
+  }
+  return images;
 }
 
 /**
@@ -425,26 +466,7 @@ export function createInboxApi(options: {
   };
   const send = createInboxSend({ ...options, renderer, stillOn });
   const instanceRouter = new Router();
-  const written: BodyRules = {
-    limit: MAX_WRITTEN,
-    free: SMALL_TEXT,
-    enter: (bytes) => options.texts.enter(bytes),
-    busy,
-  };
-  const uploads: BodyRules = {
-    limit: MAX_UPLOAD,
-    free: 0,
-    async enter(bytes) {
-      const room = await attachments.acquire(bytes * UPLOAD_COPIES);
-      return (
-        room && {
-          grow: (more) => room.grow(more * UPLOAD_COPIES),
-          release: () => room.release(),
-        }
-      );
-    },
-    busy: () => new HttpError(429, "Too many attachments are being added. Try again."),
-  };
+  const uploads = uploadRules(attachments);
 
   function saveMailbox(input: MailboxInput, uuid?: string) {
     // The check and the write share one synchronous turn: of two projects asking for an address at
@@ -461,24 +483,6 @@ export function createInboxApi(options: {
       instance?.addressesChanged();
     }
     return saved;
-  }
-
-  /** The inline images of a message, by Content-ID, as `data:` URLs. */
-  async function inlineImages(uuid: string) {
-    const embedded = store.attachments(uuid).filter((part) => part.disposition === "embedded");
-    const size = embedded.reduce((sum, part) => sum + part.size, 0);
-    const held = size ? await attachments.acquire(size * DOCUMENT_COPIES) : null;
-    const images = new Map<string, string>();
-    try {
-      // Without room for them the message still opens; its images show again on the next load.
-      for (const part of held ? embedded : []) {
-        const bytes = await new Response(store.attachment(part.uuid).stream).bytes();
-        images.set(part.content_id, `data:${part.content_type};base64,${bytes.toBase64()}`);
-      }
-    } finally {
-      held?.release();
-    }
-    return images;
   }
 
   const routes: Array<[Method, string, Permission, (call: Call) => Promise<Response> | Response]> =
@@ -582,7 +586,7 @@ export function createInboxApi(options: {
             async () => {
               call.recheck();
               const { html_body: html, text_body: text } = store.body(uuid);
-              return { html, text, inline: await inlineImages(uuid) };
+              return { html, text, inline: await inlineImages(store, attachments, uuid) };
             },
             () => store.body(uuid).text_body,
             call.query.get("images") === "1",
@@ -726,57 +730,7 @@ export function createInboxApi(options: {
         stillOn();
         access();
       };
-      const { request } = context;
-      const patient = () => options.idle(request, 0);
-      const impatient = () => options.idle(request, IDLE_SECONDS);
-      const held: Array<Room> = [];
-      /**
-       * The client may be silent only as long as anywhere else, except while it waits for room: the
-       * rest of a large body can't arrive then. A limit set once all of it has arrived would count
-       * the work that follows, so the last word is `patient`.
-       */
-      const body = async (rules: BodyRules) => {
-        try {
-          return await receive(
-            request,
-            {
-              ...rules,
-              async enter(bytes) {
-                patient();
-                const room = await rules.enter(bytes);
-                impatient();
-                return room;
-              },
-            },
-            (room) => held.push(room),
-          );
-        } finally {
-          patient();
-        }
-      };
-      try {
-        const response = await handler({
-          request,
-          params: context.params,
-          query: context.url.searchParams,
-          instance: mounted,
-          recheck,
-          body,
-          async json() {
-            const bytes = await body(written);
-            const type = request.headers.get("content-type") ?? "";
-            const fields = record(
-              await bindJSON(new Response(bytes, { headers: { "content-type": type } })),
-            );
-            recheck();
-            return fields;
-          },
-        });
-        response.headers.set("Cache-Control", "no-store");
-        return response;
-      } finally {
-        held.forEach((room) => room.release());
-      }
+      return answerInbox(context, options, mounted, recheck, handler);
     };
     options.router.route(
       method,
@@ -797,4 +751,70 @@ export function createInboxApi(options: {
     return next();
   });
   return (request: Request, peer: string) => instanceRouter.handle(app, request, peer);
+}
+
+export async function answerInbox(
+  context: RequestContext,
+  options: { texts: TextGate; idle(request: Request, seconds: number): void },
+  mounted: boolean,
+  recheck: () => void,
+  handler: (call: Call) => Response | Promise<Response>,
+) {
+  const written: BodyRules = {
+    limit: MAX_WRITTEN,
+    free: SMALL_TEXT,
+    enter: (bytes) => options.texts.enter(bytes),
+    busy,
+  };
+  const { request } = context;
+  const patient = () => options.idle(request, 0);
+  const impatient = () => options.idle(request, IDLE_SECONDS);
+  const held: Array<Room> = [];
+  /**
+   * The client may be silent only as long as anywhere else, except while it waits for room: the
+   * rest of a large body can't arrive then. A limit set once all of it has arrived would count
+   * the work that follows, so the last word is `patient`.
+   */
+  const body = async (rules: BodyRules) => {
+    try {
+      return await receive(
+        request,
+        {
+          ...rules,
+          async enter(bytes) {
+            patient();
+            const room = await rules.enter(bytes);
+            impatient();
+            return room;
+          },
+        },
+        (room) => held.push(room),
+      );
+    } finally {
+      patient();
+    }
+  };
+  try {
+    const response = await handler({
+      request,
+      params: context.params,
+      query: context.url.searchParams,
+      instance: mounted,
+      recheck,
+      body,
+      async json() {
+        const bytes = await body(written);
+        const type = request.headers.get("content-type") ?? "";
+        const fields = record(
+          await bindJSON(new Response(bytes, { headers: { "content-type": type } })),
+        );
+        recheck();
+        return fields;
+      },
+    });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  } finally {
+    held.forEach((room) => room.release());
+  }
 }

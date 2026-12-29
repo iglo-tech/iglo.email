@@ -2,6 +2,7 @@
 // opt-in, not a CI threshold. `bun test/campaigns/runner/measure.ts limits|crash|mixed`
 // after `bun run build`. Mail goes only to the loopback sink below; data directories are
 // on disk under upstream/measurements (never tmpfs) and removed afterwards.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import assert from "node:assert/strict";
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
@@ -203,6 +204,7 @@ async function availablePort() {
 
 /** One compiled server over a data directory; it can be killed and restarted. */
 async function server(directory: string) {
+  registerLegacyPrimary(join(directory, "data"));
   const port = await availablePort();
   const origin = `http://127.0.0.1:${port}`;
   let child: ChildProcess | undefined;

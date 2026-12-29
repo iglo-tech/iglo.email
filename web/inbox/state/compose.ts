@@ -3,6 +3,9 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
+import { active, storagePrefix } from "@/web/inbox/lib/access";
+import type { ScopedMessage } from "@/web/inbox/lib/access";
+import { domainOf } from "@/web/inbox/lib/format";
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { useQueryClient } from "@tanstack/react-query";
 import type { DraftFields, Mailbox, Message, Thread } from "@/inbox/types";
@@ -17,11 +20,11 @@ import { newDraft, replyHere, startDraft } from "@/web/inbox/state/draft";
 
 export type ReplyMode = "reply" | "reply-all" | "forward";
 
-const LAST_SENDER = "iglo-inbox-from";
+const lastSenderKey = () => (active() ? storagePrefix("iglo-inbox-from") : "iglo-inbox-from");
 
 /** Remembers who wrote last, as the start for the next new message from "All inboxes". */
 export const rememberSender = (slug: string, address: string): void =>
-  void remember(LAST_SENDER, `${slug}/${address}`);
+  void remember(lastSenderKey(), `${slug}/${address}`);
 
 const prefixed = (subject: string, prefix: "Re" | "Fwd"): string => {
   const known = prefix === "Re" ? /^(re|odp|aw|sv|ynt)\s*:/i : /^(fwd?|pd|wg|tr)\s*:/i;
@@ -30,10 +33,34 @@ const prefixed = (subject: string, prefix: "Re" | "Fwd"): string => {
 
 const EMPTY_LINE = "<p></p>";
 
-function sendingAddress(message: Message, mailbox: Mailbox): string {
+function sendingAddress(message: ScopedMessage, mailbox: Mailbox): string {
   const own = ownAddresses([mailbox]);
   const address = message.direction === "outbound" ? message.from.address : message.delivered_to;
-  return own.has(address) ? address : mailbox.address;
+  if (!active()) {
+    return own.has(address) ? address : mailbox.address;
+  }
+  const served =
+    message.direction === "outbound" ? [message.from.address] : (message.served_addresses ?? []);
+  if (served.length !== 1) {
+    return "";
+  }
+  const target = served[0] ?? "";
+  if (own.has(target)) {
+    return target;
+  }
+  const untagged = target.replace(/\+[^@]*@/, "@");
+  if (own.has(untagged)) {
+    return untagged;
+  }
+  if (
+    message.direction === "outbound" ||
+    mailbox.catch_all_domain !== domainOf(target) ||
+    message.delivered_to === target
+  ) {
+    return "";
+  }
+  const same = [...own].filter((item) => domainOf(item) === domainOf(target));
+  return same.length === 1 ? (same[0] ?? "") : "";
 }
 
 export function useCompose() {
@@ -48,14 +75,17 @@ export function useCompose() {
     });
 
   const startNew = async (fields: Partial<DraftFields> = {}) => {
-    const { projects, isError } = await loadProjects(client);
+    const { projects, isError } = await loadProjects(client, place.list.scope);
     const { scope, mailbox: chosen } = place.list;
-    const [lastSlug, lastAddress] = recall(LAST_SENDER)?.split("/") ?? [];
+    const [lastSlug, lastAddress] = recall(lastSenderKey())?.split("/") ?? [];
     const candidates = projects
       .filter((project) => !scope || project.slug === scope)
       .flatMap((project) => project.mailboxes.map((mailbox) => ({ slug: project.slug, mailbox })));
     const sender =
       candidates.find(({ mailbox }) => mailbox.uuid === chosen) ??
+      (active()
+        ? candidates.find(({ mailbox }) => ownAddresses([mailbox]).has(place.list.identity ?? ""))
+        : undefined) ??
       (scope
         ? undefined
         : candidates.find(
@@ -73,8 +103,19 @@ export function useCompose() {
       return;
     }
     const { slug, mailbox } = sender;
-    const from =
-      !scope && slug === lastSlug && lastAddress && ownAddresses([mailbox]).has(lastAddress)
+    const own = ownAddresses([mailbox]);
+    const identity = place.list.identity;
+    const from = active()
+      ? identity && own.has(identity)
+        ? identity
+        : !chosen && !identity && slug === lastSlug && lastAddress && own.has(lastAddress)
+          ? lastAddress
+          : chosen && !identity
+            ? mailbox.address
+            : scope && own.size === 1
+              ? ([...own][0] ?? "")
+              : ""
+      : !scope && slug === lastSlug && lastAddress && ownAddresses([mailbox]).has(lastAddress)
         ? lastAddress
         : mailbox.address;
     place.openCompose(
@@ -93,7 +134,9 @@ export function useCompose() {
     if (here) {
       return here;
     }
-    const thread = client.getQueryData<Thread>(keys.thread(slug, message.thread_uuid));
+    const thread = client.getQueryData<Thread>(
+      keys.thread(slug, message.thread_uuid, place.selection),
+    );
     const drafts = thread?.messages.filter((item) => item.status === "draft") ?? [];
     const found = await Promise.allSettled(drafts.map((item) => api.draft(slug, item.uuid)));
     const reply = found.find(

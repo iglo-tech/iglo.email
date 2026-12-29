@@ -2,6 +2,7 @@
 // exactly one plain line, with no stack and no source excerpt, and GET /api/logs shows its fixed
 // text. Through HTTP, the SNS certificate tunnel, the SES fixture's signed notices and a loopback
 // SMTP sink, so no real mail server or AWS endpoint is reached.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises";
@@ -72,6 +73,7 @@ function start(dataDir: string, extra: Record<string, string> = {}) {
 
 async function startServer(extra: Record<string, string> = {}) {
   const dataDir = join(temporaryDirectory, crypto.randomUUID());
+  registerLegacyPrimary(dataDir);
   const child = start(dataDir, extra);
   const { port } = await readyOnPortZero(child);
   return { child, port, dataDir };

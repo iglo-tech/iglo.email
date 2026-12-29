@@ -48,8 +48,13 @@ import customJsUnreviewed from "@/migrations/0039_custom_js_unreviewed.sql" with
 import sourceConnector from "@/migrations/0040_source_connector.sql" with { type: "text" };
 import sesEvents from "@/migrations/0041_ses_events.sql" with { type: "text" };
 import inbox from "@/migrations/0042_inbox.sql" with { type: "text" };
+import inboxRoles from "@/migrations/inbox_roles.sql" with { type: "text" };
+import instanceInbox from "@/migrations/instance/0009_inbox.sql" with { type: "text" };
+import inboxAccess from "@/migrations/instance/inbox_access.sql" with { type: "text" };
+import inboxState from "@/migrations/instance/inbox_state.sql" with { type: "text" };
 import imap from "@/migrations/0043_imap.sql" with { type: "text" };
 import intake from "@/migrations/instance/0007_inbox.sql" with { type: "text" };
+import domains from "@/migrations/instance/0008_domain_mappings.sql" with { type: "text" };
 import instanceRegistry from "@/migrations/instance/0001_registry.sql" with { type: "text" };
 import adminAccount from "@/migrations/instance/0002_admin_account.sql" with { type: "text" };
 import instanceSettings from "@/migrations/instance/0003_settings.sql" with { type: "text" };
@@ -105,7 +110,7 @@ export const productionMigrations: ReadonlyArray<Migration> = [
   { version: 39, sql: customJsUnreviewed },
   { version: 40, sql: sourceConnector },
   { version: 41, sql: sesEvents },
-  { version: 42, sql: inbox },
+  { version: 42, sql: inboxRoles + "\n" + inbox },
   { version: 43, sql: imap },
 ];
 
@@ -118,6 +123,8 @@ export const instanceMigrations: ReadonlyArray<Migration> = [
   { version: 5, sql: sourcesEnabled },
   { version: 6, sql: addressValidation },
   { version: 7, sql: intake },
+  { version: 8, sql: domains },
+  { version: 9, sql: [instanceInbox, inbox, imap, inboxState, inboxAccess].join("\n") },
 ];
 
 /** Where a pre-migration snapshot goes and what its file is called. */

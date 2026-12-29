@@ -3,6 +3,7 @@
 // loops would claim stay as they were, and the receiver gets no request. Rows are written into a
 // stopped data directory, as test/retention/main-wiring.test.ts does, and read back once the
 // process has exited: a queued row has no API that shows it while no loop runs.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createServer } from "node:net";
@@ -43,6 +44,7 @@ async function seeded(receiverUrl: string): Promise<string> {
   const base = temporaryDirectory();
   cleanup.push(() => removeDirectory(base));
   const dataDir = join(base, "data");
+  registerLegacyPrimary(dataDir);
   const first = await startServer(executable, dataDir);
   await first.stop();
 

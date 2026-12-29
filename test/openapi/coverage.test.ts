@@ -1,4 +1,5 @@
 // The document against the production composition: `bun run check` fails on a route it lacks.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -38,6 +39,7 @@ const prefixes = skipped.filter((route) => route.endsWith("/*")).map((route) => 
 async function registered(): Promise<Array<string>> {
   const directory = await mkdtemp(join(tmpdir(), "iglo-openapi-routes-"));
   try {
+    registerLegacyPrimary(join(directory, "data"));
     const child = Bun.spawn(
       ["bun", "test/openapi/routes-entry.ts", "--data-dir", join(directory, "data")],
       { cwd: repository, stdout: "pipe", stderr: "pipe" },

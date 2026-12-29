@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { closeSync, constants, openSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { chmod, copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -378,6 +379,7 @@ function apiGet(port: number, user: string, token: string) {
 describe("compiled executable", () => {
   test("unprovisioned startup denies login and partial bootstrap pairs fail", async () => {
     const dataDir = join(temporaryDirectory, "unprovisioned-auth");
+    registerLegacyPrimary(dataDir);
     const { child, port } = await launchBound([
       "--port",
       "0",
@@ -416,6 +418,7 @@ describe("compiled executable", () => {
 
   test("compiled sessions survive restart and existing users ignore bootstrap inputs", async () => {
     const dataDir = join(temporaryDirectory, "persistent-auth");
+    registerLegacyPrimary(dataDir);
     const args = ["--port", "0", "--data-dir", dataDir, "--root-url", "https://127.0.0.1"];
     const { child: first, port } = await launchBound(args, {
       IGLO_EMAIL_ADMIN_USER: adminUser,
@@ -456,6 +459,7 @@ describe("compiled executable", () => {
     }
   });
   test("serves the upstream health response outside the checkout and stops on SIGTERM", async () => {
+    registerLegacyPrimary(join(temporaryDirectory, "data"));
     const { child, port } = await launchBound(["serve", "--port", "0", "--root-url", rootUrl], {
       IGLO_EMAIL_ADMIN_USER: adminUser,
       IGLO_EMAIL_ADMIN_PASSWORD: adminPassword,
@@ -540,6 +544,7 @@ describe("compiled executable", () => {
 
   test("opens the persistent version-two production schema on standalone restart", async () => {
     const dataDir = join(temporaryDirectory, "persistent-db");
+    registerLegacyPrimary(dataDir);
     for (let i = 0; i < 2; i++) {
       const { child, port } = await launchBound([
         "--port",
@@ -630,6 +635,7 @@ describe("compiled executable", () => {
         throw new Error("No test port was assigned");
       }
       const dataDir = join(temporaryDirectory, "listen-failure");
+      registerLegacyPrimary(dataDir);
       const result = await runCli(["--port", String(address.port), "--data-dir", dataDir]);
       expect(result.code).not.toBe(0);
       const fixture = startDbFixture(dataDir);
@@ -733,6 +739,7 @@ describe("compiled executable", () => {
 
   test("a fresh start creates an API user from the environment, and only the first start reads it", async () => {
     const dataDir = join(temporaryDirectory, "api-bootstrap");
+    registerLegacyPrimary(dataDir);
     const apiUser = "bootstrap-api";
     const token = apiTokenValue();
     const args = ["--port", "0", "--root-url", rootUrl, "--data-dir", dataDir];
@@ -769,6 +776,7 @@ describe("compiled executable", () => {
 
   test("the admin and API pairs are independent, and both are created on the first start", async () => {
     const dataDir = join(temporaryDirectory, "both-bootstrap");
+    registerLegacyPrimary(dataDir);
     const apiUser = "both-api";
     const token = apiTokenValue();
     const { child, port } = await launchBound(
@@ -841,10 +849,9 @@ describe("compiled executable", () => {
   for (const [label, env, names] of partialCases) {
     test(`fails startup without echoing the token: ${label}`, async () => {
       const token = apiTokenValue();
-      const result = await runCli(
-        ["--data-dir", join(temporaryDirectory, `api-partial-${crypto.randomUUID()}`)],
-        env(token),
-      );
+      const dataDir = join(temporaryDirectory, `api-partial-${crypto.randomUUID()}`);
+      registerLegacyPrimary(dataDir);
+      const result = await runCli(["--data-dir", dataDir], env(token));
       expect(result.code).not.toBe(0);
       for (const name of names) {
         expect(result.stderr).toContain(name);
@@ -856,6 +863,7 @@ describe("compiled executable", () => {
 
   test("an untrusted X-Forwarded-For report reaches the logs page as its own line, without the address", async () => {
     const dataDir = join(temporaryDirectory, "forwarded-report");
+    registerLegacyPrimary(dataDir);
     const token = apiTokenValue();
     const { child, port } = await launchBound(
       ["--port", "0", "--root-url", rootUrl, "--data-dir", dataDir],
@@ -1086,6 +1094,7 @@ describe("compiled executable", () => {
 
       // The suggestion starts the server, and the server's root URL is the one meant.
       const dataDir = join(temporaryDirectory, `suggest-${crypto.randomUUID()}`);
+      registerLegacyPrimary(dataDir);
       const { child, port } = await launchBound(
         ["--port", "0", "--data-dir", dataDir, "--root-url", suggestion],
         { IGLO_EMAIL_API_USER: "suggested-api", IGLO_EMAIL_API_TOKEN: token },

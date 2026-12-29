@@ -1,3 +1,4 @@
+import type { Evidence } from "@/inbox/evidence";
 import type { StoredFile } from "@/inbox/files";
 import type { InboxStore } from "@/inbox/store";
 import type { Folder, Address } from "@/inbox/types";
@@ -16,9 +17,11 @@ export interface Verdicts {
 export interface DeliveryMeta {
   mailbox: string;
   sourceDigest?: string;
+  evidence?: Evidence;
   swept?: boolean;
   repair?: string;
   beforeCommit?: () => void;
+  beforeReplay?: (message: string) => void;
   deliveredTo?: string;
   verdicts?: Verdicts;
   imported?: boolean;
@@ -78,10 +81,18 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
     if (bytes.length > MAX_RAW) {
       throw new RangeError("Message too large");
     }
-    const hash = "sha256:" + (meta.sourceDigest ?? Bun.SHA256.hash(bytes, "hex"));
+    const digest = (!meta.evidence && meta.sourceDigest) || Bun.SHA256.hash(bytes, "hex");
+    if (
+      meta.evidence &&
+      ((meta.sourceDigest && digest !== meta.sourceDigest) ||
+        (meta.evidence.digest !== null && meta.evidence.digest !== digest) ||
+        (meta.swept && meta.evidence.state === "complete"))
+    ) {
+      throw new Error("Unverified inbox source");
+    }
+    const hash = "sha256:" + digest;
     const replay = !meta.repair && store.duplicate(meta, hash);
     if (replay) {
-      meta.beforeCommit?.();
       return replay;
     }
     const mail =
@@ -98,7 +109,9 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
         files.push(await store.files.put(part.bytes));
       }
       store.checkActive();
-      meta.beforeCommit?.();
+      if (!meta.evidence) {
+        meta.beforeCommit?.();
+      }
       if (meta.repair) {
         const { delivery, obsolete } = store.repair(
           meta.repair,

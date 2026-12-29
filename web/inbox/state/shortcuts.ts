@@ -72,7 +72,7 @@ export function useShortcuts(): void {
   const place = usePlace();
   const triage = useTriage();
   const compose = useCompose();
-  const { projects } = useProjects();
+  const { projects } = useProjects(place.list.scope);
   const { rows } = triage;
 
   const focusedIndex = () => {
@@ -85,7 +85,9 @@ export function useShortcuts(): void {
     if (!thread) {
       return undefined;
     }
-    const cached = client.getQueryData<Thread>(keys.thread(thread.slug, thread.uuid));
+    const cached = client.getQueryData<Thread>(
+      keys.thread(thread.slug, thread.uuid, place.selection),
+    );
     return cached && { ...cached, project: thread.slug };
   };
 
@@ -115,9 +117,11 @@ export function useShortcuts(): void {
 
   const answer = (mode: ReplyMode) => {
     const slug = place.thread?.slug;
-    const thread = slug && client.getQueryData<Thread>(keys.thread(slug, place.thread?.uuid ?? ""));
+    const thread =
+      slug !== undefined &&
+      client.getQueryData<Thread>(keys.thread(slug, place.thread?.uuid ?? "", place.selection));
     const message = thread && thread.messages.findLast((item) => item.status !== "draft");
-    if (slug && message) {
+    if (slug !== undefined && message) {
       const own = ownAddresses(projects.find((item) => item.slug === slug)?.mailboxes ?? []);
       compose.answer(
         slug,

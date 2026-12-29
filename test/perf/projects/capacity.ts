@@ -2,6 +2,7 @@
 // SENDS sends rows and DELIVERIES campaign deliveries spread over the last 48 hours, a running
 // campaign, and a stand-in for SES. Prints the median and worst of RUNS requests. Not a CI
 // threshold: `bun test/perf/projects/capacity.ts [sends] [deliveries]`.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,6 +31,7 @@ const ses = Bun.serve({
     }),
 });
 const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-b145a-measure-"));
+registerLegacyPrimary(dataDir);
 const admin = await adminCredentials();
 const instance = await openInstance(
   {

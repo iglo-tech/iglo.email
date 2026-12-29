@@ -5,6 +5,7 @@
 // byte). The next start runs migrations 27 to 30. The seeded copies then hold this release's bodies
 // (the sample transactional template takes the brand, B130), the edited copy keeps its body, and an
 // archived campaign on the migrated template renders with no credit and with the site's brand.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmod, copyFile, mkdtemp, rm } from "node:fs/promises";
@@ -121,6 +122,7 @@ function userVersion(dataDir: string): number {
 
 test("a seeded install from before this release takes the migrated bodies, and an edited copy keeps its body", async () => {
   const dataDir = join(temporaryDirectory, crypto.randomUUID());
+  registerLegacyPrimary(dataDir);
   // This release's first start seeds what a fresh install gets.
   const first = await up(dataDir);
   let seeded: Awaited<ReturnType<typeof templates>>;

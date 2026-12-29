@@ -1,4 +1,5 @@
 // Opt-in Linux benchmark. Run only on disposable source exports (docs/perf/aot.md).
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { outputOf } from "@/test/serve-port";
 import { copyFile, cp, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -210,6 +211,7 @@ try {
     }
   }
   await mkdir(seed);
+  registerLegacyPrimary(join(seed, "data"));
   await run("old", true);
   const sessions = [];
   for (let i = 0; i <= 12; i++) {

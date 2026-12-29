@@ -4,7 +4,10 @@
 // From cloudflare/agentic-inbox app/routes/mailbox.tsx and app/components/MailboxSplitView.tsx at
 // 48039bb. Modified for iglo.email.
 
-import { Button, cn } from "@cloudflare/kumo";
+import { ProjectNames } from "@/web/inbox/components/Attribution";
+import { active, useAccess } from "@/web/inbox/lib/access";
+import { LoadError, Loading } from "@/web/inbox/components/Loading";
+import { Button, cn, Toasty } from "@cloudflare/kumo";
 import { PencilSimpleIcon, WifiSlashIcon, XIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -336,7 +339,7 @@ function MailScreen() {
   );
 }
 
-export function Shell() {
+function LoadedShell() {
   const client = useQueryClient();
   const { pathname } = useLocation();
   const summary = useSummary();
@@ -347,7 +350,7 @@ export function Shell() {
   useWorker();
   useReleaseCheck();
   useLeftovers();
-  const isSettings = pathname.startsWith("/_/");
+  const isSettings = pathname.startsWith("/_/settings/");
   const { compose } = usePlace();
   const showMobileTabs = isSettings || compose === null;
   const isSigningOut = useUI((state) => state.signOut !== "no");
@@ -362,6 +365,10 @@ export function Shell() {
 
   useEffect(() => {
     const refresh = () => {
+      if (active()) {
+        void invalidateProject(client, "");
+        return;
+      }
       for (const project of client.getQueryData<{ projects: Array<{ slug: string }> }>(keys.summary)
         ?.projects ?? []) {
         void invalidateProject(client, project.slug);
@@ -414,5 +421,53 @@ export function Shell() {
       </div>
       <HelpDialog />
     </div>
+  );
+}
+
+export function Shell() {
+  const summary = useSummary();
+  const { revoked, savedOwnerDraft } = useAccess();
+  const client = useQueryClient();
+  const { list, compose } = usePlace();
+  const reopen =
+    compose?.slug === "" && compose.uuid === savedOwnerDraft ? savedOwnerDraft : undefined;
+  useEffect(() => {
+    if (revoked) {
+      client.clear();
+      document.title = "Inbox";
+      // Start a new window lifetime so no pending action can inherit the new revision.
+      if (reopen) {
+        location.replace(INBOX_PATH + "?compose=" + encodeURIComponent(reopen));
+      }
+    }
+  }, [revoked, client, reopen]);
+  if (revoked) {
+    return (
+      <main className="p-6 text-center">
+        <p role="alert">Inbox access changed. Reopen your inbox to see current mail.</p>
+        <a
+          className="underline"
+          href={INBOX_PATH + (list.scope ? "/" + encodeURIComponent(list.scope) + "/inbox" : "")}
+        >
+          Reopen inbox
+        </a>
+      </main>
+    );
+  }
+  if (!summary.data) {
+    return summary.isError ? (
+      <LoadError error={summary.error} onRetry={() => void summary.refetch()} />
+    ) : (
+      <Loading label="Loading your mail" />
+    );
+  }
+  return (
+    <Toasty>
+      <ProjectNames
+        value={new Map(summary.data.projects.map((project) => [project.slug, project.name]))}
+      >
+        <LoadedShell />
+      </ProjectNames>
+    </Toasty>
   );
 }

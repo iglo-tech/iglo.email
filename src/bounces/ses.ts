@@ -418,5 +418,8 @@ export function sesEvents(message: string, now: Date) {
       createdAt,
     });
   }
-  return events;
+  // Legacy bounces can omit the event type, leaving no deliverability event.
+  const sesId =
+    typeof mail.messageId === "string" ? mail.messageId.trim().slice(0, MAX_TEXT_LENGTH) : "";
+  return { events, sesId };
 }

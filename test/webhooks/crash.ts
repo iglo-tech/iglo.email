@@ -1,6 +1,7 @@
 // Kill the compiled build while a delivery is in flight, restart it, and the delivery arrives:
 // same `id`, correctly signed, a duplicate allowed and a loss not. Then a SIGTERM with a hung
 // receiver still exits cleanly. Part of `bun run contract:webhooks`.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
@@ -24,6 +25,7 @@ import { whileProgress } from "@/test/progress";
 const admin = { user: "crash-admin", password: "crash-admin-password" };
 const executable = resolve(import.meta.dir, "../../dist/iglo.email");
 const directory = mkdtempSync(join(tmpdir(), "iglo-webhook-crash-"));
+registerLegacyPrimary(join(directory, "d"));
 // Set by the first start, which binds port 0 and names the port the OS gave it (D144); restarts
 // reuse it through restartOnPort, since the origin above is kept. Every start has the same root URL.
 let port = 0;

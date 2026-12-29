@@ -1,16 +1,15 @@
 // What this device keeps of drafts (docs/design/16-inbox.md, section 11): one copy per editor, so two
 // windows on one draft never write or clear each other's text.
 import type { Attachment, DraftFields } from "@/inbox/types";
+import { storagePrefix } from "@/web/inbox/lib/access";
 import { TOO_BIG } from "@/web/inbox/lib/files";
 import type { NamedFile } from "@/web/inbox/lib/files";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { forget, recall, remember, rememberedKeys, unkeptKeys } from "@/web/inbox/lib/storage";
 
-const PREFIX = "iglo-inbox-draft/";
-const MISSING = "iglo-inbox-missing/";
-const REMOVED = "iglo-inbox-removed/";
 export const nameOf = (draft: ItemRef) => `${draft.slug}/${draft.uuid}`;
-export const newCopyKey = (draft: ItemRef) => `${PREFIX}${nameOf(draft)}/${crypto.randomUUID()}`;
+export const newCopyKey = (draft: ItemRef) =>
+  `${storagePrefix("iglo-inbox-draft")}${nameOf(draft)}/${crypto.randomUUID()}`;
 
 /** A file that belongs to a draft and isn't attached, may not be, or shouldn't be. */
 export interface MissingFile {
@@ -25,7 +24,8 @@ export interface MissingFile {
   readonly isUnwanted: boolean;
 }
 
-export const missingPrefix = (draft: ItemRef) => `${MISSING}${nameOf(draft)}/`;
+export const missingPrefix = (draft: ItemRef) =>
+  `${storagePrefix("iglo-inbox-missing")}${nameOf(draft)}/`;
 
 /** What every window on this device found missing, as it is now. */
 export const recallMissing = (draft: ItemRef): ReadonlyArray<MissingFile> =>
@@ -48,7 +48,7 @@ export const rememberMissing = (draft: ItemRef, file: MissingFile): boolean =>
 export const forgetMissing = (draft: ItemRef, id: string): void =>
   forget(missingPrefix(draft) + id);
 
-const removedPrefix = (draft: ItemRef) => `${REMOVED}${nameOf(draft)}/`;
+const removedPrefix = (draft: ItemRef) => `${storagePrefix("iglo-inbox-removed")}${nameOf(draft)}/`;
 
 /**
  * The server confirmed that this file is removed, which ends its id for good. So every window leaves
@@ -128,9 +128,9 @@ export interface StoredCopy {
 
 /** Every copy on this device, the newest first. */
 export const storedCopies = (): Array<StoredCopy> =>
-  rememberedKeys(PREFIX)
+  rememberedKeys(storagePrefix("iglo-inbox-draft"))
     .flatMap((key) => {
-      const [slug = "", uuid = ""] = key.slice(PREFIX.length).split("/");
+      const [slug = "", uuid = ""] = key.slice(storagePrefix("iglo-inbox-draft").length).split("/");
       const copy = readCopy(key);
       return copy ? [{ key, ref: { slug, uuid }, copy }] : [];
     })
@@ -138,7 +138,8 @@ export const storedCopies = (): Array<StoredCopy> =>
 
 /** Whether closing the window would lose something that was written, also in a closed composer. */
 export const hasUnkeptCopies = (): boolean =>
-  unkeptKeys(PREFIX).some((key) => readCopy(key)?.touched) || unkeptKeys(MISSING).length > 0;
+  unkeptKeys(storagePrefix("iglo-inbox-draft")).some((key) => readCopy(key)?.touched) ||
+  unkeptKeys(storagePrefix("iglo-inbox-missing")).length > 0;
 
 /** Copies whose editor is in this window. A browser that denies storage can deny locks too. */
 const claimed = new Set<string>();

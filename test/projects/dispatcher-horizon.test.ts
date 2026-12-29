@@ -9,6 +9,7 @@
 //
 // The mail server has two connections, and the rate is lifted after the restart: many more messages
 // are under way than it can take at once, and wait inside the product while no time passes.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
@@ -127,6 +128,7 @@ async function stoppedAtHorizon() {
     await watch.named("the stop after the rest", () => f.close(true));
     return { found, final: now };
   };
+  registerLegacyPrimary(stopped);
   const f = await open(stopped);
   const names = ["p01", "p02"];
   for (const [i, slug] of names.entries()) {

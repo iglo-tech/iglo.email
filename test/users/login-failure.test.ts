@@ -1,6 +1,7 @@
 // A login the server cannot check is its own failure: logged and answered 500, never as a wrong
 // password, and the same for a name with an account and one without. On both login forms, the
 // instance's and a project's, through one instance in process.
+import { registerLegacyPrimary } from "@/test/projects/legacy";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -40,6 +41,7 @@ async function start() {
   cleanup.push(() => errors.mockRestore());
   const admin = await adminCredentials();
   const dataDir = await mkdtemp(join(tmpdir(), "iglo-email-login-failure-"));
+  registerLegacyPrimary(dataDir);
   cleanup.push(() => rm(dataDir, { recursive: true, force: true }));
   const instance = await openInstance(
     {
