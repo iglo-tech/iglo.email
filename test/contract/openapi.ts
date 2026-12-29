@@ -734,6 +734,17 @@ export async function runOpenApiContract(target: {
     check(whileOff.status === 404, `inbox-off ${whileOff.status}`);
     await configure("PUT", "/api/settings/inbox.enabled", { body: true });
     const instance = await instanceClient(target.baseUrl, target.admin);
+    const registry = "/api/instance/domain-mappings";
+    const snapshot = await instance.call(registry);
+    check(snapshot.status === 200, "legacy-registry");
+    const { data } = asBody<{ data: { staged: boolean; revision: number } }>(await snapshot.json());
+    check(data.staged && !document.paths["/api/inbox/scope"], "legacy-inbox-mode");
+    const refusedMapping = await instance.call(registry, "PUT", {
+      revision: data.revision,
+      mappings: [{ domain: "inbox.example.test", project_id: null }],
+    });
+    check(refusedMapping.status === 409, "legacy-read-only-mappings");
+    await refusedMapping.text();
     const added = await instance.call("/api/instance/inbox/projects/main/mailboxes", "POST", {
       address: "team@inbox.example.test",
       display_name: "Team",
