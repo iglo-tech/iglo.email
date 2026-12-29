@@ -21,8 +21,9 @@ import type { InstanceBudgets } from "@/projects/budgets";
 import { createIntake } from "@/intake/instance";
 import { createPush } from "@/push/routes";
 import type { PushTransport } from "@/push/client";
-import { enqueuePush } from "@/push/store";
+import { createOwnerPush, enqueuePush } from "@/push/store";
 import { createInboxApp } from "@/inbox/app";
+import { createInstanceInbox, legacyInboxFactory } from "@/inbox/project";
 import type { RoutedInbox } from "@/inbox/project";
 import { createProject } from "@/projects/compose";
 import { createDispatcher } from "@/messaging/dispatcher";
@@ -53,7 +54,7 @@ import { SES_PATH, registerSesRoute } from "@/bounces/ses-route";
 import { createSnsClient } from "@/bounces/ses";
 import type { SnsFetch } from "@/bounces/ses";
 import type { PageSite } from "@/public/layout";
-import { Router } from "@/server/router";
+import { Router, routingPath } from "@/server/router";
 import { operatorPage, operatorRedirect, pageRedirect } from "@/server/operator";
 import { ingestionHeader } from "@/server/server";
 import type { IngestionHealth } from "@/server/server";
@@ -258,6 +259,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   const root = resolve(config.dataDir);
   const instanceHost = normalizeHostname(new URL(config.rootUrl).hostname);
   const db = openInstanceDatabase(root, clock);
+  let openInbox: ReturnType<typeof legacyInboxFactory> | undefined;
   let registry: Registry | undefined;
   let budgets: InstanceBudgets | undefined;
   let account: AdminAccountStore | undefined;
@@ -395,6 +397,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           onInstance(request) && instanceAuth.session(request)
             ? `/_/admin/instance/open/${record.slug}?${new URLSearchParams({ next })}`
             : undefined,
+        openInbox: must(openInbox, "Inbox generation"),
         inbox: {
           auth: () => instanceAuth,
           heldElsewhere: (value, domain) => heldElsewhere(record.slug, value, domain),
@@ -466,6 +469,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
   };
 
   try {
+    openInbox = legacyInboxFactory(db, root);
     registry = createRegistry(db, clock);
     settings = createInstanceSettings(db, clock);
     account = createAdminAccountStore(db, clock);
@@ -1227,4 +1231,82 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
     }
     return notFound();
   }
+}
+
+/** Shared-generation composition. openInstance cannot select this until cutover is verified. */
+export async function createInstanceMail(
+  options: Parameters<typeof createInstanceInbox>[0] &
+    Pick<
+      Parameters<typeof createIntake>[0],
+      "auth" | "sns" | "attention" | "limit" | "endpoint"
+    > & {
+      projects: () => ReadonlyArray<Pick<ProjectRecord, "slug" | "name">>;
+      counted: (slug: string, work: () => Promise<Response>) => Promise<Response>;
+      transport?: PushTransport | undefined;
+    },
+) {
+  const { app, auth, settings, projects, counted, limit, attention, sns, endpoint, transport } =
+    options;
+  const inbox = await createInstanceInbox(options);
+  const shared = { app, auth, settings };
+  const intake = createIntake({
+    ...shared,
+    sns,
+    endpoint,
+    limit,
+    attention,
+    parser: options.budgets.inboxParser,
+    mailboxStore: "instance",
+    routing: inbox.routing,
+    held: inbox.held,
+    enqueueOwnerPush: createOwnerPush(app.db),
+  });
+  const push = createPush({
+    ...shared,
+    owner: { held: inbox.held, projects },
+    counts: intake.counts,
+    transport,
+  });
+  const router = new Router();
+  inbox.mountInstance(router, counted);
+  const host = new URL(app.bootstrap.rootUrl).hostname;
+  let started = false;
+  return {
+    inbox,
+    intake,
+    push,
+    async handle(request: Request, peer: string) {
+      const path = routingPath(new URL(request.url).pathname);
+      if (
+        !path ||
+        requestHostname(request.headers.get("host")) !== host ||
+        (needsInbox(path) && !inboxOn(settings))
+      ) {
+        return errorResponse(inboxOff(), request.method);
+      }
+      if (path.startsWith("/api/instance/push/") || path === "/api/instance/inbox/summary") {
+        return push.handle(request, peer);
+      }
+      if (
+        path === "/webhooks/service/ses/inbound" ||
+        /^\/api\/instance\/inbox\/(?:check|kept|waiting|unrouted)(?:\/|$)/.test(path)
+      ) {
+        return intake.handle(request, peer);
+      }
+      return router.handle(app, request, peer);
+    },
+    start(fail: (error: unknown) => void) {
+      if (started) {
+        return;
+      }
+      inbox.start(fail);
+      intake.start(fail);
+      push.start(fail);
+      started = true;
+    },
+    async stop() {
+      await Promise.all([intake.stop(), push.stop()]);
+      await inbox.stop();
+    },
+  };
 }

@@ -17,9 +17,10 @@ import type { InstanceBudgets } from "@/projects/budgets";
 import { createSourceLogger } from "@/projects/logger";
 import { createTranslation } from "@/i18n/i18n";
 import { createClientAddress } from "@/server/client-address";
+import { HttpError } from "@/server/response";
 import type { Router } from "@/server/router";
 import { inboxOn } from "@/inbox/switch";
-import { createProjectInbox } from "@/inbox/project";
+import type { legacyInboxFactory, InboxProjectAccess } from "@/inbox/project";
 import type { ProjectInbox } from "@/inbox/project";
 import type { InstanceAccess } from "@/inbox/api";
 import { createRouter } from "@/server/server";
@@ -149,7 +150,8 @@ import { registerMcpRoutes } from "@/mcp/routes";
  * budget here is one budget for the process, never one per project (invariant 7).
  */
 export interface ProjectServices {
-  readonly inbox?: InstanceAccess;
+  readonly inbox: InstanceAccess;
+  readonly openInbox: ReturnType<typeof legacyInboxFactory>;
   readonly clock: Clock;
   readonly budgets: InstanceBudgets;
   /**
@@ -257,6 +259,7 @@ export interface ProjectDeliverability {
 export interface Project {
   adminCookies(request: Request, signIn: boolean): Array<string>;
   readonly inbox: ProjectInbox;
+  readonly inboxAccess: InboxProjectAccess;
   readonly app: App;
   readonly db: Database;
   readonly router: Router;
@@ -1334,7 +1337,7 @@ export async function createProject(
         };
       },
     });
-    inbox = await createProjectInbox({
+    inbox = await services.openInbox({
       parser: budgets.inboxParser,
       downloads: budgets.inboxDownloads,
       renderSlots: budgets.inboxRender,
@@ -1361,6 +1364,17 @@ export async function createProject(
           : auth.clearCookies(request);
       },
       inbox,
+      inboxAccess: {
+        held: () => restoreHold(db) !== null,
+        revalidate(context, permission) {
+          if (context.app !== app || !context.identity) {
+            throw new HttpError(403, "Invalid project context");
+          }
+          auth.revalidate(context, permission);
+        },
+        sender,
+        policy: addressPolicy,
+      },
       app,
       db,
       router,
