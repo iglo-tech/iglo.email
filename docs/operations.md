@@ -2568,6 +2568,7 @@ and the project registry:
 monday/                      mode 0700
   instance.db                mode 0600, the snapshot, with the restore hold in it
   iglo-email-backup.json     mode 0600, the projects it holds, as the registry names them
+  inbox/                     mode 0700, only when instance mail has files, each file mode 0600
   projects/                  mode 0700
     main/                    mode 0700, one project's backup, as below
     newsletter/
@@ -2758,6 +2759,18 @@ is per database (D158):
 - A restored **`instance.db`** holds sending in every project until it is released, since its
   SMTP, SES and rate settings and its registry are those of the snapshot.
 
+**Staged instance mail.** When offline migration has assigned an Inbox generation,
+restore the entire verified backup to a fresh sibling directory with the server stopped.
+Keep the root manifest, `instance.db`, root `inbox/` when present, and all registered
+project directories together. Run `backup --verify` on the staged directory before
+opening any database. It checks the generation, a combined SHA-256 of the database
+snapshots, holds, file hashes, attachment lengths and decompressed message sizes.
+Keep an independently trusted backup copy. The manifest detects accidental mixing
+and does not authenticate the backup. Preserve the old directory and switch the
+entire directory together. Only start a version that supports the staged generation.
+Reconcile deliveries before releasing holds. A project-only backup contains no
+instance mail, and a bare instance database cannot recover it.
+
 Restore one project from a whole backup's `projects/<slug>/` or from a `--project` backup.
 Allow room on the data disk for the original and the staged copy, plus a third copy if
 the backup is on the same disk.
@@ -2780,7 +2793,7 @@ Keep the entire project together, including the inbox. Preserve the service
 account ownership and restrict project directories to 0700 and files to 0600 before starting.
 If interrupted between the moves, finish the second move or put the original directory back.
 
-Restore the instance: the server reads `instance.db` alone, with no `-wal` or `-shm` beside it.
+For a legacy instance without shared mail, the server reads `instance.db` alone, with no `-wal` or `-shm` beside it.
 
 ```sh
 systemctl stop iglo.email

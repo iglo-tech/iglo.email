@@ -1688,7 +1688,63 @@ export function referencesInboxFile(db: Database, name: string) {
     .get(name, name);
 }
 
+export function hasInboxData(db: Database) {
+  return !!db
+    .query(`SELECT 1 FROM inbox_mailboxes
+    UNION ALL SELECT 1 FROM inbox_messages
+    UNION ALL SELECT 1 FROM inbox_attachments
+    UNION ALL SELECT 1 FROM inbox_address_changes
+    UNION ALL SELECT 1 FROM inbox_state WHERE sends_mail != 0 OR version != 0 OR draft_revision != 0 LIMIT 1`)
+    .get();
+}
+
+export function instanceMailGeneration(db: Database) {
+  if (
+    Number(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version) < 9
+  ) {
+    if (
+      db
+        .query("SELECT 1 FROM sqlite_schema WHERE name IN ('inbox_generation','inbox_mailboxes')")
+        .get()
+    ) {
+      throw new Error("Instance inbox schema version mismatch");
+    }
+    return null;
+  }
+  const marker = db
+    .query<{ generation: string }, []>("SELECT generation FROM inbox_generation WHERE id=1")
+    .get();
+  if (!marker) {
+    if (hasInboxData(db)) {
+      throw new Error("Instance mail without an inbox generation");
+    }
+    return null;
+  }
+  if (typeof marker.generation !== "string" || !marker.generation.trim()) {
+    throw new Error("Invalid inbox generation");
+  }
+  return marker.generation;
+}
+
+export function checkInstanceInbox(db: Database) {
+  if (
+    !db.query("SELECT 1 FROM inbox_state WHERE id=1").get() ||
+    !db.query("SELECT 1 FROM inbox_evidence_revision WHERE id=1").get() ||
+    db
+      .query(`SELECT 1 FROM inbox_messages m LEFT JOIN inbox_message_state s ON s.message_id=m.id
+        WHERE s.message_id IS NULL OR (m.status!='draft' AND m.raw_file IS NULL)
+        OR (s.evidence='complete' AND (
+          NOT EXISTS (SELECT 1 FROM inbox_matches WHERE message_id=m.id) OR
+          NOT EXISTS (SELECT 1 FROM inbox_evidence_sources WHERE message_id=m.id AND state='complete')
+        )) LIMIT 1`)
+      .get()
+  ) {
+    throw new Error("Incomplete instance inbox state");
+  }
+}
+
 export interface InboxFileRow {
+  size: bigint;
   id: bigint;
   file: string;
   thread: string;
@@ -1696,9 +1752,10 @@ export interface InboxFileRow {
   kind: "message" | "attachment";
 }
 
-export function* inboxFiles(db: Database) {
+export function* inboxFiles(db: Database, instance: boolean) {
   if (
-    Number(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version) < 42
+    Number(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version) <
+    (instance ? 9 : 42)
   ) {
     return;
   }
@@ -1706,9 +1763,9 @@ export function* inboxFiles(db: Database) {
     .query<
       InboxFileRow,
       []
-    >(`SELECT m.id, m.raw_file file, t.uuid thread, 'message' kind, m.raw_file_sha256 hash
+    >(`SELECT m.id, m.raw_file file, t.uuid thread, 'message' kind, m.raw_file_sha256 hash,m.raw_size size
     FROM inbox_messages m LEFT JOIN inbox_threads t ON t.id=m.thread_id WHERE m.raw_file IS NOT NULL
-    UNION ALL SELECT a.id,a.file,t.uuid,'attachment',a.sha256 FROM inbox_attachments a
+    UNION ALL SELECT a.id,a.file,t.uuid,'attachment',a.sha256,a.size FROM inbox_attachments a
     LEFT JOIN inbox_messages m ON m.id=a.message_id LEFT JOIN inbox_threads t ON t.id=m.thread_id`)
     .iterate();
 }
