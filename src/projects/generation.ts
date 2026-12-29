@@ -69,9 +69,18 @@ export function treeSha256(root: string, before?: { instance: string; main: stri
         }
         continue;
       }
+      // A read-only whole backup can leave an empty WAL and its shared-memory index.
+      // Both still participate in the fingerprint. No pending frames are admissible.
       if (
-        [INSTANCE_DATABASE, PROJECT_DATABASE].some((db) =>
-          ["-wal", "-shm", "-journal"].some((suffix) => name === db + suffix),
+        [INSTANCE_DATABASE, PROJECT_DATABASE].some(
+          (db) =>
+            name === db + "-journal" ||
+            ([db + "-wal", db + "-shm"].includes(name) &&
+              !(
+                lstatSync(join(path, db + "-wal"), { throwIfNoEntry: false })?.size === 0 &&
+                lstatSync(join(path, db + "-shm"), { throwIfNoEntry: false })?.isFile() &&
+                lstatSync(join(path, db), { throwIfNoEntry: false })?.isFile()
+              )),
         )
       ) {
         throw new Error("Close and checkpoint generation databases before retirement");

@@ -623,3 +623,27 @@ ownership, chooses a default project, grants access or decides that a migration 
   compose or signed match domains, including a single multi-domain delivery. Unresolved mail can hide
   further overlap. The report inventories surviving rows only. It cannot reconstruct erased routing,
   deleted originals, historical ownership or receipt-time permissions.
+
+### Offline generation boundary
+
+`src/backup/generation.ts` takes a stopped legacy directory, a separate sealed
+whole backup and a JSON plan. The dry run reads immutable snapshots. It
+binds approval to the plan, source and backup fingerprints. A read-only
+backup can leave a zero-length WAL and its shared-memory index. Both are
+fingerprinted. Pending WAL frames and rollback journals block migration.
+The existing instance lock excludes writers. A second lock in the sibling
+`.inbox-migration` directory stays fixed across the exchange.
+
+Preparation rehearses the backup, applies the explicit complete mapping
+plan to a private copy, copies and verifies mail, cleans the staged projects
+and returns a digest for separate approval. Any primary retirement needs its
+own matching archive and external review. The runner checks the new whole
+backup and calls the required smoke adapter on an isolated held copy.
+A synchronized publication record precedes Linux `RENAME_EXCHANGE`.
+The `.inbox-generation` sibling then contains the original. Startup under
+the shared writer lock finishes interrupted exchanges using both digests
+and records opening before permitting writes. Rollback requires the matching
+previous binary and stops being available on opening. The operator must
+start that binary after rollback. Hold release remains a separate stopped
+operation. The runner has no CLI entry point or automatic activation.
+See [storage measurements](../perf/inbox-generation.md).
