@@ -4,6 +4,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PROJECT_DATABASE, PROJECTS, projectDirectory, usesOldLayout } from "@/projects/layout";
+import { holdRecord, sendingHeld } from "@/settings/hold";
 import { SLUG_PATTERN } from "@/projects/registry";
 
 function inspect<T>(path: string, read: (db: Database, version: number) => T): T {
@@ -29,16 +30,33 @@ function inspect<T>(path: string, read: (db: Database, version: number) => T): T
   }
 }
 
+function hasInboxData(db: Database) {
+  return !!db
+    .query(
+      "SELECT 1 FROM inbox_mailboxes UNION ALL SELECT 1 FROM inbox_address_changes UNION ALL SELECT 1 FROM inbox_state WHERE sends_mail<>0 LIMIT 1",
+    )
+    .get();
+}
+
 export function instanceInventory(path: string) {
   return inspect(path, (db, version) => {
     if (![7, 8, 9].includes(version)) {
       throw new Error("Unsupported instance schema");
     }
-    if (version >= 8 && db.query("SELECT 1 FROM domain_projects WHERE slug='main'").get()) {
+    if (
+      version >= 8 &&
+      db
+        .query(
+          "SELECT 1 FROM domain_projects p JOIN domain_mappings m ON m.project_id=p.id WHERE p.slug='main'",
+        )
+        .get()
+    ) {
       throw new Error("Primary still participates in domain routing");
     }
     if (version === 9) {
-      db.query("SELECT 1 FROM inbox_messages LIMIT 1").get();
+      db.query(
+        "SELECT 1 FROM inbox_messages m JOIN inbox_message_state s ON m.id=s.message_id LIMIT 1",
+      ).get();
     }
     const admin = db.query("SELECT * FROM admin_account WHERE id=1 AND password<>''").get();
     if (!admin) {
@@ -62,7 +80,9 @@ export function instanceInventory(path: string) {
     ) {
       throw new Error("Unexpected primary or host registry");
     }
-    const settings = db.query("SELECT * FROM settings ORDER BY key").all();
+    const settings = db
+      .query("SELECT * FROM settings WHERE key!='restore.hold' ORDER BY key")
+      .all();
     const pending =
       !!db.query("SELECT 1 FROM push_outbox WHERE project='main'").get() ||
       !!db
@@ -75,6 +95,8 @@ export function instanceInventory(path: string) {
       projects,
       hosts,
       settings,
+      hold: holdRecord(db),
+      sharedInbox: version === 9 && hasInboxData(db),
       pending,
       version,
       several: !!db.query("SELECT 1 FROM several_projects").get(),
@@ -116,6 +138,7 @@ export function projectBlockers(
   ) {
     throw new Error("Incomplete or unexpected generation layout");
   }
+  let requiresSharedInbox = false;
   const blockers: Array<string> = inventory.pending ? ["instance work"] : [];
   for (const slug of slugs) {
     const path = join(slug === "main" ? main : projectDirectory(root, slug), PROJECT_DATABASE);
@@ -127,6 +150,10 @@ export function projectBlockers(
         db.query("SELECT 1 FROM dmarc_reports LIMIT 1").get();
       }
       if (slug === "main") {
+        if (sendingHeld(db)) {
+          blockers.push("project hold");
+        }
+        requiresSharedInbox = hasInboxData(db);
         for (const [name, condition] of Object.entries(dependencies)) {
           if (db.query("SELECT 1 FROM " + condition + " LIMIT 1").get()) {
             blockers.push(name);
@@ -135,5 +162,5 @@ export function projectBlockers(
       }
     });
   }
-  return blockers;
+  return { blockers, requiresSharedInbox };
 }

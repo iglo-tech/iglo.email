@@ -18,6 +18,7 @@ import { generationSha256 } from "@/projects/generation";
 import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import { createRegistry } from "@/projects/registry";
 import { preflightPrimaryRetirement, retireStagedPrimary } from "@/projects/retirement";
+import { placeRestoreHold } from "@/settings/hold";
 import { createAdminAccountStore } from "@/users/account";
 
 const verify = () =>
@@ -32,7 +33,7 @@ function fixture(sql = "", single = false) {
   runMigrations(instance, original, clock, instanceMigrations);
   const registry = createRegistry(instance, clock);
   createAdminAccountStore(instance, clock).create("owner", "fixture");
-  instance.run("INSERT INTO settings (key,value) VALUES ('restore.hold','true')");
+
   for (const slug of single ? ["main"] : ["main", "other"]) {
     registry.add({
       slug,
@@ -53,6 +54,9 @@ function fixture(sql = "", single = false) {
   registry.close();
   instance.close(true);
   cpSync(original, staged, { recursive: true });
+  const target = openDatabase(staged, INSTANCE_DATABASE);
+  placeRestoreHold(target, clock.now().toISOString());
+  target.close(true);
   const plan = {
     action: "retire-primary-main",
     generationSha256: generationSha256(original),
@@ -77,6 +81,7 @@ test("quarantine resumes and verifies only after registry commit", () => {
     generationSha256: f.plan.generationSha256,
     hosts: ["main-extra.test", "main.test"],
     blockers: [],
+    requiresSharedInbox: false,
   });
   const main = projectDirectory(f.staged, "main");
   for (const stop of ["quarantined", "retired"]) {
@@ -186,4 +191,31 @@ test("mixed layouts, sidecars and shared files fail closed", () => {
   rmSync(other + "-wal");
   rmSync(other);
   expect(() => preflightPrimaryRetirement(f.original)).toThrow();
+});
+
+test("a project hold or mail without a shared destination survives in place", () => {
+  using held = fixture(
+    `INSERT INTO settings(key,value) VALUES ('restore.hold','{"since":"fixture"}')`,
+  );
+  expect(preflightPrimaryRetirement(held.original).blockers).toContain("project hold");
+  expect(() => retireStagedPrimary(held)).toThrow();
+  using mail = fixture("UPDATE inbox_state SET sends_mail=1");
+  expect(() => retireStagedPrimary(mail)).toThrow();
+  expect(generationSha256(mail.staged)).toBe(mail.plan.stagedSha256);
+});
+
+test("verification cannot change quarantined data before publication", () => {
+  using f = fixture();
+  expect(() =>
+    retireStagedPrimary({
+      ...f,
+      verify(context) {
+        if (context.phase === "retired") {
+          writeFileSync(join(context.mainDirectory, "media"), "changed");
+        }
+        return verify();
+      },
+    }),
+  ).toThrow("verification failed");
+  expect(() => retireStagedPrimary(f)).toThrow();
 });
