@@ -1,3 +1,5 @@
+import { scopedImportRoutes } from "@/inbox/instance-import-api";
+import { scopedMailboxRoutes } from "@/inbox/scoped-mailboxes";
 import { scopedDraftRoutes } from "@/inbox/scoped-drafts";
 import { createLoop } from "@/loops/loop";
 import { PURGE_INTERVAL_MS } from "@/loops/purge";
@@ -141,6 +143,8 @@ interface InstanceOptions {
   verifiedGeneration: string;
   project: (slug: string, id: string) => InboxProjectAccess | undefined;
   originsReleased(): boolean;
+  addressesChanged(): void;
+  instanceSender?: Parameters<typeof scopedDraftRoutes>[0]["instanceSender"];
 }
 
 export async function createInstanceInbox(options: InstanceOptions) {
@@ -264,17 +268,29 @@ export async function createInstanceInbox(options: InstanceOptions) {
     deliver: routing.deliver,
     assertWritable,
   });
+  const ownerRoutes = scopedMailboxRoutes({
+    db,
+    store,
+    renderer,
+    assertWritable,
+    addressesChanged: () => options.addressesChanged(),
+  });
+  const drafts: Parameters<typeof scopedDraftRoutes>[0] = {
+    db,
+    store,
+    renderer,
+    attachments: budgets.attachments,
+    assertWritable,
+    sendingProject,
+  };
+  if (options.instanceSender) {
+    drafts.instanceSender = options.instanceSender;
+  }
   const routes = [
+    ...scopedImportRoutes(importer),
     ...scopedReadRoutes({ db, store, renderer, attachments: budgets.attachments }),
     ...scopedWriteRoutes({ store, assertWritable, canChange: () => !held() }),
-    ...scopedDraftRoutes({
-      db,
-      store,
-      renderer,
-      attachments: budgets.attachments,
-      assertWritable,
-      sendingProject,
-    }),
+    ...scopedDraftRoutes(drafts),
   ];
   const writes = new ScopedInboxWrites(store, owner, assertWritable, () => !held());
   const purge = createLoop<Array<string>>({
@@ -291,7 +307,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
   });
   const answer = async (
     context: RequestContext,
-    route: (typeof routes)[number],
+    route: (typeof routes)[number] | (typeof ownerRoutes)[number],
     slug?: string,
     mount: "instance" | "project" = "instance",
   ) => {
@@ -327,6 +343,11 @@ export async function createInstanceInbox(options: InstanceOptions) {
       router: Router,
       counted: (slug: string, work: () => Promise<Response>) => Promise<Response>,
     ) {
+      for (const route of ownerRoutes) {
+        router.route(route.method, "/api/instance/inbox" + route.path, (context) =>
+          answer(context, route),
+        );
+      }
       for (const route of routes) {
         router.route(route.method, "/api/instance/inbox" + route.path, (context) =>
           answer(context, route),

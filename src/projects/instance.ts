@@ -2,16 +2,17 @@
 // registry, one wired project per registered project, the routing table that picks a project by
 // `Host`, and the lifecycle that creates, edits and deletes projects while it runs. Native: listmonk
 // serves one database per process. main() owns the lock, the bind and the signals.
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { createRealClock } from "@/clock";
 import type { Clock } from "@/clock";
 import { heldProjectBackup } from "@/backup/snapshot";
 import { must } from "@/invariant";
 import { writeTransaction } from "@/db/transaction";
 import { openDatabase } from "@/db/connection";
 import { instanceMigrations, runMigrations } from "@/db/migrations";
-import { createApp } from "@/app";
+import { createApp, createErrorLogger } from "@/app";
 import { createInstanceRouter } from "@/admin/instance/routes";
 import type { InstanceProjects, ProjectSummary } from "@/admin/instance/projects";
 import { createTranslation } from "@/i18n/i18n";
@@ -24,6 +25,9 @@ import { createPush } from "@/push/routes";
 import type { PushTransport } from "@/push/client";
 import { createOwnerPush, enqueuePush } from "@/push/store";
 import { createInboxApp } from "@/inbox/app";
+import { instanceMailGeneration, checkInstanceInbox } from "@/inbox/store";
+import { domainSnapshot } from "@/projects/domains";
+import { sendingHeld } from "@/settings/hold";
 import { createInstanceInbox, legacyInboxFactory } from "@/inbox/project";
 import type { RoutedInbox } from "@/inbox/project";
 import { createProject } from "@/projects/compose";
@@ -1257,7 +1261,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
 
 /** Shared-generation composition. openInstance cannot select this until cutover is verified. */
 export async function createInstanceMail(
-  options: Parameters<typeof createInstanceInbox>[0] &
+  options: Omit<Parameters<typeof createInstanceInbox>[0], "addressesChanged"> &
     Pick<
       Parameters<typeof createIntake>[0],
       "auth" | "sns" | "attention" | "limit" | "endpoint"
@@ -1269,7 +1273,10 @@ export async function createInstanceMail(
 ) {
   const { app, auth, settings, projects, counted, limit, attention, sns, endpoint, transport } =
     options;
-  const inbox = await createInstanceInbox(options);
+  const inbox = await createInstanceInbox({
+    ...options,
+    addressesChanged: () => intake.addressesChanged(),
+  });
   const shared = { app, auth, settings };
   const intake = createIntake({
     ...shared,
@@ -1331,4 +1338,81 @@ export async function createInstanceMail(
       await inbox.stop();
     },
   };
+}
+
+/** Offline probe on the disposable held clone. No listener, workers or persistent credentials. */
+export async function smokeInstanceMail(root: string): Promise<true> {
+  const db = new Database(resolve(root, INSTANCE_DATABASE), {
+    readonly: true,
+    safeIntegers: true,
+    strict: true,
+  });
+  try {
+    const generation = instanceMailGeneration(db);
+    if (!generation || !sendingHeld(db)) {
+      throw new Error("Expected a held Inbox generation");
+    }
+    checkInstanceInbox(db);
+    const clock = createRealClock();
+    const rootUrl = "https://smoke.invalid";
+    const app = createApp({
+      db,
+      clock,
+      logger: createErrorLogger(),
+      i18n: createTranslation(),
+      bootstrap: {
+        host: "127.0.0.1",
+        port: 0,
+        rootUrl,
+        dataDir: root,
+        initialAdmin: { user: undefined, password: undefined },
+      },
+    });
+    const projects = domainSnapshot(db).projects;
+    const access = {
+      held: () => true,
+      revalidate: () => {},
+      sender: { compose: () => undefined },
+      policy: { skipReason: () => "held" },
+    };
+    const inbox = await createInstanceInbox({
+      app,
+      verifiedGeneration: generation,
+      budgets: await createInstanceBudgets(clock),
+      auth: { authorize: () => ({ id: "smoke", csrf: "" }) },
+      settings: { read: () => ({ "inbox.enabled": true }), subscribe: () => () => {} },
+      originsReleased: () => false,
+      addressesChanged: () => {},
+      idle: () => {},
+      project: (slug, id) =>
+        projects.some((p) => p.slug === slug && p.id === id) ? access : undefined,
+    });
+    try {
+      const probe = async (router: Router, path: string) => {
+        const result = await router.handle(app, new Request(rootUrl + path + "/threads?limit=1"));
+        const revision = result.headers.get("X-Inbox-Revision");
+        await result.body?.cancel();
+        if (!result.ok || !revision) {
+          throw new Error("Held Inbox route failed");
+        }
+        return revision;
+      };
+      const router = new Router();
+      inbox.mountInstance(router, (_slug, work) => work());
+      const owner = await probe(router, "/api/instance/inbox");
+      for (const { slug } of projects) {
+        const local = new Router();
+        inbox.mountProject(local, slug, { middleware: () => (_context, next) => next() });
+        const mounted = await probe(router, "/api/instance/inbox/projects/" + slug);
+        if (mounted === owner || mounted !== (await probe(local, "/api/inbox"))) {
+          throw new Error("Inbox scope mismatch");
+        }
+      }
+      return true;
+    } finally {
+      await inbox.stop();
+    }
+  } finally {
+    db.close();
+  }
 }
