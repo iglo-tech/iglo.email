@@ -15,7 +15,7 @@ export type DomainManagement = ReturnType<typeof createDomainManagement>;
 /** Only the explicitly activated instance runtime supplies this capability. */
 export function createDomainManagement(
   db: Database,
-  inbox: { assertWritable(): void },
+  inbox: { assertWritable(): void; held(): boolean },
   served: (slug: string) => Database | undefined,
 ) {
   function assertPublication() {
@@ -37,7 +37,10 @@ export function createDomainManagement(
   return {
     assertPublication,
     assertDeletion(slug: string) {
-      writable();
+      if (inbox.held() || sendingHeld(db)) {
+        throw new HttpError(409, "Project deletion is held during Inbox restore.");
+      }
+      assertPublication();
       project(slug);
     },
     snapshot() {
