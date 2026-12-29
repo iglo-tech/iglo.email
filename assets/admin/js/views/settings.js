@@ -31,7 +31,7 @@ const smtpTemplates = {
 // Settings edited as one entry per line.
 const lineKeys = [
   'app.from_email', 'privacy.domain_blocklist', 'privacy.domain_allowlist',
-  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns',
+  'security.trusted_urls', 'security.trusted_proxies', 'bounce.ses_topic_arns', 'inbox.ses_topic_arns', 'inbox.owner_senders',
   'sources.private_hosts', 'validation.disposable_lists', 'validation.known_providers',
   'validation.dns_servers',
 ];

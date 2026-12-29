@@ -1232,6 +1232,23 @@ function Inbox() {
           Message encryption off in SES and use the S3 bucket’s server-side encryption.
         </p>
       </fieldset>
+      <fieldset class="card" data-keywords="inbox owner sender unmapped from address">
+        <legend>Send from unassigned domains</legend>
+        <label data-field="">
+          Allowed sender addresses
+          <textarea
+            rows="3"
+            name="inbox.owner_senders"
+            x-model="form['inbox.owner_senders']"
+            placeholder="team@example.org"
+          ></textarea>
+          <Hint>
+            Enter one exact mailbox address or alias per line. Leave empty to block sending from
+            unassigned domains. Only the instance owner can send from these addresses in the shared
+            Inbox. Address validation and SES quota checks must be available.
+          </Hint>
+        </label>
+      </fieldset>
       <fieldset
         class="card"
         data-keywords="inbox s3 bucket prefix region aws access key secret connection repair retention"
