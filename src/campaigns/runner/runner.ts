@@ -442,7 +442,8 @@ export function createCampaignRunner(deps: RunnerDeps) {
     const recipients: Array<CampaignRecipient> = [];
     const waitMeta: Array<WaitMeta> = [];
     let cursor = state.last_subscriber_id;
-    let drainedWait = false;
+    let nextWait = store.nextWaitAt(id);
+    let drainedWait = nextWait === null || nextWait > at;
     let exhausted = false;
     while (recipients.length === 0 && !exhausted) {
       if (!drainedWait) {
@@ -457,6 +458,7 @@ export function createCampaignRunner(deps: RunnerDeps) {
               waitMeta.push({ attempts: entry.attempts, fromWaitQueue: true });
             }
           }
+          nextWait = store.nextWaitAt(id);
         }
         drainedWait = true;
       }
@@ -471,7 +473,10 @@ export function createCampaignRunner(deps: RunnerDeps) {
           exhausted = true;
         } else {
           for (const sub of found) {
-            if (store.claim(id, sub.id, at)) {
+            if (
+              (nextWait === null || !store.isWaiting(id, sub.id)) &&
+              store.claim(id, sub.id, at)
+            ) {
               recipients.push(sub);
               waitMeta.push({ attempts: 0, fromWaitQueue: false });
             }
@@ -486,7 +491,6 @@ export function createCampaignRunner(deps: RunnerDeps) {
       }
     }
     if (!recipients.length) {
-      const nextWait = store.nextWaitAt(id);
       if (nextWait !== null) {
         pipe.waitUntil = Date.parse(nextWait);
         store.renew(id, token, iso(now + leaseMs));
@@ -1332,6 +1336,11 @@ export function createCampaignRunner(deps: RunnerDeps) {
     statusChanged(id: bigint): void {
       if (sourceWaits.delete(id)) {
         retryAt.delete(id);
+      }
+      if (store.state(id)?.status === "cancelled") {
+        writeTransaction(db, () => {
+          store.clearWaitQueue(id);
+        });
       }
       const pipe = pipes.get(id);
       if (pipe) {

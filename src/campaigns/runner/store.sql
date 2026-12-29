@@ -131,5 +131,8 @@ ON CONFLICT (campaign_id, subscriber_id) DO UPDATE SET
 -- name: next-wait-at
 SELECT MIN(next_attempt_at) AS at FROM campaign_wait_queue WHERE campaign_id = ?1;
 
+-- name: is-waiting
+SELECT 1 AS waiting FROM campaign_wait_queue WHERE campaign_id = ?1 AND subscriber_id = ?2;
+
 -- name: clear-wait-queue
 DELETE FROM campaign_wait_queue WHERE campaign_id = ?1;

@@ -132,6 +132,38 @@ async function instance(
       db.close();
     }
   };
+  const sendWaitCount = (sendId: number) => {
+    const db = new Database(join(projectDirectory(f.dataDir, "main"), "iglo-email.db"), {
+      readonly: true,
+    });
+    try {
+      return Number(
+        db
+          .query<{ n: number | bigint }, [number]>(
+            "SELECT count(*) AS n FROM send_waits WHERE send_id = ?",
+          )
+          .get(sendId)?.n ?? 0,
+      );
+    } finally {
+      db.close();
+    }
+  };
+  const campaignLease = (campaignId: number) => {
+    const db = new Database(join(projectDirectory(f.dataDir, "main"), "iglo-email.db"), {
+      readonly: true,
+    });
+    try {
+      return (
+        db
+          .query<{ runner_lease: string | null }, [number]>(
+            "SELECT runner_lease FROM campaigns WHERE id = ?",
+          )
+          .get(campaignId)?.runner_lease ?? null
+      );
+    } finally {
+      db.close();
+    }
+  };
   const sends = () =>
     call<{
       results: Array<{
@@ -155,7 +187,18 @@ async function instance(
     return { answer };
   };
   const received = () => f.sink.messages.flatMap((m) => m.to);
-  return { f, call, txTemplate, deliveries, waitQueueCount, sends, received, occupy };
+  return {
+    f,
+    call,
+    txTemplate,
+    deliveries,
+    waitQueueCount,
+    sendWaitCount,
+    campaignLease,
+    sends,
+    received,
+    occupy,
+  };
 }
 
 test("campaign: more messages than connections can carry in 60 s delivers every reader once with sent == to_send", async () => {
@@ -858,4 +901,113 @@ test("distinct outcomes: not-permitted, build/local, and refused connections nev
   });
   // Keep TEAM imported reference unused-free? Verify inbox/shared pool does not conflict.
   expect(TEAM).toBeTruthy();
+});
+
+test("cancelling a paused campaign clears its campaign_wait_queue rows", async () => {
+  const { f, call, deliveries, waitQueueCount, campaignLease } = await instance({ max_conns: 1 });
+  const template_id = await call<Array<{ id: number; type: string }>>("GET", "/api/templates").then(
+    (items) =>
+      must(
+        items.find((item) => item.type === "tx"),
+        "tx template",
+      ).id,
+  );
+  f.endpoint.hold = (to) => to.includes(STUCK);
+
+  const list = await call<{ id: number }>("POST", "/api/lists", {
+    name: "PauseCancel",
+    type: "public",
+    optin: "single",
+  });
+  for (let i = 1; i <= 3; i++) {
+    await call("POST", "/api/subscribers", {
+      email: `pc-${i}@example.net`,
+      name: `PC ${i}`,
+      status: "enabled",
+      lists: [list.id],
+      preconfirm_subscriptions: true,
+    });
+  }
+  const camp = await call<{ id: number }>("POST", "/api/campaigns", {
+    name: "PauseThenCancel",
+    subject: "PauseThenCancel",
+    lists: [list.id],
+    content_type: "plain",
+    body: "Hello",
+  });
+
+  // Occupy conn 1 so all 3 campaign recipients hit wait-timeout and land in `campaign_wait_queue`.
+  await call("POST", "/api/tx", { subscriber_email: STUCK, template_id, async: true });
+  await until(() => f.sink.heldOpen() === 1);
+  await call("PUT", `/api/campaigns/${camp.id}/status`, { status: "running" });
+  await until(() => deliveries(camp.id).length === 3);
+
+  clock.advance(60_000);
+  await until(() => waitQueueCount(camp.id) === 3);
+
+  // Pause the campaign and wait for the runner pipe to release its lease (pipe is now gone).
+  await call("PUT", `/api/campaigns/${camp.id}/status`, { status: "paused" });
+  clock.advance(5000);
+  await until(() => campaignLease(camp.id) === null);
+  expect(waitQueueCount(camp.id)).toBe(3);
+
+  // Cancel the paused campaign via HTTP API: `campaign_wait_queue` must be cleared immediately.
+  await call("PUT", `/api/campaigns/${camp.id}/status`, { status: "cancelled" });
+  expect(waitQueueCount(camp.id)).toBe(0);
+});
+
+test("deleting a subscriber with a waiting queued send clears its send_waits row", async () => {
+  const { f, call, txTemplate, sends, sendWaitCount, occupy } = await instance({ max_conns: 1 });
+  const template_id = await txTemplate();
+  f.endpoint.hold = (to) => to.includes(STUCK);
+
+  const list = await call<{ id: number }>("POST", "/api/lists", {
+    name: "DelWait",
+    type: "public",
+    optin: "single",
+  });
+  const sub = await call<{ id: number }>("POST", "/api/subscribers", {
+    email: "del-wait@example.net",
+    name: "DelWait",
+    status: "enabled",
+    lists: [list.id],
+    preconfirm_subscriptions: true,
+  });
+
+  // Hold conn 1 with a 1:1 message so the outbox loop stays free to claim the tx send.
+  const stuck = await occupy();
+  await until(() => f.sink.heldOpen() === 1);
+
+  await call("POST", "/api/tx", {
+    subscriber_email: "del-wait@example.net",
+    template_id,
+    async: true,
+  });
+  await until(async () =>
+    (await sends()).some((s) => s.to_email === "del-wait@example.net" && s.status === "sending"),
+  );
+
+  // 60 s pass: tx send hits wait-timeout and returns to `queued` with a `send_waits` row.
+  clock.advance(60_000);
+  await until(async () =>
+    (await sends()).some((s) => s.to_email === "del-wait@example.net" && s.status === "queued"),
+  );
+  const waitingSend = must(
+    (await sends()).find((s) => s.to_email === "del-wait@example.net"),
+    "waiting send",
+  );
+  expect(sendWaitCount(waitingSend.id)).toBe(1);
+
+  // Delete the subscriber while the send waits: send becomes `skipped` and `send_waits` is cleaned up.
+  await call("DELETE", `/api/subscribers/${sub.id}`);
+  const after = must(
+    (await sends()).find((s) => s.id === waitingSend.id),
+    "anonymized send",
+  );
+  expect(after).toMatchObject({ status: "skipped", skip_reason: "subscriber_unavailable" });
+  expect(sendWaitCount(waitingSend.id)).toBe(0);
+
+  f.endpoint.hold = () => false;
+  f.sink.release();
+  await stuck.answer;
 });
