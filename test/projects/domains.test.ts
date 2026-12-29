@@ -1,4 +1,6 @@
 import { Database } from "bun:sqlite";
+import { mkdtemp } from "node:fs/promises";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
@@ -124,6 +126,7 @@ test("offline batches validate exact keys and project identities atomically", ()
 test("upgrade and rewind keep exact assignments, deletion and same-clock recreation never inherit them", async () => {
   const clock = new TestClock();
   let f = await openLifecycle(clock, {
+    dataDir: await mkdtemp(join(tmpdir(), "domain-upgrade-")),
     before(dataDir) {
       const db = openDatabase(dataDir, INSTANCE_DATABASE);
       try {

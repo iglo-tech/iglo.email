@@ -32,6 +32,7 @@ function record(value: unknown): value is {
   address?: unknown;
   aliases?: unknown;
   code?: unknown;
+  message?: unknown;
 } {
   return !!value && typeof value === "object";
 }
@@ -210,13 +211,18 @@ export async function runInbox(args: Array<string>) {
     authorization: "Basic " + Buffer.from(token).toString("base64"),
     "content-type": "application/json",
   };
+  let revision: string | null = null;
   async function call(path: string, body?: unknown) {
+    const endpoint = new URL("/api/inbox/" + path, root);
     const init: RequestInit = { headers, redirect: "error" };
     if (body) {
+      if (revision !== null) {
+        endpoint.searchParams.set("revision", revision);
+      }
       init.method = "POST";
       init.body = JSON.stringify(body);
     }
-    const response = await fetch(new URL("/api/inbox/" + path, root), init).catch(() => {
+    const response = await fetch(endpoint, init).catch(() => {
       throw new Error("Cannot reach project");
     });
     if (!response.ok) {
@@ -225,6 +231,11 @@ export async function runInbox(args: Array<string>) {
         if (response.status === 401 || (record(error) && error.code === "invalid_credentials")) {
           throw new Error("Check IGLO_API_TOKEN (name:token) and the project URL.");
         }
+        if (record(error) && error.message === "Import scope unavailable") {
+          throw new Error(
+            "This project cannot verify the IMAP account. Ask the instance owner to import unclassified history.",
+          );
+        }
         throw new Error(
           path === "mailboxes"
             ? "Use a mailbox UUID or grant inbox:get for address lookup."
@@ -232,11 +243,17 @@ export async function runInbox(args: Array<string>) {
         );
       }
       if (response.status === 409 && path === "import/imap") {
+        const error: unknown = await response.json().catch(() => null);
+        if (!record(error) || error.message !== "An import is running") {
+          throw new Error(
+            "Inbox access changed or the import conflicted. Check the project and mailbox before starting again.",
+          );
+        }
         throw new Error(
           "An import is already running. Check progress with GET /api/inbox/import/jobs on this project.",
         );
       }
-      if (response.status === 404 && path === "mailboxes") {
+      if (response.status === 404 && (path === "mailboxes" || path === "import/jobs")) {
         throw new Error("Check the project URL and make sure the inbox is turned on.");
       }
       if (response.status === 404 && path === "import/imap") {
@@ -252,6 +269,9 @@ export async function runInbox(args: Array<string>) {
     const answer: unknown = await response.json().catch(() => null);
     if (!record(answer)) {
       throw new Error("Invalid project response");
+    }
+    if (path === "mailboxes" || path === "import/jobs") {
+      revision = response.headers.get("X-Inbox-Revision");
     }
     return answer.data;
   }
@@ -269,6 +289,9 @@ export async function runInbox(args: Array<string>) {
       throw new Error("Mailbox not found. Check --mailbox and the project URL.");
     }
     uuid = match.uuid;
+  } else {
+    // A UUID needs only inbox:manage. The jobs endpoint returns the same scope revision.
+    await call("import/jobs");
   }
   const secret = await password();
   const clock = createRealClock();

@@ -4,7 +4,14 @@
 
 This document specifies how `iglo.email` adds receiving mail, per-project mailboxes, 1:1 sending, central instance notifications with PWA Web Push, a one-off IMAP importer (API + MCP + CLI), and an embedded React SPA mail client — while keeping one compiled Bun + SQLite executable and strict project isolation ([D142](09-decisions.md#d142-one-instance-serves-several-projects-owner-2026-11-23)).
 
-### Staged instance storage
+### Legacy and shared storage
+
+An empty installation starts without a project. No slug has special Inbox rights. Before offline activation the per-project sections below describe the running system. After activation this section and the [shared HTTP contract](#shared-http-contract) supersede their storage, access and routing rules. A schema upgrade, enabling Inbox or reading the domain registry never initiates a cutover.
+
+The active generation stores mail, replay keys, imports, original files and attachments once at the instance. The owner can use it with zero projects. A full backup carries the generation and shared files together. A project snapshot cannot restore them. A held generation permits reads and blocks writes, delivery and sending until release. Project deletion removes its assignments and preserves the mail.
+
+Mailbox delivery still follows exact, untagged and catch-all routes. Current domain assignments decide access separately. A project sees a copy only when every proven local domain resolves to that same live project ID. Missing, mixed, conflicting or incomplete evidence keeps the copy owner-only. Sweeps and unverified imports cannot establish rights. Reassignment changes access to history immediately. A shared thread keeps its UUID, but each view derives search results, counts, flags, participants and links from its selected messages. Push links use owner scope. The global unread count includes each unread Inbox message once.
+
 
 Instance migration 0009 adds an empty copy of the Inbox schema alongside the existing intake tables. The singleton `inbox_generation` table stays empty on legacy instances. Only verified offline staging may assign its nonempty generation ID. Backups must preserve the ID and recovery must refuse mismatched generations. A marker alone never enables instance delivery.
 
@@ -305,6 +312,20 @@ A separate identity digest covers the normalized id, Date, From, Subject and eac
 
 ## 7. HTTP API
 
+### Shared HTTP contract
+
+The project host serves `/api/inbox` under project credentials and permissions. On the instance host the administrator session and CSRF protect both `/api/instance/inbox/projects/:slug` (same project restriction) and `/api/instance/inbox` (owner). Only the owner mount changes or deletes shared mailboxes. The owner can use `GET /api/instance/domain-mappings` before activation with `staged: true`. Only an activated generation accepts `PUT` with the numeric registry revision and a batch of `{domain, project_id}` changes. Use null to unmap. Holds and active handoff prevent publication.
+
+Read `GET /scope` for the opaque access revision and mailbox counts, `GET /unread` for recent unread threads and `GET /messages/:uuid` for one visible message. Project mailbox data omits signatures and hides foreign identities. A hidden primary has blank address and display name. Thread lists, details and mutations accept `domain`, `address` and `owner_only=1` alongside folder, mailbox and search. The older `identity` filter requires a mailbox and excludes domain and address. A project cannot widen its scope with a filter. Thread summaries expose `projects`, `has_owner_only` and `draft_count`. Messages expose a nullable project and verified served addresses.
+
+Pass `revision` from the same scope as a query parameter on each mutation. Successful calls return `X-Inbox-Revision`. Access changes require refreshing the view. Ordinary reads accept the revision guard too, except import job reads which take no query. For thread actions repeat the filters and include the page or detail `version` in the query, or supply explicit `messages` UUIDs alongside `uuids` in JSON. Missing targets reject the batch. Draft revision in JSON remains a separate number. Attachment writes also need `draft_revision` in the query. A stale guard returns 409.
+
+The selected From and any reply or forward source constrain visibility. An unmapped sender requires owner access, an exact registered identity listed in `inbox.owner_senders`, address validation and confirmed SES capacity. A mapped identity uses its own project's policy. A missing sender may remain on an owner draft. Never resend automatically.
+
+Project imports require independent proof for the IMAP account and each item, or the exact selected EML. The production composition supplies no proof provider. Project submissions therefore fail with 403 even with a current revision. Owner imports stay owner-only without proof. The project CLI uses the access revision from mailbox lookup or job history and cannot switch to owner scope. Shared MCP omits IMAP start and status. Legacy MCP retains both. Neither mode exposes correspondence or domain management through MCP.
+
+### Legacy HTTP contract
+
 One set of handlers (`src/inbox/api.ts`), mounted twice:
 
 | Mount | For | Authentication |
@@ -436,6 +457,8 @@ Email HTML is hostile. Independent layers, any one of which holds alone against 
 - `test/e2e/specs/inbox-document.e2e.js` proves the layers in a real browser, on a real instance: nothing of the hostile corpus runs and none of it fell back to text, 3,000 seeded random documents hold only allowed markup as the browser parses them, nothing is requested without consent, and cookies, storage, the parent page and the API are out of reach. It repeats the check with the sanitizer alone and with the policy alone. One exception: the sandbox does not stop a frame from navigating itself, so only the sanitizer stops a `meta` refresh. The first version passed in Chromium, Firefox and WebKit (Playwright 1.64.1, `INBOX_BROWSERS=chromium,firefox,webkit`); after round 2 it ran in Chromium. A `SameSite=Lax` cookie is sent with the frame's own load in all three. Playwright's WebKit is not Safari itself.
 
 ## 10. One-off IMAP importer
+
+The project import instructions in this section apply before activation. After activation see the [shared HTTP contract](#shared-http-contract).
 
 - `POST /api/inbox/import/imap` (`inbox:manage`), MCP tools `inbox_import_imap` and `inbox_import_status`, and `iglo.email inbox import-imap --url <project url> --mailbox <address> --host <host> --user <user>` with the password from `IMAP_PASSWORD` or a prompt, never an argument. One process owns the data directory, so the CLI is a client of the running server: `--url` is the project's root URL and `IGLO_API_TOKEN` an API user's `name:token` with `inbox:manage`. `--project` is not needed, since the host names it.
 - `imapflow` over TLS on 993, certificate checked, private addresses refused as for webhooks (`webhooks.block_private_addresses`). The password lives in memory for the job; imapflow's logger is off; errors are mapped to fixed texts, so no server reply or credential reaches a log, a row or an API answer.

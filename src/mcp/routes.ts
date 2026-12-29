@@ -61,17 +61,16 @@ export interface McpDeps {
    * `initialize`, so a rename shows at once (B170, D198).
    */
   project?: () => string;
+  sharedInbox?: boolean;
   /**
    * D188: whether the instance's sources module is on. Off, the source routes' tools are
    * not listed and a call of one is an unknown tool, as if absent. Omitted, the module is on.
    */
-  sharedInbox?: boolean;
   sourcesEnabled?: () => boolean;
 }
 
 /** The operations of the source routes (D188), whose tools exist only while the module is on. */
 const SOURCE_OPERATIONS = new Set(["testSourceSettings", "getSourceRetries"]);
-/** Their tools' names. */
 const sharedExclusions = new Set(
   GENERATED.filter(({ operation }) => Object.hasOwn(SHARED_INBOX_EXCLUSIONS, operation.id)).map(
     ({ name }) => name,

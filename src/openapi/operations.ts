@@ -2318,7 +2318,13 @@ export function sharedOperations(): Array<Operation> {
     },
   ];
   const filters: Array<Parameter> = [
-    ...q("mailbox", "view", "q"),
+    ...q("mailbox", "q"),
+    {
+      name: "view",
+      schema: { enum: ["inbox", "archive", "spam", "trash", "sent", "drafts", "starred"] },
+      description:
+        "List default is inbox. Without a view, search omits spam and trash. Detail without filters returns all visible siblings.",
+    },
     {
       name: "identity",
       schema: string,
