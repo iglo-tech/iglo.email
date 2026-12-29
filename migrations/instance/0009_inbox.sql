@@ -41,3 +41,9 @@ CREATE TABLE IF NOT EXISTS inbox_mailbox_origins (
  origin TEXT NOT NULL, slug TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS inbox_origin_mailboxes ON inbox_mailbox_origins(origin);
+
+-- Only verified offline staging writes this marker. Legacy instances retain an empty table.
+CREATE TABLE IF NOT EXISTS inbox_generation (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ generation TEXT NOT NULL CHECK(length(trim(generation))>0)
+);
