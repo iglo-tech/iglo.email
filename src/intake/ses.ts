@@ -20,6 +20,7 @@ interface SesFields {
   notificationType?: unknown;
   type?: unknown;
   messageId?: unknown;
+  source?: unknown;
   timestamp?: unknown;
   status?: unknown;
   dmarcPolicy?: unknown;
@@ -165,6 +166,11 @@ export async function notification(
   if (typeof policy === "string") {
     verdicts.policy = policy;
   }
+  // The envelope MAIL FROM; a missing or unusable source leaves no envelope sender.
+  const envelopeFrom =
+    typeof mail.source === "string" && mail.source.length <= 512 && normalize(mail.source)
+      ? routingAddress(mail.source)
+      : "";
   // Only mail.timestamp establishes arrival. Action and publication times bound the displayed date.
   const sent = sesTime(message.Timestamp);
   const arrived = sesTime(mail.timestamp);
@@ -183,6 +189,7 @@ export async function notification(
     recipients: [...new Set(recipients.map(routingAddress))],
     encrypted: Boolean(action.kmsKeyArn),
     verdicts,
+    envelopeFrom,
   };
 }
 

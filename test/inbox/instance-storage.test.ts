@@ -98,6 +98,8 @@ test("one copy can serve several domains, with no inherited rights from mailbox,
   expect(visibleMessage(db, project(b), first.message)).toBe(true);
   map(["catch.test", null]);
   expect(messageProjectId(db, first.message)).toBeNull();
+  // Schema 8 has no envelope_from (migration 11 adds it; rerunning it would fail on its column).
+  db.run("ALTER TABLE inbox_intake DROP COLUMN envelope_from");
   db.run("PRAGMA user_version=8");
   runMigrations(db, dir, clock, instanceMigrations);
   expect(readEvidence(db, first.message)).toEqual({ state: "complete", sources: [evidence] });

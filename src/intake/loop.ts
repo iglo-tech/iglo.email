@@ -1035,7 +1035,15 @@ export function intakeLoops(
               const id = objectId(key, prefix);
               if (id && modified.getTime() < cutoff) {
                 store.insert(
-                  { id, key, bucket, received: modified, recipients: [], verdicts: {} },
+                  {
+                    id,
+                    key,
+                    bucket,
+                    received: modified,
+                    recipients: [],
+                    verdicts: {},
+                    envelopeFrom: "",
+                  },
                   "sweep",
                 );
               }

@@ -8,6 +8,8 @@ export interface Notice {
   unknownReceipt?: boolean;
   recipients: Array<string>;
   verdicts: Verdicts;
+  /** The SES notice's envelope MAIL FROM (`mail.source`), normalized; empty for a sweep. */
+  envelopeFrom: string;
   encrypted?: boolean;
 }
 

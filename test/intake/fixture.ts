@@ -338,6 +338,7 @@ async function open({ clock, s3, watch, cleanup, end }: Parts, enabled: boolean)
       timestamp?: string | null;
       mailTimestamp?: string | null;
       snsTimestamp?: string;
+      source?: string;
       spamVerdict?: { status: string };
       virusVerdict?: { status: string };
       dmarcVerdict?: { status: string };
@@ -354,7 +355,13 @@ async function open({ clock, s3, watch, cleanup, end }: Parts, enabled: boolean)
     host = PRIMARY,
   ) => {
     const now = clock.now().toISOString();
-    const { mailTimestamp = now, timestamp = now, snsTimestamp = now, ...receipt } = extra;
+    const {
+      mailTimestamp = now,
+      timestamp = now,
+      snsTimestamp = now,
+      source = "sender@example.net",
+      ...receipt
+    } = extra;
     return post(
       {
         TopicArn: topic,
@@ -364,7 +371,7 @@ async function open({ clock, s3, watch, cleanup, end }: Parts, enabled: boolean)
           mail: {
             timestamp: mailTimestamp ?? undefined,
             messageId: id,
-            source: "sender@example.net",
+            source,
             destination: recipients,
           },
           receipt: {

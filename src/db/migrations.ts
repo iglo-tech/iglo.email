@@ -51,6 +51,7 @@ import inbox from "@/migrations/0042_inbox.sql" with { type: "text" };
 import inboxRoles from "@/migrations/inbox_roles.sql" with { type: "text" };
 import instanceInbox from "@/migrations/instance/0009_inbox.sql" with { type: "text" };
 import instanceDmarc from "@/migrations/instance/0010_dmarc.sql" with { type: "text" };
+import intakeEnvelopeFrom from "@/migrations/instance/0011_intake_envelope_from.sql" with { type: "text" };
 import inboxAccess from "@/migrations/instance/inbox_access.sql" with { type: "text" };
 import inboxState from "@/migrations/instance/inbox_state.sql" with { type: "text" };
 import imap from "@/migrations/0043_imap.sql" with { type: "text" };
@@ -131,6 +132,7 @@ export const instanceMigrations: ReadonlyArray<Migration> = [
   { version: 8, sql: domains },
   { version: 9, sql: [instanceInbox, inbox, imap, inboxState, inboxAccess].join("\n") },
   { version: 10, sql: instanceDmarc },
+  { version: 11, sql: intakeEnvelopeFrom },
 ];
 
 /** Where a pre-migration snapshot goes and what its file is called. */
