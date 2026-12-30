@@ -38,6 +38,11 @@ export interface ProjectSwitcher {
   /** The instance Projects page. */
   readonly instance: string;
 }
+/** Feature rail settings target and active state when showInbox is true. */
+export interface AdminRail {
+  readonly settingsHref?: string;
+  readonly settingsActive?: boolean;
+}
 export interface AdminShellProps {
   readonly title: string;
   readonly siteName: string;
@@ -55,6 +60,7 @@ export interface AdminShellProps {
   /** Load appearance.admin.custom_css and custom_js: signed-in pages only, as upstream. */
   readonly customAssets?: boolean;
   readonly showInbox?: boolean;
+  readonly rail?: AdminRail;
   /** Why nothing is being sent (D67), on every signed-in page while it holds. */
   readonly hold?: string;
   /** The page alone, for an iframe: no sidebar or top bar, as upstream's media fragment. */
@@ -194,12 +200,51 @@ const themeModes = [
   ["dark", "moon", "globals.terms.dark"],
 ] as const;
 
+/** Unified left desktop / bottom mobile feature rail shared with Inbox. */
+function AppRail({
+  switcher,
+  rail,
+}: {
+  switcher?: ProjectSwitcher | undefined;
+  rail?: AdminRail | undefined;
+}) {
+  const settingsActive = Boolean(rail?.settingsHref && rail?.settingsActive);
+  return (
+    <nav class="app-rail" aria-label="Applications">
+      <a href="/_/inbox">
+        <Icon name="inbox" />
+        <span>Inbox</span>
+      </a>
+      <a href="/_/admin" {...(!settingsActive ? { "aria-current": "page" } : {})}>
+        <Icon name="grid" />
+        <span>Admin</span>
+      </a>
+      {switcher ? (
+        <a href={switcher.instance}>
+          <Icon name="layers" />
+          <span>Projects</span>
+        </a>
+      ) : null}
+      {rail?.settingsHref ? (
+        <a
+          href={localLink(rail.settingsHref)}
+          {...(settingsActive ? { "aria-current": "page" } : {})}
+        >
+          <Icon name="settings" />
+          <span>Settings</span>
+        </a>
+      ) : null}
+    </nav>
+  );
+}
+
 /** The sidebar and top bar around a page's content. */
 function Chrome(props: AdminShellProps) {
   const { siteName, assetVersion, i18n, navigation, profile, children } = props;
   const base = `/_/admin/static`;
   return (
-    <div id="app" data-sidebar-layout="">
+    <div id="app" data-sidebar-layout="" {...(props.showInbox ? { class: "has-app-rail" } : {})}>
+      {props.showInbox ? <AppRail switcher={props.switcher} rail={props.rail} /> : null}
       <aside data-sidebar="">
         <header class="sidebar-branding">
           <a href="/_/admin">
@@ -223,14 +268,6 @@ function Chrome(props: AdminShellProps) {
               <img src={`${base}/favicon.png?v=${assetVersion}`} alt={siteName} />
             </a>
           </div>
-          {props.showInbox && (
-            <nav class="app-tabs" aria-label="Applications">
-              <a href="/_/admin" aria-current="true">
-                Admin
-              </a>
-              <a href="/_/inbox">Inbox</a>
-            </nav>
-          )}
           {props.switcher ? <Switcher switcher={props.switcher} /> : null}
           {profile && (
             <ot-dropdown>
@@ -332,7 +369,7 @@ function AdminShell(props: AdminShellProps) {
         />
         <link href={`${base}/oat.min.css?v=${assetVersion}`} rel="stylesheet" type="text/css" />
         {props.showInbox && (
-          <link href={`${base}/app-tabs.css?v=${assetVersion}`} rel="stylesheet" />
+          <link href={`${base}/app-rail.css?v=${assetVersion}`} rel="stylesheet" />
         )}
         <link href={`${base}/style.css?v=${assetVersion}`} rel="stylesheet" type="text/css" />
         {customAssets ? (

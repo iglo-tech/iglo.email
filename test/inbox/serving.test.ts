@@ -57,10 +57,27 @@ test("operator pages and assets are served only below the proxy prefix", async (
 
 test("one primary admin login opens all three surfaces with app navigation", async () => {
   const { cookie } = await logIn(f.port, PRIMARY, f.admin);
-  for (const path of ["/_/admin", "/_/admin/instance/projects", "/_/admin/instance/settings"]) {
+  for (const [path, expectProjects, expectSettingsHref, settingsActive] of [
+    ["/_/admin", true, "/_/admin/settings", false],
+    ["/_/admin/settings", true, "/_/admin/settings", true],
+    ["/_/admin/instance/projects", false, "/_/admin/instance/settings", false],
+    ["/_/admin/instance/settings", false, "/_/admin/instance/settings", true],
+  ] as const) {
     const page = await visit(path, { headers: { cookie } });
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain('href="/_/inbox"');
+    const html = await page.text();
+    expect(html).toContain("/_/admin/static/app-rail.css?v=");
+    expect(html).toContain('class="app-rail" aria-label="Applications"');
+    const rail = html.slice(
+      html.indexOf('<nav class="app-rail"'),
+      html.indexOf("</nav>", html.indexOf('<nav class="app-rail"')),
+    );
+    expect(rail).toContain('href="/_/inbox"');
+    expect(rail).toContain('href="/_/admin"');
+    expect(rail.includes("<span>Projects</span>")).toBe(expectProjects);
+    expect(rail).toContain(`href="${expectSettingsHref}"`);
+    expect(rail.includes(`href="${expectSettingsHref}" aria-current="page"`)).toBe(settingsActive);
+    expect(rail.includes('href="/_/admin" aria-current="page"')).toBe(!settingsActive);
   }
   expect((await visit("/_/inbox", { headers: { cookie } })).status).toBe(200);
 });

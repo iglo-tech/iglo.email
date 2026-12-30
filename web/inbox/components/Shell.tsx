@@ -16,9 +16,8 @@ import { useLocation, useNavigate } from "react-router";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { part } from "@/web/inbox/lib/part";
 import { appPath, INBOX_PATH } from "@/web/inbox/lib/app-path";
-import { AppTabs } from "@/web/inbox/components/AppTabs";
+import { AppRail } from "@/web/inbox/components/AppRail";
 import { Header } from "@/web/inbox/components/Header";
-import { HelpDialog } from "@/web/inbox/components/HelpDialog";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { Sidebar } from "@/web/inbox/components/Sidebar";
 import { ThreadList } from "@/web/inbox/components/ThreadList";
@@ -221,7 +220,7 @@ function SidebarSlot() {
         <button
           type="button"
           aria-label="Close the menu"
-          className="fixed inset-0 z-40 bg-black/40"
+          className="fixed inset-0 z-[45] bg-black/40"
           onClick={() => setSidebar(false)}
         />
       )}
@@ -313,7 +312,7 @@ function MailScreen() {
           <Button
             variant="primary"
             icon={<PencilSimpleIcon size={20} aria-hidden />}
-            className="absolute right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-20 h-14 rounded-2xl px-5 text-base shadow-lg md:hidden"
+            className="absolute right-4 bottom-4 z-20 h-14 rounded-2xl px-5 text-base shadow-lg md:hidden"
             onClick={() => startNew()}
           >
             Compose
@@ -351,8 +350,8 @@ function LoadedShell() {
   useReleaseCheck();
   useLeftovers();
   const isSettings = pathname.startsWith("/_/settings/");
-  const { compose } = usePlace();
-  const showMobileTabs = isSettings || compose === null;
+  const { thread, compose } = usePlace();
+  const showMobileRail = isSettings || (thread === null && compose === null);
   const isSigningOut = useUI((state) => state.signOut !== "no");
 
   const unread = summary.data?.unread;
@@ -382,44 +381,41 @@ function LoadedShell() {
     <div
       inert={isSigningOut}
       className={cn(
-        "app-viewport flex flex-col bg-kumo-base text-kumo-default",
-        showMobileTabs && "max-md:[&>p]:[--safe-top:0px]",
+        "app-viewport flex flex-col bg-kumo-base text-kumo-default md:flex-row",
         isSigningOut && "opacity-60",
       )}
     >
-      {showMobileTabs && (
-        <header className="safe-top safe-x flex shrink-0 justify-center md:hidden border-b border-kumo-line pb-2 [--edge:0.5rem]">
-          <AppTabs />
-        </header>
-      )}
-      <ReleaseBanner />
-      <Banners />
-      <StorageNotice />
-      <div
-        className={cn(
-          "flex min-h-0 flex-1 [p+&]:[--safe-top:0px]",
-          showMobileTabs && "max-md:[--safe-top:0px]",
-        )}
-      >
-        <SidebarSlot />
-        <main className="flex min-w-0 flex-1 flex-col">
-          {isSettings ? (
-            <ErrorBoundary key="settings">
-              <Suspense fallback={<ComposerLoading />}>
-                <Settings />
-              </Suspense>
-            </ErrorBoundary>
-          ) : (
-            <>
-              <div className="max-md:hidden">
-                <Header />
-              </div>
-              <MailScreen />
-            </>
-          )}
-        </main>
+      <AppRail hideOnMobile={!showMobileRail} />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ReleaseBanner />
+        <Banners />
+        <StorageNotice />
+        <div className="flex min-h-0 flex-1 [p+&]:[--safe-top:0px]">
+          <SidebarSlot />
+          <main
+            className={cn(
+              "flex min-w-0 flex-1 flex-col",
+              showMobileRail &&
+                "max-md:pb-[calc(var(--app-rail-mobile-height)+env(safe-area-inset-bottom))]",
+            )}
+          >
+            {isSettings ? (
+              <ErrorBoundary key="settings">
+                <Suspense fallback={<ComposerLoading />}>
+                  <Settings />
+                </Suspense>
+              </ErrorBoundary>
+            ) : (
+              <>
+                <div className="max-md:hidden">
+                  <Header />
+                </div>
+                <MailScreen />
+              </>
+            )}
+          </main>
+        </div>
       </div>
-      <HelpDialog />
     </div>
   );
 }

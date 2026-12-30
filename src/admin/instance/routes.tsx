@@ -130,6 +130,7 @@ export function instanceSettingsPage(
     translationKeys: view.translationKeys,
     config: { ...view.config, root_url: rootUrl, csrf_cookie: "instance_csrf" },
     showInbox,
+    rail: { settingsHref: SETTINGS_PATH, settingsActive: true },
     navigation: instanceNavigation(SETTINGS_PATH),
     children: view.body,
   });
@@ -577,6 +578,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       ],
       config: { root_url: deps.rootUrl },
       showInbox: inboxOn(deps.settings),
+      rail: { settingsHref: SETTINGS_PATH },
       navigation: instanceNavigation(ACCOUNT_PATH),
       children: (
         <section class="user-profile" x-data="instanceAccount">
@@ -784,6 +786,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
         })),
       },
       showInbox: inboxOn(deps.settings),
+      rail: { settingsHref: SETTINGS_PATH },
       navigation: instanceNavigation(PROJECTS_PATH),
       children: (
         <ProjectsBody
@@ -804,6 +807,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       i18n: context.app.i18n,
       config: { root_url: deps.rootUrl },
       showInbox: inboxOn(deps.settings),
+      rail: { settingsHref: SETTINGS_PATH },
       navigation: instanceNavigation(LOGS_PATH),
       children: <LogsBody lines={deps.projects.logs()} />,
     });
@@ -822,6 +826,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       i18n: context.app.i18n,
       config: { root_url: deps.rootUrl },
       showInbox: inboxOn(deps.settings),
+      rail: { settingsHref: SETTINGS_PATH },
       navigation: instanceNavigation(SENDING_PATH),
       children: (
         <SendingBody
@@ -852,6 +857,7 @@ export function createInstanceRouter(deps: InstanceRouteDeps): Router {
       i18n: context.app.i18n,
       config: { root_url: deps.rootUrl },
       showInbox: inboxOn(deps.settings),
+      rail: { settingsHref: SETTINGS_PATH },
       navigation: instanceNavigation(DELIVERABILITY_PATH),
       children: <DeliverabilityBody state={deps.deliverability()} settingsHref={SETTINGS_PATH} />,
     });

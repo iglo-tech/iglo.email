@@ -1,0 +1,137 @@
+:root {
+  --app-rail-width: 4rem;
+  --app-rail-mobile-height: 3.75rem;
+  --app-rail-bg: light-dark(#f1f2f5, #111317);
+  --app-rail-border: light-dark(#e2e4e9, #252830);
+  --app-rail-fg: light-dark(#525866, #969ca6);
+  --app-rail-fg-hover: light-dark(#111827, #f3f4f6);
+  --app-rail-hover-bg: light-dark(rgb(17 24 39 / 0.06), rgb(255 255 255 / 0.07));
+  --app-rail-active-bg: light-dark(#ffffff, #252933);
+  --app-rail-active-fg: light-dark(#0055d4, #6ea8fe);
+  --app-rail-active-ring: light-dark(rgb(0 85 212 / 0.14), rgb(110 168 254 / 0.22));
+  --app-rail-active-shadow: light-dark(0 1px 2px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.35));
+}
+
+nav.app-rail {
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  background: var(--app-rail-bg);
+}
+
+nav.app-rail > a {
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 10px;
+  font: 500 11px/1.15 "Geist", system-ui, -apple-system, sans-serif;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  text-align: center;
+  color: var(--app-rail-fg);
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+nav.app-rail > a:hover {
+  background: var(--app-rail-hover-bg);
+  color: var(--app-rail-fg-hover);
+}
+
+nav.app-rail > a[aria-current] {
+  background: var(--app-rail-active-bg);
+  color: var(--app-rail-active-fg);
+  font-weight: 600;
+  box-shadow:
+    inset 0 0 0 1px var(--app-rail-active-ring),
+    var(--app-rail-active-shadow);
+}
+
+nav.app-rail > a:focus-visible {
+  outline: 2px solid var(--app-rail-active-fg);
+  outline-offset: 2px;
+}
+
+nav.app-rail > a svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+nav.app-rail > a > span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (min-width: 768px) {
+  nav.app-rail {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    width: var(--app-rail-width);
+    min-width: var(--app-rail-width);
+    height: 100dvh;
+    max-height: 100%;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 12px 4px;
+    border-inline-end: 1px solid var(--app-rail-border);
+  }
+
+  nav.app-rail > a {
+    width: 56px;
+    min-height: 50px;
+    padding: 6px 2px;
+  }
+
+  nav.app-rail > a[aria-current]::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: -4px;
+    top: 50%;
+    width: 3px;
+    height: 22px;
+    transform: translateY(-50%);
+    border-start-end-radius: 3px;
+    border-end-end-radius: 3px;
+    background: var(--app-rail-active-fg);
+  }
+}
+
+@media (max-width: 767.98px) {
+  nav.app-rail[data-mobile-hidden] {
+    display: none;
+  }
+
+  nav.app-rail {
+    position: fixed;
+    inset-inline: 0;
+    bottom: 0;
+    z-index: 40;
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: space-around;
+    gap: 4px;
+    min-height: calc(var(--app-rail-mobile-height) + env(safe-area-inset-bottom));
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--app-rail-border);
+  }
+
+  nav.app-rail > a {
+    flex: 1 1 0;
+    max-width: 96px;
+    min-width: 44px;
+    min-height: 46px;
+    padding: 5px 4px;
+    gap: 3px;
+  }
+}
