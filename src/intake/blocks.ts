@@ -183,19 +183,29 @@ export function senderBlockStore(db: Database, clock: Clock) {
       )
       .get(scope, scopeId, kind, value);
   return {
-    list(): Array<SenderBlock> {
+    list(before = 0): Array<SenderBlock> {
       return db
-        .query<BlockRow, []>(
-          `SELECT ${columns} FROM inbox_sender_blocks b ORDER BY b.id DESC LIMIT 500`,
+        .query<BlockRow, [number, number]>(
+          `SELECT ${columns} FROM inbox_sender_blocks b
+           WHERE (?=0 OR b.id<?) ORDER BY b.id DESC LIMIT 100`,
         )
-        .all()
+        .all(before, before)
         .map(shown);
     },
     create(input: ReturnType<typeof blockInput>): SenderBlock {
+      const at = now();
+      // Re-posting a rule reactivates it: an expired block gets the new expiry (or none) and a
+      // fresh created_at, so the answer never reports success for a sender still let through.
       db.run(
         `INSERT INTO inbox_sender_blocks(scope_kind,scope_id,kind,value,source_message,expires_at,created_at)
          VALUES(?,?,?,?,?,?,?)
-         ON CONFLICT(scope_kind,scope_id,kind,value) DO NOTHING`,
+         ON CONFLICT(scope_kind,scope_id,kind,value) DO UPDATE SET
+           expires_at=excluded.expires_at,
+           source_message=CASE WHEN excluded.source_message<>'' THEN excluded.source_message
+             ELSE inbox_sender_blocks.source_message END,
+           created_at=CASE WHEN inbox_sender_blocks.expires_at IS NOT NULL
+              AND inbox_sender_blocks.expires_at<=? THEN excluded.created_at
+             ELSE inbox_sender_blocks.created_at END`,
         [
           input.scope_kind,
           input.scope_id,
@@ -203,7 +213,8 @@ export function senderBlockStore(db: Database, clock: Clock) {
           input.value,
           input.source_message,
           input.expires_at,
-          now(),
+          at,
+          at,
         ],
       );
       const row = find(input.scope_kind, input.scope_id, input.kind, input.value);

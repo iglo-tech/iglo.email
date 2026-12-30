@@ -119,9 +119,10 @@ export function createIntake(
   // Sender blocks (#399): instance session only, like unrouted and waiting. No project mount
   // serves them, so a project never sees or removes another scope's blocks.
   const senderBlocks = "/api/instance/inbox/sender-blocks";
-  router.route("GET", senderBlocks, ({ request }) => {
+  router.route("GET", senderBlocks, ({ request, url }) => {
     auth.authorize(request);
-    return ok(store.blocks.list());
+    const before = url.searchParams.get("before");
+    return ok(store.blocks.list(before === null ? 0 : messageId(before)));
   });
   router.route("POST", senderBlocks, async ({ request }) => {
     auth.authorize(request);

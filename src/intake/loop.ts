@@ -423,6 +423,9 @@ export function intakeLoops(
     const { groups, planned } = grouped;
     let remaining = grouped.remaining;
     const uncertain = uncertainty(row, route, planned, review, approved, !!repair);
+    // The full envelope stays local for beforeCommit; blocked addresses leave the saved route
+    // below, so recovery never waits for a copy that will never exist.
+    const fullEnvelope = route.envelope;
     route.review = [...review];
     route.remaining = remaining;
     // Sender blocks (#399) run here, after routing is known and before any mailbox copy: a
@@ -435,6 +438,7 @@ export function intakeLoops(
         ...(row.envelope_from ? [{ source: "envelope" as const, address: row.envelope_from }] : []),
         { source: "from" as const, address: from },
       ];
+      const dropped = new Set<string>();
       for (const [mailbox, group] of groups) {
         const targetProjects = new Set<string>();
         if (instance) {
@@ -460,11 +464,13 @@ export function intakeLoops(
         // verifies the whole signed envelope is unchanged.
         for (const address of group.addresses) {
           review.delete(address);
+          dropped.add(address);
         }
         remaining = remaining.filter((address) => !group.addresses.has(address));
       }
       route.remaining = remaining;
       route.review = [...review];
+      route.envelope = fullEnvelope.filter((address) => !dropped.has(address));
       if (!groups.size && !route.copies.length) {
         check();
         if (!store.blocked(row)) {
@@ -548,7 +554,7 @@ export function intakeLoops(
                 throw new Error("Intake source or lease changed");
               }
               if (group) {
-                const addresses = reason ? [...group.addresses] : route.envelope;
+                const addresses = reason ? [...group.addresses] : fullEnvelope;
                 const current = lookup(projects(), addresses.length);
                 const revision = instance && approved.size ? domainRevision(db) : 0;
                 const changed = signed

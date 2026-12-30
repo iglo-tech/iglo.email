@@ -256,7 +256,9 @@ already delivered copies are never rechecked — blocking later mail says nothin
 already stored (retroaction is #398). Each dropped copy writes one journal row (date, the rule's
 kind/value/scope snapshot, `ses_id`, and whether the envelope or the header matched); the
 journal is metadata only, kept 90 days and pruned in the intake `maintain` loop like done rows,
-and survives unblocking. The owner manages blocks at `GET|POST /api/instance/inbox/sender-blocks`
+and survives unblocking. Re-posting an expired block reactivates it with the new expiry (or
+none). A crash between writing a hit and committing the routing can repeat that one journal row
+on retry; delivery is unaffected. The owner manages blocks at `GET|POST /api/instance/inbox/sender-blocks` (the list pages by 100 with a `before` cursor)
 and `DELETE …/sender-blocks/:id` (instance session only, like unrouted/waiting; no project
 mount, so another project neither sees nor removes them), and in the app through **Block
 sender…** beside Report spam and **Settings > Inbox > Blocked senders**. These instance routes
@@ -438,7 +440,7 @@ What the app relies on, beyond the table (the comments in `types.ts` are the ful
 - `PATCH` and `DELETE /threads` answer `{ changed }`; deleting again what is gone is `200` with `0`.
 - `POST …/unrouted/:id` answers `{ delivered }`, and `POST …/push/subscriptions` is an upsert by `endpoint`, with `old_endpoint` when the browser replaced it. With `refresh: true` it only updates a record the server still has, and answers `404` when it knows neither endpoint.
 
-Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `GET/DELETE /api/instance/inbox/waiting[/:id]` (list, dismiss), `GET /api/instance/inbox/kept` with `/progress`, and `POST /api/instance/inbox/kept[/:id]/reingest` (originals kept in S3 and their repair, B192i), `POST /api/instance/inbox/check`, `/api/instance/push/*`.
+Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `GET/DELETE /api/instance/inbox/waiting[/:id]` (list, dismiss), `GET/POST/DELETE /api/instance/inbox/sender-blocks[/:id]` (list with `before` cursor, create, unblock; section 4.4), `GET /api/instance/inbox/kept` with `/progress`, and `POST /api/instance/inbox/kept[/:id]/reingest` (originals kept in S3 and their repair, B192i), `POST /api/instance/inbox/check`, `/api/instance/push/*`.
 
 ### As built (B192c)
 
