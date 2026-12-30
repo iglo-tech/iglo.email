@@ -42,7 +42,7 @@ test("the sidebar follows the screen", async () => {
 });
 
 test("upstream's content tab paths arrive at the tab", async () => {
-  for (const tab of ["content", "attribs", "archive"]) {
+  for (const tab of ["content", "attribs", "archive", "deliveries"]) {
     const response = await get(f, `/_/admin/campaigns/7/${tab}`, cookie);
     expect(response.status).toBe(302);
     expect(response.headers.get("location")).toBe(`/_/admin/campaigns/7#tab=${tab}`);

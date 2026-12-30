@@ -22,6 +22,7 @@ import type { Handler, Middleware, RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
 import type { Router } from "@/server/router";
 import { getID, hasID } from "@/server/validation";
+import { readableSubscribers } from "@/subscribers/routes";
 import type { SubscriberStore } from "@/subscribers/store";
 import type { TemplateRenderer } from "@/templates/renderer";
 import { createMessageBudget, RenderCapacityError } from "@/templates/renderer";
@@ -123,6 +124,20 @@ function single(params: URLSearchParams, name: string): string | undefined {
   return values[0];
 }
 
+function deliveryPaging(context: RequestContext) {
+  const number = (key: string, fallback: number, limit: number) => {
+    const value = single(context.url.searchParams, key) ?? String(fallback);
+    if (!/^[1-9]\d{0,6}$/.test(value) || Number(value) > limit) {
+      throw new HttpError(400);
+    }
+    return Number(value);
+  };
+  return {
+    page: number("page", 1, 1_000_000),
+    perPage: number("per_page", 20, 100),
+  };
+}
+
 const idValue = (id: bigint | null) =>
   id === null
     ? null
@@ -143,6 +158,8 @@ export function projectCampaign(row: CampaignRow, noBody = false) {
     started_at: row.started_at,
     to_send: Number(row.to_send),
     sent: Number(row.sent),
+    failed: Number(row.failed),
+    unknown: Number(row.unknown),
     uuid: row.uuid,
     type: row.type,
     name: row.name,
@@ -479,6 +496,8 @@ export function registerCampaignRoutes(router: Router, deps: CampaignDeps) {
             status: c.status,
             to_send: toSend,
             sent,
+            failed: Number(c.failed),
+            unknown: Number(c.unknown),
             started_at: c.started_at,
             updated_at: c.updated_at,
             rate,
@@ -498,15 +517,7 @@ export function registerCampaignRoutes(router: Router, deps: CampaignDeps) {
     const id = BigInt(getID(context));
     checkCampaign(context, false, id);
     row(context, id);
-    const number = (key: string, fallback: number, limit: number) => {
-      const value = context.url.searchParams.get(key) ?? String(fallback);
-      if (!/^[1-9]\d{0,6}$/.test(value) || Number(value) > limit) {
-        throw new HttpError(400);
-      }
-      return Number(value);
-    };
-    const page = number("page", 1, 1_000_000);
-    const perPage = number("per_page", 20, 100);
+    const { page, perPage } = deliveryPaging(context);
     const found = store.skippedDeliveries(id, page, perPage);
     return ok({
       results: found.rows.map((delivery) => ({
@@ -520,6 +531,40 @@ export function registerCampaignRoutes(router: Router, deps: CampaignDeps) {
       per_page: perPage,
     });
   };
+  // B193c: paged listings of a campaign's failed and unknown deliveries. Campaign list scope
+  // gates the route; subscriber addresses are added only for subscribers this reader may open.
+  const deliveries =
+    (status: "failed" | "unknown"): Handler =>
+    (context) => {
+      const id = BigInt(getID(context));
+      checkCampaign(context, false, id);
+      row(context, id);
+      const { page, perPage } = deliveryPaging(context);
+      const found = store.outcomeDeliveries(id, status, page, perPage);
+      const addresses = found.rows.length
+        ? readableSubscribers(
+            roles,
+            deps.subscribers,
+            identity(context),
+            found.rows.map((delivery) => delivery.subscriber_id),
+          )
+        : new Map<bigint, string>();
+      return ok({
+        results: found.rows.map((delivery) => {
+          const email = addresses.get(delivery.subscriber_id);
+          return {
+            subscriber_id: idValue(delivery.subscriber_id),
+            ...(email === undefined ? {} : { subscriber_email: email }),
+            status,
+            reason: delivery.reason,
+            at: delivery.at,
+          };
+        }),
+        total: idValue(found.total),
+        page,
+        per_page: perPage,
+      });
+    };
   const preview: Handler = async (context) => {
     const id = BigInt(getID(context));
     checkCampaign(context, false, id);
@@ -1129,6 +1174,22 @@ export function registerCampaignRoutes(router: Router, deps: CampaignDeps) {
   }
   router.route("GET", "/api/campaigns/:id", one, auth.middleware(), get, hasID);
   router.route("GET", "/api/campaigns/:id/skipped", skipped, auth.middleware(), get, hasID);
+  router.route(
+    "GET",
+    "/api/campaigns/:id/failed",
+    deliveries("failed"),
+    auth.middleware(),
+    get,
+    hasID,
+  );
+  router.route(
+    "GET",
+    "/api/campaigns/:id/unknown",
+    deliveries("unknown"),
+    auth.middleware(),
+    get,
+    hasID,
+  );
   router.route("GET", "/api/campaigns/:id/preview", preview, auth.middleware(), get, hasID);
   router.route("POST", "/api/campaigns/:id/preview", preview, auth.middleware(), get, hasID);
   router.route(

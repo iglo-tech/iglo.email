@@ -35,7 +35,7 @@ test("compiled schema fixture installs embedded production SQL with an empty PAT
       result: { version: string; integrity: string; shapes: Record<string, Array<string>> };
     }>(response);
     expect(response.status).toBe(200);
-    expect(result.version).toBe("45");
+    expect(result.version).toBe("46");
     expect(result.integrity).toBe("ok");
     expect(result.shapes.enrollments).toContain("claimed_until");
   } finally {

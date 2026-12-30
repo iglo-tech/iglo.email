@@ -1207,11 +1207,21 @@ export async function runOpenApiContract(target: {
     await op("GET /api/campaigns");
     await op("GET /api/campaigns", { query: "?no_body=true" });
     await op("GET /api/campaigns/{id}", { params: { id: campaign.id } });
-    // Nothing was skipped: the list is empty, and its page is answered against the document (B116).
+    // Nothing was skipped, failed or unknown: empty pages answered against the document (B116, B193c).
     check(
       (await op("GET /api/campaigns/{id}/skipped", { params: { id: campaign.id } })).body.data
         .total === 0,
       "campaign-skipped-empty",
+    );
+    check(
+      (await op("GET /api/campaigns/{id}/failed", { params: { id: campaign.id } })).body.data
+        .total === 0,
+      "campaign-failed-empty",
+    );
+    check(
+      (await op("GET /api/campaigns/{id}/unknown", { params: { id: campaign.id } })).body.data
+        .total === 0,
+      "campaign-unknown-empty",
     );
     await op("GET /api/campaigns/{id}/preview", {
       params: { id: campaign.id },
@@ -2081,6 +2091,43 @@ export async function runOpenApiContract(target: {
         checked,
       ).length === 0,
       "skipped-delivery-shape",
+    );
+    // B193c: failed and unknown campaign delivery shapes (the runner's own failures and unknowns
+    // are exercised in process in test/campaigns/failed-readers.test.ts).
+    const failedDelivery = {
+      subscriber_id: 1,
+      subscriber_email: "reader@example.test",
+      status: "failed",
+      reason: "connection_wait_timeout",
+      at: new Date().toISOString(),
+    };
+    check(
+      validate(
+        document,
+        { $ref: "#/components/schemas/CampaignFailedDelivery" },
+        failedDelivery,
+        "$",
+        0,
+        checked,
+      ).length === 0,
+      "failed-delivery-shape",
+    );
+    const unknownDelivery = {
+      subscriber_id: 2,
+      status: "unknown",
+      reason: null,
+      at: new Date().toISOString(),
+    };
+    check(
+      validate(
+        document,
+        { $ref: "#/components/schemas/CampaignUnknownDelivery" },
+        unknownDelivery,
+        "$",
+        0,
+        checked,
+      ).length === 0,
+      "unknown-delivery-shape",
     );
     // An event's started or exited sequence (B127) is checked against the shape the events list writes.
     // The production run starts no sequence whose link it could list here, so the item is checked alone.

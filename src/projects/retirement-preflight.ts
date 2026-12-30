@@ -148,7 +148,7 @@ export function projectBlockers(
   for (const slug of slugs) {
     const path = join(slug === "main" ? main : projectDirectory(root, slug), PROJECT_DATABASE);
     inspect(path, (db, version) => {
-      if (version !== 43 && version !== 44 && version !== 45) {
+      if (version !== 43 && version !== 44 && version !== 45 && version !== 46) {
         throw new Error("Unsupported project schema");
       }
       if (version >= 44) {
@@ -157,6 +157,16 @@ export function projectBlockers(
       if (version >= 45) {
         db.query("SELECT 1 FROM send_waits LIMIT 1").get();
         db.query("SELECT 1 FROM campaign_wait_queue LIMIT 1").get();
+      }
+      if (version >= 46) {
+        const indexes = db
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_campaign_deliveries_failed', 'idx_campaign_deliveries_unknown')",
+          )
+          .all();
+        if (indexes.length !== 2) {
+          throw new Error("Unsupported project schema");
+        }
       }
       if (slug === "main") {
         if (sendingHeld(db)) {

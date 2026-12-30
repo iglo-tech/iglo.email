@@ -15,7 +15,7 @@ B186 (owner's assistant, 2026-12-13, [D206](design/09-decisions.md)): **merged (
 
 ## Work queue
 
-**[B193](briefs/B193.md) · [#354](https://github.com/iglo-tech/iglo.email/issues/354).** B193a isolates an SMTP timeout to the message and connection that reached the limit ([D216](design/09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)). A message that spends all 60 s waiting for a connection still fails. Next, B193b returns eligible unsent messages to the queue and B193c shows campaign failures, unknown outcomes and affected readers.
+**[B193](briefs/B193.md) · [#354](https://github.com/iglo-tech/iglo.email/issues/354).** Complete ([D216](design/09-decisions.md#d216-a-message-ends-only-through-its-own-time-or-outcome-b193-2026-12-26)): B193a (#385) isolates an SMTP timeout to the message and connection that reached the limit; B193b (#392, migration 45) returns eligible unsent messages that never got a connection back to their queue with bounded retries and gives 1:1 inbox mail wait-specific copy; B193c (migration 46) exposes campaign `failed` and `unknown` counts and paged affected readers in the API and admin UI without SQL.
 
 **Resumed by the owner on 2026-11-12.** E2E plan done (B64–B71, B73–B75); release dry run 43319396254 green incl. hosted e2e (12.7 min). Owner chose a real SES check before 1.0.0; the lead ran it on 2026-11-13 with main 3074bb1 behind a temporary tunnel, SES us-east-1, test@igielski.dev: campaign sent over SES SMTP (Gmail: SPF, DKIM, DMARC pass; one-click List-Unsubscribe present), SNS subscription auto-confirmed, simulator hard bounce arrived signed via SNS and was recorded against the campaign and blocklisted the address, opens counted, no server errors. Account VDM engagement tracking rewrites links via awstrack.me (doc note in B76). All test AWS resources (IAM user and key, SNS topic, configuration set) deleted. B76 #127 merged 795e383 (r1 APPROVE); tag `v1.0.0` pushed; release run 43444099233 green (e2e 10.9 min, builds, image smoke, publish, image); lead verified the x64 download checksum and `--version` 1.0.0, and an anonymous pull and run of `:1.0.0` and `:latest` (same image, amd64+arm64). Published on the owner's instruction 2026-11-13 18:04Z (latest release; anonymous download 200).
 
@@ -512,7 +512,7 @@ These follow-ups come from the acceptance comments and reviews of #314 to #345. 
 
 **Sending and showing mail** (#321)
 
-B193a addresses the shared SMTP timeout from #321 round 2. A stuck 1:1 message now leaves campaign, sequence and transactional mail their own time, and the same holds in reverse. A 1:1 message that uses up its own 60 s waiting for a connection still fails. B193b covers the explanation its writer sees.
+B193 (#354) resolves the shared SMTP timeout from #321 round 2: B193a isolates timeouts per connection, B193b requeues eligible queued mail that never got a connection and gives 1:1 mail wait-specific copy, and B193c shows campaign `failed` and `unknown` counts and affected readers in the API and admin UI.
 
 Also from its round 2, for showing mail safely: a quote or draft with more than 200,000 tags becomes its HTML source as escaped text, not its words; and the parser takes its whole 15 s on a message of unmatched end tags, while other intake waits for its one place.
 

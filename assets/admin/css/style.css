@@ -462,7 +462,8 @@ td.stats {
     text-align: right;
     padding: var(--space-3) var(--space-6) var(--space-3) 0;
 
-    a {
+    a,
+    button {
         padding: var(--space-1) var(--space-3);
         border-radius: var(--radius-small);
 
@@ -1440,6 +1441,47 @@ section.campaigns {
         }
     }
 
+    .delivery-counts {
+        flex-wrap: wrap;
+        column-gap: var(--space-3);
+        row-gap: var(--space-1);
+
+        a {
+            white-space: nowrap;
+        }
+    }
+}
+
+section.campaign {
+    .delivery-summary-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: var(--space-4);
+    }
+
+    .delivery-stat {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1);
+    }
+
+    .deliveries-toolbar {
+        flex-wrap: wrap;
+    }
+
+    .deliveries-note {
+        margin-block: var(--space-3) 0;
+    }
+
+    .deliveries-panel td code {
+        width: fit-content;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+    }
+}
+
+section.campaigns {
+
     tbody {
         .spinner {
             display: inline-flex;
@@ -2284,8 +2326,12 @@ section.sequences {
 
     section.campaign {
         [role="tablist"] {
+            flex-wrap: wrap;
             max-width: 100%;
-            overflow-y: auto;
+        }
+
+        .deliveries-toolbar {
+            flex-wrap: wrap;
         }
     }
 

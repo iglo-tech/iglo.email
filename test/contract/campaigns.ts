@@ -17,7 +17,7 @@ import { routedFetch } from "@/test/contract/settings-split";
 import { idleFetch } from "@/test/idle-fetch";
 
 type Campaign = Record<string, any> & { id: number; uuid: string };
-const fields = [
+const baseFields = [
   "id",
   "created_at",
   "updated_at",
@@ -49,6 +49,13 @@ const fields = [
   "archive_slug",
   "archive_template_id",
   "archive_meta",
+];
+const referenceFields = baseFields.join(",");
+const nativeFields = [
+  ...baseFields.slice(0, 11),
+  "failed",
+  "unknown",
+  ...baseFields.slice(11),
 ].join(",");
 
 const check = (condition: unknown, label: string) => {
@@ -207,7 +214,10 @@ export async function runCampaignsContract(target: {
       { name: `${marker} minimal`, subject: "Minimal", lists: [news.id] },
       "create",
     );
-    check(Object.keys(minimal).join(",") === fields, "projection-fields");
+    check(
+      Object.keys(minimal).join(",") === (reference ? referenceFields : nativeFields),
+      "projection-fields",
+    );
     check(
       minimal.type === "regular" &&
         minimal.status === "draft" &&
@@ -234,6 +244,7 @@ export async function runCampaignsContract(target: {
         minimal.bounces === 0 &&
         minimal.to_send === 0 &&
         minimal.sent === 0 &&
+        (reference || (minimal.failed === 0 && minimal.unknown === 0)) &&
         /^[0-9a-f-]{36}$/.test(minimal.uuid) &&
         typeof minimal.created_at === "string",
       "create-defaults",
@@ -504,7 +515,10 @@ export async function runCampaignsContract(target: {
       check(response.status === 400 && message(response) === expected, label);
     };
     const scheduled = await expectStatus(minimal.id, "scheduled", "scheduled", "status-schedule");
-    check(Object.keys(scheduled).join(",") === fields, "status-projection");
+    check(
+      Object.keys(scheduled).join(",") === (reference ? referenceFields : nativeFields),
+      "status-projection",
+    );
     await expectRefused(
       minimal.id,
       "paused",
@@ -1083,10 +1097,14 @@ export async function runCampaignsContract(target: {
     check(
       Object.keys(row ?? {})
         .sort()
-        .join() === "id,net_rate,rate,sent,started_at,status,to_send,updated_at" &&
+        .join() ===
+        (reference
+          ? "id,net_rate,rate,sent,started_at,status,to_send,updated_at"
+          : "failed,id,net_rate,rate,sent,started_at,status,to_send,unknown,updated_at") &&
         row?.status === "running" &&
         row?.sent === 0 &&
         row?.to_send === 0 &&
+        (reference || (row?.failed === 0 && row?.unknown === 0)) &&
         row?.rate === 0 &&
         row?.net_rate === 0,
       "running-stats-shape",
