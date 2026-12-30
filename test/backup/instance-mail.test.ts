@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   copyFileSync,
@@ -69,13 +70,13 @@ afterEach(() => {
   removeDirectory(base);
 });
 
-function project() {
+function project(version = productionMigrations.length) {
   const registry = createRegistry(store.db, clock);
   registry.add({ slug: "main", name: "Main", hostname: "main.test", primary: true });
   registry.close();
   const dir = projectDirectory(dataDir, "main");
   const db = openDatabase(dir);
-  runMigrations(db, dir, clock, productionMigrations);
+  runMigrations(db, dir, clock, productionMigrations.slice(0, version));
   db.close();
   return dir;
 }
@@ -281,4 +282,28 @@ test("marked generation cannot include stale legacy mail files or change while c
     recursive: true,
   });
   expect(verify).toThrow("Mixed");
+});
+
+test("shared generation backup allows project schema 43 while refusing <43, >current and older instance schema", () => {
+  project(43);
+  createBackup(options());
+  expect(verify().map((item) => item.inspection.schemaVersion)).toEqual([
+    instanceMigrations.length,
+    43,
+  ]);
+  const projectFile = join(projectDirectory(output, "main"), PROJECT_DATABASE);
+  for (const bad of [42, productionMigrations.length + 1]) {
+    const db = new Database(projectFile);
+    db.run("PRAGMA user_version=" + bad);
+    db.close(true);
+    expect(verify).toThrow();
+  }
+  const restoreProject = new Database(projectFile);
+  restoreProject.run("PRAGMA user_version=43");
+  restoreProject.close(true);
+  const instanceFile = join(output, "instance.db");
+  const olderInstance = new Database(instanceFile);
+  olderInstance.run("PRAGMA user_version=" + (instanceMigrations.length - 1));
+  olderInstance.close(true);
+  expect(verify).toThrow("Expected complete held inbox generation");
 });

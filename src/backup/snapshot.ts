@@ -544,11 +544,15 @@ function inspectWhole(
   ];
   if (shared) {
     for (const { inspection, place } of checked) {
+      const versionMismatch =
+        place === INSTANCE_DATABASE
+          ? inspection.schemaVersion !== inspection.supportedVersion
+          : inspection.schemaVersion < 43 || inspection.schemaVersion > inspection.supportedVersion;
       if (
         !inspection.hold ||
         inspection.hold.releasedAt !== null ||
         !Number.isFinite(Date.parse(inspection.hold.since)) ||
-        inspection.schemaVersion !== inspection.supportedVersion ||
+        versionMismatch ||
         inspection.missing.length
       ) {
         throw new Error("Expected complete held inbox generation");
@@ -658,6 +662,7 @@ export function readWholeBackup<I, P>(
   instance: (db: Database) => I,
   project: (db: Database, slug: string, shared: I) => P,
   compatibleInstanceVersions: ReadonlyArray<number> = [instanceMigrations.length],
+  compatibleProjectVersions: ReadonlyArray<number> = [supportedVersion],
 ) {
   const root = backupTarget(path);
   if (!isWholeBackup(root)) {
@@ -669,7 +674,7 @@ export function readWholeBackup<I, P>(
       inspection.schemaVersion > inspection.supportedVersion ||
       (inspection.kind === "instance"
         ? !compatibleInstanceVersions.includes(inspection.schemaVersion)
-        : inspection.schemaVersion !== inspection.supportedVersion) ||
+        : !compatibleProjectVersions.includes(inspection.schemaVersion)) ||
       inspection.missing.length ||
       !inspection.hold ||
       inspection.hold.releasedAt !== null ||

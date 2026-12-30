@@ -15,7 +15,7 @@ const exe = join(process.cwd(), "dist/iglo.email");
 let base: string;
 afterEach(() => removeDirectory(base));
 
-async function fixture(version = 7) {
+async function fixture(version = 7, projectVersion = productionMigrations.length) {
   base = temporaryDirectory();
   const data = join(base, "live"),
     out = join(base, "private-backup");
@@ -27,7 +27,7 @@ async function fixture(version = 7) {
     registry.add({ slug, name: slug, hostname: slug + ".external.test", primary: slug === "main" });
     const dir = projectDirectory(data, slug);
     const project = openDatabase(dir);
-    runMigrations(project, dir, clock, productionMigrations);
+    runMigrations(project, dir, clock, productionMigrations.slice(0, projectVersion));
     const store = new InboxStore(project, dir, clock);
     await store.prepare();
     const mailbox = store.saveMailbox({
@@ -388,3 +388,23 @@ for (const version of [8, 9, 10].filter((v) => v <= instanceMigrations.length)) 
     }
   });
 }
+
+test("accepts legacy v2.9.0 project schema 43 with instance schema 9 and refuses <43 or ahead", async () => {
+  const { out } = await fixture(9, 43);
+  const report = run(out);
+  expect(report.stderr).toBe("");
+  expect(report.code).toBe(0);
+  expect(JSON.parse(report.stdout)).toMatchObject({
+    projects: [
+      { slug: "main", messages: 21 },
+      { slug: "other", messages: 0 },
+    ],
+  });
+  const file = join(projectDirectory(out, "other"), PROJECT_DATABASE);
+  for (const bad of [42, productionMigrations.length + 1]) {
+    const db = new Database(file);
+    db.run("PRAGMA user_version=" + bad);
+    db.close();
+    reject(out);
+  }
+});

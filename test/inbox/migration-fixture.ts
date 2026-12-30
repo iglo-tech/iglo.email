@@ -12,7 +12,13 @@ import { INSTANCE_DATABASE, projectDirectory } from "@/projects/layout";
 import { createRegistry } from "@/projects/registry";
 import { placeRestoreHold } from "@/settings/hold";
 
-export async function migrationFixture(count: number, slugs = ["alpha", "beta"]) {
+export async function migrationFixture(
+  count: number,
+  slugs = ["alpha", "beta"],
+  versions?: { instanceVersion?: number; projectVersion?: number },
+) {
+  const instanceVersion = versions?.instanceVersion ?? 7;
+  const projectVersion = versions?.projectVersion ?? productionMigrations.length;
   const root = mkdtempSync(join(tmpdir(), "migration-"));
   const original = join(root, "original"),
     staged = join(root, "staged");
@@ -24,7 +30,7 @@ export async function migrationFixture(count: number, slugs = ["alpha", "beta"])
   };
   const clock = createRealClock();
   const instance = openDatabase(original, INSTANCE_DATABASE);
-  runMigrations(instance, original, clock, instanceMigrations.slice(0, 7));
+  runMigrations(instance, original, clock, instanceMigrations.slice(0, instanceVersion));
   const registry = createRegistry(instance, clock);
   instance.run(`INSERT INTO push_subscriptions(id,uuid,endpoint,p256dh,auth,label,created_at)
  VALUES(1,'subscription','https://push.invalid/','key','auth','test','2026-01-01');
@@ -36,7 +42,7 @@ export async function migrationFixture(count: number, slugs = ["alpha", "beta"])
     registry.add({ slug, name: slug, hostname: slug + ".test" });
     const dir = projectDirectory(original, slug);
     const db = openDatabase(dir);
-    runMigrations(db, dir, clock, productionMigrations);
+    runMigrations(db, dir, clock, productionMigrations.slice(0, projectVersion));
     const store = new InboxStore(db, dir, clock);
     await store.prepare();
     const address = "team@" + slug + ".test";

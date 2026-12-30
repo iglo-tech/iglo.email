@@ -11,8 +11,12 @@ import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/project
 import { holdRecord } from "@/settings/hold";
 import { createAdminAccountStore } from "@/users/account";
 
-export async function generationFixture(retirePrimary = false, multipleDomains = false) {
-  const { root, input, clock, facts } = await migrationFixture(2, ["main", "other"]);
+export async function generationFixture(
+  retirePrimary = false,
+  multipleDomains = false,
+  versions?: { instanceVersion?: number; projectVersion?: number },
+) {
+  const { root, input, clock, facts } = await migrationFixture(2, ["main", "other"], versions);
   const { original } = input;
   const backup = join(root, "backup");
   const binary = join(root, "previous");
