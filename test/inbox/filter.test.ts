@@ -215,6 +215,48 @@ test("an SES verdict copy and a later clean copy keep separate identities", asyn
   expect(failing.push).toBeNull();
 });
 
+test("shadow first, then enforce: the clean copy stays the only copy", async () => {
+  const first = await send("up", "You won a Prize");
+  expect(store.thread(first.thread)?.folder).toBe("inbox");
+
+  modes = { "test-prize": "enforce" };
+  const again = await send("up", "You won a Prize");
+  expect(again).toMatchObject({ message: first.message, thread: first.thread, duplicate: true });
+  expect(store.thread(first.thread)?.folder).toBe("inbox");
+  expect(store.message(first.message)?.filter_hits).toMatchObject([{ mode: "shadow" }]);
+  expect(store.message(first.message)?.filter_hits).toHaveLength(1);
+});
+
+test("filter-spam and SES-spam copies duplicate each other, swept included", async () => {
+  modes = { "test-prize": "enforce" };
+  const filtered = await send("x1", "You won a Prize");
+  const sesAgain = await send("x1", "You won a Prize", { verdicts: { spam: "FAIL" } });
+  expect(sesAgain).toMatchObject({ message: filtered.message, duplicate: true });
+  expect(sesAgain.push).toBeNull();
+  expect(store.message(filtered.message)?.filter_hits).toHaveLength(1);
+
+  modes = {};
+  const ses = await send("x2", "You won a Prize", { verdicts: { spam: "FAIL" } });
+  expect(store.thread(ses.thread)?.folder).toBe("spam");
+  modes = { "test-prize": "enforce" };
+  const filteredAgain = await send("x2", "You won a Prize");
+  expect(filteredAgain).toMatchObject({
+    message: ses.message,
+    thread: ses.thread,
+    duplicate: true,
+  });
+  expect(filteredAgain.push).toBeNull();
+  expect(store.message(ses.message)?.filter_hits).toMatchObject([{ mode: "shadow" }]);
+  expect(store.message(ses.message)?.filter_hits).toHaveLength(1);
+
+  const sweptFiltered = await send("x1", "You won a Prize", { swept: true });
+  expect(sweptFiltered).toMatchObject({ message: filtered.message, duplicate: true });
+  expect(sweptFiltered.push).toBeNull();
+  const sweptSes = await send("x2", "You won a Prize", { swept: true });
+  expect(sweptSes).toMatchObject({ message: ses.message, duplicate: true });
+  expect(sweptSes.push).toBeNull();
+});
+
 test("outbound copies and repairs are not judged", async () => {
   modes = { "test-prize": "enforce" };
   const outbound = await send("out", "You won a Prize", { direction: "outbound" });
