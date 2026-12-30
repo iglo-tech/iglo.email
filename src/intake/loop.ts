@@ -13,7 +13,12 @@ import { objectId, sweepHeaders } from "@/intake/ses";
 import { minute, routing, storedVerdicts } from "@/intake/store";
 import type { IntakeStore, Row } from "@/intake/store";
 import { createLoop } from "@/loops/loop";
-import { domainChangedSince, domainRevision, normalizeLocalDomain } from "@/projects/domains";
+import {
+  domainChangedSince,
+  domainRevision,
+  normalizeLocalDomain,
+  resolveDomain,
+} from "@/projects/domains";
 import { HttpError } from "@/server/response";
 import type { Settings } from "@/settings/validate";
 
@@ -406,7 +411,7 @@ export function intakeLoops(
     const required = route.remaining.filter((address) => !served.has(address));
     const review = new Set(route.review);
     const signed = row.source === "sns" && route.sweptAt === null;
-    const { groups, remaining, planned } = await groupRecipients(
+    const grouped = await groupRecipients(
       check,
       required,
       visible,
@@ -415,9 +420,59 @@ export function intakeLoops(
       required.length || visible.length ? ownershipReview(row, route, required, visible) : null,
       signed,
     );
+    const { groups, planned } = grouped;
+    let remaining = grouped.remaining;
     const uncertain = uncertainty(row, route, planned, review, approved, !!repair);
     route.review = [...review];
     route.remaining = remaining;
+    // Sender blocks (#399) run here, after routing is known and before any mailbox copy: a
+    // blocked copy is dropped with a journal hit, the other copies go on, and repairs of
+    // already delivered mail are never blocked (retroaction is #398, not this).
+    if (!repair && groups.size && store.blocks.active()) {
+      const from = (await readHeaders(raw).catch(() => null))?.from.address ?? "";
+      check();
+      const candidates = [
+        ...(row.envelope_from ? [{ source: "envelope" as const, address: row.envelope_from }] : []),
+        { source: "from" as const, address: from },
+      ];
+      for (const [mailbox, group] of groups) {
+        const targetProjects = new Set<string>();
+        if (instance) {
+          for (const address of group.addresses) {
+            const slug = resolveDomain(db, address.slice(address.lastIndexOf("@") + 1))?.slug;
+            if (slug) {
+              targetProjects.add(slug);
+            }
+          }
+        } else {
+          const slug = destination(projects(), group.first)?.project.slug;
+          if (slug) {
+            targetProjects.add(slug);
+          }
+        }
+        const hit = store.blocks.match(candidates, { projects: targetProjects, mailbox });
+        if (!hit) {
+          continue;
+        }
+        store.blocks.recordHit(hit, row.ses_id);
+        groups.delete(mailbox);
+        // The blocked addresses stay in `planned`: a surviving copy's beforeCommit still
+        // verifies the whole signed envelope is unchanged.
+        for (const address of group.addresses) {
+          review.delete(address);
+        }
+        remaining = remaining.filter((address) => !group.addresses.has(address));
+      }
+      route.remaining = remaining;
+      route.review = [...review];
+      if (!groups.size && !route.copies.length) {
+        check();
+        if (!store.blocked(row)) {
+          return false;
+        }
+        return true;
+      }
+    }
     if (repair && (remaining.length || route.scanPending)) {
       check();
       route.scanPending = false;

@@ -21,6 +21,8 @@ import type {
   PushSubscriptionRecord,
   PushTest,
   Quote,
+  SenderBlock,
+  SenderBlockInput,
   SignOutInput,
   Attachment,
   Thread,
@@ -192,6 +194,7 @@ type RequestBody =
   | ImapImportInput
   | MailboxInput
   | PushSubscriptionInput
+  | SenderBlockInput
   | SignOutInput
   | (ThreadsDelete & { messages?: ReadonlyArray<string> | undefined })
   | (ThreadsPatch & { messages?: ReadonlyArray<string> | undefined });
@@ -453,6 +456,12 @@ export const api = {
     request<UnroutedRetry>("POST", `/api/instance/inbox/unrouted/${id}`),
   discardUnrouted: (id: number) =>
     request<undefined>("DELETE", `/api/instance/inbox/unrouted/${id}`),
+
+  senderBlocks: () => get<Array<SenderBlock>>("/api/instance/inbox/sender-blocks"),
+  createSenderBlock: (input: SenderBlockInput) =>
+    request<SenderBlock>("POST", "/api/instance/inbox/sender-blocks", input),
+  deleteSenderBlock: (id: number) =>
+    request<undefined>("DELETE", `/api/instance/inbox/sender-blocks/${id}`),
 
   waiting: () => get<Array<WaitingMessage>>("/api/instance/inbox/waiting"),
   dismissWaiting: (id: number) => request<undefined>("DELETE", `/api/instance/inbox/waiting/${id}`),

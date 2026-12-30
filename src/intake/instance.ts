@@ -10,10 +10,19 @@ import { inboxOn } from "@/inbox/switch";
 import { sendingHeld } from "@/settings/hold";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
+import { blockInput } from "@/intake/blocks";
 import { intakeLoops } from "@/intake/loop";
 import { checkConnection, ListingSlot, storage } from "@/intake/s3";
 import { createRefusalLog, notification } from "@/intake/ses";
 import { intakeStore } from "@/intake/store";
+import { readBody } from "@/users/input";
+
+const blockId = (value: string) => {
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new HttpError(400, "Invalid sender block ID.");
+  }
+  return Number(value);
+};
 
 const messageId = (value: string) => {
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -104,6 +113,35 @@ export function createIntake(
     current();
     if (!loops.discard(BigInt(messageId(params.id ?? "")))) {
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
+    }
+    return new Response(null, { status: 204 });
+  });
+  // Sender blocks (#399): instance session only, like unrouted and waiting. No project mount
+  // serves them, so a project never sees or removes another scope's blocks.
+  const senderBlocks = "/api/instance/inbox/sender-blocks";
+  router.route("GET", senderBlocks, ({ request }) => {
+    auth.authorize(request);
+    return ok(store.blocks.list());
+  });
+  router.route("POST", senderBlocks, async ({ request }) => {
+    auth.authorize(request);
+    current();
+    if (request.headers.get("content-type")?.split(";", 1)[0]?.trim() !== "application/json") {
+      throw new HttpError(415);
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(await readBody(request));
+    } catch {
+      throw new HttpError(400, "Invalid sender block");
+    }
+    return ok(store.blocks.create(blockInput(body)), 201);
+  });
+  router.route("DELETE", senderBlocks + "/:id", ({ request, params }) => {
+    auth.authorize(request);
+    current();
+    if (!store.blocks.remove(blockId(params.id ?? ""))) {
+      throw new HttpError(409, "This sender block is no longer there.");
     }
     return new Response(null, { status: 204 });
   });

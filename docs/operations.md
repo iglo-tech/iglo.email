@@ -1862,6 +1862,18 @@ without the engine — same folder, same push. Only `enforce` moves mail. Changi
 effect on the next delivered message, with no restart. No content rules are registered yet, so
 the setting currently changes nothing; each rule that lands starts in shadow.
 
+#### Blocked senders
+
+A blocked sender never reaches a mailbox. In the mail app, **Block sender…** next to
+**Report spam** in a conversation blocks the newest sender by address or by domain, everywhere
+on the instance by default, or for that project or mailbox only; a domain block matches that
+exact domain only, never a subdomain. **Settings > Inbox > Blocked senders** lists the blocks
+with how many messages each has dropped; **Unblock** removes one. Unblocking lets later mail
+through again — dropped mail is not redelivered, and mail already in a mailbox stays there.
+Matching tries the signed notice's envelope sender first, then the `From` header; mail found by
+the S3 sweep has no envelope and matches on `From` alone. A block with an expiry stops matching
+when it passes. There is no SES-side sender condition to set: this is decided here, in intake.
+
 ### 5. AWS: subscription and receipt rule
 
 1. **Subscribe iglo.email.** In SNS, create a subscription on the new topic: protocol **HTTPS**,

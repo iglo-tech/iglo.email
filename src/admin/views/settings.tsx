@@ -1323,6 +1323,39 @@ function Inbox() {
         </button>
         <p role="status" x-text="inboxCheck"></p>
       </fieldset>
+      <fieldset class="card" data-keywords="inbox blocked senders blocklist drop intake">
+        <legend>Blocked senders</legend>
+        <p class="text-light">
+          New mail from a blocked sender is dropped during intake, before it reaches any mailbox: no
+          thread, no copy in S3 beyond the drop itself. A domain block matches that exact domain
+          only, never a subdomain. Unblocking lets later mail through again; dropped mail is not
+          redelivered.
+        </p>
+        <button type="button" {...{ "x-on:click.prevent": "loadBlockedSenders()" }}>
+          Refresh blocked senders
+        </button>
+        <template x-if="!blockedSenders.length">
+          <p class="text-light">No blocked senders.</p>
+        </template>
+        <template x-for="block in blockedSenders" x-bind:key="block.id">
+          <div class="hstack">
+            <span x-text="blockLabel(block)"></span>
+            <span class="text-light" x-text="blockScopeLabel(block)"></span>
+            <span
+              class="text-light"
+              x-text="block.expires_at ? 'until ' + block.expires_at.slice(0, 10) : ''"
+            ></span>
+            <span
+              class="text-light"
+              x-text="block.hits === 1 ? '1 dropped' : block.hits + ' dropped'"
+            ></span>
+            <button type="button" {...{ "x-on:click.prevent": "unblockSender(block.id)" }}>
+              Unblock
+            </button>
+          </div>
+        </template>
+        <p role="status" x-text="blockedSendersError"></p>
+      </fieldset>
     </div>
   );
 }

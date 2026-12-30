@@ -36,6 +36,20 @@ const lineKeys = [
   'validation.dns_servers',
 ];
 
+async function blocksRequest(action = '', method = 'GET') {
+  const response = await fetch(`${urls.api}/instance/inbox/sender-blocks${action}`, {
+    method,
+    headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken() },
+  });
+  if (response.status === 404) return null;
+  if (response.status === 204) return undefined;
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw Object.assign(new Error(result.message || response.statusText), { status: response.status });
+  }
+  return result.data;
+}
+
 async function repairRequest(action, method = 'GET') {
   const response = await fetch(`${urls.api}/instance/inbox/kept/${action}`, {
     method,
@@ -316,6 +330,34 @@ function component() {
         if (revision === this.repairRevision) this.repairError(err);
       }
     },
+    blockedSenders: [],
+    blockedSendersError: '',
+    async loadBlockedSenders() {
+      try {
+        const result = await blocksRequest();
+        this.blockedSenders = result ?? [];
+        this.blockedSendersError = '';
+      } catch (err) {
+        this.blockedSenders = [];
+        this.blockedSendersError = err.message;
+      }
+    },
+    async unblockSender(id) {
+      try {
+        await blocksRequest(`/${id}`, 'DELETE');
+        await this.loadBlockedSenders();
+      } catch (err) {
+        this.blockedSendersError = err.message;
+      }
+    },
+    blockLabel(block) {
+      return block.kind === 'domain' ? `@${block.value}` : block.value;
+    },
+    blockScopeLabel(block) {
+      if (block.scope_kind === 'project') return `project ${block.scope_id}`;
+      if (block.scope_kind === 'mailbox') return 'this mailbox';
+      return 'everywhere';
+    },
     inboxRevision: 0,
     clearInboxCheck() {
       this.inboxRevision++;
@@ -351,6 +393,7 @@ function component() {
       this.stopRepairUpdates();
       this.inboxRepair = '';
       if (this.inboxEnabled) this.showRepair(this.repairRevision);
+      void this.loadBlockedSenders();
     },
 
     async init() {

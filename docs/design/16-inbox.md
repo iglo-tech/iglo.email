@@ -133,11 +133,12 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 
 - **`inbox_intake`**: one row per received message: `ses_id` (unique; the object key's last segment, which equals the notice's `mail.messageId`), `bucket`, `object_key` (unique together), `recipients_json`, `verdicts_json`, `envelope_from` (the signed notice's `mail.source`, normalized; empty for a sweep row, replaced when a signed notice supersedes a sweep, and cleared with the verdicts when a row is done or dismissed), `source` (`sns`, `sweep`), `state` (`pending`, `unrouted`, `delivered`, `kept`, `done`, `failed`), `attempts`, `next_attempt_at`, `lease_until`, `error`, `received_at`, timestamps. `kept` records a delivered original retained for repair. `delivered` awaits immediate deletion. `done` ends processing.
 - **`inbox_repair_report`** stores the intake id, request start time, outcome and diagnostic detail for each original in the latest bulk repair. It contains no message content or addresses.
+- **`inbox_sender_blocks`** (0013): `scope_kind` (`instance`, `project`, `mailbox`), `scope_id` (project slug, mailbox uuid, empty for instance), `kind` (`address`, `domain`), normalized `value`, `source_message` (the message uuid it was blocked from), optional `expires_at`, `created_at`; unique per scope and value. **`inbox_sender_block_hits`**: `block_id` (set null on unblock), a snapshot of the rule's kind/value/scope, `ses_id`, `matched_source` (`envelope` or `from`), `matched_address`, `created_at`; pruned after 90 days. Section 4.4.
 - **`push_vapid_key`**: one row: `public_key`, `private_key_jwk`, created on first use. Stored as given, like SMTP passwords; the operations guide already tells operators to protect the directory.
 - **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`, `vapid_key` (the server key the subscription was made with), `expired` (notifications that expired unsent since the last delivery).
 - **`push_outbox`**: `id` (never reused), `subscription_id`, `project` (the slug whose mail it announces), `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
 
-0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0012 (after 0011's intake envelope column) and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables.
+0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0012 (after 0011's intake envelope column) and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables. Instance migration 0013 adds the sender blocks and their hits journal (#399), which live only in the instance database the generation transfer starts from.
 
 ### As built (B192a)
 
@@ -235,6 +236,33 @@ existing threads (#405) and shadow reports read back.
 The registry is empty today: this change is the engine, the setting, the stored hits and the
 delivery hook, with no rule that moves mail. Content rules land one by one in later changes,
 each starting in shadow; a list of shadow captures in Settings arrives with the first of them.
+
+#### Sender blocks (#399)
+
+`src/intake/blocks.ts` owns `inbox_sender_blocks` and `inbox_sender_block_hits` (instance
+migration 0013; the project schema is unchanged). A block is one normalized value — a full
+address, or a domain that matches that exact domain only, never a subdomain — at instance,
+project (slug) or mailbox (uuid) scope, with the uuid of the message it was created from, an
+optional expiry, and `created_at`. Intake checks blocks per mailbox copy after routing and
+parsing the sender, **before** `deliver()`: block-before-filter, so a dropped copy never reaches
+the rule engine above, a thread, a file or a push. Matching tries the signed notice's envelope
+MAIL FROM (`envelope_from`, #397) first, then the normalized header `From`; a sweep row has an
+empty envelope and matches on `From` only, so the same header under a different envelope is
+blocked only when one of the two actually equals the blocked value. Evaluation is per copy: a
+blocked copy is omitted and the copies to other mailboxes, projects or scopes are delivered
+normally; when every copy is blocked the intake row is discarded through the existing finished
+path, which deletes the S3 original at once whatever `inbox.s3_keep_days` says. Repairs and
+already delivered copies are never rechecked — blocking later mail says nothing about mail
+already stored (retroaction is #398). Each dropped copy writes one journal row (date, the rule's
+kind/value/scope snapshot, `ses_id`, and whether the envelope or the header matched); the
+journal is metadata only, kept 90 days and pruned in the intake `maintain` loop like done rows,
+and survives unblocking. The owner manages blocks at `GET|POST /api/instance/inbox/sender-blocks`
+and `DELETE …/sender-blocks/:id` (instance session only, like unrouted/waiting; no project
+mount, so another project neither sees nor removes them), and in the app through **Block
+sender…** beside Report spam and **Settings > Inbox > Blocked senders**. These instance routes
+stay outside the project OpenAPI document and MCP, exactly like the other instance inbox
+routes: they require the instance session, which API credentials never satisfy, so no agent
+tool can list or lift a block.
 
 ### As built (B192b)
 

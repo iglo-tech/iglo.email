@@ -3,7 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
-import { Button, cn, Loader } from "@cloudflare/kumo";
+import { Button, cn, Dialog, Loader } from "@cloudflare/kumo";
 import {
   ArchiveIcon,
   ArrowBendDoubleUpLeftIcon,
@@ -11,6 +11,7 @@ import {
   ArrowBendUpRightIcon,
   ArrowLeftIcon,
   EnvelopeSimpleIcon,
+  ProhibitIcon,
   StarIcon,
   TrashIcon,
   TrayIcon,
@@ -25,7 +26,7 @@ import { part } from "@/web/inbox/lib/part";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { problemOf, ThreadMessage } from "@/web/inbox/components/ThreadMessage";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
-import { errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
+import { api, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { usePlace } from "@/web/inbox/lib/navigation";
@@ -51,10 +52,51 @@ const folderNames: Partial<Record<Folder, string>> = {
 export const newestMessage = (messages: ReadonlyArray<Message>): Message | undefined =>
   messages.findLast((message) => message.status !== "draft");
 
-function Toolbar({ row }: { readonly row: ProjectThread }) {
+function Toolbar({
+  row,
+  sender,
+  sourceUuid,
+}: {
+  readonly row: ProjectThread;
+  /** The newest inbound sender's address, when the thread has one. */
+  readonly sender?: string;
+  readonly sourceUuid?: string;
+}) {
   const { closeThread } = usePlace();
   const triage = useTriage();
   const [isAsking, setAsking] = useState(false);
+  const [isBlocking, setBlocking] = useState(false);
+  const [blockKind, setBlockKind] = useState<"address" | "domain">("address");
+  const [blockScope, setBlockScope] = useState<"instance" | "project" | "mailbox">("instance");
+  const [blockError, setBlockError] = useState("");
+  const [blockBusy, setBlockBusy] = useState(false);
+  const submitBlock = async () => {
+    if (!sender) {
+      return;
+    }
+    setBlockBusy(true);
+    setBlockError("");
+    try {
+      await api.createSenderBlock({
+        kind: blockKind,
+        value:
+          blockKind === "domain" ? (sender.slice(sender.lastIndexOf("@") + 1) ?? sender) : sender,
+        scope_kind: blockScope,
+        scope_id:
+          blockScope === "project"
+            ? row.project
+            : blockScope === "mailbox"
+              ? row.mailbox_uuid
+              : undefined,
+        source_message: sourceUuid,
+      });
+      setBlocking(false);
+    } catch (error) {
+      setBlockError(errorText(error));
+    } finally {
+      setBlockBusy(false);
+    }
+  };
   const { folder } = row;
   const isOut = folder === "spam" || folder === "trash";
   return (
@@ -88,6 +130,16 @@ function Toolbar({ row }: { readonly row: ProjectThread }) {
           onClick={() => triage.move([row], "spam")}
         />
       )}
+      {sender && (
+        <IconButton
+          label="Block sender…"
+          icon={ProhibitIcon}
+          onClick={() => {
+            setBlockError("");
+            setBlocking(true);
+          }}
+        />
+      )}
       {isOut ? (
         <IconButton label="Delete forever" icon={TrashIcon} onClick={() => setAsking(true)} />
       ) : (
@@ -112,6 +164,73 @@ function Toolbar({ row }: { readonly row: ProjectThread }) {
         iconClassName={row.is_starred ? "text-kumo-warning" : ""}
         onClick={() => triage.star([row], !row.is_starred)}
       />
+      <Dialog.Root
+        role="alertdialog"
+        open={isBlocking}
+        onOpenChange={(open) => {
+          if (!open && !blockBusy) {
+            setBlocking(false);
+          }
+        }}
+      >
+        <Dialog size="sm" className="p-6">
+          <Dialog.Title className="mb-2 text-base font-semibold">Block sender?</Dialog.Title>
+          <Dialog.Description
+            className="mb-6 text-sm text-kumo-subtle"
+            render={
+              <div>{`New mail from ${sender ?? ""} will be dropped before it reaches any mailbox in this scope. This conversation stays put.`}</div>
+            }
+          />
+          <label className="mb-3 block text-sm">
+            Block by
+            <select
+              className="mt-1 w-full rounded border border-kumo-line bg-kumo-base px-2 py-1 text-kumo-default"
+              value={blockKind}
+              onChange={(event) =>
+                setBlockKind(event.target.value === "domain" ? "domain" : "address")
+              }
+            >
+              <option value="address">{`Address (${sender ?? ""})`}</option>
+              <option value="domain">
+                {`Domain (${sender?.slice(sender.lastIndexOf("@") + 1) ?? ""} only, no subdomains)`}
+              </option>
+            </select>
+          </label>
+          <label className="mb-4 block text-sm">
+            Scope
+            <select
+              className="mt-1 w-full rounded border border-kumo-line bg-kumo-base px-2 py-1 text-kumo-default"
+              value={blockScope}
+              onChange={(event) =>
+                setBlockScope(
+                  event.target.value === "project"
+                    ? "project"
+                    : event.target.value === "mailbox"
+                      ? "mailbox"
+                      : "instance",
+                )
+              }
+            >
+              <option value="instance">Everywhere on this instance</option>
+              <option value="project">This project only</option>
+              <option value="mailbox">This mailbox only</option>
+            </select>
+          </label>
+          {blockError && (
+            <p role="alert" className="mb-4 text-sm text-kumo-danger">
+              {blockError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={blockBusy} onClick={() => setBlocking(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" loading={blockBusy} onClick={() => void submitBlock()}>
+              Block sender
+            </Button>
+          </div>
+        </Dialog>
+      </Dialog.Root>
       <ConfirmDialog
         isOpen={isAsking}
         title="Delete this conversation forever?"
@@ -243,6 +362,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
   const { messages } = thread;
   const row: ProjectThread = { ...thread, project: slug };
   const newest = newestMessage(messages);
+  const newestInbound = [...messages].reverse().find((message) => message.direction === "inbound");
 
   // What was here when the conversation opened; a message that arrives later opens by itself.
   const [initial] = useState(() => ({
@@ -338,7 +458,11 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
   return (
     <section aria-label="Conversation" className="flex h-full min-h-0 flex-col bg-kumo-base">
       <div className="safe-top shrink-0 border-b border-kumo-line px-1 pb-1 [--edge:0.25rem] md:flex md:h-13 md:items-center md:px-3 md:pt-0 md:pb-0">
-        <Toolbar row={row} />
+        <Toolbar
+          row={row}
+          sender={newestInbound?.from.address || undefined}
+          sourceUuid={newestInbound?.uuid}
+        />
       </div>
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="flex items-start gap-2 px-4 pt-4 pb-3 md:px-6">

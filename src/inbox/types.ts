@@ -435,6 +435,41 @@ export interface UnroutedRetry {
   readonly delivered: boolean;
 }
 
+// Instance only: GET, POST /api/instance/inbox/sender-blocks, DELETE …/sender-blocks/:id (#399).
+// A block drops matching inbound copies in intake, before delivery: the message never reaches a
+// mailbox, so nothing is shown, pushed or filtered. `scope_id` is the project slug for a project
+// block, the mailbox uuid for a mailbox block and empty for an instance block. A `domain` block
+// matches that exact domain only, never a subdomain. `hits` counts journal entries still kept
+// (90 days); the journal itself is metadata only.
+
+export type SenderBlockScope = "instance" | "project" | "mailbox";
+export type SenderBlockKind = "address" | "domain";
+
+export interface SenderBlock {
+  readonly id: number;
+  readonly scope_kind: SenderBlockScope;
+  readonly scope_id: string;
+  readonly kind: SenderBlockKind;
+  /** Normalized: a lowercased address, or a lowercased domain for a domain block. */
+  readonly value: string;
+  /** UUID of the message the block was created from, when known. */
+  readonly source_message: string;
+  readonly expires_at: string | null;
+  readonly created_at: string;
+  readonly hits: number;
+}
+
+export interface SenderBlockInput {
+  readonly kind: SenderBlockKind;
+  readonly value: string;
+  /** Defaults to `instance`. */
+  readonly scope_kind?: SenderBlockScope;
+  /** Project slug or mailbox uuid; required unless the scope is `instance`. */
+  readonly scope_id?: string;
+  readonly source_message?: string;
+  readonly expires_at?: string | null;
+}
+
 // Instance only: GET /api/instance/push/key, GET and POST /api/instance/push/subscriptions,
 // DELETE …/subscriptions/:uuid (204), POST …/subscriptions/:uuid/test (answers PushTest)
 

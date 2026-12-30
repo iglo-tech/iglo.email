@@ -1460,7 +1460,7 @@ export async function createInstanceMail(
       }
       if (
         path === "/webhooks/service/ses/inbound" ||
-        /^\/api\/instance\/inbox\/(?:check|kept|waiting|unrouted)(?:\/|$)/.test(path)
+        /^\/api\/instance\/inbox\/(?:check|kept|sender-blocks|waiting|unrouted)(?:\/|$)/.test(path)
       ) {
         return intake.handle(request, peer);
       }

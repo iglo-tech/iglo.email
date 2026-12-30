@@ -41,7 +41,7 @@ function hasInboxData(db: Database) {
 
 export function instanceInventory(path: string) {
   return inspect(path, (db, version) => {
-    if (![7, 8, 9, 10, 11, 12].includes(version)) {
+    if (![7, 8, 9, 10, 11, 12, 13].includes(version)) {
       throw new Error("Unsupported instance schema");
     }
     if (
@@ -66,6 +66,10 @@ export function instanceInventory(path: string) {
     }
     if (version >= 12) {
       db.query("SELECT 1 FROM inbox_filter_hits LIMIT 1").get();
+    }
+    if (version >= 13) {
+      db.query("SELECT 1 FROM inbox_sender_blocks LIMIT 1").get();
+      db.query("SELECT 1 FROM inbox_sender_block_hits LIMIT 1").get();
     }
     const admin = db.query("SELECT * FROM admin_account WHERE id=1 AND password<>''").get();
     if (!admin) {

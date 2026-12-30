@@ -5,6 +5,7 @@ import { writeTransaction } from "@/db/transaction";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import type { Address, PushPayload, UnroutedMessage, WaitingMessage } from "@/inbox/types";
 import { encryptionHint, noHeaders } from "@/intake/adapter";
+import { senderBlockStore } from "@/intake/blocks";
 import type { Notice, UnsafeObjectError } from "@/intake/adapter";
 import { enqueuePush } from "@/push/store";
 
@@ -192,6 +193,7 @@ export function intakeStore(
   attention: (line: string) => void,
 ) {
   const at = () => clock.now().toISOString();
+  const blocks = senderBlockStore(db, clock);
   let scannedBefore: number | null = null;
   let nextReminder = 0;
   // A draining project has already left routing but can still be registered.
@@ -235,6 +237,7 @@ export function intakeStore(
     );
   }
   return {
+    blocks,
     counts,
     retiring(this: void, slug: string, history: ReturnType<RoutedInbox["routingHistory"]>) {
       const now = at();
@@ -596,6 +599,19 @@ export function intakeStore(
       }
       return current;
     },
+    /**
+     * Every copy of this row was dropped by a sender block (#399): discarded like an operator
+     * discard, so the finished path deletes the S3 original at once whatever the keep period,
+     * with no copy, push or filter hit. Only the lease holder may commit it.
+     */
+    blocked(row: Row) {
+      return db.run(
+        `UPDATE inbox_intake SET state='delivered',discarded=1,error='',repair='',attempts=0,
+         recipients_json='[]',verdicts_json='{}',envelope_from='',from_name='',from_address='',subject='',
+         next_attempt_at=?,updated_at=? WHERE id=? AND lease_until=?`,
+        [at(), at(), row.id, row.lease_until],
+      ).changes;
+    },
     done(row: Row) {
       db.run(
         "UPDATE inbox_intake SET state='done',error='',repair='',recipients_json='[]',verdicts_json='{}',envelope_from='',from_name='',from_address='',subject='',lease_until=NULL,updated_at=? WHERE id=? AND state IN ('delivered','kept')",
@@ -893,6 +909,7 @@ export function intakeStore(
     },
     maintain(days: number) {
       const now = clock.now().getTime();
+      blocks.maintain();
       db.run("DELETE FROM inbox_intake WHERE state='done' AND error='' AND updated_at<?", [
         new Date(now - 90 * day).toISOString(),
       ]);
