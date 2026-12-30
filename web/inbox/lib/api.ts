@@ -22,6 +22,7 @@ import type {
   PushTest,
   Quote,
   SenderBlock,
+  SenderBlockCreated,
   SenderBlockInput,
   SignOutInput,
   Attachment,
@@ -459,7 +460,7 @@ export const api = {
 
   senderBlocks: () => get<Array<SenderBlock>>("/api/instance/inbox/sender-blocks"),
   createSenderBlock: (input: SenderBlockInput) =>
-    request<SenderBlock>("POST", "/api/instance/inbox/sender-blocks", input),
+    request<SenderBlockCreated>("POST", "/api/instance/inbox/sender-blocks", input),
   deleteSenderBlock: (id: number) =>
     request<undefined>("DELETE", `/api/instance/inbox/sender-blocks/${id}`),
 

@@ -395,6 +395,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
             copyState,
             routingHistory: legacy.routingHistory,
             unread,
+            retroactiveBlock: (rule, target) =>
+              counted(entry, () => {
+                refuseWhileHeld(entry.project.db);
+                return legacy.retroactiveBlock(rule, target);
+              }),
             deliver: (raw, meta) =>
               counted(entry, () => {
                 refuseWhileHeld(entry.project.db);

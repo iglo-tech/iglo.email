@@ -1869,10 +1869,24 @@ A blocked sender never reaches a mailbox. In the mail app, **Block sender…** n
 on the instance by default, or for that project or mailbox only; a domain block matches that
 exact domain only, never a subdomain. **Settings > Inbox > Blocked senders** lists the blocks
 with how many messages each has dropped; **Unblock** removes one. Unblocking lets later mail
-through again — dropped mail is not redelivered, and mail already in a mailbox stays there.
+through again — dropped mail is not redelivered, and mail already in a mailbox stays there
+unless the block was created with retroaction (next paragraph).
 Matching tries the signed notice's envelope sender first, then the `From` header; mail found by
 the S3 sweep has no envelope and matches on `From` alone. A block with an expiry stops matching
 when it passes. There is no SES-side sender condition to set: this is decided here, in intake.
+
+**Block sender…** also chooses what happens to the sender's existing conversations in the
+inbox or archive, in the chosen scope: move them to Spam (preselected), move to Trash,
+delete them forever, or leave them in place. The result shows how many conversations moved,
+were deleted, or were skipped. A conversation moves whole — your replies and other people's
+messages in it go with it — and one moved to Spam can come back alone with **Not spam**, as
+today. Existing mail is matched on its stored `From` header (the envelope sender is not kept
+with stored mail), so a sender caught only by envelope at intake may have no existing
+conversation moved. Deleting forever leaves a conversation with a draft in it in place and
+reports it as skipped; delete the draft and post the same block again with the retroactive
+choice (in the dialog, or `POST /api/instance/inbox/sender-blocks` with
+`"retroactive": "spam" | "trash" | "delete"`) to finish the rest. A mute has no retroactive
+choice: it only archives future mail.
 
 A **muted** sender is the softer sibling, on the same list with a **Mute** badge: its mail is
 delivered as usual but filed in the archive with no push — searchable, kept in S3 for the usual

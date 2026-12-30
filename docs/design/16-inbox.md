@@ -263,8 +263,9 @@ envelope is matched only when one of the two actually equals the rule value. Eva
 copy: a blocked copy is omitted and a muted copy archived, while the copies to other mailboxes,
 projects or scopes are delivered normally; when every copy is blocked the intake row is discarded
 through the existing finished path, which deletes the S3 original at once whatever
-`inbox.s3_keep_days` says. Repairs and already delivered copies are never rechecked — ruling on
-later mail says nothing about mail already stored (retroaction is #398).
+`inbox.s3_keep_days` says. Repairs and already delivered copies are never rechecked by intake;
+the one deliberate exception is a block's retroactive pass over existing conversations (#398,
+below), and only when the create asks for it.
 
 Precedence for one copy, strongest first: a block (drop) beats a mute wherever each matched; a
 virus `FAIL` then files spam with downloads refused, ahead of a mute; a mute then files archive
@@ -285,13 +286,56 @@ expired rule reactivates it with the new expiry (or none). A crash between writi
 committing the routing can repeat that one journal row on retry; delivery is unaffected. The
 owner manages rules at `GET|POST /api/instance/inbox/sender-blocks` (the list pages by 100 with a
 `before` cursor; create takes `{kind, value, action?, scope_kind?, scope_id?, source_message?,
-expires_at?}`, `action` defaulting to `block`) and `DELETE …/sender-blocks/:id` (instance session
+expires_at?, retroactive?}`, `action` defaulting to `block` and, for a block, `retroactive`
+`spam`, `trash` or `delete` running the pass below with its counts answered as
+`retroactive_result`, or `null` when no target was asked) and `DELETE …/sender-blocks/:id` (instance session
 only, like unrouted/waiting; no project mount, so another project neither sees nor removes them;
 deleting a mute row is unmuting), and in the app through **Block sender…** and **Mute sender**
 beside Report spam and **Settings > Inbox > Blocked senders**, which badges each row's action and
 counts dropped or muted hits by it. These instance routes stay outside the project OpenAPI
 document and MCP, exactly like the other instance inbox routes: they require the instance
 session, which API credentials never satisfy, so no agent tool can list or lift a rule.
+
+#### Retroactive application of a block (#398)
+
+A block (never a mute: a target with `action: "mute"` is 400) may carry `retroactive` — `spam`,
+`trash` or `delete` — and the create then also applies it to existing conversations. Absent or
+`none` is the pre-#398 behaviour: history stays untouched. The app's **Block sender…** dialog
+preselects Spam among Move to Spam / Move to Trash / Delete forever / Leave in place, and shows
+the answer's counts in a notice afterwards. No schema change: the pass reuses the tables above
+and each store's own move paths.
+
+A conversation matches when it is in `inbox` or `archive` and has an inbound, non-draft message
+whose stored header `From` matches the rule's address, or its exact domain — compared in the
+ASCII form rules are normalized to, the same match intake makes. Stored mail has no envelope
+MAIL FROM (the intake row is cleared when it finishes), so a sender matched at intake by
+envelope alone has no matchable history; that is a deliberate limit, stated here rather than
+guessed at. Scope is the rule's: instance is every mailbox (in shared mode, the owner's view),
+project is that project's visible copies only, mailbox is that one mailbox. A conversation
+outside the scope is never touched.
+
+The whole conversation moves, exactly as the existing thread patch moves it
+(`InboxStore.patch` in legacy mode, explicit-messages `ScopedInboxWrites.patch` in shared
+mode, each in batches of 200): a mixed conversation — the blocked sender answering somebody
+else, our own replies in it — moves entire, and in shared mode only the messages visible in
+the scope move, leaving messages already in spam or trash isolated where they are. Moving to
+spam removes the conversation's refs in the usual way, and
+one conversation still comes back alone with **Not spam** (or Move to inbox from trash), which
+re-registers its ids and returns it as today. `delete` first parks the conversation in trash
+through the same patch, then deletes it through the same delete path (files unlinked after
+the transaction commits, deletion digests recorded). A conversation with a draft in it, or
+with a message still being sent, is left where it is and counted `skipped` — the draft
+protection the purge has, kept — while for `spam` and `trash` a drafted conversation moves
+with its draft in it: the draft stays listed under Drafts, and sending it brings the
+conversation to the archive as today.
+
+The rule is stored first, so later mail is already refused while existing conversations move;
+a failure part-way leaves the batches already done moved, and posting the same rule again with
+the target (the #399 reactivation path) runs the pass over what remains — moved or deleted
+conversations are no longer candidates, so the pass is idempotent. The create answers
+`retroactive_result: {moved, deleted, skipped}` in conversations (`null` when no target was
+asked; `deleted` counts only the delete target, `moved` only spam/trash), which the app shows
+after blocking.
 
 ### As built (B192b)
 

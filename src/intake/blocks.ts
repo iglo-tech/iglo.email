@@ -1,18 +1,25 @@
-// Sender rules (#399 blocks, #402 mutes, docs/design/16-inbox.md section 4.4): instance-side rules
-// intake checks after parsing a message and before deliver() hands any copy to a mailbox, so a
-// blocked copy never reaches the filter engine (#401), a thread, a push or a file, and its S3
-// original is removed at once; a muted copy is delivered to archive with no push. This module owns
-// inbox_sender_blocks and its hits journal. A rule is a normalized address or an exact domain
-// (never a subdomain) at instance, project (slug) or mailbox (uuid) scope with action block or
-// mute. Matching tries the envelope MAIL FROM first, then the header From; a sweep row has no
-// envelope and matches on From only. A block beats a mute for the same copy. Existing threads are
-// never moved (#398).
+// Sender rules (#399 blocks, #402 mutes, retroaction #398, docs/design/16-inbox.md section 4.4):
+// instance-side rules intake checks after parsing a message and before deliver() hands any copy
+// to a mailbox, so a blocked copy never reaches the filter engine (#401), a thread, a push or a
+// file, and its S3 original is removed at once; a muted copy is delivered to archive with no
+// push. This module owns inbox_sender_blocks and its hits journal. A rule is a normalized address
+// or an exact domain (never a subdomain) at instance, project (slug) or mailbox (uuid) scope with
+// action block or mute. Matching tries the envelope MAIL FROM first, then the header From; a
+// sweep row has no envelope and matches on From only. A block beats a mute for the same copy. A
+// block may also carry a retroactive target (#398): the inbox stores then move or delete the
+// existing conversations it matches, through their own patch and delete paths.
 import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { normalize } from "@/inbox/mime";
 import { normalizeLocalDomain } from "@/projects/domains";
 import { HttpError } from "@/server/response";
-import type { SenderBlock, SenderBlockAction, SenderBlockInput } from "@/inbox/types";
+import { asciiAddress, asciiDomain } from "@/validation/settings";
+import type {
+  SenderBlock,
+  SenderBlockAction,
+  SenderBlockInput,
+  SenderBlockRetroactive,
+} from "@/inbox/types";
 
 export type BlockScope = SenderBlock["scope_kind"];
 type BlockKind = SenderBlock["kind"];
@@ -108,8 +115,29 @@ function instant(value: unknown, field: string): string {
   return value;
 }
 
+/**
+ * The SQL condition, over a stored From column, for a rule's value — the one sender match the
+ * retroactive pass (#398) shares with intake, in the ASCII form rules are normalized to. The
+ * column must be quoted by the caller; the condition itself takes only bound parameters.
+ */
+export function senderMatch(column: string, kind: BlockKind, value: string) {
+  if (kind === "domain") {
+    const domain = asciiDomain(value);
+    return {
+      condition: `instr(${column},'@')>0 AND substr(inbox_ascii_address(lower(${column})),-length(?)-1)='@'||?`,
+      params: [domain, domain],
+    };
+  }
+  return {
+    condition: `inbox_ascii_address(lower(${column}))=?`,
+    params: [asciiAddress(value)],
+  };
+}
+
 /** The create body read as a sender rule, normalized; scope and action default to instance/block. */
-export function blockInput(body: unknown): Required<Omit<SenderBlockInput, never>> {
+export function blockInput(body: unknown): Required<Omit<SenderBlockInput, "retroactive">> & {
+  retroactive: SenderBlockRetroactive | null;
+} {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     invalid("sender block");
   }
@@ -121,6 +149,7 @@ export function blockInput(body: unknown): Required<Omit<SenderBlockInput, never
     scope_id?: unknown;
     source_message?: unknown;
     expires_at?: unknown;
+    retroactive?: unknown;
   } = body;
   const kind = fields.kind === "domain" ? ("domain" as const) : ("address" as const);
   if (fields.kind !== "address" && fields.kind !== "domain") {
@@ -155,6 +184,19 @@ export function blockInput(body: unknown): Required<Omit<SenderBlockInput, never
     fields.expires_at === undefined || fields.expires_at === null
       ? null
       : instant(fields.expires_at, "expires_at");
+  // Retroaction (#398) is a block's pass over existing conversations; a mute archives future
+  // mail and leaves history alone, so pairing one with a target is refused rather than ignored.
+  const retroactive: SenderBlockRetroactive | null =
+    fields.retroactive === undefined || fields.retroactive === null || fields.retroactive === "none"
+      ? null
+      : fields.retroactive === "spam" ||
+          fields.retroactive === "trash" ||
+          fields.retroactive === "delete"
+        ? fields.retroactive
+        : invalid("retroactive");
+  if (retroactive && action !== "block") {
+    invalid("retroactive");
+  }
   return {
     kind,
     value,
@@ -163,6 +205,7 @@ export function blockInput(body: unknown): Required<Omit<SenderBlockInput, never
     scope_id: scopeId,
     source_message: source,
     expires_at: expires,
+    retroactive,
   };
 }
 

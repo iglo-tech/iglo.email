@@ -16,6 +16,7 @@ import { checkConnection, ListingSlot, storage } from "@/intake/s3";
 import { createRefusalLog, notification } from "@/intake/ses";
 import { intakeStore } from "@/intake/store";
 import { readBody } from "@/users/input";
+import type { SenderBlockRetroactiveResult } from "@/inbox/types";
 
 const blockId = (value: string) => {
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -136,7 +137,33 @@ export function createIntake(
     } catch {
       throw new HttpError(400, "Invalid sender block");
     }
-    return ok(store.blocks.create(blockInput(body)), 201);
+    const input = blockInput(body);
+    const block = store.blocks.create(input);
+    // Retroaction (#398) runs after the rule is stored, so later mail is already refused while
+    // existing conversations move in batches — each through its store's own patch/delete path,
+    // in the rule's scope. A failure part-way leaves the batches already done moved; posting
+    // the same rule again runs the pass over what is left. No target leaves history untouched.
+    let retroactive: SenderBlockRetroactiveResult | null = null;
+    if (input.retroactive) {
+      let moved = 0;
+      let deleted = 0;
+      let skipped = 0;
+      const add = (result: SenderBlockRetroactiveResult) => {
+        moved += result.moved;
+        deleted += result.deleted;
+        skipped += result.skipped;
+      };
+      if (options.mailboxStore === "instance") {
+        add(await options.routing.retroactiveBlock(input, input.retroactive));
+      } else {
+        for (const project of options.projects()) {
+          add(await project.retroactiveBlock(input, input.retroactive));
+        }
+      }
+      retroactive = { moved, deleted, skipped };
+      current();
+    }
+    return ok({ ...block, retroactive_result: retroactive }, 201);
   });
   router.route("DELETE", senderBlocks + "/:id", ({ request, params }) => {
     auth.authorize(request);

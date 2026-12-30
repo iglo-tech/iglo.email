@@ -31,6 +31,7 @@ import {
 } from "@/inbox/store";
 import { createInboxPurge } from "@/inbox/purge";
 import type { ParserSlot } from "@/inbox/deliver";
+import type { SenderBlock, SenderBlockRetroactive } from "@/inbox/types";
 import { createDelivery } from "@/inbox/deliver";
 import { filterModesOf } from "@/inbox/filter";
 import { answerInbox, createInboxApi } from "@/inbox/api";
@@ -79,6 +80,18 @@ async function createProjectInbox(
     mailboxFor: (address: string) => store.mailboxFor(address),
     hasDomain: (domain: string) => store.hasDomain(domain),
     deliver,
+    retroactiveBlock: (
+      rule: Pick<SenderBlock, "kind" | "value" | "scope_kind" | "scope_id">,
+      target: SenderBlockRetroactive,
+    ) =>
+      rule.scope_kind === "project" && rule.scope_id !== options.slug
+        ? Promise.resolve({ moved: 0, deleted: 0, skipped: 0 })
+        : store.retroactiveBlock(
+            rule.kind,
+            rule.value,
+            rule.scope_kind === "mailbox" ? rule.scope_id : undefined,
+            target,
+          ),
     unread: (limit: number) => store.unread(limit),
     sendsMail,
     handle: createInboxApi({ ...options, store, importer }),
@@ -96,7 +109,13 @@ async function createProjectInbox(
 export type ProjectInbox = Awaited<ReturnType<typeof createProjectInbox>>;
 export type RoutedInbox = Pick<
   ProjectInbox,
-  "mailboxFor" | "mailboxLookup" | "deliver" | "unread" | "copyState" | "routingHistory"
+  | "mailboxFor"
+  | "mailboxLookup"
+  | "deliver"
+  | "retroactiveBlock"
+  | "unread"
+  | "copyState"
+  | "routingHistory"
 > & {
   slug: string;
   name: string;
@@ -232,6 +251,24 @@ export async function createInstanceInbox(options: InstanceOptions) {
     routingHistory: (since, digests) => store.routingHistory(since, digests),
     copyState: store.copyState.bind(store),
     unread: (limit) => reads.unread(limit),
+    // A block's retroactive pass (#398) in the rule's scope: instance is the owner's view,
+    // project is that project's visible messages, mailbox is the owner's view of one mailbox.
+    // A project slug the registry does not know matches nothing, as it does not route yet.
+    async retroactiveBlock(rule, target) {
+      let scope: InboxScope = owner;
+      let mailbox: string | undefined;
+      if (rule.scope_kind === "project") {
+        const project = domainProjects(db).find((entry) => entry.slug === rule.scope_id);
+        if (!project) {
+          return { moved: 0, deleted: 0, skipped: 0 };
+        }
+        scope = { kind: "project", id: project.id };
+      } else if (rule.scope_kind === "mailbox") {
+        mailbox = rule.scope_id;
+      }
+      const writes = new ScopedInboxWrites(store, scope, assertWritable, () => !held());
+      return writes.retroactiveBlock(rule.kind, rule.value, mailbox, target);
+    },
     async deliver(raw, meta) {
       assertWritable();
       return receiveMail(raw, {

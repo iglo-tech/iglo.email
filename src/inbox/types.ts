@@ -435,7 +435,7 @@ export interface UnroutedRetry {
   readonly delivered: boolean;
 }
 
-// Instance only: GET, POST /api/instance/inbox/sender-blocks, DELETE …/sender-blocks/:id (#399, #402).
+// Instance only: GET, POST /api/instance/inbox/sender-blocks, DELETE …/sender-blocks/:id (#399, #402, retroaction #398).
 // A block drops matching inbound copies in intake, before delivery: the message never reaches a
 // mailbox, so nothing is shown, pushed or filtered. A mute (#402) instead delivers the copy to the
 // archive folder with no push, whatever the SES spam verdict said (a virus FAIL still files spam).
@@ -464,6 +464,28 @@ export interface SenderBlock {
   readonly hits: number;
 }
 
+/**
+ * Where a block's retroactive pass (#398) puts existing conversations from the sender: `spam`
+ * (the app's default when retroaction is chosen), `trash`, or `delete` (delete forever).
+ * Blocks only — a mute with a retroactive target is refused (400).
+ */
+export type SenderBlockRetroactive = "spam" | "trash" | "delete";
+
+/** What a retroactive pass did, in conversations. `skipped` counts matching conversations left
+ * in place (a draft protects one from `delete`; a conversation still being sent is left too). */
+export interface SenderBlockRetroactiveResult {
+  /** Conversations moved to spam or trash. Zero for `delete`, whose count is `deleted`. */
+  readonly moved: number;
+  /** Conversations deleted forever. Zero unless the target was `delete`. */
+  readonly deleted: number;
+  readonly skipped: number;
+}
+
+/** POST /api/instance/inbox/sender-blocks answers the rule plus what retroaction did, when asked. */
+export interface SenderBlockCreated extends SenderBlock {
+  readonly retroactive_result: SenderBlockRetroactiveResult | null;
+}
+
 export interface SenderBlockInput {
   readonly kind: SenderBlockKind;
   readonly value: string;
@@ -475,6 +497,12 @@ export interface SenderBlockInput {
   readonly scope_id?: string;
   readonly source_message?: string;
   readonly expires_at?: string | null;
+  /**
+   * Also apply this block to existing inbox/archive conversations from the sender (#398).
+   * Absent (or `none`, accepted by the API) leaves history untouched, as before #398.
+   * Re-posting an existing rule with a target runs the same pass again.
+   */
+  readonly retroactive?: SenderBlockRetroactive;
 }
 
 // Instance only: GET /api/instance/push/key, GET and POST /api/instance/push/subscriptions,

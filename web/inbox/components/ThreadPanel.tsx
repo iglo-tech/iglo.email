@@ -3,7 +3,8 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
-import { Button, cn, Dialog, Loader } from "@cloudflare/kumo";
+import { Button, cn, Dialog, Loader, useKumoToastManager } from "@cloudflare/kumo";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArchiveIcon,
   ArrowBendDoubleUpLeftIcon,
@@ -31,7 +32,13 @@ import { api, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { usePlace } from "@/web/inbox/lib/navigation";
-import { ownAddresses, useMailboxes, useThread } from "@/web/inbox/lib/queries";
+import {
+  invalidateProject,
+  keys,
+  ownAddresses,
+  useMailboxes,
+  useThread,
+} from "@/web/inbox/lib/queries";
 import { useCompose } from "@/web/inbox/state/compose";
 import { useThreadActions } from "@/web/inbox/state/thread-actions";
 import { useTriage } from "@/web/inbox/state/triage";
@@ -72,6 +79,13 @@ function Toolbar({
   const [blockScope, setBlockScope] = useState<"instance" | "project" | "mailbox">("instance");
   const [blockError, setBlockError] = useState("");
   const [blockBusy, setBlockBusy] = useState(false);
+  const toasts = useKumoToastManager();
+  const client = useQueryClient();
+  // Retroaction (#398) is offered only for a block, Spam preselected as the issue's default;
+  // a mute always leaves existing conversations alone.
+  const [blockRetroactive, setBlockRetroactive] = useState<"spam" | "trash" | "delete" | "none">(
+    "spam",
+  );
   const submitBlock = async () => {
     if (!sender) {
       return;
@@ -79,7 +93,7 @@ function Toolbar({
     setBlockBusy(true);
     setBlockError("");
     try {
-      await api.createSenderBlock({
+      const input = {
         kind: blockKind,
         action: ruleAction,
         value:
@@ -92,7 +106,28 @@ function Toolbar({
               ? row.mailbox_uuid
               : undefined,
         source_message: sourceUuid,
-      });
+      };
+      if (ruleAction === "block" && blockRetroactive !== "none") {
+        Object.assign(input, { retroactive: blockRetroactive });
+      }
+      const created = await api.createSenderBlock(input);
+      const result = created.retroactive_result;
+      if (result) {
+        const acted =
+          blockRetroactive === "delete"
+            ? `${plural(result.deleted, "conversation")} deleted forever`
+            : `${plural(result.moved, "conversation")} moved to ${blockRetroactive === "spam" ? "Spam" : "Trash"}`;
+        toasts.add({
+          title: "Sender blocked",
+          description: result.skipped
+            ? `${acted}. ${plural(result.skipped, "conversation")} left in place${blockRetroactive === "delete" ? " because it has a draft" : ""}.`
+            : acted,
+        });
+        void Promise.all([
+          invalidateProject(client, row.project),
+          client.invalidateQueries({ queryKey: keys.summary }),
+        ]);
+      }
       setBlocking(false);
     } catch (error) {
       setBlockError(errorText(error));
@@ -198,7 +233,15 @@ function Toolbar({
               <div>
                 {ruleAction === "mute"
                   ? `New mail from ${sender ?? ""} will be filed in the archive in this scope, with no push. This conversation stays put.`
-                  : `New mail from ${sender ?? ""} will be dropped before it reaches any mailbox in this scope. This conversation stays put.`}
+                  : `New mail from ${sender ?? ""} will be dropped before it reaches any mailbox in this scope. ${
+                      blockRetroactive === "spam"
+                        ? "Existing conversations from this sender in the inbox or archive will move to Spam in this scope; one can come back with Not spam."
+                        : blockRetroactive === "trash"
+                          ? "Existing conversations from this sender in the inbox or archive will move to Trash in this scope."
+                          : blockRetroactive === "delete"
+                            ? "Existing conversations from this sender in the inbox or archive will be deleted forever in this scope. One with a draft is left in place."
+                            : "Existing conversations stay where they are."
+                    }`}
               </div>
             }
           />
@@ -237,6 +280,26 @@ function Toolbar({
               <option value="mailbox">This mailbox only</option>
             </select>
           </label>
+          {ruleAction === "block" && (
+            <label className="mb-4 block text-sm">
+              Existing conversations
+              <select
+                className="mt-1 w-full rounded border border-kumo-line bg-kumo-base px-2 py-1 text-kumo-default"
+                value={blockRetroactive}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setBlockRetroactive(
+                    value === "trash" || value === "delete" || value === "none" ? value : "spam",
+                  );
+                }}
+              >
+                <option value="spam">Move to Spam</option>
+                <option value="trash">Move to Trash</option>
+                <option value="delete">Delete forever</option>
+                <option value="none">Leave in place</option>
+              </select>
+            </label>
+          )}
           {blockError && (
             <p role="alert" className="mb-4 text-sm text-kumo-danger">
               {blockError}

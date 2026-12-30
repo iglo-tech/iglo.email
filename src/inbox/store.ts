@@ -32,7 +32,11 @@ import type {
   Attachment,
   FilterHit,
   RefusedRecipient,
+  SenderBlockKind,
+  SenderBlockRetroactive,
+  SenderBlockRetroactiveResult,
 } from "@/inbox/types";
+import { senderMatch } from "@/intake/blocks";
 import { HttpError } from "@/server/response";
 
 interface Box {
@@ -122,6 +126,10 @@ function batch(ids: ReadonlyArray<string>) {
     throw new HttpError(400, "Expected 1 to 200 threads");
   }
   return new Set(ids);
+}
+/** A patch or delete refused because the conversation changed under it: count it skipped, not failed. */
+function threadRefused(error: unknown) {
+  return error instanceof HttpError && (error.status === 404 || error.status === 409);
 }
 function resolveMailbox(
   value: string,
@@ -1201,6 +1209,100 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     });
     await this.files.discard(files);
     return { changed };
+  }
+  /**
+   * A block's retroactive pass (#398) over this mailbox store, in patch-sized batches through
+   * the same patch and delete paths a user move takes: a matching conversation is one with an
+   * inbound, non-draft message from the rule's sender among its inbox/archive threads (stored
+   * mail carries no envelope MAIL FROM, so the header From is what can match). The whole
+   * conversation moves, as a patch moves it — replies of ours and other senders included — so
+   * one can still be brought back with "Not spam". A `delete` target first parks the
+   * conversation in trash, then deletes it; a conversation with a draft in it, or one still
+   * being sent, is left in place and counted skipped, as the purge leaves it (#398). Mailbox
+   * scope is the caller's to pass; an unknown mailbox uuid matches nothing.
+   */
+  async retroactiveBlock(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+    target: SenderBlockRetroactive,
+  ): Promise<SenderBlockRetroactiveResult> {
+    const match = senderMatch("m.from_address", kind, value);
+    const rows = this.all<{ id: bigint; uuid: string; has_draft: bigint }>(
+      `SELECT t.id,t.uuid,EXISTS(SELECT 1 FROM inbox_messages d WHERE d.thread_id=t.id AND d.status='draft') has_draft
+       FROM inbox_threads t
+       WHERE t.merged_into IS NULL AND t.folder IN ('inbox','archive')
+       AND (? IS NULL OR t.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?))
+       AND EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=t.id AND m.direction='inbound'
+         AND m.status!='draft' AND ${match.condition})
+       ORDER BY t.id`,
+      mailbox ?? null,
+      mailbox ?? "",
+      ...match.params,
+    );
+    let skipped = 0;
+    const uuids = rows.flatMap((row) => {
+      if (target === "delete" && (row.has_draft || this.busy("thread_id", row.id))) {
+        skipped++;
+        return [];
+      }
+      return [row.uuid];
+    });
+    const folder = target === "delete" ? "trash" : target;
+    const move = (batch: Array<string>) => {
+      try {
+        return { changed: this.patch({ uuids: batch, folder }).changed, parked: batch };
+      } catch (error) {
+        if (!threadRefused(error)) {
+          throw error;
+        }
+        let changed = 0;
+        const parked: Array<string> = [];
+        for (const uuid of batch) {
+          try {
+            changed += this.patch({ uuids: [uuid], folder }).changed;
+            parked.push(uuid);
+          } catch (error_) {
+            if (!threadRefused(error_)) {
+              throw error_;
+            }
+            skipped++;
+          }
+        }
+        return { changed, parked };
+      }
+    };
+    let moved = 0;
+    let deleted = 0;
+    for (let at = 0; at < uuids.length; at += 200) {
+      const batch = uuids.slice(at, at + 200);
+      const result = move(batch);
+      if (target !== "delete") {
+        moved += result.changed;
+        continue;
+      }
+      if (!result.parked.length) {
+        continue;
+      }
+      try {
+        deleted += (await this.deleteThreads(result.parked)).changed;
+      } catch (error) {
+        if (!threadRefused(error)) {
+          throw error;
+        }
+        for (const uuid of result.parked) {
+          try {
+            deleted += (await this.deleteThreads([uuid])).changed;
+          } catch (error_) {
+            if (!threadRefused(error_)) {
+              throw error_;
+            }
+            skipped++;
+          }
+        }
+      }
+    }
+    return { moved, deleted, skipped };
   }
   claimExpired(now: Date, limit: number) {
     return this.all<{ id: bigint }>(

@@ -8,7 +8,14 @@ import { selection } from "@/inbox/scoped-search";
 import type { ScopedQuery } from "@/inbox/scoped-search";
 import type { InboxStore } from "@/inbox/store";
 import { discarded, MONTH, normalizedSubject, ref, Threading } from "@/inbox/threading";
-import type { Folder, ThreadsPatch } from "@/inbox/types";
+import type {
+  Folder,
+  SenderBlockKind,
+  SenderBlockRetroactive,
+  SenderBlockRetroactiveResult,
+  ThreadsPatch,
+} from "@/inbox/types";
+import { senderMatch } from "@/intake/blocks";
 import { HttpError } from "@/server/response";
 import { refuseWhileHeld } from "@/settings/hold";
 
@@ -25,6 +32,11 @@ interface Target {
   folder: Folder;
   status: string;
   spam_trash: bigint;
+}
+
+/** A patch or delete refused because the conversation changed under it: count it skipped, not failed. */
+function threadRefused(error: unknown) {
+  return error instanceof HttpError && (error.status === 404 || error.status === 409);
 }
 
 export class ScopedInboxWrites {
@@ -168,6 +180,158 @@ export class ScopedInboxWrites {
       await this.store.files.discard(files);
     }
     return { changed: result.changed, revision: result.revision, version: result.version };
+  }
+
+  /**
+   * A block's retroactive pass (#398) over this scope, through this scope's own patch and
+   * delete paths: a matching conversation is one with a visible inbound, non-draft message
+   * from the rule's sender in inbox or archive (stored mail carries no envelope MAIL FROM, so
+   * the header From is what can match). The conversation's visible inbox/archive messages move
+   * together, as an explicit-messages patch from the app moves them — our replies and other
+   * senders' messages in it included — so one can still be brought back with "Not spam";
+   * messages already in spam or trash stay isolated where they are. A `delete` target first
+   * parks the messages in trash, then deletes them; a conversation with a draft anywhere in
+   * it, or one still being sent, is left in place and counted skipped, as the purge leaves it
+   * (#398). Mailbox scope is the caller's to pass; an unknown mailbox uuid matches nothing.
+   */
+  async retroactiveBlock(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+    target: SenderBlockRetroactive,
+  ): Promise<SenderBlockRetroactiveResult> {
+    this.check();
+    const { db } = this.store;
+    const run = () => {
+      const { sql, params } = visibleMessages(db, this.scope);
+      const match = senderMatch("m.from_address", kind, value);
+      const rows = db
+        .query<
+          { thread_id: bigint; thread_uuid: string; uuid: string; status: string },
+          Array<string | null>
+        >(`WITH visible AS NOT MATERIALIZED (${sql}),
+        matched AS (SELECT DISTINCT m.thread_id FROM visible m
+          WHERE m.direction='inbound' AND m.status!='draft' AND m.folder IN ('inbox','archive')
+          AND (? IS NULL OR m.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?))
+          AND ${match.condition})
+        SELECT m.thread_id,t.uuid thread_uuid,m.uuid,m.status
+        FROM visible m JOIN matched ct ON ct.thread_id=m.thread_id
+        JOIN inbox_threads t ON t.id=m.thread_id
+        WHERE t.merged_into IS NULL AND m.folder IN ('inbox','archive')
+        ORDER BY m.thread_id,m.id`)
+        .all(...params, mailbox ?? null, mailbox ?? "", ...match.params);
+      const ids = [...new Set(rows.map((row) => row.thread_id))];
+      const drafts = new Set(
+        db
+          .query<{ thread_id: bigint }, [string]>(
+            `SELECT DISTINCT thread_id FROM inbox_messages WHERE status='draft'
+             AND thread_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))`,
+          )
+          .all(JSON.stringify(ids.map(String)))
+          .map((row) => row.thread_id),
+      );
+      return { rows, drafts };
+    };
+    const { rows, drafts } = db.inTransaction ? run() : db.transaction(run)();
+    let skipped = 0;
+    const threads = new Map<
+      string,
+      { thread_id: bigint; messages: Array<string>; sending: boolean }
+    >();
+    for (const row of rows) {
+      const thread = threads.get(row.thread_uuid) ?? {
+        thread_id: row.thread_id,
+        messages: [],
+        sending: false,
+      };
+      thread.messages.push(row.uuid);
+      thread.sending ||= row.status === "sending";
+      threads.set(row.thread_uuid, thread);
+    }
+    const candidates = [...threads].flatMap(([uuid, thread]) => {
+      if (
+        target === "delete" &&
+        (drafts.has(thread.thread_id) ||
+          thread.sending ||
+          thread.messages.some((message) => this.store.isSending(message)))
+      ) {
+        skipped++;
+        return [];
+      }
+      return [{ uuid, messages: thread.messages }];
+    });
+    const folder = target === "delete" ? "trash" : target;
+    const move = (batch: Array<{ uuid: string; messages: Array<string> }>) => {
+      const guard = () => ({ revision: new ScopedInboxReads(db, this.scope).revision() });
+      try {
+        return {
+          changed: this.patch(
+            { uuids: batch.map((one) => one.uuid), folder },
+            guard(),
+            {},
+            batch.flatMap((one) => one.messages),
+          ).changed,
+          parked: batch,
+        };
+      } catch (error) {
+        if (!threadRefused(error)) {
+          throw error;
+        }
+        let changed = 0;
+        const parked: Array<{ uuid: string; messages: Array<string> }> = [];
+        for (const one of batch) {
+          try {
+            changed += this.patch({ uuids: [one.uuid], folder }, guard(), {}, one.messages).changed;
+            parked.push(one);
+          } catch (error_) {
+            if (!threadRefused(error_)) {
+              throw error_;
+            }
+            skipped++;
+          }
+        }
+        return { changed, parked };
+      }
+    };
+    let moved = 0;
+    let deleted = 0;
+    for (let at = 0; at < candidates.length; at += 200) {
+      const batch = candidates.slice(at, at + 200);
+      const result = move(batch);
+      if (target !== "delete") {
+        moved += result.changed;
+        continue;
+      }
+      if (!result.parked.length) {
+        continue;
+      }
+      const guard = () => ({ revision: new ScopedInboxReads(db, this.scope).revision() });
+      try {
+        deleted += (
+          await this.deleteThreads(
+            result.parked.map((one) => one.uuid),
+            guard(),
+            {},
+            result.parked.flatMap((one) => one.messages),
+          )
+        ).changed;
+      } catch (error) {
+        if (!threadRefused(error)) {
+          throw error;
+        }
+        for (const one of result.parked) {
+          try {
+            deleted += (await this.deleteThreads([one.uuid], guard(), {}, one.messages)).changed;
+          } catch (error_) {
+            if (!threadRefused(error_)) {
+              throw error_;
+            }
+            skipped++;
+          }
+        }
+      }
+    }
+    return { moved, deleted, skipped };
   }
 
   private busy(row: Target) {

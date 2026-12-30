@@ -88,6 +88,7 @@ async function resume(
       mailboxLookup: box.mailboxLookup.bind(box),
       routingHistory: box.routingHistory.bind(box),
       copyState: box.copyState.bind(box),
+      retroactiveBlock: async () => ({ moved: 0, deleted: 0, skipped: 0 }),
       unread: box.unread.bind(box),
       async deliver(bytes, meta) {
         change?.();
