@@ -53,7 +53,6 @@ async function readyGate(): Promise<string> {
       commit,
       tree,
       previous: "v0.0.1",
-      oneCore: [],
       started: new Date().toISOString(),
       steps: {},
     }),

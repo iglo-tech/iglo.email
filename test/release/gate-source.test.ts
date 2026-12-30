@@ -136,7 +136,6 @@ test("a gate edited while it runs writes no record, though every step passed", a
     version: "0.0.0",
     commit: "0",
     previous: "",
-    oneCore: [],
   }).at(-1)?.name;
   expect(last).toBeDefined();
   const result = await drive(last ?? "", "--dir", join(repo.root, "gate"));
