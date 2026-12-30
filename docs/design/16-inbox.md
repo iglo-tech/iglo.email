@@ -228,8 +228,11 @@ served as `filter_hits`) and changes neither the folder nor the push: the messag
 as it would with no engine. In enforce mode the first enforced hit in registry order decides:
 `spam` files the thread in spam isolated under its own `verdict:` identity, like a verdict
 rejection, and `archive-no-push` files it in the archive and holds its push. SES verdicts keep
-the first word — a verdict-spam message stays spam whatever the engine says, with any shadow hit
-kept as metadata. Every hit is recorded in registry order, shadow and enforce alike, so the
+the first word over the engine — a verdict-spam message stays spam whatever the engine says, with
+any shadow hit kept as metadata. A sender mute (#402, decided in intake before delivery) is the
+one exception above both: it files archive without push ahead of a verdict-spam or an enforced
+filter action, except when the virus verdict is FAIL, which still files spam. Every hit is
+recorded in registry order, shadow and enforce alike, so the
 stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input a retro-sweep of
 existing threads (#405) and shadow reports read back.
 
@@ -237,34 +240,48 @@ The registry is empty today: this change is the engine, the setting, the stored 
 delivery hook, with no rule that moves mail. Content rules land one by one in later changes,
 each starting in shadow; a list of shadow captures in Settings arrives with the first of them.
 
-#### Sender blocks (#399)
+#### Sender blocks (#399) and mutes (#402)
 
 `src/intake/blocks.ts` owns `inbox_sender_blocks` and `inbox_sender_block_hits` (instance
-migration 0013; the project schema is unchanged). A block is one normalized value — a full
+migrations 0013 and 0014; the project schema is unchanged). A rule is one normalized value — a full
 address, or a domain that matches that exact domain only, never a subdomain — at instance,
-project (slug) or mailbox (uuid) scope, with the uuid of the message it was created from, an
-optional expiry, and `created_at`. Intake checks blocks per mailbox copy after routing and
-parsing the sender, **before** `deliver()`: block-before-filter, so a dropped copy never reaches
-the rule engine above, a thread, a file or a push. Matching tries the signed notice's envelope
-MAIL FROM (`envelope_from`, #397) first, then the normalized header `From`; a sweep row has an
-empty envelope and matches on `From` only, so the same header under a different envelope is
-blocked only when one of the two actually equals the blocked value. Evaluation is per copy: a
-blocked copy is omitted and the copies to other mailboxes, projects or scopes are delivered
-normally; when every copy is blocked the intake row is discarded through the existing finished
-path, which deletes the S3 original at once whatever `inbox.s3_keep_days` says. Repairs and
-already delivered copies are never rechecked — blocking later mail says nothing about mail
-already stored (retroaction is #398). Each dropped copy writes one journal row (date, the rule's
-kind/value/scope snapshot, `ses_id`, and whether the envelope or the header matched); the
-journal is metadata only, kept 90 days and pruned in the intake `maintain` loop like done rows,
-and survives unblocking. Re-posting an expired block reactivates it with the new expiry (or
-none). A crash between writing a hit and committing the routing can repeat that one journal row
-on retry; delivery is unaffected. The owner manages blocks at `GET|POST /api/instance/inbox/sender-blocks` (the list pages by 100 with a `before` cursor)
-and `DELETE …/sender-blocks/:id` (instance session only, like unrouted/waiting; no project
-mount, so another project neither sees nor removes them), and in the app through **Block
-sender…** beside Report spam and **Settings > Inbox > Blocked senders**. These instance routes
-stay outside the project OpenAPI document and MCP, exactly like the other instance inbox
-routes: they require the instance session, which API credentials never satisfy, so no agent
-tool can list or lift a block.
+project (slug) or mailbox (uuid) scope, with an action, the uuid of the message it was created
+from, an optional expiry, and `created_at`. The action is `block` (#399, the default, and what
+every pre-0014 row holds) or `mute` (#402, instance migration 0014). A block and a mute for the
+same sender at the same scope are separate rows and coexist. Intake checks rules per mailbox copy
+after routing and parsing the sender, **before** `deliver()`: a dropped copy never reaches the
+rule engine above, a thread, a file or a push, and its S3 original is removed at once; a muted
+copy is delivered with the delivery marked muted, so its mailbox store files it in `archive`
+(searchable like any delivered mail) and holds its push, per copy. Matching tries the signed
+notice's envelope MAIL FROM (`envelope_from`, #397) first, then the normalized header `From`; a
+sweep row has an empty envelope and matches on `From` only, so the same header under a different
+envelope is matched only when one of the two actually equals the rule value. Evaluation is per
+copy: a blocked copy is omitted and a muted copy archived, while the copies to other mailboxes,
+projects or scopes are delivered normally; when every copy is blocked the intake row is discarded
+through the existing finished path, which deletes the S3 original at once whatever
+`inbox.s3_keep_days` says. Repairs and already delivered copies are never rechecked — ruling on
+later mail says nothing about mail already stored (retroaction is #398).
+
+Precedence for one copy, strongest first: a block (drop) beats a mute wherever each matched; a
+virus `FAIL` then files spam with downloads refused, ahead of a mute; a mute then files archive
+without push ahead of an SES spam verdict (including a DMARC quarantine/reject rejection) and
+ahead of an enforced filter action (#401), whose hits are still recorded on the message as
+metadata; everything else follows the verdicts and the filter engine as above. Each matched copy
+— dropped or muted — writes one journal row in the same `inbox_sender_block_hits` table (date, the
+rule's kind/value/action/scope snapshot, `ses_id`, and whether the envelope or the header
+matched); no second journal exists for mutes. The journal is metadata only, kept 90 days and
+pruned in the intake `maintain` loop like done rows, and survives removing the rule. Re-posting an
+expired rule reactivates it with the new expiry (or none). A crash between writing a hit and
+committing the routing can repeat that one journal row on retry; delivery is unaffected. The
+owner manages rules at `GET|POST /api/instance/inbox/sender-blocks` (the list pages by 100 with a
+`before` cursor; create takes `{kind, value, action?, scope_kind?, scope_id?, source_message?,
+expires_at?}`, `action` defaulting to `block`) and `DELETE …/sender-blocks/:id` (instance session
+only, like unrouted/waiting; no project mount, so another project neither sees nor removes them;
+deleting a mute row is unmuting), and in the app through **Block sender…** and **Mute sender**
+beside Report spam and **Settings > Inbox > Blocked senders**, which badges each row's action and
+counts dropped or muted hits by it. These instance routes stay outside the project OpenAPI
+document and MCP, exactly like the other instance inbox routes: they require the instance
+session, which API credentials never satisfy, so no agent tool can list or lift a rule.
 
 ### As built (B192b)
 
@@ -440,7 +457,7 @@ What the app relies on, beyond the table (the comments in `types.ts` are the ful
 - `PATCH` and `DELETE /threads` answer `{ changed }`; deleting again what is gone is `200` with `0`.
 - `POST …/unrouted/:id` answers `{ delivered }`, and `POST …/push/subscriptions` is an upsert by `endpoint`, with `old_endpoint` when the browser replaced it. With `refresh: true` it only updates a record the server still has, and answers `404` when it knows neither endpoint.
 
-Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `GET/DELETE /api/instance/inbox/waiting[/:id]` (list, dismiss), `GET/POST/DELETE /api/instance/inbox/sender-blocks[/:id]` (list with `before` cursor, create, unblock; section 4.4), `GET /api/instance/inbox/kept` with `/progress`, and `POST /api/instance/inbox/kept[/:id]/reingest` (originals kept in S3 and their repair, B192i), `POST /api/instance/inbox/check`, `/api/instance/push/*`.
+Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `GET/DELETE /api/instance/inbox/waiting[/:id]` (list, dismiss), `GET/POST/DELETE /api/instance/inbox/sender-blocks[/:id]` (list with `before` cursor, create a block or mute, remove a rule; section 4.4), `GET /api/instance/inbox/kept` with `/progress`, and `POST /api/instance/inbox/kept[/:id]/reingest` (originals kept in S3 and their repair, B192i), `POST /api/instance/inbox/check`, `/api/instance/push/*`.
 
 ### As built (B192c)
 

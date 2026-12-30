@@ -428,9 +428,11 @@ export function intakeLoops(
     const fullEnvelope = route.envelope;
     route.review = [...review];
     route.remaining = remaining;
-    // Sender blocks (#399) run here, after routing is known and before any mailbox copy: a
-    // blocked copy is dropped with a journal hit, the other copies go on, and repairs of
-    // already delivered mail are never blocked (retroaction is #398, not this).
+    // Sender rules (#399 blocks, #402 mutes) run here, after routing is known and before any
+    // mailbox copy: a blocked copy is dropped with a journal hit, a muted copy goes on to be
+    // delivered to archive with no push, the other copies go on normally, and repairs of
+    // already delivered mail are never rechecked (retroaction is #398, not this).
+    const muted = new Set<string>();
     if (!repair && groups.size && store.blocks.active()) {
       const from = (await readHeaders(raw).catch(() => null))?.from.address ?? "";
       check();
@@ -459,6 +461,12 @@ export function intakeLoops(
           continue;
         }
         store.blocks.recordHit(hit, row.ses_id);
+        if (hit.block.action === "mute") {
+          // Muted, not dropped: the copy is delivered below with `muted` set, which files it in
+          // archive without push (a virus verdict still files spam there, in the mailbox store).
+          muted.add(mailbox);
+          continue;
+        }
         groups.delete(mailbox);
         // The blocked addresses stay in `planned`: a surviving copy's beforeCommit still
         // verifies the whole signed envelope is unchanged.
@@ -590,6 +598,10 @@ export function intakeLoops(
               }
             },
           };
+          if (muted.has(mailbox)) {
+            meta.muted = true;
+            meta.folder = "archive";
+          }
           if (instance) {
             meta.evidence = {
               state: reason ? "unknown" : "complete",

@@ -1874,6 +1874,16 @@ Matching tries the signed notice's envelope sender first, then the `From` header
 the S3 sweep has no envelope and matches on `From` alone. A block with an expiry stops matching
 when it passes. There is no SES-side sender condition to set: this is decided here, in intake.
 
+A **muted** sender is the softer sibling, on the same list with a **Mute** badge: its mail is
+delivered as usual but filed in the archive with no push — searchable, threaded normally, and
+kept in S3 for the usual retention — even when SES calls it spam. The one verdict a mute does
+not beat is a virus `FAIL`: that still files spam with downloads refused. **Mute sender** sits
+next to **Block sender…** in a conversation (same address/domain and scope choices), and
+**Unmute** on the settings list removes a mute; later mail then reaches the inbox with its push
+again, while mail already archived stays there. When a block and a mute both match the same copy
+the block wins and the copy is dropped. The settings list counts each rule's hits by its action
+(dropped for blocks, muted for mutes), and the hits journal keeps the action that fired.
+
 ### 5. AWS: subscription and receipt rule
 
 1. **Subscribe iglo.email.** In SNS, create a subscription on the new topic: protocol **HTTPS**,

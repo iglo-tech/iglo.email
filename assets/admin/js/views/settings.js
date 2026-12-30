@@ -353,6 +353,10 @@ function component() {
     blockLabel(block) {
       return block.kind === 'domain' ? `@${block.value}` : block.value;
     },
+    blockActionLabel(block) {
+      const unit = block.action === 'mute' ? 'muted' : 'dropped';
+      return block.hits === 1 ? `1 ${unit}` : `${block.hits} ${unit}`;
+    },
     blockScopeLabel(block) {
       if (block.scope_kind === 'project') return `project ${block.scope_id}`;
       if (block.scope_kind === 'mailbox') return 'this mailbox';

@@ -10,6 +10,7 @@ import {
   ArrowBendUpLeftIcon,
   ArrowBendUpRightIcon,
   ArrowLeftIcon,
+  BellSlashIcon,
   EnvelopeSimpleIcon,
   ProhibitIcon,
   StarIcon,
@@ -66,6 +67,7 @@ function Toolbar({
   const triage = useTriage();
   const [isAsking, setAsking] = useState(false);
   const [isBlocking, setBlocking] = useState(false);
+  const [ruleAction, setRuleAction] = useState<"block" | "mute">("block");
   const [blockKind, setBlockKind] = useState<"address" | "domain">("address");
   const [blockScope, setBlockScope] = useState<"instance" | "project" | "mailbox">("instance");
   const [blockError, setBlockError] = useState("");
@@ -79,6 +81,7 @@ function Toolbar({
     try {
       await api.createSenderBlock({
         kind: blockKind,
+        action: ruleAction,
         value:
           blockKind === "domain" ? (sender.slice(sender.lastIndexOf("@") + 1) ?? sender) : sender,
         scope_kind: blockScope,
@@ -131,14 +134,26 @@ function Toolbar({
         />
       )}
       {sender && (
-        <IconButton
-          label="Block sender…"
-          icon={ProhibitIcon}
-          onClick={() => {
-            setBlockError("");
-            setBlocking(true);
-          }}
-        />
+        <>
+          <IconButton
+            label="Mute sender"
+            icon={BellSlashIcon}
+            onClick={() => {
+              setRuleAction("mute");
+              setBlockError("");
+              setBlocking(true);
+            }}
+          />
+          <IconButton
+            label="Block sender…"
+            icon={ProhibitIcon}
+            onClick={() => {
+              setRuleAction("block");
+              setBlockError("");
+              setBlocking(true);
+            }}
+          />
+        </>
       )}
       {isOut ? (
         <IconButton label="Delete forever" icon={TrashIcon} onClick={() => setAsking(true)} />
@@ -174,15 +189,21 @@ function Toolbar({
         }}
       >
         <Dialog size="sm" className="p-6">
-          <Dialog.Title className="mb-2 text-base font-semibold">Block sender?</Dialog.Title>
+          <Dialog.Title className="mb-2 text-base font-semibold">
+            {ruleAction === "mute" ? "Mute sender?" : "Block sender?"}
+          </Dialog.Title>
           <Dialog.Description
             className="mb-6 text-sm text-kumo-subtle"
             render={
-              <div>{`New mail from ${sender ?? ""} will be dropped before it reaches any mailbox in this scope. This conversation stays put.`}</div>
+              <div>
+                {ruleAction === "mute"
+                  ? `New mail from ${sender ?? ""} will be filed in the archive in this scope, with no push. This conversation stays put.`
+                  : `New mail from ${sender ?? ""} will be dropped before it reaches any mailbox in this scope. This conversation stays put.`}
+              </div>
             }
           />
           <label className="mb-3 block text-sm">
-            Block by
+            {ruleAction === "mute" ? "Mute by" : "Block by"}
             <select
               className="mt-1 w-full rounded border border-kumo-line bg-kumo-base px-2 py-1 text-kumo-default"
               value={blockKind}
@@ -225,8 +246,12 @@ function Toolbar({
             <Button variant="secondary" disabled={blockBusy} onClick={() => setBlocking(false)}>
               Cancel
             </Button>
-            <Button variant="destructive" loading={blockBusy} onClick={() => void submitBlock()}>
-              Block sender
+            <Button
+              variant={ruleAction === "mute" ? "primary" : "destructive"}
+              loading={blockBusy}
+              onClick={() => void submitBlock()}
+            >
+              {ruleAction === "mute" ? "Mute sender" : "Block sender"}
             </Button>
           </div>
         </Dialog>

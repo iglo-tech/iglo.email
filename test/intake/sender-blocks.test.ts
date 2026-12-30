@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { openDatabase } from "@/db/connection";
+import { writeTransaction } from "@/db/transaction";
+import { createPushStore } from "@/push/store";
 import { InboxStore } from "@/inbox/store";
 import type { SenderBlock } from "@/inbox/types";
 import { must } from "@/invariant";
@@ -23,8 +25,10 @@ import {
   team,
 } from "@/test/intake/fixture";
 import { request } from "@/test/projects/fixture";
+import { device } from "@/test/push/fixture";
 import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
 import { asBody, readJson } from "@/test/read-body";
+import { HttpError } from "@/server/response";
 import { TestClock } from "@/test/server/fixture";
 import { watchTest } from "@/test/watch-test";
 
@@ -58,6 +62,50 @@ function copies(slug: string) {
     );
   } finally {
     box.db.close();
+  }
+}
+
+function foldersOf(slug: string) {
+  const box = f.project(slug);
+  try {
+    return (["inbox", "spam", "archive"] as const).flatMap((view) =>
+      box.threads({ view }).threads.map((t) => t.folder),
+    );
+  } finally {
+    box.db.close();
+  }
+}
+
+function pushCount() {
+  const instance = f.instanceDb();
+  try {
+    return Number(instance.query<{ n: bigint }, []>("SELECT count(*) n FROM push_outbox").get()?.n);
+  } finally {
+    instance.close();
+  }
+}
+
+/** Queued pushes are only inserted for a registered device, so push proofs subscribe one first. */
+async function subscribePhone() {
+  const subscribed = await f.call(
+    "POST",
+    "/api/instance/push/subscriptions",
+    device("phone").subscription,
+  );
+  expect(subscribed.status).toBe(200);
+}
+
+/** Claims queued pushes under a lease (the recovery.test pattern), so the sender loop cannot drain them first. */
+function claimedPushes() {
+  const instance = f.instanceDb();
+  try {
+    const store = createPushStore(instance, f.clock);
+    const now = f.clock.now();
+    return writeTransaction(instance, () =>
+      store.claim(now, new Date(now.getTime() + minute), () => 99),
+    );
+  } finally {
+    instance.close();
   }
 }
 
@@ -98,14 +146,7 @@ test("an envelope block drops only the matching envelope, even with the same hea
   await f.wait(() => !f.s3.has("dropped"));
   expect(copies("main")).toHaveLength(0);
   // No copy means no push queued and no filter hit recorded for the dropped message.
-  const instance = f.instanceDb();
-  try {
-    expect(
-      Number(instance.query<{ n: bigint }, []>("SELECT count(*) n FROM push_outbox").get()?.n),
-    ).toBe(0);
-  } finally {
-    instance.close();
-  }
+  expect(pushCount()).toBe(0);
   const main = f.project("main");
   try {
     expect(
@@ -251,6 +292,119 @@ test("unblocking lets later mail through and an expired block no longer drops", 
   expect(copies("main")).toHaveLength(2);
 });
 
+// Mutes (#402): the same rule list and matching as blocks, but the copy is delivered to archive
+// with no push instead of being dropped.
+
+test("a mute archives without push and stays searchable; unmuting lets later mail reach the inbox", async () => {
+  await subscribePhone();
+  const mute = await create({ kind: "address", value: "sender@example.net", action: "mute" });
+  expect(mute).toMatchObject({ action: "mute", hits: 0 });
+  // The default action stays block, for rules created before mutes existed and for new ones.
+  expect((await blocks()).find((rule) => rule.id === mute.id)?.action).toBe("mute");
+  await f.set("enabled", true);
+  f.s3.put("muted1", raw("mutedword"));
+  expect(await f.notify("muted1", [team])).toBe(200);
+  await f.wait(() => copies("main").length === 1);
+  await f.wait(async () => (await hits()) === 1);
+  expect(foldersOf("main")).toEqual(["archive"]);
+  expect(claimedPushes()).toHaveLength(0);
+  // Delivered like ordinary mail: the kept original stays for the retention period.
+  expect(f.s3.has("muted1")).toBe(true);
+  const main = f.project("main");
+  try {
+    // Archive is inside search: a query with no view finds the muted thread.
+    expect(main.threads({ q: "mutedword" }).threads).toHaveLength(1);
+    expect(main.threads({ view: "archive" }).threads).toHaveLength(1);
+    expect(main.threads({ view: "inbox" }).threads).toHaveLength(0);
+  } finally {
+    main.db.close();
+  }
+
+  const removed = await f.call("DELETE", blocksPath + "/" + mute.id);
+  expect(removed.status).toBe(204);
+  expect(await blocks()).toEqual([]);
+
+  f.s3.put("unmuted1", raw("unmutedword"));
+  expect(await f.notify("unmuted1", [team])).toBe(200);
+  await f.wait(() => copies("main").length === 2);
+  const claims = claimedPushes();
+  expect(claims).toHaveLength(1);
+  expect(claims[0]!.payload).toContain("/_/inbox/main/t/");
+  // No retroaction: the muted copy stays in archive, the new one lands in inbox with its push.
+  expect(foldersOf("main")).toEqual(["inbox", "archive"]);
+});
+
+test("a mute beats an SES spam verdict but a virus FAIL still files spam with downloads refused", async () => {
+  await subscribePhone();
+  await create({ kind: "address", value: "sender@example.net", action: "mute" });
+  await f.set("enabled", true);
+
+  f.s3.put("spammed", raw("spammedmute"));
+  expect(await f.notify("spammed", [team], { spamVerdict: { status: "FAIL" } })).toBe(200);
+  await f.wait(() => copies("main").length === 1);
+  expect(foldersOf("main")).toEqual(["archive"]);
+  expect(pushCount()).toBe(0);
+
+  f.s3.put("infected", raw("infectedmute"));
+  expect(await f.notify("infected", [team], { virusVerdict: { status: "FAIL" } })).toBe(200);
+  await f.wait(() => copies("main").length === 2);
+  expect(foldersOf("main")).toEqual(["spam", "archive"]);
+  expect(claimedPushes()).toHaveLength(0);
+  const main = f.project("main");
+  try {
+    const spamThread = main.threads({ view: "spam" }).threads[0]!;
+    const message = main.thread(spamThread.uuid)!.messages[0]!;
+    expect(message).toMatchObject({ has_virus: true });
+    let status = 0;
+    try {
+      main.raw(message.uuid);
+    } catch (error) {
+      status = error instanceof HttpError ? error.status : 0;
+    }
+    expect(status).toBe(403);
+  } finally {
+    main.db.close();
+  }
+});
+
+test("a block wins over a mute for the same sender and scope", async () => {
+  const mute = await create({ kind: "address", value: "sender@example.net", action: "mute" });
+  const block = await create({ kind: "address", value: "sender@example.net" });
+  expect(block).toMatchObject({ action: "block" });
+  expect(block.id).not.toBe(mute.id);
+  expect(await blocks()).toHaveLength(2);
+  await f.set("enabled", true);
+  f.s3.put("conflict", raw("conflict"));
+  expect(await f.notify("conflict", [team])).toBe(200);
+  await f.wait(async () => (await hits()) === 1);
+  await f.wait(() => !f.s3.has("conflict"));
+  expect(copies("main")).toHaveLength(0);
+  expect(pushCount()).toBe(0);
+  const rules = await blocks();
+  expect(rules.find((rule) => rule.id === block.id)).toMatchObject({ action: "block", hits: 1 });
+  expect(rules.find((rule) => rule.id === mute.id)).toMatchObject({ action: "mute", hits: 0 });
+});
+
+test("a project mute archives only that project's copy; the other copy reaches inbox with push", async () => {
+  await subscribePhone();
+  await create({
+    kind: "address",
+    value: "sender@example.net",
+    action: "mute",
+    scope_kind: "project",
+    scope_id: "alpha",
+  });
+  await f.set("enabled", true);
+  f.s3.put("splitmute", raw("splitmute"));
+  expect(await f.notify("splitmute", [team, other])).toBe(200);
+  await f.wait(() => copies("main").length === 1 && copies("alpha").length === 1);
+  await f.wait(async () => (await hits()) === 1);
+  expect(claimedPushes().map((claim) => claim.project)).toEqual(["main"]);
+  expect(foldersOf("main")).toEqual(["inbox"]);
+  expect(foldersOf("alpha")).toEqual(["archive"]);
+  expect(f.s3.has("splitmute")).toBe(true);
+});
+
 test("the journal is pruned after 90 days", async () => {
   await create({ kind: "address", value: "sender@example.net" });
   await f.set("enabled", true);
@@ -272,6 +426,12 @@ test("blocks are the instance owner's alone: no project mount, no credential, on
 
   const invalid = await f.call("POST", blocksPath, { kind: "domain", value: "a@b.example" });
   expect(invalid.status).toBe(400);
+  const badAction = await f.call("POST", blocksPath, {
+    kind: "address",
+    value: "x@example.net",
+    action: "loud",
+  });
+  expect(badAction.status).toBe(400);
   const noScope = await f.call("POST", blocksPath, {
     kind: "address",
     value: "x@example.net",
@@ -443,6 +603,21 @@ async function sharedBlocksFixture() {
     pushCount: () => instanceCount("SELECT count(*) n FROM push_outbox"),
     filterHits: () => instanceCount("SELECT count(*) n FROM inbox_filter_hits"),
     blockHits: () => instanceCount("SELECT count(*) n FROM inbox_sender_block_hits"),
+    claimPushes: () => {
+      const handle = openDatabase(dataDir, INSTANCE_DATABASE);
+      try {
+        const store = createPushStore(handle, clock);
+        const now = clock.now();
+        return writeTransaction(handle, () =>
+          store.claim(now, new Date(now.getTime() + minute), () => 99),
+        );
+      } finally {
+        handle.close();
+      }
+    },
+    archiveThreads: () =>
+      instanceCount("SELECT count(*) n FROM inbox_threads WHERE folder='archive'"),
+    inboxThreads: () => instanceCount("SELECT count(*) n FROM inbox_threads WHERE folder='inbox'"),
     intakeState: (sesId: string) => {
       const handle = openDatabase(dataDir, INSTANCE_DATABASE);
       try {
@@ -528,6 +703,61 @@ test("shared inbox: instance, project and mailbox blocks drop per copy on SNS an
     expect(await f.unread("alpha")).toBe(1);
     expect(f.intakeState("s4")).toBe("done");
     expect((await f.sharedBlocks()).at(-1)).toMatchObject({ kind: "domain", hits: 1 });
+  } finally {
+    await f.close();
+  }
+});
+
+test("shared inbox: an instance mute archives both copies without push, a project mute only its own", async () => {
+  const f = await sharedBlocksFixture();
+  try {
+    const subscribed = await f.live.call(
+      "POST",
+      "/api/instance/push/subscriptions",
+      device("phone").subscription,
+    );
+    expect(subscribed.status).toBe(200);
+    // Instance scope: both copies are delivered to archive (two journal rows), nothing is unread
+    // or pushed, and the row closes.
+    const mute = await f.createBlock({
+      kind: "address",
+      value: "sender@example.net",
+      action: "mute",
+    });
+    expect(mute).toMatchObject({ action: "mute", hits: 0 });
+    f.s3.put("m1", sharedRaw("m1", alphaAddress));
+    expect(await f.notify("m1", both, "sender@example.net")).toBe(200);
+    await f.wait(() => f.blockHits() === 2);
+    await f.wait(() => f.intakeState("m1") === "done");
+    expect(await f.unread("alpha")).toBe(0);
+    expect(await f.unread("beta")).toBe(0);
+    expect(f.pushCount()).toBe(0);
+    expect(f.archiveThreads()).toBe(2);
+    expect(f.inboxThreads()).toBe(0);
+    expect((await f.sharedBlocks()).find((rule) => rule.id === mute.id)).toMatchObject({
+      action: "mute",
+      hits: 2,
+    });
+    expect((await f.live.call("DELETE", blocksPath + "/" + mute.id)).status).toBe(204);
+
+    // Project scope: only alpha's copy is muted; beta's arrives in inbox with its push.
+    await f.createBlock({
+      kind: "address",
+      value: "sender@example.net",
+      action: "mute",
+      scope_kind: "project",
+      scope_id: "alpha",
+    });
+    f.s3.put("m2", sharedRaw("m2", alphaAddress));
+    expect(await f.notify("m2", both, "sender@example.net")).toBe(200);
+    await f.wait(() => f.intakeState("m2") === "done");
+    await f.wait(() => f.blockHits() === 3);
+    expect(await f.unread("alpha")).toBe(0);
+    expect(await f.unread("beta")).toBe(1);
+    expect(f.pushCount()).toBe(1);
+    expect(f.claimPushes()).toHaveLength(1);
+    expect(f.archiveThreads()).toBe(3);
+    expect(f.inboxThreads()).toBe(1);
   } finally {
     await f.close();
   }

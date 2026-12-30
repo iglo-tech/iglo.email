@@ -1,19 +1,22 @@
-// Sender blocks (#399, docs/design/16-inbox.md section 4.4): instance-side rules intake checks
-// after parsing a message and before deliver() hands any copy to a mailbox, so a blocked copy
-// never reaches the filter engine (#401), a thread, a push or a file, and its S3 original is
-// removed at once. This module owns inbox_sender_blocks and its hits journal. A block is a
-// normalized address or an exact domain (never a subdomain) at instance, project (slug) or
-// mailbox (uuid) scope. Matching tries the envelope MAIL FROM first, then the header From;
-// a sweep row has no envelope and matches on From only. Existing threads are never moved (#398).
+// Sender rules (#399 blocks, #402 mutes, docs/design/16-inbox.md section 4.4): instance-side rules
+// intake checks after parsing a message and before deliver() hands any copy to a mailbox, so a
+// blocked copy never reaches the filter engine (#401), a thread, a push or a file, and its S3
+// original is removed at once; a muted copy is delivered to archive with no push. This module owns
+// inbox_sender_blocks and its hits journal. A rule is a normalized address or an exact domain
+// (never a subdomain) at instance, project (slug) or mailbox (uuid) scope with action block or
+// mute. Matching tries the envelope MAIL FROM first, then the header From; a sweep row has no
+// envelope and matches on From only. A block beats a mute for the same copy. Existing threads are
+// never moved (#398).
 import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { normalize } from "@/inbox/mime";
 import { normalizeLocalDomain } from "@/projects/domains";
 import { HttpError } from "@/server/response";
-import type { SenderBlock, SenderBlockInput } from "@/inbox/types";
+import type { SenderBlock, SenderBlockAction, SenderBlockInput } from "@/inbox/types";
 
 export type BlockScope = SenderBlock["scope_kind"];
 type BlockKind = SenderBlock["kind"];
+type BlockAction = SenderBlockAction;
 
 interface BlockRow {
   id: bigint;
@@ -21,6 +24,7 @@ interface BlockRow {
   scope_id: string;
   kind: BlockKind;
   value: string;
+  action: BlockAction;
   source_message: string;
   expires_at: string | null;
   created_at: string;
@@ -104,7 +108,7 @@ function instant(value: unknown, field: string): string {
   return value;
 }
 
-/** The create body read as a block, normalized; the scope defaults to the whole instance. */
+/** The create body read as a sender rule, normalized; scope and action default to instance/block. */
 export function blockInput(body: unknown): Required<Omit<SenderBlockInput, never>> {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     invalid("sender block");
@@ -112,6 +116,7 @@ export function blockInput(body: unknown): Required<Omit<SenderBlockInput, never
   const fields: {
     kind?: unknown;
     value?: unknown;
+    action?: unknown;
     scope_kind?: unknown;
     scope_id?: unknown;
     source_message?: unknown;
@@ -120,6 +125,10 @@ export function blockInput(body: unknown): Required<Omit<SenderBlockInput, never
   const kind = fields.kind === "domain" ? ("domain" as const) : ("address" as const);
   if (fields.kind !== "address" && fields.kind !== "domain") {
     invalid("kind");
+  }
+  const action = fields.action ?? "block";
+  if (action !== "block" && action !== "mute") {
+    invalid("action");
   }
   const value =
     kind === "domain" ? domainOf(fields.value, "value") : addressOf(fields.value, "value");
@@ -149,6 +158,7 @@ export function blockInput(body: unknown): Required<Omit<SenderBlockInput, never
   return {
     kind,
     value,
+    action,
     scope_kind: scope,
     scope_id: scopeId,
     source_message: source,
@@ -163,6 +173,7 @@ function shown(row: BlockRow): SenderBlock {
     scope_id: row.scope_id,
     kind: row.kind,
     value: row.value,
+    action: row.action,
     source_message: row.source_message,
     expires_at: row.expires_at,
     created_at: row.created_at,
@@ -170,18 +181,24 @@ function shown(row: BlockRow): SenderBlock {
   };
 }
 
-const columns = `b.id,b.scope_kind,b.scope_id,b.kind,b.value,b.source_message,b.expires_at,b.created_at,
+const columns = `b.id,b.scope_kind,b.scope_id,b.kind,b.value,b.action,b.source_message,b.expires_at,b.created_at,
   (SELECT count(*) FROM inbox_sender_block_hits h WHERE h.block_id=b.id) hits`;
 
 export function senderBlockStore(db: Database, clock: Clock) {
   const now = () => clock.now().toISOString();
-  const find = (scope: BlockScope, scopeId: string, kind: BlockKind, value: string) =>
+  const find = (
+    scope: BlockScope,
+    scopeId: string,
+    kind: BlockKind,
+    value: string,
+    action: BlockAction,
+  ) =>
     db
-      .query<BlockRow, [BlockScope, string, BlockKind, string]>(
+      .query<BlockRow, [BlockScope, string, BlockKind, string, BlockAction]>(
         `SELECT ${columns} FROM inbox_sender_blocks b
-         WHERE b.scope_kind=? AND b.scope_id=? AND b.kind=? AND b.value=?`,
+         WHERE b.scope_kind=? AND b.scope_id=? AND b.kind=? AND b.value=? AND b.action=?`,
       )
-      .get(scope, scopeId, kind, value);
+      .get(scope, scopeId, kind, value, action);
   return {
     list(before = 0): Array<SenderBlock> {
       return db
@@ -197,9 +214,9 @@ export function senderBlockStore(db: Database, clock: Clock) {
       // Re-posting a rule reactivates it: an expired block gets the new expiry (or none) and a
       // fresh created_at, so the answer never reports success for a sender still let through.
       db.run(
-        `INSERT INTO inbox_sender_blocks(scope_kind,scope_id,kind,value,source_message,expires_at,created_at)
-         VALUES(?,?,?,?,?,?,?)
-         ON CONFLICT(scope_kind,scope_id,kind,value) DO UPDATE SET
+        `INSERT INTO inbox_sender_blocks(scope_kind,scope_id,kind,value,action,source_message,expires_at,created_at)
+         VALUES(?,?,?,?,?,?,?,?)
+         ON CONFLICT(scope_kind,scope_id,kind,value,action) DO UPDATE SET
            expires_at=excluded.expires_at,
            source_message=CASE WHEN excluded.source_message<>'' THEN excluded.source_message
              ELSE inbox_sender_blocks.source_message END,
@@ -211,13 +228,14 @@ export function senderBlockStore(db: Database, clock: Clock) {
           input.scope_id,
           input.kind,
           input.value,
+          input.action,
           input.source_message,
           input.expires_at,
           at,
           at,
         ],
       );
-      const row = find(input.scope_kind, input.scope_id, input.kind, input.value);
+      const row = find(input.scope_kind, input.scope_id, input.kind, input.value, input.action);
       if (!row) {
         throw new Error("Sender block was not stored");
       }
@@ -226,15 +244,17 @@ export function senderBlockStore(db: Database, clock: Clock) {
     remove(id: number): boolean {
       return db.run("DELETE FROM inbox_sender_blocks WHERE id=?", [id]).changes > 0;
     },
-    /** Whether any unexpired block exists, so intake can skip parsing senders when none do. */
+    /** Whether any unexpired rule exists, so intake can skip parsing senders when none do. */
     active(): boolean {
       return !!db
         .query("SELECT 1 FROM inbox_sender_blocks WHERE expires_at IS NULL OR expires_at>? LIMIT 1")
         .get(now());
     },
     /**
-     * The first block a copy matches, envelope candidates before header ones, or null. The
-     * caller records the hit: only it knows the ses_id and that the copy really is dropped.
+     * The rule a copy matches, envelope candidates before header ones, or null. A block beats a
+     * mute wherever each matched, so the scan collects the first mute and only returns it when no
+     * candidate matches a block. The caller records the hit: only it knows the ses_id and that the
+     * copy really is dropped or muted.
      */
     match(candidates: Array<BlockCandidate>, target: BlockTarget): BlockMatch | null {
       const blocks = db
@@ -244,6 +264,7 @@ export function senderBlockStore(db: Database, clock: Clock) {
         )
         .all(now())
         .map(shown);
+      let muted: BlockMatch | null = null;
       for (const candidate of candidates) {
         const address = candidateAddress(candidate.address);
         if (!address) {
@@ -260,22 +281,32 @@ export function senderBlockStore(db: Database, clock: Clock) {
           }
           const matches =
             block.kind === "address" ? block.value === address : block.value === domain;
-          if (matches) {
-            return { block, matched_source: candidate.source, matched_address: address };
+          if (!matches) {
+            continue;
           }
+          const found: BlockMatch = {
+            block,
+            matched_source: candidate.source,
+            matched_address: address,
+          };
+          if (block.action === "block") {
+            return found;
+          }
+          muted ??= found;
         }
       }
-      return null;
+      return muted;
     },
     recordHit(match: BlockMatch, sesId: string) {
       const { block } = match;
       db.run(
-        `INSERT INTO inbox_sender_block_hits(block_id,kind,value,scope_kind,scope_id,ses_id,matched_source,matched_address,created_at)
-         VALUES(?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO inbox_sender_block_hits(block_id,kind,value,action,scope_kind,scope_id,ses_id,matched_source,matched_address,created_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?)`,
         [
           block.id,
           block.kind,
           block.value,
+          block.action,
           block.scope_kind,
           block.scope_id,
           sesId,

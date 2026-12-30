@@ -146,6 +146,30 @@ test("SES verdicts still decide first, and their spam keeps shadow hits as metad
   ]);
 });
 
+test("a muted sender (#402) files archive over verdict spam and an enforced rule, but a virus stays spam", async () => {
+  modes = { "test-prize": "enforce" };
+  const mutedSpam = await send("m1", "You won a Prize", {
+    muted: true,
+    verdicts: { spam: "FAIL" },
+  });
+  expect(mutedSpam.push).toBeNull();
+  expect(store.thread(mutedSpam.thread)?.folder).toBe("archive");
+  expect(store.unread(0).unread).toBe(0);
+  // The enforced hit is still recorded as metadata; the mute decided the folder.
+  expect(store.message(mutedSpam.message)?.filter_hits).toMatchObject([
+    { rule: "test-prize", mode: "enforce", action: "spam" },
+  ]);
+
+  const mutedClean = await send("m2", "Invoice", { muted: true });
+  expect(mutedClean.push).toBeNull();
+  expect(store.thread(mutedClean.thread)?.folder).toBe("archive");
+
+  const infected = await send("m3", "Invoice", { muted: true, verdicts: { virus: "FAIL" } });
+  expect(infected.push).toBeNull();
+  expect(store.thread(infected.thread)?.folder).toBe("spam");
+  expect(store.message(infected.message)).toMatchObject({ has_virus: true });
+});
+
 test("imports are not judged, and ordinary mail records nothing", async () => {
   modes = { "test-prize": "enforce" };
   const imported = await send("a", "You won a Prize", { imported: true });
@@ -276,7 +300,9 @@ test("outbound copies and repairs are not judged", async () => {
 test("modes come from the instance settings store, read at delivery", async () => {
   const settingsDir = mkdtempSync(join(dir, "settings-"));
   const settingsDb = openDatabase(settingsDir);
-  runMigrations(settingsDb, settingsDir, clock, instanceMigrations.slice(0, 3));
+  // A full instance schema: a settings save clears the push queue (push_outbox, migration 9),
+  // which a version-3 database does not have.
+  runMigrations(settingsDb, settingsDir, clock, instanceMigrations);
   const settings = createInstanceSettings(settingsDb, clock);
   try {
     const wired = createDelivery(store, undefined, undefined, {

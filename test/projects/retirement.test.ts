@@ -221,8 +221,8 @@ test("verification cannot change quarantined data before publication", () => {
   expect(() => retireStagedPrimary(f)).toThrow();
 });
 
-test("instance inventory accepts schemas 11, 12 and 13, filter hits and sender blocks included", () => {
-  for (const version of [11, 12, 13] as const) {
+test("instance inventory accepts schemas 11, 12, 13 and 14, filter hits and sender rules included", () => {
+  for (const version of [11, 12, 13, 14] as const) {
     const root = mkdtempSync(join(tmpdir(), "retire-inventory-"));
     try {
       const dir = join(root, "data");
@@ -250,6 +250,14 @@ test("instance inventory accepts schemas 11, 12 and 13, filter hits and sender b
              VALUES('instance','','address','blocked@away.test','2026-01-01');
              INSERT INTO inbox_sender_block_hits(block_id,kind,value,scope_kind,scope_id,ses_id,matched_source,matched_address,created_at)
              VALUES(1,'address','blocked@away.test','instance','','ses-1','from','blocked@away.test','2026-01-01');`,
+          );
+        }
+        if (version >= 14) {
+          // A mute row beside the block defaults to posting-day action block in the insert above;
+          // this named one proves the rebuilt table carries the action too.
+          db.run(
+            `INSERT INTO inbox_sender_blocks(scope_kind,scope_id,kind,value,action,created_at)
+             VALUES('instance','','address','muted@away.test','mute','2026-01-01');`,
           );
         }
       }

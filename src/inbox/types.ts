@@ -435,24 +435,29 @@ export interface UnroutedRetry {
   readonly delivered: boolean;
 }
 
-// Instance only: GET, POST /api/instance/inbox/sender-blocks, DELETE …/sender-blocks/:id (#399).
+// Instance only: GET, POST /api/instance/inbox/sender-blocks, DELETE …/sender-blocks/:id (#399, #402).
 // A block drops matching inbound copies in intake, before delivery: the message never reaches a
-// mailbox, so nothing is shown, pushed or filtered. `scope_id` is the project slug for a project
-// block, the mailbox uuid for a mailbox block and empty for an instance block. A `domain` block
-// matches that exact domain only, never a subdomain. `hits` counts journal entries still kept
-// (90 days); the journal itself is metadata only.
+// mailbox, so nothing is shown, pushed or filtered. A mute (#402) instead delivers the copy to the
+// archive folder with no push, whatever the SES spam verdict said (a virus FAIL still files spam).
+// `scope_id` is the project slug for a project rule, the mailbox uuid for a mailbox rule and empty
+// for an instance rule. A `domain` rule matches that exact domain only, never a subdomain. A block
+// and a mute for the same sender at the same scope coexist; the block wins. `hits` counts journal
+// entries still kept (90 days); the journal itself is metadata only.
 
 export type SenderBlockScope = "instance" | "project" | "mailbox";
 export type SenderBlockKind = "address" | "domain";
+/** `block` drops the copy in intake (#399); `mute` archives it without push (#402). Defaults to `block`. */
+export type SenderBlockAction = "block" | "mute";
 
 export interface SenderBlock {
   readonly id: number;
   readonly scope_kind: SenderBlockScope;
   readonly scope_id: string;
   readonly kind: SenderBlockKind;
-  /** Normalized: a lowercased address, or a lowercased domain for a domain block. */
+  /** Normalized: a lowercased address, or a lowercased domain for a domain rule. */
   readonly value: string;
-  /** UUID of the message the block was created from, when known. */
+  readonly action: SenderBlockAction;
+  /** UUID of the message the rule was created from, when known. */
   readonly source_message: string;
   readonly expires_at: string | null;
   readonly created_at: string;
@@ -462,6 +467,8 @@ export interface SenderBlock {
 export interface SenderBlockInput {
   readonly kind: SenderBlockKind;
   readonly value: string;
+  /** `block` (default) drops matching copies; `mute` archives them without push. */
+  readonly action?: SenderBlockAction;
   /** Defaults to `instance`. */
   readonly scope_kind?: SenderBlockScope;
   /** Project slug or mailbox uuid; required unless the scope is `instance`. */

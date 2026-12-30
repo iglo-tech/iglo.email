@@ -783,6 +783,7 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       duplicate,
       push:
         !meta.imported &&
+        !meta.muted &&
         !spam(meta.verdicts ?? {}) &&
         (!meta.filter || meta.filter.action === "pass") &&
         thread.folder === "inbox" &&
@@ -990,19 +991,24 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       ).toISOString();
       const outbound = meta.direction === "outbound";
       const auth = meta.verdicts ?? {};
-      // An enforced filter decision moves mail like a verdict: spam is isolated under its own
-      // identity, archive-no-push files it away. SES verdicts keep the first word, and a shadow
-      // decision (`pass` with hits) changes neither (#401).
+      // Precedence (#402 over #401): a virus FAIL files spam with downloads refused, whatever else
+      // matched. Next a muted sender (#402) files archive without push, ahead of an SES spam verdict
+      // and an enforced filter action. Then SES verdicts keep the first word over the filter engine,
+      // whose enforced spam is isolated under its own identity and archive-no-push files away; a
+      // shadow decision (`pass` with hits) changes neither (#401).
+      const muted = !!meta.muted && auth.virus !== "FAIL";
       const enforced =
         meta.filter?.action === "spam"
           ? "spam"
           : meta.filter?.action === "archive-no-push"
             ? "archive"
             : null;
-      const folder = spam(auth)
-        ? "spam"
-        : (enforced ?? meta.folder ?? (outbound ? "archive" : "inbox"));
-      const rejected = spam(auth) || meta.filter?.action === "spam";
+      const folder = muted
+        ? "archive"
+        : spam(auth)
+          ? "spam"
+          : (enforced ?? meta.folder ?? (outbound ? "archive" : "inbox"));
+      const rejected = !muted && (spam(auth) || meta.filter?.action === "spam");
       const sourceKey = rejected ? "verdict:" + hash : hash;
       const identityKey = rejected ? "verdict:" + identity : identity;
       const find = (key: string) =>

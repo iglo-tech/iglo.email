@@ -35,6 +35,12 @@ export interface DeliveryMeta {
   receivedAt?: Date;
   /** The antispam engine's decision for this delivery, judged in `createDelivery` (#401). */
   filter?: FilterDecision;
+  /**
+   * A sender rule matched this copy as mute (#402, decided in intake): delivery files it in archive
+   * with no push, ahead of a spam verdict or an enforced filter action — except a virus FAIL, which
+   * still files spam with downloads refused.
+   */
+  muted?: boolean;
 }
 /** Delivery's own switches into the filter engine: its rules and where their modes are read from. */
 export interface FilterSource {

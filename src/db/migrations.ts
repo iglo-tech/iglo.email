@@ -60,6 +60,7 @@ import waitForConnection from "@/migrations/0045_wait_for_connection.sql" with {
 import filterHits from "@/migrations/0046_filter_hits.sql" with { type: "text" };
 import instanceFilterHits from "@/migrations/instance/0012_filter_hits.sql" with { type: "text" };
 import senderBlocks from "@/migrations/instance/0013_sender_blocks.sql" with { type: "text" };
+import senderMutes from "@/migrations/instance/0014_sender_mutes.sql" with { type: "text" };
 import intake from "@/migrations/instance/0007_inbox.sql" with { type: "text" };
 import domains from "@/migrations/instance/0008_domain_mappings.sql" with { type: "text" };
 import instanceRegistry from "@/migrations/instance/0001_registry.sql" with { type: "text" };
@@ -139,6 +140,7 @@ export const instanceMigrations: ReadonlyArray<Migration> = [
   { version: 11, sql: intakeEnvelopeFrom },
   { version: 12, sql: instanceFilterHits },
   { version: 13, sql: senderBlocks },
+  { version: 14, sql: senderMutes },
 ];
 
 /** Where a pre-migration snapshot goes and what its file is called. */
