@@ -14,7 +14,7 @@ import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/thr
 import { contacts, listThreads, pageSize } from "@/inbox/search";
 import { draftEvidence, recordEvidence, replayEvidence } from "@/inbox/evidence";
 import { spam } from "@/inbox/deliver";
-import type { DeliveryMeta, Delivery } from "@/inbox/deliver";
+import type { DeliveryMeta, Delivery, Verdicts } from "@/inbox/deliver";
 import type {
   Address,
   Mailbox,
@@ -165,6 +165,19 @@ function from(row: MessageRow) {
 }
 function remote(html: string) {
   return /(?:src\s*=\s*["']?|url\(\s*["']?)(?:https?:)?\/\//i.test(html);
+}
+function verdictText(value: unknown) {
+  return typeof value === "string" ? value : undefined;
+}
+function rejectedByVerdicts(auth: ReturnType<typeof verdicts>) {
+  const stored: Verdicts = {};
+  for (const key of ["spam", "virus", "dmarc", "policy"] as const) {
+    const value = verdictText(auth[key]);
+    if (value !== undefined) {
+      stored[key] = value;
+    }
+  }
+  return spam(stored);
 }
 const fields = `id,uuid,mailbox_id,thread_id,direction,status,status_detail,refused_json,from_name,from_address,to_json,cc_json,bcc_json,reply_to_json,is_read,
 subject,snippet,message_at,delivered_to,auth_json,has_remote_images,rfc_message_id,sent_message_id,ses_id,in_reply_to,references_json,raw_file,
@@ -731,16 +744,30 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         meta.mailbox,
         key,
       );
-    // A copy an enforced filter rule sent to spam is keyed like a verdict rejection (#401).
-    const row =
-      ((spam(meta.verdicts ?? {}) || meta.filter?.action === "spam") && find("verdict:" + hash)) ||
-      find(hash);
+    const rejected = find("verdict:" + hash);
+    const row = find(hash);
+    if (spam(meta.verdicts ?? {}) || meta.filter?.action === "spam") {
+      const found = rejected ?? row;
+      if (found) {
+        return this.delivery(found, meta, true);
+      }
+    }
     if (row) {
       return this.delivery(row, meta, true);
     }
+    if (!rejected) {
+      return null;
+    }
     // A sweep lacks the signed policy that may have rejected these exact bytes.
-    const rejected = meta.swept && find("verdict:" + hash);
-    return rejected ? { ...this.delivery(rejected, meta, true), push: null } : null;
+    if (meta.swept) {
+      return { ...this.delivery(rejected, meta, true), push: null };
+    }
+    // A verdict-rejected copy keeps its own identity when the same bytes later arrive clean, but
+    // a copy an enforced filter rule sent to spam is that copy whatever the rule's mode now is:
+    // its stored verdicts are not a rejection, which is how the two are told apart (#401).
+    return rejectedByVerdicts(verdicts(rejected.auth_json))
+      ? null
+      : this.delivery(rejected, meta, true);
   }
   private remember(row: MessageRow, key: string) {
     this.db.run(

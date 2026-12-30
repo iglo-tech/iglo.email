@@ -175,6 +175,46 @@ test("a replayed enforce-spam delivery is a duplicate, not a replay-key clash", 
   ]);
 });
 
+test("a mode change does not resurrect filter-spam as a second copy", async () => {
+  modes = { "test-prize": "enforce" };
+  const first = await send("flip", "You won a Prize");
+  expect(store.thread(first.thread)?.folder).toBe("spam");
+
+  // Shadow (the default) and off judge the same bytes again — the spam copy stays the only copy:
+  // no new message, no new hit, and no push appears.
+  for (const next of [{}, { "test-prize": "off" }] as Array<Record<string, FilterMode>>) {
+    modes = next;
+    const again = await send("flip", "You won a Prize");
+    expect(again).toMatchObject({
+      message: first.message,
+      thread: first.thread,
+      duplicate: true,
+    });
+    expect(again.push).toBeNull();
+    expect(store.thread(first.thread)?.folder).toBe("spam");
+    expect(store.message(first.message)?.filter_hits).toHaveLength(1);
+    expect(store.message(first.message)?.filter_hits[0]?.mode).toBe("enforce");
+  }
+});
+
+test("an SES verdict copy and a later clean copy keep separate identities", async () => {
+  const spammed = await send("ses", "Invoice", { verdicts: { spam: "FAIL" } });
+  expect(store.thread(spammed.thread)?.folder).toBe("spam");
+
+  const good = await send("ses", "Invoice");
+  expect(good.duplicate).toBe(false);
+  expect(good.message).not.toBe(spammed.message);
+  expect(good.push).not.toBeNull();
+  expect(store.thread(good.thread)?.folder).toBe("inbox");
+  expect(store.thread(spammed.thread)?.folder).toBe("spam");
+
+  // And the other way round: a spam verdict on an already-good copy is a duplicate, with no push.
+  const goodFirst = await send("ses2", "Invoice");
+  const failing = await send("ses2", "Invoice", { verdicts: { spam: "FAIL" } });
+  expect(failing).toMatchObject({ message: goodFirst.message, duplicate: true });
+  expect(failing.push).toBeNull();
+});
+
 test("outbound copies and repairs are not judged", async () => {
   modes = { "test-prize": "enforce" };
   const outbound = await send("out", "You won a Prize", { direction: "outbound" });

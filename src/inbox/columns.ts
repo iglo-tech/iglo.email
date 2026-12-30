@@ -20,6 +20,7 @@ function object(value: unknown): value is {
   spf?: unknown;
   dkim?: unknown;
   dmarc?: unknown;
+  policy?: unknown;
 } {
   return !!value && typeof value === "object";
 }

@@ -18,6 +18,7 @@ import { generationSha256 } from "@/projects/generation";
 import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import { createRegistry } from "@/projects/registry";
 import { preflightPrimaryRetirement, retireStagedPrimary } from "@/projects/retirement";
+import { instanceInventory } from "@/projects/retirement-preflight";
 import { placeRestoreHold } from "@/settings/hold";
 import { createAdminAccountStore } from "@/users/account";
 
@@ -218,4 +219,38 @@ test("verification cannot change quarantined data before publication", () => {
     }),
   ).toThrow("verification failed");
   expect(() => retireStagedPrimary(f)).toThrow();
+});
+
+test("instance inventory accepts schemas 11 and 12, filter hits included", () => {
+  for (const version of [11, 12] as const) {
+    const root = mkdtempSync(join(tmpdir(), "retire-inventory-"));
+    try {
+      const dir = join(root, "data");
+      const clock = createRealClock();
+      const db = openDatabase(dir, INSTANCE_DATABASE);
+      runMigrations(db, dir, clock, instanceMigrations.slice(0, version));
+      const registry = createRegistry(db, clock);
+      registry.add({ slug: "main", name: "Main", primary: true, hostname: "main.test" });
+      createAdminAccountStore(db, clock).create("owner", "fixture");
+      registry.close();
+      if (version >= 12) {
+        db.run(
+          `INSERT INTO inbox_mailboxes(id,uuid,address,display_name,signature_html,is_default,created_at,updated_at)
+           VALUES(1,'box-uuid','team@main.test','Main','',1,'2026-01-01','2026-01-01');
+           INSERT INTO inbox_threads(id,uuid,mailbox_id,subject,normalized_subject,folder,last_message_at,created_at,updated_at)
+           VALUES(1,'thread-uuid',1,'Hi','hi','inbox','2026-01-01','2026-01-01','2026-01-01');
+           INSERT INTO inbox_messages(id,uuid,thread_id,mailbox_id,direction,status,is_read,from_address,from_name,to_json,cc_json,bcc_json,subject,snippet,text_body,html_body,dedupe_key,message_at,created_at,updated_at)
+           VALUES(1,'message-uuid',1,1,'inbound','received',0,'a@away.test','','[]','[]','[]','Hi','','','','dupe','2026-01-01','2026-01-01','2026-01-01');
+           INSERT INTO inbox_filter_hits(message_id,rule,mode,action,reason,created_at)
+           VALUES(1,'fixture-rule','shadow','spam','fixture','2026-01-01');`,
+        );
+      }
+      db.close(true);
+      const inventory = instanceInventory(join(dir, INSTANCE_DATABASE));
+      expect(inventory.version).toBe(version);
+      expect(inventory.sharedInbox).toBe(version >= 12);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 });

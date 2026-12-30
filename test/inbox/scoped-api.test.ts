@@ -13,7 +13,8 @@ import { scopedReadRoutes } from "@/inbox/scoped-api";
 import { scopedMailboxRoutes } from "@/inbox/scoped-mailboxes";
 import { ScopedInboxReads } from "@/inbox/scoped-reads";
 import { InboxStore } from "@/inbox/store";
-import type { Envelope, Message } from "@/inbox/types";
+import type { FilterRule } from "@/inbox/filter";
+import type { Envelope, Message, Thread } from "@/inbox/types";
 import { must } from "@/invariant";
 import { domainRevision, domainSnapshot, updateDomains } from "@/projects/domains";
 import { createRegistry } from "@/projects/registry";
@@ -419,5 +420,33 @@ test("an active handoff prevents identity changes even on another mailbox", asyn
   expect(changes).toBe(0);
   expect(await data(project, "/mailboxes")).toMatchObject([
     { aliases: [{ address: "team@alpha.test" }] },
+  ]);
+});
+
+test("a shadow filter hit is served on the message over HTTP", async () => {
+  const prize: FilterRule = {
+    id: "test-prize",
+    action: "spam",
+    match: ({ mail }) => (mail.subject.includes("Prize") ? "prize in subject" : null),
+  };
+  const raw = Buffer.from(
+    `From: Ana <ana@sender.test>\r\nTo: ${alpha}\r\nSubject: You won a Prize\r\nMessage-ID: <prize@example.org>\r\n\r\nHello`,
+  );
+  const at = clock.now().toISOString();
+  const delivery = await createDelivery(store, undefined, undefined, { rules: [prize] })(raw, {
+    mailbox,
+    evidence: {
+      state: "complete",
+      origin: "fixture",
+      reason: "synthetic",
+      source: "prize",
+      digest: Bun.SHA256.hash(raw, "hex"),
+      matches: [{ recipient: alpha }],
+    },
+  });
+  const thread = await data<Thread>(owner, "/threads/" + delivery.thread);
+  expect(thread.folder).toBe("inbox");
+  expect(thread.messages[0]?.filter_hits).toEqual([
+    { rule: "test-prize", mode: "shadow", action: "spam", reason: "prize in subject", at },
   ]);
 });
