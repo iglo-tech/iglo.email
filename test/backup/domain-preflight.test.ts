@@ -369,7 +369,7 @@ test("rejects live, partial, missing, WAL and incompatible inputs without change
   reject(out);
 });
 
-for (const version of [8, 9, 10, 11].filter((v) => v <= instanceMigrations.length)) {
+for (const version of [8, 9, 10, 11, 12].filter((v) => v <= instanceMigrations.length)) {
   test("legacy project mail remains visible on unmarked instance schema " + version, async () => {
     const { out } = await fixture(version);
     const report = run(out);

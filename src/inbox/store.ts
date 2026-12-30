@@ -731,7 +731,10 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         meta.mailbox,
         key,
       );
-    const row = (spam(meta.verdicts ?? {}) && find("verdict:" + hash)) || find(hash);
+    // A copy an enforced filter rule sent to spam is keyed like a verdict rejection (#401).
+    const row =
+      ((spam(meta.verdicts ?? {}) || meta.filter?.action === "spam") && find("verdict:" + hash)) ||
+      find(hash);
     if (row) {
       return this.delivery(row, meta, true);
     }
@@ -740,11 +743,10 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     return rejected ? { ...this.delivery(rejected, meta, true), push: null } : null;
   }
   private remember(row: MessageRow, key: string) {
-    this.db.run("INSERT INTO inbox_replays(mailbox_id,source_key,message_id) VALUES(?,?,?)", [
-      row.mailbox_id,
-      key,
-      row.id,
-    ]);
+    this.db.run(
+      "INSERT OR IGNORE INTO inbox_replays(mailbox_id,source_key,message_id) VALUES(?,?,?)",
+      [row.mailbox_id, key, row.id],
+    );
   }
   private delivery(row: MessageRow, meta: DeliveryMeta, duplicate: boolean): Delivery {
     const thread = this.threading.get(row.thread_id);

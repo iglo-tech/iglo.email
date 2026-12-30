@@ -7,13 +7,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "@/db/connection";
-import { runMigrations, productionMigrations } from "@/db/migrations";
+import { runMigrations, instanceMigrations, productionMigrations } from "@/db/migrations";
 import { createDelivery } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
-import { evaluateFilter, validateFilterRules } from "@/inbox/filter";
+import { evaluateFilter, filterModesOf, validateFilterRules } from "@/inbox/filter";
 import type { FilterMode, FilterRule } from "@/inbox/filter";
 import { parseMime } from "@/inbox/mime";
+import { ScopedInboxReads } from "@/inbox/scoped-reads";
 import { InboxStore } from "@/inbox/store";
+import { createInstanceSettings } from "@/settings/instance";
 import { TestClock } from "@/test/server/fixture";
 
 const address = "team@example.com";
@@ -148,11 +150,106 @@ test("imports are not judged, and ordinary mail records nothing", async () => {
   modes = { "test-prize": "enforce" };
   const imported = await send("a", "You won a Prize", { imported: true });
   expect(store.thread(imported.thread)?.folder).toBe("inbox");
-  expect(store.message(imported.message)?.filter_hits).toEqual([]);
+  expect(store.message(imported.message)).toMatchObject({ status: "received", filter_hits: [] });
 
   const ordinary = await send("b", "Invoice");
   expect(store.thread(ordinary.thread)?.folder).toBe("inbox");
   expect(store.message(ordinary.message)?.filter_hits).toEqual([]);
+});
+
+test("a replayed enforce-spam delivery is a duplicate, not a replay-key clash", async () => {
+  modes = { "test-prize": "enforce" };
+  const first = await send("dup", "You won a Prize");
+  const second = await send("dup", "You won a Prize");
+  expect(second).toMatchObject({ message: first.message, thread: first.thread, duplicate: true });
+  expect(second.push).toBeNull();
+  expect(store.thread(first.thread)?.folder).toBe("spam");
+  expect(store.message(first.message)?.filter_hits).toEqual([
+    {
+      rule: "test-prize",
+      mode: "enforce",
+      action: "spam",
+      reason: "prize in subject",
+      at: clock.now().toISOString(),
+    },
+  ]);
+});
+
+test("outbound copies and repairs are not judged", async () => {
+  modes = { "test-prize": "enforce" };
+  const outbound = await send("out", "You won a Prize", { direction: "outbound" });
+  expect(store.message(outbound.message)).toMatchObject({ status: "sent", filter_hits: [] });
+  expect(store.thread(outbound.thread)?.folder).toBe("archive");
+
+  // A repair re-ingests the same bytes; the folder and the recorded shadow hit stay as first seen.
+  modes = {};
+  const shadowed = await send("rep", "You won a Prize");
+  expect(store.message(shadowed.message)?.filter_hits).toMatchObject([{ mode: "shadow" }]);
+  modes = { "test-prize": "enforce" };
+  await deliver(raw("rep", "You won a Prize"), { mailbox, repair: shadowed.message });
+  expect(store.thread(shadowed.thread)?.folder).toBe("inbox");
+  expect(store.message(shadowed.message)?.filter_hits).toHaveLength(1);
+});
+
+test("modes come from the instance settings store, read at delivery", async () => {
+  const settingsDir = mkdtempSync(join(dir, "settings-"));
+  const settingsDb = openDatabase(settingsDir);
+  runMigrations(settingsDb, settingsDir, clock, instanceMigrations.slice(0, 3));
+  const settings = createInstanceSettings(settingsDb, clock);
+  try {
+    const wired = createDelivery(store, undefined, undefined, {
+      rules: [prize],
+      modes: () => filterModesOf(settings.read()["inbox.filter.rules"]),
+    });
+    const shadowed = await wired(raw("w1", "You won a Prize"), { mailbox });
+    expect(store.thread(shadowed.thread)?.folder).toBe("inbox");
+    expect(store.message(shadowed.message)?.filter_hits).toMatchObject([{ mode: "shadow" }]);
+
+    settings.update((current) => ({
+      ...current,
+      "inbox.filter.rules": { "test-prize": "enforce" },
+    }));
+    const enforced = await wired(raw("w2", "You won a Prize"), { mailbox });
+    expect(enforced.push).toBeNull();
+    expect(store.thread(enforced.thread)?.folder).toBe("spam");
+    expect(store.message(enforced.message)?.filter_hits).toMatchObject([{ mode: "enforce" }]);
+  } finally {
+    settings.close();
+    settingsDb.close();
+  }
+});
+
+test("scoped reads serve hits only inside the visible scope", async () => {
+  const sharedDir = mkdtempSync(join(dir, "shared-"));
+  const sharedDb = openDatabase(sharedDir);
+  runMigrations(sharedDb, sharedDir, clock, instanceMigrations);
+  const shared = new InboxStore(sharedDb, sharedDir, clock);
+  await shared.prepare();
+  try {
+    const sharedMailbox = shared.saveMailbox({ address }).uuid;
+    const sharedDeliver = createDelivery(shared, undefined, undefined, {
+      rules: [prize],
+      modes: () => ({}),
+    });
+    const delivery = await sharedDeliver(raw("scoped", "You won a Prize"), {
+      mailbox: sharedMailbox,
+    });
+    const owner = new ScopedInboxReads(sharedDb, { kind: "owner" });
+    expect(owner.message(delivery.message)?.filter_hits).toEqual([
+      {
+        rule: "test-prize",
+        mode: "shadow",
+        action: "spam",
+        reason: "prize in subject",
+        at: clock.now().toISOString(),
+      },
+    ]);
+    const foreign = new ScopedInboxReads(sharedDb, { kind: "project", id: "no-such-project" });
+    expect(foreign.message(delivery.message)).toBeNull();
+  } finally {
+    shared.stop();
+    sharedDb.close();
+  }
 });
 
 test("the first enforced hit decides, and every hit is kept in registry order", async () => {

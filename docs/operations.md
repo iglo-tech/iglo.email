@@ -1855,7 +1855,8 @@ Inbound mail is judged by a small rule engine plus the SES verdicts above. Each 
 per rule by the instance setting `inbox.filter.rules`, a JSON object from rule id to `off`,
 `shadow` or `enforce`, set with the instance-session request
 `PUT /api/instance/settings/inbox.filter.rules` (for example `{"some-rule": "enforce"}`); an
-unknown mode or rule id is refused. A rule the setting does not name runs in `shadow`: a hit is
+a malformed rule id or unknown mode is refused (a well-formed id may be written before its rule
+lands). A rule the setting does not name runs in `shadow`: a hit is
 recorded on the message (its `filter_hits` in the API) and the mail arrives exactly as it would
 without the engine — same folder, same push. Only `enforce` moves mail. Changing a mode takes
 effect on the next delivered message, with no restart. No content rules are registered yet, so

@@ -41,7 +41,7 @@ function hasInboxData(db: Database) {
 
 export function instanceInventory(path: string) {
   return inspect(path, (db, version) => {
-    if (![7, 8, 9, 10].includes(version)) {
+    if (![7, 8, 9, 10, 11, 12].includes(version)) {
       throw new Error("Unsupported instance schema");
     }
     if (
@@ -63,6 +63,9 @@ export function instanceInventory(path: string) {
       db.query(
         "SELECT 1 FROM dmarc_reports r JOIN dmarc_receipts c ON c.digest=r.receipt_digest LIMIT 1",
       ).get();
+    }
+    if (version >= 12) {
+      db.query("SELECT 1 FROM inbox_filter_hits LIMIT 1").get();
     }
     const admin = db.query("SELECT * FROM admin_account WHERE id=1 AND password<>''").get();
     if (!admin) {
@@ -158,6 +161,9 @@ export function projectBlockers(
       if (version >= 45) {
         db.query("SELECT 1 FROM send_waits LIMIT 1").get();
         db.query("SELECT 1 FROM campaign_wait_queue LIMIT 1").get();
+      }
+      if (version >= 46) {
+        db.query("SELECT 1 FROM inbox_filter_hits LIMIT 1").get();
       }
       if (slug === "main") {
         if (sendingHeld(db)) {
