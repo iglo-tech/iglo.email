@@ -47,6 +47,37 @@ function raw(id: string, from = "sender@example.net") {
   );
 }
 
+function mail(id: string, subject: string, extra = "") {
+  return (
+    `From: Sender <sender@example.net>\r\nTo: Team <team@example.com>\r\nSubject: ${subject}\r\n` +
+    `Message-ID: <${id}@example.net>\r\n${extra}\r\nBody`
+  );
+}
+
+function threadShape(slug: string) {
+  const box = f.project(slug);
+  try {
+    return (["inbox", "spam", "archive"] as const).flatMap((view) =>
+      box.threads({ view }).threads.map((t) => ({
+        folder: t.folder,
+        messages: box.thread(t.uuid)!.messages.length,
+        unread: t.unread_count,
+      })),
+    );
+  } finally {
+    box.db.close();
+  }
+}
+
+function unreadOf(slug: string) {
+  const box = f.project(slug);
+  try {
+    return box.unread(0).unread;
+  } finally {
+    box.db.close();
+  }
+}
+
 function sharedRaw(id: string, to: string) {
   return (
     `From: Sender <sender@example.net>\r\nTo: Team <${to}>\r\nSubject: Shared ${id}\r\n` +
@@ -307,6 +338,7 @@ test("a mute archives without push and stays searchable; unmuting lets later mai
   await f.wait(() => copies("main").length === 1);
   await f.wait(async () => (await hits()) === 1);
   expect(foldersOf("main")).toEqual(["archive"]);
+  await f.settled();
   expect(claimedPushes()).toHaveLength(0);
   // Delivered like ordinary mail: the kept original stays for the retention period.
   expect(f.s3.has("muted1")).toBe(true);
@@ -327,6 +359,7 @@ test("a mute archives without push and stays searchable; unmuting lets later mai
   f.s3.put("unmuted1", raw("unmutedword"));
   expect(await f.notify("unmuted1", [team])).toBe(200);
   await f.wait(() => copies("main").length === 2);
+  await f.settled();
   const claims = claimedPushes();
   expect(claims).toHaveLength(1);
   expect(claims[0]!.payload).toContain("/_/inbox/main/t/");
@@ -349,6 +382,7 @@ test("a mute beats an SES spam verdict but a virus FAIL still files spam with do
   expect(await f.notify("infected", [team], { virusVerdict: { status: "FAIL" } })).toBe(200);
   await f.wait(() => copies("main").length === 2);
   expect(foldersOf("main")).toEqual(["spam", "archive"]);
+  await f.settled();
   expect(claimedPushes()).toHaveLength(0);
   const main = f.project("main");
   try {
@@ -399,10 +433,95 @@ test("a project mute archives only that project's copy; the other copy reaches i
   expect(await f.notify("splitmute", [team, other])).toBe(200);
   await f.wait(() => copies("main").length === 1 && copies("alpha").length === 1);
   await f.wait(async () => (await hits()) === 1);
+  await f.settled();
   expect(claimedPushes().map((claim) => claim.project)).toEqual(["main"]);
   expect(foldersOf("main")).toEqual(["inbox"]);
   expect(foldersOf("alpha")).toEqual(["archive"]);
   expect(f.s3.has("splitmute")).toBe(true);
+});
+
+test("a muted reply by refs does not join the inbox conversation it answers", async () => {
+  await subscribePhone();
+  await f.set("enabled", true);
+  f.s3.put("orig", mail("orig", "Hello there"));
+  expect(await f.notify("orig", [team])).toBe(200);
+  await f.wait(() => copies("main").length === 1);
+  await f.settled();
+  expect(claimedPushes()).toHaveLength(1);
+  expect(unreadOf("main")).toBe(1);
+
+  await create({ kind: "address", value: "sender@example.net", action: "mute" });
+  f.s3.put(
+    "reply1",
+    mail(
+      "reply1",
+      "Re: Hello there",
+      "In-Reply-To: <orig@example.net>\r\nReferences: <orig@example.net>\r\n",
+    ),
+  );
+  expect(await f.notify("reply1", [team])).toBe(200);
+  await f.wait(() => copies("main").length === 2);
+  await f.settled();
+  expect(claimedPushes()).toHaveLength(0);
+  // The original conversation stays alone in the inbox; the muted reply is its own archive thread.
+  expect(threadShape("main")).toEqual([
+    { folder: "inbox", messages: 1, unread: 1 },
+    { folder: "archive", messages: 1, unread: 1 },
+  ]);
+  expect(unreadOf("main")).toBe(1);
+
+  // A second muted reply threads with the first in archive, not with the original.
+  f.s3.put(
+    "reply2",
+    mail(
+      "reply2",
+      "Re: Hello there",
+      "In-Reply-To: <reply1@example.net>\r\nReferences: <orig@example.net> <reply1@example.net>\r\n",
+    ),
+  );
+  expect(await f.notify("reply2", [team])).toBe(200);
+  await f.wait(() => copies("main").length === 3);
+  await f.settled();
+  expect(claimedPushes()).toHaveLength(0);
+  expect(threadShape("main")).toEqual([
+    { folder: "inbox", messages: 1, unread: 1 },
+    { folder: "archive", messages: 2, unread: 2 },
+  ]);
+  expect(unreadOf("main")).toBe(1);
+});
+
+test("a muted Re: without refs does not join the inbox conversation it answers by subject", async () => {
+  await subscribePhone();
+  await f.set("enabled", true);
+  f.s3.put("orig2", mail("orig2", "Weekly report"));
+  expect(await f.notify("orig2", [team])).toBe(200);
+  await f.wait(() => copies("main").length === 1);
+  await f.settled();
+  expect(claimedPushes()).toHaveLength(1);
+
+  await create({ kind: "address", value: "sender@example.net", action: "mute" });
+  f.s3.put("replyb1", mail("replyb1", "Re: Weekly report"));
+  expect(await f.notify("replyb1", [team])).toBe(200);
+  await f.wait(() => copies("main").length === 2);
+  await f.settled();
+  expect(claimedPushes()).toHaveLength(0);
+  expect(threadShape("main")).toEqual([
+    { folder: "inbox", messages: 1, unread: 1 },
+    { folder: "archive", messages: 1, unread: 1 },
+  ]);
+  expect(unreadOf("main")).toBe(1);
+
+  // The next muted Re: finds the archive thread by subject, still not the inbox original.
+  f.s3.put("replyb2", mail("replyb2", "Re: Weekly report"));
+  expect(await f.notify("replyb2", [team])).toBe(200);
+  await f.wait(() => copies("main").length === 3);
+  await f.settled();
+  expect(claimedPushes()).toHaveLength(0);
+  expect(threadShape("main")).toEqual([
+    { folder: "inbox", messages: 1, unread: 1 },
+    { folder: "archive", messages: 2, unread: 2 },
+  ]);
+  expect(unreadOf("main")).toBe(1);
 });
 
 test("the journal is pruned after 90 days", async () => {

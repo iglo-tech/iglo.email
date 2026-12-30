@@ -101,6 +101,50 @@ test("this executable's instance schema is version 14, which the cases below are
   expect(instanceMigrations.length).toBe(14);
 });
 
+test("instance migration 14 turns a v13 block and its hit into block rows, then a mute coexists", () => {
+  base = temporaryDirectory();
+  const data = join(base, "data");
+  const path = instanceAt(data, 13);
+  const before = openDatabase(data, "instance.db");
+  try {
+    before.run(
+      `INSERT INTO inbox_sender_blocks(scope_kind,scope_id,kind,value,created_at)
+       VALUES('instance','','address','blocked@away.test','2026-01-01');
+       INSERT INTO inbox_sender_block_hits(block_id,kind,value,scope_kind,scope_id,ses_id,matched_source,matched_address,created_at)
+       VALUES(1,'address','blocked@away.test','instance','','ses-1','from','blocked@away.test','2026-01-01');`,
+    );
+  } finally {
+    before.close();
+  }
+  // Opening the instance database migrates 13 -> 14 (the rebuild keeps ids and journal linkage).
+  openInstanceDatabase(data, createRealClock()).close();
+  const db = new Database(path, { readonly: true });
+  try {
+    expect(db.query("SELECT value,action FROM inbox_sender_blocks ORDER BY id").all()).toEqual([
+      { value: "blocked@away.test", action: "block" },
+    ]);
+    expect(
+      db.query("SELECT block_id,value,action FROM inbox_sender_block_hits ORDER BY id").all(),
+    ).toEqual([{ block_id: 1, value: "blocked@away.test", action: "block" }]);
+  } finally {
+    db.close(true);
+  }
+  const writable = openDatabase(data, "instance.db");
+  try {
+    // The rebuilt identity includes action: a mute for the same sender and scope now coexists.
+    writable.run(
+      `INSERT INTO inbox_sender_blocks(scope_kind,scope_id,kind,value,action,created_at)
+       VALUES('instance','','address','blocked@away.test','mute','2026-01-02')`,
+    );
+    expect(writable.query("SELECT action FROM inbox_sender_blocks ORDER BY id").all()).toEqual([
+      { action: "block" },
+      { action: "mute" },
+    ]);
+  } finally {
+    writable.close();
+  }
+});
+
 test("a pre-migration instance snapshot verifies as instance.db and migrates to the instance version", async () => {
   base = temporaryDirectory();
   const data = join(base, "data");

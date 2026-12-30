@@ -1875,8 +1875,10 @@ the S3 sweep has no envelope and matches on `From` alone. A block with an expiry
 when it passes. There is no SES-side sender condition to set: this is decided here, in intake.
 
 A **muted** sender is the softer sibling, on the same list with a **Mute** badge: its mail is
-delivered as usual but filed in the archive with no push — searchable, threaded normally, and
-kept in S3 for the usual retention — even when SES calls it spam. The one verdict a mute does
+delivered as usual but filed in the archive with no push — searchable, kept in S3 for the usual
+retention, and threaded among the muted replies themselves — even when SES calls it spam. A
+muted reply to a conversation that is still in the inbox does not join that conversation: the
+original stays in the inbox untouched and the reply starts the archive thread. The one verdict a mute does
 not beat is a virus `FAIL`: that still files spam with downloads refused. **Mute sender** sits
 next to **Block sender…** in a conversation (same address/domain and scope choices), and
 **Unmute** on the settings list removes a mute; later mail then reaches the inbox with its push

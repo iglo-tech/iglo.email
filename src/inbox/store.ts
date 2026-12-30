@@ -1044,6 +1044,8 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         now: now.toISOString(),
         folder,
         starred: !!meta.starred,
+        // A muted copy files in its own archive thread, never inside an inbox conversation (#402).
+        muted,
       });
       const original = must(files[0], "inbox source");
       const row = must(

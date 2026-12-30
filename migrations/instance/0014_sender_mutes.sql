@@ -2,10 +2,15 @@
 -- mute files matching copies in archive instead. The rule identity gains the action, so a block and
 -- a mute for the same sender at the same scope coexist and intake precedence decides between them.
 -- Both tables are rebuilt (SQLite cannot change a UNIQUE constraint, and the hits journal keeps the
--- action snapshot of the rule that fired). Explicit column lists keep the rebuild runnable when
--- upgrade tests rewind user_version and run it again (actions then read back as block, the safe
--- direction). The hits table is rebuilt referencing the new blocks table first, so dropping the old
--- parent cannot null out journal rows through ON DELETE SET NULL.
+-- action snapshot of the rule that fired). The copy lists name the pre-0014 columns and write the
+-- literal 'block', which is exact on the real 13 -> 14 path (no mute rows can exist yet; ids and
+-- journal linkage are preserved). It also keeps the rebuild runnable when upgrade tests rewind
+-- user_version and run it again — but on such an artificial rerun every rule is copied as block:
+-- a mute becomes a block (mail that would only have been muted is dropped) and, where a block and
+-- a mute coexist for one sender and scope, the mute row is dropped by the wider unique key. That
+-- loss is confined to the rewind path; no production upgrade runs this twice. The hits table is
+-- rebuilt referencing the new blocks table first, so dropping the old parent cannot null out
+-- journal rows through ON DELETE SET NULL.
 CREATE TABLE IF NOT EXISTS inbox_sender_blocks_new (
  id INTEGER PRIMARY KEY,
  scope_kind TEXT NOT NULL CHECK(scope_kind IN ('instance','project','mailbox')),
