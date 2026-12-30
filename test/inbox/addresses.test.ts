@@ -37,6 +37,7 @@ const message = (fields: Partial<Message>): Message => ({
   has_remote_images: false,
   sender_check: "verified",
   has_virus: false,
+  filter_hits: [],
   attachments: [],
   resend_draft_uuid: null,
   sent_revision: null,

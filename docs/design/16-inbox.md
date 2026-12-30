@@ -52,6 +52,7 @@ src/inbox/                    project side; owns the project tables
   mime.ts         postal-mime wrapper, address normalization, preview text, attachments
   threading.ts    references first, guarded subject fallback, thread merge
   deliver.ts      deliver(raw, meta): parse, thread and commit one inbound message, idempotent
+  filter.ts       the antispam rule engine: pure rules, per-rule modes, the recorded decision (#401)
   render.ts       the message document shown in the sandboxed frame
   send.ts         1:1 MIME assembly, send, settle
   api.ts          the inbox HTTP handlers, mounted twice (section 7)
@@ -98,6 +99,7 @@ Postal-mime can allocate gigabytes when escaping a mixed message before returnin
 - **`inbox_removed_attachments`**: `(message_id, uuid)` primary key, the ids that `DELETE` ended for a draft. Rows go with their message.
 - **`inbox_messages_fts`**: FTS5 (`unicode61 remove_diacritics 2`) over subject, people and text body. It indexes a text form of HTML-only messages. Kept in step with triggers.
 - **`inbox_replays`** maps each mailbox and source key to a message. The key is the SHA-256 digest of the original bytes with a separate prefix for verdict-rejected mail. Deleting the message deletes all its replay keys.
+- **`inbox_filter_hits`** (0046; instance 0011 in the shared database): one row per antispam rule that fired on a received message: `rule`, `mode` (`shadow` or `enforce`), `action` — what the rule would (or did) do: `spam` or `archive-no-push`, `reason` in the rule's words, and `created_at`. Rows go with their message. The API serves them as the message's `filter_hits`.
 - **`inbox_deleted`** records source digests and deletion time for received and imported messages permanently removed by the user or purged from trash or spam. It also stores the decoded identity digest with an `identity:` prefix when available for ordinary mail. The record lives with its mailbox and contains no mail content. It prevents a retained object from resurrecting deleted mail even if only the instance database is rolled back.
 - **`inbox_state`** holds the polling version, the draft revision counter and the permanent sending flag. `sends_mail` is set in the transaction that first moves a message to `sending`, before SMTP, and is never cleared, whatever happens to that message.
 - **`inbox_import_jobs`**: `uuid`, `mailbox_id`, `status` (`running`, `completed`, `failed`, `cancelled`), `host`, `username`, `folders_json`, counts, `error`, timestamps. Never a password or token. A job still `running` at start becomes `failed` ("interrupted; run it again").
@@ -135,7 +137,7 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 - **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`, `vapid_key` (the server key the subscription was made with), `expired` (notifications that expired unsent since the last delivery).
 - **`push_outbox`**: `id` (never reused), `subscription_id`, `project` (the slug whose mail it announces), `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
 
-0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints).
+0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0011 and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables.
 
 ### As built (B192a)
 
@@ -151,7 +153,7 @@ Backup copies the files referenced by each project snapshot. A purge that wins t
 
 ### 4.1 Settings and route
 
-- Instance settings: `inbox.enabled` (default `false`), `inbox.ses_topic_arns` (empty accepts nothing, D75), `inbox.s3_bucket`, `inbox.s3_prefix`, `inbox.s3_region`, `inbox.s3_access_key`, `inbox.s3_secret_key` (masked), `inbox.s3_keep_days` (nonnegative integer, default 0).
+- Instance settings: `inbox.enabled` (default `false`), `inbox.ses_topic_arns` (empty accepts nothing, D75), `inbox.s3_bucket`, `inbox.s3_prefix`, `inbox.s3_region`, `inbox.s3_access_key`, `inbox.s3_secret_key` (masked), `inbox.s3_keep_days` (nonnegative integer, default 0), `inbox.filter.rules` (a map from antispam rule id to `off`, `shadow` or `enforce`; default empty, and a rule it does not name runs in `shadow`, section 4.4).
 - `POST /webhooks/service/ses/inbound` on the instance host and unclaimed hosts, like `/webhooks/service/ses`. It uses the same signature, age (24 h) and topic checks and the same subscription confirmation (`src/bounces/ses.ts`).
 - The bucket in a notice must equal `inbox.s3_bucket` and the key must be under `inbox.s3_prefix`; anything else is refused. A notice never names what we read or delete elsewhere.
 - **S3 is the only payload path.** SES's inline SNS action is not supported: it bounces messages over 150 KB and leaves no copy to recover from.
@@ -207,6 +209,32 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 - **Virus** `FAIL`: spam as above, and its attachments cannot be downloaded (`403`); the raw source neither.
 - **Everything else** goes to the inbox. When SPF, DKIM and DMARC all fail to confirm the sender, the message shows "We couldn't verify that this came from <domain>".
 - "Not spam" and "Report spam" move the thread. They train nothing.
+
+#### Rule engine and shadow mode (#401)
+
+`src/inbox/filter.ts` is a small pure engine beside the verdicts above. A rule is a separately
+switched step: an id, the action it asks for (`spam` or `archive-no-push`), and a match over the
+parsed message and its SES verdicts that answers a reason or nothing. The engine answers one
+decision — `pass`, `spam` or `archive-no-push`, with the deciding rule and reason — plus every hit
+it recorded. `src/inbox/deliver.ts` consults it after parsing, for live inbound mail only:
+imports, repairs and outbound copies are not judged, and a message that failed to parse has too
+little to judge. DMARC report receipts return before it, as they produce no message at all.
+
+Each rule's mode comes from the instance setting `inbox.filter.rules`, read at delivery time, so
+switching a rule off or from shadow to enforce needs no restart and no rebuild. A rule the setting
+does not name runs in shadow. In shadow mode a hit is stored on the message (`inbox_filter_hits`,
+served as `filter_hits`) and changes neither the folder nor the push: the message arrives exactly
+as it would with no engine. In enforce mode the first enforced hit in registry order decides:
+`spam` files the thread in spam isolated under its own `verdict:` identity, like a verdict
+rejection, and `archive-no-push` files it in the archive and holds its push. SES verdicts keep
+the first word — a verdict-spam message stays spam whatever the engine says, with any shadow hit
+kept as metadata. Every hit is recorded in registry order, shadow and enforce alike, so the
+stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input a retro-sweep of
+existing threads (#405) and shadow reports read back.
+
+The registry is empty today: this change is the engine, the setting, the stored hits and the
+delivery hook, with no rule that moves mail. Content rules land one by one in later changes,
+each starting in shadow; a list of shadow captures in Settings arrives with the first of them.
 
 ### As built (B192b)
 

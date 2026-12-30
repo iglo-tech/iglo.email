@@ -32,6 +32,7 @@ import {
 import { createInboxPurge } from "@/inbox/purge";
 import type { ParserSlot } from "@/inbox/deliver";
 import { createDelivery } from "@/inbox/deliver";
+import { filterModesOf } from "@/inbox/filter";
 import { answerInbox, createInboxApi } from "@/inbox/api";
 import { createInstanceImport } from "@/inbox/instance-import";
 import { createInboxImport } from "@/inbox/import-routes";
@@ -57,7 +58,9 @@ async function createProjectInbox(
   );
   await store.prepare();
   const purge = createInboxPurge(store, app.logger);
-  const deliver = createDelivery(store, undefined, options.parser);
+  const deliver = createDelivery(store, undefined, options.parser, {
+    modes: () => filterModesOf(options.settings.read()["inbox.filter.rules"]),
+  });
   const importer = createInboxImport({ ...options, store, deliver });
   const sendsMail = () => store.sendsMail();
   return {
@@ -220,7 +223,9 @@ export async function createInstanceInbox(options: InstanceOptions) {
       throw new HttpError(503, "Inbox is held", {}, "held");
     }
   };
-  const receiveMail = createDelivery(store, undefined, budgets.inboxParser);
+  const receiveMail = createDelivery(store, undefined, budgets.inboxParser, {
+    modes: () => filterModesOf(settings.read()["inbox.filter.rules"]),
+  });
   const routing: InboxRouting = {
     mailboxLookup: () => store.mailboxLookup(),
     mailboxFor: (address) => store.mailboxFor(address),

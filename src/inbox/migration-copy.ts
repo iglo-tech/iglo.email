@@ -46,6 +46,7 @@ const tables = [
   "import_jobs",
   "imap_folders",
   "imap_retry",
+  "filter_hits",
 ] as const;
 type Table = (typeof tables)[number];
 type Pass = Table | "merges" | "links" | "evidence" | "summaries";

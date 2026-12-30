@@ -30,6 +30,7 @@ import type {
   DraftSend,
   DraftFields,
   Attachment,
+  FilterHit,
   RefusedRecipient,
 } from "@/inbox/types";
 import { HttpError } from "@/server/response";
@@ -483,6 +484,18 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
   private parts(id: bigint) {
     return this.all<FileRow>("SELECT * FROM inbox_attachments WHERE message_id=? ORDER BY id", id);
   }
+  private hits(id: bigint): Array<FilterHit> {
+    return this.all<{
+      rule: string;
+      mode: FilterHit["mode"];
+      action: FilterHit["action"];
+      reason: string;
+      created_at: string;
+    }>(
+      "SELECT rule,mode,action,reason,created_at FROM inbox_filter_hits WHERE message_id=? ORDER BY id",
+      id,
+    ).map(({ created_at, ...hit }) => ({ ...hit, at: created_at }));
+  }
   private describe(row: MessageRow): Message {
     const auth = verdicts(row.auth_json);
     const checks = [auth.spf, auth.dkim, auth.dmarc];
@@ -514,6 +527,7 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
           ? "unverified"
           : "unchecked",
       has_virus: auth.virus === "FAIL",
+      filter_hits: this.hits(row.id),
       attachments: this.parts(row.id)
         .filter((a) => a.disposition !== "embedded")
         .map(attachment),
@@ -741,6 +755,7 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       push:
         !meta.imported &&
         !spam(meta.verdicts ?? {}) &&
+        (!meta.filter || meta.filter.action === "pass") &&
         thread.folder === "inbox" &&
         row.direction === "inbound"
           ? { from: from(row), subject: row.subject, snippet: row.snippet }
@@ -946,8 +961,19 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       ).toISOString();
       const outbound = meta.direction === "outbound";
       const auth = meta.verdicts ?? {};
-      const folder = spam(auth) ? "spam" : (meta.folder ?? (outbound ? "archive" : "inbox"));
-      const rejected = spam(auth);
+      // An enforced filter decision moves mail like a verdict: spam is isolated under its own
+      // identity, archive-no-push files it away. SES verdicts keep the first word, and a shadow
+      // decision (`pass` with hits) changes neither (#401).
+      const enforced =
+        meta.filter?.action === "spam"
+          ? "spam"
+          : meta.filter?.action === "archive-no-push"
+            ? "archive"
+            : null;
+      const folder = spam(auth)
+        ? "spam"
+        : (enforced ?? meta.folder ?? (outbound ? "archive" : "inbox"));
+      const rejected = spam(auth) || meta.filter?.action === "spam";
       const sourceKey = rejected ? "verdict:" + hash : hash;
       const identityKey = rejected ? "verdict:" + identity : identity;
       const find = (key: string) =>
@@ -1034,6 +1060,12 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         this.db.run(
           "UPDATE inbox_message_state SET folder=?,trashed_at=?,spam_trash=0,is_starred=? WHERE message_id=?",
           [folder, discarded(folder) ? now.toISOString() : null, !!meta.starred, row.id],
+        );
+      }
+      for (const hit of meta.filter?.hits ?? []) {
+        this.db.run(
+          "INSERT INTO inbox_filter_hits(message_id,rule,mode,action,reason,created_at) VALUES(?,?,?,?,?,?)",
+          [row.id, hit.rule, hit.mode, hit.action, hit.reason, hit.at],
         );
       }
       this.addParts(row.id, mail, files, auth.virus);

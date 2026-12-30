@@ -1332,6 +1332,7 @@ export const schemas = {
     has_remote_images: boolean,
     sender_check: choice("verified", "unverified", "unchecked"),
     has_virus: boolean,
+    filter_hits: array(ref("InboxFilterHit")),
     attachments: array(ref("InboxAttachment")),
     resend_draft_uuid: nullable(uuid),
     sent_revision: {
@@ -1341,6 +1342,13 @@ export const schemas = {
     },
   }),
   InboxAttachment: object({ uuid, filename: string, content_type: string, size: integer }),
+  InboxFilterHit: object({
+    rule: string,
+    mode: choice("shadow", "enforce"),
+    action: choice("spam", "archive-no-push"),
+    reason: string,
+    at: time,
+  }),
   InboxDraftInput: input(
     {
       ...draftFields,

@@ -6,6 +6,8 @@ import { MAX_RAW } from "@/inbox/mime";
 import type { ChildCommand } from "@/inbox/child";
 import { parseImportedMessage, parseIncoming, parseInChild } from "@/inbox/parser";
 import { hasReceipt, replayReceipt, saveReports } from "@/deliverability/reports";
+import { evaluateFilter, filterRules } from "@/inbox/filter";
+import type { FilterDecision, FilterMode, FilterRule } from "@/inbox/filter";
 
 export interface Verdicts {
   spam?: string;
@@ -31,6 +33,13 @@ export interface DeliveryMeta {
   starred?: boolean;
   direction?: "outbound" | "inbound";
   receivedAt?: Date;
+  /** The antispam engine's decision for this delivery, judged in `createDelivery` (#401). */
+  filter?: FilterDecision;
+}
+/** Delivery's own switches into the filter engine: its rules and where their modes are read from. */
+export interface FilterSource {
+  readonly rules?: ReadonlyArray<FilterRule>;
+  readonly modes?: () => Readonly<Record<string, FilterMode>>;
 }
 export interface Delivery {
   message: string;
@@ -71,7 +80,12 @@ export class ParserSlot {
   }
 }
 
-export function createDelivery(store: InboxStore, command?: ChildCommand, slot = new ParserSlot()) {
+export function createDelivery(
+  store: InboxStore,
+  command?: ChildCommand,
+  slot = new ParserSlot(),
+  filter?: FilterSource,
+) {
   const deliver = async (raw: Uint8Array | Blob, meta: DeliveryMeta): Promise<Delivery> => {
     store.checkActive();
     if ("arrayBuffer" in raw && raw.size > MAX_RAW) {
@@ -117,6 +131,19 @@ export function createDelivery(store: InboxStore, command?: ChildCommand, slot =
         meta.beforeCommit,
       );
       return { message: "dmarc:" + digest, thread: "", duplicate: !saved, push: null };
+    }
+    // The antispam engine runs on live inbound mail only: imports and repairs keep the folder they
+    // were given, and a message that failed to parse has too little to judge (#401).
+    if (!meta.imported && !meta.repair && meta.direction !== "outbound" && !mail.failed) {
+      const decision = evaluateFilter(
+        filter?.rules ?? filterRules,
+        filter?.modes ?? (() => ({})),
+        { mail, verdicts: meta.verdicts ?? {} },
+        store.clock.now().toISOString(),
+      );
+      if (decision.hits.length) {
+        meta = { ...meta, filter: decision };
+      }
     }
     const identity = mail.identity ?? hash;
     const files: Array<StoredFile> = [];

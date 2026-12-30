@@ -1849,6 +1849,18 @@ effect again after unmapping, so remove unused entries before changing
 assignments. The setting does not grant access to mail, create a mailbox or
 enable sending through the legacy Inbox.
 
+#### Antispam rule modes
+
+Inbound mail is judged by a small rule engine plus the SES verdicts above. Each rule is switched
+per rule by the instance setting `inbox.filter.rules`, a JSON object from rule id to `off`,
+`shadow` or `enforce`, set with the instance-session request
+`PUT /api/instance/settings/inbox.filter.rules` (for example `{"some-rule": "enforce"}`); an
+unknown mode or rule id is refused. A rule the setting does not name runs in `shadow`: a hit is
+recorded on the message (its `filter_hits` in the API) and the mail arrives exactly as it would
+without the engine — same folder, same push. Only `enforce` moves mail. Changing a mode takes
+effect on the next delivered message, with no restart. No content rules are registered yet, so
+the setting currently changes nothing; each rule that lands starts in shadow.
+
 ### 5. AWS: subscription and receipt rule
 
 1. **Subscribe iglo.email.** In SNS, create a subscription on the new topic: protocol **HTTPS**,

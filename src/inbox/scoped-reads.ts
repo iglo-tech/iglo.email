@@ -1,5 +1,5 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
-import { addresses, refused, verdicts } from "@/inbox/columns";
+import { addresses, filterHits, refused, verdicts } from "@/inbox/columns";
 import { evidenceRevision } from "@/inbox/evidence";
 import { visibleMessages } from "@/inbox/scope";
 import type { InboxScope } from "@/inbox/scope";
@@ -34,6 +34,7 @@ interface Detail extends Attribution {
   message_at: string;
   has_remote_images: bigint;
   auth_json: string;
+  filter_hits: string;
   resend_draft_uuid: string | null;
   source_uuid: string | null;
   source_kind: string | null;
@@ -98,6 +99,7 @@ function describe(m: Detail) {
         ? "unverified"
         : "unchecked",
     has_virus: auth.virus === "FAIL",
+    filter_hits: filterHits(m.filter_hits),
     attachments: parts(m.parts),
     resend_draft_uuid: m.resend_draft_uuid,
     sent_revision: m.direction === "outbound" && m.status !== "draft" ? Number(m.revision) : null,
@@ -124,7 +126,9 @@ function details(snapshot: Snapshot, query: ScopedQuery, thread?: string, messag
       (SELECT uuid FROM visible WHERE id=m.source_message_id) source_uuid,
       (SELECT uuid FROM visible WHERE id=m.resend_draft_id AND status='draft') resend_draft_uuid,
       (SELECT json_group_array(json_object('uuid',uuid,'filename',filename,'content_type',content_type,'size',size) ORDER BY id)
-       FROM inbox_attachments WHERE message_id=m.id AND disposition!='embedded') parts
+       FROM inbox_attachments WHERE message_id=m.id AND disposition!='embedded') parts,
+      (SELECT json_group_array(json_object('rule',rule,'mode',mode,'action',action,'reason',reason,'at',created_at) ORDER BY id)
+       FROM inbox_filter_hits WHERE message_id=m.id) filter_hits
     FROM selected s JOIN inbox_messages m ON m.id=s.id JOIN inbox_mailboxes b ON b.id=m.mailbox_id
     ORDER BY m.message_at,m.id`)
     .all(...values, snapshot.owner)

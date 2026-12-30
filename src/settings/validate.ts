@@ -19,6 +19,7 @@ import { settingSides } from "@/settings/keys";
 import { sanitizeEmail } from "@/subscribers/email";
 import { normalizeLocalDomain } from "@/projects/domains";
 import { normalizeValidationSettings } from "@/validation/settings";
+import { validateFilterRules } from "@/inbox/filter";
 import type { SettingKey } from "@/settings/keys";
 import { normalizePreferenceFields, preferenceFieldShape } from "@/public/preference-fields";
 import {
@@ -107,6 +108,8 @@ export const shapes: Record<string, unknown> = {
   "bounce.mailboxes": [mailboxShape],
   "security.oidc": { ...defaults["security.oidc"], roles: [oidcRoleShape] },
   "bounce.actions": { "*": { count: 0, action: "" } },
+  // #401: each rule id maps to its mode word; any other value is refused in normalizeInstance.
+  "inbox.filter.rules": { "*": "shadow" },
   "privacy.preference_fields": [preferenceFieldShape],
   "source.grant_lists": [grantRuleShape],
 };
@@ -809,6 +812,14 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   if (!between("inbox.s3_keep_days", 0, Number.MAX_SAFE_INTEGER, true)) {
     return fail("Enter a whole number of days, zero or more, to keep delivered mail in S3.");
   }
+  // #401: the antispam engine's per-rule modes; a rule it does not name runs in shadow.
+  const filterRules = validateFilterRules(next["inbox.filter.rules"]);
+  if (!filterRules) {
+    return fail(
+      'Invalid inbox.filter.rules: name each rule once with off, shadow or enforce, such as {"ses-verdict": "shadow"}.',
+    );
+  }
+  next["inbox.filter.rules"] = filterRules;
   const senders = new Set<string>();
   for (const value of next["inbox.owner_senders"]) {
     const address = typeof value === "string" && !/[\p{Cc}*]/u.test(value) && sanitizeEmail(value);

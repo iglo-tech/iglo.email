@@ -163,6 +163,8 @@ export interface Message {
   readonly sender_check: "verified" | "unverified" | "unchecked";
   /** SES found a virus: attachments and the raw source answer 403. */
   readonly has_virus: boolean;
+  /** Antispam rule hits recorded at delivery, oldest first. Empty when no rule fired. */
+  readonly filter_hits: ReadonlyArray<FilterHit>;
   /** Without the inline images the document embeds. */
   readonly attachments: ReadonlyArray<Attachment>;
   /** The draft "Send again" already made from this message and that is not sent yet. */
@@ -177,6 +179,19 @@ export interface Message {
 export interface RefusedRecipient {
   readonly address: string;
   readonly reason: string;
+}
+
+/**
+ * One antispam rule hit recorded on a received message (#401). `action` is what the rule would do:
+ * `spam`, or `archive-no-push`. In `shadow` mode the hit changed nothing — the folder and push are
+ * the message's own `folder` and unread state; in `enforce` mode `action` is what delivery did.
+ */
+export interface FilterHit {
+  readonly rule: string;
+  readonly mode: "shadow" | "enforce";
+  readonly action: "spam" | "archive-no-push";
+  readonly reason: string;
+  readonly at: string;
 }
 
 export interface Attachment {

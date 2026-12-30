@@ -51,6 +51,9 @@ export const defaults = {
   "inbox.s3_region": "",
   "inbox.s3_access_key": "",
   "inbox.s3_secret_key": "",
+  // Native (#401): the antispam filter engine's per-rule modes (`off`, `shadow`, `enforce`), keyed by
+  // rule id (src/inbox/filter.ts). Empty is every rule in shadow; a rule it does not name is shadow too.
+  "inbox.filter.rules": {} as Record<string, string>,
   "ses.api_region": "",
   "ses.api_access_key_id": "",
   "ses.api_secret_access_key": "",
