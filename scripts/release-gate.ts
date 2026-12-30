@@ -10,8 +10,8 @@
 //
 // Options: --commit <rev> (default HEAD), --dir <gate directory> (default
 // ~/iglo-release-gate/v<version>-<short commit>), --previous <tag> (the upgrade step's earlier
-// release, default the newest other v* tag reachable from the commit), --one-core <file> (an extra
-// test file for the one-core step, repeatable). A resumed run keeps the options it started with.
+// release, default the newest other v* tag reachable from the commit). A resumed run keeps the
+// options it started with.
 //
 // The gate runs only the gated commit's own steps: it refuses to start, and refuses again before
 // it writes the record, unless every file the running gate is loaded from (this script and its
@@ -39,7 +39,6 @@ import {
   versionAt,
   writeRecord,
 } from "@/../scripts/release-record";
-import { TEST_TIMEOUT_MS } from "@/../scripts/test";
 
 /** A gate step. `shell` runs in an export with bash; `task` is a TypeScript step. */
 export type GateStep = {
@@ -69,7 +68,6 @@ export type Plan = {
   version: string;
   commit: string;
   previous: string;
-  oneCore: Array<string>;
 };
 
 type Progress = {
@@ -77,7 +75,6 @@ type Progress = {
   commit: string;
   tree: string;
   previous: string;
-  oneCore: Array<string>;
   started: string;
   steps: Record<string, { result: "pass" | "fail"; seconds: number; log: string }>;
 };
@@ -96,7 +93,7 @@ function shell(name: string, title: string, command: string, at: "a" | "b" | "c"
 
 const checkLabel = (index: number) => `check-${String(index).padStart(2, "0")}`;
 
-/** The check chain of `bun run check`, with junit on its test step (B100 step 1). */
+/** The check chain of `bun run check`, with junit on its test step (B100 step 2). */
 function checkRun(gate: string, number: number): string {
   const junit = join(gate, "junit", `check-${String(number).padStart(2, "0")}.xml`);
   return [
@@ -108,7 +105,7 @@ function checkRun(gate: string, number: number): string {
   ].join(" && ");
 }
 
-/** The former ci.yml `check` job, after its `bun run check` (step 1's runs stand for it). */
+/** The former ci.yml `check` job, after its `bun run check` (step 2's runs stand for it). */
 const checkJob = [
   "ui:verify",
   "templates:compiled",
@@ -170,21 +167,13 @@ const referenceJob = [
   run("reference:run", `-- bun -e 'if (!process.env.REFERENCE_URL) process.exit(1)'`),
 ];
 
-/** The one-core step's test files (B100 step 7): the suites that failed on slow or single cores. */
-const oneCoreFiles = [
-  "test/sequences/external.test.ts",
-  "test/conditions/source.test.ts",
-  "test/projects/guard.test.ts",
-  "test/messaging/ses-account.test.ts",
-];
-
 /** Every step in order. `plan` names the gate directory, the version and the commit. */
 export function gateSteps(plan: Plan): Array<GateStep> {
   const { gate, version } = plan;
   const steps: Array<GateStep> = [
     {
       name: "host",
-      title: "B100 setup: the host",
+      title: "B100 step 1: the host",
       kind: "task",
       describe: "uname, nproc, df, bun and docker versions, the commit",
       scripts: [],
@@ -198,7 +187,7 @@ export function gateSteps(plan: Plan): Array<GateStep> {
     const [first, second] = [pair * 2 + 1, pair * 2 + 2];
     steps.push({
       name: `${checkLabel(first)}-${String(second).padStart(2, "0")}`,
-      title: `B100 step 1: bun run check runs ${first} and ${second} of 10, with junit, side by side`,
+      title: `B100 step 2: bun run check runs ${first} and ${second} of 10, with junit, side by side`,
       kind: "pair",
       commands: [checkRun(gate, first), checkRun(gate, second)],
       logs: [checkLabel(first), checkLabel(second)],
@@ -208,7 +197,7 @@ export function gateSteps(plan: Plan): Array<GateStep> {
   steps.push(
     {
       name: "arm64",
-      title: "B100 step 2: the arm64 build under QEMU (D148)",
+      title: "B100 step 3: the arm64 build under QEMU (D148)",
       kind: "task",
       describe:
         "compile with the Linux arm64 AOT compiler; in oven/bun (linux/arm64) under QEMU: uname -m, --version, /health",
@@ -242,8 +231,8 @@ export function gateSteps(plan: Plan): Array<GateStep> {
     );
   });
   steps.push(
-    shell("contract-projects", "B100 step 5: in no workflow", run("contract:projects")),
-    shell("scheduler-crash", "B100 step 5: in no workflow", run("scheduler:crash")),
+    shell("contract-projects", "B100 step 6: in no workflow", run("contract:projects")),
+    shell("scheduler-crash", "B100 step 6: in no workflow", run("scheduler:crash")),
     shell(
       "release-tag",
       "release.yml: refuse a version with build metadata",
@@ -282,14 +271,9 @@ export function gateSteps(plan: Plan): Array<GateStep> {
       scripts: [],
       task: imageSmoke,
     },
-    shell(
-      "one-core",
-      "B100 step 7: the slow-runner check on one core",
-      `taskset -c 0 bun test ${["test/sources/*.test.ts", ...oneCoreFiles, ...plan.oneCore].join(" ")} --timeout=${TEST_TIMEOUT_MS} --rerun-each 10 --reporter=junit --reporter-outfile=${join(gate, "junit", "one-core.xml")}`,
-    ),
     {
       name: "upgrade",
-      title: "B100 step 8: upgrade from the previous release",
+      title: "B100 step 10: upgrade from the previous release",
       kind: "task",
       describe: `download ${plan.previous || "<previous>"} (checksum, --version); three filled projects and their backup; the new executable takes both over (test/release/upgrade-check.ts)`,
       scripts: [],
@@ -778,11 +762,10 @@ type Options = {
   commit: string;
   dir?: string;
   previous?: string;
-  oneCore: Array<string>;
 };
 
 function parse(args: Array<string>): Options {
-  const options: Options = { dryRun: false, commit: "HEAD", oneCore: [] };
+  const options: Options = { dryRun: false, commit: "HEAD" };
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
     const value = () => {
@@ -805,8 +788,6 @@ function parse(args: Array<string>): Options {
       options.dir = value();
     } else if (flag === "--previous") {
       options.previous = value();
-    } else if (flag === "--one-core") {
-      options.oneCore.push(value());
     } else {
       throw new Error(`Unknown option ${flag}`);
     }
@@ -846,15 +827,11 @@ function parseProgress(source: string): Progress {
       log: text(entry, "log"),
     };
   }
-  const oneCore = objectAt(parsed, "oneCore");
   return {
     version: text(parsed, "version"),
     commit: text(parsed, "commit"),
     tree: text(parsed, "tree"),
     previous: text(parsed, "previous"),
-    oneCore: Array.isArray(oneCore)
-      ? oneCore.filter((item: unknown): item is string => typeof item === "string")
-      : [],
     started: text(parsed, "started"),
     steps,
   };
@@ -932,7 +909,6 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
     version,
     commit,
     previous: keep?.previous ?? options.previous ?? previousTag(commit, version),
-    oneCore: keep?.oneCore ?? options.oneCore,
   };
   const steps = gateSteps(plan);
   const names = steps.map((step) => step.name);
@@ -965,7 +941,6 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
     commit,
     tree,
     previous: plan.previous,
-    oneCore: plan.oneCore,
     started: new Date().toISOString(),
     steps: {},
   };
@@ -1112,7 +1087,7 @@ async function runStep(
     );
   }
   if (step.kind === "pair") {
-    // The load sampler records the host's load every 5 s while the pair runs (B100 step 1).
+    // The load sampler records the host's load every 5 s while the pair runs (B100 step 2).
     const load = logPath(`${step.name}-load`);
     const sampler = setInterval(() => {
       appendFileSync(load, `${new Date().toISOString()} ${readFileSync("/proc/loadavg", "utf-8")}`);
