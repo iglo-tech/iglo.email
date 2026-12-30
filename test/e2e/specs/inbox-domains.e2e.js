@@ -166,9 +166,14 @@ test("zero projects supports an owner reply and a changed revision closes it", a
 test("filters and mutations stay on their selected mount", async ({ page, server }) => {
   const { requests } = await scoped(page, server);
   await openInbox(page);
-  await page.getByRole("link", { name: "Owner only" }).click();
-  await page.getByLabel("Domain or address", { exact: true }).fill("acme.example");
-  await page.getByRole("button", { name: "Apply" }).click();
+  const mailNav = page.getByRole("navigation", { name: "Mail", exact: true });
+  await expect(mailNav.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(mailNav.getByRole("link", { name: "Owner only" })).toHaveCount(0);
+  await expect(mailNav.getByRole("heading", { name: "Mailboxes" })).toHaveCount(0);
+  await expect(page.getByLabel("Domain or address")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Keyboard shortcuts/ })).toHaveCount(0);
+
+  await openInbox(page, "/?owner_only=1&identity=%40acme.example");
   await row(page, subject).getByRole("button", { name: "Remove star" }).click();
   const patch = () => requests.find((r) => r.method === "PATCH");
   await expect.poll(patch).toBeTruthy();
@@ -179,9 +184,7 @@ test("filters and mutations stay on their selected mount", async ({ page, server
     revision: "owner",
     version: "content",
   });
-  await page.getByRole("link", { name: "Acme Studio" }).click();
-  await page.getByLabel("Domain or address", { exact: true }).fill("robin@acme.example");
-  await page.getByRole("button", { name: "Apply" }).click();
+  await openInbox(page, "/acme/inbox?identity=robin%40acme.example");
   await expect
     .poll(() =>
       requests.some(

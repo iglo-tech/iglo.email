@@ -9,46 +9,6 @@ import type { ReplyMode } from "@/web/inbox/state/compose";
 import { useTriage } from "@/web/inbox/state/triage";
 import { useUI } from "@/web/inbox/state/ui";
 
-export const SHORTCUTS: ReadonlyArray<{
-  title: string;
-  keys: ReadonlyArray<readonly [string, string]>;
-}> = [
-  {
-    title: "Get around",
-    keys: [
-      ["J", "Next conversation"],
-      ["K", "Previous conversation"],
-      ["Enter", "Open"],
-      ["Esc", "Back to the list"],
-      ["/", "Search"],
-      ["?", "This list"],
-    ],
-  },
-  {
-    title: "Write",
-    keys: [
-      ["C", "New message"],
-      ["R", "Reply"],
-      ["A", "Reply all"],
-      ["F", "Forward"],
-      ["Ctrl Enter", "Send"],
-    ],
-  },
-  {
-    title: "Tidy up",
-    keys: [
-      ["E", "Archive"],
-      ["#", "Move to trash"],
-      ["!", "Report spam"],
-      ["S", "Star"],
-      ["U", "Mark as unread"],
-      ["Shift U", "Mark as read"],
-      ["X", "Select"],
-      ["Z", "Undo the last move"],
-    ],
-  },
-];
-
 const isTyping = (): boolean =>
   document.activeElement?.matches("input, textarea, select, [contenteditable=true]") ?? false;
 
@@ -189,7 +149,6 @@ export function useShortcuts(): void {
       },
       z: () => useUI.getState().undo?.(),
       "/": () => document.querySelector<HTMLInputElement>("[data-search]")?.focus(),
-      "?": () => useUI.getState().setHelp(true),
       Escape: () => {
         if (triage.selected.length > 0) {
           useUI.getState().clearSelected();

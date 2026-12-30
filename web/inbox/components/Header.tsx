@@ -7,7 +7,6 @@ import { cn } from "@cloudflare/kumo";
 import { ListIcon, MagnifyingGlassIcon, XIcon } from "@phosphor-icons/react";
 import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { AppTabs } from "@/web/inbox/components/AppTabs";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { usePlace } from "@/web/inbox/lib/navigation";
 import type { ListRef } from "@/web/inbox/lib/navigation";
@@ -161,9 +160,6 @@ export function Header() {
   return (
     <header className="safe-top shrink-0 border-b border-kumo-line bg-kumo-base">
       <div className="flex items-center gap-1 py-1.5 pr-3 pl-1 md:gap-4 md:pl-3 md:py-2.5">
-        <div className="max-md:hidden">
-          <AppTabs />
-        </div>
         <IconButton
           label="Menu"
           icon={ListIcon}

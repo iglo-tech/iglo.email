@@ -28,7 +28,11 @@ test("all projects' mail is one list, and a project narrows it", async ({ page }
   await page.getByRole("link", { name: "Acme Studio" }).click();
   await expect(page).toHaveURL(/\/_\/inbox\/acme\/inbox$/);
   await expect(row(page, "Oferta na kawę")).toHaveCount(0);
-  await page.getByRole("link", { name: /^billing@acme\.example/ }).click();
+  const boxes = (
+    await (await page.request.get("/api/instance/inbox/projects/acme/mailboxes")).json()
+  ).data;
+  const billing = boxes.find((box) => box.address === "billing@acme.example");
+  await openInbox(page, `/acme/inbox?mailbox=${encodeURIComponent(billing.uuid)}`);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("billing@acme.example");
   await expect(row(page, "New website for Fjord Hotel")).toHaveCount(0);
 });
@@ -1068,11 +1072,8 @@ test("the keyboard does the daily work", async ({ page, server }) => {
   await expect(conversation(page)).toHaveCount(0);
   await expect(row(page, "Issue 48").getByRole("link")).toBeFocused();
   await page.keyboard.press("?");
-  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  await expect(help).toBeVisible();
-  await page.keyboard.press("e");
-  await page.keyboard.press("Escape");
-  await expect(help).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Keyboard shortcuts/ })).toHaveCount(0);
   await expect(row(page, "Issue 48")).toBeVisible();
   await page.keyboard.press("/");
   await expect(page.getByRole("textbox", { name: "Search Acme Studio" })).toBeFocused();

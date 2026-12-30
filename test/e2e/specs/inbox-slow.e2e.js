@@ -51,7 +51,8 @@ async function write(page, to = [ANA]) {
   await page.keyboard.type("Hello Ana");
   return panel;
 }
-const inbox = (page) => page.getByRole("link", { name: /^Inbox/ }).first();
+const inbox = (page) =>
+  page.getByRole("navigation", { name: "Mail" }).getByRole("link", { name: /^Inbox/ });
 
 /** The mail server is stuck with someone else's message, and ours waits behind it. */
 async function sendIntoTheQueue(server, panel, subject) {
