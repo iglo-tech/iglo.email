@@ -482,13 +482,33 @@ function verifyInstance(db: Database, original: string) {
     ] as const) {
       const count = "SELECT count(*) AS n FROM " + table;
       check(value(source, count) === value(db, count));
-      for (const row of source.query<Row, []>("SELECT * FROM " + table).iterate()) {
-        compare(
-          db,
-          "SELECT * FROM " + table + " WHERE " + key + "=?",
-          [must(row[key], "instance key")],
-          row,
-        );
+      // The target is migrated to the latest schema, the source may predate it (0011
+      // added inbox_intake.envelope_from): compare the source's columns on both sides.
+      const columns = source
+        .query<{ name: string }, []>(`PRAGMA table_info("${table}")`)
+        .all()
+        .map(({ name }) => `"${name.replaceAll('"', '""')}"`);
+      const list = columns.join(",");
+      for (const row of source.query<Row, []>(`SELECT ${list} FROM ${table}`).iterate()) {
+        const keyValue = must(row[key], "instance key");
+        compare(db, `SELECT ${list} FROM ${table} WHERE ${key}=?`, [keyValue], row);
+        if (
+          table === "inbox_intake" &&
+          !columns.includes('"envelope_from"') &&
+          db
+            .query<{ name: string }, []>('PRAGMA table_info("inbox_intake")')
+            .all()
+            .some(({ name }) => name === "envelope_from")
+        ) {
+          // A row copied from before 0011 carries the empty default on the target.
+          check(
+            db
+              .query<{ envelope_from: string }, [string | bigint]>(
+                "SELECT envelope_from FROM inbox_intake WHERE id=?",
+              )
+              .get(keyValue)?.envelope_from === "",
+          );
+        }
       }
     }
   } finally {

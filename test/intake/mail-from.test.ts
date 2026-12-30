@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { fixture, minute, team } from "@/test/intake/fixture";
+import { TOPIC } from "@/test/bounces/ses-fixture";
+import { fixture, minute, team, unknown } from "@/test/intake/fixture";
 import { readJson } from "@/test/read-body";
 
 // The envelope MAIL FROM (`mail.source`) is intake evidence: stored from a signed
@@ -21,16 +22,16 @@ interface IntakeRow {
   updated_at: string;
 }
 
-function intakeRow(): IntakeRow | null {
+function intakeRow(sesId = "notice"): IntakeRow | null {
   const db = f.instanceDb();
   try {
     return (
       db
-        .query<IntakeRow, []>(
+        .query<IntakeRow, [string]>(
           "SELECT id,state,source,envelope_from,verdicts_json,discarded,updated_at " +
-            "FROM inbox_intake WHERE ses_id='notice'",
+            "FROM inbox_intake WHERE ses_id=?",
         )
-        .get() ?? null
+        .get(sesId) ?? null
     );
   } finally {
     db.close();
@@ -88,6 +89,63 @@ test("done clears the envelope MAIL FROM with the verdicts", async () => {
   await f.wait(() => intakeRow()?.state === "done");
   expect(intakeRow()).toMatchObject({
     state: "done",
+    envelope_from: "",
+    verdicts_json: "{}",
+  });
+});
+
+for (const [label, source] of [
+  ["absent", undefined],
+  ["null", null],
+  ["not a string", 42],
+  ["empty", ""],
+  ["overlong", "a".repeat(600) + "@example.net"],
+] as const) {
+  test(`a notice with ${label} mail.source is accepted and stores no envelope`, async () => {
+    const id = "edge";
+    f.s3.put(id);
+    await f.set("enabled", true);
+    const now = f.clock.now().toISOString();
+    const status = await f.post({
+      TopicArn: TOPIC,
+      Timestamp: now,
+      Message: JSON.stringify({
+        notificationType: "Received",
+        mail: {
+          timestamp: now,
+          messageId: id,
+          ...(source === undefined ? {} : { source }),
+          destination: [team],
+        },
+        receipt: {
+          timestamp: now,
+          recipients: [team],
+          spamVerdict: { status: "PASS" },
+          action: { type: "S3", bucketName: "example-mail", objectKey: "inbound/" + id },
+        },
+      }),
+    });
+    expect(status).toBe(200);
+    await f.wait(() => intakeRow(id) !== null);
+    await f.wait(async () => (await keptCount()) === 1);
+    expect(intakeRow(id)).toMatchObject({ source: "sns", envelope_from: "" });
+  });
+}
+
+test("discarding unrouted mail clears the envelope once the row is done", async () => {
+  await f.set("s3_keep_days", 0);
+  f.s3.put("notice");
+  await f.set("enabled", true);
+  expect(await f.notify("notice", [unknown], { source: "sender@example.net" })).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  expect(intakeRow()).toMatchObject({ state: "unrouted", envelope_from: "sender@example.net" });
+  const row = intakeRow();
+  expect(row).not.toBeNull();
+  expect((await f.call("DELETE", `/api/instance/inbox/unrouted/${row!.id}`)).status).toBe(204);
+  await f.wait(() => intakeRow()?.state === "done");
+  expect(intakeRow()).toMatchObject({
+    state: "done",
+    discarded: 1n,
     envelope_from: "",
     verdicts_json: "{}",
   });

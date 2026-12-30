@@ -72,6 +72,11 @@ test("only exact, complete legacy SES evidence and independently validated nativ
     withLegacyEvidence(input.original, (evidence) => createMigrationCopy(evidence).verify(input));
     const db = openDatabase(input.staged, INSTANCE_DATABASE);
     try {
+      // The original is instance schema 7, the staged copy migrated to the latest:
+      // intake rows copied across the 0011 column carry its empty default.
+      expect(db.query("SELECT DISTINCT envelope_from FROM inbox_intake").all()).toEqual([
+        { envelope_from: "" },
+      ]);
       const first = readEvidence(db, id(0));
       expect(first.state).toBe("complete");
       expect(first.sources[0]?.matches).toEqual([
