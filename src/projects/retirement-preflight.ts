@@ -3,6 +3,7 @@ import { constants, Database } from "bun:sqlite";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { productionMigrations } from "@/db/migrations";
 import { PROJECT_DATABASE, PROJECTS, projectDirectory, usesOldLayout } from "@/projects/layout";
 import { holdRecord, sendingHeld } from "@/settings/hold";
 import { SLUG_PATTERN } from "@/projects/registry";
@@ -148,10 +149,10 @@ export function projectBlockers(
   for (const slug of slugs) {
     const path = join(slug === "main" ? main : projectDirectory(root, slug), PROJECT_DATABASE);
     inspect(path, (db, version) => {
-      if (version !== 43 && version !== 44) {
+      if (version < 43 || version > productionMigrations.length) {
         throw new Error("Unsupported project schema");
       }
-      if (version === 44) {
+      if (version >= 44) {
         db.query("SELECT 1 FROM dmarc_reports LIMIT 1").get();
       }
       if (slug === "main") {
