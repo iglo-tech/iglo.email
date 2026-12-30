@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { migrateGeneration, recoverGeneration, rollbackGeneration } from "@/backup/generation";
+import { instanceMigrations, productionMigrations } from "@/db/migrations";
 import { holdDataDirectory } from "@/db/instance-lock";
 import { generationSha256 } from "@/projects/generation";
 import { generationFixture } from "@/test/backup/generation-fixture";
@@ -230,4 +231,56 @@ test("same-ID search index substitution during cleanup stops preparation", async
   }
   expect(() => migrateGeneration(prepare)).toThrow("verification failed");
   expect(generationSha256(options.original)).toBe(dry.sourceSha256);
+});
+
+test("legacy instance v9 with project schema 43 completes dry-run, prepare, publish and post-cutover backup", async () => {
+  using f = await generationFixture(false, false, { instanceVersion: 9, projectVersion: 43 });
+  const { options } = f;
+  const dry = migrateGeneration(options);
+  expect(dry.phase).toBe("dryRun");
+  const prepared = migrateGeneration({ ...options, approval: { ...dry, prepare: true } });
+  if (!("disclosure" in prepared)) {
+    throw new Error("Missing prepared digest");
+  }
+  const published = migrateGeneration({
+    ...options,
+    approval: {
+      ...dry,
+      disclosure: must(prepared.disclosure, "disclosure"),
+      publish: true,
+      stagedSha256: must(prepared.stagedSha256, "stage"),
+    },
+  });
+  expect(published.phase).toBe("completed");
+  const instance = new Database(join(options.original, "instance.db"), { readonly: true });
+  try {
+    expect(
+      instance.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version,
+    ).toBe(instanceMigrations.length);
+  } finally {
+    instance.close(true);
+  }
+  const project = new Database(join(options.original, "projects/main/iglo-email.db"), {
+    readonly: true,
+  });
+  try {
+    expect(
+      project.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version,
+    ).toBe(43);
+  } finally {
+    project.close(true);
+  }
+});
+
+test("offline migration refuses pre-inbox (<43) and ahead (>current) project schemas", async () => {
+  for (const bad of [42, productionMigrations.length + 1]) {
+    using f = await generationFixture(false, false, { instanceVersion: 9, projectVersion: 43 });
+    const { options } = f;
+    for (const root of [options.original, options.backup]) {
+      const db = new Database(join(root, "projects/other/iglo-email.db"));
+      db.run("PRAGMA user_version=" + bad);
+      db.close(true);
+    }
+    expect(() => migrateGeneration(options)).toThrow();
+  }
 });

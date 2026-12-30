@@ -218,6 +218,10 @@ function projectParity(
 
 export function verifyWhole(original: string, backup: string, clock: Clock, shared = false) {
   const legacyVersions = Array.from({ length: instanceMigrations.length - 6 }, (_, i) => i + 7);
+  const compatibleProjectVersions = Array.from(
+    { length: productionMigrations.length - 42 },
+    (_, i) => i + 43,
+  );
   const { projects } = readWholeBackup(
     backup,
     clock,
@@ -240,6 +244,7 @@ export function verifyWhole(original: string, backup: string, clock: Clock, shar
       return slug;
     },
     shared ? [instanceMigrations.length] : legacyVersions,
+    compatibleProjectVersions,
   );
   for (const path of [original, backup]) {
     const dir = join(path, "projects");

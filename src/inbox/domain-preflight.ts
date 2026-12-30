@@ -229,6 +229,10 @@ function legacyIntake(db: Database) {
 export function domainPreflight(path: string, clock: Clock) {
   let unmatchedCopies = 0;
   const legacyVersions = Array.from({ length: instanceMigrations.length - 6 }, (_, i) => i + 7);
+  const compatibleProjectVersions = Array.from(
+    { length: productionMigrations.length - 42 },
+    (_, i) => i + 43,
+  );
   const { projects, shared: evidence } = readWholeBackup(
     path,
     clock,
@@ -236,6 +240,7 @@ export function domainPreflight(path: string, clock: Clock) {
     legacyIntake,
     inventory,
     legacyVersions,
+    compatibleProjectVersions,
   );
   for (const rows of evidence.values()) {
     unmatchedCopies += rows.length;
