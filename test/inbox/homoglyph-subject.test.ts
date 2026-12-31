@@ -161,10 +161,41 @@ test("legitimate multilingual subjects pass: pure scripts and separate words nev
   }
 });
 
+test("combining marks cannot split a word into single-script pieces", async () => {
+  const fixtures = [
+    // U+034F COMBINING GRAPHEME JOINER on both sides of a Cyrillic а in a Latin word.
+    ["cgj@sender.example", "P\u034F\u0430\u034Fypal due"],
+    // A variation selector (U+FE0F) inside the word.
+    ["vs16@sender.example", "Invo\uFE0F\u0430ce due"],
+    // Decomposed Cyrillic е + U+0301 in a Latin word.
+    ["nfd-mixed@sender.example", "Caf\u0435\u0301 \u0442\u0435\u0441t ready"],
+  ] as const;
+  for (const [id, subject] of fixtures) {
+    const delivery = await send(id, `Ana <${ana}>`, subject, { verdicts: verified });
+    expect(delivery.push, id).toBeNull();
+    expect(store.thread(delivery.thread)?.folder, id).toBe("spam");
+    expect(store.message(delivery.message)?.filter_hits, id).toEqual([hit(mixedReason)]);
+  }
+
+  // Pure decomposed Latin passes, Polish included.
+  for (const [index, subject] of [
+    "Cafe\u0301 facture pre\u0302te",
+    "Z\u0307o\u0301\u0142ty kot",
+  ].entries()) {
+    const delivery = await send(`nfd-pure-${index}@sender.example`, `Ana <${ana}>`, subject, {
+      verdicts: verified,
+    });
+    expect(delivery.push, subject).not.toBeNull();
+    expect(store.thread(delivery.thread)?.folder, subject).toBe("inbox");
+    expect(store.message(delivery.message)?.filter_hits, subject).toEqual([]);
+  }
+});
+
 test("every invisible format character fires, and the stored subject stays stripped", async () => {
   const points = [
-    0x20_0b, 0x20_0c, 0x20_0e, 0x20_0f, 0x20_2a, 0x20_2b, 0x20_2c, 0x20_2d, 0x20_2e, 0x20_60,
-    0x20_61, 0x20_62, 0x20_63, 0x20_64, 0xfe_ff,
+    0x20_0b, 0x20_0c, 0x06_1c, 0x20_0e, 0x20_0f, 0x20_2a, 0x20_2b, 0x20_2c, 0x20_2d, 0x20_2e,
+    0x20_60, 0x20_61, 0x20_62, 0x20_63, 0x20_64, 0x20_66, 0x20_67, 0x20_68, 0x20_69, 0xfe_ff,
+    0x00_07, 0x00_85,
   ];
   for (const point of points) {
     const subject = `Invo${String.fromCodePoint(point)}ice due`;
@@ -179,11 +210,40 @@ test("every invisible format character fires, and the stored subject stays strip
     expect(store.message(delivery.message)?.filter_hits, point.toString(16)).toEqual([
       hit(formatReason),
     ]);
-    if (point === 0x20_2e) {
-      // The bidi override is judged on the parsed subject but never stored or shown.
+    if ([0x20_2e, 0x20_66, 0x06_1c, 0x00_07, 0x00_85].includes(point)) {
+      // Bidi and control characters are judged on the parsed subject but never stored or shown.
       expect(store.message(delivery.message)?.subject).toBe("Invoice due");
     }
   }
+});
+
+test("stripped padding cannot push the shown words out of the judged window", async () => {
+  // 2001 characters that plain() strips (or trims) ahead of the production fixture: the stored
+  // subject is the fixture either way, and the mixed-script hit proves the rules still see it.
+  const paddings = [
+    ["bidi-pad@sender.example", "\u2066"],
+    ["cc-pad@sender.example", "\u0007"],
+    ["space-pad@sender.example", " "],
+  ] as const;
+  for (const [id, padding] of paddings) {
+    const delivery = await send(id, `Ana <${ana}>`, padding.repeat(2001) + billing, {
+      verdicts: verified,
+    });
+    expect(delivery.push, id).toBeNull();
+    expect(store.thread(delivery.thread)?.folder, id).toBe("spam");
+    expect(store.message(delivery.message)?.filter_hits, id).toEqual([hit(mixedReason)]);
+    expect(store.message(delivery.message)?.subject, id).toBe(billing);
+  }
+
+  // Padding alone, with no homoglyph word behind it, still fires signal B on the padding itself.
+  const padded = await send(
+    "bidi-only-pad@sender.example",
+    `Ana <${ana}>`,
+    "\u2066".repeat(2001) + "Hello there",
+    { verdicts: verified },
+  );
+  expect(store.thread(padded.thread)?.folder).toBe("spam");
+  expect(store.message(padded.message)?.filter_hits).toEqual([hit(formatReason)]);
 });
 
 test("U+200D fires only next to a letter; emoji sequences joined by it pass", async () => {
@@ -202,6 +262,16 @@ test("U+200D fires only next to a letter; emoji sequences joined by it pass", as
   );
   expect(store.thread(afterLetter.thread)?.folder).toBe("spam");
   expect(store.message(afterLetter.message)?.filter_hits).toEqual([hit(formatReason)]);
+
+  // Decomposed é (e + U+0301) before the joiner still counts as a letter next to it.
+  const decomposed = await send(
+    "zwj-decomposed@sender.example",
+    `Ana <${ana}>`,
+    "Cafe\u0301\u200D\u{1F525} tonight",
+    { verdicts: verified },
+  );
+  expect(store.thread(decomposed.thread)?.folder).toBe("spam");
+  expect(store.message(decomposed.message)?.filter_hits).toEqual([hit(formatReason)]);
 
   // Woman technologist, family, heart-on-fire and a skin-tone sequence: every joiner sits
   // between pictographs, never next to a letter.
@@ -330,7 +400,7 @@ test("when the SES verdicts already file spam, the rule abstains and records no 
   expect(store.message(quarantined.message)?.filter_hits).toEqual([]);
 });
 
-test("imports and outbound copies are never judged", async () => {
+test("imports, outbound copies and repairs are never judged", async () => {
   const imported = await send("import@sender.example", `Ana <${ana}>`, billing, {
     imported: true,
     verdicts: verified,
@@ -344,4 +414,19 @@ test("imports and outbound copies are never judged", async () => {
   });
   expect(store.message(outbound.message)).toMatchObject({ status: "sent", filter_hits: [] });
   expect(store.thread(outbound.thread)?.folder).toBe("archive");
+
+  // A repair re-ingests the same bytes; the folder and the recorded shadow hit stay as first seen.
+  modes = {};
+  const shadowed = await send("repair@sender.example", `Ana <${ana}>`, billing, {
+    verdicts: verified,
+  });
+  expect(store.thread(shadowed.thread)?.folder).toBe("inbox");
+  expect(store.message(shadowed.message)?.filter_hits).toEqual([hit(mixedReason, "shadow")]);
+  modes = { "homoglyph-subject": "enforce" };
+  await send("repair@sender.example", `Ana <${ana}>`, billing, {
+    verdicts: verified,
+    repair: shadowed.message,
+  });
+  expect(store.thread(shadowed.thread)?.folder).toBe("inbox");
+  expect(store.message(shadowed.message)?.filter_hits).toEqual([hit(mixedReason, "shadow")]);
 });

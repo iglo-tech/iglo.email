@@ -1930,9 +1930,10 @@ A fifth rule judges visual deception in the subject alone, switched the same way
 `shadow` when the setting does not name it:
 
 - `homoglyph-subject` asks for `spam` when one word of the subject mixes Latin letters with Cyrillic
-  or Greek lookalikes (the production billing fake: `Nоticе: Віllіng Uрdаtе…`), when the subject
-  carries invisible characters (zero-width spaces and joiners, bidi controls, U+FEFF and friends —
-  a U+200D next to a letter counts, the joiner inside an emoji sequence like 👩‍💻 does not), or when
+  or Greek lookalikes (the production billing fake: `Nоticе: Віllіng Uрdаtе…`; combining marks
+  slipped between letters do not split the word), when the subject carries invisible characters
+  (zero-width spaces and joiners, bidi and other control characters, U+FEFF and friends — a U+200D
+  next to a letter counts, the joiner inside an emoji sequence like 👩‍💻 does not), or when
   letters or digits are fullwidth or mathematical forms imitating ASCII. Pure-language subjects are
   untouched: Ukrainian Cyrillic, Greek, Arabic and Hebrew pass, as do Polish diacritics and German
   ß/umlauts, emoji subjects, and fullwidth punctuation in CJK mail. Only the subject is judged — a

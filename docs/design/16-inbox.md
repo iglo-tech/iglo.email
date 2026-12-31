@@ -366,15 +366,19 @@ switching the rule `off` in `inbox.filter.rules` achieves without touching the l
 never the sender's display name, never the body — and asks for spam when the subject deceives the
 eye in one of three ways, checked in this order (`src/inbox/homoglyphs.ts`):
 
-- **One word, two alphabets.** A word is a maximal run of Unicode letters. When a single run
+- **One word, two alphabets.** A word is a letter with the letters and combining marks that follow
+  it: marks ride on their letter, so an invisible combining grapheme joiner, a variation selector
+  or a decomposed accent cannot split one word into single-script pieces. When a single word
   contains a Latin letter (Polish ą/ł and German ß/ä are Latin) together with a Cyrillic or a Greek
   letter, it fires: the production case is a billing fake whose `Nоticе` and `Віllіng` borrow
-  Cyrillic о, е, В, і, р and а for Latin letters. Pure runs never fire — a Ukrainian, Greek, Polish
+  Cyrillic о, е, В, і, р and а for Latin letters. Pure words never fire — a Ukrainian, Greek, Polish
   or German subject reads as it always did, Latin and Cyrillic words in one subject but not in one
   word pass, and scripts outside this rule (Arabic, Hebrew, CJK) are out of scope.
-- **Invisible characters.** U+200B, U+200C, U+200E, U+200F, U+202A–U+202E, U+2060–U+2064 and
-  U+FEFF anywhere in the subject fire. U+200D ZERO WIDTH JOINER fires only next to a letter; between
-  pictographs it is the emoji joiner and passes, so 👩‍💻 and 👨‍👩‍👧‍👦 subjects are untouched.
+- **Invisible characters.** Every bidi control (U+061C, U+200E–U+200F, U+202A–U+202E,
+  U+2066–U+2069) and every control character (`\p{Cc}`) fires, as do U+200B, U+200C, U+2060–U+2064
+  and U+FEFF anywhere in the subject. U+200D ZERO WIDTH JOINER fires only next to a letter —
+  combining marks on that letter do not hide it; between pictographs it is the emoji joiner and
+  passes, so 👩‍💻 and 👨‍👩‍👧‍👦 subjects are untouched.
 - **Lookalike forms.** Fullwidth ASCII letters and digits and the mathematical alphanumeric Latin
   letters and digits fire, from the explicit ranges in `homoglyphs.ts`. Fullwidth punctuation does
   not: in a CJK subject it is ordinary punctuation (請求書：…！), not an imitation of ASCII.
@@ -392,10 +396,13 @@ engine's usual semantics — its own isolated thread, the separate `verdict:` de
 No schema change: hits use the existing `inbox_filter_hits`.
 
 One plumbing note the bullet above hides: the shown subject is stripped of control and bidi
-characters when the mail is parsed (`plain()` in `src/inbox/mime.ts`), and seven of the invisible
-characters are bidi controls. The parser therefore also carries the subject as parsed (`rawSubject`,
-bounded like it) for the filter alone; storage and display keep using the stripped subject, so
-nothing the rule catches becomes more visible by being judged.
+characters when the mail is parsed (`plain()` in `src/inbox/mime.ts`), and most of the invisible
+characters are exactly those. The parser therefore also carries the subject as parsed for the
+filter alone (`rawSubject`), bounded in `plain()`'s own units — trimmed first and cut after the
+same 2000 kept characters — so padding of stripped characters (2001 bidi controls ahead of a
+homoglyph word, say) cannot push the words that reach the shown subject out of the window the
+rules judge. Storage and display keep using the stripped subject, so nothing the rule catches
+becomes more visible by being judged.
 
 #### Sender blocks (#399) and mutes (#402)
 

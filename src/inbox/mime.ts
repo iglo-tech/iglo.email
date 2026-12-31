@@ -12,6 +12,30 @@ const MAX_BODY = 1024 * 1024;
 export function plain(value: string) {
   return value.replaceAll(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim();
 }
+const strippedCharacters = /[\p{Cc}\p{Bidi_Control}]/u;
+
+/**
+ * The parsed subject bounded in `plain()`'s own units (#411): trimmed first, as `plain()` trims,
+ * and cut after the 2000th character `plain()` would keep, counting UTF-16 code units as
+ * `slice(0, 2000)` does. Stripped characters inside the window ride along for the filter rules,
+ * but padding made of them — bidi controls, controls, edge whitespace — cannot push the words
+ * that reach the shown subject out of the window the rules judge.
+ */
+function boundedRawSubject(decoded: string): string {
+  const trimmed = decoded.trim();
+  let kept = 0;
+  let end = 0;
+  for (const character of trimmed) {
+    end += character.length;
+    if (!strippedCharacters.test(character)) {
+      kept += character.length;
+    }
+    if (kept >= 2000) {
+      break;
+    }
+  }
+  return trimmed.slice(0, end);
+}
 export function normalize(value: string) {
   return plain(value).toLowerCase();
 }
@@ -112,9 +136,10 @@ export interface ParsedMail {
   replyTo: Array<Address>;
   subject: string;
   /**
-   * The subject before `plain()` strips control and bidi characters (#411): the filter rules judge
-   * this one, because the stripped bidi controls are among the invisible characters they look for.
-   * Never stored or shown — the store keeps `plain(subject)`.
+   * The subject before `plain()` strips control and bidi characters, bounded in `plain()`'s units
+   * (#411, `boundedRawSubject`): the filter rules judge this one, because the stripped controls
+   * are among the invisible characters they look for. Never stored or shown — the store keeps
+   * `plain(subject)`.
    */
   rawSubject?: string;
   date: string;
@@ -341,7 +366,7 @@ async function parse(
       bcc: addresses(mail.bcc),
       replyTo: addresses(mail.replyTo),
       subject: plain(mail.subject ?? "").slice(0, 2000),
-      rawSubject: (mail.subject ?? "").slice(0, 2000),
+      rawSubject: boundedRawSubject(mail.subject ?? ""),
       date: mail.date ?? "",
       id,
       inReplyTo: messageId(ids(mail.inReplyTo)[0]),
