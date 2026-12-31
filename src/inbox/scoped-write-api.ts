@@ -1,4 +1,4 @@
-import { reportSpamFromSender, threadsPatch, uuids } from "@/inbox/api";
+import { reportSpamFromSender, senderTrustInput, threadsPatch, uuids } from "@/inbox/api";
 import type { InboxScope } from "@/inbox/scope";
 import { filters } from "@/inbox/scoped-api";
 import type { ScopedInboxReads } from "@/inbox/scoped-reads";
@@ -109,5 +109,40 @@ export function scopedWriteRoutes({
       return response;
     },
   };
-  return [route("PATCH", "inbox:send"), route("DELETE", "inbox:manage"), spamFromSender];
+  // The manual always-allow mark (#400): inbox:send, like PATCH /threads and the spam-from-
+  // sender action beside it, because it is a thread-level sender decision; the scope decides
+  // which mailboxes may be marked.
+  const trustSender = {
+    method: "POST" as const,
+    path: "/contacts/trust",
+    permission: "inbox:send" as const,
+    async handler(call: Call) {
+      const { query, revision } = call;
+      if (query.get("revision") !== revision) {
+        throw new HttpError(409, "Reload the conversation");
+      }
+      const check = () => {
+        call.revalidate();
+        assertWritable();
+      };
+      check();
+      const input = senderTrustInput(await call.json());
+      const writes = new ScopedInboxWrites(store, call.scope, check, canChange);
+      const result = writes.setSenderTrust(input);
+      check();
+      if (call.reads.revision() !== revision) {
+        throw new HttpError(409, "Reload the conversation");
+      }
+      const response = ok(result);
+      response.headers.set("Cache-Control", "no-store");
+      response.headers.set("X-Inbox-Revision", revision);
+      return response;
+    },
+  };
+  return [
+    route("PATCH", "inbox:send"),
+    route("DELETE", "inbox:manage"),
+    spamFromSender,
+    trustSender,
+  ];
 }

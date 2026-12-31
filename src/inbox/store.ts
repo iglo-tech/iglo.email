@@ -11,7 +11,7 @@ import { InboxFiles } from "@/inbox/files";
 import { plain, normalize, untag, messageId, snippet, textOfClean, MAX_RAW } from "@/inbox/mime";
 import type { ParsedMail, Part } from "@/inbox/mime";
 import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/threading";
-import { contacts, listThreads, pageSize } from "@/inbox/search";
+import { contacts, listThreads, pageSize, senderTier, senderTrust } from "@/inbox/search";
 import { draftEvidence, recordEvidence, replayEvidence } from "@/inbox/evidence";
 import { spam } from "@/inbox/deliver";
 import type { DeliveryMeta, Delivery, Verdicts } from "@/inbox/deliver";
@@ -35,6 +35,9 @@ import type {
   SenderBlockKind,
   SenderBlockRetroactive,
   SenderBlockRetroactiveResult,
+  SenderTier,
+  SenderTrust,
+  SenderTrustInput,
 } from "@/inbox/types";
 import { senderMatch } from "@/intake/blocks";
 import { HttpError } from "@/server/response";
@@ -479,6 +482,70 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
           .run(box, address, p.name, at);
       }
     }
+  }
+  /**
+   * Marks people trusted from history (#400): the derived flag only, never clearing a manual
+   * one. Unlike `track`, an older event still earns trust; only the name and time keep the
+   * newest values.
+   */
+  trust(box: bigint, at: string, people: ReadonlyArray<Address>) {
+    for (const p of people) {
+      const address = normalize(p.address);
+      if (address) {
+        this.db
+          .query(`INSERT INTO inbox_contacts(mailbox_id,address,name,last_at,trusted_manual,trusted_derived)
+VALUES(?,?,?,?,0,1)
+ON CONFLICT(mailbox_id,address) DO UPDATE SET trusted_derived=1,
+name=CASE WHEN excluded.last_at>=last_at THEN coalesce(nullif(excluded.name,''),name) ELSE name END,
+last_at=max(last_at,excluded.last_at)`)
+          .run(box, address, p.name, at);
+      }
+    }
+  }
+  /**
+   * Sets or clears only the manual always-allow mark (#400). Clearing it leaves a sender with
+   * history trusted; setting it never touches the derived flag. No transaction of its own: the
+   * transactional callers wrap it.
+   */
+  manualTrustAt(box: bigint, at: string, person: Address, trusted: boolean) {
+    const address = normalize(person.address);
+    if (!address) {
+      return;
+    }
+    if (trusted) {
+      this.db
+        .query(`INSERT INTO inbox_contacts(mailbox_id,address,name,last_at,trusted_manual,trusted_derived)
+VALUES(?,?,?,?,1,0)
+ON CONFLICT(mailbox_id,address) DO UPDATE SET trusted_manual=1,
+name=CASE WHEN excluded.last_at>=last_at THEN coalesce(nullif(excluded.name,''),name) ELSE name END,
+last_at=max(last_at,excluded.last_at)`)
+        .run(box, address, person.name, at);
+    } else {
+      this.db.run("UPDATE inbox_contacts SET trusted_manual=0 WHERE mailbox_id=? AND address=?", [
+        box,
+        address,
+      ]);
+    }
+  }
+  /** The tier of one sender in one mailbox (#400): the lookup the antispam rules read. */
+  senderTier(mailbox: string, address: string): SenderTier {
+    return senderTier(this.db, mailbox, address);
+  }
+  senderTrust(mailbox: string, address: string): SenderTrust {
+    return senderTrust(this.db, mailbox, address);
+  }
+  /** Sets or clears the manual always-allow mark, answering the resulting trust. */
+  setSenderTrust(input: SenderTrustInput): SenderTrust {
+    return writeTransaction(this.db, () => {
+      const box = this.box(input.mailbox);
+      this.manualTrustAt(
+        box.id,
+        this.now(),
+        { name: input.name ?? "", address: input.address },
+        input.trusted,
+      );
+      return senderTrust(this.db, input.mailbox, input.address);
+    });
   }
   contacts(q = "", mailbox?: string, limit?: number) {
     return contacts(this.db, q, mailbox, limit);
@@ -1116,6 +1183,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
       this.addParts(row.id, mail, files, auth.virus);
       if (folder !== "spam") {
         this.track(box.id, at, [mail.from, ...mail.to, ...mail.cc, ...mail.bcc, ...mail.replyTo]);
+        // An outbound copy stored here was sent to its recipients (#400); a starred inbound
+        // import was flagged in the mailbox it came from. Both earn derived trust. An inbound
+        // sender otherwise only becomes seen, above.
+        if (outbound) {
+          this.trust(box.id, at, [...mail.to, ...mail.cc, ...mail.bcc]);
+        } else if (meta.starred) {
+          this.trust(box.id, at, [mail.from]);
+        }
       }
       this.threading.refresh(thread.id, now.toISOString());
       return this.delivery(row, meta, false);
@@ -1143,6 +1218,16 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         }
         if (input.starred !== undefined) {
           this.db.run("UPDATE inbox_threads SET is_starred=? WHERE id=?", [input.starred, row.id]);
+          if (input.starred) {
+            // Starring a conversation trusts its senders from then on (#400); removing the
+            // star trusts nobody new and revokes nothing already earned.
+            for (const sender of this.all<Address>(
+              "SELECT from_address address,from_name name FROM inbox_messages WHERE thread_id=? AND direction='inbound'",
+              row.id,
+            )) {
+              this.trust(row.mailbox_id, now, [sender]);
+            }
+          }
         }
         if (input.read && input.seen) {
           this.db.run(
@@ -1948,6 +2033,19 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         t = this.threading.register(t, now, row.id);
       }
       this.threading.refresh(t.id, now);
+      if (advance && (status === "sent" || status === "bounced")) {
+        // The message went out (#400): its recipients earn derived trust, except the ones the
+        // mail server refused one by one. `beginSend` already made them seen; a send that
+        // failed or is still unknown earns nothing until a later notice settles it sent.
+        const refusedTo = new Set(recipients.map((r) => normalize(r.address)));
+        this.trust(
+          row.mailbox_id,
+          now,
+          [...addresses(row.to_json), ...addresses(row.cc_json), ...addresses(row.bcc_json)].filter(
+            (person) => !refusedTo.has(normalize(person.address)),
+          ),
+        );
+      }
       const message = required(this.message(uuid));
       if (advance && status === "bounced") {
         feedback?.bounced(message);

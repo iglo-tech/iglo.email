@@ -93,7 +93,7 @@ Postal-mime can allocate gigabytes when escaping a mixed message before returnin
 - **`inbox_addresses`**: every address that receives mail, a mailbox's own and its aliases: `address` (unique), `mailbox_id`, `display_name`, `is_alias`. One table, so one address can never be both a mailbox and another mailbox's alias.
 - **`inbox_threads`**: `uuid`, `mailbox_id`, `subject`, `normalized_subject`, `snippet`, `participants_json`, `folder` (`inbox`, `archive`, `spam`, `trash`), `trashed_at`, `unread_count`, `is_starred`, `message_count`, `has_attachments`, `has_sent`, `last_message_at`, `merged_into` (nullable), timestamps. `trashed_at` is set on entering `trash` or `spam` and cleared on leaving, so the 30 days count from then.
 - **`inbox_messages`**: `uuid`, `thread_id`, `mailbox_id`, `direction` (`inbound`, `outbound`), `status` (inbound: `received`; outbound: `draft`, `sending`, `sent`, `unknown`, `failed`, `bounced`), `status_detail`, `is_read`, `rfc_message_id` (the id recipients see), `sent_message_id` (the id we set, when SES replaced it), `ses_id`, `in_reply_to`, `references_json`, `from_address`, `from_name`, `to_json`, `cc_json`, `bcc_json`, `reply_to_json`, `subject`, `text_body`, `html_body`, `raw_file`, `raw_file_sha256`, `raw_size`, `dedupe_key`, `auth_json` (SES's verdicts), `delivered_to`, `message_at`, `revision`, `source_message_id` and `source_kind` (what a draft replies to or forwards), `resend_draft_id`, timestamps. `UNIQUE (mailbox_id, dedupe_key)`. The row `id` is never reused, so work that began on a draft can tell it from a later one with the same `uuid`.
-- **`inbox_contacts`**: `(mailbox_id, address)` primary key, `name`, `last_at`; kept by the store as messages are written, so completing an address never scans mail.
+- **`inbox_contacts`**: `(mailbox_id, address)` primary key, `name`, `last_at`, and since 0047 (instance 0015) `trusted_manual` and `trusted_derived` — the sender trust tiers of section 4.4 (#400). Kept by the store as messages are written, so completing an address never scans mail.
 - **`inbox_refs`**: `(mailbox_id, ref)` primary key, `thread_id`. Every id a message carries or refers to (section 5).
 - **`inbox_attachments`**: `uuid`, `message_id`, `filename`, `content_type`, `content_id`, `disposition`, `size`, `file`, `sha256`. The client chooses the `uuid` of a file it uploads.
 - **`inbox_removed_attachments`**: `(message_id, uuid)` primary key, the ids that `DELETE` ended for a draft. Rows go with their message.
@@ -138,7 +138,7 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 - **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`, `vapid_key` (the server key the subscription was made with), `expired` (notifications that expired unsent since the last delivery).
 - **`push_outbox`**: `id` (never reused), `subscription_id`, `project` (the slug whose mail it announces), `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
 
-0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0012 (after 0011's intake envelope column) and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables. Instance migration 0013 adds the sender blocks and their hits journal (#399), which live only in the instance database the generation transfer starts from. Instance migration 0014 (#402) rebuilds both tables to add the rule `action` (existing rows become `block`; the identity gains the action) — see section 4.4 for what a rerun after a test-only `user_version` rewind does to mute rows.
+0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0012 (after 0011's intake envelope column) and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables. Instance migration 0013 adds the sender blocks and their hits journal (#399), which live only in the instance database the generation transfer starts from. Instance migration 0014 (#402) rebuilds both tables to add the rule `action` (existing rows become `block`; the identity gains the action) — see section 4.4 for what a rerun after a test-only `user_version` rewind does to mute rows. Project migration 0047 and instance migration 0015 (#400) rebuild `inbox_contacts` the same way to add the sender trust flags, backfilling derived trust from sent history — see the trust tiers below for the backfill's boundaries and the same rerun caveat for manual marks.
 
 ### As built (B192a)
 
@@ -362,6 +362,53 @@ its draft in it, as a patch moves it — the draft stays listed under Drafts and
 brings the conversation to the archive — and a conversation changed under the action is left
 and counted `skipped`. No sender rule is stored and no report is kept (#403 is the separate
 report store); this action is the move alone.
+
+#### Sender trust tiers (#400)
+
+A contact row alone says only that a sender is known to this mailbox — spammers included — so
+since 0047 (instance 0015) each `(mailbox_id, address)` row also carries why it is trusted:
+`trusted_manual`, set by the user, and `trusted_derived`, earned from history. The tier is
+`trusted` when either flag is set, `seen` when a row carries neither, and `unknown` when there
+is no row. Tiers are per mailbox: trust earned in one mailbox says nothing about another.
+
+Derived trust is written where the earning event happens, never by a sweep: when a send settles
+to `sent` or `bounced`, its recipients earn it (except recipients the mail server refused one
+by one, who stay merely seen — claiming a send at `beginSend` still only tracks them, as
+before, and a failed or still-`unknown` send earns nothing until a later notice settles it
+sent); an outbound copy stored by `receive` (an imported Sent folder) trusts its recipients,
+and an inbound import that arrives starred trusts its sender; starring a conversation trusts
+every inbound sender in it (the legacy patch's thread senders, the scoped patch's visible ones).
+Answering in a thread is an outbound send to that sender, so it earns trust the same way.
+Removing a star trusts nobody new and revokes nothing already earned — history stays history.
+The manual mark is the user's alone: `POST …/contacts/trust` with `inbox:send`, like the other
+thread-level sender decisions beside it (`PATCH /threads`, report-spam-from-sender), sets or
+clears only that flag, so clearing it returns a sender without history to `seen` and leaves one
+with history `trusted`, derived flag intact. `GET …/contacts/trust?mailbox=&address=` (with
+`inbox:get`) answers `{address, tier, manual, derived}` on the same mounts the report-spam
+action serves; in shared mode a project reads `unknown` and writes 404 for a mailbox outside
+its reach (the reach `mailboxes` lists), and the owner's mount sees every mailbox. The app's
+**Always allow this sender** shield button in the thread toolbar toggles the manual mark and
+reads its current state; its note when the mark comes off but history keeps the sender trusted
+says so. Nothing here moves mail: the tiers are the lookup later content rules read, through
+`senderTier`/`senderTrust` in `src/inbox/search.ts`, `InboxStore.senderTier` on the legacy
+store and `ScopedInboxReads.senderTier` in shared mode (scope-checked, `unknown` outside it).
+The filter registry stays empty in this change, so no delivery behaviour moves.
+
+Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
+becomes `seen`, names and times preserved — then backfills derived trust from stored outbound
+history: recipients (To, Cc, Bcc) of `sent` or `bounced` outbound messages, creating the
+contact row where none exists. Its boundaries are deliberate. Drafts, `sending`, `unknown` and
+`failed` sends never went out, so they earn nothing. Recipients are matched lowercased and
+trimmed against the lowercased contact address the store keeps; an address kept only in a
+different stored form — a non-ASCII domain as typed beside its ASCII contact form — keeps just
+its `seen` tier. On the artificial rerun after upgrade tests rewind `user_version` the rebuild
+copies both flags as 0 and the backfill re-earns the derived ones, but a manual mark would be
+lost, as with 0014's mutes; no production upgrade runs it twice. Autocomplete is unchanged:
+legacy `GET /contacts` still answers every contact row, seen and trusted alike. Shared
+`GET /contacts` derives its people from visible messages, which covers seen senders and
+history-trusted recipients and senders, so it keeps suggesting them too; the one case it never
+listed is a manual-only address with no mail at all, which legacy contacts does list once
+marked.
 
 ### As built (B192b)
 

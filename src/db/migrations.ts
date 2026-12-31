@@ -58,7 +58,9 @@ import imap from "@/migrations/0043_imap.sql" with { type: "text" };
 import dmarc from "@/migrations/0044_dmarc.sql" with { type: "text" };
 import waitForConnection from "@/migrations/0045_wait_for_connection.sql" with { type: "text" };
 import filterHits from "@/migrations/0046_filter_hits.sql" with { type: "text" };
+import contactTrust from "@/migrations/0047_contact_trust.sql" with { type: "text" };
 import instanceFilterHits from "@/migrations/instance/0012_filter_hits.sql" with { type: "text" };
+import instanceContactTrust from "@/migrations/instance/0015_contact_trust.sql" with { type: "text" };
 import senderBlocks from "@/migrations/instance/0013_sender_blocks.sql" with { type: "text" };
 import senderMutes from "@/migrations/instance/0014_sender_mutes.sql" with { type: "text" };
 import intake from "@/migrations/instance/0007_inbox.sql" with { type: "text" };
@@ -123,6 +125,7 @@ export const productionMigrations: ReadonlyArray<Migration> = [
   { version: 44, sql: dmarc },
   { version: 45, sql: waitForConnection },
   { version: 46, sql: filterHits },
+  { version: 47, sql: contactTrust },
 ];
 
 /** The instance database's own manifest (D142, 14-projects section 1), applied by the same runner. */
@@ -141,6 +144,7 @@ export const instanceMigrations: ReadonlyArray<Migration> = [
   { version: 12, sql: instanceFilterHits },
   { version: 13, sql: senderBlocks },
   { version: 14, sql: senderMutes },
+  { version: 15, sql: instanceContactTrust },
 ];
 
 /** Where a pre-migration snapshot goes and what its file is called. */

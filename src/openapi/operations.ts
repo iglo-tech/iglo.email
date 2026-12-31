@@ -2274,6 +2274,33 @@ const inbox: Array<Operation> = [
     errors: [400],
     data: array(ref("InboxAddress")),
   },
+  {
+    route: "GET /api/inbox/contacts/trust",
+    id: "getInboxSenderTrust",
+    tag: "Inbox",
+    summary:
+      "The trust tier of one sender in one mailbox: `trusted` when the user marked them always-allow or history (sent mail, an answered or starred thread) earns it, `seen` when they only wrote to us, `unknown` with no contact. Answers the two marks separately.",
+    native: true,
+    permissions: ["inbox:get"],
+    query: [
+      { name: "mailbox", schema: string },
+      { name: "address", schema: string },
+    ],
+    errors: [400],
+    data: ref("InboxSenderTrust"),
+  },
+  {
+    route: "POST /api/inbox/contacts/trust",
+    id: "setInboxSenderTrust",
+    tag: "Inbox",
+    summary:
+      "Sets or clears only the manual always-allow mark for one sender in one mailbox. Clearing it leaves a sender with sent-mail history trusted. Answers the resulting trust tier.",
+    native: true,
+    permissions: ["inbox:send"],
+    body: ref("InboxSenderTrustInput"),
+    errors: [400, 404],
+    data: ref("InboxSenderTrust"),
+  },
 ];
 
 export const operations: Array<Operation> = [

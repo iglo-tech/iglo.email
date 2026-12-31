@@ -18,6 +18,7 @@ import type {
   PushPayload,
   ReportSpamFromSender,
   SeenMessage,
+  SenderTrustInput,
   ThreadQuery,
   ThreadsPatch,
   View,
@@ -268,6 +269,37 @@ export function reportSpamFromSender(fields: Fields): ReportSpamFromSender {
   }
   return input;
 }
+/**
+ * POST /contacts/trust (#400) as sent: the mailbox uuid the mark belongs to, the sender address
+ * normalized as a block rule's value is (`senderValue`), whether the manual always-allow mark
+ * is set, and the sender's display name when the caller knows one.
+ */
+export function senderTrustInput(fields: Fields): SenderTrustInput {
+  const mailbox = text(fields, "mailbox", 64);
+  if (!UUID.test(mailbox)) {
+    throw invalid("mailbox");
+  }
+  const name = optional(fields, "name", () => text(fields, "name", 512));
+  const input: Writable<SenderTrustInput> = {
+    mailbox,
+    address: senderValue("address", fields.get("address")),
+    trusted: flag(fields, "trusted"),
+  };
+  if (name !== undefined) {
+    input.name = name;
+  }
+  return input;
+}
+
+/** GET /contacts/trust (#400): the mailbox and address whose trust tier is asked. */
+export function senderTrustQuery(query: URLSearchParams) {
+  const mailbox = query.get("mailbox");
+  if (!mailbox || !UUID.test(mailbox)) {
+    throw invalid("mailbox");
+  }
+  return { mailbox, address: senderValue("address", query.get("address")) };
+}
+
 export function limitOf(query: URLSearchParams) {
   const value = query.get("limit");
   if (value !== null && !/^\d{1,3}$/.test(value)) {
@@ -761,6 +793,24 @@ export function createInboxApi(options: {
               limitOf(call.query),
             ),
           ),
+      ],
+      [
+        "GET",
+        "/contacts/trust",
+        "inbox:get",
+        (call) => {
+          const { mailbox, address } = senderTrustQuery(call.query);
+          return ok(store.senderTrust(mailbox, address));
+        },
+      ],
+      // The manual always-allow mark (#400) is a thread-level sender decision like starring or
+      // "Report spam from this sender", so it takes inbox:send beside PATCH /threads;
+      // inbox:manage is for deleting mail, imports and mailbox administration.
+      [
+        "POST",
+        "/contacts/trust",
+        "inbox:send",
+        async (call) => ok(store.setSenderTrust(senderTrustInput(await call.json()))),
       ],
     ];
 

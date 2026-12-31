@@ -13,6 +13,8 @@ import type {
   SenderBlockKind,
   SenderBlockRetroactive,
   SenderBlockRetroactiveResult,
+  SenderTrust,
+  SenderTrustInput,
   ThreadsPatch,
 } from "@/inbox/types";
 import { senderMatch } from "@/intake/blocks";
@@ -122,6 +124,22 @@ export class ScopedInboxWrites {
           "UPDATE inbox_message_state SET is_starred=? WHERE message_id IN (SELECT value FROM json_each(?))",
           [input.starred, ids],
         );
+        if (input.starred) {
+          // Starring trusts the visible senders of these conversations from then on (#400),
+          // as the legacy patch does; un-starring revokes nothing.
+          const { sql, params } = visibleMessages(db, this.scope);
+          const senders = db
+            .query<{ mailbox_id: bigint; address: string; name: string }, Array<SQLQueryBindings>>(
+              `WITH visible AS NOT MATERIALIZED (${sql})
+SELECT DISTINCT m.mailbox_id,m.from_address address,m.from_name name FROM visible m
+WHERE m.direction='inbound' AND m.thread_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
+AND trim(m.from_address)<>''`,
+            )
+            .all(...params, JSON.stringify([...threads].map(String)));
+          for (const sender of senders) {
+            this.store.trust(sender.mailbox_id, now, [sender]);
+          }
+        }
       }
       if (input.folder) {
         db.run(
@@ -154,6 +172,30 @@ export class ScopedInboxWrites {
         revision: new ScopedInboxReads(db, this.scope).revision(),
         version: new ScopedInboxReads(db, this.scope).version(),
       };
+    });
+  }
+
+  /**
+   * Sets or clears the manual always-allow mark for one sender in one mailbox (#400), in this
+   * scope: the owner may mark any mailbox, a project only one in its reach, else 404. Only the
+   * manual flag moves; history-derived trust stays.
+   */
+  setSenderTrust(input: SenderTrustInput): SenderTrust {
+    this.check();
+    const { db, clock } = this.store;
+    return writeTransaction(db, () => {
+      const reads = new ScopedInboxReads(db, this.scope);
+      const box = reads.mailboxInScope(input.mailbox);
+      if (box === null) {
+        throw new HttpError(404);
+      }
+      this.store.manualTrustAt(
+        box,
+        clock.now().toISOString(),
+        { name: input.name ?? "", address: input.address },
+        input.trusted,
+      );
+      return reads.senderTrust(input.mailbox, input.address);
     });
   }
 

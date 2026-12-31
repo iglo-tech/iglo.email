@@ -27,6 +27,8 @@ import type {
   SenderBlock,
   SenderBlockCreated,
   SenderBlockInput,
+  SenderTrust,
+  SenderTrustInput,
   SignOutInput,
   Attachment,
   Thread,
@@ -567,6 +569,12 @@ export const api = {
     }),
   contacts: (slug: string, q: string, mailbox: string, signal?: AbortSignal) =>
     get<Array<Address>>(endpoint(slug, `/contacts${query({ q, mailbox, limit: 8 })}`), signal),
+  /** The sender's trust tier in this mailbox (#400): trusted, seen or unknown, with both marks. */
+  senderTrust: (slug: string, mailbox: string, address: string, signal?: AbortSignal) =>
+    get<SenderTrust>(endpoint(slug, `/contacts/trust${query({ mailbox, address })}`), signal),
+  /** Sets or clears only the manual always-allow mark (#400); history-derived trust stays. */
+  setSenderTrust: (slug: string, input: SenderTrustInput) =>
+    request<SenderTrust>("POST", endpoint(slug, "/contacts/trust"), input),
 
   startImport: (slug: string, input: ImapImportInput) =>
     request<ImportJob>("POST", endpoint(slug, `/import/imap`), input),

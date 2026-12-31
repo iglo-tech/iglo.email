@@ -339,7 +339,33 @@ export interface Draft extends DraftFields {
   readonly updated_at: string;
 }
 
-// GET /contacts?q=&mailbox=&limit= answers Address[], most recent first
+// GET /contacts?q=&mailbox=&limit= answers Address[], most recent first: seen and trusted alike.
+//
+// Sender trust tiers (#400), per mailbox and address: `trusted` when the user marked the sender
+// always-allow (`manual`) or history earns it (`derived`: mail sent to the address, an answer in
+// a thread from them, or a starred thread from them), `seen` when they only ever wrote to us,
+// `unknown` when there is no contact row at all. GET /contacts/trust?mailbox=&address= answers a
+// SenderTrust; POST /contacts/trust sets or clears only the manual mark, so clearing it leaves a
+// sender with history trusted and one without back at `seen`.
+export type SenderTier = "trusted" | "seen" | "unknown";
+
+export interface SenderTrust {
+  readonly address: string;
+  readonly tier: SenderTier;
+  /** The user marked this sender always-allow themselves. */
+  readonly manual: boolean;
+  /** Sent mail, an answered thread or a starred thread from this sender makes it true. */
+  readonly derived: boolean;
+}
+
+export interface SenderTrustInput {
+  /** The mailbox uuid the mark belongs to. */
+  readonly mailbox: string;
+  readonly address: string;
+  readonly trusted: boolean;
+  /** The sender's display name, when the caller knows one (a thread's sender). */
+  readonly name?: string;
+}
 
 // Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest 20 first),
 // GET /import/jobs/:uuid, DELETE /import/jobs/:uuid (cancels, answers the job)

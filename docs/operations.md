@@ -1898,6 +1898,16 @@ conversations already in Spam or Trash are left alone. In a shared Inbox the act
 the view it was started from — a project's view moves only that project's copies, the
 owner-wide view every copy it can see.
 
+**Always allow this sender** (the shield button next to **Mute sender** and **Block sender…**)
+marks the conversation's sender as trusted in this mailbox only, and the button shows whether
+the mark is on. Trust is also earned on its own: someone you have sent mail to (your answers in
+their threads included), or whose conversation you starred, is trusted in that mailbox from
+then on — un-starring does not revoke it. Turning the always-allow mark off removes only the
+mark you set by hand; a sender you have sent mail to stays trusted. Trust never changes where
+mail is filed today; it is the record later spam rules will ask whether a sender is known, in
+place of the bare contact list. It does not affect suggestions in the compose address box,
+which keeps offering everyone seen or trusted, as before.
+
 A **muted** sender is the softer sibling, on the same list with a **Mute** badge: its mail is
 delivered as usual but filed in the archive with no push — searchable, kept in S3 for the usual
 retention, and threaded among the muted replies themselves — even when SES calls it spam. A

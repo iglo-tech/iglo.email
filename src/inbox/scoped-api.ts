@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { download, found, inlineImages, limitOf, threadQuery } from "@/inbox/api";
+import { download, found, inlineImages, limitOf, senderTrustQuery, threadQuery } from "@/inbox/api";
 import { localAddress } from "@/inbox/native-sender";
 import { readEvidence } from "@/inbox/evidence";
 import type { Renderer } from "@/inbox/renderer";
@@ -207,6 +207,10 @@ export function scopedReadRoutes({
     get("/contacts", ({ reads, query }) =>
       ok(reads.contacts(query.get("q") ?? "", query.get("mailbox") || undefined, limitOf(query))),
     ),
+    get("/contacts/trust", ({ reads, query }) => {
+      const { mailbox, address } = senderTrustQuery(query);
+      return ok(reads.senderTrust(mailbox, address));
+    }),
     get(
       "/messages/:uuid/document",
       (call, uuid, check) => {

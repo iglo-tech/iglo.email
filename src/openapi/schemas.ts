@@ -1293,6 +1293,21 @@ export const schemas = {
     },
     ["kind", "value"],
   ),
+  InboxSenderTrust: object({
+    address: string,
+    tier: choice("trusted", "seen", "unknown"),
+    manual: boolean,
+    derived: boolean,
+  }),
+  InboxSenderTrustInput: input(
+    {
+      mailbox: uuid,
+      address: string,
+      trusted: boolean,
+      name: string,
+    },
+    ["mailbox", "address", "trusted"],
+  ),
   InboxThreadsPatch: input(
     {
       uuids: { ...array(string), minItems: 1, maxItems: 200 },

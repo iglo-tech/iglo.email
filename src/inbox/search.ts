@@ -1,6 +1,14 @@
 import { addresses } from "@/inbox/columns";
+import { normalize } from "@/inbox/mime";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
-import type { Address, ThreadQuery, ThreadSummary, ThreadPage } from "@/inbox/types";
+import type {
+  Address,
+  SenderTier,
+  SenderTrust,
+  ThreadQuery,
+  ThreadSummary,
+  ThreadPage,
+} from "@/inbox/types";
 import { HttpError } from "@/server/response";
 
 type Row = Omit<
@@ -230,6 +238,33 @@ export function listThreads(
     next: last ? Buffer.from(last.last_message_at + "|" + last.id).toString("base64url") : null,
   };
 }
+/**
+ * The sender trust tier (#400) of one address in one mailbox: trusted when either mark is set,
+ * seen when a contact row carries neither, unknown with no row. This is the one lookup the
+ * antispam rules read (#408/#410); the address is folded as contacts are stored.
+ */
+export function senderTrust(db: Database, mailbox: string, address: string): SenderTrust {
+  const folded = normalize(address);
+  const row = db
+    .query<{ trusted_manual: bigint; trusted_derived: bigint }, Array<SQLQueryBindings>>(
+      `SELECT trusted_manual,trusted_derived FROM inbox_contacts
+       WHERE mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND address=?`,
+    )
+    .get(mailbox, folded);
+  const manual = !!row?.trusted_manual,
+    derived = !!row?.trusted_derived;
+  return {
+    address: folded,
+    tier: manual || derived ? "trusted" : row ? "seen" : "unknown",
+    manual,
+    derived,
+  };
+}
+
+export function senderTier(db: Database, mailbox: string, address: string): SenderTier {
+  return senderTrust(db, mailbox, address).tier;
+}
+
 export function contacts(db: Database, q: string, mailbox?: string, limit?: number) {
   const where = mailbox ? "mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?) AND " : "";
   return db

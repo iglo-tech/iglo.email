@@ -15,6 +15,7 @@ import {
   EnvelopeSimpleIcon,
   GlobeIcon,
   ProhibitIcon,
+  ShieldCheckIcon,
   StarIcon,
   TrashIcon,
   TrayIcon,
@@ -38,6 +39,7 @@ import {
   keys,
   ownAddresses,
   useMailboxes,
+  useSenderTrust,
   useThread,
 } from "@/web/inbox/lib/queries";
 import { useCompose } from "@/web/inbox/state/compose";
@@ -64,11 +66,13 @@ export const newestMessage = (messages: ReadonlyArray<Message>): Message | undef
 function Toolbar({
   row,
   sender,
+  senderName,
   sourceUuid,
 }: {
   readonly row: ProjectThread;
   /** The newest inbound sender's address, when the thread has one. */
   readonly sender?: string;
+  readonly senderName?: string;
   readonly sourceUuid?: string;
 }) {
   const { closeThread, selection } = usePlace();
@@ -201,6 +205,38 @@ function Toolbar({
       setSpamBusy(false);
     }
   };
+  // "Always allow this sender" (#400): the toggle follows the manual mark — a sender trusted
+  // from history alone still reads as not marked, and removing the mark leaves them trusted.
+  const trust = useSenderTrust(row.project, row.mailbox_uuid, sender);
+  const [trustBusy, setTrustBusy] = useState(false);
+  const toggleTrust = async () => {
+    if (!sender || trustBusy) {
+      return;
+    }
+    setTrustBusy(true);
+    try {
+      const result = await api.setSenderTrust(row.project, {
+        mailbox: row.mailbox_uuid,
+        address: sender,
+        name: senderName ?? "",
+        trusted: !trust.data?.manual,
+      });
+      void client.invalidateQueries({
+        queryKey: keys.senderTrust(row.project, row.mailbox_uuid, sender),
+      });
+      toasts.add({
+        title: result.manual ? "Always allow this sender" : "Always-allow removed",
+        description:
+          result.manual || !result.derived
+            ? undefined
+            : `${sender} stays trusted: you have sent them mail before.`,
+      });
+    } catch (error) {
+      toasts.add({ title: "Couldn't change sender trust", description: errorText(error) });
+    } finally {
+      setTrustBusy(false);
+    }
+  };
   const { folder } = row;
   const isOut = folder === "spam" || folder === "trash";
   return (
@@ -250,6 +286,15 @@ function Toolbar({
               />
             </>
           )}
+          <IconButton
+            label={
+              trust.data?.manual ? "Stop always allowing this sender" : "Always allow this sender"
+            }
+            icon={ShieldCheckIcon}
+            weight={trust.data?.manual ? "fill" : "regular"}
+            disabled={trustBusy}
+            onClick={() => void toggleTrust()}
+          />
           <IconButton
             label="Mute sender"
             icon={BellSlashIcon}
@@ -683,6 +728,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
         <Toolbar
           row={row}
           sender={newestInbound?.from.address || undefined}
+          senderName={newestInbound?.from.name || undefined}
           sourceUuid={newestInbound?.uuid}
         />
       </div>

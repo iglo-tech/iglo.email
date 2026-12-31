@@ -5,10 +5,11 @@ import { visibleMessages } from "@/inbox/scope";
 import type { InboxScope } from "@/inbox/scope";
 import { badge, selection, summaries } from "@/inbox/scoped-search";
 import type { Attribution, ScopedQuery, Snapshot } from "@/inbox/scoped-search";
-import { pageSize } from "@/inbox/search";
-import type { Address, Attachment, Folder, Message } from "@/inbox/types";
+import { normalize } from "@/inbox/mime";
+import { pageSize, senderTrust } from "@/inbox/search";
+import type { Address, Attachment, Folder, Message, SenderTier, SenderTrust } from "@/inbox/types";
 import { must } from "@/invariant";
-import { domainRevision } from "@/projects/domains";
+import { domainRevision, resolveDomain } from "@/projects/domains";
 import { HttpError } from "@/server/response";
 
 interface Detail extends Attribution {
@@ -244,6 +245,60 @@ export class ScopedInboxReads {
           draft_count: Number(row.drafts),
         })),
     );
+  }
+  /**
+   * The id of the mailbox `mailbox` names when this scope may act on it (#400): every mailbox
+   * for the owner; for a project, one whose primary, an alias or its catch-all resolves to the
+   * project, or that holds mail the project can see — the same reach `mailboxes` lists.
+   */
+  mailboxInScope(mailbox: string): bigint | null {
+    return this.read(({ sql, params }) => {
+      const box = this.db
+        .query<{ id: bigint; address: string; catch_all_domain: string | null }, [string]>(
+          "SELECT id,address,catch_all_domain FROM inbox_mailboxes WHERE uuid=?",
+        )
+        .get(mailbox);
+      if (!box) {
+        return null;
+      }
+      const scope = this.scope;
+      if (scope.kind === "owner") {
+        return box.id;
+      }
+      const eligible = (value: string) =>
+        resolveDomain(this.db, value.slice(value.lastIndexOf("@") + 1))?.id === scope.id;
+      if (eligible(box.address) || (box.catch_all_domain && eligible(box.catch_all_domain))) {
+        return box.id;
+      }
+      const aliases = this.db
+        .query<{ address: string }, [bigint]>(
+          "SELECT address FROM inbox_addresses WHERE mailbox_id=? AND is_alias=1",
+        )
+        .all(box.id);
+      if (aliases.some((alias) => eligible(alias.address))) {
+        return box.id;
+      }
+      const seen = this.db
+        .query<unknown, Array<SQLQueryBindings>>(
+          `WITH visible AS NOT MATERIALIZED (${sql}) SELECT 1 FROM visible WHERE mailbox_id=? LIMIT 1`,
+        )
+        .get(...params, box.id);
+      return seen ? box.id : null;
+    });
+  }
+  /**
+   * The sender trust tier (#400) in one mailbox, the shared answer to the legacy store's: a
+   * mailbox outside this scope answers unknown, so a project learns nothing of another's
+   * contacts.
+   */
+  senderTrust(mailbox: string, address: string): SenderTrust {
+    if (this.mailboxInScope(mailbox) === null) {
+      return { address: normalize(address), tier: "unknown", manual: false, derived: false };
+    }
+    return senderTrust(this.db, mailbox, address);
+  }
+  senderTier(mailbox: string, address: string): SenderTier {
+    return this.senderTrust(mailbox, address).tier;
   }
   contacts(q = "", mailbox?: string, limit?: number) {
     return this.read(({ sql, params }) =>
