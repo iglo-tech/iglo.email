@@ -69,10 +69,33 @@ export interface FilterDecision {
 
 export const passDecision: FilterDecision = { action: "pass", rule: null, reason: "", hits: [] };
 
-/** The sender check the verdicts give, as the message shows it: any PASS verifies, else any present check leaves the sender unverified, else unchecked. */
-function senderCheck(verdicts: FilterVerdicts): "verified" | "unverified" | "unchecked" {
+/**
+ * The sender check the verdicts give, as the message shows it: any PASS verifies, else any
+ * present check leaves the sender unverified, else unchecked. Shared by the rules here and the
+ * message descriptions in the store and the scoped reads, which show the same `sender_check`.
+ */
+export function senderCheck(verdicts: {
+  readonly spf?: unknown;
+  readonly dkim?: unknown;
+  readonly dmarc?: unknown;
+}): "verified" | "unverified" | "unchecked" {
   const checks = [verdicts.spf, verdicts.dkim, verdicts.dmarc];
   return checks.includes("PASS") ? "verified" : checks.some(Boolean) ? "unverified" : "unchecked";
+}
+
+/**
+ * Whether the SES verdicts alone already file the message in spam: spam or virus FAIL, or DMARC
+ * FAIL under a `quarantine`/`reject` policy (#410: the store's `spam()` over the same verdicts).
+ * The auth-failure rules below abstain on such a message instead of recording a second hit for
+ * a refusal the verdicts already made.
+ */
+export function verdictSpam(verdicts: FilterVerdicts): boolean {
+  return (
+    verdicts.spam === "FAIL" ||
+    verdicts.virus === "FAIL" ||
+    (verdicts.dmarc === "FAIL" &&
+      ["quarantine", "reject"].includes(verdicts.policy?.toLowerCase() ?? ""))
+  );
 }
 
 /**
@@ -103,8 +126,62 @@ export const unknownUnverifiedRule: FilterRule = {
   },
 };
 
+/**
+ * Whether the auth-failure rules (#410) judge this copy at all: the sender is outside the
+ * `trusted` tier in this mailbox (`seen` is judged like `unknown`), the message is no reply by
+ * references in an existing non-spam thread, and the SES verdicts do not already file it in
+ * spam (`verdictSpam`). Trust earned in one mailbox never passes mail in another, because the
+ * caller reads the tier for the mailbox this copy lands in.
+ */
+function judgedAuthFailure({ verdicts, senderTier, replyInThread }: FilterContext): boolean {
+  return (
+    (senderTier === "unknown" || senderTier === "seen") && !replyInThread && !verdictSpam(verdicts)
+  );
+}
+
+/**
+ * DMARC failed, whatever the published policy (#410): `none` or no policy at all still fires —
+ * only `quarantine`/`reject` abstain, and only because those already file spam through the
+ * verdicts (see `judgedAuthFailure`). Outside the `trusted` tier and no reply by references,
+ * the message asks for spam; a subject-fallback match does not count as a reply.
+ */
+export const dmarcFailUnknownRule: FilterRule = {
+  id: "dmarc-fail-unknown",
+  action: "spam",
+  match(context) {
+    if (!judgedAuthFailure(context) || context.verdicts.dmarc !== "FAIL") {
+      return null;
+    }
+    return "DMARC failed for a sender not trusted in this mailbox";
+  },
+};
+
+/**
+ * SPF and DKIM both failed (#410): either one alone is too common a forwarding casualty to
+ * judge on, both together from a sender outside the `trusted` tier, with no reply by
+ * references, ask for spam. A verdict-spam message abstains as above.
+ */
+export const spfDkimBothFailRule: FilterRule = {
+  id: "spf-dkim-both-fail",
+  action: "spam",
+  match(context) {
+    if (
+      !judgedAuthFailure(context) ||
+      context.verdicts.spf !== "FAIL" ||
+      context.verdicts.dkim !== "FAIL"
+    ) {
+      return null;
+    }
+    return "SPF and DKIM both failed for a sender not trusted in this mailbox";
+  },
+};
+
 /** The rules production runs, in firing order. Each starts in shadow until an operator enforces it. */
-export const filterRules: ReadonlyArray<FilterRule> = [unknownUnverifiedRule];
+export const filterRules: ReadonlyArray<FilterRule> = [
+  unknownUnverifiedRule,
+  dmarcFailUnknownRule,
+  spfDkimBothFailRule,
+];
 
 const filterModes: ReadonlySet<string> = new Set(["off", "shadow", "enforce"]);
 

@@ -6,7 +6,7 @@ import { MAX_RAW } from "@/inbox/mime";
 import type { ChildCommand } from "@/inbox/child";
 import { parseImportedMessage, parseIncoming, parseInChild } from "@/inbox/parser";
 import { hasReceipt, replayReceipt, saveReports } from "@/deliverability/reports";
-import { evaluateFilter, filterRules } from "@/inbox/filter";
+import { evaluateFilter, filterRules, verdictSpam } from "@/inbox/filter";
 import type { FilterDecision, FilterMode, FilterRule } from "@/inbox/filter";
 
 export interface Verdicts {
@@ -54,11 +54,7 @@ export interface Delivery {
   push: { from: Address; subject: string; snippet: string } | null;
 }
 export function spam(v: Verdicts) {
-  return (
-    v.spam === "FAIL" ||
-    v.virus === "FAIL" ||
-    (v.dmarc === "FAIL" && ["quarantine", "reject"].includes(v.policy?.toLowerCase() ?? ""))
-  );
+  return verdictSpam(v);
 }
 export class ParserSlot {
   private busy = false;

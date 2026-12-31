@@ -14,6 +14,7 @@ import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/thr
 import { contacts, listThreads, pageSize, senderTier, senderTrust } from "@/inbox/search";
 import { draftEvidence, recordEvidence, replayEvidence } from "@/inbox/evidence";
 import { spam } from "@/inbox/deliver";
+import { senderCheck } from "@/inbox/filter";
 import type { DeliveryMeta, Delivery, Verdicts } from "@/inbox/deliver";
 import type {
   Address,
@@ -618,7 +619,6 @@ last_at=max(last_at,excluded.last_at)`)
   }
   private describe(row: MessageRow): Message {
     const auth = verdicts(row.auth_json);
-    const checks = [auth.spf, auth.dkim, auth.dmarc];
     return {
       uuid: row.uuid,
       thread_uuid: this.threading.get(row.thread_id).uuid,
@@ -641,11 +641,7 @@ last_at=max(last_at,excluded.last_at)`)
       snippet: row.snippet,
       message_at: row.message_at,
       has_remote_images: !!row.has_remote_images,
-      sender_check: checks.includes("PASS")
-        ? "verified"
-        : checks.some(Boolean)
-          ? "unverified"
-          : "unchecked",
+      sender_check: senderCheck(auth),
       has_virus: auth.virus === "FAIL",
       filter_hits: this.hits(row.id),
       attachments: this.parts(row.id)

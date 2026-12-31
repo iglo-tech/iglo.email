@@ -1,6 +1,7 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { addresses, filterHits, refused, verdicts } from "@/inbox/columns";
 import { evidenceRevision } from "@/inbox/evidence";
+import { senderCheck } from "@/inbox/filter";
 import { visibleMessages } from "@/inbox/scope";
 import type { InboxScope } from "@/inbox/scope";
 import { badge, selection, summaries } from "@/inbox/scoped-search";
@@ -74,7 +75,6 @@ function parts(json: string): Array<Attachment> {
 
 function describe(m: Detail) {
   const auth = verdicts(m.auth_json);
-  const checks = [auth.spf, auth.dkim, auth.dmarc];
   const message: Message = {
     uuid: m.uuid,
     thread_uuid: m.thread_uuid,
@@ -94,11 +94,7 @@ function describe(m: Detail) {
     snippet: m.snippet,
     message_at: m.message_at,
     has_remote_images: !!m.has_remote_images,
-    sender_check: checks.includes("PASS")
-      ? "verified"
-      : checks.some(Boolean)
-        ? "unverified"
-        : "unchecked",
+    sender_check: senderCheck(auth),
     has_virus: auth.virus === "FAIL",
     filter_hits: filterHits(m.filter_hits),
     attachments: parts(m.parts),

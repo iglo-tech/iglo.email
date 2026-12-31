@@ -1879,6 +1879,51 @@ the next delivered message already follows the new mode, and `off` stops the rul
 recording) altogether. Trusted senders and replies in existing conversations keep passing in
 every mode, per mailbox.
 
+Two more rules judge authentication failures, each switched the same way and likewise in
+`shadow` when the setting does not name it — on a fresh instance both start in shadow, and on
+an instance whose setting already names other rules the new ones still start in shadow:
+
+- `dmarc-fail-unknown` asks for `spam` when DMARC failed, whatever the published policy says
+  (`none` and a missing policy included), the sender is not trusted in that mailbox, and the
+  message is no reply in an existing conversation. DMARC `quarantine`/`reject` mail keeps the
+  SES verdict path and records no hit here: the verdicts already refuse it.
+- `spf-dkim-both-fail` asks for `spam` when SPF and DKIM **both** failed, under the same trusted
+  and reply conditions. One failure alone never fires it.
+
+Mail SES itself verdicts spam or virus records no hit from either of these two (the
+`unknown-unverified` hit above still stays as metadata), imports and your own sent copies are
+never judged, and a merely seen sender — someone who has written before but earned no trust —
+is judged like an unknown one. Enforced, either rule files the message in Spam isolated, with
+no push, exactly like `unknown-unverified` enforced; a message several rules catch still
+arrives once, with one hit per rule.
+
+**Shadow runbook — read this before enforcing either rule.** Enforcing on day one is how
+legitimate mail ends up in Spam: forwarding and mailing lists break SPF and DKIM on good mail,
+and plenty of legitimate senders still publish DMARC `none` or none at all. So:
+
+1. **Observe at least a week of live mail in shadow first** — a full weekly cycle, newsletters
+   and weekday senders included — before enforcing either auth rule. In shadow nothing moves
+   and no push is held; the only trace is each caught message's `filter_hits` in the API,
+   naming the rule, its mode and its reason.
+2. **Review every hit before trusting the rule.** Open the caught messages and check who
+   actually sent them. The false hits to expect are legitimate first-time senders and
+   forwarded or list mail whose SPF/DKIM broke in transit. For a recurring legitimate sender,
+   **Always allow this sender** in that mailbox (the shield button in the conversation) makes
+   them trusted there, and later mail from them passes in every mode; replies in existing
+   conversations already pass. A rule that keeps catching mail you want to read stays in
+   shadow (or goes `off`) — that is a finding about the senders, not a reason to tune the rule
+   blind.
+3. **Enforce per rule, one at a time.** Reviewing one rule's hits says nothing about the
+   other's. Enforce the first when its week of hits reads clean, watch the next stretch of
+   live mail (Spam folder and any "where did this go?" reports), then do the same for the
+   second. Message bodies like `{"dmarc-fail-unknown": "enforce"}` or
+   `{"spf-dkim-both-fail": "enforce"}` sent to
+   `PUT /api/instance/settings/inbox.filter.rules` switch that rule on from the next delivered
+   message, with no restart. The body replaces the whole map, so include every other rule you
+   want kept non-default — for both auth rules together, name both — or they fall back to
+   shadow. `off` for a rule stops it judging and recording altogether, and returning it to
+   shadow is the same request with its mode changed back.
+
 #### Blocked senders
 
 A blocked sender never reaches a mailbox. In the mail app, **Block sender…** next to

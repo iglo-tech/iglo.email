@@ -236,8 +236,10 @@ recorded in registry order, shadow and enforce alike, so the
 stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input a retro-sweep of
 existing threads (#405) and shadow reports read back.
 
-The first registered rule is `unknown-unverified` (#408, below), starting in shadow like every
-rule that lands; a list of shadow captures in Settings arrives with a later change.
+The registered rules, in firing order, are `unknown-unverified` (#408, below) and the two
+auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below), each starting in
+shadow like every rule that lands; a list of shadow captures in Settings arrives with a later
+change.
 
 #### Unknown and unverified senders (#408)
 
@@ -268,6 +270,51 @@ verdicts: spam or virus FAIL, DMARC quarantine/reject) keeps the first word in t
 the rule decides — the hit is recorded as metadata and the verdict's spam stands; a sender mute
 (#402) still files archive ahead of both, except virus FAIL. No schema change: hits use the
 existing `inbox_filter_hits`.
+
+#### Auth failures: DMARC, and SPF+DKIM together (#410)
+
+Two further rules, each with its own id and mode in `inbox.filter.rules` and both in shadow on a
+fresh instance (the setting does not name them), tighten the verdicts above without changing
+them. The SES `spam()` refusal in the store — spam FAIL, virus FAIL, or DMARC FAIL under a
+`quarantine`/`reject` policy — keeps the first word and is unchanged: on a message those
+verdicts already file in spam, both new rules abstain and record no hit, so a refusal is never
+reported twice. (`unknown-unverified` above is the deliberate exception: its hit on such a
+message stays as metadata, as #401 recorded it.)
+
+- **`dmarc-fail-unknown`** (action `spam`) fires when `dmarc` is `FAIL` **whatever the published
+  policy** — `none`, or no policy supplied at all — and the sender is outside the `trusted`
+  tier in this mailbox, and the message is no reply by references in an existing non-spam
+  thread. Only the `quarantine`/`reject` policies abstain, and only because the verdicts
+  already refuse there.
+- **`spf-dkim-both-fail`** (action `spam`) fires when `spf` and `dkim` are **both** `FAIL` at
+  once, under the same tier and reply conditions. One failure alone never fires it: forwarding
+  and mailing lists break either check on legitimate mail far too often for one to judge on,
+  which is also why both rules demand the tier and reply conditions and start in shadow.
+
+The matrix, for one delivered copy (all shadow hits recorded in registry order, first enforced
+hit deciding, as the engine section above):
+
+| Verdicts and sender | `dmarc-fail-unknown` | `spf-dkim-both-fail` |
+|---|---|---|
+| `dmarc` FAIL, policy `none`/absent; tier `unknown`/`seen`; no refs reply | fires | — (unless SPF+DKIM also both FAIL) |
+| `dmarc` FAIL, policy `quarantine`/`reject` | abstains: SES `spam()` files it | abstains |
+| `spf` FAIL and `dkim` FAIL; tier `unknown`/`seen`; no refs reply; no SES spam verdict | — (unless DMARC also FAILs) | fires |
+| Only one of `spf`/`dkim` FAIL | per its own row | never fires |
+| `spam` FAIL or `virus` FAIL (any auth verdicts) | abstains | abstains |
+| Tier `trusted` in this mailbox | passes | passes |
+| Reply by `In-Reply-To`/`References` in an existing non-spam thread | passes | passes |
+| Import, repair or outbound copy | never judged (the delivery hook) | never judged |
+
+`seen` is judged like `unknown` — having written before is not trust; only `trusted` passes, and
+only in the mailbox the copy lands in. Trust exempts the rules, never the SES verdicts: a
+trusted sender's message a verdict files in spam still lands there. The subject fallback never
+counts as a reply. In enforce a hit files the copy in spam with the engine's usual semantics —
+its own isolated thread, the separate `verdict:` dedupe identity, no push — and several rules
+may fire on one message, one hit each in registry order, still a single copy: a replay under
+any mode is a duplicate of it, never a second message. No schema change: hits use the existing
+`inbox_filter_hits`. [The operations guide](../operations.md#antispam-rule-modes) is the shadow
+runbook: at least a week of live mail observed and its false hits reviewed before either rule
+is enforced, per rule.
 
 #### Sender blocks (#399) and mutes (#402)
 
@@ -426,8 +473,8 @@ says so. Nothing here moves mail: the tiers are the lookup later content rules r
 `senderTier`/`senderTrust` in `src/inbox/search.ts`, `InboxStore.senderTier` on the legacy
 store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
 Delivery reads the tier through the store's `senderTier` for the mailbox the copy lands in: its
-first consumer is the `unknown-unverified` rule (#408, above), which starts in shadow, so this
-change alone still moved no mail.
+consumers are the `unknown-unverified` rule (#408, above) and the two auth-failure rules (#410,
+above), all starting in shadow, so this change alone still moved no mail.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound

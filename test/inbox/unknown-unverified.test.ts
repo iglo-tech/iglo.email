@@ -24,6 +24,10 @@ const bob = "bob@sender.example";
 const unverified = { spf: "FAIL", dkim: "FAIL", dmarc: "FAIL" };
 const unverifiedReason = "unverified sender is not trusted in this mailbox";
 const uncheckedReason = "unchecked sender is not trusted in this mailbox";
+// The #410 auth-failure rules fire alongside this rule on the all-FAIL verdicts below; their own
+// matrix is test/inbox/auth-matrix.test.ts.
+const dmarcReason = "DMARC failed for a sender not trusted in this mailbox";
+const spfDkimReason = "SPF and DKIM both failed for a sender not trusted in this mailbox";
 const enforce: Record<string, FilterMode> = { "unknown-unverified": "enforce" };
 
 let store: InboxStore,
@@ -91,6 +95,20 @@ test("a fresh instance runs the rule in shadow and moves nothing", async () => {
           reason: unverifiedReason,
           at: clock.now().toISOString(),
         },
+        {
+          rule: "dmarc-fail-unknown",
+          mode: "shadow",
+          action: "spam",
+          reason: dmarcReason,
+          at: clock.now().toISOString(),
+        },
+        {
+          rule: "spf-dkim-both-fail",
+          mode: "shadow",
+          action: "spam",
+          reason: spfDkimReason,
+          at: clock.now().toISOString(),
+        },
       ],
     });
 
@@ -107,6 +125,8 @@ test("a fresh instance runs the rule in shadow and moves nothing", async () => {
     expect(store.thread(enforced.thread)?.folder).toBe("spam");
     expect(store.message(enforced.message)?.filter_hits).toMatchObject([
       { rule: "unknown-unverified", mode: "enforce", action: "spam" },
+      { rule: "dmarc-fail-unknown", mode: "shadow", action: "spam" },
+      { rule: "spf-dkim-both-fail", mode: "shadow", action: "spam" },
     ]);
   } finally {
     settings.close();
@@ -128,6 +148,20 @@ test("enforce files unverified mail from an unknown sender in spam, with no push
       reason: unverifiedReason,
       at: clock.now().toISOString(),
     },
+    {
+      rule: "dmarc-fail-unknown",
+      mode: "shadow",
+      action: "spam",
+      reason: dmarcReason,
+      at: clock.now().toISOString(),
+    },
+    {
+      rule: "spf-dkim-both-fail",
+      mode: "shadow",
+      action: "spam",
+      reason: spfDkimReason,
+      at: clock.now().toISOString(),
+    },
   ]);
 
   // A replay is the same isolated copy, not a second hit.
@@ -138,7 +172,7 @@ test("enforce files unverified mail from an unknown sender in spam, with no push
     duplicate: true,
   });
   expect(again.push).toBeNull();
-  expect(store.message(delivery.message)?.filter_hits).toHaveLength(1);
+  expect(store.message(delivery.message)?.filter_hits).toHaveLength(3);
 });
 
 test("unverified mail from a trusted sender passes in enforce", async () => {
@@ -162,13 +196,15 @@ test("unverified mail from a merely seen sender is spam in enforce", async () =>
   expect(store.thread(delivery.thread)?.folder).toBe("spam");
   expect(store.message(delivery.message)?.filter_hits).toMatchObject([
     { rule: "unknown-unverified", mode: "enforce", action: "spam", reason: unverifiedReason },
+    { rule: "dmarc-fail-unknown", mode: "shadow", action: "spam", reason: dmarcReason },
+    { rule: "spf-dkim-both-fail", mode: "shadow", action: "spam", reason: spfDkimReason },
   ]);
 });
 
 test("any PASS verifies the sender, trusted tier or not", async () => {
   modes = enforce;
   const delivery = await send("a@sender.example", {
-    verdicts: { spf: "FAIL", dkim: "PASS", dmarc: "FAIL" },
+    verdicts: { spf: "FAIL", dkim: "PASS", dmarc: "PASS" },
   });
   expect(delivery.push).not.toBeNull();
   expect(store.thread(delivery.thread)?.folder).toBe("inbox");
@@ -264,6 +300,8 @@ test("the subject fallback is not a reply for this rule", async () => {
   expect(store.thread(seed.thread)?.folder).toBe("inbox");
   expect(store.message(reply.message)?.filter_hits).toMatchObject([
     { rule: "unknown-unverified", mode: "enforce", action: "spam", reason: unverifiedReason },
+    { rule: "dmarc-fail-unknown", mode: "shadow", action: "spam", reason: dmarcReason },
+    { rule: "spf-dkim-both-fail", mode: "shadow", action: "spam", reason: spfDkimReason },
   ]);
 });
 
@@ -283,6 +321,8 @@ test("references into a spam thread do not exempt the reply", async () => {
   expect(store.thread(reply.thread)?.folder).toBe("spam");
   expect(store.message(reply.message)?.filter_hits).toMatchObject([
     { rule: "unknown-unverified", mode: "enforce", action: "spam" },
+    { rule: "dmarc-fail-unknown", mode: "shadow", action: "spam" },
+    { rule: "spf-dkim-both-fail", mode: "shadow", action: "spam" },
   ]);
 });
 
@@ -343,6 +383,8 @@ test("trust is per mailbox: trusted in one mailbox does not pass mail in another
   expect(store.thread(rejected.thread)?.folder).toBe("spam");
   expect(store.message(rejected.message)?.filter_hits).toMatchObject([
     { rule: "unknown-unverified", mode: "enforce", action: "spam" },
+    { rule: "dmarc-fail-unknown", mode: "shadow", action: "spam" },
+    { rule: "spf-dkim-both-fail", mode: "shadow", action: "spam" },
   ]);
 
   const accepted = await send("b@sender.example", { verdicts: unverified });
