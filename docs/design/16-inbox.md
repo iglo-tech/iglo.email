@@ -54,6 +54,7 @@ src/inbox/                    project side; owns the project tables
   deliver.ts      deliver(raw, meta): parse, thread and commit one inbound message, idempotent
   filter.ts       the antispam rule engine: pure rules, per-rule modes, the recorded decision (#401)
   spam-memory.ts  the reported-spam samples table and fingerprint matching (#403)
+  retro-sweep.ts  judging stored mail with the same rules: evaluable set, stored context, hits (#405)
   render.ts       the message document shown in the sandboxed frame
   send.ts         1:1 MIME assembly, send, settle
   api.ts          the inbox HTTP handlers, mounted twice (section 7)
@@ -236,8 +237,10 @@ any shadow hit kept as metadata. A sender mute (#402, decided in intake before d
 one exception above both: it files archive without push ahead of a verdict-spam or an enforced
 filter action, except when the virus verdict is FAIL, which still files spam. Every hit is
 recorded in registry order, shadow and enforce alike, so the
-stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input a retro-sweep of
-existing threads (#405) and shadow reports read back.
+stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input shadow reports
+read back. The retro-sweep of existing conversations (#405, below) does not read these hits:
+it re-evaluates stored messages with the same rules, whose context it rebuilds from the
+stored fields.
 
 The registered rules, in firing order, are `unknown-unverified` (#408, below), the two
 auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below),
@@ -639,6 +642,67 @@ instance Settings page's Inbox tab lists and forgets the shared samples (**Repor
 samples**, with each sample's match count and last match); a legacy project's samples are
 listed through its inbox API, there being no project settings page for them.
 
+#### Retroactive sweep of existing conversations (#405)
+
+The rules above judge new mail only. A retro-sweep judges what is already stored — the
+imported backlog included — in two explicit steps, on every mount the thread patch serves
+(legacy project and instance-project; shared project, instance-project and owner):
+`POST …/retro-sweep/preview` (`inbox:get`) judges and moves nothing, and
+`POST …/retro-sweep/apply` (`inbox:send`, like `PATCH /threads`) moves only what still
+matches when it runs. There is no stored preview run: preview and apply count the same
+enumeration, and apply re-judges every named conversation at execution time, so a sender
+trusted since the preview, a conversation that gained a draft, drained out of the scope, or
+otherwise stopped matching is `skipped`, never moved on the preview's word. In shared mode
+both steps take the current `revision` query like every other mutation there.
+
+Preview takes `{rules?}` — absent selects every evaluable rule below — and answers
+`{hits, skipped_rules}`. A hit is one conversation: `thread_uuid`, the matching
+`message_uuids` oldest first, and the oldest matching message's `sender`, `subject` and
+`message_at`, plus `rule_ids`, every selected rule that fired on any of them, in registry
+order; hits are newest first. Candidates are inbound, non-draft messages in `inbox` or
+`archive` in the mount's current visibility (mailbox, project or owner), in conversations
+with no draft anywhere in them — a draft protects its conversation from the sweep in both
+steps. Apply takes `{threads, rules?}` (at most 10,000 thread uuids, moved in batches of
+200) and answers `{moved, skipped, skipped_mixed}` in conversations. Both steps judge
+through the same engine as delivery (`src/inbox/retro-sweep.ts` builds the `FilterContext`
+from stored fields; no rule changes, no re-parse, no files read, no network), and the
+delivery mode in `inbox.filter.rules` does not gate the sweep — naming a rule here is the
+operator's explicit decision for history, shadow or not. The move itself goes through the
+stores' own patch paths, so it shares their semantics entirely: refs are dropped and
+re-registered as a manual report's are, the moved inbound messages teach spam samples
+(#403), and one conversation still comes back alone with **Not spam**.
+
+Which rules can judge stored mail, and how far each signal reaches on it:
+
+| Rule | On stored mail |
+|---|---|
+| `unknown-unverified` | Full: the stored verdicts in `auth_json` (an unchecked sender counts only when verdicts were supplied at store time, as delivery's `live` did), the sender's tier in the mailbox now (#400), and whether its references name a thread in `inbox_refs` now (#408) |
+| `dmarc-fail-unknown` | Full: stored DMARC verdict, tier now, refs now |
+| `spf-dkim-both-fail` | Full: stored SPF and DKIM verdicts, tier now, refs now |
+| `brand-impersonation` | Full: stored display name, `From` address and subject against the brands setting as it stands now, and the stored DMARC verdict |
+| `homoglyph-subject` | Partial: judged on the stored subject, after `plain()` stripped control and bidi characters at parse time. The mixed-script word and the lookalike-forms signals survive intact; the invisible-character signal is largely lost for history (only the characters `plain()` keeps can still fire it) |
+| `dangerous-attachment` | Partial: the extension signal in full, from stored attachment metadata (filename, content type). The HTML/SVG external-link scan is not run in v1 — it needs the attachment bytes, and the sweep reads no files |
+| `spam-memory` | Full: stored sender, subject and text against the samples — but peeked, never counted: a sweep match does not spend a hit on the sample, in preview or in apply (delivery's counted match is unchanged) |
+| `volume-address`, `volume-domain` | Excluded in v1: they judge the current 24-hour sending rate, not history; stored mail says nothing about the window then, and recounting it would invent one |
+| `bulk-archive` | Excluded in v1: `List-Unsubscribe` and `Precedence` are captured for the filter alone and never stored with the message; without re-parsing the raw source they cannot be judged |
+
+Asking for an excluded rule is answered, not refused: preview lists it under `skipped_rules`
+with its reason and runs the rest, apply ignores it. An id no registered rule has is 400 in
+both steps. The text body is loaded only when `spam-memory` was asked for, and attachment
+metadata only for `dangerous-attachment`; tier and reference lookups are cached per sweep.
+
+Mixed conversations split by mode, as their folders do. In shared mode folders are per
+message, so apply moves only the still-matching visible messages (the scoped patch's
+explicit-messages path) and the legitimate rest of the conversation stays in its folder;
+`skipped_mixed` is 0. In legacy mode the folder is the conversation's, so a conversation
+where only some inbound messages match is skipped whole and counted `skipped_mixed` —
+without collateral damage to the legitimate mail in it — while outbound copies never make
+a conversation mixed on their own. The instance Settings page's Inbox tab carries the
+panel (**Retroactive spam sweep**: rule choices with the excluded ones shown unavailable,
+Preview, the hits table with per-hit selection, and Apply for the selected or all, with the
+counts answered afterwards and the preview refreshed); it drives the owner mount, so a
+legacy project's inbox is swept through its own API instead, with the same two steps.
+
 #### Sender blocks (#399) and mutes (#402)
 
 `src/intake/blocks.ts` owns `inbox_sender_blocks` and `inbox_sender_block_hits` (instance
@@ -970,6 +1034,8 @@ The instance hands the request to that project's handler; the handler only ever 
 | `GET /threads/:uuid` | the thread and its messages, without bodies' HTML |
 | `PATCH /threads` | `{ uuids, read?, seen?, starred?, folder? }`, up to 200 threads in one transaction. `seen` is for an automatic `read: true`: `[{ uuid, status, refused }]`, the messages the page showed, with the number of refused recipients. Only those that are still so are marked read; what came or changed since stays unread |
 | `POST /threads/report-spam-sender` | `{ kind, value, mailbox?, preview? }` (#404): moves every visible inbox/archive conversation from the sender to spam in batches of 200, answered `{moved, skipped}`; with `preview: true` moves nothing and answers `{threads}`. `inbox:send`, like `PATCH /threads` |
+| `POST /retro-sweep/preview` | `{ rules? }` (#405): judges stored inbox/archive mail against the named antispam rules (absent: every rule evaluable on stored mail) and answers `{hits, skipped_rules}` — per conversation the matching `message_uuids`, `sender`, `subject`, `message_at` and `rule_ids`. Moves and counts nothing. `volume-*` and `bulk-archive` come back in `skipped_rules` with the reason; an unknown rule id is 400. `inbox:get` |
+| `POST /retro-sweep/apply` | `{ threads, rules? }` (#405): re-judges each named conversation now and moves the still-matching ones to spam in batches of 200, answered `{moved, skipped, skipped_mixed}`. Shared scope moves only the matching messages; legacy scope moves whole conversations and counts mixed ones `skipped_mixed`. `inbox:send`, like `PATCH /threads` |
 | `DELETE /threads` | `{ uuids }`: forever, only from trash or spam |
 | `GET /messages/:uuid/document?images=1` | the HTML document for the frame (section 9) |
 | `GET /messages/:uuid/quote` | sanitized HTML for the composer |

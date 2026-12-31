@@ -395,6 +395,107 @@ function component() {
       const hits = sample.hits === 1 ? '1 match' : `${sample.hits} matches`;
       return sample.last_hit_at ? `${hits}, last ${sample.last_hit_at.slice(0, 10)}` : hits;
     },
+    // #405: judge stored inbox/archive mail against antispam rules, preview the hits, then
+    // move only on an explicit apply. The panel drives the shared instance Inbox (owner
+    // mount, revision-guarded like every shared mutation); on a legacy-only instance the
+    // scope read answers nothing and the panel says so — a legacy project's inbox is swept
+    // through its own API instead.
+    retroRules: [
+      { id: 'unknown-unverified', label: 'Unknown or unverified senders', checked: true, excluded: false, reason: '' },
+      { id: 'dmarc-fail-unknown', label: 'DMARC failed, sender not trusted', checked: true, excluded: false, reason: '' },
+      { id: 'spf-dkim-both-fail', label: 'SPF and DKIM both failed', checked: true, excluded: false, reason: '' },
+      { id: 'brand-impersonation', label: 'Brand impersonation', checked: true, excluded: false, reason: '' },
+      { id: 'homoglyph-subject', label: 'Lookalike characters in the subject (stored subject)', checked: true, excluded: false, reason: '' },
+      { id: 'dangerous-attachment', label: 'Dangerous attachments (by extension)', checked: true, excluded: false, reason: '' },
+      { id: 'spam-memory', label: 'Reported-spam memory', checked: true, excluded: false, reason: '' },
+      { id: 'volume-address', label: 'Volume per sender address', checked: false, excluded: true, reason: 'judges the current 24-hour rate, not history' },
+      { id: 'volume-domain', label: 'Volume per sender domain', checked: false, excluded: true, reason: 'judges the current 24-hour rate, not history' },
+      { id: 'bulk-archive', label: 'Bulk mail to the archive', checked: false, excluded: true, reason: 'the List-Unsubscribe and Precedence headers are not stored' },
+    ],
+    retroHits: [],
+    retroBusy: false,
+    retroStatus: '',
+    retroPreviewRules: [],
+    retroSelectedRules() {
+      return this.retroRules.filter((rule) => rule.checked && !rule.excluded).map((rule) => rule.id);
+    },
+    retroSender(hit) {
+      return hit.sender.name ? `${hit.sender.name} <${hit.sender.address}>` : hit.sender.address;
+    },
+    retroShowPreview(result) {
+      this.retroHits = (result?.hits ?? []).map((hit) => ({ ...hit, selected: true }));
+      const skipped = (result?.skipped_rules ?? []).map((one) => `${one.rule}: ${one.reason}`).join('; ');
+      this.retroStatus = `${this.retroHits.length} matching conversation${this.retroHits.length === 1 ? '' : 's'}. Nothing has moved yet.${skipped ? ` Skipped rules: ${skipped}.` : ''}`;
+    },
+    async retroSweepRequest(path, body) {
+      const scope = await inboxInstanceRequest('/scope');
+      if (!scope) return null;
+      const response = await fetch(`${urls.api}/instance/inbox${path}?revision=${scope.revision ?? ''}`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken() },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw Object.assign(new Error(result.message || response.statusText), { status: response.status });
+      }
+      return result.data;
+    },
+    async previewRetroSweep() {
+      const rules = this.retroSelectedRules();
+      if (!rules.length) {
+        this.retroStatus = 'Tick at least one rule that can judge stored mail.';
+        return;
+      }
+      this.retroBusy = true;
+      this.retroStatus = 'Judging stored mail…';
+      try {
+        const result = await this.retroSweepRequest('/retro-sweep/preview', { rules });
+        if (!result) {
+          this.retroHits = [];
+          this.retroStatus = 'The shared Inbox is not active here. A legacy project inbox is swept through its own API.';
+          return;
+        }
+        this.retroPreviewRules = rules;
+        this.retroShowPreview(result);
+      } catch (err) {
+        this.retroStatus = err.message;
+      } finally {
+        this.retroBusy = false;
+      }
+    },
+    async applyRetroSweep(all) {
+      const hits = all ? this.retroHits : this.retroHits.filter((hit) => hit.selected);
+      if (!hits.length) {
+        this.retroStatus = 'Preview first, then choose the conversations to move.';
+        return;
+      }
+      this.retroBusy = true;
+      this.retroStatus = 'Re-checking every conversation, then moving the still-matching ones…';
+      try {
+        const result = await this.retroSweepRequest('/retro-sweep/apply', {
+          threads: hits.map((hit) => hit.thread_uuid),
+          rules: this.retroPreviewRules,
+        });
+        if (!result) {
+          this.retroStatus = 'The shared Inbox is not active here. A legacy project inbox is swept through its own API.';
+          return;
+        }
+        const { moved, skipped, skipped_mixed: mixed } = result;
+        const counts = `Moved ${moved} conversation${moved === 1 ? '' : 's'} to spam; ${skipped} skipped${mixed ? `, ${mixed} of them mixed conversations left whole` : ''}. “Not spam” brings a conversation back.`;
+        const again = await this.retroSweepRequest('/retro-sweep/preview', { rules: this.retroPreviewRules });
+        if (again) {
+          this.retroShowPreview(again);
+          this.retroStatus = `${counts} Preview refreshed: ${this.retroHits.length} still matching.`;
+        } else {
+          this.retroStatus = counts;
+        }
+      } catch (err) {
+        this.retroStatus = err.message;
+      } finally {
+        this.retroBusy = false;
+      }
+    },
     blockLabel(block) {
       return block.kind === 'domain' ? `@${block.value}` : block.value;
     },

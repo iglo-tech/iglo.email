@@ -42,6 +42,8 @@ import type {
   Attachment,
   FilterHit,
   RefusedRecipient,
+  RetroSweepPreview,
+  RetroSweepResult,
   SenderBlockKind,
   SenderBlockRetroactive,
   SenderBlockRetroactiveResult,
@@ -49,6 +51,14 @@ import type {
   SenderTrust,
   SenderTrustInput,
 } from "@/inbox/types";
+import type { FilterBrand } from "@/inbox/brands";
+import {
+  evaluateRetroCandidates,
+  retroHits,
+  retroSelection,
+  retroSpamLookup,
+} from "@/inbox/retro-sweep";
+import type { RetroCandidate } from "@/inbox/retro-sweep";
 import { senderMatch } from "@/intake/blocks";
 import { HttpError } from "@/server/response";
 
@@ -1513,6 +1523,156 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
     }
     return { moved, deleted, skipped };
   }
+
+  /**
+   * The stored inbound messages a retro-sweep (#405) may judge in this store: inbox/archive
+   * conversations with no draft in them (a draft protects its conversation from the sweep),
+   * narrowed to `only` conversations when given. The text body is selected only when the
+   * spam-memory rule was asked for, and attachment metadata only for the dangerous-attachment
+   * rule — the other rules judge verdicts, tier, references, subject and sender, all light.
+   */
+  private retroCandidates(
+    rules: ReadonlyArray<{ readonly id: string }>,
+    only?: ReadonlyArray<string>,
+  ): Array<RetroCandidate> {
+    const text = rules.some((rule) => rule.id === "spam-memory");
+    const rows = this.all<RetroCandidate>(
+      `SELECT t.id thread_id,t.uuid thread_uuid,m.id,m.uuid,m.mailbox_id,b.uuid mailbox_uuid,
+       m.from_address,m.from_name,m.subject,${text ? "m.text_body" : "'' text_body"},m.auth_json,
+       m.in_reply_to,m.references_json,m.message_at
+       FROM inbox_threads t JOIN inbox_messages m ON m.thread_id=t.id
+       JOIN inbox_mailboxes b ON b.id=m.mailbox_id
+       WHERE t.merged_into IS NULL AND t.folder IN ('inbox','archive')
+       AND m.direction='inbound' AND m.status!='draft'
+       AND NOT EXISTS (SELECT 1 FROM inbox_messages d WHERE d.thread_id=t.id AND d.status='draft')
+       ${only ? "AND t.uuid IN (SELECT value FROM json_each(?))" : ""}
+       ORDER BY t.id,m.message_at,m.id`,
+      ...(only ? [JSON.stringify(only)] : []),
+    );
+    if (!rules.some((rule) => rule.id === "dangerous-attachment") || !rows.length) {
+      return rows;
+    }
+    const parts = this.all<{ message_id: bigint; filename: string; content_type: string }>(
+      `SELECT message_id,filename,content_type FROM inbox_attachments
+       WHERE message_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY id`,
+      JSON.stringify(rows.map((row) => String(row.id))),
+    );
+    const byMessage = new Map<string, Array<{ filename: string; content_type: string }>>();
+    for (const part of parts) {
+      const key = String(part.message_id);
+      const locked = byMessage.get(key) ?? [];
+      locked.push(part);
+      byMessage.set(key, locked);
+    }
+    return rows.map((row) => ({ ...row, attachments: byMessage.get(String(row.id)) ?? [] }));
+  }
+
+  /** The lookups a stored-message judgement reads in this store (#405): tier and references now. */
+  private retroLookups(brands: ReadonlyArray<FilterBrand> | undefined) {
+    return {
+      tier: (mailbox: string, address: string) => this.senderTier(mailbox, address),
+      replyInThread: (mailbox: bigint, ids: ReadonlyArray<string>) =>
+        this.threading.replyInThread(mailbox, ids),
+      brands,
+    };
+  }
+
+  /**
+   * Preview a retro-sweep (#405): the inbox/archive conversations whose stored inbound mail
+   * the selected rules judge spam, with the matches per conversation. Nothing moves and
+   * nothing is counted — the answer is the same enumeration apply re-runs.
+   */
+  retroPreview(
+    requested: ReadonlyArray<string> | undefined,
+    brands: ReadonlyArray<FilterBrand> | undefined,
+  ): RetroSweepPreview {
+    this.checkActive();
+    const selection = retroSelection(requested);
+    const matches = evaluateRetroCandidates(
+      this.retroCandidates(selection.rules),
+      selection.rules,
+      this.retroLookups(brands),
+      retroSpamLookup(this.db),
+      this.now(),
+    );
+    return { hits: retroHits(matches, selection.rules), skipped_rules: selection.skipped };
+  }
+
+  /**
+   * Apply a retro-sweep (#405) to the named conversations: every one is re-judged now, so a
+   * conversation that stopped matching since the preview (its sender trusted in the meantime,
+   * say) is skipped, never moved on the preview's word. Legacy folders belong to the whole
+   * conversation, so a mixed one — some inbound messages match, others do not — is skipped
+   * whole and counted `skipped_mixed` rather than taking legitimate mail with it; a movable
+   * conversation moves through the same patch a manual report takes, samples included (#403),
+   * in batches of 200, and comes back alone with "Not spam".
+   */
+  retroApply(
+    threads: ReadonlyArray<string>,
+    requested: ReadonlyArray<string> | undefined,
+    brands: ReadonlyArray<FilterBrand> | undefined,
+  ): RetroSweepResult {
+    this.checkActive();
+    const selection = retroSelection(requested);
+    const wanted = [...new Set(threads)];
+    const rows = this.retroCandidates(selection.rules, wanted);
+    const matches = evaluateRetroCandidates(
+      rows,
+      selection.rules,
+      this.retroLookups(brands),
+      retroSpamLookup(this.db),
+      this.now(),
+    );
+    const matched = new Set(
+      matches.filter((match) => match.ruleIds.length).map((match) => match.row.uuid),
+    );
+    const counts = new Map<string, { candidates: number; matched: number }>();
+    for (const row of rows) {
+      const entry = counts.get(row.thread_uuid) ?? { candidates: 0, matched: 0 };
+      entry.candidates++;
+      if (matched.has(row.uuid)) {
+        entry.matched++;
+      }
+      counts.set(row.thread_uuid, entry);
+    }
+    let skipped = 0;
+    let skippedMixed = 0;
+    const movable: Array<string> = [];
+    for (const uuid of wanted) {
+      const entry = counts.get(uuid);
+      if (!entry || entry.matched === 0) {
+        skipped++;
+      } else if (entry.matched < entry.candidates) {
+        skipped++;
+        skippedMixed++;
+      } else {
+        movable.push(uuid);
+      }
+    }
+    let moved = 0;
+    for (let at = 0; at < movable.length; at += 200) {
+      const batch = movable.slice(at, at + 200);
+      try {
+        moved += this.patch({ uuids: batch, folder: "spam" }).changed;
+      } catch (error) {
+        if (!threadRefused(error)) {
+          throw error;
+        }
+        for (const uuid of batch) {
+          try {
+            moved += this.patch({ uuids: [uuid], folder: "spam" }).changed;
+          } catch (error_) {
+            if (!threadRefused(error_)) {
+              throw error_;
+            }
+            skipped++;
+          }
+        }
+      }
+    }
+    return { moved, skipped, skipped_mixed: skippedMixed };
+  }
+
   claimExpired(now: Date, limit: number) {
     return this.all<{ id: bigint }>(
       "SELECT id FROM inbox_threads t WHERE merged_into IS NULL AND trashed_at<=? AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE thread_id=t.id AND status='draft') ORDER BY trashed_at LIMIT ?",

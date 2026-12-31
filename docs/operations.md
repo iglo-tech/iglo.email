@@ -2063,6 +2063,41 @@ senders you actually want in the inbox, exactly as with the volume rules above. 
 rules still count bulk mail ahead of this one: `bulk-archive` sits last in firing order, so
 an enforced spam rule catching the same message still decides first.
 
+**Retroactive sweep of existing mail.** The rules above judge new deliveries only. To judge
+what is already sitting in mailboxes — an imported backlog above all — use the retroactive
+sweep (**Settings > Inbox > Retroactive spam sweep** on the instance page, or the inbox API:
+`POST …/retro-sweep/preview` then `POST …/retro-sweep/apply` on the mount whose mail you
+mean; the panel drives the shared instance Inbox, and a legacy project's own inbox is swept
+through its project API):
+
+1. **Choose the rules, then Preview.** Preview judges stored inbox/archive mail and moves
+   nothing — no folders change, no spam-sample hit counts. The hits table names the sender,
+   subject, date and firing rules per conversation. Tick only the rules whose stored-mail
+   meaning you accept: `homoglyph-subject` sees the subject as stored (the invisible
+   characters were stripped when the mail arrived, so that part of the rule is mostly
+   history), and `dangerous-attachment` matches extensions only — an HTML or SVG attachment
+   with an external link does **not** sweep in this version, because the link scan reads the
+   file and the sweep does not. The two volume rules and `bulk-archive` cannot judge history
+   at all (today's rate is not the past's, and the bulk headers were never stored); the panel
+   lists them unavailable, and the API answers them as skipped rules with the reason. A rule
+   still in `shadow` — or even `off` — for live mail sweeps history when you tick it here:
+   the sweep's choice is yours, per run, and needs no settings change.
+2. **Read the hits like shadow hits.** They are the same judgement the rule would have made
+   at delivery, with today's trust tiers and references: a sender marked **Always allow this
+   sender** in that mailbox never appears — check the senders and subjects before applying,
+   exactly as with a week of shadow mode. Conversations with a draft are not previewed at
+   all.
+3. **Apply to the selected hits (or all).** Apply re-checks every conversation at that
+   moment: one whose sender was trusted since the preview, or that gained a draft, is
+   skipped rather than moved on the preview's word, and the answer's counts
+   (`moved` / `skipped` / `skipped_mixed`) say how many landed either way. In the shared
+   Inbox only the matching messages move — a legitimate reply in the same conversation stays
+   in the inbox; in a legacy project inbox the whole conversation would move, so a mixed one
+   is left in place whole (`skipped_mixed`) instead. Moved mail teaches the reported-spam
+   memory like a manual **Report spam**, and every moved conversation comes back alone with
+   **Not spam** if a hit turns out wrong — that is the undo, per conversation, any time
+   before the 30-day spam purge.
+
 **Shadow runbook — read this before enforcing either rule.** Enforcing on day one is how
 legitimate mail ends up in Spam: forwarding and mailing lists break SPF and DKIM on good mail,
 and plenty of legitimate senders still publish DMARC `none` or none at all. So:

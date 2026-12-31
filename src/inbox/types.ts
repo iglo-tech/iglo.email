@@ -263,6 +263,63 @@ export interface ReportSpamFromSenderResult {
   readonly skipped: number;
 }
 
+/**
+ * POST /retro-sweep/preview and the `rules` of POST /retro-sweep/apply (#405): the antispam rule
+ * ids to judge stored inbox/archive mail against, now. Absent means every rule that can be
+ * evaluated on stored mail; the delivery mode in `inbox.filter.rules` does not gate the sweep —
+ * choosing a rule here is the operator's explicit decision for history. Rules that cannot be
+ * judged from stored data (`volume-address`, `volume-domain`, `bulk-archive`) are never
+ * evaluated: preview answers them under `skipped_rules` with the reason, apply ignores them.
+ * An unknown rule id is 400.
+ */
+export interface RetroSweepPreviewInput {
+  readonly rules?: ReadonlyArray<string>;
+}
+
+/** POST /retro-sweep/apply (#405): re-judge these conversations now and move the still-matching ones to spam. */
+export interface RetroSweepApplyInput {
+  /** Conversation uuids, at most 10,000; they are moved in batches of 200. */
+  readonly threads: ReadonlyArray<string>;
+  readonly rules?: ReadonlyArray<string>;
+}
+
+/** One conversation a retro-sweep preview would move (#405), with the messages that match. */
+export interface RetroSweepHit {
+  readonly thread_uuid: string;
+  /** The matching inbound messages, oldest first. In shared mode exactly these move. */
+  readonly message_uuids: ReadonlyArray<string>;
+  /** The sender of the oldest matching message. */
+  readonly sender: Address;
+  /** The subject of the oldest matching message. */
+  readonly subject: string;
+  /** The date of the oldest matching message. */
+  readonly message_at: string;
+  /** Every requested rule that fired on any of the matching messages, in registry order. */
+  readonly rule_ids: ReadonlyArray<string>;
+}
+
+/** A rule a retro-sweep was asked for but cannot judge on stored mail (#405), with why. */
+export interface RetroSweepSkippedRule {
+  readonly rule: string;
+  readonly reason: string;
+}
+
+/** Answer of POST /retro-sweep/preview (#405): hits newest first, and the rules it could not run. */
+export interface RetroSweepPreview {
+  readonly hits: ReadonlyArray<RetroSweepHit>;
+  readonly skipped_rules: ReadonlyArray<RetroSweepSkippedRule>;
+}
+
+/** Answer of POST /retro-sweep/apply (#405), in conversations. */
+export interface RetroSweepResult {
+  /** Conversations moved to spam (in shared mode, conversations with at least one message moved). */
+  readonly moved: number;
+  /** Requested conversations left in place: no longer matching, draft-protected, out of scope, or mixed in legacy mode. */
+  readonly skipped: number;
+  /** The mixed legacy conversations inside `skipped`: only some inbound messages matched, so nothing moved. */
+  readonly skipped_mixed: number;
+}
+
 // Messages: GET /messages/:uuid/{document,quote,raw}, GET /attachments/:uuid,
 // POST /messages/:uuid/resend (answers a Draft)
 

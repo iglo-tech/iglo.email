@@ -235,6 +235,12 @@ export const differences: Array<Difference> = [
     applies: ["POST /api/inbox/threads/report-spam-sender"],
   },
   {
+    area: "Retroactive spam sweep (#405)",
+    summary:
+      "POST /api/inbox/retro-sweep/preview (inbox:get) judges stored inbox/archive mail against antispam rules and lists the hits without moving or counting anything; POST /api/inbox/retro-sweep/apply (inbox:send) re-judges the named conversations at execution time and moves only still-matching ones to spam in batches of 200 — in shared scope only the matching messages, in legacy scope whole conversations, with mixed ones counted skipped_mixed and left in place. Evaluable on stored data: unknown-unverified, dmarc-fail-unknown, spf-dkim-both-fail, brand-impersonation and spam-memory in full, homoglyph-subject on the stored subject, dangerous-attachment by extension only. volume-* (current-rate windows) and bulk-archive (headers never stored) are answered as skipped rules with reasons, never evaluated. The delivery mode of a rule does not gate the sweep, moved messages teach spam samples like a manual report, and Not spam reverses a move per conversation.",
+    applies: ["POST /api/inbox/retro-sweep/preview", "POST /api/inbox/retro-sweep/apply"],
+  },
+  {
     area: "Reported spam memory (#403)",
     summary:
       "GET and DELETE /api/inbox/spam-samples list and forget the samples a manual Report spam left (inbox:get/inbox:send). Matching is instance-wide in shared mode; listing and forgetting there are owner-only (like sender-blocks), so project mounts answer 404; legacy projects manage their own. Forgetting never un-files delivered copies.",

@@ -401,7 +401,12 @@ export async function createInstanceInbox(options: InstanceOptions) {
   const routes = [
     ...scopedImportRoutes(importer),
     ...scopedReadRoutes({ db, store, renderer, attachments: budgets.attachments }),
-    ...scopedWriteRoutes({ store, assertWritable, canChange: () => !held() }),
+    ...scopedWriteRoutes({
+      store,
+      assertWritable,
+      canChange: () => !held(),
+      brands: () => filterBrandsOf(settings.read()["inbox.filter.brands"]),
+    }),
     ...scopedDraftRoutes(drafts),
   ];
   const writes = new ScopedInboxWrites(store, owner, assertWritable, () => !held());

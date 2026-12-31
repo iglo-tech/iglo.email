@@ -2094,6 +2094,34 @@ const inbox: Array<Operation> = [
     ]),
   },
   {
+    route: "POST /api/inbox/retro-sweep/preview",
+    id: "previewInboxRetroSweep",
+    tag: "Inbox",
+    summary:
+      "Judge stored inbox/archive mail against antispam rules and list the conversations each rule would file in spam: thread, matching messages, sender, subject, date and firing rules. Moves and counts nothing. Rules that cannot judge stored mail (volume-*, bulk-archive) come back in skipped_rules with the reason; an unknown rule id is 400.",
+    description:
+      "Evaluable on stored mail: unknown-unverified, dmarc-fail-unknown, spf-dkim-both-fail, brand-impersonation and spam-memory in full; homoglyph-subject on the stored subject (its invisible-character signal was stripped at parse time); dangerous-attachment by extension only (the HTML/SVG link scan is not run). The delivery mode in inbox.filter.rules does not gate the sweep.",
+    native: true,
+    permissions: ["inbox:get"],
+    body: ref("InboxRetroSweepInput"),
+    errors: [400, 413, 415, 429],
+    data: ref("InboxRetroSweepPreview"),
+  },
+  {
+    route: "POST /api/inbox/retro-sweep/apply",
+    id: "applyInboxRetroSweep",
+    tag: "Inbox",
+    summary:
+      "Re-judge the named conversations now and move the still-matching ones to spam, in batches of 200: shared scope moves only the matching messages, legacy scope moves whole conversations and counts mixed ones skipped_mixed. Answers moved, skipped and skipped_mixed conversation counts; a conversation is reversible with Not spam.",
+    description:
+      "Nothing moves on a preview's word: a conversation that stopped matching (its sender trusted since), gained a draft, or left the scope is skipped. Excluded rules are ignored. The moved inbound messages leave spam samples behind (#403), like a manual report.",
+    native: true,
+    permissions: ["inbox:send"],
+    body: ref("InboxRetroSweepApplyInput"),
+    errors: [400, 413, 415, 429],
+    data: ref("InboxRetroSweepResult"),
+  },
+  {
     route: "DELETE /api/inbox/threads",
     id: "deleteInboxThreads",
     tag: "Inbox",

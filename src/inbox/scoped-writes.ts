@@ -10,6 +10,8 @@ import type { InboxStore } from "@/inbox/store";
 import { discarded, MONTH, normalizedSubject, ref, Threading } from "@/inbox/threading";
 import type {
   Folder,
+  RetroSweepPreview,
+  RetroSweepResult,
   SenderBlockKind,
   SenderBlockRetroactive,
   SenderBlockRetroactiveResult,
@@ -17,6 +19,14 @@ import type {
   SenderTrustInput,
   ThreadsPatch,
 } from "@/inbox/types";
+import type { FilterBrand } from "@/inbox/brands";
+import {
+  evaluateRetroCandidates,
+  retroHits,
+  retroSelection,
+  retroSpamLookup,
+} from "@/inbox/retro-sweep";
+import type { RetroCandidate } from "@/inbox/retro-sweep";
 import { deleteSpamSample, recordSpamSamples } from "@/inbox/spam-memory";
 import { senderMatch } from "@/intake/blocks";
 import { HttpError } from "@/server/response";
@@ -319,6 +329,168 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
   ): Promise<{ moved: number; skipped: number }> {
     const { moved, skipped } = await this.retroactiveBlock(kind, value, mailbox, "spam");
     return { moved, skipped };
+  }
+
+  /**
+   * The stored inbound messages a retro-sweep (#405) may judge in this scope: visible
+   * inbox/archive messages of conversations with no draft anywhere in them (a draft protects
+   * its conversation from the sweep), narrowed to `only` conversations when given. The text
+   * body is selected only when the spam-memory rule was asked for, and attachment metadata
+   * only for the dangerous-attachment rule — the other rules judge verdicts, tier, references,
+   * subject and sender, all light. One snapshot transaction, like the sender passes'.
+   */
+  private retroCandidates(
+    rules: ReadonlyArray<{ readonly id: string }>,
+    only?: ReadonlyArray<string>,
+  ): Array<RetroCandidate> {
+    const { db } = this.store;
+    const run = () => {
+      const { sql, params } = visibleMessages(db, this.scope);
+      const text = rules.some((rule) => rule.id === "spam-memory");
+      const rows = db
+        .query<RetroCandidate, Array<string>>(
+          `WITH visible AS NOT MATERIALIZED (${sql})
+        SELECT m.id,m.thread_id,t.uuid thread_uuid,m.uuid,m.mailbox_id,b.uuid mailbox_uuid,
+        m.from_address,m.from_name,m.subject,${text ? "m.text_body" : "'' text_body"},m.auth_json,
+        m.in_reply_to,m.references_json,m.message_at
+        FROM visible m JOIN inbox_threads t ON t.id=m.thread_id
+        JOIN inbox_mailboxes b ON b.id=m.mailbox_id
+        WHERE t.merged_into IS NULL AND m.direction='inbound' AND m.status!='draft'
+        AND m.folder IN ('inbox','archive')
+        AND NOT EXISTS (SELECT 1 FROM inbox_messages d WHERE d.thread_id=m.thread_id AND d.status='draft')
+        ${only ? "AND t.uuid IN (SELECT value FROM json_each(?))" : ""}
+        ORDER BY m.thread_id,m.message_at,m.id`,
+        )
+        .all(...params, ...(only ? [JSON.stringify(only)] : []));
+      if (!rules.some((rule) => rule.id === "dangerous-attachment") || !rows.length) {
+        return rows;
+      }
+      const parts = db
+        .query<{ message_id: bigint; filename: string; content_type: string }, [string]>(
+          `SELECT message_id,filename,content_type FROM inbox_attachments
+           WHERE message_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY id`,
+        )
+        .all(JSON.stringify(rows.map((row) => String(row.id))));
+      const byMessage = new Map<string, Array<{ filename: string; content_type: string }>>();
+      for (const part of parts) {
+        const key = String(part.message_id);
+        const locked = byMessage.get(key) ?? [];
+        locked.push(part);
+        byMessage.set(key, locked);
+      }
+      return rows.map((row) => ({ ...row, attachments: byMessage.get(String(row.id)) ?? [] }));
+    };
+    return db.inTransaction ? run() : db.transaction(run)();
+  }
+
+  /** The lookups a stored-message judgement reads in this scope (#405): tier scope-checked (#400). */
+  private retroLookups(brands: ReadonlyArray<FilterBrand> | undefined) {
+    const reads = new ScopedInboxReads(this.store.db, this.scope);
+    const threading = new Threading(this.store.db);
+    return {
+      tier: (mailbox: string, address: string) => reads.senderTier(mailbox, address),
+      replyInThread: (mailbox: bigint, ids: ReadonlyArray<string>) =>
+        threading.replyInThread(mailbox, ids),
+      brands,
+    };
+  }
+
+  /**
+   * Preview a retro-sweep (#405) in this scope: the visible inbox/archive conversations whose
+   * stored inbound mail the selected rules judge spam. Nothing moves and nothing is counted —
+   * the answer is the same enumeration apply re-runs. A project scope sees only its own
+   * copies, so a match in another project's mail is never previewed here.
+   */
+  retroPreview(
+    requested: ReadonlyArray<string> | undefined,
+    brands: ReadonlyArray<FilterBrand> | undefined,
+  ): RetroSweepPreview {
+    this.check();
+    const selection = retroSelection(requested);
+    const matches = evaluateRetroCandidates(
+      this.retroCandidates(selection.rules),
+      selection.rules,
+      this.retroLookups(brands),
+      retroSpamLookup(this.store.db),
+      this.store.clock.now().toISOString(),
+    );
+    return { hits: retroHits(matches, selection.rules), skipped_rules: selection.skipped };
+  }
+
+  /**
+   * Apply a retro-sweep (#405) to the named conversations in this scope: every one is
+   * re-judged now, so a conversation that stopped matching since the preview (its sender
+   * trusted in the meantime, say) is skipped, never moved on the preview's word. Shared
+   * folders are per message, so only the still-matching visible messages move — through the
+   * scoped patch's explicit-messages path, samples included (#403) — and the rest of a mixed
+   * conversation stays where it was. Moves run in batches of 200 conversations; a
+   * conversation changed under the action is counted skipped. There is no mixed skip in
+   * shared mode, so `skipped_mixed` is 0.
+   */
+  retroApply(
+    threads: ReadonlyArray<string>,
+    requested: ReadonlyArray<string> | undefined,
+    brands: ReadonlyArray<FilterBrand> | undefined,
+  ): RetroSweepResult {
+    this.check();
+    const { db } = this.store;
+    const selection = retroSelection(requested);
+    const wanted = [...new Set(threads)];
+    const matches = evaluateRetroCandidates(
+      this.retroCandidates(selection.rules, wanted),
+      selection.rules,
+      this.retroLookups(brands),
+      retroSpamLookup(db),
+      this.store.clock.now().toISOString(),
+    );
+    const movable = new Map<string, Array<string>>();
+    for (const match of matches) {
+      if (!match.ruleIds.length) {
+        continue;
+      }
+      const locked = movable.get(match.row.thread_uuid) ?? [];
+      locked.push(match.row.uuid);
+      movable.set(match.row.thread_uuid, locked);
+    }
+    const candidates = [...movable].map(([uuid, messages]) => ({ uuid, messages }));
+    let skipped = wanted.length - candidates.length;
+    let moved = 0;
+    const move = (batch: Array<{ uuid: string; messages: Array<string> }>) => {
+      const guard = () => ({ revision: new ScopedInboxReads(db, this.scope).revision() });
+      try {
+        return this.patch(
+          { uuids: batch.map((one) => one.uuid), folder: "spam" },
+          guard(),
+          {},
+          batch.flatMap((one) => one.messages),
+        ).changed;
+      } catch (error) {
+        if (!threadRefused(error)) {
+          throw error;
+        }
+        let changed = 0;
+        for (const one of batch) {
+          try {
+            changed += this.patch(
+              { uuids: [one.uuid], folder: "spam" },
+              guard(),
+              {},
+              one.messages,
+            ).changed;
+          } catch (error_) {
+            if (!threadRefused(error_)) {
+              throw error_;
+            }
+            skipped++;
+          }
+        }
+        return changed;
+      }
+    };
+    for (let at = 0; at < candidates.length; at += 200) {
+      moved += move(candidates.slice(at, at + 200));
+    }
+    return { moved, skipped, skipped_mixed: 0 };
   }
 
   /**

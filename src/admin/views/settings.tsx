@@ -1440,6 +1440,94 @@ function Inbox() {
         </template>
         <p role="status" x-text="spamSamplesError"></p>
       </fieldset>
+      <fieldset
+        class="card"
+        data-keywords="inbox retroactive sweep existing mail backlog antispam rules preview apply spam history stored"
+      >
+        <legend>Retroactive spam sweep</legend>
+        <p class="text-light">
+          Judge mail already in the inbox and archive against antispam rules, see the hits first,
+          and only then file them in spam. Preview moves nothing. Apply re-checks every conversation
+          at that moment — a sender trusted since the preview, or a conversation that gained a
+          draft, is skipped. In the shared Inbox only the matching messages move and the rest of a
+          mixed conversation stays put; a legacy project’s inbox moves whole conversations and
+          leaves mixed ones in place. A move is reversible per conversation with{" "}
+          <strong>Not spam</strong>, and the moved messages teach the reported-spam memory like a
+          manual report. The volume rules judge today’s sending rate and the bulk rule’s headers
+          were never stored, so neither can judge history; both are listed as unavailable. This
+          panel drives the shared instance Inbox; a legacy project’s own inbox is swept through its
+          API (<code>POST …/retro-sweep/preview</code> and <code>…/apply</code>).
+        </p>
+        <template x-for="rule in retroRules" x-bind:key="rule.id">
+          <label data-field="">
+            <input
+              type="checkbox"
+              x-model="rule.checked"
+              x-bind:disabled="rule.excluded || retroBusy"
+            />{" "}
+            <span x-text="rule.label"></span>{" "}
+            <span
+              class="text-light"
+              x-show="rule.excluded"
+              x-text="'— unavailable on stored mail: ' + rule.reason"
+            ></span>
+          </label>
+        </template>
+        <p>
+          <button
+            type="button"
+            x-bind:disabled="retroBusy"
+            {...{ "x-on:click.prevent": "previewRetroSweep()" }}
+          >
+            Preview sweep
+          </button>
+        </p>
+        <p role="status" x-text="retroStatus"></p>
+        <template x-if="retroHits.length">
+          <div>
+            <table>
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>Sender</th>
+                  <th>Subject</th>
+                  <th>Date</th>
+                  <th>Rules</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="hit in retroHits" x-bind:key="hit.thread_uuid">
+                  <tr>
+                    <td>
+                      <input type="checkbox" x-model="hit.selected" x-bind:disabled="retroBusy" />
+                    </td>
+                    <td x-text="retroSender(hit)"></td>
+                    <td x-text="hit.subject"></td>
+                    <td x-text="hit.message_at.slice(0, 10)"></td>
+                    <td x-text="hit.rule_ids.join(', ')"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <p>
+              <button
+                type="button"
+                x-bind:disabled="retroBusy"
+                {...{ "x-on:click.prevent": "applyRetroSweep(false)" }}
+              >
+                Move selected to spam
+              </button>{" "}
+              <button
+                type="button"
+                x-bind:disabled="retroBusy"
+                {...{ "x-on:click.prevent": "applyRetroSweep(true)" }}
+              >
+                Move all previewed to spam
+              </button>
+            </p>
+          </div>
+        </template>
+      </fieldset>
     </div>
   );
 }

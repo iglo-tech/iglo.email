@@ -1293,6 +1293,52 @@ export const schemas = {
     },
     ["kind", "value"],
   ),
+  InboxRetroSweepInput: input({
+    rules: {
+      ...array(string),
+      maxItems: 20,
+      description:
+        "Antispam rule ids to judge stored mail against. Absent selects every rule evaluable on stored mail; volume-* and bulk-archive are answered as skipped, never evaluated.",
+    },
+  }),
+  InboxRetroSweepApplyInput: input(
+    {
+      threads: {
+        ...array(uuid),
+        maxItems: 10_000,
+        description:
+          "Conversations to re-judge and move if they still match. Moved in batches of 200.",
+      },
+      rules: {
+        ...array(string),
+        maxItems: 20,
+        description:
+          "Antispam rule ids to judge stored mail against. Absent selects every rule evaluable on stored mail; volume-* and bulk-archive are ignored, never evaluated.",
+      },
+    },
+    ["threads"],
+  ),
+  InboxRetroSweepHit: object({
+    thread_uuid: uuid,
+    message_uuids: array(uuid),
+    sender: ref("InboxAddress"),
+    subject: string,
+    message_at: time,
+    rule_ids: array(string),
+  }),
+  InboxRetroSweepSkippedRule: object({
+    rule: string,
+    reason: string,
+  }),
+  InboxRetroSweepPreview: object({
+    hits: array(ref("InboxRetroSweepHit")),
+    skipped_rules: array(ref("InboxRetroSweepSkippedRule")),
+  }),
+  InboxRetroSweepResult: object({
+    moved: integer,
+    skipped: integer,
+    skipped_mixed: integer,
+  }),
   InboxSenderTrust: object({
     address: string,
     tier: choice("trusted", "seen", "unknown"),

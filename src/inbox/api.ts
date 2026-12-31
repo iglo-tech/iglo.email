@@ -17,12 +17,15 @@ import type {
   MessageStatus,
   PushPayload,
   ReportSpamFromSender,
+  RetroSweepApplyInput,
+  RetroSweepPreviewInput,
   SeenMessage,
   SenderTrustInput,
   ThreadQuery,
   ThreadsPatch,
   View,
 } from "@/inbox/types";
+import { filterBrandsOf } from "@/inbox/brands";
 import { senderValue } from "@/intake/blocks";
 import type { Sender } from "@/messaging/dispatcher";
 import type { RequestContext } from "@/server/context";
@@ -287,6 +290,38 @@ export function senderTrustInput(fields: Fields): SenderTrustInput {
   };
   if (name !== undefined) {
     input.name = name;
+  }
+  return input;
+}
+
+/**
+ * The `rules` of a retro-sweep (#405) as sent: antispam rule ids to judge stored mail
+ * against. Absent (or null) selects every evaluable rule in the sweep itself; an id no
+ * rule has is refused there. At most the registered rules plus slack.
+ */
+export function retroSweepRules(fields: Fields): Array<string> | undefined {
+  return optional(fields, "rules", () =>
+    list(fields, "rules", 20).map((value) => {
+      if (typeof value !== "string" || value.length > 64) {
+        throw invalid("rules");
+      }
+      return value;
+    }),
+  );
+}
+
+/** POST /retro-sweep/preview (#405) as sent. */
+export function retroSweepPreviewInput(fields: Fields): RetroSweepPreviewInput {
+  const rules = retroSweepRules(fields);
+  return rules === undefined ? {} : { rules };
+}
+
+/** POST /retro-sweep/apply (#405) as sent: the conversations to re-judge, and the rules. */
+export function retroSweepApplyInput(fields: Fields): RetroSweepApplyInput {
+  const input: Writable<RetroSweepApplyInput> = { threads: uuids(fields, "threads", 10_000) };
+  const rules = retroSweepRules(fields);
+  if (rules !== undefined) {
+    input.rules = rules;
   }
   return input;
 }
@@ -651,6 +686,38 @@ export function createInboxApi(options: {
           return input.preview
             ? ok({ threads: store.countSpamFromSender(input.kind, input.value, input.mailbox) })
             : ok(await store.spamFromSender(input.kind, input.value, input.mailbox));
+        },
+      ],
+      // The retro-sweep (#405): preview is a read (inbox:get) that moves nothing; apply is
+      // the move to spam, so it takes inbox:send like PATCH /threads. Both judge stored mail
+      // against the brands the instance setting watches right now.
+      [
+        "POST",
+        "/retro-sweep/preview",
+        "inbox:get",
+        async (call) => {
+          const input = retroSweepPreviewInput(await call.json());
+          return ok(
+            store.retroPreview(
+              input.rules,
+              filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
+            ),
+          );
+        },
+      ],
+      [
+        "POST",
+        "/retro-sweep/apply",
+        "inbox:send",
+        async (call) => {
+          const input = retroSweepApplyInput(await call.json());
+          return ok(
+            store.retroApply(
+              input.threads,
+              input.rules,
+              filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
+            ),
+          );
         },
       ],
       [
