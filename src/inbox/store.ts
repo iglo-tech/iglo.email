@@ -998,21 +998,24 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       // carried an enforced dangerous-attachment block — a shadow hit, a trusted sender and a
       // verdict refusal stay exactly as downloadable as they were.
       const priorDangerous = verdicts(row.auth_json).dangerous_attachment === true;
+      // The copy's live marker (#405) is its provenance, like the download block above: repair
+      // replaces content from the same original, so the marker the copy was stored with stays.
+      const priorLive = verdicts(row.auth_json).live === true;
       const thread = this.threading.get(row.thread_id);
       const delivery = { message: row.uuid, thread: thread.uuid, duplicate: false, push: null };
       if (mail.failed && row.status_detail !== "Unable to parse message") {
         // A transient parser failure must not replace good bodies or attachments.
+        // The attachments stay, so the flag stays with them — and the live marker with the copy.
+        const keptAuth = { ...auth };
+        if (priorDangerous) {
+          Object.assign(keptAuth, { dangerous_attachment: true });
+        }
+        if (priorLive) {
+          Object.assign(keptAuth, { live: true });
+        }
         this.db.run(
           "UPDATE inbox_messages SET raw_file=?,raw_file_sha256=?,raw_size=?,auth_json=?,updated_at=? WHERE id=?",
-          [
-            original.name,
-            original.sha256,
-            size,
-            // The attachments stay, so the flag stays with them.
-            JSON.stringify(priorDangerous ? { ...auth, dangerous_attachment: true } : auth),
-            now,
-            row.id,
-          ],
+          [original.name, original.sha256, size, JSON.stringify(keptAuth), now, row.id],
         );
         return {
           delivery,
@@ -1021,7 +1024,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       }
       const obsolete = this.filenames("id", row.id);
       const dangerous = priorDangerous && dangerousAttachmentReason(mail.attachments) !== null;
-      const storedAuth = dangerous ? { ...auth, dangerous_attachment: true } : auth;
+      const storedAuth = { ...auth };
+      if (dangerous) {
+        Object.assign(storedAuth, { dangerous_attachment: true });
+      }
+      if (priorLive) {
+        Object.assign(storedAuth, { live: true });
+      }
       this.db.run(
         `UPDATE inbox_messages SET status_detail=?,rfc_message_id=?,in_reply_to=?,references_json=?,
           from_address=?,from_name=?,to_json=?,cc_json=?,bcc_json=?,reply_to_json=?,subject=?,snippet=?,
@@ -1172,7 +1181,19 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       const dangerous = (meta.filter?.hits ?? []).some(
         (hit) => hit.rule === "dangerous-attachment" && hit.mode === "enforce",
       );
-      const storedAuth = dangerous ? { ...auth, dangerous_attachment: true } : auth;
+      // The durable live marker (#405): SES verdicts were supplied for this copy on the live
+      // path — the same fact delivery judged with (`live: meta.verdicts !== undefined` at
+      // deliver.ts, never for imports). It rides in auth_json beside the verdicts it describes,
+      // so it is written atomically with them here and in repair, survives backup and the
+      // generation transfer verbatim, and needs no schema change: a copy stored before the
+      // marker existed carries no `live` key and the sweep infers it from non-empty verdicts.
+      const storedAuth = { ...auth };
+      if (dangerous) {
+        Object.assign(storedAuth, { dangerous_attachment: true });
+      }
+      if (meta.verdicts !== undefined && !meta.imported) {
+        Object.assign(storedAuth, { live: true });
+      }
       const sourceKey = rejected ? "verdict:" + hash : hash;
       const identityKey = rejected ? "verdict:" + identity : identity;
       const find = (key: string) =>
@@ -1587,7 +1608,15 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
     brands: ReadonlyArray<FilterBrand> | undefined,
   ): RetroSweepPreview {
     this.checkActive();
+    // Preview refuses under a restore hold here too, as the scoped writes' check does
+    // (#405 review): a held inbox answers 503 in both modes, never a stale judgement.
+    refuseWhileHeld(this.db);
     const selection = retroSelection(requested);
+    // Nothing evaluable was asked for: answer the skipped rules without enumerating
+    // candidates or looking up tiers and references for a judgement nobody requested.
+    if (!selection.rules.length) {
+      return { hits: [], skipped_rules: selection.skipped };
+    }
     const matches = evaluateRetroCandidates(
       this.retroCandidates(selection.rules),
       selection.rules,
@@ -1613,6 +1642,7 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
     brands: ReadonlyArray<FilterBrand> | undefined,
   ): RetroSweepResult {
     this.checkActive();
+    refuseWhileHeld(this.db);
     const selection = retroSelection(requested);
     const wanted = [...new Set(threads)];
     const rows = this.retroCandidates(selection.rules, wanted);

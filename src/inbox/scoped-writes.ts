@@ -407,6 +407,11 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
   ): RetroSweepPreview {
     this.check();
     const selection = retroSelection(requested);
+    // Nothing evaluable was asked for: answer the skipped rules without enumerating
+    // candidates or looking up tiers and references for a judgement nobody requested.
+    if (!selection.rules.length) {
+      return { hits: [], skipped_rules: selection.skipped };
+    }
     const matches = evaluateRetroCandidates(
       this.retroCandidates(selection.rules),
       selection.rules,

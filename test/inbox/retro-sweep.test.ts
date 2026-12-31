@@ -95,6 +95,10 @@ const preview = (body: Record<string, unknown> = {}) =>
 const apply = (body: Record<string, unknown>) =>
   f.app<RetroSweepResult>("main", "POST", "/retro-sweep/apply", body);
 
+async function ruleHits(rule: string) {
+  return (await preview({ rules: [rule] })).data.hits.map((one) => one.thread_uuid);
+}
+
 test("preview lists hits with sender, subject, date and rules, and moves nothing", async () => {
   const spammy = await brandSpam("preview");
   const legit = await deliver({ subject: "Lunch on Friday?" });
@@ -146,6 +150,12 @@ test("excluded rules come back skipped with a reason; an unknown rule is 400", a
   ]);
   // The evaluable rule in the same request still ran.
   expect(answer.data.hits.some((one) => one.subject.includes("excluded"))).toBe(true);
+
+  // Only excluded rules asked for: no hits, just the skipped answer.
+  const onlyExcluded = await preview({ rules: ["volume-domain"] });
+  expect(onlyExcluded.status, onlyExcluded.text).toBe(200);
+  expect(onlyExcluded.data.hits).toEqual([]);
+  expect(onlyExcluded.data.skipped_rules.map((one) => one.rule)).toEqual(["volume-domain"]);
 
   for (const body of [{ rules: ["no-such-rule"] }, { rules: "brand-impersonation" }]) {
     const refused = await preview(body);
@@ -357,6 +367,61 @@ test("preview needs inbox:get, apply needs inbox:send, on the project mount", as
   expect(await folderOf(spammy.thread)).toBe("spam");
 });
 
+test("the full rules judge stored history as delivery judged it, live marker included", async () => {
+  // unknown-unverified, delivered live with an empty verdicts object: delivery judged it
+  // unchecked-live (a shadow hit, folder unchanged), and the durable live marker stored
+  // with the verdicts — not their emptiness — is what the sweep reads back (#405 review).
+  const unchecked = await deliver(
+    { from: "Snake <snake@unchecked.example>", subject: "Quarterly copy for your files" },
+    {},
+  );
+  const dmarc = await deliver(
+    { from: "Dana <dana@dmarcfail.example>", subject: "Renewal notice inside" },
+    { ...verified, dmarc: "FAIL" },
+  );
+  const bothFail = await deliver(
+    { from: "Eve <eve@bothfail.example>", subject: "Delivery notice inside" },
+    { spam: "PASS", virus: "PASS", spf: "FAIL", dkim: "FAIL", dmarc: "PASS" },
+  );
+  const homoglyph = await deliver(
+    {
+      from: "Fay <fay@lookalike.example>",
+      // "Notice" with Cyrillic о and е inside one word.
+      subject: "N\u043Etic\u0435 about your bill",
+    },
+    verified,
+  );
+  const pureCyrillic = await deliver(
+    {
+      from: "Gleb <gleb@example.org>",
+      subject: "\u0421\u0447\u0451\u0442 \u0437\u0430 \u0442\u0435\u043B\u0435\u0444\u043E\u043D",
+    },
+    verified,
+  );
+  // An import carries no verdicts and was never judged live: unknown-unverified abstains.
+  const imported = await f.deliver(
+    "main",
+    team.uuid,
+    mail({
+      id: "imported-sweep@example.net",
+      from: "Ivy <ivy@imported.example>",
+      subject: "Imported invoice copy",
+    }),
+    { imported: true },
+  );
+
+  expect(await ruleHits("unknown-unverified")).toContain(unchecked.thread);
+  expect(await ruleHits("unknown-unverified")).not.toContain(imported.thread);
+  expect(await ruleHits("dmarc-fail-unknown")).toContain(dmarc.thread);
+  expect(await ruleHits("spf-dkim-both-fail")).toContain(bothFail.thread);
+  expect(await ruleHits("homoglyph-subject")).toContain(homoglyph.thread);
+  expect(await ruleHits("homoglyph-subject")).not.toContain(pureCyrillic.thread);
+
+  const acted = await apply({ threads: [unchecked.thread], rules: ["unknown-unverified"] });
+  expect(acted.data).toEqual({ moved: 1, skipped: 0, skipped_mixed: 0 });
+  expect(await folderOf(unchecked.thread)).toBe("spam");
+});
+
 test("more than 200 conversations apply in batches", async () => {
   const threads: Array<string> = [];
   for (let at = 0; at < 205; at++) {
@@ -381,4 +446,19 @@ test("more than 200 conversations apply in batches", async () => {
   });
   expect(acted.data).toEqual({ moved: 205, skipped: 0, skipped_mixed: 0 });
   expect((await f.thread("main", threads[0]!)).folder).toBe("spam");
+});
+
+// Last: the hold stays on the shared fixture for the rest of the file.
+test("preview and apply refuse while the project restore hold is on, as in shared mode", async () => {
+  const spammy = await brandSpam("held");
+  f.hold("main");
+  const seen = await f.project("main", "POST", "/api/inbox/retro-sweep/preview", {
+    rules: ["brand-impersonation"],
+  });
+  expect(seen.status).toBe(503);
+  const acted = await f.project("main", "POST", "/api/inbox/retro-sweep/apply", {
+    threads: [spammy.thread],
+    rules: ["brand-impersonation"],
+  });
+  expect(acted.status).toBe(503);
 });

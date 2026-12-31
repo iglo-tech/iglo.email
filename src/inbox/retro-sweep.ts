@@ -139,10 +139,15 @@ const emptyBytes = new Uint8Array(0);
 const verdictKeys = ["spam", "virus", "spf", "dkim", "dmarc", "policy"] as const;
 
 /**
- * The stored verdicts as the filter reads them, and whether verdicts were supplied when the
- * copy was stored at all: `auth_json` is `{}` for mail that arrived without SES verdicts
- * (imports), which is the stored form of delivery's `live` (#408) — an unchecked sender only
- * counts when verdicts came with the copy.
+ * The stored verdicts as the filter reads them, and whether the copy was stored live — the
+ * `live` delivery judged with (#408), under which alone an unchecked sender counts. Since
+ * #405 the store writes a durable marker for it: `live: true` in `auth_json` when SES
+ * verdicts were supplied (even an empty verdicts object, which stores as `{}` plus the
+ * marker), absent for imports and other copies stored without verdicts. A copy stored
+ * before the marker existed carries neither `live` nor any guarantee; for those rows only,
+ * the marker is inferred from non-empty stored verdicts — the legacy fallback, kept because
+ * every live-stored copy of that era did carry its verdicts or an empty object that delivery
+ * would have judged unchecked-live, and no better fact survives for them.
  */
 interface StoredVerdicts {
   readonly verdicts: FilterVerdicts;
@@ -152,15 +157,16 @@ interface StoredVerdicts {
 function storedVerdicts(authJson: string): StoredVerdicts {
   const stored = verdicts(authJson);
   const picked: { -readonly [Key in keyof FilterVerdicts]: FilterVerdicts[Key] } = {};
-  let live = false;
+  let supplied = false;
   for (const key of verdictKeys) {
     const value = stored[key];
     if (typeof value === "string") {
       picked[key] = value;
-      live = true;
+      supplied = true;
     }
   }
-  return { verdicts: picked, live };
+  const marked = typeof stored.live === "boolean" ? stored.live : undefined;
+  return { verdicts: picked, live: marked ?? supplied };
 }
 
 export interface RetroMatch {

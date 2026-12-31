@@ -263,6 +263,76 @@ test("a sender trusted between preview and apply is skipped in shared mode too",
   expect(alpha.message(spammy.message)?.folder).toBe("inbox");
 });
 
+test("live with empty verdicts sweeps as unchecked-live, via the stored marker", async () => {
+  // Delivery supplied verdicts (an empty object): it judged the copy unchecked-live, and
+  // the store kept that fact as the auth_json live marker even though the verdicts
+  // themselves store as {} (#405 review). The sweep must find the conversation.
+  const unchecked = await receive(
+    {
+      id: "scoped-unchecked@example.net",
+      from: "Snake <snake@unchecked.example>",
+      subject: "Quarterly copy for your files",
+    },
+    sales,
+    {},
+  );
+  const alphaScope = { kind: "project", id: alphaId } as const;
+  const seen = await callRoute("POST", "/retro-sweep/preview", alpha, alphaScope, {
+    rules: ["unknown-unverified"],
+  });
+  const previewed = await readJson<{ data: RetroSweepPreview }>(seen.answer);
+  expect(previewed.data.hits.map((one) => one.thread_uuid)).toEqual([unchecked.thread]);
+
+  const acted = await callRoute("POST", "/retro-sweep/apply", alpha, alphaScope, {
+    threads: [unchecked.thread],
+    rules: ["unknown-unverified"],
+  });
+  const applied = await readJson<{ data: RetroSweepResult }>(acted.answer);
+  expect(applied.data).toEqual({ moved: 1, skipped: 0, skipped_mixed: 0 });
+  expect(alpha.message(unchecked.message)?.folder).toBe("spam");
+});
+
+test("a pre-marker row falls back to inferring live from non-empty stored verdicts", async () => {
+  // Copies stored before the live marker existed carry no `live` key. With verdicts stored,
+  // the sweep infers live and the unchecked sender counts; with an empty verdicts object
+  // and no marker, it does not — the same distinction delivery made for those rows.
+  const inferred = await receive(
+    {
+      id: "scoped-inferred@example.net",
+      from: "Amy <amy@inferred.example>",
+      subject: "Inferred live copy",
+    },
+    sales,
+    { spam: "PASS" },
+  );
+  const bare = await receive(
+    {
+      id: "scoped-bare@example.net",
+      from: "Ben <ben@bare.example>",
+      subject: "Bare empty copy",
+    },
+    sales,
+    { spam: "PASS" },
+  );
+  // Strip the markers, as a pre-#405 store left them.
+  db.run("UPDATE inbox_messages SET auth_json=? WHERE uuid=?", [
+    JSON.stringify({ spam: "PASS" }),
+    inferred.message,
+  ]);
+  db.run("UPDATE inbox_messages SET auth_json=? WHERE uuid=?", ["{}", bare.message]);
+
+  const seen = await callRoute(
+    "POST",
+    "/retro-sweep/preview",
+    alpha,
+    { kind: "project", id: alphaId },
+    { rules: ["unknown-unverified"] },
+  );
+  const previewed = await readJson<{ data: RetroSweepPreview }>(seen.answer);
+  expect(previewed.data.hits.map((one) => one.thread_uuid)).toContain(inferred.thread);
+  expect(previewed.data.hits.map((one) => one.thread_uuid)).not.toContain(bare.thread);
+});
+
 test("a stale revision refuses the shared apply before anything is judged", async () => {
   const spammy = await brandSpam("stale", sales);
   const found = route("POST", "/retro-sweep/apply");

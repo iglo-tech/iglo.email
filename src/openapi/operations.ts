@@ -2100,7 +2100,7 @@ const inbox: Array<Operation> = [
     summary:
       "Judge stored inbox/archive mail against antispam rules and list the conversations each rule would file in spam: thread, matching messages, sender, subject, date and firing rules. Moves and counts nothing. Rules that cannot judge stored mail (volume-*, bulk-archive) come back in skipped_rules with the reason; an unknown rule id is 400.",
     description:
-      "Evaluable on stored mail: unknown-unverified, dmarc-fail-unknown, spf-dkim-both-fail, brand-impersonation and spam-memory in full; homoglyph-subject on the stored subject (its invisible-character signal was stripped at parse time); dangerous-attachment by extension only (the HTML/SVG link scan is not run). The delivery mode in inbox.filter.rules does not gate the sweep.",
+      "Evaluable on stored mail: unknown-unverified, dmarc-fail-unknown, spf-dkim-both-fail, brand-impersonation and spam-memory in full; homoglyph-subject on the stored subject (its invisible-character signal was stripped at parse time); dangerous-attachment by extension only (the HTML/SVG link scan is not run). unknown-unverified reads the live marker stored with the verdicts at delivery time, so a copy delivered live with empty verdicts still counts as unchecked-live; copies stored before the marker infer it from non-empty stored verdicts. The delivery mode in inbox.filter.rules does not gate the sweep.",
     native: true,
     permissions: ["inbox:get"],
     body: ref("InboxRetroSweepInput"),

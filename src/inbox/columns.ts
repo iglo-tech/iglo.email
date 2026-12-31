@@ -18,6 +18,7 @@ function object(value: unknown): value is {
   spam?: unknown;
   virus?: unknown;
   dangerous_attachment?: unknown;
+  live?: unknown;
   spf?: unknown;
   dkim?: unknown;
   dmarc?: unknown;
