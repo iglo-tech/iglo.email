@@ -225,7 +225,7 @@ export const differences: Array<Difference> = [
   {
     area: "Sender trust tiers (#400)",
     summary:
-      "GET and POST /api/inbox/contacts/trust read and set one sender's trust tier in one mailbox: trusted when the user marked them always-allow (the manual mark the POST sets or clears, with inbox:send) or history earns it (sent mail, an answered or starred thread), seen when they only wrote to us, unknown with no contact. Clearing the manual mark never revokes history-derived trust. Compose autocomplete still suggests seen and trusted alike.",
+      "GET and POST /api/inbox/contacts/trust read and set one sender's trust tier in one mailbox: trusted when the user marked them always-allow (the manual mark the POST sets or clears, with inbox:send) or history earns it (sent mail, an answered or starred thread), seen when they only wrote to us, unknown with no contact. Clearing the manual mark never revokes history-derived trust. In shared mode a project reaches only addresses in mail visible to it in that mailbox (404 outside), since one mailbox can serve several projects. Compose autocomplete still suggests seen and trusted alike.",
     applies: ["GET /api/inbox/contacts/trust", "POST /api/inbox/contacts/trust"],
   },
   {

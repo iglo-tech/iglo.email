@@ -287,18 +287,57 @@ export class ScopedInboxReads {
     });
   }
   /**
-   * The sender trust tier (#400) in one mailbox, the shared answer to the legacy store's: a
-   * mailbox outside this scope answers unknown, so a project learns nothing of another's
-   * contacts.
+   * The mailbox id a trust answer may use (#400), or null outside this scope's reach. The
+   * owner reaches every mailbox. A project reaches only addresses that appear — as sender or
+   * recipient — in a message visible to it in that mailbox: a mailbox can serve several
+   * projects, so mailbox reach alone would let one project read or mark tiers earned from
+   * mail only another project can see.
+   */
+  trustBox(mailbox: string, address: string): bigint | null {
+    const box = this.mailboxInScope(mailbox);
+    if (box === null) {
+      return null;
+    }
+    if (this.scope.kind === "owner") {
+      return box;
+    }
+    const folded = normalize(address);
+    if (!folded) {
+      return null;
+    }
+    return this.read(({ sql, params }) => {
+      const seen = this.db
+        .query<unknown, Array<SQLQueryBindings>>(
+          `WITH visible AS NOT MATERIALIZED (${sql})
+SELECT 1 FROM visible m WHERE m.mailbox_id=? AND (lower(trim(m.from_address))=?
+OR EXISTS(SELECT 1 FROM json_each(json_array(json(m.to_json),json(m.cc_json),json(m.bcc_json),json(m.reply_to_json))) a,
+json_each(a.value) j WHERE lower(trim(j.value->>'address'))=?)) LIMIT 1`,
+        )
+        .get(...params, box, folded, folded);
+      return seen ? box : null;
+    });
+  }
+  /**
+   * The sender trust tier (#400) in one mailbox, the shared answer to the legacy store's.
+   * Outside a project's visible reach it answers 404, so the answer never tells whether the
+   * address is known to the mailbox at all.
    */
   senderTrust(mailbox: string, address: string): SenderTrust {
-    if (this.mailboxInScope(mailbox) === null) {
+    if (this.scope.kind === "project") {
+      if (this.trustBox(mailbox, address) === null) {
+        throw new HttpError(404);
+      }
+    } else if (this.mailboxInScope(mailbox) === null) {
       return { address: normalize(address), tier: "unknown", manual: false, derived: false };
     }
     return senderTrust(this.db, mailbox, address);
   }
+  /** The tier without the 404: outside a project's reach it is simply unknown (#408/#410). */
   senderTier(mailbox: string, address: string): SenderTier {
-    return this.senderTrust(mailbox, address).tier;
+    if (this.scope.kind === "project" && this.trustBox(mailbox, address) === null) {
+      return "unknown";
+    }
+    return senderTrust(this.db, mailbox, address).tier;
   }
   contacts(q = "", mailbox?: string, limit?: number) {
     return this.read(({ sql, params }) =>

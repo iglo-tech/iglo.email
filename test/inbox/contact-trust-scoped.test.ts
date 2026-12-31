@@ -37,7 +37,10 @@ beforeEach(async () => {
   await store.prepare();
   mailbox = store.saveMailbox({
     address: "private@unmapped.test",
-    aliases: [{ address: sales, display_name: "Sales" }],
+    aliases: [
+      { address: sales, display_name: "Sales" },
+      { address: "other@beta.test", display_name: "Other" },
+    ],
   }).uuid;
   solo = store.saveMailbox({ address: "only@beta.test", display_name: "Solo" }).uuid;
   const registry = createRegistry(db, clock);
@@ -95,6 +98,37 @@ async function receive(box: string, from: string, recipient: string) {
   });
 }
 
+type TrustScope = { kind: "project"; id: string } | { kind: "owner" };
+
+function caught(run: () => unknown) {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  return null;
+}
+
+/** POST /contacts/trust through the scoped write route handler, as the mounts serve it. */
+function postTrust(scope: TrustScope, reads: ScopedInboxReads, body: Record<string, unknown>) {
+  const route = must(
+    scopedWriteRoutes({ store, assertWritable() {}, canChange: () => true }).find(
+      (one) => one.method === "POST" && one.path === "/contacts/trust",
+    ),
+    "trust route",
+  );
+  return route.handler({
+    query: new URLSearchParams("revision=" + reads.revision()),
+    scope,
+    revision: reads.revision(),
+    reads,
+    revalidate() {},
+    async json() {
+      return new Map(Object.entries(body));
+    },
+  });
+}
+
 test("inbound mail is seen in its mailbox, unknown in a mailbox outside the project's reach", async () => {
   const { read, other } = projects();
   await receive(mailbox, "writer@sender.test", sales);
@@ -107,12 +141,11 @@ test("inbound mail is seen in its mailbox, unknown in a mailbox outside the proj
     derived: false,
   });
   expect(read.senderTier(mailbox, "writer@sender.test")).toBe("seen");
-  // The beta-only mailbox is outside alpha's reach: no tier leaks across.
-  expect(read.senderTrust(solo, "writer@sender.test")).toEqual({
-    address: "writer@sender.test",
-    tier: "unknown",
-    manual: false,
-    derived: false,
+  // The beta-only mailbox is outside alpha's reach: the tier reads unknown and the trust
+  // answer itself is 404, so nothing leaks across.
+  expect(read.senderTier(solo, "writer@sender.test")).toBe("unknown");
+  expect(caught(() => read.senderTrust(solo, "writer@sender.test"))).toMatchObject({
+    status: 404,
   });
   expect(other.senderTier(solo, "writer@sender.test")).toBe("seen");
   expect(owner.senderTier(solo, "writer@sender.test")).toBe("seen");
@@ -167,22 +200,7 @@ test("the manual mark route needs inbox:send and the mailbox in scope", async ()
   );
   expect(route.permission).toBe("inbox:send");
 
-  function call(
-    scope: { kind: "project"; id: string } | { kind: "owner" },
-    reads: ScopedInboxReads,
-    body: Record<string, unknown>,
-  ) {
-    return route.handler({
-      query: new URLSearchParams("revision=" + reads.revision()),
-      scope,
-      revision: reads.revision(),
-      reads,
-      revalidate() {},
-      async json() {
-        return new Map(Object.entries(body));
-      },
-    });
-  }
+  const call = postTrust;
 
   const marked = await call({ kind: "project", id: first.id }, read, {
     mailbox,
@@ -227,4 +245,65 @@ test("the manual mark route needs inbox:send and the mailbox in scope", async ()
   expect(cleared.status).toBe(200);
   expect(owner.senderTier(solo, "marked@sender.test")).toBe("seen");
   expect(owner.senderTier(mailbox, "marked@sender.test")).toBe("trusted");
+});
+
+test("one mailbox serving two projects: tiers follow visible mail, not the mailbox", async () => {
+  const { first, second, read, other } = projects();
+  // The same mailbox, reached by alpha at its sales alias and by beta at its other alias.
+  // Each sender below is visible to one project only.
+  await receive(mailbox, "betaonly@sender.test", "other@beta.test");
+  await receive(mailbox, "alphaonly@sender.test", sales);
+
+  expect(other.senderTier(mailbox, "betaonly@sender.test")).toBe("seen");
+  expect(read.senderTier(mailbox, "betaonly@sender.test")).toBe("unknown");
+  expect(read.senderTier(mailbox, "alphaonly@sender.test")).toBe("seen");
+  expect(other.senderTier(mailbox, "alphaonly@sender.test")).toBe("unknown");
+  expect(owner.senderTier(mailbox, "betaonly@sender.test")).toBe("seen");
+
+  // Alpha's read of beta's sender is 404, not another project's tier.
+  expect(caught(() => read.senderTrust(mailbox, "betaonly@sender.test"))).toMatchObject({
+    status: 404,
+  });
+
+  // Alpha cannot mark beta's sender; beta can, and alpha still cannot see it afterwards.
+  const refused = await postTrust({ kind: "project", id: first.id }, read, {
+    mailbox,
+    address: "betaonly@sender.test",
+    trusted: true,
+  }).catch((error: unknown) => error);
+  expect(refused).toMatchObject({ status: 404 });
+  const marked = await postTrust({ kind: "project", id: second.id }, other, {
+    mailbox,
+    address: "betaonly@sender.test",
+    trusted: true,
+  });
+  expect(marked.status).toBe(200);
+  expect(other.senderTrust(mailbox, "betaonly@sender.test")).toMatchObject({
+    tier: "trusted",
+    manual: true,
+  });
+  expect(read.senderTier(mailbox, "betaonly@sender.test")).toBe("unknown");
+  expect(owner.senderTrust(mailbox, "betaonly@sender.test")).toMatchObject({
+    tier: "trusted",
+    manual: true,
+  });
+
+  // And symmetrically: alpha marks its own sender, beta's view is untouched.
+  const own = await postTrust({ kind: "project", id: first.id }, read, {
+    mailbox,
+    address: "alphaonly@sender.test",
+    trusted: true,
+  });
+  expect(own.status).toBe(200);
+  expect(read.senderTier(mailbox, "alphaonly@sender.test")).toBe("trusted");
+  expect(other.senderTier(mailbox, "alphaonly@sender.test")).toBe("unknown");
+
+  // Beta clearing its mark returns its sender to seen in that mailbox.
+  const cleared = await postTrust({ kind: "project", id: second.id }, other, {
+    mailbox,
+    address: "betaonly@sender.test",
+    trusted: false,
+  });
+  expect(cleared.status).toBe(200);
+  expect(other.senderTier(mailbox, "betaonly@sender.test")).toBe("seen");
 });

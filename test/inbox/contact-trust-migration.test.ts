@@ -33,7 +33,8 @@ function seed(db: ReturnType<typeof openDatabase>) {
      VALUES(1,'writer@away.test','Writer','2026-01-01'),
             (1,'penpal@away.test','Pen','2026-01-01'),
             (1,'drafty@away.test','Drafty','2026-01-01'),
-            (1,'failed@away.test','Failed','2026-01-01');`,
+            (1,'failed@away.test','Failed','2026-01-01'),
+            (1,'refused@away.test','Refused','2026-01-01');`,
   );
   const send = db.query(
     `INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,is_read,from_address,from_name,to_json,cc_json,bcc_json,subject,snippet,text_body,html_body,dedupe_key,message_at,created_at,updated_at)
@@ -70,6 +71,14 @@ function seed(db: ReturnType<typeof openDatabase>) {
       "2026-01-02",
     );
   }
+  // A sent message whose server refused one recipient: that recipient earns nothing from
+  // it, the accepted one beside them still does (folded match on the refused address).
+  db.run(
+    `INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,is_read,from_address,from_name,to_json,cc_json,bcc_json,refused_json,subject,snippet,text_body,html_body,dedupe_key,message_at,created_at,updated_at)
+     VALUES('m-refused',1,1,'outbound','sent',1,'team@example.com','Team',
+     '[{"name":"Refused","address":"refused@away.test"},{"name":"Pen","address":"penpal@away.test"}]','[]','[]',
+     '[{"address":"Refused@Away.Test","reason":"no such user"}]','m-refused','','','','sent:m-refused','2026-01-03','2026-01-03','2026-01-03')`,
+  );
   send.run(
     "m-inbound",
     1,
@@ -120,6 +129,13 @@ test("project migration 0047 backfills derived trust from sent history only", ()
   });
   expect(store.senderTier("box-1", "drafty@away.test")).toBe("seen");
   expect(store.senderTier("box-1", "failed@away.test")).toBe("seen");
+  // Refused on the only outbound message to them: earned nothing, stays seen.
+  expect(store.senderTrust("box-1", "refused@away.test")).toEqual({
+    address: "refused@away.test",
+    tier: "seen",
+    manual: false,
+    derived: false,
+  });
   // An unknown-outcome send earned nothing, and no contact was invented for its recipient.
   expect(store.senderTier("box-1", "ghost@away.test")).toBe("unknown");
   expect(store.contacts("ghost")).toEqual([]);
@@ -157,6 +173,7 @@ test("instance migration 0015 backfills the same way", () => {
     { address: "drafty@away.test", trusted_manual: 0n, trusted_derived: 0n },
     { address: "failed@away.test", trusted_manual: 0n, trusted_derived: 0n },
     { address: "penpal@away.test", trusted_manual: 0n, trusted_derived: 1n },
+    { address: "refused@away.test", trusted_manual: 0n, trusted_derived: 0n },
     { address: "writer@away.test", trusted_manual: 0n, trusted_derived: 0n },
   ]);
   db.close();

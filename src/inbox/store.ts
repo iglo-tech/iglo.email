@@ -200,6 +200,8 @@ export class InboxStore {
   readonly files: InboxFiles;
   private readonly threading: Threading;
   private stopped = false;
+  /** Whether this database already carries the trust flags (#400), asked once per store. */
+  private trustFlags?: boolean;
   /**
    * Messages this process is handing to the mail server, whose record must stay. A `sending` row
    * is no proof of that: a crash or a failed write leaves one behind, and it can be deleted.
@@ -484,11 +486,27 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
     }
   }
   /**
+   * Whether the contacts table has the trust flags yet. A store runs on a migrated database;
+   * only fixtures built at an older schema ask, and there trust degrades to plain tracking
+   * (seen, as that schema knows it) instead of failing on columns that do not exist yet.
+   */
+  private hasTrustFlags() {
+    this.trustFlags ??=
+      this.db
+        .query("SELECT 1 FROM pragma_table_info('inbox_contacts') WHERE name='trusted_derived'")
+        .get() !== null;
+    return this.trustFlags;
+  }
+  /**
    * Marks people trusted from history (#400): the derived flag only, never clearing a manual
    * one. Unlike `track`, an older event still earns trust; only the name and time keep the
    * newest values.
    */
   trust(box: bigint, at: string, people: ReadonlyArray<Address>) {
+    if (!this.hasTrustFlags()) {
+      this.track(box, at, people);
+      return;
+    }
     for (const p of people) {
       const address = normalize(p.address);
       if (address) {
@@ -510,6 +528,12 @@ last_at=max(last_at,excluded.last_at)`)
   manualTrustAt(box: bigint, at: string, person: Address, trusted: boolean) {
     const address = normalize(person.address);
     if (!address) {
+      return;
+    }
+    if (!this.hasTrustFlags()) {
+      if (trusted) {
+        this.track(box, at, [person]);
+      }
       return;
     }
     if (trusted) {

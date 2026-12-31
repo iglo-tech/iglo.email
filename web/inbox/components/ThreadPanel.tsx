@@ -288,10 +288,14 @@ function Toolbar({
           )}
           <IconButton
             label={
-              trust.data?.manual ? "Stop always allowing this sender" : "Always allow this sender"
+              trust.data?.manual
+                ? "Stop always allowing this sender"
+                : trust.data?.tier === "trusted"
+                  ? "Always allow this sender (already trusted from history)"
+                  : "Always allow this sender"
             }
             icon={ShieldCheckIcon}
-            weight={trust.data?.manual ? "fill" : "regular"}
+            weight={trust.data?.manual || trust.data?.tier === "trusted" ? "fill" : "regular"}
             disabled={trustBusy}
             onClick={() => void toggleTrust()}
           />

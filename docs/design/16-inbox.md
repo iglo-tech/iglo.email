@@ -385,20 +385,26 @@ thread-level sender decisions beside it (`PATCH /threads`, report-spam-from-send
 clears only that flag, so clearing it returns a sender without history to `seen` and leaves one
 with history `trusted`, derived flag intact. `GET …/contacts/trust?mailbox=&address=` (with
 `inbox:get`) answers `{address, tier, manual, derived}` on the same mounts the report-spam
-action serves; in shared mode a project reads `unknown` and writes 404 for a mailbox outside
-its reach (the reach `mailboxes` lists), and the owner's mount sees every mailbox. The app's
+action serves; in shared mode a project reaches only addresses that appear — as sender or
+recipient — in a message visible to it in that mailbox, because one mailbox can serve several
+projects and mailbox reach alone would let one project read or mark tiers earned from mail
+only another can see: outside that visible reach both answers are 404 (the tier lookup itself
+answers `unknown` there, never another project's tier), and the owner's mount sees every
+mailbox and address. The app's
 **Always allow this sender** shield button in the thread toolbar toggles the manual mark and
 reads its current state; its note when the mark comes off but history keeps the sender trusted
 says so. Nothing here moves mail: the tiers are the lookup later content rules read, through
 `senderTier`/`senderTrust` in `src/inbox/search.ts`, `InboxStore.senderTier` on the legacy
-store and `ScopedInboxReads.senderTier` in shared mode (scope-checked, `unknown` outside it).
+store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
 The filter registry stays empty in this change, so no delivery behaviour moves.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound
 history: recipients (To, Cc, Bcc) of `sent` or `bounced` outbound messages, creating the
 contact row where none exists. Its boundaries are deliberate. Drafts, `sending`, `unknown` and
-`failed` sends never went out, so they earn nothing. Recipients are matched lowercased and
+`failed` sends never went out, so they earn nothing. A recipient the mail server refused on
+that message (`refused_json`) earns nothing from it either, exactly as `settle()` treats it
+live; accepted on another message, they earn trust from that one. Recipients are matched lowercased and
 trimmed against the lowercased contact address the store keeps; an address kept only in a
 different stored form — a non-ASCII domain as typed beside its ASCII contact form — keeps just
 its `seen` tier. On the artificial rerun after upgrade tests rewind `user_version` the rebuild

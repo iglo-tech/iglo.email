@@ -177,15 +177,15 @@ AND trim(m.from_address)<>''`,
 
   /**
    * Sets or clears the manual always-allow mark for one sender in one mailbox (#400), in this
-   * scope: the owner may mark any mailbox, a project only one in its reach, else 404. Only the
-   * manual flag moves; history-derived trust stays.
+   * scope: the owner may mark any mailbox; a project only an address appearing in mail visible
+   * to it in that mailbox, else 404. Only the manual flag moves; history-derived trust stays.
    */
   setSenderTrust(input: SenderTrustInput): SenderTrust {
     this.check();
     const { db, clock } = this.store;
     return writeTransaction(db, () => {
       const reads = new ScopedInboxReads(db, this.scope);
-      const box = reads.mailboxInScope(input.mailbox);
+      const box = reads.trustBox(input.mailbox, input.address);
       if (box === null) {
         throw new HttpError(404);
       }
