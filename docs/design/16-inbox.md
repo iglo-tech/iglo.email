@@ -100,6 +100,7 @@ Postal-mime can allocate gigabytes when escaping a mixed message before returnin
 - **`inbox_messages_fts`**: FTS5 (`unicode61 remove_diacritics 2`) over subject, people and text body. It indexes a text form of HTML-only messages. Kept in step with triggers.
 - **`inbox_replays`** maps each mailbox and source key to a message. The key is the SHA-256 digest of the original bytes with a separate prefix for verdict-rejected mail. Deleting the message deletes all its replay keys.
 - **`inbox_filter_hits`** (0046; instance 0012 in the shared database): one row per antispam rule that fired on a received message: `rule`, `mode` (`shadow` or `enforce`), `action` — what the rule would (or did) do: `spam` or `archive-no-push`, `reason` in the rule's words, and `created_at`. Rows go with their message. The API serves them as the message's `filter_hits`.
+- **`inbox_filter_volume`** (0048; instance 0016 in the shared database): one row per sender address or domain with an open volume window in a mailbox (#412): `kind` (`address` or `domain`), the normalized lowercase `key`, `window_start` and `count`. Rows go with their mailbox. Counters are not carried across the offline generation transfer: 24-hour windows simply restart at cutover.
 - **`inbox_deleted`** records source digests and deletion time for received and imported messages permanently removed by the user or purged from trash or spam. It also stores the decoded identity digest with an `identity:` prefix when available for ordinary mail. The record lives with its mailbox and contains no mail content. It prevents a retained object from resurrecting deleted mail even if only the instance database is rolled back.
 - **`inbox_state`** holds the polling version, the draft revision counter and the permanent sending flag. `sends_mail` is set in the transaction that first moves a message to `sending`, before SMTP, and is never cleared, whatever happens to that message.
 - **`inbox_import_jobs`**: `uuid`, `mailbox_id`, `status` (`running`, `completed`, `failed`, `cancelled`), `host`, `username`, `folders_json`, counts, `error`, timestamps. Never a password or token. A job still `running` at start becomes `failed` ("interrupted; run it again").
@@ -138,7 +139,7 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 - **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`, `vapid_key` (the server key the subscription was made with), `expired` (notifications that expired unsent since the last delivery).
 - **`push_outbox`**: `id` (never reused), `subscription_id`, `project` (the slug whose mail it announces), `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
 
-0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0012 (after 0011's intake envelope column) and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables. Instance migration 0013 adds the sender blocks and their hits journal (#399), which live only in the instance database the generation transfer starts from. Instance migration 0014 (#402) rebuilds both tables to add the rule `action` (existing rows become `block`; the identity gains the action) — see section 4.4 for what a rerun after a test-only `user_version` rewind does to mute rows. Project migration 0047 and instance migration 0015 (#400) rebuild `inbox_contacts` the same way to add the sender trust flags, backfilling derived trust from sent history — see the trust tiers below for the backfill's boundaries and the same rerun caveat for manual marks.
+0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0012 (after 0011's intake envelope column) and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables. Instance migration 0013 adds the sender blocks and their hits journal (#399), which live only in the instance database the generation transfer starts from. Instance migration 0014 (#402) rebuilds both tables to add the rule `action` (existing rows become `block`; the identity gains the action) — see section 4.4 for what a rerun after a test-only `user_version` rewind does to mute rows. Project migration 0047 and instance migration 0015 (#400) rebuild `inbox_contacts` the same way to add the sender trust flags, backfilling derived trust from sent history — see the trust tiers below for the backfill's boundaries and the same rerun caveat for manual marks. Instance migration 0016 and project migration 0048 (#412) add `inbox_filter_volume` to the shared and legacy databases respectively; unlike the message tables it is not copied by the offline generation transfer, so volume windows restart at cutover.
 
 ### As built (B192a)
 
@@ -154,7 +155,7 @@ Backup copies the files referenced by each project snapshot. A purge that wins t
 
 ### 4.1 Settings and route
 
-- Instance settings: `inbox.enabled` (default `false`), `inbox.ses_topic_arns` (empty accepts nothing, D75), `inbox.s3_bucket`, `inbox.s3_prefix`, `inbox.s3_region`, `inbox.s3_access_key`, `inbox.s3_secret_key` (masked), `inbox.s3_keep_days` (nonnegative integer, default 0), `inbox.filter.rules` (a map from antispam rule id to `off`, `shadow` or `enforce`; default empty, and a rule it does not name runs in `shadow`, section 4.4), `inbox.filter.brands` (the brands the impersonation rule watches, each `{name, domains[]}`; seeded with the list in `src/inbox/brands.ts`, section 4.4).
+- Instance settings: `inbox.enabled` (default `false`), `inbox.ses_topic_arns` (empty accepts nothing, D75), `inbox.s3_bucket`, `inbox.s3_prefix`, `inbox.s3_region`, `inbox.s3_access_key`, `inbox.s3_secret_key` (masked), `inbox.s3_keep_days` (nonnegative integer, default 0), `inbox.filter.rules` (a map from antispam rule id to `off`, `shadow` or `enforce`; default empty, and a rule it does not name runs in `shadow`, section 4.4), `inbox.filter.brands` (the brands the impersonation rule watches, each `{name, domains[]}`; seeded with the list in `src/inbox/brands.ts`, section 4.4), `inbox.filter.volume_address_24h` and `inbox.filter.volume_domain_24h` (the volume rules' counted-messages-per-24-hours limits, whole numbers of zero or more, defaults 5 and 20; zero disables that rule whatever its mode, section 4.4).
 - `POST /webhooks/service/ses/inbound` on the instance host and unclaimed hosts, like `/webhooks/service/ses`. It uses the same signature, age (24 h) and topic checks and the same subscription confirmation (`src/bounces/ses.ts`).
 - The bucket in a notice must equal `inbox.s3_bucket` and the key must be under `inbox.s3_prefix`; anything else is refused. A notice never names what we read or delete elsewhere.
 - **S3 is the only payload path.** SES's inline SNS action is not supported: it bounces messages over 150 KB and leaves no copy to recover from.
@@ -238,8 +239,9 @@ existing threads (#405) and shadow reports read back.
 
 The registered rules, in firing order, are `unknown-unverified` (#408, below), the two
 auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below),
-`brand-impersonation` (#406, below), `homoglyph-subject` (#411, below), and
-`dangerous-attachment` (#407, below), each starting in shadow like every rule that lands; a list
+`brand-impersonation` (#406, below), `homoglyph-subject` (#411, below),
+`dangerous-attachment` (#407, below), and the two volume rules `volume-address` and
+`volume-domain` (#412, below), each starting in shadow like every rule that lands; a list
 of shadow captures in Settings arrives with a later change.
 
 #### Unknown and unverified senders (#408)
@@ -459,6 +461,44 @@ trusted, imported, or verdict-refused) stays exactly as downloadable as it was. 
 parse fails keeps the old attachments and the old flag with them. Folder behaviour is repair's
 usual one throughout: the thread stays where it was, spam or inbox.
 
+#### Volume limits (#412)
+
+`volume-address` and `volume-domain` (both action `spam`) are the seventh and eighth registered
+rules. They judge how much mail one sender sends this mailbox, not what the mail says — the wave
+that rotates addresses inside one domain (`techmeants.com` from four addresses in production)
+walks past every per-message rule above. Delivery counts judged mail in `src/inbox/volume.ts`
+before the rules compare it, per mailbox: one window per normalized lowercase sender address and
+one per sender domain, each a fixed 24 hours from its first counted message (`window_start` and
+`count` in `inbox_filter_volume`, project 0048 / instance 0016). The first messages up to the
+limit pass in the window; the next counted one and each after fire — a shadow hit only in
+shadow, spam with the engine's usual semantics in enforce (isolated thread, `verdict:` identity,
+no push). The limits are the instance settings `inbox.filter.volume_address_24h` (default 5) and
+`inbox.filter.volume_domain_24h` (default 20), whole numbers read at delivery time like the rule
+modes; a zero limit disables that rule whatever its mode. Address and domain windows are
+independent: one judged message increments both whenever each rule is on with a non-zero limit.
+
+Only judged mail is counted, exactly as the other content rules judge it (`judgedMessage`): the
+delivery hook's live inbound copies (never imports, repairs, outbound copies or unparseable
+mail), from a sender outside the `trusted` tier in this mailbox (`seen` is judged like
+`unknown`), no reply by `In-Reply-To`/`References` in an existing non-spam thread, and no hit —
+and no count — when the SES verdicts already file the message in spam. Guard-exempt mail spends
+neither window's budget: a trusted transactional sender (Chatwoot and the like, marked per
+mailbox) can write all day without ever firing either rule or burning the domain window for
+everybody else at that domain. There is no bulk or `List-Unsubscribe` exemption (#409 is
+separate work): a bulk sender is judged and counted like any other, and marking it trusted in
+the mailbox is the allowlist path. Windows are per mailbox throughout — volume filled in one
+mailbox never fires in another, for the same address or domain. A window whose 24 hours have
+run out restarts at the next judged message; rows are rewritten then, deleted with their
+mailbox, and not carried across the offline generation transfer (windows restart at cutover).
+
+While a rule is `off` — or limited to zero — judged mail from a sender drops that sender's open
+window instead of counting in it, so switching the rule back on starts a fresh window at the
+next judged message (a sender who writes nothing while the rule is off keeps a still-open
+window across the switch until its 24 hours run out). Counting happens at evaluation, before
+the copy is stored: a judged copy that storage then proves a duplicate (a re-encoded replay)
+may have spent one count without becoming a new message. The hits themselves use the existing
+`inbox_filter_hits` like every rule.
+
 #### Sender blocks (#399) and mutes (#402)
 
 `src/intake/blocks.ts` owns `inbox_sender_blocks` and `inbox_sender_block_hits` (instance
@@ -617,9 +657,9 @@ says so. Nothing here moves mail: the tiers are the lookup later content rules r
 store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
 Delivery reads the tier through the store's `senderTier` for the mailbox the copy lands in: its
 consumers are the `unknown-unverified` rule (#408, above), the two auth-failure rules (#410,
-above), the brand-impersonation rule (#406, above), the homoglyph-subject rule (#411, above)
-and the dangerous-attachment rule (#407, above), all starting in shadow, so this change alone
-still moved no mail.
+above), the brand-impersonation rule (#406, above), the homoglyph-subject rule (#411, above),
+the dangerous-attachment rule (#407, above) and the volume rules (#412, above), all starting in
+shadow, so this change alone still moved no mail.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound

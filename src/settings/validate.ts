@@ -832,6 +832,17 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
     );
   }
   next["inbox.filter.brands"] = brands;
+  // #412: the volume rules' 24-hour limits; zero disables that rule whatever its mode.
+  if (!between("inbox.filter.volume_address_24h", 0, Number.MAX_SAFE_INTEGER, true)) {
+    return fail(
+      "Invalid inbox.filter.volume_address_24h: use a whole number of messages per 24 hours, zero or more (zero disables the volume-address rule).",
+    );
+  }
+  if (!between("inbox.filter.volume_domain_24h", 0, Number.MAX_SAFE_INTEGER, true)) {
+    return fail(
+      "Invalid inbox.filter.volume_domain_24h: use a whole number of messages per 24 hours, zero or more (zero disables the volume-domain rule).",
+    );
+  }
   const senders = new Set<string>();
   for (const value of next["inbox.owner_senders"]) {
     const address = typeof value === "string" && !/[\p{Cc}*]/u.test(value) && sanitizeEmail(value);

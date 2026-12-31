@@ -221,8 +221,8 @@ test("verification cannot change quarantined data before publication", () => {
   expect(() => retireStagedPrimary(f)).toThrow();
 });
 
-test("instance inventory accepts schemas 11 to 15, filter hits, sender rules and contact trust included", () => {
-  for (const version of [11, 12, 13, 14, 15] as const) {
+test("instance inventory accepts schemas 11 to 16, filter hits, sender rules, contact trust and volume included", () => {
+  for (const version of [11, 12, 13, 14, 15, 16] as const) {
     const root = mkdtempSync(join(tmpdir(), "retire-inventory-"));
     try {
       const dir = join(root, "data");
@@ -264,6 +264,12 @@ test("instance inventory accepts schemas 11 to 15, filter hits, sender rules and
           db.run(
             `INSERT INTO inbox_contacts(mailbox_id,address,name,last_at,trusted_manual,trusted_derived)
              VALUES(1,'known@away.test','Known','2026-01-01',1,0);`,
+          );
+        }
+        if (version >= 16) {
+          db.run(
+            `INSERT INTO inbox_filter_volume(mailbox_id,kind,key,window_start,count)
+             VALUES(1,'address','a@away.test','2026-01-01',3);`,
           );
         }
       }

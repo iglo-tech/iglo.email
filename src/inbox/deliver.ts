@@ -6,9 +6,10 @@ import { MAX_RAW } from "@/inbox/mime";
 import type { ChildCommand } from "@/inbox/child";
 import { parseImportedMessage, parseIncoming, parseInChild } from "@/inbox/parser";
 import { hasReceipt, replayReceipt, saveReports } from "@/deliverability/reports";
-import { evaluateFilter, filterRules, verdictSpam } from "@/inbox/filter";
-import type { FilterDecision, FilterMode, FilterRule } from "@/inbox/filter";
+import { evaluateFilter, filterRules, judgedMessage, verdictSpam } from "@/inbox/filter";
+import type { FilterDecision, FilterMode, FilterRule, VolumeMeter } from "@/inbox/filter";
 import type { FilterBrand } from "@/inbox/brands";
+import { recordVolume } from "@/inbox/volume";
 
 export interface Verdicts {
   spam?: string;
@@ -49,6 +50,11 @@ export interface FilterSource {
   readonly modes?: () => Readonly<Record<string, FilterMode>>;
   /** The brands the impersonation rule watches (#406), read at delivery time like the modes. */
   readonly brands?: () => ReadonlyArray<FilterBrand> | undefined;
+  /**
+   * The volume rules' 24-hour limits (#412), read at delivery time like the modes. Absent, no
+   * copy is counted and neither volume rule fires; production wiring always supplies them.
+   */
+  readonly volume?: () => { readonly address: number; readonly domain: number };
 }
 export interface Delivery {
   message: string;
@@ -142,19 +148,50 @@ export function createDelivery(
     // the live path when intake supplied its SES verdicts; imports carry none and are never judged
     // here. The tier (#400) and the references lookup are read per mailbox for this copy (#408).
     if (!meta.imported && !meta.repair && meta.direction !== "outbound" && !mail.failed) {
+      const verdicts = meta.verdicts ?? {};
+      const senderTier = store.senderTier(meta.mailbox, mail.from.address);
+      const replyInThread = store.replyInThread(meta.mailbox, [mail.inReplyTo, ...mail.references]);
+      const at = store.clock.now().toISOString();
+      const modes = filter?.modes?.() ?? {};
+      // Volume (#412): a judged copy is counted before the rules compare it — guard-exempt mail
+      // (trusted, a references reply, a verdict refusal) never reaches the counters. A rule that
+      // is off, or limited to zero, counts nothing and drops that sender's open window, so
+      // switching it back on starts fresh. The count is this message included, taken from the
+      // store's clock like the hits below.
+      let volumeAddress: VolumeMeter | undefined;
+      let volumeDomain: VolumeMeter | undefined;
+      const limits = filter?.volume?.();
+      if (limits && judgedMessage({ verdicts, senderTier, replyInThread })) {
+        const counts = recordVolume(
+          store.db,
+          meta.mailbox,
+          mail.from.address,
+          at,
+          modes["volume-address"] !== "off" && limits.address > 0,
+          modes["volume-domain"] !== "off" && limits.domain > 0,
+        );
+        if (counts.address !== undefined) {
+          volumeAddress = { count: counts.address, threshold: limits.address };
+        }
+        if (counts.domain !== undefined) {
+          volumeDomain = { count: counts.domain, threshold: limits.domain };
+        }
+      }
       const decision = evaluateFilter(
         filter?.rules ?? filterRules,
-        filter?.modes ?? (() => ({})),
+        () => modes,
         {
           mail,
-          verdicts: meta.verdicts ?? {},
+          verdicts,
           mailbox: meta.mailbox,
           live: meta.verdicts !== undefined,
-          senderTier: store.senderTier(meta.mailbox, mail.from.address),
-          replyInThread: store.replyInThread(meta.mailbox, [mail.inReplyTo, ...mail.references]),
+          senderTier,
+          replyInThread,
           brands: filter?.brands?.(),
+          volumeAddress,
+          volumeDomain,
         },
-        store.clock.now().toISOString(),
+        at,
       );
       if (decision.hits.length) {
         meta = { ...meta, filter: decision };

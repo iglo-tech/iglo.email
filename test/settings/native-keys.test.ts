@@ -102,6 +102,9 @@ function changed(list: number): Record<string, Record<string, unknown>> {
       "inbox.filter.rules": { "ses-verdict": "enforce" },
       // #406: a watched-brand list other than the seeded one, kept by a full PUT.
       "inbox.filter.brands": [{ name: "Example Bank", domains: ["example-bank.example.test"] }],
+      // #412: volume limits other than the defaults (5 and 20), kept by a full PUT.
+      "inbox.filter.volume_address_24h": 7,
+      "inbox.filter.volume_domain_24h": 30,
       "ses.api_region": "eu-west-1",
       "ses.api_access_key_id": "AKIASYNTHETIC0000000",
       "ses.api_secret_access_key": "synthetic-ses-secret",
@@ -191,6 +194,8 @@ test("inbox AWS settings mask the secret on a round trip and refuse invalid chan
     "inbox.s3_keep_days": -1,
     "inbox.filter.rules": { "ses-verdict": "loud" },
     "inbox.filter.brands": [{ name: "", domains: ["example.test"] }],
+    "inbox.filter.volume_address_24h": -1,
+    "inbox.filter.volume_domain_24h": 1.5,
   })) {
     const answer = await api(f, cookie, path, "PUT", { ...saved, [key]: value });
     expect(answer.status, key).toBe(400);

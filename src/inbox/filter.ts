@@ -56,6 +56,22 @@ export interface FilterContext {
    * watches none.
    */
   readonly brands?: ReadonlyArray<FilterBrand> | undefined;
+  /**
+   * This copy already counted in its mailbox's sender-address window (#412): the count includes
+   * this message, and the threshold is the instance limit it is compared with. Delivery records
+   * the count before the rules run (src/inbox/volume.ts); absent means the copy was not counted —
+   * guard-exempt, the rule off or limited to zero, or a delivery with no volume limits — and the
+   * volume-address rule abstains.
+   */
+  readonly volumeAddress?: VolumeMeter | undefined;
+  /** The same count in the mailbox's sender-domain window; absent abstains the domain rule. */
+  readonly volumeDomain?: VolumeMeter | undefined;
+}
+
+/** One counted 24-hour window (#412): messages counted so far, this one included, and its limit. */
+export interface VolumeMeter {
+  readonly count: number;
+  readonly threshold: number;
 }
 
 /** One separately switched rule. `match` answers the reason it fires, or null when it does not. */
@@ -137,14 +153,20 @@ export const unknownUnverifiedRule: FilterRule = {
 };
 
 /**
- * Whether the auth-failure rules (#410), the brand rule (#406), the homoglyph rule (#411) and the
- * dangerous-attachment rule (#407) judge this copy at all: the sender is outside the `trusted`
- * tier in this mailbox (`seen` is judged
+ * Whether the auth-failure rules (#410), the brand rule (#406), the homoglyph rule (#411), the
+ * dangerous-attachment rule (#407) and the volume rules (#412) judge this copy at all: the sender
+ * is outside the `trusted` tier in this mailbox (`seen` is judged
  * like `unknown`), the message is no reply by references in an existing non-spam thread, and the
  * SES verdicts do not already file it in spam (`verdictSpam`). Trust earned in one mailbox never
  * passes mail in another, because the caller reads the tier for the mailbox this copy lands in.
+ * Delivery reads the same predicate before counting a copy for the volume windows, so mail this
+ * exempts never spends either window's budget.
  */
-function judgedMessage({ verdicts, senderTier, replyInThread }: FilterContext): boolean {
+export function judgedMessage({
+  verdicts,
+  senderTier,
+  replyInThread,
+}: Pick<FilterContext, "verdicts" | "senderTier" | "replyInThread">): boolean {
   return (
     (senderTier === "unknown" || senderTier === "seen") && !replyInThread && !verdictSpam(verdicts)
   );
@@ -256,6 +278,47 @@ export const dangerousAttachmentRule: FilterRule = {
   },
 };
 
+/**
+ * Sender volume per address in this mailbox (#412): the counted messages from this address in
+ * the open 24-hour window, this one included (`volumeAddress`, recorded by delivery before the
+ * rules run), against the instance limit `inbox.filter.volume_address_24h`. The first messages
+ * up to the limit pass; the next counted one and each after ask for spam. The guards are the
+ * auth-failure rules' (`judgedMessage`): outside the `trusted` tier in this mailbox, no reply by
+ * references, and no hit when the SES verdicts already file the message in spam — guarded-out
+ * mail is never counted either, so a trusted sender's volume spends nothing here. Counters are
+ * per mailbox: volume in one mailbox never fires in another. A zero limit disables the rule,
+ * whatever its mode, because delivery then counts nothing and no meter reaches this rule.
+ */
+export const volumeAddressRule: FilterRule = {
+  id: "volume-address",
+  action: "spam",
+  match(context) {
+    const meter = context.volumeAddress;
+    if (!judgedMessage(context) || !meter || meter.count <= meter.threshold) {
+      return null;
+    }
+    return `sender address sent ${meter.count} messages in 24 hours in this mailbox (limit ${meter.threshold})`;
+  },
+};
+
+/**
+ * Sender volume per domain in this mailbox (#412): the same count summed over every address at
+ * the sender's domain (`volumeDomain`), against `inbox.filter.volume_domain_24h` — the wave a
+ * rotating-address sender sends past a per-address limit. Counted and judged exactly as the
+ * address rule above, independently of it: one judged message spends both windows at once.
+ */
+export const volumeDomainRule: FilterRule = {
+  id: "volume-domain",
+  action: "spam",
+  match(context) {
+    const meter = context.volumeDomain;
+    if (!judgedMessage(context) || !meter || meter.count <= meter.threshold) {
+      return null;
+    }
+    return `sender domain sent ${meter.count} messages in 24 hours in this mailbox (limit ${meter.threshold})`;
+  },
+};
+
 /** The rules production runs, in firing order. Each starts in shadow until an operator enforces it. */
 export const filterRules: ReadonlyArray<FilterRule> = [
   unknownUnverifiedRule,
@@ -264,6 +327,8 @@ export const filterRules: ReadonlyArray<FilterRule> = [
   brandImpersonationRule,
   homoglyphSubjectRule,
   dangerousAttachmentRule,
+  volumeAddressRule,
+  volumeDomainRule,
 ];
 
 const filterModes: ReadonlySet<string> = new Set(["off", "shadow", "enforce"]);

@@ -236,6 +236,9 @@ function legacyIntake(db: Database) {
   if (version.user_version >= 15n && db.query("SELECT 1 FROM inbox_contacts LIMIT 1").get()) {
     throw new Error("Instance inbox generation present");
   }
+  if (version.user_version >= 16n && db.query("SELECT 1 FROM inbox_filter_volume LIMIT 1").get()) {
+    throw new Error("Instance inbox generation present");
+  }
   return intakeEvidence(db);
 }
 

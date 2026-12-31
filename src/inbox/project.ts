@@ -35,6 +35,7 @@ import type { SenderBlock, SenderBlockRetroactive } from "@/inbox/types";
 import { createDelivery } from "@/inbox/deliver";
 import { filterModesOf } from "@/inbox/filter";
 import { filterBrandsOf } from "@/inbox/brands";
+import { defaultVolumeAddress, defaultVolumeDomain, volumeLimit } from "@/inbox/volume";
 import { answerInbox, createInboxApi } from "@/inbox/api";
 import { createInstanceImport } from "@/inbox/instance-import";
 import { createInboxImport } from "@/inbox/import-routes";
@@ -63,6 +64,16 @@ async function createProjectInbox(
   const deliver = createDelivery(store, undefined, options.parser, {
     modes: () => filterModesOf(options.settings.read()["inbox.filter.rules"]),
     brands: () => filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
+    volume: () => ({
+      address: volumeLimit(
+        options.settings.read()["inbox.filter.volume_address_24h"],
+        defaultVolumeAddress,
+      ),
+      domain: volumeLimit(
+        options.settings.read()["inbox.filter.volume_domain_24h"],
+        defaultVolumeDomain,
+      ),
+    }),
   });
   const importer = createInboxImport({ ...options, store, deliver });
   const sendsMail = () => store.sendsMail();
@@ -247,6 +258,13 @@ export async function createInstanceInbox(options: InstanceOptions) {
   const receiveMail = createDelivery(store, undefined, budgets.inboxParser, {
     modes: () => filterModesOf(settings.read()["inbox.filter.rules"]),
     brands: () => filterBrandsOf(settings.read()["inbox.filter.brands"]),
+    volume: () => ({
+      address: volumeLimit(
+        settings.read()["inbox.filter.volume_address_24h"],
+        defaultVolumeAddress,
+      ),
+      domain: volumeLimit(settings.read()["inbox.filter.volume_domain_24h"], defaultVolumeDomain),
+    }),
   });
   const routing: InboxRouting = {
     mailboxLookup: () => store.mailboxLookup(),

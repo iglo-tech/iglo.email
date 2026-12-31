@@ -110,7 +110,7 @@ test("project migration 0047 backfills derived trust from sent history only", ()
   seed(db);
   runMigrations(db, dir, clock, productionMigrations);
   expect(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version).toBe(
-    47n,
+    48n,
   );
 
   const store = new InboxStore(db, dir, clock);
@@ -161,7 +161,7 @@ test("instance migration 0015 backfills the same way", () => {
   seed(db);
   runMigrations(db, dir, clock, instanceMigrations);
   expect(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version).toBe(
-    15n,
+    16n,
   );
   expect(
     db

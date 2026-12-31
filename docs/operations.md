@@ -1970,6 +1970,40 @@ the setting does not name it:
   mailbox exempts a recurring one. A repair of the message from S3 never re-judges it — the
   block is recalculated only from the attachments the repair replaces, as the design describes.
 
+Two more rules limit how much mail one sender sends a mailbox, each switched the same way and
+likewise in `shadow` when the setting does not name it:
+
+- `volume-address` asks for `spam` when one sender address has already sent more counted
+  messages to this mailbox than its limit within the current 24-hour window — the first messages
+  up to the limit pass, the next one and each after it fire.
+- `volume-domain` is the same count summed over every address at the sender's domain, for the
+  sender who rotates addresses inside one domain. The two windows are independent: one judged
+  message counts once in each, and either rule can fire without the other.
+
+The limits are the instance settings `inbox.filter.volume_address_24h` (default 5) and
+`inbox.filter.volume_domain_24h` (default 20), whole numbers of counted messages per 24 hours,
+set with `PUT /api/instance/settings/inbox.filter.volume_address_24h` (and likewise
+`volume_domain_24h`) or in a full instance-settings save; zero disables that rule whatever its
+mode, and negative or fractional values are refused. A window is fixed, not rolling: its 24
+hours start at the first counted message, and the count restarts at the next judged message
+after they run out. Windows are per mailbox — a sender's volume in one mailbox never fires in
+another. Only judged mail counts: imports are never counted, and neither are messages from a
+sender trusted in that mailbox, replies in existing conversations, or mail the SES verdicts
+already file in Spam, so a trusted transactional sender's traffic never spends the domain
+window. While a rule is `off` (or limited to zero), judged mail drops that sender's open window
+instead of counting, so switching it back on starts fresh. There is no exemption for bulk mail
+or `List-Unsubscribe`: a mailing-list sender is counted like any other, and marking it trusted
+in the mailbox (**Always allow this sender**) is the way to exempt it.
+
+Watch both rules in shadow first like the others. The false hits to expect are legitimate
+high-volume senders — alerts, notifications, receipts from an address you have not marked
+trusted yet; the first ones over the limit are exactly what shadow is for. Enforce per rule
+with `inbox.filter.rules` as usual (`{"volume-address": "enforce"}`), and tune the two limit
+settings to the senders you actually have rather than enforcing the defaults blind: a domain
+limit of 20 is wrong for a mailbox whose legitimate senders share one big provider domain, and
+the trusted mark in that mailbox is the fix for a recurring sender, not a raised limit for
+everyone.
+
 **Shadow runbook — read this before enforcing either rule.** Enforcing on day one is how
 legitimate mail ends up in Spam: forwarding and mailing lists break SPF and DKIM on good mail,
 and plenty of legitimate senders still publish DMARC `none` or none at all. So:

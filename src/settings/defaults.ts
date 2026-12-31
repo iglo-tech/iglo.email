@@ -2,6 +2,7 @@
 import type { PreferenceField } from "@/public/preference-fields";
 import { sourceDefaults } from "@/sources/settings";
 import { defaultFilterBrands } from "@/inbox/brands";
+import { defaultVolumeAddress, defaultVolumeDomain } from "@/inbox/volume";
 
 export const defaults = {
   "app.site_name": "Mailing list",
@@ -61,6 +62,10 @@ export const defaults = {
     name: brand.name,
     domains: [...brand.domains],
   })),
+  // Native (#412): the volume rules' 24-hour limits, counted messages per sender address and per
+  // sender domain in one mailbox (src/inbox/volume.ts). Zero disables that rule in any mode.
+  "inbox.filter.volume_address_24h": defaultVolumeAddress,
+  "inbox.filter.volume_domain_24h": defaultVolumeDomain,
   "ses.api_region": "",
   "ses.api_access_key_id": "",
   "ses.api_secret_access_key": "",
