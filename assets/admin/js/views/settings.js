@@ -50,6 +50,20 @@ async function blocksRequest(action = '', method = 'GET') {
   return result.data;
 }
 
+async function inboxInstanceRequest(suffix, method = 'GET') {
+  const response = await fetch(`${urls.api}/instance/inbox${suffix}`, {
+    method,
+    headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken() },
+  });
+  if (response.status === 404) return null;
+  if (response.status === 204) return undefined;
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw Object.assign(new Error(result.message || response.statusText), { status: response.status });
+  }
+  return result.data;
+}
+
 async function repairRequest(action, method = 'GET') {
   const response = await fetch(`${urls.api}/instance/inbox/kept/${action}`, {
     method,
@@ -355,6 +369,32 @@ function component() {
         this.blockedSendersError = err.message;
       }
     },
+    // #403: the instance-wide spam samples a manual "Report spam" left, in shared mode.
+    spamSamples: [],
+    spamSamplesError: '',
+    async loadSpamSamples() {
+      try {
+        const result = await inboxInstanceRequest('/spam-samples');
+        this.spamSamples = result ?? [];
+        this.spamSamplesError = '';
+      } catch (err) {
+        this.spamSamples = [];
+        this.spamSamplesError = err.message;
+      }
+    },
+    async forgetSpamSample(id) {
+      try {
+        const scope = await inboxInstanceRequest('/scope');
+        await inboxInstanceRequest(`/spam-samples/${id}?revision=${scope?.revision ?? ''}`, 'DELETE');
+        await this.loadSpamSamples();
+      } catch (err) {
+        this.spamSamplesError = err.message;
+      }
+    },
+    spamSampleHits(sample) {
+      const hits = sample.hits === 1 ? '1 match' : `${sample.hits} matches`;
+      return sample.last_hit_at ? `${hits}, last ${sample.last_hit_at.slice(0, 10)}` : hits;
+    },
     blockLabel(block) {
       return block.kind === 'domain' ? `@${block.value}` : block.value;
     },
@@ -415,6 +455,7 @@ function component() {
       this.inboxRepair = '';
       if (this.inboxEnabled) this.showRepair(this.repairRevision);
       void this.loadBlockedSenders();
+      void this.loadSpamSamples();
     },
 
     async init() {

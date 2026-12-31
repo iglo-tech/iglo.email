@@ -16,6 +16,14 @@ import { draftEvidence, recordEvidence, replayEvidence } from "@/inbox/evidence"
 import { spam } from "@/inbox/deliver";
 import { senderCheck } from "@/inbox/filter";
 import { dangerousAttachmentReason } from "@/inbox/dangerous-attachments";
+import {
+  deleteSpamSample,
+  listSpamSamples,
+  matchSpamSample,
+  recordSpamSamples,
+  spamFingerprint,
+} from "@/inbox/spam-memory";
+import type { SpamSampleMatch } from "@/inbox/types";
 import type { DeliveryMeta, Delivery, Verdicts } from "@/inbox/deliver";
 import type {
   Address,
@@ -556,6 +564,29 @@ last_at=max(last_at,excluded.last_at)`)
   /** The tier of one sender in one mailbox (#400): the lookup the antispam rules read. */
   senderTier(mailbox: string, address: string): SenderTier {
     return senderTier(this.db, mailbox, address);
+  }
+  /**
+   * The reported-spam sample this parsed copy replays (#403), counted on the sample it
+   * matched: delivery calls it only for a judged copy while the spam-memory rule is on, so a
+   * guard-exempt or switched-off copy neither matches nor spends a hit. The lookup is against
+   * this store's own database — the instance-wide samples in shared mode, this project's in
+   * legacy mode.
+   */
+  spamSampleMatch(mail: ParsedMail, at: string): SpamSampleMatch | null {
+    const fingerprint = spamFingerprint(mail.from.address, mail.subject, mail.text);
+    return fingerprint ? matchSpamSample(this.db, fingerprint, at) : null;
+  }
+  /** The stored spam samples (#403), newest first: this database's own memory. */
+  spamSamples() {
+    return listSpamSamples(this.db);
+  }
+  /** Forgets one spam sample (#403): later deliveries stop matching it; copies already filed stay filed. */
+  deleteSpamSample(id: number) {
+    return writeTransaction(this.db, () => {
+      if (!deleteSpamSample(this.db, id)) {
+        throw new HttpError(404);
+      }
+    });
   }
   /**
    * Whether these references name an existing non-spam thread in the mailbox (#408): references
@@ -1254,6 +1285,21 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           continue;
         }
         if (input.folder) {
+          // A manual move to spam teaches the inbox the templates it carries (#403): one
+          // sample per inbound, non-draft message in the thread, recorded in this same
+          // transaction. A thread already in spam (a verdict refusal, an enforced rule) is
+          // not a manual report, and re-patching spam onto spam records nothing.
+          if (input.folder === "spam" && row.folder !== "spam" && !row.spam_trash) {
+            recordSpamSamples(
+              this.db,
+              this.all<{ address: string; subject: string; text: string }>(
+                `SELECT from_address address,subject,text_body text FROM inbox_messages
+WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
+                row.id,
+              ),
+              now,
+            );
+          }
           if ((row.folder === "spam" || row.spam_trash) && !discarded(input.folder)) {
             for (const sender of this.all<Address & { message_at: string }>(
               "SELECT from_address address,from_name name,message_at FROM inbox_messages WHERE thread_id=? AND direction='inbound'",

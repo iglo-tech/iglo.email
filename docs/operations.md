@@ -2007,7 +2007,34 @@ limit of 20 is wrong for a mailbox whose legitimate senders share one big provid
 the trusted mark in that mailbox is the fix for a recurring sender, not a raised limit for
 everyone.
 
-A ninth rule recognises bulk mail instead of judging content, switched the same way and
+A ninth rule remembers what you reported as spam, switched the same way and likewise in
+`shadow` when the setting does not name it:
+
+- `spam-memory` asks for spam when a delivery replays a template a manual **Report spam**
+  taught it: the same sender address with the same subject or the same body, or another
+  address at the same domain with the same body — or the same subject, when the subject is at
+  least 12 characters long after normalization, so a waved "Hello" from a neighbour at the
+  domain never fires on the subject alone. What it remembers is a fingerprint, not the mail:
+  the sender address and domain, the subject with reply prefixes stripped, and a hash of the
+  body text (trimmed, whitespace folded, lowercased, capped). Only a hand-made report teaches
+  it — mail SES or another rule files in Spam, and a patch onto mail already in Spam, leave no
+  sample — and the sender-wide report/block moves teach from the messages they move, through
+  the same patch. The usual guards apply: a sender trusted in that mailbox, a reply in an
+  existing conversation by its references, and imports and your own sent copies are exempt or
+  never judged, and mail the SES verdicts already file in Spam records no hit from it.
+
+  Watch it in shadow first: a shadow hit still moves nothing but is counted on the sample, so
+  the list is your evidence. **Settings > Inbox > Reported spam samples** lists the shared
+  memory with each sample's match count and last match; **Forget** removes a sample, after
+  which later mail stops matching it (copies already filed stay in Spam — forgetting never
+  un-files anything, and "Not spam" on a conversation does not forget its sample either). A
+  sample that keeps matching mail you want read is a false template: forget it, or mark the
+  sender trusted in the mailbox. In the legacy (per-project) Inbox there is no settings list:
+  the same list and forgetting are the inbox API's `GET`/`DELETE …/spam-samples`, on the
+  project's own mounts. In the shared Inbox the samples are one instance-wide memory — every
+  project mount sees and matches the same list, which is deliberate.
+
+A tenth rule recognises bulk mail instead of judging content, switched the same way and
 likewise in `shadow` when the setting does not name it:
 
 - `bulk-archive` asks for `archive-no-push` — the Archive folder with no push, searchable

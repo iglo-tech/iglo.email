@@ -7,6 +7,7 @@ import type { InboxScope } from "@/inbox/scope";
 import { badge, selection, summaries } from "@/inbox/scoped-search";
 import type { Attribution, ScopedQuery, Snapshot } from "@/inbox/scoped-search";
 import { normalize } from "@/inbox/mime";
+import { listSpamSamples } from "@/inbox/spam-memory";
 import { pageSize, senderTrust } from "@/inbox/search";
 import type { Address, Attachment, Folder, Message, SenderTier, SenderTrust } from "@/inbox/types";
 import { must } from "@/invariant";
@@ -335,6 +336,14 @@ json_each(a.value) j WHERE lower(trim(j.value->>'address'))=?)) LIMIT 1`,
       return "unknown";
     }
     return senderTrust(this.db, mailbox, address).tier;
+  }
+  /**
+   * The instance-wide spam samples (#403): in shared mode the memory is one table for every
+   * mount — owner and each project see the same list, which is the deliberate sharing of
+   * section 4.4, not a leak across it. No per-project subset exists to filter by.
+   */
+  spamSamples() {
+    return listSpamSamples(this.db);
   }
   contacts(q = "", mailbox?: string, limit?: number) {
     return this.read(({ sql, params }) =>

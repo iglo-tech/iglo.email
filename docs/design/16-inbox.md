@@ -53,6 +53,7 @@ src/inbox/                    project side; owns the project tables
   threading.ts    references first, guarded subject fallback, thread merge
   deliver.ts      deliver(raw, meta): parse, thread and commit one inbound message, idempotent
   filter.ts       the antispam rule engine: pure rules, per-rule modes, the recorded decision (#401)
+  spam-memory.ts  the reported-spam samples table and fingerprint matching (#403)
   render.ts       the message document shown in the sandboxed frame
   send.ts         1:1 MIME assembly, send, settle
   api.ts          the inbox HTTP handlers, mounted twice (section 7)
@@ -101,6 +102,7 @@ Postal-mime can allocate gigabytes when escaping a mixed message before returnin
 - **`inbox_replays`** maps each mailbox and source key to a message. The key is the SHA-256 digest of the original bytes with a separate prefix for verdict-rejected mail. Deleting the message deletes all its replay keys.
 - **`inbox_filter_hits`** (0046; instance 0012 in the shared database): one row per antispam rule that fired on a received message: `rule`, `mode` (`shadow` or `enforce`), `action` — what the rule would (or did) do: `spam` or `archive-no-push`, `reason` in the rule's words, and `created_at`. Rows go with their message. The API serves them as the message's `filter_hits`.
 - **`inbox_filter_volume`** (0048; instance 0016 in the shared database): one row per sender address or domain with an open volume window in a mailbox (#412): `kind` (`address` or `domain`), the normalized lowercase `key`, `window_start` and `count`. Rows go with their mailbox. Counters are not carried across the offline generation transfer: 24-hour windows simply restart at cutover.
+- **`inbox_spam_samples`** (0049; instance 0017 in the shared database): one row per distinct template a manual "Report spam" taught (#403): the sender `address` (its `domain` in ASCII form beside it), the normalized `subject`, the `body_hash` of the normalized text (empty when the message had none), and the match count `hits` with `last_hit_at`. Unique per `(address, subject, body_hash)`. No message FK: a sample survives its message being purged or deleted, until someone forgets it. In the shared database the table is the instance's one memory; in legacy mode it is this project's own, in its own database. Samples are not carried across the offline generation transfer: they restart empty at cutover, as the volume windows do, because a per-project memory silently becoming instance-wide at transfer would teach more than its reporter reported. Section 4.4.
 - **`inbox_deleted`** records source digests and deletion time for received and imported messages permanently removed by the user or purged from trash or spam. It also stores the decoded identity digest with an `identity:` prefix when available for ordinary mail. The record lives with its mailbox and contains no mail content. It prevents a retained object from resurrecting deleted mail even if only the instance database is rolled back.
 - **`inbox_state`** holds the polling version, the draft revision counter and the permanent sending flag. `sends_mail` is set in the transaction that first moves a message to `sending`, before SMTP, and is never cleared, whatever happens to that message.
 - **`inbox_import_jobs`**: `uuid`, `mailbox_id`, `status` (`running`, `completed`, `failed`, `cancelled`), `host`, `username`, `folders_json`, counts, `error`, timestamps. Never a password or token. A job still `running` at start becomes `failed` ("interrupted; run it again").
@@ -139,7 +141,7 @@ projects/<slug>/stage/            files being written, named `inbox-…` (the di
 - **`push_subscriptions`**: `uuid`, `endpoint` (unique), `p256dh`, `auth`, `label` (device), `created_at`, `last_success_at`, `last_error`, `failures`, `vapid_key` (the server key the subscription was made with), `expired` (notifications that expired unsent since the last delivery).
 - **`push_outbox`**: `id` (never reused), `subscription_id`, `project` (the slug whose mail it announces), `dedupe` (unique with the subscription), `payload_json`, `attempts`, `next_attempt_at`, `lease_until`, `expires_at`.
 
-0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0012 (after 0011's intake envelope column) and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables. Instance migration 0013 adds the sender blocks and their hits journal (#399), which live only in the instance database the generation transfer starts from. Instance migration 0014 (#402) rebuilds both tables to add the rule `action` (existing rows become `block`; the identity gains the action) — see section 4.4 for what a rerun after a test-only `user_version` rewind does to mute rows. Project migration 0047 and instance migration 0015 (#400) rebuild `inbox_contacts` the same way to add the sender trust flags, backfilling derived trust from sent history — see the trust tiers below for the backfill's boundaries and the same rerun caveat for manual marks. Instance migration 0016 and project migration 0048 (#412) add `inbox_filter_volume` to the shared and legacy databases respectively; unlike the message tables it is not copied by the offline generation transfer, so volume windows restart at cutover.
+0042 and instance 0007 were the next free numbers on 2026-12-22 (`main` at 5694a9a8, no open PR adds one). B192a brought both. Later tasks changed them before any release had them, and B192d added project migration 0043 (`inbox_imap_folders`, the importer's checkpoints). Instance migration 0012 (after 0011's intake envelope column) and project migration 0046 add `inbox_filter_hits` to the shared and legacy databases respectively (#401); the offline generation transfer copies it with the other message tables. Instance migration 0013 adds the sender blocks and their hits journal (#399), which live only in the instance database the generation transfer starts from. Instance migration 0014 (#402) rebuilds both tables to add the rule `action` (existing rows become `block`; the identity gains the action) — see section 4.4 for what a rerun after a test-only `user_version` rewind does to mute rows. Project migration 0047 and instance migration 0015 (#400) rebuild `inbox_contacts` the same way to add the sender trust flags, backfilling derived trust from sent history — see the trust tiers below for the backfill's boundaries and the same rerun caveat for manual marks. Instance migration 0016 and project migration 0048 (#412) add `inbox_filter_volume` to the shared and legacy databases respectively; unlike the message tables it is not copied by the offline generation transfer, so volume windows restart at cutover. Instance migration 0017 and project migration 0049 (#403) add `inbox_spam_samples` the same way, and it likewise is not copied by the offline generation transfer (above).
 
 ### As built (B192a)
 
@@ -210,7 +212,7 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 - **Spam:** `spamVerdict` `FAIL`, or `dmarcVerdict` `FAIL` where the domain's published policy is `quarantine` or `reject`, puts the thread in `spam`: no push, not counted as unread, purged after 30 days. A spam message never joins an existing thread.
 - **Virus** `FAIL`: spam as above, and its attachments cannot be downloaded (`403`); the raw source neither. An enforced dangerous-attachment hit (#407, below) refuses downloads the same way, under its own flag.
 - **Everything else** goes to the inbox. When SPF, DKIM and DMARC all fail to confirm the sender, the message shows "We couldn't verify that this came from <domain>".
-- "Not spam" and "Report spam" move the thread. They train nothing.
+- "Not spam" moves the thread and trains nothing. "Report spam" moves it too — and, alone among the ways mail reaches spam, it teaches: the moved inbound messages leave spam samples the `spam-memory` rule matches later mail against (#403, below). Deleting a sample is the only way to unteach one; "Not spam" on a conversation does not.
 
 #### Rule engine and shadow mode (#401)
 
@@ -241,7 +243,7 @@ The registered rules, in firing order, are `unknown-unverified` (#408, below), t
 auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below),
 `brand-impersonation` (#406, below), `homoglyph-subject` (#411, below),
 `dangerous-attachment` (#407, below), the two volume rules `volume-address` and
-`volume-domain` (#412, below), and `bulk-archive` (#409, below) last — its
+`volume-domain` (#412, below), `spam-memory` (#403, below), and `bulk-archive` (#409, below) last — its
 `archive-no-push` asks only after every spam rule above it, so an enforced spam hit still
 decides ahead of it — each starting in shadow like every rule that lands; a list
 of shadow captures in Settings arrives with a later change.
@@ -556,6 +558,81 @@ trusted there. A week of shadow hits is how those senders are found before enfor
 schema change: the three captured header values stay inside the parser's result, and hits use
 the existing `inbox_filter_hits`.
 
+#### Reported-spam memory (#403)
+
+`spam-memory` (action `spam`) is the ninth registered rule. Where every rule above judges the
+message in front of it, this one judges it against what a person already called spam: when a
+user reports a conversation as spam by hand, the inbox keeps a fingerprint of each inbound
+message it carried, and a later delivery replaying that template asks for spam. `src/inbox/spam-memory.ts`
+owns the table and the match; delivery does the lookup through the store before the rules run
+(only for a judged copy, and only while the rule is not `off`), passing the matched sample into
+the filter context the way the volume meters arrive.
+
+A sample (`inbox_spam_samples`, project 0049 / instance 0017) is a fingerprint, never a copy of
+the mail: the sender address normalized as the store keeps `From` addresses, its domain beside
+it in ASCII (punycode) form, the subject under the threading normalization (reply prefixes such
+as `Re:`/`Odp:` stripped, whitespace folded, lowercased — the same `normalizedSubject` thread
+subjects use), and the body hash: SHA-256 of the message text after trimming, collapsing every
+run of whitespace to one space and lowercasing, in that order, cut to its first 8192 characters
+before hashing so a long body fingerprints by its opening template. An empty normalized text
+hashes empty and is no evidence at all. One row per distinct `(address, subject, body_hash)`;
+reporting the same template again keeps the first row, hit count and age intact. There is no
+message foreign key: purging or deleting the reported conversation keeps the learned template
+until someone forgets it.
+
+Samples are written in exactly one place — the manual move to spam, inside the same transaction
+as the move: the legacy store's `patch` (legacy project and instance-project mounts) and the
+scoped writes' `patch` (shared mounts), each recording one sample per inbound, non-draft message
+the patch moves out of a non-spam folder. Everything else that files mail in spam records
+nothing: an SES verdict refusal, an enforced rule hit (this rule's own filing included), a mute's
+archive filing, and a patch onto a thread or message already in spam, which is no new report.
+The sender-wide moves go through the same patch, so "Report spam from this sender" (#404) and a
+block's retroactive spam pass (#398) teach from the inbound messages they move; a retroactive
+`trash` or `delete` target teaches nothing. Outbound copies and drafts in a reported thread are
+never sampled.
+
+The match, against the samples at the delivery's sender domain, is deliberately two-tiered:
+
+| Evidence | Same sender address | Same domain, another address |
+|---|---|---|
+| Normalized subject equal (and non-empty) | fires | fires only when the normalized subject is at least 12 characters — below that it is a greeting ("Hello"), not a template |
+| Body hash equal (both non-empty) | fires | fires |
+
+A short subject from another address at the domain, with a different body, passes; the same
+short subject from the reported address itself fires, because there the address is the evidence.
+When several samples match, one delivery counts one hit on one sample — the exact-address match
+first, then a body match, then the oldest — incrementing its `hits` and `last_hit_at` at lookup
+time, like the volume counters' reservation: a copy storage later proves a duplicate has still
+spent its hit. The guards are the other content rules' (`judgedMessage`): the sender must be
+outside the `trusted` tier in this mailbox (`seen` is judged like `unknown`), the message must
+be no reply by `In-Reply-To`/`References` in an existing non-spam thread (the subject fallback
+never counts), and the rule abstains with no hit exactly as those rules do when the SES verdicts
+already file the message in spam (`spam()` over the verdicts). Imports, repairs and outbound
+copies are never judged (the delivery hook above). In shadow (the default, since the setting
+does not name the rule) a hit is recorded and counted on the sample and nothing moves; in
+enforce the copy files in spam with the engine's usual semantics — its own isolated thread, the
+separate `verdict:` dedupe identity, no push — and still records no new sample. Hits use the
+existing `inbox_filter_hits`.
+
+Managing samples is a thread-level sender decision, like the manual trust mark (#400) beside
+which it sits: `GET /spam-samples` (`inbox:get`, newest first, at most 500) lists them on the
+same mounts as the other thread routes — the legacy project and instance-project mounts, and in
+shared mode the owner, instance-project and project mounts — and `DELETE /spam-samples/:id`
+(`inbox:send`, 204; an unknown id is 404) forgets one. It takes `inbox:send`, not
+`inbox:manage`: forgetting a sample un-teaches what reporting taught, a sender decision like
+"Report spam" and **Always allow this sender**, while `inbox:manage` is reserved for deleting
+mail, imports and mailbox administration. Deleting a sample stops later matches against it and
+never un-files copies already delivered, and "Not spam" on a conversation does not delete the
+sample its report left — forgetting it here is the only removal. In shared mode the samples are
+one instance-wide table, so every mount lists, matches and may forget the same memory: that
+sharing is the design (the instance scope is deliberately common), and no per-project subset
+exists to leak through or hide behind. In legacy mode each project's samples live in its own
+database and only its own mounts list them; there is no shared handle between the instance and a
+project database to widen that. The instance Settings page's Inbox tab lists and forgets the
+shared samples (**Reported spam samples**, with each sample's match count and last match); a
+legacy project's samples are listed through its inbox API, there being no project settings page
+for them.
+
 #### Sender blocks (#399) and mutes (#402)
 
 `src/intake/blocks.ts` owns `inbox_sender_blocks` and `inbox_sender_block_hits` (instance
@@ -676,8 +753,9 @@ messages visible in the scope move and messages already in spam or trash stay is
 conversation still comes back alone with **Not spam**. A conversation with a draft moves with
 its draft in it, as a patch moves it — the draft stays listed under Drafts and sending it
 brings the conversation to the archive — and a conversation changed under the action is left
-and counted `skipped`. No sender rule is stored and no report is kept (#403 is the separate
-report store); this action is the move alone.
+and counted `skipped`. No sender rule is stored. The move goes through the same patch a manual
+report takes, so the inbound messages it moves leave spam samples behind (#403, above): that
+memory is the move's only residue, and forgetting a sample is how it is undone.
 
 #### Sender trust tiers (#400)
 
@@ -715,7 +793,8 @@ store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
 Delivery reads the tier through the store's `senderTier` for the mailbox the copy lands in: its
 consumers are the `unknown-unverified` rule (#408, above), the two auth-failure rules (#410,
 above), the brand-impersonation rule (#406, above), the homoglyph-subject rule (#411, above),
-the dangerous-attachment rule (#407, above), the volume rules (#412, above) and the bulk rule
+the dangerous-attachment rule (#407, above), the volume rules (#412, above), the spam-memory
+rule (#403, above) and the bulk rule
 (#409, above), all starting in shadow, so this change alone still moved no mail.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact

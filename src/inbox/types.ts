@@ -540,6 +540,40 @@ export interface SenderBlockRetroactiveResult {
   readonly skipped: number;
 }
 
+// Spam samples (#403): what a manual "Report spam" taught the inbox. One row per distinct
+// template — the sender address and its domain, the normalized subject (the threading
+// normalization, reply prefixes stripped) and the hash of the normalized body text (empty when
+// the message had no text). `hits` and `last_hit_at` count later deliveries the
+// `spam-memory` rule matched. GET /spam-samples answers SpamSample[] (newest first, at most
+// 500); DELETE /spam-samples/:id (204) removes one. In shared mode the table is the instance
+// database's, so a sample is one instance-wide memory every mount sees; in legacy mode it is
+// the project's own database, so a project's samples are its own.
+
+export interface SpamSample {
+  readonly id: number;
+  /** The reported sender's normalized address, its domain in ASCII form. */
+  readonly address: string;
+  readonly domain: string;
+  /** The normalized subject: reply prefixes stripped, whitespace folded, lowercased. */
+  readonly subject: string;
+  /** SHA-256 hex of the normalized text (trimmed, whitespace folded, lowercased, capped); empty when the message had no text. */
+  readonly body_hash: string;
+  /** Later deliveries matched against this sample. */
+  readonly hits: number;
+  readonly last_hit_at: string | null;
+  readonly created_at: string;
+}
+
+/** One delivery matched a stored sample (#403): what matched, and the rule's reason for it. */
+export interface SpamSampleMatch {
+  readonly sample: SpamSample;
+  /** The sender address itself matched; otherwise only its domain did. */
+  readonly address: boolean;
+  /** The body hash matched; otherwise the subject did. */
+  readonly body: boolean;
+  readonly reason: string;
+}
+
 /** POST /api/instance/inbox/sender-blocks answers the rule plus what retroaction did, when asked. */
 export interface SenderBlockCreated extends SenderBlock {
   readonly retroactive_result: SenderBlockRetroactiveResult | null;

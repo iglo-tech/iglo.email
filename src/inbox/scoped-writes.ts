@@ -17,6 +17,7 @@ import type {
   SenderTrustInput,
   ThreadsPatch,
 } from "@/inbox/types";
+import { deleteSpamSample, recordSpamSamples } from "@/inbox/spam-memory";
 import { senderMatch } from "@/intake/blocks";
 import { HttpError } from "@/server/response";
 import { refuseWhileHeld } from "@/settings/hold";
@@ -142,6 +143,24 @@ AND trim(m.from_address)<>''`,
         }
       }
       if (input.folder) {
+        // A manual move to spam teaches the instance-wide memory (#403), as the legacy patch
+        // does: one sample per visible inbound, non-draft message this patch moves out of a
+        // non-spam folder, in this transaction. Messages already in spam or spam-trashed are
+        // not a manual report and teach nothing.
+        if (input.folder === "spam") {
+          recordSpamSamples(
+            db,
+            db
+              .query<{ address: string; subject: string; text: string }, [string]>(
+                `SELECT m.from_address address,m.subject,m.text_body text FROM inbox_messages m
+JOIN inbox_message_state s ON s.message_id=m.id
+WHERE m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
+AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_trash=0`,
+              )
+              .all(ids),
+            now,
+          );
+        }
         db.run(
           `UPDATE inbox_message_state SET folder=?,trashed_at=?,spam_trash=(?='trash' AND (folder='spam' OR spam_trash=1))
           WHERE message_id IN (SELECT value FROM json_each(?)) AND folder!=?`,
@@ -196,6 +215,22 @@ AND trim(m.from_address)<>''`,
         input.trusted,
       );
       return reads.senderTrust(input.mailbox, input.address);
+    });
+  }
+
+  /**
+   * Forgets one spam sample (#403) in this scope's instance memory: the samples are
+   * instance-wide in shared mode, so any mount that can see the list can remove from it —
+   * that sharing is the design, documented in section 4.4. Copies already filed in spam stay
+   * filed; only later matching stops. An unknown id is 404.
+   */
+  deleteSpamSample(id: number): void {
+    this.check();
+    const { db } = this.store;
+    writeTransaction(db, () => {
+      if (!deleteSpamSample(db, id)) {
+        throw new HttpError(404);
+      }
     });
   }
 

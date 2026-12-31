@@ -462,6 +462,18 @@ export function attachmentId(call: Pick<Call, "params">) {
   }
   return id;
 }
+/** A spam sample's row id (#403): digits only, else there is no such sample. */
+export function sampleId(call: { readonly params?: Readonly<Record<string, string | undefined>> }) {
+  const raw = call.params?.id ?? "";
+  if (!/^\d+$/.test(raw)) {
+    throw new HttpError(404);
+  }
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id)) {
+    throw new HttpError(404);
+  }
+  return id;
+}
 export function found<T>(value: T | null): T {
   if (value === null) {
     throw new HttpError(404);
@@ -811,6 +823,20 @@ export function createInboxApi(options: {
         "/contacts/trust",
         "inbox:send",
         async (call) => ok(store.setSenderTrust(senderTrustInput(await call.json()))),
+      ],
+      // The spam samples a manual "Report spam" left (#403): listing is a read like the trust
+      // lookup. Forgetting one is a thread-level sender decision like the manual trust mark
+      // beside it — it un-teaches what reporting taught — so it takes inbox:send, not
+      // inbox:manage, which is reserved for deleting mail, imports and mailbox administration.
+      ["GET", "/spam-samples", "inbox:get", () => ok(store.spamSamples())],
+      [
+        "DELETE",
+        "/spam-samples/:id",
+        "inbox:send",
+        (call) => {
+          store.deleteSpamSample(sampleId(call));
+          return new Response(null, { status: 204 });
+        },
       ],
     ];
 

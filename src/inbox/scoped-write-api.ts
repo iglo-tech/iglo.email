@@ -1,4 +1,4 @@
-import { reportSpamFromSender, senderTrustInput, threadsPatch, uuids } from "@/inbox/api";
+import { reportSpamFromSender, sampleId, senderTrustInput, threadsPatch, uuids } from "@/inbox/api";
 import type { InboxScope } from "@/inbox/scope";
 import { filters } from "@/inbox/scoped-api";
 import type { ScopedInboxReads } from "@/inbox/scoped-reads";
@@ -7,6 +7,7 @@ import type { InboxStore } from "@/inbox/store";
 import { HttpError, ok } from "@/server/response";
 
 interface Call {
+  params?: Record<string, string | undefined>;
   query: URLSearchParams;
   scope: InboxScope;
   revision: string;
@@ -139,10 +140,40 @@ export function scopedWriteRoutes({
       return response;
     },
   };
+  // Forgetting a spam sample (#403): a thread-level sender decision like the manual trust
+  // mark above — it un-teaches what reporting taught — so inbox:send, not inbox:manage.
+  // The samples are the one instance-wide memory, so the mount's scope does not subset them.
+  const forgetSample = {
+    method: "DELETE" as const,
+    path: "/spam-samples/:id",
+    permission: "inbox:send" as const,
+    async handler(call: Call) {
+      const { query, revision } = call;
+      if (query.get("revision") !== revision) {
+        throw new HttpError(409, "Reload the conversation");
+      }
+      const check = () => {
+        call.revalidate();
+        assertWritable();
+      };
+      check();
+      const writes = new ScopedInboxWrites(store, call.scope, check, canChange);
+      writes.deleteSpamSample(sampleId(call));
+      check();
+      if (call.reads.revision() !== revision) {
+        throw new HttpError(409, "Reload the conversation");
+      }
+      const response = new Response(null, { status: 204 });
+      response.headers.set("Cache-Control", "no-store");
+      response.headers.set("X-Inbox-Revision", revision);
+      return response;
+    },
+  };
   return [
     route("PATCH", "inbox:send"),
     route("DELETE", "inbox:manage"),
     spamFromSender,
     trustSender,
+    forgetSample,
   ];
 }

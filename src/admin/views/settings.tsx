@@ -1399,6 +1399,46 @@ function Inbox() {
         </template>
         <p role="status" x-text="blockedSendersError"></p>
       </fieldset>
+      <fieldset
+        class="card"
+        data-keywords="inbox spam samples reported spam memory templates fingerprints report spam teach"
+      >
+        <legend>Reported spam samples</legend>
+        <p class="text-light">
+          When someone reports a message as spam by hand, the inbox remembers its template: the
+          sender, the normalized subject and a hash of its body text. Later mail replaying a
+          template asks for spam under the <code>spam-memory</code> rule (in shadow until you
+          enforce it) — the same address, or another address at the same domain with the same long
+          subject or the same body. Automatic spam verdicts teach nothing. Forgetting a sample stops
+          later matches; copies already filed in spam stay there. In the shared Inbox these samples
+          are one instance-wide memory; a project still on the legacy Inbox keeps its own, listed
+          through its inbox API instead of here.
+        </p>
+        <button type="button" {...{ "x-on:click.prevent": "loadSpamSamples()" }}>
+          Refresh reported spam samples
+        </button>
+        <template x-if="!spamSamples.length">
+          <p class="text-light">No reported spam samples.</p>
+        </template>
+        <template x-for="sample in spamSamples" x-bind:key="sample.id">
+          <div class="hstack">
+            <span x-text="sample.address"></span>
+            <span
+              class="text-light"
+              x-text="sample.subject ? '“' + sample.subject + '”' : ''"
+            ></span>
+            <span class="text-light" x-text="spamSampleHits(sample)"></span>
+            <button
+              type="button"
+              x-text="'Forget'"
+              {...{ "x-on:click.prevent": "forgetSpamSample(sample.id)" }}
+            >
+              Forget
+            </button>
+          </div>
+        </template>
+        <p role="status" x-text="spamSamplesError"></p>
+      </fieldset>
     </div>
   );
 }

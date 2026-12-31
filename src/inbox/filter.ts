@@ -12,7 +12,7 @@ import { defaultFilterBrands, impersonatedBrand } from "@/inbox/brands";
 import type { FilterBrand } from "@/inbox/brands";
 import { subjectDeception } from "@/inbox/homoglyphs";
 import { dangerousAttachmentReason } from "@/inbox/dangerous-attachments";
-import type { FilterHit, SenderTier } from "@/inbox/types";
+import type { FilterHit, SenderTier, SpamSampleMatch } from "@/inbox/types";
 
 export type FilterMode = "off" | "shadow" | "enforce";
 export type FilterAction = "pass" | "spam" | "archive-no-push";
@@ -66,6 +66,13 @@ export interface FilterContext {
   readonly volumeAddress?: VolumeMeter | undefined;
   /** The same count in the mailbox's sender-domain window; absent abstains the domain rule. */
   readonly volumeDomain?: VolumeMeter | undefined;
+  /**
+   * The reported-spam sample this copy replays (#403), looked up by the caller through the
+   * store and already counted there: the sender address or its domain matched, with the
+   * subject or the body hash as the template evidence. Absent — no sample matched, the copy is
+   * guard-exempt, or the rule is off — abstains the spam-memory rule.
+   */
+  readonly spamSample?: SpamSampleMatch | undefined;
 }
 
 /** One counted 24-hour window (#412): messages counted so far, this one included, and its limit. */
@@ -154,7 +161,7 @@ export const unknownUnverifiedRule: FilterRule = {
 
 /**
  * Whether the auth-failure rules (#410), the brand rule (#406), the homoglyph rule (#411), the
- * dangerous-attachment rule (#407), the volume rules (#412) and the bulk rule (#409) judge this
+ * dangerous-attachment rule (#407), the volume rules (#412), the spam-memory rule (#403) and the bulk rule (#409) judge this
  * copy at all: the sender
  * is outside the `trusted` tier in this mailbox (`seen` is judged
  * like `unknown`), the message is no reply by references in an existing non-spam thread, and the
@@ -320,6 +327,28 @@ export const volumeDomainRule: FilterRule = {
   },
 };
 
+/**
+ * A replay of a reported template (#403): the copy's fingerprint matched a spam sample the
+ * store holds — the same sender address, or the same domain from another address, with the
+ * normalized subject or the body-text hash agreeing (`src/inbox/spam-memory.ts` owns the
+ * thresholds that keep a short generic subject from another address firing alone). The guards
+ * are the other content rules' (`judgedMessage`): outside the `trusted` tier in this mailbox
+ * (`seen` is judged like `unknown`), no reply by references, and no hit when the SES verdicts
+ * already file the message in spam. Imports, repairs and outbound copies are never judged (the
+ * delivery hook above), and a sample is written only by a manual move to spam — never by this
+ * rule's own filing, so an enforced hit teaches nothing new.
+ */
+export const spamMemoryRule: FilterRule = {
+  id: "spam-memory",
+  action: "spam",
+  match(context) {
+    if (!judgedMessage(context) || !context.spamSample) {
+      return null;
+    }
+    return context.spamSample.reason;
+  },
+};
+
 /** The `Precedence` values that signal bulk mail (#409), compared lowercased. */
 const bulkPrecedence: ReadonlySet<string> = new Set(["bulk", "junk", "list"]);
 
@@ -361,6 +390,7 @@ export const filterRules: ReadonlyArray<FilterRule> = [
   dangerousAttachmentRule,
   volumeAddressRule,
   volumeDomainRule,
+  spamMemoryRule,
   bulkArchiveRule,
 ];
 

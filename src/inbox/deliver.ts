@@ -8,6 +8,7 @@ import { parseImportedMessage, parseIncoming, parseInChild } from "@/inbox/parse
 import { hasReceipt, replayReceipt, saveReports } from "@/deliverability/reports";
 import { evaluateFilter, filterRules, judgedMessage, verdictSpam } from "@/inbox/filter";
 import type { FilterDecision, FilterMode, FilterRule, VolumeMeter } from "@/inbox/filter";
+import type { SpamSampleMatch } from "@/inbox/types";
 import type { FilterBrand } from "@/inbox/brands";
 import { recordVolume } from "@/inbox/volume";
 
@@ -177,6 +178,17 @@ export function createDelivery(
           volumeDomain = { count: counts.domain, threshold: limits.domain };
         }
       }
+      // Spam memory (#403): a judged copy replays a reported template when its fingerprint
+      // matches a stored sample through the store — the hit is counted on that sample at
+      // lookup, like the volume counts above. Guard-exempt mail and a switched-off rule
+      // never look, so neither spends a hit; the rule itself re-checks the guards.
+      let spamSample: SpamSampleMatch | undefined;
+      if (
+        modes["spam-memory"] !== "off" &&
+        judgedMessage({ verdicts, senderTier, replyInThread })
+      ) {
+        spamSample = store.spamSampleMatch(mail, at) ?? undefined;
+      }
       const decision = evaluateFilter(
         filter?.rules ?? filterRules,
         () => modes,
@@ -190,6 +202,7 @@ export function createDelivery(
           brands: filter?.brands?.(),
           volumeAddress,
           volumeDomain,
+          spamSample,
         },
         at,
       );
