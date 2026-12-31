@@ -1,4 +1,4 @@
-import { threadsPatch, uuids } from "@/inbox/api";
+import { reportSpamFromSender, threadsPatch, uuids } from "@/inbox/api";
 import type { InboxScope } from "@/inbox/scope";
 import { filters } from "@/inbox/scoped-api";
 import type { ScopedInboxReads } from "@/inbox/scoped-reads";
@@ -78,5 +78,36 @@ export function scopedWriteRoutes({
       },
     };
   }
-  return [route("PATCH", "inbox:send"), route("DELETE", "inbox:manage")];
+  // "Report spam from this sender" (#404): the mount's scope (owner, or one project's visible
+  // copies), narrowed by the body's mailbox when the view has one. `preview` counts only.
+  const spamFromSender = {
+    method: "POST" as const,
+    path: "/threads/report-spam-sender",
+    permission: "inbox:send" as const,
+    async handler(call: Call) {
+      const { query, revision } = call;
+      if (query.get("revision") !== revision) {
+        throw new HttpError(409, "Reload the conversation");
+      }
+      const check = () => {
+        call.revalidate();
+        assertWritable();
+      };
+      check();
+      const input = reportSpamFromSender(await call.json());
+      const writes = new ScopedInboxWrites(store, call.scope, check, canChange);
+      const result = input.preview
+        ? { threads: writes.countSpamFromSender(input.kind, input.value, input.mailbox) }
+        : await writes.spamFromSender(input.kind, input.value, input.mailbox);
+      check();
+      if (call.reads.revision() !== revision) {
+        throw new HttpError(409, "Reload the conversation");
+      }
+      const response = ok(result);
+      response.headers.set("Cache-Control", "no-store");
+      response.headers.set("X-Inbox-Revision", revision);
+      return response;
+    },
+  };
+  return [route("PATCH", "inbox:send"), route("DELETE", "inbox:manage"), spamFromSender];
 }

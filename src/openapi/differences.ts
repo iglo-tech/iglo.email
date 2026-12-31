@@ -217,6 +217,12 @@ export const differences: Array<Difference> = [
     applies: ["/api/inbox", "GET /api/bounces"],
   },
   {
+    area: "Report spam from this sender (#404)",
+    summary:
+      "POST /api/inbox/threads/report-spam-sender moves every inbox/archive conversation from an exact address or exact domain to spam, in the mount's scope (mailbox via the body), through the thread patch paths; preview: true only counts them. inbox:send, like PATCH /threads. No sender rule is created.",
+    applies: ["POST /api/inbox/threads/report-spam-sender"],
+  },
+  {
     area: "Inbox address filter",
     summary:
       "With a mailbox, identity filters conversations by delivery address or sender. An @domain matches every address at that exact domain in the mailbox.",

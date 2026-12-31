@@ -134,6 +134,11 @@ export function senderMatch(column: string, kind: BlockKind, value: string) {
   };
 }
 
+/** One sender value normalized as a rule's is: the address, or the exact domain (never a subdomain). */
+export function senderValue(kind: BlockKind, value: unknown): string {
+  return kind === "domain" ? domainOf(value, "value") : addressOf(value, "value");
+}
+
 /** The create body read as a sender rule, normalized; scope and action default to instance/block. */
 export function blockInput(body: unknown): Required<Omit<SenderBlockInput, "retroactive">> & {
   retroactive: SenderBlockRetroactive | null;

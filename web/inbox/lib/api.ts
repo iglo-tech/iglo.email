@@ -21,6 +21,9 @@ import type {
   PushSubscriptionRecord,
   PushTest,
   Quote,
+  ReportSpamFromSender,
+  ReportSpamFromSenderPreview,
+  ReportSpamFromSenderResult,
   SenderBlock,
   SenderBlockCreated,
   SenderBlockInput,
@@ -195,6 +198,7 @@ type RequestBody =
   | ImapImportInput
   | MailboxInput
   | PushSubscriptionInput
+  | ReportSpamFromSender
   | SenderBlockInput
   | SignOutInput
   | (ThreadsDelete & { messages?: ReadonlyArray<string> | undefined })
@@ -510,6 +514,18 @@ export const api = {
       uuids,
       messages,
     }),
+  /** "Report spam from this sender" (#404) preview: how many conversations would move. */
+  spamFromSenderPreview: (slug: string, input: Omit<ReportSpamFromSender, "preview">) =>
+    request<ReportSpamFromSenderPreview>("POST", endpoint(slug, "/threads/report-spam-sender"), {
+      ...input,
+      preview: true,
+    }),
+  reportSpamFromSender: (slug: string, input: Omit<ReportSpamFromSender, "preview">) =>
+    request<ReportSpamFromSenderResult>(
+      "POST",
+      endpoint(slug, "/threads/report-spam-sender"),
+      input,
+    ),
 
   documentUrl: (slug: string, message: string, images: boolean) =>
     endpoint(slug, `/messages/${message}/document${images ? "?images=1" : ""}`),

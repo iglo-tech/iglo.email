@@ -16,11 +16,13 @@ import type {
   MailboxInput,
   MessageStatus,
   PushPayload,
+  ReportSpamFromSender,
   SeenMessage,
   ThreadQuery,
   ThreadsPatch,
   View,
 } from "@/inbox/types";
+import { senderValue } from "@/intake/blocks";
 import type { Sender } from "@/messaging/dispatcher";
 import type { RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
@@ -238,6 +240,33 @@ export function threadsPatch(fields: Fields): ThreadsPatch {
     patch.starred = flag(fields, "starred");
   }
   return patch;
+}
+/**
+ * POST /threads/report-spam-sender (#404) as sent: the sender normalized as a block rule's value
+ * is (`senderValue`), an optional mailbox uuid narrowing the mount's scope, and `preview` asking
+ * for the count only.
+ */
+export function reportSpamFromSender(fields: Fields): ReportSpamFromSender {
+  const kind = text(fields, "kind", 16);
+  if (kind !== "address" && kind !== "domain") {
+    throw invalid("kind");
+  }
+  const mailbox = optional(fields, "mailbox", () => text(fields, "mailbox", 64));
+  if (mailbox !== undefined && !UUID.test(mailbox)) {
+    throw invalid("mailbox");
+  }
+  const preview = optional(fields, "preview", () => flag(fields, "preview"));
+  const input: Writable<ReportSpamFromSender> = {
+    kind,
+    value: senderValue(kind, fields.get("value")),
+  };
+  if (mailbox !== undefined) {
+    input.mailbox = mailbox;
+  }
+  if (preview !== undefined) {
+    input.preview = preview;
+  }
+  return input;
 }
 export function limitOf(query: URLSearchParams) {
   const value = query.get("limit");
@@ -568,6 +597,17 @@ export function createInboxApi(options: {
         "/threads",
         "inbox:send",
         async (call) => ok(store.patch(threadsPatch(await call.json()))),
+      ],
+      [
+        "POST",
+        "/threads/report-spam-sender",
+        "inbox:send",
+        async (call) => {
+          const input = reportSpamFromSender(await call.json());
+          return input.preview
+            ? ok({ threads: store.countSpamFromSender(input.kind, input.value, input.mailbox) })
+            : ok(await store.spamFromSender(input.kind, input.value, input.mailbox));
+        },
       ],
       [
         "DELETE",

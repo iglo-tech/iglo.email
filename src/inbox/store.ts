@@ -1211,6 +1211,48 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     return { changed };
   }
   /**
+   * The conversations a sender pass (#398, #404) matches in this store: inbox/archive threads
+   * with an inbound, non-draft message whose header From matches, narrowed to one mailbox when
+   * given. The one enumeration both the retroactive block and "Report spam from this sender"
+   * count and move from.
+   */
+  private senderConversations(kind: SenderBlockKind, value: string, mailbox: string | undefined) {
+    const match = senderMatch("m.from_address", kind, value);
+    return this.all<{ id: bigint; uuid: string; has_draft: bigint }>(
+      `SELECT t.id,t.uuid,EXISTS(SELECT 1 FROM inbox_messages d WHERE d.thread_id=t.id AND d.status='draft') has_draft
+       FROM inbox_threads t
+       WHERE t.merged_into IS NULL AND t.folder IN ('inbox','archive')
+       AND (? IS NULL OR t.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?))
+       AND EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=t.id AND m.direction='inbound'
+         AND m.status!='draft' AND ${match.condition})
+       ORDER BY t.id`,
+      mailbox ?? null,
+      mailbox ?? "",
+      ...match.params,
+    );
+  }
+
+  /** How many conversations "Report spam from this sender" (#404) would move, before it runs. */
+  countSpamFromSender(kind: SenderBlockKind, value: string, mailbox: string | undefined): number {
+    return this.senderConversations(kind, value, mailbox).length;
+  }
+
+  /**
+   * "Report spam from this sender" (#404): the retroactive pass with the spam target and no rule
+   * behind it, so mail already in spam or trash is untouched and one conversation still comes
+   * back alone with "Not spam". A conversation with a draft moves with its draft in it, as a
+   * patch moves it; the draft stays listed under Drafts.
+   */
+  async spamFromSender(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+  ): Promise<{ moved: number; skipped: number }> {
+    const { moved, skipped } = await this.retroactiveBlock(kind, value, mailbox, "spam");
+    return { moved, skipped };
+  }
+
+  /**
    * A block's retroactive pass (#398) over this mailbox store, in patch-sized batches through
    * the same patch and delete paths a user move takes: a matching conversation is one with an
    * inbound, non-draft message from the rule's sender among its inbox/archive threads (stored
@@ -1227,19 +1269,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     mailbox: string | undefined,
     target: SenderBlockRetroactive,
   ): Promise<SenderBlockRetroactiveResult> {
-    const match = senderMatch("m.from_address", kind, value);
-    const rows = this.all<{ id: bigint; uuid: string; has_draft: bigint }>(
-      `SELECT t.id,t.uuid,EXISTS(SELECT 1 FROM inbox_messages d WHERE d.thread_id=t.id AND d.status='draft') has_draft
-       FROM inbox_threads t
-       WHERE t.merged_into IS NULL AND t.folder IN ('inbox','archive')
-       AND (? IS NULL OR t.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?))
-       AND EXISTS(SELECT 1 FROM inbox_messages m WHERE m.thread_id=t.id AND m.direction='inbound'
-         AND m.status!='draft' AND ${match.condition})
-       ORDER BY t.id`,
-      mailbox ?? null,
-      mailbox ?? "",
-      ...match.params,
-    );
+    const rows = this.senderConversations(kind, value, mailbox);
     let skipped = 0;
     const uuids = rows.flatMap((row) => {
       if (target === "delete" && (row.has_draft || this.busy("thread_id", row.id))) {

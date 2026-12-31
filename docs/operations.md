@@ -1888,6 +1888,16 @@ choice (in the dialog, or `POST /api/instance/inbox/sender-blocks` with
 `"retroactive": "spam" | "trash" | "delete"`) to finish the rest. A mute has no retroactive
 choice: it only archives future mail.
 
+**Report spam from this sender…** and **Report spam from this domain…** next to **Report spam**
+do the move without the rule: the dialog counts the conversations first (in the inbox or
+archive, in this view's mailbox when the list is filtered to one), and confirming moves them
+all to Spam — a mixed conversation whole, your replies included, and one conversation can
+still come back alone with **Not spam**. The domain variant matches that exact domain only,
+never a subdomain. Nothing is blocked or muted: later mail from the sender still arrives, and
+conversations already in Spam or Trash are left alone. In a shared Inbox the action stays in
+the view it was started from — a project's view moves only that project's copies, the
+owner-wide view every copy it can see.
+
 A **muted** sender is the softer sibling, on the same list with a **Mute** badge: its mail is
 delivered as usual but filed in the archive with no push — searchable, kept in S3 for the usual
 retention, and threaded among the muted replies themselves — even when SES calls it spam. A

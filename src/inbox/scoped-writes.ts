@@ -183,24 +183,11 @@ export class ScopedInboxWrites {
   }
 
   /**
-   * A block's retroactive pass (#398) over this scope, through this scope's own patch and
-   * delete paths: a matching conversation is one with a visible inbound, non-draft message
-   * from the rule's sender in inbox or archive (stored mail carries no envelope MAIL FROM, so
-   * the header From is what can match). The conversation's visible inbox/archive messages move
-   * together, as an explicit-messages patch from the app moves them — our replies and other
-   * senders' messages in it included — so one can still be brought back with "Not spam";
-   * messages already in spam or trash stay isolated where they are. A `delete` target first
-   * parks the messages in trash, then deletes them; a conversation with a draft anywhere in
-   * it, or one still being sent, is left in place and counted skipped, as the purge leaves it
-   * (#398). Mailbox scope is the caller's to pass; an unknown mailbox uuid matches nothing.
+   * The visible messages of the conversations a sender pass (#398, #404) matches in this scope,
+   * with the threads that hold a draft anywhere in them. The one enumeration the retroactive
+   * block and "Report spam from this sender" count and move from.
    */
-  async retroactiveBlock(
-    kind: SenderBlockKind,
-    value: string,
-    mailbox: string | undefined,
-    target: SenderBlockRetroactive,
-  ): Promise<SenderBlockRetroactiveResult> {
-    this.check();
+  private senderThreads(kind: SenderBlockKind, value: string, mailbox: string | undefined) {
     const { db } = this.store;
     const run = () => {
       const { sql, params } = visibleMessages(db, this.scope);
@@ -232,7 +219,52 @@ export class ScopedInboxWrites {
       );
       return { rows, drafts };
     };
-    const { rows, drafts } = db.inTransaction ? run() : db.transaction(run)();
+    return db.inTransaction ? run() : db.transaction(run)();
+  }
+
+  /** How many conversations "Report spam from this sender" (#404) would move, before it runs. */
+  countSpamFromSender(kind: SenderBlockKind, value: string, mailbox: string | undefined): number {
+    this.check();
+    const { rows } = this.senderThreads(kind, value, mailbox);
+    return new Set(rows.map((row) => row.thread_uuid)).size;
+  }
+
+  /**
+   * "Report spam from this sender" (#404): the retroactive pass with the spam target and no rule
+   * behind it, so messages already in spam or trash stay isolated and one conversation still
+   * comes back alone with "Not spam". A conversation with a draft moves with its draft in it, as
+   * a patch moves it; the draft stays listed under Drafts.
+   */
+  async spamFromSender(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+  ): Promise<{ moved: number; skipped: number }> {
+    const { moved, skipped } = await this.retroactiveBlock(kind, value, mailbox, "spam");
+    return { moved, skipped };
+  }
+
+  /**
+   * A block's retroactive pass (#398) over this scope, through this scope's own patch and
+   * delete paths: a matching conversation is one with a visible inbound, non-draft message
+   * from the rule's sender in inbox or archive (stored mail carries no envelope MAIL FROM, so
+   * the header From is what can match). The conversation's visible inbox/archive messages move
+   * together, as an explicit-messages patch from the app moves them — our replies and other
+   * senders' messages in it included — so one can still be brought back with "Not spam";
+   * messages already in spam or trash stay isolated where they are. A `delete` target first
+   * parks the messages in trash, then deletes them; a conversation with a draft anywhere in
+   * it, or one still being sent, is left in place and counted skipped, as the purge leaves it
+   * (#398). Mailbox scope is the caller's to pass; an unknown mailbox uuid matches nothing.
+   */
+  async retroactiveBlock(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+    target: SenderBlockRetroactive,
+  ): Promise<SenderBlockRetroactiveResult> {
+    this.check();
+    const { db } = this.store;
+    const { rows, drafts } = this.senderThreads(kind, value, mailbox);
     let skipped = 0;
     const threads = new Map<
       string,

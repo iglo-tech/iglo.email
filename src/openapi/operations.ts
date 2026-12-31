@@ -2078,6 +2078,22 @@ const inbox: Array<Operation> = [
     data: object({ changed: integer }),
   },
   {
+    route: "POST /api/inbox/threads/report-spam-sender",
+    id: "reportInboxSpamFromSender",
+    tag: "Inbox",
+    summary:
+      "Move every inbox/archive conversation with an inbound From matching the address, or the exact domain, to spam. `mailbox` narrows the scope; `preview: true` only counts them (`threads`). Answers `moved` and `skipped` conversation counts.",
+    native: true,
+    permissions: ["inbox:send"],
+    body: ref("InboxReportSpamFromSender"),
+    errors: [400, 409, 413, 415, 429],
+    data: object({ moved: integer, skipped: integer, threads: integer }, [
+      "moved",
+      "skipped",
+      "threads",
+    ]),
+  },
+  {
     route: "DELETE /api/inbox/threads",
     id: "deleteInboxThreads",
     tag: "Inbox",

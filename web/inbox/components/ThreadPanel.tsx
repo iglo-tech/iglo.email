@@ -13,6 +13,7 @@ import {
   ArrowLeftIcon,
   BellSlashIcon,
   EnvelopeSimpleIcon,
+  GlobeIcon,
   ProhibitIcon,
   StarIcon,
   TrashIcon,
@@ -70,7 +71,7 @@ function Toolbar({
   readonly sender?: string;
   readonly sourceUuid?: string;
 }) {
-  const { closeThread } = usePlace();
+  const { closeThread, selection } = usePlace();
   const triage = useTriage();
   const [isAsking, setAsking] = useState(false);
   const [isBlocking, setBlocking] = useState(false);
@@ -135,6 +136,71 @@ function Toolbar({
       setBlockBusy(false);
     }
   };
+  // "Report spam from this sender" (#404): one dialog for the address and domain variants,
+  // counting what would move in this view (its mailbox filter, when it has one) before confirming.
+  const [spamKind, setSpamKind] = useState<"address" | "domain" | null>(null);
+  const [spamCount, setSpamCount] = useState<number | null>(null);
+  const [spamError, setSpamError] = useState("");
+  const [spamBusy, setSpamBusy] = useState(false);
+  const senderDomain = sender?.slice(sender.lastIndexOf("@") + 1) ?? "";
+  const spamInput = spamKind
+    ? {
+        kind: spamKind,
+        value: spamKind === "domain" ? senderDomain : (sender ?? ""),
+        mailbox: selection?.mailbox,
+      }
+    : null;
+  const openSpam = (kind: "address" | "domain") => {
+    setSpamCount(null);
+    setSpamError("");
+    setSpamKind(kind);
+  };
+  useEffect(() => {
+    if (!spamKind || !spamInput) {
+      return;
+    }
+    let cancelled = false;
+    void api
+      .spamFromSenderPreview(row.project, spamInput)
+      .then((preview) => {
+        if (!cancelled) {
+          setSpamCount(preview.threads);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setSpamError(errorText(error));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [spamKind, row.project, selection?.mailbox, sender, senderDomain]);
+  const submitSpam = async () => {
+    if (!spamInput) {
+      return;
+    }
+    setSpamBusy(true);
+    setSpamError("");
+    try {
+      const result = await api.reportSpamFromSender(row.project, spamInput);
+      toasts.add({
+        title: "Reported as spam",
+        description: `${plural(result.moved, "conversation")} from ${spamKind === "domain" ? `${senderDomain} domain` : sender} moved to Spam${
+          result.skipped ? `. ${plural(result.skipped, "conversation")} left in place` : ""
+        }.`,
+      });
+      void Promise.all([
+        invalidateProject(client, row.project),
+        client.invalidateQueries({ queryKey: keys.summary }),
+      ]);
+      setSpamKind(null);
+    } catch (error) {
+      setSpamError(errorText(error));
+    } finally {
+      setSpamBusy(false);
+    }
+  };
   const { folder } = row;
   const isOut = folder === "spam" || folder === "trash";
   return (
@@ -170,6 +236,20 @@ function Toolbar({
       )}
       {sender && (
         <>
+          {!isOut && (
+            <>
+              <IconButton
+                label="Report spam from this sender…"
+                icon={WarningOctagonIcon}
+                onClick={() => openSpam("address")}
+              />
+              <IconButton
+                label="Report spam from this domain…"
+                icon={GlobeIcon}
+                onClick={() => openSpam("domain")}
+              />
+            </>
+          )}
           <IconButton
             label="Mute sender"
             icon={BellSlashIcon}
@@ -315,6 +395,60 @@ function Toolbar({
               onClick={() => void submitBlock()}
             >
               {ruleAction === "mute" ? "Mute sender" : "Block sender"}
+            </Button>
+          </div>
+        </Dialog>
+      </Dialog.Root>
+      <Dialog.Root
+        role="alertdialog"
+        open={spamKind !== null}
+        onOpenChange={(open) => {
+          if (!open && !spamBusy) {
+            setSpamKind(null);
+          }
+        }}
+      >
+        <Dialog size="sm" className="p-6">
+          <Dialog.Title className="mb-2 text-base font-semibold">
+            {spamKind === "domain"
+              ? `Report spam from ${senderDomain}?`
+              : `Report spam from ${sender ?? ""}?`}
+          </Dialog.Title>
+          <Dialog.Description
+            className="mb-6 text-sm text-kumo-subtle"
+            render={
+              <div>
+                {spamKind === "domain"
+                  ? `Every conversation from an address at ${senderDomain} (that exact domain only, no subdomains) in the inbox or archive${selection?.mailbox ? " of this mailbox" : ""} will move to Spam. A conversation moves whole, and one can come back alone with Not spam.`
+                  : `Every conversation from ${sender ?? ""} in the inbox or archive${selection?.mailbox ? " of this mailbox" : ""} will move to Spam. A conversation moves whole, and one can come back alone with Not spam.`}
+                <span className="mt-3 block" aria-live="polite">
+                  {spamError
+                    ? ""
+                    : spamCount === null
+                      ? "Counting conversations…"
+                      : spamCount === 0
+                        ? "No conversations to move."
+                        : `${plural(spamCount, "conversation")} will move to Spam.`}
+                </span>
+              </div>
+            }
+          />
+          {spamError && (
+            <p role="alert" className="mb-4 text-sm text-kumo-danger">
+              {spamError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={spamBusy} onClick={() => setSpamKind(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              loading={spamBusy}
+              disabled={spamCount === null || spamCount === 0}
+              onClick={() => void submitSpam()}
+            >
+              Report spam
             </Button>
           </div>
         </Dialog>

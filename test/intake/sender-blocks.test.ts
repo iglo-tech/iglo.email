@@ -1313,3 +1313,79 @@ test("shared inbox: retroactive delete leaves the copy with a draft and reports 
     await f.close();
   }
 });
+
+// "Report spam from this sender" (#404) in shared mode: the mount is the scope — a project's
+// mount moves only that project's visible copies, the owner mount moves every copy, neither
+// creates a rule, and future mail still arrives (nothing was blocked).
+
+test("shared inbox: report spam from a sender stays in the mount's scope", async () => {
+  const f = await sharedBlocksFixture();
+  try {
+    const view = async (name: string) =>
+      (
+        await readJson<{ data: { threads: Array<{ uuid: string; folder: string }> } }>(
+          await f.live.call("GET", `/api/instance/inbox/threads?view=${name}`),
+        )
+      ).data.threads;
+    const revisionOf = async (base: string) =>
+      (await readJson<{ data: { revision: string } }>(await f.live.call("GET", `${base}/scope`)))
+        .data.revision;
+    const report = async (base: string, body: Record<string, unknown>) => {
+      const response = await f.live.call(
+        "POST",
+        `${base}/threads/report-spam-sender?revision=${await revisionOf(base)}`,
+        body,
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      return (await readJson<{ data: Record<string, number> }>(response)).data;
+    };
+
+    f.s3.put("q1", sharedRaw("q1", alphaAddress));
+    expect(await f.notify("q1", both, "sender@example.net")).toBe(200);
+    await f.wait(() => f.inboxThreads() === 2);
+
+    // The alpha project mount previews and moves only alpha's copy; beta's stays unread.
+    expect(
+      await report("/api/instance/inbox/projects/alpha", {
+        kind: "address",
+        value: "sender@example.net",
+        preview: true,
+      }),
+    ).toEqual({ threads: 1 });
+    expect(
+      await report("/api/instance/inbox/projects/alpha", {
+        kind: "address",
+        value: "sender@example.net",
+      }),
+    ).toEqual({ moved: 1, skipped: 0 });
+    expect(await f.unread("alpha")).toBe(0);
+    expect(await f.unread("beta")).toBe(1);
+    expect(await view("spam")).toHaveLength(1);
+    expect(await view("inbox")).toHaveLength(1);
+
+    // The owner mount then moves what is left: beta's copy, and nothing else is left to count.
+    expect(
+      await report("/api/instance/inbox", {
+        kind: "domain",
+        value: "example.net",
+        preview: true,
+      }),
+    ).toEqual({ threads: 1 });
+    expect(await report("/api/instance/inbox", { kind: "domain", value: "example.net" })).toEqual({
+      moved: 1,
+      skipped: 0,
+    });
+    expect(await f.unread("alpha")).toBe(0);
+    expect(await f.unread("beta")).toBe(0);
+    expect(await view("spam")).toHaveLength(2);
+    expect(await view("inbox")).toHaveLength(0);
+
+    // No rule was created: the next mail from the sender still arrives in both inboxes.
+    expect(await f.sharedBlocks()).toEqual([]);
+    f.s3.put("q2", sharedRaw("q2", alphaAddress));
+    expect(await f.notify("q2", both, "sender@example.net")).toBe(200);
+    await f.wait(() => f.inboxThreads() === 2);
+  } finally {
+    await f.close();
+  }
+});

@@ -230,6 +230,33 @@ export interface ThreadsChanged {
   readonly changed: number;
 }
 
+/**
+ * POST /threads/report-spam-sender (#404): move every visible inbox/archive conversation with an
+ * inbound header From matching the sender — the exact `address`, or every address at the exact
+ * `domain` (never a subdomain) — to spam, through the same patch a thread move takes, in batches
+ * of 200. `mailbox` (a mailbox uuid) narrows the mount's scope to that mailbox. With
+ * `preview: true` nothing moves and the answer counts the matching conversations instead.
+ */
+export interface ReportSpamFromSender {
+  readonly kind: SenderBlockKind;
+  readonly value: string;
+  readonly mailbox?: string;
+  readonly preview?: boolean;
+}
+
+/** Preview answer of POST /threads/report-spam-sender: conversations the action would move. */
+export interface ReportSpamFromSenderPreview {
+  readonly threads: number;
+}
+
+/** Answer of POST /threads/report-spam-sender, in conversations. */
+export interface ReportSpamFromSenderResult {
+  /** Conversations moved to spam. */
+  readonly moved: number;
+  /** Matching conversations left in place because they changed under the action. */
+  readonly skipped: number;
+}
+
 // Messages: GET /messages/:uuid/{document,quote,raw}, GET /attachments/:uuid,
 // POST /messages/:uuid/resend (answers a Draft)
 

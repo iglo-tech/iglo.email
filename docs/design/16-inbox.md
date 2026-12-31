@@ -337,6 +337,32 @@ conversations are no longer candidates, so the pass is idempotent. The create an
 asked; `deleted` counts only the delete target, `moved` only spam/trash), which the app shows
 after blocking.
 
+#### Report spam from this sender (#404)
+
+**Report spam from this sender…** and **Report spam from this domain…** beside Report spam (and
+Block/Mute sender) move the sender's existing conversations without creating any rule: later
+mail from the sender still arrives. The mount the app calls is the scope — a project's copies
+on a project mount, every visible copy on the shared owner mount — narrowed to one mailbox when
+the view's mailbox filter is present (`mailbox` in the body). `POST …/threads/report-spam-sender`
+takes `{kind, value, mailbox?, preview?}` on the same mounts `PATCH /threads` serves (legacy
+project and instance-project, shared project, instance-project and owner), needs `inbox:send`
+like the patch, and answers `{moved, skipped}` in conversations. With `preview: true` it moves
+nothing and answers `{threads}`, the count the confirmation dialog shows before the action.
+
+Matching is the retroactive pass's, minus the rule and the target choice: a conversation in
+`inbox` or `archive` with an inbound, non-draft message whose stored header `From` equals the
+address, or — for the domain variant — sits at that exact domain, never a subdomain (the ASCII
+form `senderMatch` in `src/intake/blocks.ts` normalizes to). The listing `identity`/`address`/
+`domain` filters are a different match (recorded deliveries), which is why the preview is this
+count and not a listing. The whole conversation moves through the store's own patch in batches
+of 200 uuids, exactly as above: a mixed conversation moves entire, in shared mode only the
+messages visible in the scope move and messages already in spam or trash stay isolated, and one
+conversation still comes back alone with **Not spam**. A conversation with a draft moves with
+its draft in it, as a patch moves it — the draft stays listed under Drafts and sending it
+brings the conversation to the archive — and a conversation changed under the action is left
+and counted `skipped`. No sender rule is stored and no report is kept (#403 is the separate
+report store); this action is the move alone.
+
 ### As built (B192b)
 
 The instance Settings page has an Inbox tab. Save the settings before using **Check connection**. The check works before receiving is enabled. It lists the dedicated prefix and requests one byte from a sample object if available. An empty listing leaves read access untested. The check cannot verify SNS, delete access or lifecycle rules. Concurrent checks share a result until the Inbox settings change. A change cancels the check and asks the operator to try again. The application allows 30 seconds for an S3 operation and reserves one listing slot for the instance until Bun's native request settles, even after a timeout. Set a dedicated prefix ending in `/` (default `inbound/`). A leading slash, backslashes and dot segments are refused on save, check and receipt. An empty prefix is preserved while receiving is off. Both enabling intake and checking the connection require a valid prefix. The inbox needs explicit S3 credentials, separate from the sending account. The secret stays masked.
@@ -485,6 +511,7 @@ The instance hands the request to that project's handler; the handler only ever 
 | `GET /threads?mailbox=&identity=&view=inbox\|sent\|drafts\|starred\|archive\|spam\|trash&q=&before=&limit=` | thread list; `q` searches every folder but spam and trash unless `view` names one, with `from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `before:`, `after:` |
 | `GET /threads/:uuid` | the thread and its messages, without bodies' HTML |
 | `PATCH /threads` | `{ uuids, read?, seen?, starred?, folder? }`, up to 200 threads in one transaction. `seen` is for an automatic `read: true`: `[{ uuid, status, refused }]`, the messages the page showed, with the number of refused recipients. Only those that are still so are marked read; what came or changed since stays unread |
+| `POST /threads/report-spam-sender` | `{ kind, value, mailbox?, preview? }` (#404): moves every visible inbox/archive conversation from the sender to spam in batches of 200, answered `{moved, skipped}`; with `preview: true` moves nothing and answers `{threads}`. `inbox:send`, like `PATCH /threads` |
 | `DELETE /threads` | `{ uuids }`: forever, only from trash or spam |
 | `GET /messages/:uuid/document?images=1` | the HTML document for the frame (section 9) |
 | `GET /messages/:uuid/quote` | sanitized HTML for the composer |

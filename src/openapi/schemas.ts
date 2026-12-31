@@ -1284,6 +1284,15 @@ export const schemas = {
     next: { ...nullable(string), description: "The cursor for `before`; null on the last page." },
   }),
   InboxThread: object({ ...threadSummary, messages: array(ref("InboxMessage")) }),
+  InboxReportSpamFromSender: input(
+    {
+      kind: choice("address", "domain"),
+      value: string,
+      mailbox: uuid,
+      preview: boolean,
+    },
+    ["kind", "value"],
+  ),
   InboxThreadsPatch: input(
     {
       uuids: { ...array(string), minItems: 1, maxItems: 200 },
