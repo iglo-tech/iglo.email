@@ -237,9 +237,10 @@ stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input a r
 existing threads (#405) and shadow reports read back.
 
 The registered rules, in firing order, are `unknown-unverified` (#408, below), the two
-auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below), and
-`brand-impersonation` (#406, below), each starting in shadow like every rule that lands; a list of
-shadow captures in Settings arrives with a later change.
+auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below),
+`brand-impersonation` (#406, below), and `homoglyph-subject` (#411, below), each starting in
+shadow like every rule that lands; a list of shadow captures in Settings arrives with a later
+change.
 
 #### Unknown and unverified senders (#408)
 
@@ -358,6 +359,43 @@ there. The list is edited through the settings API (`PUT /api/instance/settings/
 shape-checked on save: a name of 1 to 100 characters, listed once, with 1 to 20 valid domains each)
 and on the instance Settings page's Inbox tab; an empty list watches no brand, which is also what
 switching the rule `off` in `inbox.filter.rules` achieves without touching the list.
+
+#### Homoglyphs and invisible characters in the subject (#411)
+
+`homoglyph-subject` (action `spam`) is the fifth registered rule. It judges the subject alone —
+never the sender's display name, never the body — and asks for spam when the subject deceives the
+eye in one of three ways, checked in this order (`src/inbox/homoglyphs.ts`):
+
+- **One word, two alphabets.** A word is a maximal run of Unicode letters. When a single run
+  contains a Latin letter (Polish ą/ł and German ß/ä are Latin) together with a Cyrillic or a Greek
+  letter, it fires: the production case is a billing fake whose `Nоticе` and `Віllіng` borrow
+  Cyrillic о, е, В, і, р and а for Latin letters. Pure runs never fire — a Ukrainian, Greek, Polish
+  or German subject reads as it always did, Latin and Cyrillic words in one subject but not in one
+  word pass, and scripts outside this rule (Arabic, Hebrew, CJK) are out of scope.
+- **Invisible characters.** U+200B, U+200C, U+200E, U+200F, U+202A–U+202E, U+2060–U+2064 and
+  U+FEFF anywhere in the subject fire. U+200D ZERO WIDTH JOINER fires only next to a letter; between
+  pictographs it is the emoji joiner and passes, so 👩‍💻 and 👨‍👩‍👧‍👦 subjects are untouched.
+- **Lookalike forms.** Fullwidth ASCII letters and digits and the mathematical alphanumeric Latin
+  letters and digits fire, from the explicit ranges in `homoglyphs.ts`. Fullwidth punctuation does
+  not: in a CJK subject it is ordinary punctuation (請求書：…！), not an imitation of ASCII.
+
+The guards are the auth-failure rules' above, and the rule abstains with no hit exactly as they do
+when the SES verdicts already file the message in spam (`spam()` over the verdicts). The sender must
+be outside the `trusted` tier in this mailbox (`seen` is judged like `unknown`), and the message
+must be no reply by `In-Reply-To`/`References` in an existing non-spam thread; the subject fallback
+never counts as a reply. Those two exemptions are the whole allowlist: there is no extra setting for
+legitimate multilingual mail, because the pure-script cases above never fire and a recurring sender
+is one **Always allow this sender** mark away. Imports, repairs and outbound copies are never judged
+(the delivery hook above). In shadow (the default on a fresh instance, since the setting does not
+name the rule) a hit is recorded and nothing moves; in enforce the copy files in spam with the
+engine's usual semantics — its own isolated thread, the separate `verdict:` dedupe identity, no push.
+No schema change: hits use the existing `inbox_filter_hits`.
+
+One plumbing note the bullet above hides: the shown subject is stripped of control and bidi
+characters when the mail is parsed (`plain()` in `src/inbox/mime.ts`), and seven of the invisible
+characters are bidi controls. The parser therefore also carries the subject as parsed (`rawSubject`,
+bounded like it) for the filter alone; storage and display keep using the stripped subject, so
+nothing the rule catches becomes more visible by being judged.
 
 #### Sender blocks (#399) and mutes (#402)
 
@@ -517,8 +555,8 @@ says so. Nothing here moves mail: the tiers are the lookup later content rules r
 store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
 Delivery reads the tier through the store's `senderTier` for the mailbox the copy lands in: its
 consumers are the `unknown-unverified` rule (#408, above), the two auth-failure rules (#410,
-above) and the brand-impersonation rule (#406, above), all starting in shadow, so this change
-alone still moved no mail.
+above), the brand-impersonation rule (#406, above) and the homoglyph-subject rule (#411, above),
+all starting in shadow, so this change alone still moved no mail.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound

@@ -10,6 +10,7 @@ import { plain } from "@/inbox/mime";
 import type { ParsedMail } from "@/inbox/mime";
 import { defaultFilterBrands, impersonatedBrand } from "@/inbox/brands";
 import type { FilterBrand } from "@/inbox/brands";
+import { subjectDeception } from "@/inbox/homoglyphs";
 import type { FilterHit, SenderTier } from "@/inbox/types";
 
 export type FilterMode = "off" | "shadow" | "enforce";
@@ -135,13 +136,13 @@ export const unknownUnverifiedRule: FilterRule = {
 };
 
 /**
- * Whether the auth-failure rules (#410) and the brand rule (#406) judge this copy at all: the
- * sender is outside the `trusted` tier in this mailbox (`seen` is judged like `unknown`), the
- * message is no reply by references in an existing non-spam thread, and the SES verdicts do not
- * already file it in spam (`verdictSpam`). Trust earned in one mailbox never passes mail in
- * another, because the caller reads the tier for the mailbox this copy lands in.
+ * Whether the auth-failure rules (#410), the brand rule (#406) and the homoglyph rule (#411) judge
+ * this copy at all: the sender is outside the `trusted` tier in this mailbox (`seen` is judged
+ * like `unknown`), the message is no reply by references in an existing non-spam thread, and the
+ * SES verdicts do not already file it in spam (`verdictSpam`). Trust earned in one mailbox never
+ * passes mail in another, because the caller reads the tier for the mailbox this copy lands in.
  */
-function judgedAuthFailure({ verdicts, senderTier, replyInThread }: FilterContext): boolean {
+function judgedMessage({ verdicts, senderTier, replyInThread }: FilterContext): boolean {
   return (
     (senderTier === "unknown" || senderTier === "seen") && !replyInThread && !verdictSpam(verdicts)
   );
@@ -150,14 +151,14 @@ function judgedAuthFailure({ verdicts, senderTier, replyInThread }: FilterContex
 /**
  * DMARC failed, whatever the published policy (#410): `none` or no policy at all still fires —
  * only `quarantine`/`reject` abstain, and only because those already file spam through the
- * verdicts (see `judgedAuthFailure`). Outside the `trusted` tier and no reply by references,
+ * verdicts (see `judgedMessage`). Outside the `trusted` tier and no reply by references,
  * the message asks for spam; a subject-fallback match does not count as a reply.
  */
 export const dmarcFailUnknownRule: FilterRule = {
   id: "dmarc-fail-unknown",
   action: "spam",
   match(context) {
-    if (!judgedAuthFailure(context) || context.verdicts.dmarc !== "FAIL") {
+    if (!judgedMessage(context) || context.verdicts.dmarc !== "FAIL") {
       return null;
     }
     return "DMARC failed for a sender not trusted in this mailbox";
@@ -174,7 +175,7 @@ export const spfDkimBothFailRule: FilterRule = {
   action: "spam",
   match(context) {
     if (
-      !judgedAuthFailure(context) ||
+      !judgedMessage(context) ||
       context.verdicts.spf !== "FAIL" ||
       context.verdicts.dkim !== "FAIL"
     ) {
@@ -188,7 +189,7 @@ export const spfDkimBothFailRule: FilterRule = {
  * A sender borrowing a watched brand's name (#406): the parsed display name or the subject names
  * a brand from `inbox.filter.brands` as a word, the `From` host is neither that brand's domain
  * nor a subdomain of one, and DMARC did not pass — a DMARC PASS verifies the claiming domain,
- * whatever it is called. The guards are the auth-failure rules' (`judgedAuthFailure`): outside
+ * whatever it is called. The guards are the auth-failure rules' (`judgedMessage`): outside
  * the `trusted` tier in this mailbox, no reply by references, and no hit at all when the SES
  * verdicts already file the message in spam. SPF or DKIM passing does not exempt it: neither
  * proves the name in the display name is the sender's own.
@@ -197,7 +198,7 @@ export const brandImpersonationRule: FilterRule = {
   id: "brand-impersonation",
   action: "spam",
   match(context) {
-    if (!judgedAuthFailure(context) || context.verdicts.dmarc === "PASS") {
+    if (!judgedMessage(context) || context.verdicts.dmarc === "PASS") {
       return null;
     }
     const brand = impersonatedBrand(
@@ -211,12 +212,35 @@ export const brandImpersonationRule: FilterRule = {
   },
 };
 
+/**
+ * Homoglyphs and invisible characters in the subject (#411): one word mixing Latin letters with
+ * Cyrillic or Greek lookalikes, invisible format characters in the subject, or fullwidth /
+ * mathematical forms imitating ASCII (`src/inbox/homoglyphs.ts`). Only the subject is judged —
+ * never the display name or the body — and it is judged as parsed (`rawSubject`), before `plain()`
+ * strips bidi controls from the shown subject, so the bidi characters this rule looks for are
+ * still there to see. The guards are the auth-failure rules' (`judgedMessage`): outside the
+ * `trusted` tier in this mailbox, no reply by references, and no hit at all when the SES verdicts
+ * already file the message in spam. Pure Cyrillic, Greek, Latin (Polish and German included),
+ * Arabic and Hebrew subjects pass, as do emoji sequences joined by U+200D.
+ */
+export const homoglyphSubjectRule: FilterRule = {
+  id: "homoglyph-subject",
+  action: "spam",
+  match(context) {
+    if (!judgedMessage(context)) {
+      return null;
+    }
+    return subjectDeception(context.mail.rawSubject ?? context.mail.subject);
+  },
+};
+
 /** The rules production runs, in firing order. Each starts in shadow until an operator enforces it. */
 export const filterRules: ReadonlyArray<FilterRule> = [
   unknownUnverifiedRule,
   dmarcFailUnknownRule,
   spfDkimBothFailRule,
   brandImpersonationRule,
+  homoglyphSubjectRule,
 ];
 
 const filterModes: ReadonlySet<string> = new Set(["off", "shadow", "enforce"]);

@@ -111,6 +111,12 @@ export interface ParsedMail {
   bcc: Array<Address>;
   replyTo: Array<Address>;
   subject: string;
+  /**
+   * The subject before `plain()` strips control and bidi characters (#411): the filter rules judge
+   * this one, because the stripped bidi controls are among the invisible characters they look for.
+   * Never stored or shown — the store keeps `plain(subject)`.
+   */
+  rawSubject?: string;
   date: string;
   id: string;
   inReplyTo: string;
@@ -335,6 +341,7 @@ async function parse(
       bcc: addresses(mail.bcc),
       replyTo: addresses(mail.replyTo),
       subject: plain(mail.subject ?? "").slice(0, 2000),
+      rawSubject: (mail.subject ?? "").slice(0, 2000),
       date: mail.date ?? "",
       id,
       inReplyTo: messageId(ids(mail.inReplyTo)[0]),

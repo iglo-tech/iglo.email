@@ -1926,6 +1926,24 @@ their own domain with no DMARC pass. For a recurring sender like that, **Always 
 sender** in the mailbox exempts them; otherwise keep the rule in shadow, or add the missing
 brand domain to the list when a brand legitimately sends from a domain that is not seeded.
 
+A fifth rule judges visual deception in the subject alone, switched the same way and likewise in
+`shadow` when the setting does not name it:
+
+- `homoglyph-subject` asks for `spam` when one word of the subject mixes Latin letters with Cyrillic
+  or Greek lookalikes (the production billing fake: `Nоticе: Віllіng Uрdаtе…`), when the subject
+  carries invisible characters (zero-width spaces and joiners, bidi controls, U+FEFF and friends —
+  a U+200D next to a letter counts, the joiner inside an emoji sequence like 👩‍💻 does not), or when
+  letters or digits are fullwidth or mathematical forms imitating ASCII. Pure-language subjects are
+  untouched: Ukrainian Cyrillic, Greek, Arabic and Hebrew pass, as do Polish diacritics and German
+  ß/umlauts, emoji subjects, and fullwidth punctuation in CJK mail. Only the subject is judged — a
+  mixed-script display name or body still passes. The trusted-sender (per mailbox) and
+  reply-in-a-conversation exemptions are the same as above, and they are the whole allowlist: there
+  is no extra setting for legitimate multilingual mail. Mail SES verdicts spam or virus records no
+  hit, and imports and your own sent copies are never judged. Watch it in shadow first like the
+  others: the false hits to expect are a first-time sender whose mail system inserts zero-width
+  characters, or fullwidth-styled marketing subjects; **Always allow this sender** in that mailbox
+  exempts a recurring one.
+
 **Shadow runbook — read this before enforcing either rule.** Enforcing on day one is how
 legitimate mail ends up in Spam: forwarding and mailing lists break SPF and DKIM on good mail,
 and plenty of legitimate senders still publish DMARC `none` or none at all. So:
