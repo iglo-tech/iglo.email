@@ -106,8 +106,11 @@ interface Options {
   limits: Parameters<typeof answerInbox>[1];
 }
 
-export function mountInboxAgent(router: Router, options: Options): void {
-  const { auth, tokens, store, renderer, limits } = options;
+/** The inbox for one token's requests: `check` is that token's, repeated before every operation. */
+export function openAgentInbox(
+  options: Pick<Options, "routes" | "store" | "renderer" | "grant">,
+): (context: RequestContext, check: () => void) => AgentInbox {
+  const { store, renderer } = options;
   const handlers = new Map(
     OPERATIONS.map((operation) => [
       operation,
@@ -118,7 +121,7 @@ export function mountInboxAgent(router: Router, options: Options): void {
     ]),
   );
 
-  function inboxFor(context: RequestContext, check: () => void): AgentInbox {
+  return (context, check) => {
     async function run(operation: AgentOperation, { uuid, query, body = {} }: AgentRequest) {
       const fields = new Map<string, unknown>(Object.entries(body));
       if (
@@ -169,7 +172,12 @@ export function mountInboxAgent(router: Router, options: Options): void {
       },
       link: (thread) => new URL(`/_/inbox/_/t/${thread}`, context.app.bootstrap.rootUrl).href,
     };
-  }
+  };
+}
+
+export function mountInboxAgent(router: Router, options: Options): void {
+  const { auth, tokens, limits } = options;
+  const inboxFor = openAgentInbox(options);
 
   const path = "/api/instance/inbox/mcp";
   router.route("GET", path, () =>

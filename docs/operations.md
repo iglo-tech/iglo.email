@@ -2504,7 +2504,7 @@ also restores the tokens it had: check the list afterwards.
 **What the agent sees and changes:**
 
 - It reads all mail, including mail that belongs to no project. Give a token only to a client you trust with that.
-- Reading doesn't mark mail as read. The agent can mark it read or unread, star it, archive it and move it back to the inbox.
+- Reading doesn't mark mail as read. The agent can mark it read or unread, archive it and move it back to the inbox.
 - A draft it saves is an ordinary draft: it appears in Drafts and in the conversation. If a reply to the same message is
   already being written, the agent is told to use that draft instead of starting another.
 - Attachments up to 1 MiB can be read. Larger ones are opened in the Inbox.

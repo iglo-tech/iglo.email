@@ -400,7 +400,7 @@ Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance
 | --- | --- |
 | `list_mailboxes`, `list_threads`, `read_thread`, `read_message`, `read_attachment` | Find and read mail. Reading never marks it read. |
 | `draft_reply`, `create_draft`, `read_draft`, `update_draft`, `discard_draft` | Work on the same draft rows as the app. The owner sends them there. |
-| `update_thread` | Read, unread, star, archive or move back to the inbox. |
+| `update_thread` | Mark read or unread, archive, or move back to the inbox. |
 
 - **Boundary.** `src/inbox/agent.ts` calls the owner mount's own handlers through the `OPERATIONS` allowlist. Sending, "Send again", thread deletion, trash, spam, raw originals, mailboxes and imports are not in it, so no tool can reach them. Trash and spam are left out because mail there is deleted for good after its retention. A new Inbox route is closed to agents until it is added to the list.
 - **Tokens.** `GET` and `POST /api/instance/inbox/agent-tokens` and `DELETE …/agent-tokens/:uuid` need the instance session, and its CSRF token for a change. A token is `iglo_inbox_` and 256 random bits, shown once. `instance.db` keeps its SHA-256, name, creation time and last use (written at most hourly) in the `inbox.agent_tokens` row of `settings`. The token is checked again before each operation, so a revoked one stops at once. No other route takes it.
