@@ -6,11 +6,19 @@
 import type { Database } from "bun:sqlite";
 import { writeTransaction } from "@/db/transaction";
 import { normalize } from "@/inbox/mime";
+import { asciiDomain } from "@/validation/settings";
 
 /** The fresh-instance limits: counted messages per sender address, and per sender domain. */
 export const defaultVolumeAddress = 5;
 export const defaultVolumeDomain = 20;
 const windowMs = 86_400_000;
+
+/**
+ * Expired windows one counted delivery prunes from its mailbox, oldest first (#412 review): a
+ * rotating-address wave must not grow the table without bound between the deliveries the
+ * mailbox actually receives, and the prune rides the counting transaction instead of a loop.
+ */
+export const volumePruneBatch = 100;
 
 /** A stored threshold read back: a whole number of messages, zero or more, else the default. */
 export function volumeLimit(value: unknown, fallback: number): number {
@@ -28,8 +36,9 @@ export interface VolumeCounts {
  * counts after it. A window whose 24 hours have run out — or whose start no longer parses —
  * restarts at this message; inside the window the count only grows. A kind the caller disables
  * (the rule is off, or its threshold is zero) counts nothing and drops that sender's open window
- * instead, so switching the rule back on starts a fresh window. Mail with no usable sender
- * address counts nowhere, as do copies for a mailbox that does not exist.
+ * instead, so switching the rule back on starts a fresh window. The same transaction prunes up
+ * to `volumePruneBatch` of this mailbox's expired windows, oldest first. Mail with no usable
+ * sender address counts nowhere, as do copies for a mailbox that does not exist.
  */
 export function recordVolume(
   db: Database,
@@ -45,7 +54,9 @@ export function recordVolume(
   if (!address || domainAt <= 0 || !Number.isFinite(atMs)) {
     return {};
   }
-  const domain = normalize(address.slice(domainAt + 1));
+  // The domain key is the ASCII (punycode) form, as the inbox's address identities are matched:
+  // the same domain spelled as Unicode IDN or as punycode shares one window.
+  const domain = asciiDomain(address.slice(domainAt + 1));
   if (!domain) {
     return {};
   }
@@ -96,6 +107,16 @@ ON CONFLICT(mailbox_id,kind,key) DO UPDATE SET window_start=excluded.window_star
     if (domainCount !== undefined) {
       counts.domain = domainCount;
     }
+    // Opportunistic prune (#412 review): sweep this mailbox's expired windows, oldest first,
+    // bounded per judged delivery. The rows just noted start at `at`, never at or before the
+    // cutoff, so the prune cannot take the window this message opened or refreshed.
+    const cutoff = new Date(atMs - windowMs).toISOString();
+    db.run(
+      `DELETE FROM inbox_filter_volume WHERE mailbox_id=? AND window_start<=?
+AND rowid IN (SELECT rowid FROM inbox_filter_volume WHERE mailbox_id=? AND window_start<=?
+ORDER BY window_start LIMIT ?)`,
+      [box.id, cutoff, box.id, cutoff, volumePruneBatch],
+    );
     return counts;
   });
 }

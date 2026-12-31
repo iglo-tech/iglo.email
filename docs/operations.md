@@ -1987,7 +1987,10 @@ set with `PUT /api/instance/settings/inbox.filter.volume_address_24h` (and likew
 mode, and negative or fractional values are refused. A window is fixed, not rolling: its 24
 hours start at the first counted message, and the count restarts at the next judged message
 after they run out. Windows are per mailbox — a sender's volume in one mailbox never fires in
-another. Only judged mail counts: imports are never counted, and neither are messages from a
+another — and a domain's window is one window however the domain is spelled (Unicode name or
+its punycode form). Expired windows are pruned opportunistically as judged mail arrives
+(oldest first, a bounded batch per delivery), so the counter table stays bounded. Only judged
+mail counts: imports are never counted, and neither are messages from a
 sender trusted in that mailbox, replies in existing conversations, or mail the SES verdicts
 already file in Spam, so a trusted transactional sender's traffic never spends the domain
 window. While a rule is `off` (or limited to zero), judged mail drops that sender's open window

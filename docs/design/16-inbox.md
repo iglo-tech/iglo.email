@@ -468,8 +468,10 @@ rules. They judge how much mail one sender sends this mailbox, not what the mail
 that rotates addresses inside one domain (`techmeants.com` from four addresses in production)
 walks past every per-message rule above. Delivery counts judged mail in `src/inbox/volume.ts`
 before the rules compare it, per mailbox: one window per normalized lowercase sender address and
-one per sender domain, each a fixed 24 hours from its first counted message (`window_start` and
-`count` in `inbox_filter_volume`, project 0048 / instance 0016). The first messages up to the
+one per sender domain in its ASCII (punycode) form — the same unfolding the inbox's address
+identities use, so a domain spelled as Unicode IDN or as punycode shares one window — each a
+fixed 24 hours from its first counted message (`window_start` and `count` in
+`inbox_filter_volume`, project 0048 / instance 0016). The first messages up to the
 limit pass in the window; the next counted one and each after fire — a shadow hit only in
 shadow, spam with the engine's usual semantics in enforce (isolated thread, `verdict:` identity,
 no push). The limits are the instance settings `inbox.filter.volume_address_24h` (default 5) and
@@ -495,9 +497,19 @@ While a rule is `off` — or limited to zero — judged mail from a sender drops
 window instead of counting in it, so switching the rule back on starts a fresh window at the
 next judged message (a sender who writes nothing while the rule is off keeps a still-open
 window across the switch until its 24 hours run out). Counting happens at evaluation, before
-the copy is stored: a judged copy that storage then proves a duplicate (a re-encoded replay)
-may have spent one count without becoming a new message. The hits themselves use the existing
-`inbox_filter_hits` like every rule.
+the copy is stored, and commits on its own: the count is a reservation taken at judgement time.
+A judged copy that storage then proves a duplicate (a re-encoded replay) may have spent one
+count without becoming a new message, and the same holds when storing fails outright — an
+exception in the file writes or a rolled-back receive transaction leaves the message unstored
+but the count spent, to be judged again on the intake retry. The hits themselves use the
+existing `inbox_filter_hits` like every rule.
+
+Expired windows do not linger until their sender writes again: each counted delivery also
+prunes its mailbox's expired rows, oldest first, bounded to 100 rows per delivery in the same
+transaction (`volumePruneBatch` in `src/inbox/volume.ts`), so a rotating-address wave cannot
+grow the table without bound between the deliveries the mailbox actually receives. A window
+the delivery just opened or refreshed starts at the delivery's own time and is never pruned by
+it.
 
 #### Sender blocks (#399) and mutes (#402)
 
