@@ -2137,6 +2137,7 @@ unless the block was created with retroaction (next paragraph).
 Matching tries the signed notice's envelope sender first, then the `From` header; mail found by
 the S3 sweep has no envelope and matches on `From` alone. A block with an expiry stops matching
 when it passes. There is no SES-side sender condition to set: this is decided here, in intake.
+No Lambda bounce before S3 is set up either — the blocked sender is accepted by SES and silently dropped here, with no DSN back ([D220](design/09-decisions.md#d220-no-ses-lambda-bounce-before-s3-413-2026-12-31)).
 
 **Block sender…** also chooses what happens to the sender's existing conversations in the
 inbox or archive, in the chosen scope: move them to Spam (preselected), move to Trash,

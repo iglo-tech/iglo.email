@@ -732,6 +732,8 @@ through the existing finished path, which deletes the S3 original at once whatev
 the one deliberate exception is a block's retroactive pass over existing conversations (#398,
 below), and only when the create asks for it.
 
+This intake block is the only sender-rejection path. Rejecting before S3 with an SES Lambda (`RequestResponse`, `STOP_RULE_SET` or a `SendBounce` DSN) is deliberately not built ([D220](09-decisions.md#d220-no-ses-lambda-bounce-before-s3-413-2026-12-31), #413): the receipt rule cannot condition on the sender, and a DSN to a forged envelope sender would be backscatter. A sender blocked here has already been accepted by SES (`250`) and receives no DSN.
+
 Precedence for one copy, strongest first: a block (drop) beats a mute wherever each matched; a
 virus `FAIL` then files spam with downloads refused, ahead of a mute; a mute then files archive
 without push ahead of an SES spam verdict (including a DMARC quarantine/reject rejection) and
