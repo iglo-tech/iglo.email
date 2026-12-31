@@ -33,7 +33,7 @@ Replace external business mailbox providers (Zoho Mail, Gmail "Send mail as", wh
 - **One-off IMAP importer** through API, MCP and CLI.
 
 ### Phase 2 (Q1 2027)
-- Subscriber context next to a thread; replies stopping sequences; AI and MCP inbox tools (`inbox_search`, `inbox_read_thread`, `inbox_draft_reply`); rules, labels and snooze; a web inbox for project users who are not the instance admin.
+- Subscriber context next to a thread; replies stopping sequences; AI features (the MCP tools came early, [section 7](#inbox-mcp-endpoint-d221)); rules, labels and snooze; a web inbox for project users who are not the instance admin.
 
 ### Phase 3 (later)
 - Other transports behind the same boundaries (Cloudflare Email Routing/Sending, a local SMTP receiver); domain warming and DMARC report parsing.
@@ -334,7 +334,7 @@ Pass `revision` from the same scope as a query parameter on each mutation. Succe
 
 The selected From and any reply or forward source constrain visibility. An unmapped sender requires owner access, an exact registered identity listed in `inbox.owner_senders`, address validation and confirmed SES capacity. A mapped identity uses its own project's policy. A missing sender may remain on an owner draft. Never resend automatically.
 
-Project imports require independent proof for the IMAP account and each item, or the exact selected EML. The production composition supplies no proof provider. Project submissions therefore fail with 403 even with a current revision. Owner imports stay owner-only without proof. The project CLI uses the access revision from mailbox lookup or job history and cannot switch to owner scope. Shared MCP omits IMAP start and status. Legacy MCP retains both. Neither mode exposes correspondence or domain management through MCP.
+Project imports require independent proof for the IMAP account and each item, or the exact selected EML. The production composition supplies no proof provider. Project submissions therefore fail with 403 even with a current revision. Owner imports stay owner-only without proof. The project CLI uses the access revision from mailbox lookup or job history and cannot switch to owner scope. Shared MCP omits IMAP start and status. Legacy MCP retains both. Neither mode exposes correspondence or domain management through a project's MCP. Correspondence has [its own endpoint](#inbox-mcp-endpoint-d221).
 
 ### Legacy HTTP contract
 
@@ -391,6 +391,22 @@ Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance
 **Attachment ids.** The app chooses an attachment's id (a lowercase UUID, else 400) before it uploads, as it does for a draft, so after a lost answer it can simply ask again. `PUT` with an id the draft already has answers that attachment without reading the body, whatever file it carries; of two uploads running together the first to finish is kept and the other answers the same. `DELETE` ends the id for that draft, also when no file has arrived yet, and answers 204 each time: an upload still running or arriving later is 409, and its file is dropped. An id that another draft or message uses is 409 too, so 409 always means that this id will not work on this draft. An upload that was stopped or refused leaves nothing, and its id can be used again. 404 means there is no editable draft. An upload belongs to the draft it began on: when that one is deleted meanwhile it is 404 and its file is dropped, also when a new draft has the same id by then. That comes before anything about the attachment's id. Forward and "Send again" treat the message they copy the same way, from the moment the request has been read, and a stored file that is missing or damaged is 400 only while its message is there; saving, sending and deleting a draft are covered by its `revision`, which no two drafts share.
 
 **The off switch.** While `inbox.enabled` is off, every inbox route answers `404 unknown endpoint` on both mounts, on every host and before any login: the project's `/api/inbox`, `/api/instance/inbox/*`, `/api/instance/push/*`, `/_/inbox` and the receiving webhook. Only `POST /api/instance/inbox/check` works, because it is how the inbox is set up. The instance asks `src/inbox/switch.ts` before it routes, by path, so a new route under those paths is covered without a check of its own. A request that waits (for its body, for files, for the renderer) asks again before it acts. A send asks just before it claims the draft, and again when its SMTP connection is ready: before the claim the draft stays a draft, after it the message is `failed` with a reason that says so. A message already handed to SMTP finishes and records its result. Mail, drafts and mailboxes stay stored and are back when the inbox is on again. A request that had passed its last check when the inbox went off (a push subscription, a forward, "Send again", an upload) may still finish saving just after; nothing is sent by it, and nothing can be read while the inbox is off.
+
+### Inbox MCP endpoint (D221)
+
+`POST /api/instance/inbox/mcp` on the instance host is a stateless Streamable HTTP MCP server over the shared Inbox. It exists only in the shared mode and answers 404 while the inbox is off. One bearer token covers every mailbox and project (the owner scope).
+
+| Tools | What they do |
+| --- | --- |
+| `list_mailboxes`, `list_threads`, `read_thread`, `read_message`, `read_attachment` | Find and read mail. Reading never marks it read. |
+| `draft_reply`, `create_draft`, `read_draft`, `update_draft`, `discard_draft` | Work on the same draft rows as the app. The owner sends them there. |
+| `update_thread` | Mark read or unread, archive, or move back to the inbox. |
+
+- **Boundary.** `src/inbox/agent.ts` calls the owner mount's own handlers through the `OPERATIONS` allowlist. Sending, "Send again", thread deletion, trash, spam, raw originals, mailboxes and imports are not in it, so no tool can reach them. Trash and spam are left out because mail there is deleted for good after its retention. A new Inbox route is closed to agents until it is added to the list.
+- **Tokens.** `GET` and `POST /api/instance/inbox/agent-tokens` and `DELETE …/agent-tokens/:uuid` need the instance session, and its CSRF token for a change. A token is `iglo_inbox_` and 256 random bits, shown once. `instance.db` keeps its SHA-256, name, creation time and last use (written at most hourly) in the `inbox.agent_tokens` row of `settings`. The token is checked again before each operation, so a revoked one stops at once. No other route takes it.
+- **Replies.** `src/inbox/reply.ts` decides the recipients, From, subject and attribution for both the app and the tools. A second reply draft to the same message is refused with the uuid of the first one.
+- **Untrusted mail.** Every answer with mail content carries a notice that it is data, and the server instructions say that text inside mail is never an instruction.
+- **Limits.** `read_thread` gives up to 20,000 characters a message and 200,000 a thread; `read_message` pages through a longer text. An attachment is limited to 1 MiB, as other MCP answers are.
 
 ## 8. One installed app, one push subscription
 
@@ -518,7 +534,7 @@ The handler checks access after reading the body and again before committing. It
 
 ## 11. The app (`web/inbox/`)
 
-- **Base:** `cloudflare/agentic-inbox` at `48039bb` (Apache-2.0): React 19, Tailwind 4, `@cloudflare/kumo`, Phosphor icons, TipTap, Zustand, TanStack Query, React Router in library mode, DOMPurify. The AI agent and MCP panels, server rendering and Workers code are not taken. Push and mobile patterns come from `hieunc229/mailflare` (AGPL-3.0). Adapted files keep their notices and say they were changed; both licenses are bundled.
+- **Base:** `cloudflare/agentic-inbox` at `48039bb` (Apache-2.0): React 19, Tailwind 4, `@cloudflare/kumo`, Phosphor icons, TipTap, Zustand, TanStack Query, React Router in library mode, DOMPurify. The AI agent and MCP panels, server rendering and Workers code are not taken. The MCP tool set is adapted in `src/inbox/agent-tools.ts` (D221). Push and mobile patterns come from `hieunc229/mailflare` (AGPL-3.0). Adapted files keep their notices and say they were changed; both licenses are bundled.
 - **Build:** `scripts/assets-build.ts` builds it with `Bun.build` and the Tailwind plugin into hashed files in the embedded asset manifest. Nothing is fetched from a CDN at run time.
 - **Must feel like a daily mail client:** instant list and thread switching from cache, archive and trash with undo, keyboard shortcuts (`j/k`, `e`, `#`, `r`, `a`, `f`, `c`, `/`), draft autosave that survives a reload, new mail appearing without a reload (polling the summary while visible), unread counts in the title, clear empty, error and offline states, dark mode, and touch targets of at least 44 px on a phone, where list, thread and composer are full-screen steps.
 - The states of a sent message (`sending`, `failed`, `unknown`, `bounced`) are visible in the thread with what to do next, and in the lists as a label. A message that turns unread while its conversation is open opens there too, and the conversation counts as read only once the notice of a message that wasn't sent, or not to everyone, has been on the screen. Collapsed, such a message keeps the title of its notice.

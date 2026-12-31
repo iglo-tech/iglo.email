@@ -241,3 +241,46 @@ test("Undo restores each folder in a mixed search across two threads", async ({ 
     expect(Object.fromEntries(action.searchParams)).toEqual({ revision: "owner" });
   }
 });
+
+test("an agent token is shown once and can be revoked", async ({ page, server }) => {
+  await scoped(page, server);
+  const secret = "iglo_inbox_synthetic";
+  const token = {
+    uuid: "33333333-2222-4333-8444-555555555555",
+    name: "Laptop",
+    created_at: "2026-12-30 10:00:00",
+    last_used_at: null,
+  };
+  let tokens = [];
+  await page.route("**/api/instance/inbox/agent-tokens**", async (route) => {
+    const method = route.request().method();
+    if (method === "POST") {
+      expect(route.request().postDataJSON()).toEqual({ name: "Laptop" });
+      tokens = [token];
+      return route.fulfill({ json: { data: { ...token, token: secret } } });
+    }
+    if (method === "DELETE") {
+      expect(new URL(route.request().url()).pathname).toBe(`${root}/agent-tokens/${token.uuid}`);
+      tokens = [];
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: { data: tokens } });
+  });
+  await openInbox(page, "/_/settings/agents");
+  await expect(page.getByLabel("MCP address", { exact: true })).toHaveValue(
+    server.origin + root + "/mcp",
+  );
+  await expect(page.getByText("None yet.")).toBeVisible();
+  await page.getByLabel("Name of the new token").fill("Laptop");
+  await page.getByRole("button", { name: "Create token" }).click();
+  await expect(page.getByLabel("Token", { exact: true })).toHaveValue(secret);
+  await expect(page.getByLabel("Command for Claude Code", { exact: true })).toHaveValue(
+    new RegExp(`/api/instance/inbox/mcp --header "Authorization: Bearer ${secret}"$`),
+  );
+  await page.reload();
+  await expect(page.getByText("never used")).toBeVisible();
+  await expect(page.getByLabel("Token", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Revoke Laptop" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
+  await expect(page.getByText("None yet.")).toBeVisible();
+});

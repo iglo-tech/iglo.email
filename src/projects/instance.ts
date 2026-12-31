@@ -1507,7 +1507,7 @@ export async function smokeInstanceMail(root: string): Promise<true> {
       app,
       verifiedGeneration: generation,
       budgets: await createInstanceBudgets(clock),
-      auth: { authorize: () => ({ id: "smoke", csrf: "" }) },
+      auth: { authorize: () => ({ id: "smoke", csrf: "" }), checkOrigin: () => {} },
       settings: { read: () => ({ "inbox.enabled": true }), subscribe: () => () => {} },
       originsReleased: () => false,
       addressesChanged: () => {},

@@ -82,39 +82,41 @@ export const EXCLUDED_OPERATIONS = {
     "Maintenance: irreversible bulk delete of unconfirmed subscriptions.",
   deleteAnalytics: "Maintenance: irreversible delete of analytics history.",
 
-  // The inbox (D208) gets agent tools of its own in Phase 2, with an approval step before sending.
-  getInboxMailboxes: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+  // The shared Inbox has agent tools at an endpoint of its own, which cannot send (D221).
+  getInboxMailboxes: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   createInboxMailbox:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
   updateInboxMailbox:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
   deleteInboxMailbox:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
-  getInboxThreads: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxThreads: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   updateInboxThreads:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
   deleteInboxThreads:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
-  getInboxThread: "Private correspondence; Phase 2 adds inbox tools made for agents.",
-  getInboxMessageDocument: "Private correspondence; Phase 2 adds inbox tools made for agents.",
-  getInboxMessageQuote: "Private correspondence; Phase 2 adds inbox tools made for agents.",
-  getInboxMessageRaw: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxThread: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxMessageDocument:
+    "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxMessageQuote: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxMessageRaw: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   resendInboxMessage:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
-  getInboxAttachment: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxAttachment: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   createInboxDraft:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
-  getInboxDraft: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxDraft: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   updateInboxDraft:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
   deleteInboxDraft:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
   putInboxDraftAttachment:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
   deleteInboxDraftAttachment:
-    "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
-  sendInboxDraft: "Changes or sends a person's own mail; Phase 2 adds inbox tools made for agents.",
-  getInboxContacts: "Private correspondence; Phase 2 adds inbox tools made for agents.",
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
+  sendInboxDraft:
+    "Changes or sends a person's own mail; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxContacts: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
 
   // Whole-settings replace: each key changes through updateSettingByKey, one at a time.
   updateSettings: "Replaces every setting at once; settings change one key at a time.",

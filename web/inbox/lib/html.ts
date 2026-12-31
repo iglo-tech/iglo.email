@@ -2,8 +2,8 @@
 // app's origin, so quoted mail, drafts and signatures are cleaned here again before TipTap parses
 // them, whatever the server did.
 import DOMPurify from "dompurify";
+import { attribution, formatAddress } from "@/inbox/reply";
 import type { Address, Message } from "@/inbox/types";
-import { formatAddress } from "@/web/inbox/lib/addresses";
 
 const options = {
   ALLOWED_TAGS: [
@@ -170,7 +170,7 @@ const quotedDate = (value: string) =>
 
 export const replyQuote = (message: Message, html: string): string =>
   quoteBlock(
-    `<p>On ${escapeHtml(quotedDate(message.message_at))}, ${escapeHtml(formatAddress(message.from))} wrote:</p>`,
+    `<p>${escapeHtml(attribution(message.from, quotedDate(message.message_at)))}</p>`,
     `<blockquote>${html}</blockquote>`,
   );
 

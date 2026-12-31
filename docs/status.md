@@ -4,6 +4,8 @@ Updated 2026-12-30. [Work plan](design/11-work-plan.md) · [Runbook](chief-of-st
 
 ## Active
 
+The shared Inbox has [an MCP endpoint](design/16-inbox.md#inbox-mcp-endpoint-d221) that reads mail and saves drafts, but cannot send or delete ([D221](design/09-decisions.md)).
+
 The legacy single-core `one-core` release-gate step is removed ([D219](design/09-decisions.md)): the gate relies on its ten `bun run check` runs, and `test/inbox/patience.test.ts` stays on Watch without a separate one-core release condition.
 
 Incoming [DMARC aggregate reports](design/16-inbox.md#incoming-dmarc-reports) now feed project statistics at `GET /api/deliverability/dmarc` (and owner-wide `GET /api/instance/deliverability/dmarc` in shared instance-owned Inbox mode) during routing and recovery, preserving pre-cutover project stats without historical mailbox changes. [Storage measurements](perf/dmarc.md).

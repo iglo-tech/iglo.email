@@ -479,3 +479,19 @@ export interface PushPayload {
   /** `InboxSummary.unread` when the message was queued. */
   readonly badge: number;
 }
+
+// Instance only, on a shared inbox: GET and POST /api/instance/inbox/agent-tokens (`{ name }`),
+// DELETE …/agent-tokens/:uuid (204). A token opens POST /api/instance/inbox/mcp and nothing else.
+
+export interface AgentToken {
+  readonly uuid: string;
+  readonly name: string;
+  readonly created_at: string;
+  /** To the hour. */
+  readonly last_used_at: string | null;
+}
+
+/** POST's answer: the token is shown this once and not stored. */
+export interface AgentTokenCreated extends AgentToken {
+  readonly token: string;
+}

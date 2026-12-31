@@ -6,6 +6,7 @@ import { Link, Navigate, useLocation } from "react-router";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { useSummary } from "@/web/inbox/lib/queries";
+import { AgentSettings } from "@/web/inbox/routes/Agents";
 import { ImportSettings } from "@/web/inbox/routes/Import";
 import { MailboxSettings } from "@/web/inbox/routes/Mailboxes";
 import { NotificationSettings } from "@/web/inbox/routes/Notifications";
@@ -16,6 +17,7 @@ const sections: ReadonlyArray<{ id: string; label: string; content: () => ReactN
   { id: "mailboxes", label: "Mailboxes", content: MailboxSettings },
   { id: "domains", label: "Domains", content: DomainSettings },
   { id: "notifications", label: "Notifications", content: NotificationSettings },
+  { id: "agents", label: "AI agents", content: AgentSettings },
   { id: "import", label: "Import mail", content: ImportSettings },
   { id: "unrouted", label: "Undelivered mail", content: UnroutedSettings },
 ];

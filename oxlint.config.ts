@@ -164,10 +164,11 @@ export default defineConfig({
         "src/conditions/validate.ts", // stored condition JSON
         "src/events/input.ts", // event request body JSON
         "src/jsx/jsx-runtime.ts", // component props (HTML attributes)
+        "src/inbox/agent-tools.ts", // MCP tool arguments and answers
         "src/jsx/render.ts", // component props (HTML attributes)
         "src/lists/input.ts", // parsed form body JSON
         "src/mcp/generated.ts", // MCP tool schema JSON
-        "src/mcp/routes.ts", // MCP JSON-RPC message
+        "src/mcp/protocol.ts", // MCP JSON-RPC message
         "src/mcp/tools.ts", // MCP tool arguments
         "src/media/routes.ts", // settings record (any value per key)
         "src/messaging/test.ts", // SMTP test request JSON

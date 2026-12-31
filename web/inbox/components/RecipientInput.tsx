@@ -3,15 +3,9 @@ import { XIcon } from "@phosphor-icons/react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useDeferredValue, useId, useImperativeHandle, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
+import { formatAddress, unique } from "@/inbox/reply";
 import type { Address } from "@/inbox/types";
-import {
-  formatAddress,
-  isAddress,
-  parseAddresses,
-  takePasted,
-  takeTyped,
-  unique,
-} from "@/web/inbox/lib/addresses";
+import { isAddress, parseAddresses, takePasted, takeTyped } from "@/web/inbox/lib/addresses";
 import type { TakenIn } from "@/web/inbox/lib/addresses";
 import { api } from "@/web/inbox/lib/api";
 import { displayName } from "@/web/inbox/lib/format";
