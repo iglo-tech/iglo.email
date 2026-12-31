@@ -92,7 +92,7 @@ Postal-mime can allocate gigabytes when escaping a mixed message before returnin
 - **`inbox_mailboxes`**: `uuid`, `address` (lowercased), `display_name`, `signature_html`, `is_default`, `catch_all_domain` (nullable, unique: takes mail to any other address at that domain), timestamps.
 - **`inbox_addresses`**: every address that receives mail, a mailbox's own and its aliases: `address` (unique), `mailbox_id`, `display_name`, `is_alias`. One table, so one address can never be both a mailbox and another mailbox's alias.
 - **`inbox_threads`**: `uuid`, `mailbox_id`, `subject`, `normalized_subject`, `snippet`, `participants_json`, `folder` (`inbox`, `archive`, `spam`, `trash`), `trashed_at`, `unread_count`, `is_starred`, `message_count`, `has_attachments`, `has_sent`, `last_message_at`, `merged_into` (nullable), timestamps. `trashed_at` is set on entering `trash` or `spam` and cleared on leaving, so the 30 days count from then.
-- **`inbox_messages`**: `uuid`, `thread_id`, `mailbox_id`, `direction` (`inbound`, `outbound`), `status` (inbound: `received`; outbound: `draft`, `sending`, `sent`, `unknown`, `failed`, `bounced`), `status_detail`, `is_read`, `rfc_message_id` (the id recipients see), `sent_message_id` (the id we set, when SES replaced it), `ses_id`, `in_reply_to`, `references_json`, `from_address`, `from_name`, `to_json`, `cc_json`, `bcc_json`, `reply_to_json`, `subject`, `text_body`, `html_body`, `raw_file`, `raw_file_sha256`, `raw_size`, `dedupe_key`, `auth_json` (SES's verdicts), `delivered_to`, `message_at`, `revision`, `source_message_id` and `source_kind` (what a draft replies to or forwards), `resend_draft_id`, timestamps. `UNIQUE (mailbox_id, dedupe_key)`. The row `id` is never reused, so work that began on a draft can tell it from a later one with the same `uuid`.
+- **`inbox_messages`**: `uuid`, `thread_id`, `mailbox_id`, `direction` (`inbound`, `outbound`), `status` (inbound: `received`; outbound: `draft`, `sending`, `sent`, `unknown`, `failed`, `bounced`), `status_detail`, `is_read`, `rfc_message_id` (the id recipients see), `sent_message_id` (the id we set, when SES replaced it), `ses_id`, `in_reply_to`, `references_json`, `from_address`, `from_name`, `to_json`, `cc_json`, `bcc_json`, `reply_to_json`, `subject`, `text_body`, `html_body`, `raw_file`, `raw_file_sha256`, `raw_size`, `dedupe_key`, `auth_json` (SES's verdicts, plus `dangerous_attachment` when an enforced dangerous-attachment hit blocks downloads, #407), `delivered_to`, `message_at`, `revision`, `source_message_id` and `source_kind` (what a draft replies to or forwards), `resend_draft_id`, timestamps. `UNIQUE (mailbox_id, dedupe_key)`. The row `id` is never reused, so work that began on a draft can tell it from a later one with the same `uuid`.
 - **`inbox_contacts`**: `(mailbox_id, address)` primary key, `name`, `last_at`, and since 0047 (instance 0015) `trusted_manual` and `trusted_derived` — the sender trust tiers of section 4.4 (#400). Kept by the store as messages are written, so completing an address never scans mail.
 - **`inbox_refs`**: `(mailbox_id, ref)` primary key, `thread_id`. Every id a message carries or refers to (section 5).
 - **`inbox_attachments`**: `uuid`, `message_id`, `filename`, `content_type`, `content_id`, `disposition`, `size`, `file`, `sha256`. The client chooses the `uuid` of a file it uploads.
@@ -207,7 +207,7 @@ Known limit: a swept message sent to several addresses where one was only in `Bc
 SES scans when the receipt rule has scanning on (the guide requires it) and reports `spam`, `virus`, `spf`, `dkim` and `dmarc` verdicts.
 
 - **Spam:** `spamVerdict` `FAIL`, or `dmarcVerdict` `FAIL` where the domain's published policy is `quarantine` or `reject`, puts the thread in `spam`: no push, not counted as unread, purged after 30 days. A spam message never joins an existing thread.
-- **Virus** `FAIL`: spam as above, and its attachments cannot be downloaded (`403`); the raw source neither.
+- **Virus** `FAIL`: spam as above, and its attachments cannot be downloaded (`403`); the raw source neither. An enforced dangerous-attachment hit (#407, below) refuses downloads the same way, under its own flag.
 - **Everything else** goes to the inbox. When SPF, DKIM and DMARC all fail to confirm the sender, the message shows "We couldn't verify that this came from <domain>".
 - "Not spam" and "Report spam" move the thread. They train nothing.
 
@@ -238,9 +238,9 @@ existing threads (#405) and shadow reports read back.
 
 The registered rules, in firing order, are `unknown-unverified` (#408, below), the two
 auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below),
-`brand-impersonation` (#406, below), and `homoglyph-subject` (#411, below), each starting in
-shadow like every rule that lands; a list of shadow captures in Settings arrives with a later
-change.
+`brand-impersonation` (#406, below), `homoglyph-subject` (#411, below), and
+`dangerous-attachment` (#407, below), each starting in shadow like every rule that lands; a list
+of shadow captures in Settings arrives with a later change.
 
 #### Unknown and unverified senders (#408)
 
@@ -404,6 +404,61 @@ homoglyph word, say) cannot push the words that reach the shown subject out of t
 rules judge. Storage and display keep using the stripped subject, so nothing the rule catches
 becomes more visible by being judged.
 
+#### Dangerous attachments (#407)
+
+`dangerous-attachment` (action `spam`) is the sixth registered rule. It asks for spam when a
+message from outside the `trusted` tier carries an attachment somebody could be run or opened
+without a second thought (`src/inbox/dangerous-attachments.ts`):
+
+- **By final extension**: `exe`, `scr`, `bat`, `cmd`, `ps1`, `vbs`, `js`, `hta`, `iso` or `img`,
+  case-insensitively, after trimming trailing dots and spaces — the Windows semantics by which
+  `invoice.exe.` and `invoice.exe ` open as the executable — and of the basename only, so a
+  directory named `dir.exe` brands nothing. Only the final extension decides:
+  `statement.PDF.EXE` fires, `statement.exe.pdf` does not.
+- **HTML or SVG with a link**: the attachment is HTML or SVG by content type (`text/html`,
+  `image/svg+xml`) or by extension (`.html`, `.htm`, `.svg`), and within its first
+  1 MiB (`HTML_SCAN_BYTES`, 1,048,576 bytes) an `href` or `src` attribute — quoted or unquoted,
+  any letter case, `xlink:href` included — carries an `http://` or `https://` address. A link
+  past that first mebibyte is not seen; that bound is the deliberate limit of the scan. An
+  address as plain text, or in an attribute that is neither `href` nor `src` (the SVG `xmlns`,
+  say), is not a link and never fires it.
+
+Archives are never opened: a zip carrying an executable inside is an ordinary zip here and
+passes — that is an explicit decision, not an oversight, and the size of the archive contents
+is never a reason to unpack them.
+
+The guards are the auth-failure rules' (`judgedMessage`): the sender must be outside the
+`trusted` tier in this mailbox (`seen` is judged like `unknown`), the message must be no reply
+by `In-Reply-To`/`References` in an existing non-spam thread (the subject fallback never
+counts), and the rule abstains with no hit exactly as those rules do when the SES verdicts
+already file the message in spam (`spam()` over the verdicts). A virus `FAIL` therefore keeps
+its own path — spam with downloads refused — with no second hit from this rule. Imports and
+outbound copies are never judged (the delivery hook above).
+
+In enforce the rule does what no other content rule does beside filing spam: the store sets
+`dangerous_attachment: true` in the message's `auth_json`, beside the verdicts it already
+carries, and that separate flag (never a forged virus verdict) refuses every download of the
+copy — its attachments and its raw source answer `403` in both modes, the legacy store's
+`raw`/`file` and the scoped reads' attachment lookup (the scoped raw route serves the store's
+raw source), exactly as a virus `FAIL` does. The message API serves the flag as
+`has_dangerous_attachment`, beside `has_virus`, in the legacy and scoped descriptions alike.
+Copying the attachments into a draft (forward, "Send again") is refused the same way, as for a
+virus; a plain reply copies nothing and stays possible. Moving the thread out of spam
+("Not spam") does not clear the flag, just as it does not clear a virus verdict. The flag
+follows the enforced hit even when a sender mute (#402) decided the folder instead (archive,
+no push): the mute governs where the copy sits, the flag what may be taken from it. In shadow
+— the default, since the setting does not name the rule — a hit is recorded and downloads stay
+normal, flag unset. No schema change: the flag rides in the existing `auth_json` and the hit
+in the existing `inbox_filter_hits`.
+
+Repair never re-judges: it records no hit, moves no folder, and reads no rule mode. It
+recalculates only the flag from the attachments it replaces, gated on the copy already carrying
+the flag — the replaced parts still dangerous keeps the block (even if the rule has since been
+turned down), parts no longer dangerous lifts it, and a copy that never carried it (shadow,
+trusted, imported, or verdict-refused) stays exactly as downloadable as it was. A repair whose
+parse fails keeps the old attachments and the old flag with them. Folder behaviour is repair's
+usual one throughout: the thread stays where it was, spam or inbox.
+
 #### Sender blocks (#399) and mutes (#402)
 
 `src/intake/blocks.ts` owns `inbox_sender_blocks` and `inbox_sender_block_hits` (instance
@@ -562,8 +617,9 @@ says so. Nothing here moves mail: the tiers are the lookup later content rules r
 store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
 Delivery reads the tier through the store's `senderTier` for the mailbox the copy lands in: its
 consumers are the `unknown-unverified` rule (#408, above), the two auth-failure rules (#410,
-above), the brand-impersonation rule (#406, above) and the homoglyph-subject rule (#411, above),
-all starting in shadow, so this change alone still moved no mail.
+above), the brand-impersonation rule (#406, above), the homoglyph-subject rule (#411, above)
+and the dangerous-attachment rule (#407, above), all starting in shadow, so this change alone
+still moved no mail.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound

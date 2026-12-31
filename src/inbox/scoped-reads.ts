@@ -1,5 +1,5 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
-import { addresses, filterHits, refused, verdicts } from "@/inbox/columns";
+import { addresses, downloadsBlocked, filterHits, refused, verdicts } from "@/inbox/columns";
 import { evidenceRevision } from "@/inbox/evidence";
 import { senderCheck } from "@/inbox/filter";
 import { visibleMessages } from "@/inbox/scope";
@@ -96,6 +96,7 @@ function describe(m: Detail) {
     has_remote_images: !!m.has_remote_images,
     sender_check: senderCheck(auth),
     has_virus: auth.virus === "FAIL",
+    has_dangerous_attachment: auth.dangerous_attachment === true,
     filter_hits: filterHits(m.filter_hits),
     attachments: parts(m.parts),
     resend_draft_uuid: m.resend_draft_uuid,
@@ -375,7 +376,7 @@ json_each(a.value) j WHERE lower(trim(j.value->>'address'))=?)) LIMIT 1`,
         return null;
       }
       const { auth_json, size, ...part } = row;
-      if (verdicts(auth_json).virus === "FAIL") {
+      if (downloadsBlocked(verdicts(auth_json))) {
         throw new HttpError(403);
       }
       return { ...part, size: Number(size) };

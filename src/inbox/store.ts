@@ -2,7 +2,7 @@ import { asciiAddress, asciiDomain } from "@/validation/settings";
 import type { RawChecks, StoredFile } from "@/inbox/files";
 import { refuseWhileHeld } from "@/settings/hold";
 import { hasReceipt } from "@/deliverability/reports";
-import { verdicts, refused, references, addresses } from "@/inbox/columns";
+import { verdicts, refused, references, addresses, downloadsBlocked } from "@/inbox/columns";
 import { must } from "@/invariant";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { Clock } from "@/clock";
@@ -15,6 +15,7 @@ import { contacts, listThreads, pageSize, senderTier, senderTrust } from "@/inbo
 import { draftEvidence, recordEvidence, replayEvidence } from "@/inbox/evidence";
 import { spam } from "@/inbox/deliver";
 import { senderCheck } from "@/inbox/filter";
+import { dangerousAttachmentReason } from "@/inbox/dangerous-attachments";
 import type { DeliveryMeta, Delivery, Verdicts } from "@/inbox/deliver";
 import type {
   Address,
@@ -643,6 +644,7 @@ last_at=max(last_at,excluded.last_at)`)
       has_remote_images: !!row.has_remote_images,
       sender_check: senderCheck(auth),
       has_virus: auth.virus === "FAIL",
+      has_dangerous_attachment: auth.dangerous_attachment === true,
       filter_hits: this.hits(row.id),
       attachments: this.parts(row.id)
         .filter((a) => a.disposition !== "embedded")
@@ -701,7 +703,7 @@ last_at=max(last_at,excluded.last_at)`)
   }
   raw(uuid: string) {
     const row = required(this.row(uuid));
-    if (verdicts(row.auth_json).virus === "FAIL") {
+    if (downloadsBlocked(verdicts(row.auth_json))) {
       throw new HttpError(403);
     }
     return this.files.read(required(row.raw_file), true);
@@ -713,7 +715,7 @@ last_at=max(last_at,excluded.last_at)`)
         uuid,
       ),
     );
-    if (verdicts(row.auth_json).virus === "FAIL") {
+    if (downloadsBlocked(verdicts(row.auth_json))) {
       throw new HttpError(403);
     }
     return row;
@@ -895,19 +897,14 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
           : null,
     };
   }
-  private addParts(
-    id: bigint,
-    mail: ParsedMail,
-    files: Array<StoredFile>,
-    virus: string | undefined,
-  ) {
+  private addParts(id: bigint, mail: ParsedMail, files: Array<StoredFile>, blocked: boolean) {
     let budget = 10 * 1024 * 1024;
     const inlineIds = new Set(
       [...mail.html.matchAll(/cid:([^"'<>\s)]+)/gi)].map((match) => match[1]),
     );
     for (const [i, part] of mail.attachments.entries()) {
       const embed =
-        virus !== "FAIL" &&
+        !blocked &&
         part.content_id &&
         /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(part.content_type) &&
         part.bytes.length <= budget &&
@@ -955,13 +952,26 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         replayEvidence(this.db, row.uuid, meta.evidence, sourceKey.slice("sha256:".length));
       }
       const auth = meta.verdicts ?? {};
+      // Repair never re-judges (#407): no new hit and the folder stays, but the download-block
+      // flag follows the attachments being replaced. It stands only when this copy already
+      // carried an enforced dangerous-attachment block — a shadow hit, a trusted sender and a
+      // verdict refusal stay exactly as downloadable as they were.
+      const priorDangerous = verdicts(row.auth_json).dangerous_attachment === true;
       const thread = this.threading.get(row.thread_id);
       const delivery = { message: row.uuid, thread: thread.uuid, duplicate: false, push: null };
       if (mail.failed && row.status_detail !== "Unable to parse message") {
         // A transient parser failure must not replace good bodies or attachments.
         this.db.run(
           "UPDATE inbox_messages SET raw_file=?,raw_file_sha256=?,raw_size=?,auth_json=?,updated_at=? WHERE id=?",
-          [original.name, original.sha256, size, JSON.stringify(auth), now, row.id],
+          [
+            original.name,
+            original.sha256,
+            size,
+            // The attachments stay, so the flag stays with them.
+            JSON.stringify(priorDangerous ? { ...auth, dangerous_attachment: true } : auth),
+            now,
+            row.id,
+          ],
         );
         return {
           delivery,
@@ -969,6 +979,8 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         };
       }
       const obsolete = this.filenames("id", row.id);
+      const dangerous = priorDangerous && dangerousAttachmentReason(mail.attachments) !== null;
+      const storedAuth = dangerous ? { ...auth, dangerous_attachment: true } : auth;
       this.db.run(
         `UPDATE inbox_messages SET status_detail=?,rfc_message_id=?,in_reply_to=?,references_json=?,
           from_address=?,from_name=?,to_json=?,cc_json=?,bcc_json=?,reply_to_json=?,subject=?,snippet=?,
@@ -997,13 +1009,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
           original.name,
           original.sha256,
           size,
-          JSON.stringify(auth),
+          JSON.stringify(storedAuth),
           now,
           row.id,
         ],
       );
       this.db.run("DELETE FROM inbox_attachments WHERE message_id=?", [row.id]);
-      this.addParts(row.id, mail, files, auth.virus);
+      this.addParts(row.id, mail, files, auth.virus === "FAIL" || dangerous);
       this.db.run(
         `UPDATE inbox_threads SET subject=?,normalized_subject=? WHERE id=?
         AND ?=(SELECT min(id) FROM inbox_messages WHERE thread_id=?)`,
@@ -1112,6 +1124,14 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
           ? "spam"
           : (enforced ?? meta.folder ?? (outbound ? "archive" : "inbox"));
       const rejected = !muted && (spam(auth) || meta.filter?.action === "spam");
+      // An enforced dangerous-attachment hit (#407) blocks this copy's downloads beside the
+      // verdicts in auth_json — a separate flag from a virus FAIL, set only in enforce, so a
+      // shadow hit leaves the files downloadable. The flag follows the hit even when a mute
+      // (#402) decided the folder instead.
+      const dangerous = (meta.filter?.hits ?? []).some(
+        (hit) => hit.rule === "dangerous-attachment" && hit.mode === "enforce",
+      );
+      const storedAuth = dangerous ? { ...auth, dangerous_attachment: true } : auth;
       const sourceKey = rejected ? "verdict:" + hash : hash;
       const identityKey = rejected ? "verdict:" + identity : identity;
       const find = (key: string) =>
@@ -1186,7 +1206,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           size,
           used ? key + "#" + hash : key,
           identityKey,
-          JSON.stringify(auth),
+          JSON.stringify(storedAuth),
           this.deliveredTo(box, meta, mail),
           at,
           now.toISOString(),
@@ -1208,7 +1228,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           [row.id, hit.rule, hit.mode, hit.action, hit.reason, hit.at],
         );
       }
-      this.addParts(row.id, mail, files, auth.virus);
+      this.addParts(row.id, mail, files, auth.virus === "FAIL" || dangerous);
       if (folder !== "spam") {
         this.track(box.id, at, [mail.from, ...mail.to, ...mail.cc, ...mail.bcc, ...mail.replyTo]);
         // An outbound copy stored here was sent to its recipients (#400); a starred inbound
@@ -1575,7 +1595,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     if (parts.reduce((sum, part) => sum + Number(part.size), 0) > 25 * 1024 * 1024) {
       throw new HttpError(413);
     }
-    if (parts.length && source && verdicts(source.auth_json).virus === "FAIL") {
+    if (parts.length && source && downloadsBlocked(verdicts(source.auth_json))) {
       throw new HttpError(403);
     }
     try {

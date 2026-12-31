@@ -1945,6 +1945,31 @@ A fifth rule judges visual deception in the subject alone, switched the same way
   characters, or fullwidth-styled marketing subjects; **Always allow this sender** in that mailbox
   exempts a recurring one.
 
+A sixth rule judges dangerous attachments, switched the same way and likewise in `shadow` when
+the setting does not name it:
+
+- `dangerous-attachment` asks for `spam` when an attachment's final extension is one an
+  executable opens by — `.exe`, `.scr`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.hta`, `.iso`,
+  `.img`, in any letter case, and after trailing dots or spaces are trimmed, so
+  `statement.PDF.EXE` fires but `statement.exe.pdf` does not — or when the attachment is HTML
+  or SVG (by content type `text/html` or `image/svg+xml`, or by a `.html`, `.htm` or `.svg`
+  name) and carries an `http` or `https` link in an `href` or `src` attribute. Only the first
+  1 MiB of an HTML or SVG attachment is scanned for such a link. Archives are never opened: a
+  zip with an executable inside it passes, deliberately. The trusted-sender (per mailbox) and
+  reply-in-a-conversation exemptions are the same as above, mail SES verdicts spam or virus
+  records no hit (a virus keeps its own path), and imports and your own sent copies are never
+  judged.
+
+  Enforced, this rule also refuses the downloads: the message's attachments and its original
+  source answer `403`, as they do for a virus, under a separate flag the API shows as
+  `has_dangerous_attachment` on the message (beside `has_virus`). Moving the message out of
+  Spam does not lift the block. In shadow the flag is never set and downloads stay normal.
+  Watch it in shadow first like the others: the false hits to expect are a first-time sender
+  legitimately sending a script, an installer or a disk image, and ordinary HTML mail with
+  links from a sender you have not marked trusted yet; **Always allow this sender** in that
+  mailbox exempts a recurring one. A repair of the message from S3 never re-judges it — the
+  block is recalculated only from the attachments the repair replaces, as the design describes.
+
 **Shadow runbook — read this before enforcing either rule.** Enforcing on day one is how
 legitimate mail ends up in Spam: forwarding and mailing lists break SPF and DKIM on good mail,
 and plenty of legitimate senders still publish DMARC `none` or none at all. So:

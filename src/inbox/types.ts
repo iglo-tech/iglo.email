@@ -163,6 +163,12 @@ export interface Message {
   readonly sender_check: "verified" | "unverified" | "unchecked";
   /** SES found a virus: attachments and the raw source answer 403. */
   readonly has_virus: boolean;
+  /**
+   * An enforced dangerous-attachment hit (#407) filed this message in spam and blocks its
+   * downloads: attachments and the raw source answer 403, as for a virus, under this separate
+   * flag. A shadow hit alone leaves it false and downloads normal.
+   */
+  readonly has_dangerous_attachment: boolean;
   /** Antispam rule hits recorded at delivery, oldest first. Empty when no rule fired. */
   readonly filter_hits: ReadonlyArray<FilterHit>;
   /** Without the inline images the document embeds. */

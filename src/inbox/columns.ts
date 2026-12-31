@@ -17,6 +17,7 @@ function object(value: unknown): value is {
   at?: unknown;
   spam?: unknown;
   virus?: unknown;
+  dangerous_attachment?: unknown;
   spf?: unknown;
   dkim?: unknown;
   dmarc?: unknown;
@@ -67,4 +68,13 @@ export function verdicts(json: string) {
     throw new Error("Invalid inbox verdicts");
   }
   return value;
+}
+
+/**
+ * Whether a stored message's files and raw source may not be downloaded: SES found a virus, or
+ * an enforced dangerous-attachment hit (#407) set the flag beside the verdicts in `auth_json`.
+ * The two stay separate facts (`has_virus`, `has_dangerous_attachment`); the block is one.
+ */
+export function downloadsBlocked(auth: ReturnType<typeof verdicts>): boolean {
+  return auth.virus === "FAIL" || auth.dangerous_attachment === true;
 }

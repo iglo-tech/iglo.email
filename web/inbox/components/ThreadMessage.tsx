@@ -289,6 +289,7 @@ export function ThreadMessage({
   }
 
   const canReplyAll = hasMoreRecipients(message, own);
+  const blocked = message.has_virus || message.has_dangerous_attachment;
   return (
     <article
       data-message={message.uuid}
@@ -348,7 +349,7 @@ export function ThreadMessage({
               <DropdownMenu.Item icon={ArrowBendUpRightIcon} onClick={() => onAnswer("forward")}>
                 Forward
               </DropdownMenu.Item>
-              {!message.has_virus && (
+              {!blocked && (
                 <>
                   <DropdownMenu.Separator />
                   <DropdownMenu.Item icon={CodeIcon} onClick={() => setSourceOpen(true)}>
@@ -368,6 +369,15 @@ export function ThreadMessage({
           variant="error"
           icon={<ShieldWarningIcon size={18} weight="fill" aria-hidden />}
           title="This message contains a virus"
+          description="Its files can't be opened. Don't follow its links, and delete it."
+        />
+      )}
+      {message.has_dangerous_attachment && !message.has_virus && (
+        <Banner
+          className="mt-3"
+          variant="error"
+          icon={<ShieldWarningIcon size={18} weight="fill" aria-hidden />}
+          title="This message has a dangerous attachment"
           description="Its files can't be opened. Don't follow its links, and delete it."
         />
       )}
@@ -399,7 +409,7 @@ export function ThreadMessage({
           whenBlank={
             message.snippet &&
             !(message.has_remote_images && !hasImages) &&
-            !message.has_virus && (
+            !blocked && (
               <Notice>
                 <span className="min-w-0 flex-1 self-center">
                   This message can't be shown here. Its text is in the original.
@@ -414,7 +424,7 @@ export function ThreadMessage({
       </div>
       <AttachmentList
         files={message.attachments}
-        isBlocked={message.has_virus}
+        isBlocked={blocked}
         urlOf={(file) => api.attachmentUrl(slug, file.uuid)}
         onPreview={setPicture}
       />

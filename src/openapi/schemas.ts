@@ -1356,6 +1356,7 @@ export const schemas = {
     has_remote_images: boolean,
     sender_check: choice("verified", "unverified", "unchecked"),
     has_virus: boolean,
+    has_dangerous_attachment: boolean,
     filter_hits: array(ref("InboxFilterHit")),
     attachments: array(ref("InboxAttachment")),
     resend_draft_uuid: nullable(uuid),

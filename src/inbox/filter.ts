@@ -11,6 +11,7 @@ import type { ParsedMail } from "@/inbox/mime";
 import { defaultFilterBrands, impersonatedBrand } from "@/inbox/brands";
 import type { FilterBrand } from "@/inbox/brands";
 import { subjectDeception } from "@/inbox/homoglyphs";
+import { dangerousAttachmentReason } from "@/inbox/dangerous-attachments";
 import type { FilterHit, SenderTier } from "@/inbox/types";
 
 export type FilterMode = "off" | "shadow" | "enforce";
@@ -136,8 +137,9 @@ export const unknownUnverifiedRule: FilterRule = {
 };
 
 /**
- * Whether the auth-failure rules (#410), the brand rule (#406) and the homoglyph rule (#411) judge
- * this copy at all: the sender is outside the `trusted` tier in this mailbox (`seen` is judged
+ * Whether the auth-failure rules (#410), the brand rule (#406), the homoglyph rule (#411) and the
+ * dangerous-attachment rule (#407) judge this copy at all: the sender is outside the `trusted`
+ * tier in this mailbox (`seen` is judged
  * like `unknown`), the message is no reply by references in an existing non-spam thread, and the
  * SES verdicts do not already file it in spam (`verdictSpam`). Trust earned in one mailbox never
  * passes mail in another, because the caller reads the tier for the mailbox this copy lands in.
@@ -234,6 +236,26 @@ export const homoglyphSubjectRule: FilterRule = {
   },
 };
 
+/**
+ * A dangerous attachment (#407): an executable or script file by its final extension, or an HTML
+ * or SVG attachment carrying an http(s) link (`src/inbox/dangerous-attachments.ts` — archives
+ * are never opened, so a zip holding an executable passes). The guards are the auth-failure
+ * rules' (`judgedMessage`): outside the `trusted` tier in this mailbox, no reply by references,
+ * and no hit at all when the SES verdicts already file the message in spam — a virus FAIL keeps
+ * its own path (spam, downloads refused) with no second hit here. In enforce the store also sets
+ * the message's download-block flag beside its verdicts; in shadow downloads stay normal.
+ */
+export const dangerousAttachmentRule: FilterRule = {
+  id: "dangerous-attachment",
+  action: "spam",
+  match(context) {
+    if (!judgedMessage(context)) {
+      return null;
+    }
+    return dangerousAttachmentReason(context.mail.attachments);
+  },
+};
+
 /** The rules production runs, in firing order. Each starts in shadow until an operator enforces it. */
 export const filterRules: ReadonlyArray<FilterRule> = [
   unknownUnverifiedRule,
@@ -241,6 +263,7 @@ export const filterRules: ReadonlyArray<FilterRule> = [
   spfDkimBothFailRule,
   brandImpersonationRule,
   homoglyphSubjectRule,
+  dangerousAttachmentRule,
 ];
 
 const filterModes: ReadonlySet<string> = new Set(["off", "shadow", "enforce"]);
