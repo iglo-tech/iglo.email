@@ -8,6 +8,8 @@
 // rules land one by one, each starting in shadow.
 import { plain } from "@/inbox/mime";
 import type { ParsedMail } from "@/inbox/mime";
+import { defaultFilterBrands, impersonatedBrand } from "@/inbox/brands";
+import type { FilterBrand } from "@/inbox/brands";
 import type { FilterHit, SenderTier } from "@/inbox/types";
 
 export type FilterMode = "off" | "shadow" | "enforce";
@@ -46,6 +48,12 @@ export interface FilterContext {
    * verdicts and never reach a rule, so an `unchecked` sender check only counts live (#408).
    */
   readonly live?: boolean;
+  /**
+   * The brands the impersonation rule watches (#406): the instance setting `inbox.filter.brands`
+   * read at delivery time. Absent reads as the seed list in `src/inbox/brands.ts`; an empty list
+   * watches none.
+   */
+  readonly brands?: ReadonlyArray<FilterBrand> | undefined;
 }
 
 /** One separately switched rule. `match` answers the reason it fires, or null when it does not. */
@@ -127,11 +135,11 @@ export const unknownUnverifiedRule: FilterRule = {
 };
 
 /**
- * Whether the auth-failure rules (#410) judge this copy at all: the sender is outside the
- * `trusted` tier in this mailbox (`seen` is judged like `unknown`), the message is no reply by
- * references in an existing non-spam thread, and the SES verdicts do not already file it in
- * spam (`verdictSpam`). Trust earned in one mailbox never passes mail in another, because the
- * caller reads the tier for the mailbox this copy lands in.
+ * Whether the auth-failure rules (#410) and the brand rule (#406) judge this copy at all: the
+ * sender is outside the `trusted` tier in this mailbox (`seen` is judged like `unknown`), the
+ * message is no reply by references in an existing non-spam thread, and the SES verdicts do not
+ * already file it in spam (`verdictSpam`). Trust earned in one mailbox never passes mail in
+ * another, because the caller reads the tier for the mailbox this copy lands in.
  */
 function judgedAuthFailure({ verdicts, senderTier, replyInThread }: FilterContext): boolean {
   return (
@@ -176,11 +184,39 @@ export const spfDkimBothFailRule: FilterRule = {
   },
 };
 
+/**
+ * A sender borrowing a watched brand's name (#406): the parsed display name or the subject names
+ * a brand from `inbox.filter.brands` as a word, the `From` host is neither that brand's domain
+ * nor a subdomain of one, and DMARC did not pass — a DMARC PASS verifies the claiming domain,
+ * whatever it is called. The guards are the auth-failure rules' (`judgedAuthFailure`): outside
+ * the `trusted` tier in this mailbox, no reply by references, and no hit at all when the SES
+ * verdicts already file the message in spam. SPF or DKIM passing does not exempt it: neither
+ * proves the name in the display name is the sender's own.
+ */
+export const brandImpersonationRule: FilterRule = {
+  id: "brand-impersonation",
+  action: "spam",
+  match(context) {
+    if (!judgedAuthFailure(context) || context.verdicts.dmarc === "PASS") {
+      return null;
+    }
+    const brand = impersonatedBrand(
+      context.mail.from,
+      context.mail.subject,
+      context.brands ?? defaultFilterBrands,
+    );
+    return brand
+      ? `sender claims to be ${brand.name} from outside its domains without a DMARC pass`
+      : null;
+  },
+};
+
 /** The rules production runs, in firing order. Each starts in shadow until an operator enforces it. */
 export const filterRules: ReadonlyArray<FilterRule> = [
   unknownUnverifiedRule,
   dmarcFailUnknownRule,
   spfDkimBothFailRule,
+  brandImpersonationRule,
 ];
 
 const filterModes: ReadonlySet<string> = new Set(["off", "shadow", "enforce"]);

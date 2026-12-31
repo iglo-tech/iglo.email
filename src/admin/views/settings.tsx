@@ -1251,6 +1251,43 @@ function Inbox() {
       </fieldset>
       <fieldset
         class="card"
+        data-keywords="inbox antispam filter brand impersonation spoof brand domains watched brands"
+      >
+        <legend>Brand impersonation</legend>
+        <p class="text-light">
+          The brand-impersonation antispam rule watches these brands: mail whose sender display name
+          or subject names a brand, from a domain that is not one of the domains the brand itself
+          sends from (or a subdomain of one), without a DMARC pass, asks for spam. The rule runs in
+          shadow until its mode in <code>inbox.filter.rules</code> is set to enforce. A domain
+          covers its subdomains; list only domains the brand itself sends from, never a mailbox
+          provider anyone can sign up for. An empty list watches no brand.
+        </p>
+        <template x-for="(item, n) in form['inbox.filter.brands']" x-bind:key="n">
+          <div class="repeat-block brand-field">
+            <TextField model="item.name" label="Brand name" maxlength="100" placeholder="Example" />
+            <label data-field="">
+              Brand domains
+              <textarea rows="3" x-model="item.strDomains" placeholder="example.com"></textarea>
+              <Hint>One domain per line.</Hint>
+            </label>
+            <button
+              type="button"
+              class="outline small"
+              data-variant="danger"
+              x-on:click="removeFilterBrand(n)"
+            >
+              <Icon name="trash-2" /> Delete
+            </button>
+          </div>
+        </template>
+        <p>
+          <button type="button" class="outline small" x-on:click="addFilterBrand">
+            <Icon name="plus" /> Add brand
+          </button>
+        </p>
+      </fieldset>
+      <fieldset
+        class="card"
         data-keywords="inbox s3 bucket prefix region aws access key secret connection repair retention"
       >
         <legend>Amazon S3</legend>

@@ -1897,6 +1897,35 @@ is judged like an unknown one. Enforced, either rule files the message in Spam i
 no push, exactly like `unknown-unverified` enforced; a message several rules catch still
 arrives once, with one hit per rule.
 
+A fourth rule judges borrowed brand names, switched the same way and likewise in `shadow` when
+the setting does not name it:
+
+- `brand-impersonation` asks for `spam` when the sender's display name or the subject names a
+  watched brand as a whole word (so `pineapple` never matches Apple, and `apples` does not
+  either, while `cPanel/Webmail Admin` does match cPanel), the `From` domain is not one of that
+  brand's own domains or a subdomain of one, and DMARC did not pass — a DMARC pass exempts the
+  message outright, an SPF or DKIM pass alone does not. The trusted-sender and
+  reply-in-a-conversation exemptions are the same per-mailbox ones as above, mail SES verdicts
+  spam or virus records no hit from this rule, and imports and your own sent copies are never
+  judged.
+
+The brands it watches are your list, in the instance setting `inbox.filter.brands`: a JSON array
+of `{"name": "...", "domains": ["..."]}` entries, set with
+`PUT /api/instance/settings/inbox.filter.brands` or edited on the instance Settings page under
+**Inbox → Brand impersonation**. A fresh instance seeds Microsoft, Google, Zoho, cPanel,
+Interactive Brokers, Amazon, PayPal and Apple with the domains each legitimately sends from
+(`google.com`, `microsoft.com`, `zoho.com`, `cpanel.net`, `interactivebrokers.com`,
+`amazon.com` and its storefront domains, `paypal.com`, `apple.com`, among them). A listed domain
+covers its subdomains — `accounts.google.com` is Google's — so list a brand's registrable domains
+only, and never a mailbox provider anyone can sign up for (gmail.com, outlook.com, icloud.com and
+the like): everyone can send from those, so listing one would switch the watch off for every
+impostor holding an account there. An empty list (`[]`) watches no brand. Watch the rule in shadow
+before enforcing it, as with the auth rules below: the false hits to expect are legitimate third
+parties whose mail merely mentions a brand — a shop's payment receipt naming PayPal, say — from
+their own domain with no DMARC pass. For a recurring sender like that, **Always allow this
+sender** in the mailbox exempts them; otherwise keep the rule in shadow, or add the missing
+brand domain to the list when a brand legitimately sends from a domain that is not seeded.
+
 **Shadow runbook — read this before enforcing either rule.** Enforcing on day one is how
 legitimate mail ends up in Spam: forwarding and mailing lists break SPF and DKIM on good mail,
 and plenty of legitimate senders still publish DMARC `none` or none at all. So:

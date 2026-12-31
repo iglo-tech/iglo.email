@@ -51,6 +51,7 @@ export const settingSides: Readonly<Record<SettingKey, SettingsSide>> = {
   "inbox.s3_access_key": "instance",
   "inbox.s3_secret_key": "instance",
   "inbox.filter.rules": "instance",
+  "inbox.filter.brands": "instance",
   "ses.api_region": "instance",
   "ses.api_access_key_id": "instance",
   "ses.api_secret_access_key": "instance",

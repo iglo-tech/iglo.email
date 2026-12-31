@@ -20,6 +20,7 @@ import { sanitizeEmail } from "@/subscribers/email";
 import { normalizeLocalDomain } from "@/projects/domains";
 import { normalizeValidationSettings } from "@/validation/settings";
 import { validateFilterRules } from "@/inbox/filter";
+import { brandShape, validateFilterBrands } from "@/inbox/brands";
 import type { SettingKey } from "@/settings/keys";
 import { normalizePreferenceFields, preferenceFieldShape } from "@/public/preference-fields";
 import {
@@ -110,6 +111,8 @@ export const shapes: Record<string, unknown> = {
   "bounce.actions": { "*": { count: 0, action: "" } },
   // #401: each rule id maps to its mode word; any other value is refused in normalizeInstance.
   "inbox.filter.rules": { "*": "shadow" },
+  // #406: each watched brand with its legitimate sending domains; checked in normalizeInstance.
+  "inbox.filter.brands": [brandShape],
   "privacy.preference_fields": [preferenceFieldShape],
   "source.grant_lists": [grantRuleShape],
 };
@@ -124,6 +127,7 @@ const arrays = new Set([
   "bounce.ses_topic_arns",
   "inbox.owner_senders",
   "inbox.ses_topic_arns",
+  "inbox.filter.brands",
   "upload.extensions",
   "smtp",
   "messengers",
@@ -820,6 +824,14 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
     );
   }
   next["inbox.filter.rules"] = filterRules;
+  // #406: the brands the impersonation rule watches; an empty list watches none.
+  const brands = validateFilterBrands(next["inbox.filter.brands"]);
+  if (!brands) {
+    return fail(
+      'Invalid inbox.filter.brands: list each brand once with a name and its domains, such as [{"name":"Example","domains":["example.com"]}].',
+    );
+  }
+  next["inbox.filter.brands"] = brands;
   const senders = new Set<string>();
   for (const value of next["inbox.owner_senders"]) {
     const address = typeof value === "string" && !/[\p{Cc}*]/u.test(value) && sanitizeEmail(value);

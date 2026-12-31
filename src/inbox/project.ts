@@ -34,6 +34,7 @@ import type { ParserSlot } from "@/inbox/deliver";
 import type { SenderBlock, SenderBlockRetroactive } from "@/inbox/types";
 import { createDelivery } from "@/inbox/deliver";
 import { filterModesOf } from "@/inbox/filter";
+import { filterBrandsOf } from "@/inbox/brands";
 import { answerInbox, createInboxApi } from "@/inbox/api";
 import { createInstanceImport } from "@/inbox/instance-import";
 import { createInboxImport } from "@/inbox/import-routes";
@@ -61,6 +62,7 @@ async function createProjectInbox(
   const purge = createInboxPurge(store, app.logger);
   const deliver = createDelivery(store, undefined, options.parser, {
     modes: () => filterModesOf(options.settings.read()["inbox.filter.rules"]),
+    brands: () => filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
   });
   const importer = createInboxImport({ ...options, store, deliver });
   const sendsMail = () => store.sendsMail();
@@ -244,6 +246,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
   };
   const receiveMail = createDelivery(store, undefined, budgets.inboxParser, {
     modes: () => filterModesOf(settings.read()["inbox.filter.rules"]),
+    brands: () => filterBrandsOf(settings.read()["inbox.filter.brands"]),
   });
   const routing: InboxRouting = {
     mailboxLookup: () => store.mailboxLookup(),

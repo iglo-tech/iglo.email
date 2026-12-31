@@ -154,7 +154,7 @@ Backup copies the files referenced by each project snapshot. A purge that wins t
 
 ### 4.1 Settings and route
 
-- Instance settings: `inbox.enabled` (default `false`), `inbox.ses_topic_arns` (empty accepts nothing, D75), `inbox.s3_bucket`, `inbox.s3_prefix`, `inbox.s3_region`, `inbox.s3_access_key`, `inbox.s3_secret_key` (masked), `inbox.s3_keep_days` (nonnegative integer, default 0), `inbox.filter.rules` (a map from antispam rule id to `off`, `shadow` or `enforce`; default empty, and a rule it does not name runs in `shadow`, section 4.4).
+- Instance settings: `inbox.enabled` (default `false`), `inbox.ses_topic_arns` (empty accepts nothing, D75), `inbox.s3_bucket`, `inbox.s3_prefix`, `inbox.s3_region`, `inbox.s3_access_key`, `inbox.s3_secret_key` (masked), `inbox.s3_keep_days` (nonnegative integer, default 0), `inbox.filter.rules` (a map from antispam rule id to `off`, `shadow` or `enforce`; default empty, and a rule it does not name runs in `shadow`, section 4.4), `inbox.filter.brands` (the brands the impersonation rule watches, each `{name, domains[]}`; seeded with the list in `src/inbox/brands.ts`, section 4.4).
 - `POST /webhooks/service/ses/inbound` on the instance host and unclaimed hosts, like `/webhooks/service/ses`. It uses the same signature, age (24 h) and topic checks and the same subscription confirmation (`src/bounces/ses.ts`).
 - The bucket in a notice must equal `inbox.s3_bucket` and the key must be under `inbox.s3_prefix`; anything else is refused. A notice never names what we read or delete elsewhere.
 - **S3 is the only payload path.** SES's inline SNS action is not supported: it bounces messages over 150 KB and leaves no copy to recover from.
@@ -236,10 +236,10 @@ recorded in registry order, shadow and enforce alike, so the
 stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input a retro-sweep of
 existing threads (#405) and shadow reports read back.
 
-The registered rules, in firing order, are `unknown-unverified` (#408, below) and the two
-auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below), each starting in
-shadow like every rule that lands; a list of shadow captures in Settings arrives with a later
-change.
+The registered rules, in firing order, are `unknown-unverified` (#408, below), the two
+auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below), and
+`brand-impersonation` (#406, below), each starting in shadow like every rule that lands; a list of
+shadow captures in Settings arrives with a later change.
 
 #### Unknown and unverified senders (#408)
 
@@ -315,6 +315,49 @@ any mode is a duplicate of it, never a second message. No schema change: hits us
 `inbox_filter_hits`. [The operations guide](../operations.md#antispam-rule-modes) is the shadow
 runbook: at least a week of live mail observed and its false hits reviewed before either rule
 is enforced, per rule.
+
+#### Brand impersonation (#406)
+
+`brand-impersonation` (action `spam`) is the fourth registered rule. It asks for spam when a
+brand someone has no right to borrow appears on a message that is plainly not that brand's:
+
+- **The display name of `From` or the subject names a watched brand as a word or phrase** —
+  case-insensitively, and with word boundaries: `pineapple` and `apples` do not name Apple, and
+  `PayPalz` does not name PayPal, but `cPanel/Webmail Admin` does name cPanel (the slash is a
+  boundary), and the words of a phrase such as Interactive Brokers still match across the spacing
+  between them. A brand name inside a larger word explains, rather than impersonates, its subject.
+- **The `From` host is not that brand's domain**: neither the domain itself nor a subdomain of
+  it, matched as a host suffix — `accounts.google.com` is `google.com`, but `notapple.com` and
+  `paypal.com.evil.example` are nobody's brand domain. A sender on one brand's domain claiming a
+  different brand still answers for the different brand. The domains are the brand's entry in the
+  instance setting `inbox.filter.brands`, read at delivery time like the rule modes.
+- **DMARC did not pass.** A DMARC PASS verdict verifies the claiming domain and exempts the
+  message, whatever it is called; an SPF or DKIM pass alone does not, because neither proves the
+  borrowed name is the sender's own.
+
+The guards are the auth-failure rules' above, and the rule abstains with no hit exactly as they do
+when the SES verdicts already file the message in spam (`spam()` over the verdicts). The sender
+must be outside the `trusted` tier in this mailbox (`seen` is judged like `unknown`), and the
+message must be no reply by `In-Reply-To`/`References` in an existing non-spam thread; the subject
+fallback never counts as a reply. Imports, repairs and outbound copies are never judged (the
+delivery hook above). In shadow (the default on a fresh instance, since the setting does not name
+the rule) a hit is recorded and nothing moves; in enforce the copy files in spam with the engine's
+usual semantics — its own isolated thread, the separate `verdict:` dedupe identity, no push. No
+schema change: hits use the existing `inbox_filter_hits`.
+
+The watched list is the operator's, stored once as the instance setting `inbox.filter.brands`, a
+list of `{name, domains[]}`. A fresh instance seeds eight brands from the production impersonations
+behind this rule: Microsoft (`microsoft.com`, `microsoftonline.com`), Google (`google.com`), Zoho
+(`zoho.com`, `zoho.eu`), cPanel (`cpanel.net`), Interactive Brokers (`interactivebrokers.com`,
+`interactivebrokers.co.uk`, `ibkr.com`), Amazon (its storefront domains, `amazon.com` first),
+PayPal (`paypal.com`) and Apple (`apple.com`). Subdomains of a listed domain are the brand's by the
+suffix match, so only the registrable domains are listed. Domains anyone can send from — the open
+consumer mailbox providers a brand merely hosts accounts on, such as gmail.com, outlook.com or
+icloud.com — are deliberately absent: listing one would exempt every impostor holding an account
+there. The list is edited through the settings API (`PUT /api/instance/settings/inbox.filter.brands`,
+shape-checked on save: a name of 1 to 100 characters, listed once, with 1 to 20 valid domains each)
+and on the instance Settings page's Inbox tab; an empty list watches no brand, which is also what
+switching the rule `off` in `inbox.filter.rules` achieves without touching the list.
 
 #### Sender blocks (#399) and mutes (#402)
 
@@ -473,8 +516,9 @@ says so. Nothing here moves mail: the tiers are the lookup later content rules r
 `senderTier`/`senderTrust` in `src/inbox/search.ts`, `InboxStore.senderTier` on the legacy
 store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
 Delivery reads the tier through the store's `senderTier` for the mailbox the copy lands in: its
-consumers are the `unknown-unverified` rule (#408, above) and the two auth-failure rules (#410,
-above), all starting in shadow, so this change alone still moved no mail.
+consumers are the `unknown-unverified` rule (#408, above), the two auth-failure rules (#410,
+above) and the brand-impersonation rule (#406, above), all starting in shadow, so this change
+alone still moved no mail.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound

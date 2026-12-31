@@ -111,6 +111,11 @@ function component() {
       f.strOptions = (f.options || []).join('\n');
     });
 
+    // #406: a watched brand's domains are edited one per line.
+    (d['inbox.filter.brands'] || []).forEach((b) => {
+      b.strDomains = (b.domains || []).join('\n');
+    });
+
     if ('app.notify_emails' in d) {
       d['app.notify_emails'] = (d['app.notify_emails'] || []).join(', ');
     }
@@ -357,6 +362,18 @@ function component() {
       const unit = block.action === 'mute' ? 'muted' : 'dropped';
       return block.hits === 1 ? `1 ${unit}` : `${block.hits} ${unit}`;
     },
+    // #406: the brands the impersonation rule watches.
+    addFilterBrand() {
+      markEdited();
+      this.form['inbox.filter.brands'].push({ name: '', domains: [], strDomains: '' });
+    },
+
+    async removeFilterBrand(n) {
+      if (!(await u.confirm())) return;
+      markEdited();
+      this.form['inbox.filter.brands'].splice(n, 1);
+    },
+
     blockScopeLabel(block) {
       if (block.scope_kind === 'project') return `project ${block.scope_id}`;
       if (block.scope_kind === 'mailbox') return 'this mailbox';
@@ -761,6 +778,12 @@ function component() {
       });
       ['privacy.domain_blocklist', 'privacy.domain_allowlist'].filter((key) => key in form).forEach((key) => {
         form[key] = form[key].map((v) => v.toLowerCase());
+      });
+
+      // #406: brand domains back to an array.
+      (form['inbox.filter.brands'] || []).forEach((b) => {
+        b.domains = lines(b.strDomains || '');
+        delete b.strDomains;
       });
 
       // B147 (D160): options back to an array; an empty bound is no bound; a bound or option a type

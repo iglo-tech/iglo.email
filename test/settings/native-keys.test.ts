@@ -100,6 +100,8 @@ function changed(list: number): Record<string, Record<string, unknown>> {
       "inbox.s3_secret_key": "synthetic-inbox-secret",
       // #401: a rule mode other than the omitted-key bind (an empty map), kept by a full PUT.
       "inbox.filter.rules": { "ses-verdict": "enforce" },
+      // #406: a watched-brand list other than the seeded one, kept by a full PUT.
+      "inbox.filter.brands": [{ name: "Example Bank", domains: ["example-bank.example.test"] }],
       "ses.api_region": "eu-west-1",
       "ses.api_access_key_id": "AKIASYNTHETIC0000000",
       "ses.api_secret_access_key": "synthetic-ses-secret",
@@ -188,10 +190,30 @@ test("inbox AWS settings mask the secret on a round trip and refuse invalid chan
     "inbox.s3_prefix": "../",
     "inbox.s3_keep_days": -1,
     "inbox.filter.rules": { "ses-verdict": "loud" },
+    "inbox.filter.brands": [{ name: "", domains: ["example.test"] }],
   })) {
     const answer = await api(f, cookie, path, "PUT", { ...saved, [key]: value });
     expect(answer.status, key).toBe(400);
     expect(await answer.text()).not.toContain("synthetic-inbox-secret");
+  }
+  expect(await read(path)).toEqual(saved);
+  // #406: each refused brand shape leaves the saved list untouched, atomically.
+  for (const brands of [
+    [{ name: "Example", domains: ["not a domain"] }],
+    [{ name: "Example", domains: [] }],
+    [
+      { name: "Example", domains: ["example.test"] },
+      { name: "example", domains: ["other.test"] },
+    ],
+    [{ domains: ["example.test"] }],
+    "Example",
+  ]) {
+    const answer = await api(f, cookie, path, "PUT", {
+      ...saved,
+      "inbox.filter.brands": brands,
+    });
+    expect(answer.status, JSON.stringify(brands)).toBe(400);
+    await answer.text();
   }
   expect(await read(path)).toEqual(saved);
 });

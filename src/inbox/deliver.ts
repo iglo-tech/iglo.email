@@ -8,6 +8,7 @@ import { parseImportedMessage, parseIncoming, parseInChild } from "@/inbox/parse
 import { hasReceipt, replayReceipt, saveReports } from "@/deliverability/reports";
 import { evaluateFilter, filterRules, verdictSpam } from "@/inbox/filter";
 import type { FilterDecision, FilterMode, FilterRule } from "@/inbox/filter";
+import type { FilterBrand } from "@/inbox/brands";
 
 export interface Verdicts {
   spam?: string;
@@ -46,6 +47,8 @@ export interface DeliveryMeta {
 export interface FilterSource {
   readonly rules?: ReadonlyArray<FilterRule>;
   readonly modes?: () => Readonly<Record<string, FilterMode>>;
+  /** The brands the impersonation rule watches (#406), read at delivery time like the modes. */
+  readonly brands?: () => ReadonlyArray<FilterBrand> | undefined;
 }
 export interface Delivery {
   message: string;
@@ -149,6 +152,7 @@ export function createDelivery(
           live: meta.verdicts !== undefined,
           senderTier: store.senderTier(meta.mailbox, mail.from.address),
           replyInThread: store.replyInThread(meta.mailbox, [mail.inReplyTo, ...mail.references]),
+          brands: filter?.brands?.(),
         },
         store.clock.now().toISOString(),
       );

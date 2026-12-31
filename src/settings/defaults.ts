@@ -1,6 +1,7 @@
 // Defaults adapted from listmonk schema.sql at 6fcd95f.
 import type { PreferenceField } from "@/public/preference-fields";
 import { sourceDefaults } from "@/sources/settings";
+import { defaultFilterBrands } from "@/inbox/brands";
 
 export const defaults = {
   "app.site_name": "Mailing list",
@@ -54,6 +55,12 @@ export const defaults = {
   // Native (#401): the antispam filter engine's per-rule modes (`off`, `shadow`, `enforce`), keyed by
   // rule id (src/inbox/filter.ts). Empty is every rule in shadow; a rule it does not name is shadow too.
   "inbox.filter.rules": {} as Record<string, string>,
+  // Native (#406): the brands the impersonation rule watches, each with the domains it legitimately
+  // sends from (src/inbox/brands.ts). A copy the settings store can hand out, never the seed itself.
+  "inbox.filter.brands": defaultFilterBrands.map((brand) => ({
+    name: brand.name,
+    domains: [...brand.domains],
+  })),
   "ses.api_region": "",
   "ses.api_access_key_id": "",
   "ses.api_secret_access_key": "",
