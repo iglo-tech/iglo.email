@@ -142,6 +142,18 @@ export interface ParsedMail {
    * `plain(subject)`.
    */
   rawSubject?: string;
+  /**
+   * The top-level bulk headers (#409), captured for the filter alone and never stored or shown:
+   * the first non-empty `List-Unsubscribe` value cut like a message id (998), the first
+   * `Precedence` value lowercased and cut like a content type (256), and the first `X-Mailer`
+   * value cut like a display name (512), each `plain()`-stripped. PostalMime has already
+   * bounded the headers it hands over (256 KiB), so a huge header is only cut here — it widens
+   * neither the child's memory nor its output. `X-Mailer` is identity only: it never fires a
+   * rule by itself.
+   */
+  listUnsubscribe?: string;
+  precedence?: string;
+  xMailer?: string;
   date: string;
   id: string;
   inReplyTo: string;
@@ -186,13 +198,33 @@ function ids(header = "") {
   }
   return values;
 }
+/** The first non-empty top-level `key` header PostalMime handed over, `plain()`-stripped and cut. */
+function capturedHeader(
+  headers: ReadonlyArray<{ readonly key: string; readonly value: string }>,
+  key: string,
+  limit: number,
+): string {
+  for (const header of headers) {
+    if (header.key !== key) {
+      continue;
+    }
+    const value = plain(header.value).slice(0, limit);
+    if (value) {
+      return value;
+    }
+  }
+  return "";
+}
+
 export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
   const prefix = new TextDecoder().decode(raw.subarray(0, 32 * 1024));
   const fields = (prefix.split(/\r?\n\r?\n/, 1)[0] ?? "")
     .replaceAll(/\r?\n[ \t]+/g, " ")
     .split(/\r?\n/)
     .filter((line) =>
-      /^(from|subject|date|message-id|to|cc|reply-to|in-reply-to|references):/i.test(line),
+      /^(from|subject|date|message-id|to|cc|reply-to|in-reply-to|references|list-unsubscribe|precedence|x-mailer):/i.test(
+        line,
+      ),
     )
     .map((line) => line.slice(0, 4096));
   const mail = await parse(new TextEncoder().encode(fields.join("\r\n") + "\r\n\r\n"), true);
@@ -367,6 +399,9 @@ async function parse(
       replyTo: addresses(mail.replyTo),
       subject: plain(mail.subject ?? "").slice(0, 2000),
       rawSubject: boundedRawSubject(mail.subject ?? ""),
+      listUnsubscribe: capturedHeader(mail.headers, "list-unsubscribe", 998),
+      precedence: capturedHeader(mail.headers, "precedence", 256).toLowerCase(),
+      xMailer: capturedHeader(mail.headers, "x-mailer", 512),
       date: mail.date ?? "",
       id,
       inReplyTo: messageId(ids(mail.inReplyTo)[0]),
@@ -415,6 +450,9 @@ async function parse(
       bcc: [],
       replyTo: [],
       subject: "",
+      listUnsubscribe: "",
+      precedence: "",
+      xMailer: "",
       date: "",
       id: "",
       inReplyTo: "",

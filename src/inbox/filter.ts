@@ -154,7 +154,8 @@ export const unknownUnverifiedRule: FilterRule = {
 
 /**
  * Whether the auth-failure rules (#410), the brand rule (#406), the homoglyph rule (#411), the
- * dangerous-attachment rule (#407) and the volume rules (#412) judge this copy at all: the sender
+ * dangerous-attachment rule (#407), the volume rules (#412) and the bulk rule (#409) judge this
+ * copy at all: the sender
  * is outside the `trusted` tier in this mailbox (`seen` is judged
  * like `unknown`), the message is no reply by references in an existing non-spam thread, and the
  * SES verdicts do not already file it in spam (`verdictSpam`). Trust earned in one mailbox never
@@ -319,6 +320,37 @@ export const volumeDomainRule: FilterRule = {
   },
 };
 
+/** The `Precedence` values that signal bulk mail (#409), compared lowercased. */
+const bulkPrecedence: ReadonlySet<string> = new Set(["bulk", "junk", "list"]);
+
+/**
+ * Bulk mail (#409): a `List-Unsubscribe` header in any form, or a `Precedence` of `bulk`,
+ * `junk` or `list` (case-insensitive), from a sender outside the `trusted` tier in this mailbox
+ * (`seen` is judged like `unknown`), no reply by references, and no hit when the SES verdicts
+ * already file the message in spam (`judgedMessage`). It asks for `archive-no-push` — filed in
+ * the archive, searchable, never spam — not for spam, so newsletters can be reviewed without
+ * push. `X-Mailer` alone never fires it: the parser captures that header for identity only, and
+ * a familiar bulk `X-Mailer` without a bulk signal passes like any 1:1 mail. The rule is last
+ * in registry order, so an enforced spam rule still decides ahead of it. A trusted sender's
+ * bulk mail passes normally: marking the sender trusted in the mailbox is the allowlist.
+ */
+export const bulkArchiveRule: FilterRule = {
+  id: "bulk-archive",
+  action: "archive-no-push",
+  match(context) {
+    if (!judgedMessage(context)) {
+      return null;
+    }
+    if (context.mail.listUnsubscribe) {
+      return "bulk mail (List-Unsubscribe) from a sender not trusted in this mailbox";
+    }
+    const precedence = context.mail.precedence?.toLowerCase();
+    return precedence && bulkPrecedence.has(precedence)
+      ? `bulk mail (Precedence: ${precedence}) from a sender not trusted in this mailbox`
+      : null;
+  },
+};
+
 /** The rules production runs, in firing order. Each starts in shadow until an operator enforces it. */
 export const filterRules: ReadonlyArray<FilterRule> = [
   unknownUnverifiedRule,
@@ -329,6 +361,7 @@ export const filterRules: ReadonlyArray<FilterRule> = [
   dangerousAttachmentRule,
   volumeAddressRule,
   volumeDomainRule,
+  bulkArchiveRule,
 ];
 
 const filterModes: ReadonlySet<string> = new Set(["off", "shadow", "enforce"]);

@@ -83,7 +83,7 @@ web/inbox/                    the React app, its service worker and manifest
 
 One parser slot in the instance budgets serves intake and imports across all projects. The slot covers reading the source through committing and releasing the parsed bytes. Waiting live deliveries go before queued imports, in arrival order within each group. Importers pass `imported: true` and await each delivery before fetching another message.
 
-Postal-mime can allocate gigabytes when escaping a mixed message before returning the body. A worker thread shares the server's memory. Delivery therefore starts the same executable as a parser child. The parent samples the child's memory every 5 ms, resident and swapped out together, kills it above 512 MiB and sets a 15 s deadline on the injected clock. Sampling sets no fixed bound: what a child takes between two looks comes on top, more so when the server itself is kept waiting for a CPU. The child asks the kernel to end it with the server (`PR_SET_PDEATHSIG`), before it reads its input. Only a server killed in the short moment while a child starts can leave one behind, without either limit. If the child fails, exits without a result or exceeds a limit, the server re-reads only selected headers from the first 32 KiB, at most 4,096 characters per field. It stores the source and marks the message "Unable to parse message". The parser accepts up to 40 MiB, 256 KiB of headers across parts, 512 parts and 32 nesting levels. Attached messages stay attachments. Each address list keeps up to 250 entries. The searchable text and HTML projections keep up to 1 and 2 Mi UTF-16 code units respectively. A parse failure or truncated body is marked in the message detail. The raw source is retained in full. See [measurements](../perf/B192-inbox.md).
+Postal-mime can allocate gigabytes when escaping a mixed message before returning the body. A worker thread shares the server's memory. Delivery therefore starts the same executable as a parser child. The parent samples the child's memory every 5 ms, resident and swapped out together, kills it above 512 MiB and sets a 15 s deadline on the injected clock. Sampling sets no fixed bound: what a child takes between two looks comes on top, more so when the server itself is kept waiting for a CPU. The child asks the kernel to end it with the server (`PR_SET_PDEATHSIG`), before it reads its input. Only a server killed in the short moment while a child starts can leave one behind, without either limit. If the child fails, exits without a result or exceeds a limit, the server re-reads only selected headers from the first 32 KiB, at most 4,096 characters per field. It stores the source and marks the message "Unable to parse message". The parser accepts up to 40 MiB, 256 KiB of headers across parts, 512 parts and 32 nesting levels. Attached messages stay attachments. Each address list keeps up to 250 entries. The searchable text and HTML projections keep up to 1 and 2 Mi UTF-16 code units respectively. The top-level `List-Unsubscribe` (998 characters, like a message id), `Precedence` (256, lowercased) and `X-Mailer` (512) values are captured for the filter alone (#409), cut the same way the other fields are: a huge header is truncated after PostalMime's existing 256 KiB header bound and widens neither the child's 512 MiB memory limit nor its output, and the three values are never stored or shown. A parse failure or truncated body is marked in the message detail. The raw source is retained in full. See [measurements](../perf/B192-inbox.md).
 
 ## 3. Data model
 
@@ -240,8 +240,10 @@ existing threads (#405) and shadow reports read back.
 The registered rules, in firing order, are `unknown-unverified` (#408, below), the two
 auth-failure rules `dmarc-fail-unknown` and `spf-dkim-both-fail` (#410, below),
 `brand-impersonation` (#406, below), `homoglyph-subject` (#411, below),
-`dangerous-attachment` (#407, below), and the two volume rules `volume-address` and
-`volume-domain` (#412, below), each starting in shadow like every rule that lands; a list
+`dangerous-attachment` (#407, below), the two volume rules `volume-address` and
+`volume-domain` (#412, below), and `bulk-archive` (#409, below) last — its
+`archive-no-push` asks only after every spam rule above it, so an enforced spam hit still
+decides ahead of it — each starting in shadow like every rule that lands; a list
 of shadow captures in Settings arrives with a later change.
 
 #### Unknown and unverified senders (#408)
@@ -486,9 +488,10 @@ mail), from a sender outside the `trusted` tier in this mailbox (`seen` is judge
 and no count — when the SES verdicts already file the message in spam. Guard-exempt mail spends
 neither window's budget: a trusted transactional sender (Chatwoot and the like, marked per
 mailbox) can write all day without ever firing either rule or burning the domain window for
-everybody else at that domain. There is no bulk or `List-Unsubscribe` exemption (#409 is
-separate work): a bulk sender is judged and counted like any other, and marking it trusted in
-the mailbox is the allowlist path. Windows are per mailbox throughout — volume filled in one
+everybody else at that domain. There is no bulk or `List-Unsubscribe` exemption here: a bulk
+sender is judged and counted like any other, and marking it trusted in the mailbox is the
+allowlist path. (#409's bulk rule below sits after these rules in firing order, so it changes
+nothing about counting.) Windows are per mailbox throughout — volume filled in one
 mailbox never fires in another, for the same address or domain. A window whose 24 hours have
 run out restarts at the next judged message; rows are rewritten then, deleted with their
 mailbox, and not carried across the offline generation transfer (windows restart at cutover).
@@ -510,6 +513,48 @@ transaction (`volumePruneBatch` in `src/inbox/volume.ts`), so a rotating-address
 grow the table without bound between the deliveries the mailbox actually receives. A window
 the delivery just opened or refreshed starts at the delivery's own time and is never pruned by
 it.
+
+#### Bulk mail (#409)
+
+`bulk-archive` (action `archive-no-push`) is the ninth and last registered rule. It asks for
+the archive without push — filed in Archive, searchable and browsable there, never spam and
+not purged with spam — when the parsed mail carries a bulk signal:
+
+- **A `List-Unsubscribe` header in any form** — an https or mailto target, several targets, a
+  folded value, in any letter case of the name. The parser captures the first non-empty
+  top-level value, cut at 998 characters like a message id (section 2). A
+  `List-Unsubscribe-Post` header alone is a different header and is not a signal.
+- **A `Precedence` of `bulk`, `junk` or `list`**, case-insensitively (the parser lowercases
+  the captured, 256-character-cut value). `Precedence: normal`, or no `Precedence` and no
+  `List-Unsubscribe`, is no signal.
+
+`X-Mailer` never fires the rule by itself. The parser captures its first value (512
+characters) for identity only in this change — it is not stored, not shown and read by no
+rule — so a familiar bulk mailer named in `X-Mailer` (Mailchimp and the like) still passes
+like ordinary 1:1 mail until a real bulk signal appears.
+
+The guards are the other content rules' (`judgedMessage`): the sender must be outside the
+`trusted` tier in this mailbox (`seen` is judged like `unknown`), the message must be no reply
+by `In-Reply-To`/`References` in an existing non-spam thread (the subject fallback never
+counts), and the rule abstains with no hit exactly as those rules do when the SES verdicts
+already file the message in spam (`spam()` over the verdicts). Imports, repairs and outbound
+copies are never judged (the delivery hook above). In shadow (the default, since the setting
+does not name the rule) a hit is recorded and nothing moves. In enforce the copy files in the
+archive with the engine's usual `archive-no-push` semantics (#401): the normal dedupe identity
+(never the isolated `verdict:` one), ordinary threading, no push — joining an existing
+thread still takes the most visible folder, as for any new mail (section 3.1). Sitting last in registry
+order, it asks only after every spam rule above it, so an enforced spam hit on the same
+message still decides ahead of it; the volume rules above likewise still count bulk mail
+before it (see #412 above).
+
+The trusted exception is deliberate: bulk or transactional mail from a sender marked trusted
+in this mailbox passes normally — inbox and push — in every mode, and that mark is the
+allowlist for a recurring newsletter or transactional source. The limitation is the converse:
+in enforce, an *unknown* transactional sender that adds `List-Unsubscribe` (a receipt or
+alert from an address not yet trusted in the mailbox) files in the archive until it is marked
+trusted there. A week of shadow hits is how those senders are found before enforcing. No
+schema change: the three captured header values stay inside the parser's result, and hits use
+the existing `inbox_filter_hits`.
 
 #### Sender blocks (#399) and mutes (#402)
 
@@ -670,8 +715,8 @@ store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
 Delivery reads the tier through the store's `senderTier` for the mailbox the copy lands in: its
 consumers are the `unknown-unverified` rule (#408, above), the two auth-failure rules (#410,
 above), the brand-impersonation rule (#406, above), the homoglyph-subject rule (#411, above),
-the dangerous-attachment rule (#407, above) and the volume rules (#412, above), all starting in
-shadow, so this change alone still moved no mail.
+the dangerous-attachment rule (#407, above), the volume rules (#412, above) and the bulk rule
+(#409, above), all starting in shadow, so this change alone still moved no mail.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound

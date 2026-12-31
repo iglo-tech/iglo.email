@@ -2007,6 +2007,31 @@ limit of 20 is wrong for a mailbox whose legitimate senders share one big provid
 the trusted mark in that mailbox is the fix for a recurring sender, not a raised limit for
 everyone.
 
+A ninth rule recognises bulk mail instead of judging content, switched the same way and
+likewise in `shadow` when the setting does not name it:
+
+- `bulk-archive` asks for `archive-no-push` — the Archive folder with no push, searchable
+  mail that is **not** Spam and is not purged with it — when the message carries a
+  `List-Unsubscribe` header in any form (https, mailto, several targets), or a `Precedence`
+  of `bulk`, `junk` or `list` in any letter case. The sender must not be trusted in that
+  mailbox, the message must be no reply in an existing conversation by its references, and
+  mail the SES verdicts already file in Spam records no hit from this rule. Imports, repairs
+  and your own sent copies are never judged. `X-Mailer` alone never fires it: a familiar bulk
+  mailer (Mailchimp and the like) named only in `X-Mailer` passes like ordinary 1:1 mail; the
+  header is captured inside the parser for identity only and is not shown anywhere.
+
+In shadow nothing moves and no push is held; the trace is the message's `filter_hits`, as
+with the other rules. The false hits to expect are newsletters you do want in the inbox and
+transactional senders — receipts, alerts, notifications — from addresses that add
+`List-Unsubscribe` and are not marked trusted in that mailbox yet. **Always allow this
+sender** in the mailbox is the fix for a recurring one: trusted bulk mail passes normally,
+inbox and push, in every mode. The limitation to know before enforcing: until a sender is
+marked trusted there, an unknown transactional sender whose mail carries `List-Unsubscribe`
+files in the Archive in enforce, push held — so run the rule in shadow first and mark the
+senders you actually want in the inbox, exactly as with the volume rules above. The volume
+rules still count bulk mail ahead of this one: `bulk-archive` sits last in firing order, so
+an enforced spam rule catching the same message still decides first.
+
 **Shadow runbook — read this before enforcing either rule.** Enforcing on day one is how
 legitimate mail ends up in Spam: forwarding and mailing lists break SPF and DKIM on good mail,
 and plenty of legitimate senders still publish DMARC `none` or none at all. So:
