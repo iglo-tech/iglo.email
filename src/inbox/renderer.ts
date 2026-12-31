@@ -37,7 +37,8 @@ const MAX_OUTPUT = 32 * 1024 * 1024;
 type Job =
   | { kind: "document"; input: DocumentInput }
   | { kind: "fragment"; html: string; written: boolean }
-  | { kind: "text"; html: string };
+  /** `received`: markup nobody has cleaned yet, as it came in a message. */
+  | { kind: "text"; html: string; received: boolean };
 
 function output(job: Job) {
   switch (job.kind) {
@@ -48,7 +49,8 @@ function output(job: Job) {
       return sanitizeFragment(job.html, job.written);
     }
     case "text": {
-      return plainText(rowsForText(job.html), createMessageBudget());
+      const html = job.received ? sanitizeFragment(job.html, false) : job.html;
+      return plainText(rowsForText(html), createMessageBudget());
     }
   }
 }
@@ -202,11 +204,16 @@ export function createRenderer(options: {
     },
     /** The plain-text part of a cleaned draft, loaded at its turn. */
     async plain(load: () => string) {
-      const text = await words(() => ({ kind: "text", html: load() }));
+      const text = await words(() => ({ kind: "text", html: load(), received: false }));
       if (text === "busy") {
         throw busy();
       }
       return text || textOfClean(load());
+    },
+    /** The words of received markup with its lines and links; null when that cannot be made. */
+    async readable(load: () => string) {
+      const text = await words(() => ({ kind: "text", html: load(), received: true }));
+      return text === "busy" ? null : text;
     },
   };
 }

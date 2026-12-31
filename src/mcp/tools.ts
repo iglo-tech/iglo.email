@@ -11,7 +11,7 @@ import { operations } from "@/openapi/operations";
 import type { Operation } from "@/openapi/operations";
 
 /** The largest non-JSON answer a tool returns (CSV, HTML); a larger one is refused with the REST endpoint to use (D98). */
-const MCP_MAX_ANSWER_BYTES = 1024 * 1024;
+export const MCP_MAX_ANSWER_BYTES = 1024 * 1024;
 
 export interface ToolDefinition {
   name: string;

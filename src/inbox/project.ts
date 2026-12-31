@@ -3,6 +3,8 @@ import { scopedMailboxRoutes } from "@/inbox/scoped-mailboxes";
 import { scopedDraftRoutes } from "@/inbox/scoped-drafts";
 import { createLoop } from "@/loops/loop";
 import { PURGE_INTERVAL_MS } from "@/loops/purge";
+import { mountInboxAgent } from "@/inbox/agent";
+import { AgentTokens } from "@/inbox/agent-tokens";
 import { scopedWriteRoutes } from "@/inbox/scoped-write-api";
 import { ScopedInboxWrites } from "@/inbox/scoped-writes";
 import type { Router } from "@/server/router";
@@ -174,7 +176,7 @@ export type InboxRouting = Omit<RoutedInbox, "slug" | "name" | "unread"> &
 interface InstanceOptions {
   app: App;
   settings: InstanceSettingsReader;
-  auth: Pick<InstanceAuth, "authorize">;
+  auth: Pick<InstanceAuth, "authorize" | "checkOrigin">;
   budgets: Pick<
     InstanceBudgets,
     "inboxParser" | "inboxDownloads" | "inboxRender" | "inboxTexts" | "attachments"
@@ -386,6 +388,16 @@ export async function createInstanceInbox(options: InstanceOptions) {
       router: Router,
       counted: (slug: string, work: () => Promise<Response>) => Promise<Response>,
     ) {
+      mountInboxAgent(router, {
+        auth,
+        tokens: new AgentTokens(db, clock),
+        routes,
+        store,
+        renderer,
+        grant: (check) => grant(owner, check),
+        active,
+        limits: { texts: budgets.inboxTexts, idle: options.idle },
+      });
       for (const route of ownerRoutes) {
         router.route(route.method, "/api/instance/inbox" + route.path, (context) =>
           answer(context, route),
