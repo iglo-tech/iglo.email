@@ -139,12 +139,21 @@ export function createDelivery(
       return { message: "dmarc:" + digest, thread: "", duplicate: !saved, push: null };
     }
     // The antispam engine runs on live inbound mail only: imports and repairs keep the folder they
-    // were given, and a message that failed to parse has too little to judge (#401).
+    // were given, and a message that failed to parse has too little to judge (#401). A copy is on
+    // the live path when intake supplied its SES verdicts; imports carry none and are never judged
+    // here. The tier (#400) and the references lookup are read per mailbox for this copy (#408).
     if (!meta.imported && !meta.repair && meta.direction !== "outbound" && !mail.failed) {
       const decision = evaluateFilter(
         filter?.rules ?? filterRules,
         filter?.modes ?? (() => ({})),
-        { mail, verdicts: meta.verdicts ?? {} },
+        {
+          mail,
+          verdicts: meta.verdicts ?? {},
+          mailbox: meta.mailbox,
+          live: meta.verdicts !== undefined,
+          senderTier: store.senderTier(meta.mailbox, mail.from.address),
+          replyInThread: store.replyInThread(meta.mailbox, [mail.inReplyTo, ...mail.references]),
+        },
         store.clock.now().toISOString(),
       );
       if (decision.hits.length) {

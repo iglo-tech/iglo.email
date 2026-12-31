@@ -1,13 +1,14 @@
 // The inbound antispam rule engine (#401, docs/design/16-inbox.md section 4.4). Pure: rules match
-// against the parsed message and the SES verdicts, the caller stores the decision. Each rule is
-// switched off, shadow or enforce by the instance setting `inbox.filter.rules`; a rule the setting
-// does not name runs in shadow, so a new rule never moves mail before anyone has seen its hits. A
-// shadow hit is recorded on the message and changes neither its folder nor its push; the first
-// enforced hit in registry order decides. The registry is empty today: content rules land one by
-// one in later changes, each starting in shadow.
+// against the parsed message, the SES verdicts and the delivery facts the caller looked up (the
+// sender's trust tier in the mailbox, whether the references name an existing thread), and the
+// caller stores the decision. Each rule is switched off, shadow or enforce by the instance setting
+// `inbox.filter.rules`; a rule the setting does not name runs in shadow, so a new rule never moves
+// mail before anyone has seen its hits. A shadow hit is recorded on the message and changes
+// neither its folder nor its push; the first enforced hit in registry order decides. Content
+// rules land one by one, each starting in shadow.
 import { plain } from "@/inbox/mime";
 import type { ParsedMail } from "@/inbox/mime";
-import type { FilterHit } from "@/inbox/types";
+import type { FilterHit, SenderTier } from "@/inbox/types";
 
 export type FilterMode = "off" | "shadow" | "enforce";
 export type FilterAction = "pass" | "spam" | "archive-no-push";
@@ -23,10 +24,28 @@ export interface FilterVerdicts {
   readonly policy?: string;
 }
 
-/** What a rule may look at: the parsed message and its verdicts, nothing stored. */
+/**
+ * What a rule may look at: the parsed message and its verdicts, plus the facts delivery looked up
+ * for this copy — which mailbox it landed in, the sender's trust tier there (#400), and whether
+ * its references already name a thread. Rules stay pure; the lookups are the caller's.
+ */
 export interface FilterContext {
   readonly mail: ParsedMail;
   readonly verdicts: FilterVerdicts;
+  /** The uuid of the mailbox this copy is delivered to, when the caller routed it. */
+  readonly mailbox?: string;
+  /** The parsed sender's tier in `mailbox` (#400): `trusted`, `seen` or `unknown` there. */
+  readonly senderTier?: SenderTier;
+  /**
+   * Whether the message's `In-Reply-To`/`References` name an existing non-spam thread in the
+   * mailbox. The subject fallback never sets this: only references prove a reply (#408).
+   */
+  readonly replyInThread?: boolean;
+  /**
+   * Whether the copy arrived on the live SES path with verdicts supplied. Imports carry no
+   * verdicts and never reach a rule, so an `unchecked` sender check only counts live (#408).
+   */
+  readonly live?: boolean;
 }
 
 /** One separately switched rule. `match` answers the reason it fires, or null when it does not. */
@@ -50,8 +69,42 @@ export interface FilterDecision {
 
 export const passDecision: FilterDecision = { action: "pass", rule: null, reason: "", hits: [] };
 
-/** The rules production runs, in firing order. Empty until the first content rule lands (#406+). */
-export const filterRules: ReadonlyArray<FilterRule> = [];
+/** The sender check the verdicts give, as the message shows it: any PASS verifies, else any present check leaves the sender unverified, else unchecked. */
+function senderCheck(verdicts: FilterVerdicts): "verified" | "unverified" | "unchecked" {
+  const checks = [verdicts.spf, verdicts.dkim, verdicts.dmarc];
+  return checks.includes("PASS") ? "verified" : checks.some(Boolean) ? "unverified" : "unchecked";
+}
+
+/**
+ * Unknown or merely seen senders the verdicts do not verify go to spam (#408): the sender check
+ * is `unverified`, or `unchecked` on the live path where SES supplied verdicts but no auth check
+ * result, the sender is outside the `trusted` tier in this mailbox (#400 — `seen` is not enough),
+ * and the message is no reply in an existing thread by its references. A subject-fallback match
+ * does not count as a reply. SES verdict spam keeps the first word in the store whatever this
+ * rule says; a hit on such a message is recorded as metadata only.
+ */
+export const unknownUnverifiedRule: FilterRule = {
+  id: "unknown-unverified",
+  action: "spam",
+  match({ verdicts, senderTier, replyInThread, live }) {
+    if (senderTier !== "unknown" && senderTier !== "seen") {
+      return null;
+    }
+    if (replyInThread) {
+      return null;
+    }
+    const check = senderCheck(verdicts);
+    if (check === "verified" || (check === "unchecked" && !live)) {
+      return null;
+    }
+    return check === "unverified"
+      ? "unverified sender is not trusted in this mailbox"
+      : "unchecked sender is not trusted in this mailbox";
+  },
+};
+
+/** The rules production runs, in firing order. Each starts in shadow until an operator enforces it. */
+export const filterRules: ReadonlyArray<FilterRule> = [unknownUnverifiedRule];
 
 const filterModes: ReadonlySet<string> = new Set(["off", "shadow", "enforce"]);
 

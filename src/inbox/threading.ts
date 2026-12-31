@@ -124,6 +124,23 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
         link.correspondent,
       );
   }
+  /**
+   * Whether these references name an existing thread of the mailbox that is neither spam nor
+   * spam-trashed (#408): the refs lookup `link` makes, minus the subject fallback, so only a
+   * reply proven by `In-Reply-To`/`References` counts.
+   */
+  replyInThread(mailbox: bigint, ids: ReadonlyArray<string>) {
+    const refs = [...new Set(ids.flatMap((id) => (id ? [ref(id)] : [])))];
+    if (!refs.length) {
+      return false;
+    }
+    return !!this.db
+      .query<{ found: bigint }, [bigint, string]>(
+        `SELECT 1 found FROM inbox_threads WHERE folder!='spam' AND spam_trash=0 AND id IN
+(SELECT thread_id FROM inbox_refs WHERE mailbox_id=? AND ref IN (SELECT value FROM json_each(?))) LIMIT 1`,
+      )
+      .get(mailbox, JSON.stringify(refs));
+  }
   link(link: Link, existing?: ThreadRow) {
     if (link.folder === "spam") {
       return this.create(link);

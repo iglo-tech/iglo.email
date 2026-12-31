@@ -555,6 +555,14 @@ last_at=max(last_at,excluded.last_at)`)
   senderTier(mailbox: string, address: string): SenderTier {
     return senderTier(this.db, mailbox, address);
   }
+  /**
+   * Whether these references name an existing non-spam thread in the mailbox (#408): references
+   * only, never the subject fallback. The antispam rules read it at delivery time.
+   */
+  replyInThread(mailbox: string, ids: ReadonlyArray<string>): boolean {
+    const box = this.one<{ id: bigint }>("SELECT id FROM inbox_mailboxes WHERE uuid=?", mailbox);
+    return !!box && this.threading.replyInThread(box.id, ids);
+  }
   senderTrust(mailbox: string, address: string): SenderTrust {
     return senderTrust(this.db, mailbox, address);
   }

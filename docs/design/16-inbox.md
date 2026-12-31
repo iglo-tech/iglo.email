@@ -236,9 +236,38 @@ recorded in registry order, shadow and enforce alike, so the
 stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input a retro-sweep of
 existing threads (#405) and shadow reports read back.
 
-The registry is empty today: this change is the engine, the setting, the stored hits and the
-delivery hook, with no rule that moves mail. Content rules land one by one in later changes,
-each starting in shadow; a list of shadow captures in Settings arrives with the first of them.
+The first registered rule is `unknown-unverified` (#408, below), starting in shadow like every
+rule that lands; a list of shadow captures in Settings arrives with a later change.
+
+#### Unknown and unverified senders (#408)
+
+`unknown-unverified` (action `spam`) is the first registered rule. It fires only when all three
+hold for the copy being delivered:
+
+1. **The verdicts do not verify the sender**, read from the delivery's verdicts as the message's
+   `sender_check` is: any PASS among SPF, DKIM and DMARC verifies and passes; no PASS with at
+   least one of the three present is `unverified`; none present is `unchecked`, which counts only
+   on the live SES path — a delivery intake handed over with its verdicts supplied. Imports carry
+   no verdicts and are never judged (the delivery hook above), so an imported `unchecked` can
+   never fire it.
+2. **The sender is outside the `trusted` tier in this mailbox** (#400): `unknown` and `seen`
+   alike are judged — having written before is not enough. Delivery wires the lookup into the
+   filter context (`mailbox`, plus `senderTier` read through the store for the parsed sender), so
+   trust earned in one mailbox never passes mail in another.
+3. **The message is no reply in an existing thread.** Only its references prove that:
+   `In-Reply-To` or `References` naming a thread already registered in `inbox_refs` for this
+   mailbox whose folder is not `spam` and whose `spam_trash` is 0. The guarded subject fallback
+   (section 5) never counts — a `Re:` lookalike with no matching reference is judged like any
+   other new mail.
+
+In shadow (the default on a fresh instance, since the setting does not name the rule) a hit is
+recorded and nothing moves. In enforce the copy files in spam with the engine's usual semantics:
+its own isolated thread, the separate `verdict:` dedupe identity, no push. Imports (IMAP/EML),
+repairs and outbound copies are never judged. An SES verdict-spam message (`spam()` over the
+verdicts: spam or virus FAIL, DMARC quarantine/reject) keeps the first word in the store whatever
+the rule decides — the hit is recorded as metadata and the verdict's spam stands; a sender mute
+(#402) still files archive ahead of both, except virus FAIL. No schema change: hits use the
+existing `inbox_filter_hits`.
 
 #### Sender blocks (#399) and mutes (#402)
 
@@ -396,7 +425,9 @@ reads its current state; its note when the mark comes off but history keeps the 
 says so. Nothing here moves mail: the tiers are the lookup later content rules read, through
 `senderTier`/`senderTrust` in `src/inbox/search.ts`, `InboxStore.senderTier` on the legacy
 store and `ScopedInboxReads.senderTier` in shared mode (scope-checked as above).
-The filter registry stays empty in this change, so no delivery behaviour moves.
+Delivery reads the tier through the store's `senderTier` for the mailbox the copy lands in: its
+first consumer is the `unknown-unverified` rule (#408, above), which starts in shadow, so this
+change alone still moved no mail.
 
 Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every existing contact
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound

@@ -1,7 +1,7 @@
 // #401: the antispam rule engine in delivery — shadow records a hit without moving mail or
 // holding its push, enforce applies the rule's action, and the per-rule mode is read at delivery
 // time, so switching modes needs no restart. The rules here are stand-ins injected through
-// createDelivery's filter source; production registers none yet (src/inbox/filter.ts).
+// createDelivery's filter source; the production rule is covered in unknown-unverified.test.ts.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

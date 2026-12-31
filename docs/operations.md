@@ -1854,13 +1854,30 @@ enable sending through the legacy Inbox.
 Inbound mail is judged by a small rule engine plus the SES verdicts above. Each rule is switched
 per rule by the instance setting `inbox.filter.rules`, a JSON object from rule id to `off`,
 `shadow` or `enforce`, set with the instance-session request
-`PUT /api/instance/settings/inbox.filter.rules` (for example `{"some-rule": "enforce"}`); an
-a malformed rule id or unknown mode is refused (a well-formed id may be written before its rule
+`PUT /api/instance/settings/inbox.filter.rules` (for example `{"some-rule": "enforce"}`); a
+malformed rule id or unknown mode is refused (a well-formed id may be written before its rule
 lands). A rule the setting does not name runs in `shadow`: a hit is
 recorded on the message (its `filter_hits` in the API) and the mail arrives exactly as it would
 without the engine — same folder, same push. Only `enforce` moves mail. Changing a mode takes
-effect on the next delivered message, with no restart. No content rules are registered yet, so
-the setting currently changes nothing; each rule that lands starts in shadow.
+effect on the next delivered message, with no restart. Each rule that lands starts in shadow.
+
+The first registered rule is `unknown-unverified`. It asks for `spam` when all of these hold for
+one delivered message: SES did not verify the sender (no PASS among SPF, DKIM and DMARC — either
+some of them failed, or none was checked on live mail), the sender is not trusted in that mailbox
+(only **Always allow this sender**, or trust earned from your sent mail and starred conversations,
+counts; having written before does not), and the message is not a reply — by its `In-Reply-To` or
+`References` headers — in an existing conversation. A `Re:` subject on its own is not a reply for
+this rule. Imported mail and your own sent copies are never judged, and mail SES itself verdicts
+spam or virus still lands in Spam whatever the rule says.
+
+Watch it in shadow first: on a fresh instance the rule runs in `shadow`, so nothing moves, and
+every message it would have spammed carries a `filter_hits` entry naming the rule, its mode and
+the reason — read them on the message in the API and check the senders it catches before trusting
+the rule. When the catches look right, enforce it with
+`PUT /api/instance/settings/inbox.filter.rules` and the body `{"unknown-unverified": "enforce"}`;
+the next delivered message already follows the new mode, and `off` stops the rule judging (and
+recording) altogether. Trusted senders and replies in existing conversations keep passing in
+every mode, per mailbox.
 
 #### Blocked senders
 
