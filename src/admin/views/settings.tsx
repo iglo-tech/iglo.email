@@ -1411,8 +1411,9 @@ function Inbox() {
           enforce it) — the same address, or another address at the same domain with the same long
           subject or the same body. Automatic spam verdicts teach nothing. Forgetting a sample stops
           later matches; copies already filed in spam stay there. In the shared Inbox these samples
-          are one instance-wide memory; a project still on the legacy Inbox keeps its own, listed
-          through its inbox API instead of here.
+          are one instance-wide memory, managed from this instance page only — project mounts serve
+          no list or forget there; a project still on the legacy Inbox keeps its own, listed through
+          its inbox API instead of here.
         </p>
         <button type="button" {...{ "x-on:click.prevent": "loadSpamSamples()" }}>
           Refresh reported spam samples

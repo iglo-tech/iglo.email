@@ -338,9 +338,10 @@ json_each(a.value) j WHERE lower(trim(j.value->>'address'))=?)) LIMIT 1`,
     return senderTrust(this.db, mailbox, address).tier;
   }
   /**
-   * The instance-wide spam samples (#403): in shared mode the memory is one table for every
-   * mount — owner and each project see the same list, which is the deliberate sharing of
-   * section 4.4, not a leak across it. No per-project subset exists to filter by.
+   * The instance-wide spam samples (#403): one table in shared mode, but listed only through
+   * the owner mount (src/inbox/owner-spam-samples.ts, #403 review) — a project mount serves
+   * no list route, so this answer is never exposed to one. Delivery matching against the
+   * same table stays instance-wide by design.
    */
   spamSamples() {
     return listSpamSamples(this.db);

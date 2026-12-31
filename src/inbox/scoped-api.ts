@@ -211,9 +211,10 @@ export function scopedReadRoutes({
       const { mailbox, address } = senderTrustQuery(query);
       return ok(reads.senderTrust(mailbox, address));
     }),
-    // The instance-wide spam samples (#403): every mount — owner and each project — reads the
-    // same list, because in shared mode the memory itself is one instance table.
-    get("/spam-samples", ({ reads }) => ok(reads.spamSamples())),
+    // No /spam-samples here (#403 review): in shared mode the samples are managed on the
+    // owner mount only (src/inbox/owner-spam-samples.ts), like sender-blocks — a project
+    // mount must not list or forget the instance-wide memory. Matching at delivery stays
+    // instance-wide by design; managing it does not.
     get(
       "/messages/:uuid/document",
       (call, uuid, check) => {

@@ -1299,6 +1299,16 @@ export const schemas = {
     manual: boolean,
     derived: boolean,
   }),
+  InboxSpamSample: object({
+    id: integer,
+    address: string,
+    domain: string,
+    subject: string,
+    body_hash: string,
+    hits: integer,
+    last_hit_at: { ...nullable(string) },
+    created_at: string,
+  }),
   InboxSenderTrustInput: input(
     {
       mailbox: uuid,
@@ -1764,7 +1774,7 @@ function deliverabilitySchemas() {
 }
 
 export function sharedSchemas() {
-  const { InboxMailboxInput: _input, ...common } = schemas;
+  const { InboxMailboxInput: _input, InboxSpamSample: _spamSample, ...common } = schemas;
   const badge = object({ id: string, slug: string });
   const summary = {
     ...threadSummary,

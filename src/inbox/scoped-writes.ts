@@ -219,10 +219,10 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
   }
 
   /**
-   * Forgets one spam sample (#403) in this scope's instance memory: the samples are
-   * instance-wide in shared mode, so any mount that can see the list can remove from it —
-   * that sharing is the design, documented in section 4.4. Copies already filed in spam stay
-   * filed; only later matching stops. An unknown id is 404.
+   * Forgets one spam sample (#403) from the instance memory. The HTTP caller is the owner
+   * mount only (src/inbox/owner-spam-samples.ts, #403 review): no project mount reaches
+   * this in shared mode, like sender-blocks. Copies already filed in spam stay filed; only
+   * later matching stops. An unknown id is 404.
    */
   deleteSpamSample(id: number): void {
     this.check();

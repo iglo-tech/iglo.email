@@ -2016,7 +2016,9 @@ A ninth rule remembers what you reported as spam, switched the same way and like
   least 12 characters long after normalization, so a waved "Hello" from a neighbour at the
   domain never fires on the subject alone. What it remembers is a fingerprint, not the mail:
   the sender address and domain, the subject with reply prefixes stripped, and a hash of the
-  body text (trimmed, whitespace folded, lowercased, capped). Only a hand-made report teaches
+  body text (trimmed, whitespace folded, lowercased, capped — quoted history inside the text
+  body is part of the hash; an HTML-only message with no text part matches on subject alone).
+  Only a hand-made report teaches
   it — mail SES or another rule files in Spam, and a patch onto mail already in Spam, leave no
   sample — and the sender-wide report/block moves teach from the messages they move, through
   the same patch. The usual guards apply: a sender trusted in that mailbox, a reply in an
@@ -2031,8 +2033,10 @@ A ninth rule remembers what you reported as spam, switched the same way and like
   sample that keeps matching mail you want read is a false template: forget it, or mark the
   sender trusted in the mailbox. In the legacy (per-project) Inbox there is no settings list:
   the same list and forgetting are the inbox API's `GET`/`DELETE …/spam-samples`, on the
-  project's own mounts. In the shared Inbox the samples are one instance-wide memory — every
-  project mount sees and matches the same list, which is deliberate.
+  project's own mounts. In the shared Inbox the samples are one instance-wide memory and
+  matching against it is instance-wide — a report in any project teaches every mailbox — but
+  listing and forgetting there are the instance owner's alone, from this settings page, like
+  blocked senders: project mounts serve neither route there.
 
 A tenth rule recognises bulk mail instead of judging content, switched the same way and
 likewise in `shadow` when the setting does not name it:

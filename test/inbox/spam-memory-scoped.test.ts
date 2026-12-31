@@ -1,7 +1,8 @@
-// #403 in shared mode: the spam samples live once in the instance database, so a manual
-// report scoped to one project teaches every mount — owner and each project list and match
-// against the same instance-wide memory (the deliberate sharing of section 4.4). A verdict
-// refusal records nothing; deleting through one project's mount stops matching for all.
+// #403 in shared mode: the spam samples live once in the instance database, and delivery
+// matching against them is instance-wide by design — a report scoped to one project files
+// spam in another project's mailbox too (section 4.4). But listing and forgetting are the
+// owner's alone (#403 review): no project mount serves either route there, like
+// sender-blocks. A verdict refusal records nothing.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,15 +11,21 @@ import { openDatabase } from "@/db/connection";
 import { instanceMigrations, runMigrations } from "@/db/migrations";
 import { createDelivery } from "@/inbox/deliver";
 import type { FilterMode } from "@/inbox/filter";
+import { ownerSpamSampleRoutes } from "@/inbox/owner-spam-samples";
+import { createRenderer, createRenderSlots } from "@/inbox/renderer";
+import { scopedReadRoutes } from "@/inbox/scoped-api";
 import { ScopedInboxReads } from "@/inbox/scoped-reads";
 import { ScopedInboxWrites } from "@/inbox/scoped-writes";
 import { scopedWriteRoutes } from "@/inbox/scoped-write-api";
+import type { SpamSample } from "@/inbox/types";
 import { InboxStore } from "@/inbox/store";
 import { must } from "@/invariant";
 import { domainRevision, domainSnapshot, updateDomains } from "@/projects/domains";
 import { createRegistry } from "@/projects/registry";
 import { mail } from "@/test/inbox/mail";
+import { readJson } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
+import { createByteGate } from "@/tx/gate";
 
 let dir: string,
   db: ReturnType<typeof openDatabase>,
@@ -82,7 +89,7 @@ async function receive(
   from: string,
   subject: string,
   text: string,
-  live: { verdicts?: Record<string, string>; imported?: boolean } = {},
+  live: { verdicts?: Record<string, string>; imported?: boolean; recipient?: string } = {},
 ) {
   seq += 1;
   clock.advance(1000);
@@ -106,12 +113,42 @@ async function receive(
       reason: "synthetic",
       source: `shared-memory-${seq}`,
       digest: Bun.SHA256.hash(raw, "hex"),
-      matches: [{ recipient: sales }],
+      matches: [{ recipient: live.recipient ?? sales }],
     },
   });
 }
 
 const longSubject = "Website design and redesign for your firm";
+const betaAddress = "other@beta.test";
+
+function caught(run: () => unknown) {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  return null;
+}
+
+/** One owner-mount spam-sample route handler call, from a scope the test chooses. */
+function ownerRouteCall(
+  reads: ScopedInboxReads,
+  scope: { kind: "owner" } | { kind: "project"; id: string },
+  params: Record<string, string> = {},
+  query = new URLSearchParams(),
+) {
+  return {
+    params,
+    query,
+    scope,
+    revision: reads.revision(),
+    reads,
+    revalidate() {},
+  };
+}
+function ownerRoutes() {
+  return ownerSpamSampleRoutes({ store, assertWritable() {}, canChange: () => true });
+}
 
 test("a verdict refusal teaches nothing; a scoped manual report teaches the instance", async () => {
   const refused = await receive("auto@auto.example", "You won a prize today", "Claim it now", {
@@ -138,20 +175,48 @@ test("a verdict refusal teaches nothing; a scoped manual report teaches the inst
     { view: "inbox" },
   );
 
-  // One instance-wide memory: owner, alpha (who reported) and beta (who did not) list it alike.
-  for (const reads of [owner, alpha, beta]) {
-    const listed = reads.spamSamples();
-    expect(listed).toHaveLength(1);
-    expect(listed[0]).toMatchObject({
-      address: "spammer@wave.example",
-      domain: "wave.example",
-      subject: longSubject.toLowerCase(),
-      hits: 0,
-    });
-  }
+  // The sample exists in the one instance table…
+  expect(owner.spamSamples()).toHaveLength(1);
+  expect(owner.spamSamples()[0]).toMatchObject({
+    address: "spammer@wave.example",
+    domain: "wave.example",
+    subject: longSubject.toLowerCase(),
+    hits: 0,
+  });
+
+  // …but no project mount serves it: neither the scoped reads nor the scoped writes carry
+  // either route, so project mounts answer 404 for both.
+  const renderer = createRenderer({ clock, slots: createRenderSlots(clock) });
+  const readRoutes = scopedReadRoutes({
+    db,
+    store,
+    renderer,
+    attachments: createByteGate({ clock, maxBytes: 1024, maxHolders: 1, waitMs: 1000 }),
+  });
+  expect(readRoutes.find((one) => one.path === "/spam-samples")).toBeUndefined();
+  const writeRoutes = scopedWriteRoutes({ store, assertWritable() {}, canChange: () => true });
+  expect(writeRoutes.find((one) => one.path === "/spam-samples/:id")).toBeUndefined();
+
+  // The owner mount lists it; the same handler from a project scope refuses (403), so even
+  // a mis-mounted call could not leak the list.
+  const routes = ownerRoutes();
+  const list = must(
+    routes.find((one) => one.method === "GET" && one.path === "/spam-samples"),
+    "list route",
+  );
+  expect(list.permission).toBe("inbox:get");
+  const listed = await readJson<{ data: Array<SpamSample> }>(
+    list.handler(ownerRouteCall(owner, { kind: "owner" })),
+  );
+  expect(listed.data).toHaveLength(1);
+  expect(listed.data[0]).toMatchObject({ address: "spammer@wave.example" });
+  const betaId = must(domainSnapshot(db).projects[1], "beta").id;
+  expect(
+    caught(() => list.handler(ownerRouteCall(beta, { kind: "project", id: betaId }))),
+  ).toMatchObject({ status: 403 });
 });
 
-test("a same-domain replay files in spam for every mount, and deleting via one mount stops it", async () => {
+test("a replay filed by another project's report files in spam; only the owner can forget it", async () => {
   const seed = await receive("spammer@wave.example", longSubject, "We rebuild websites.", {
     imported: true,
   });
@@ -168,9 +233,13 @@ test("a same-domain replay files in spam for every mount, and deleting via one m
     { view: "inbox" },
   );
 
-  const replay = await receive("other@wave.example", longSubject, "Entirely other words.");
+  // Delivery matching is instance-wide by design: alpha's report files a replay delivered
+  // to beta's address in spam, hit visible in beta's own view of the copy.
+  const replay = await receive("other@wave.example", longSubject, "Entirely other words.", {
+    recipient: betaAddress,
+  });
   expect(owner.threads({ view: "spam" }).threads.map((one) => one.uuid)).toContain(replay.thread);
-  expect(owner.message(replay.message)?.filter_hits).toEqual([
+  expect(beta.message(replay.message)?.filter_hits).toEqual([
     {
       rule: "spam-memory",
       mode: "enforce",
@@ -181,25 +250,38 @@ test("a same-domain replay files in spam for every mount, and deleting via one m
   ]);
   expect(owner.spamSamples()[0]).toMatchObject({ hits: 1 });
 
-  // The delete route is a thread-level sender decision: inbox:send, the mount's revision guard.
-  const routes = scopedWriteRoutes({ store, assertWritable() {}, canChange: () => true });
+  // Forgetting is owner-only in shared mode (#403 review): beta's attempt through the owner
+  // route handler refuses 403 and the sample (and its hit count) stands.
+  const routes = ownerRoutes();
   const route = must(
     routes.find((one) => one.method === "DELETE" && one.path === "/spam-samples/:id"),
     "delete route",
   );
   expect(route.permission).toBe("inbox:send");
   const sample = must(owner.spamSamples()[0], "sample");
-  const answer = await route.handler({
-    params: { id: String(sample.id) },
-    query: new URLSearchParams("revision=" + beta.revision()),
-    scope: { kind: "project", id: must(domainSnapshot(db).projects[1], "beta").id },
-    revision: beta.revision(),
-    reads: beta,
-    revalidate() {},
-    async json() {
-      return new Map();
-    },
-  });
+  const betaId = must(domainSnapshot(db).projects[1], "beta").id;
+  expect(
+    caught(() =>
+      route.handler(
+        ownerRouteCall(
+          beta,
+          { kind: "project", id: betaId },
+          { id: String(sample.id) },
+          new URLSearchParams("revision=" + beta.revision()),
+        ),
+      ),
+    ),
+  ).toMatchObject({ status: 403 });
+  expect(owner.spamSamples()[0]).toMatchObject({ hits: 1 });
+
+  const answer = route.handler(
+    ownerRouteCall(
+      owner,
+      { kind: "owner" },
+      { id: String(sample.id) },
+      new URLSearchParams("revision=" + owner.revision()),
+    ),
+  );
   expect(answer.status).toBe(204);
   expect(owner.spamSamples()).toEqual([]);
 

@@ -87,7 +87,7 @@ test("a fresh instance seeds the brand list and runs the rule in shadow, moving 
   const settings = createInstanceSettings(settingsDb, clock);
   try {
     expect(settings.read()["inbox.filter.rules"]).toEqual({});
-    const seeded = settings.read()["inbox.filter.brands"] as Array<FilterBrand>;
+    const seeded = filterBrandsOf(settings.read()["inbox.filter.brands"]);
     expect(seeded.map((brand) => brand.name)).toEqual([
       "Microsoft",
       "Google",
@@ -176,7 +176,7 @@ test("the production impersonations file spam in enforce, one isolated copy each
   expect(store.threads({ view: "spam" }).threads).toHaveLength(fixtures.length);
 
   // A replay is the same isolated copy, not a second hit.
-  const [firstId, firstFrom, firstSubject] = fixtures[0]!;
+  const [firstId, firstFrom, firstSubject] = fixtures[0];
   const again = await send(firstId, firstFrom, firstSubject, { verdicts: noDmarcPass });
   expect(again).toMatchObject({ duplicate: true });
   expect(again.push).toBeNull();

@@ -575,7 +575,10 @@ as `Re:`/`Odp:` stripped, whitespace folded, lowercased — the same `normalized
 subjects use), and the body hash: SHA-256 of the message text after trimming, collapsing every
 run of whitespace to one space and lowercasing, in that order, cut to its first 8192 characters
 before hashing so a long body fingerprints by its opening template. An empty normalized text
-hashes empty and is no evidence at all. One row per distinct `(address, subject, body_hash)`;
+hashes empty and is no evidence at all. The text hashed is the stored text body: quoted history
+inside it is part of the fingerprint, an HTML-only message with no text part hashes empty and
+can match only by subject, and past the cap the tail is unseen — two templates sharing their
+first 8192 normalized characters hash alike. One row per distinct `(address, subject, body_hash)`;
 reporting the same template again keeps the first row, hit count and age intact. There is no
 message foreign key: purging or deleting the reported conversation keeps the learned template
 until someone forgets it.
@@ -615,23 +618,26 @@ separate `verdict:` dedupe identity, no push — and still records no new sample
 existing `inbox_filter_hits`.
 
 Managing samples is a thread-level sender decision, like the manual trust mark (#400) beside
-which it sits: `GET /spam-samples` (`inbox:get`, newest first, at most 500) lists them on the
-same mounts as the other thread routes — the legacy project and instance-project mounts, and in
-shared mode the owner, instance-project and project mounts — and `DELETE /spam-samples/:id`
-(`inbox:send`, 204; an unknown id is 404) forgets one. It takes `inbox:send`, not
-`inbox:manage`: forgetting a sample un-teaches what reporting taught, a sender decision like
-"Report spam" and **Always allow this sender**, while `inbox:manage` is reserved for deleting
-mail, imports and mailbox administration. Deleting a sample stops later matches against it and
-never un-files copies already delivered, and "Not spam" on a conversation does not delete the
-sample its report left — forgetting it here is the only removal. In shared mode the samples are
-one instance-wide table, so every mount lists, matches and may forget the same memory: that
-sharing is the design (the instance scope is deliberately common), and no per-project subset
-exists to leak through or hide behind. In legacy mode each project's samples live in its own
-database and only its own mounts list them; there is no shared handle between the instance and a
-project database to widen that. The instance Settings page's Inbox tab lists and forgets the
-shared samples (**Reported spam samples**, with each sample's match count and last match); a
-legacy project's samples are listed through its inbox API, there being no project settings page
-for them.
+which it sits: `GET /spam-samples` (`inbox:get`, newest first, at most 500) lists them and
+`DELETE /spam-samples/:id` (`inbox:send`, 204; an unknown id is 404) forgets one. It takes
+`inbox:send`, not `inbox:manage`: forgetting a sample un-teaches what reporting taught, a sender
+decision like "Report spam" and **Always allow this sender**, while `inbox:manage` is reserved
+for deleting mail, imports and mailbox administration. Deleting a sample stops later matches
+against it and never un-files copies already delivered, and "Not spam" on a conversation does
+not delete the sample its report left — forgetting it here is the only removal.
+
+In shared mode the memory is one instance-wide table and **delivery matching against it is
+instance-wide by deliberate design** — a template reported in any project files spam in every
+mailbox — but **listing and forgetting are the instance owner's alone**: like sender-blocks
+(#399) they are served only on the owner mount with the instance session (the delete with the
+current `revision` query, as every shared mutation), and both project mounts answer 404 for
+the routes, so no project can read the whole table or lift another project's teaching. There
+is no per-project subset of the list to serve instead. In legacy mode each project's samples
+live in its own database and its project and instance-project mounts list and forget them;
+there is no shared handle between the instance and a project database to widen that. The
+instance Settings page's Inbox tab lists and forgets the shared samples (**Reported spam
+samples**, with each sample's match count and last match); a legacy project's samples are
+listed through its inbox API, there being no project settings page for them.
 
 #### Sender blocks (#399) and mutes (#402)
 

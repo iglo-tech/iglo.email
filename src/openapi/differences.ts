@@ -231,8 +231,14 @@ export const differences: Array<Difference> = [
   {
     area: "Report spam from this sender (#404)",
     summary:
-      "POST /api/inbox/threads/report-spam-sender moves every inbox/archive conversation from an exact address or exact domain to spam, in the mount's scope (mailbox via the body), through the thread patch paths; preview: true only counts them. inbox:send, like PATCH /threads. No sender rule is created.",
+      "POST /api/inbox/threads/report-spam-sender moves every inbox/archive conversation from an exact address or exact domain to spam, in the mount's scope (mailbox via the body), through the thread patch paths; preview: true only counts them. inbox:send, like PATCH /threads. No sender rule is created; the moved inbound messages leave spam samples behind (#403).",
     applies: ["POST /api/inbox/threads/report-spam-sender"],
+  },
+  {
+    area: "Reported spam memory (#403)",
+    summary:
+      "GET and DELETE /api/inbox/spam-samples list and forget the samples a manual Report spam left (inbox:get/inbox:send). Matching is instance-wide in shared mode; listing and forgetting there are owner-only (like sender-blocks), so project mounts answer 404; legacy projects manage their own. Forgetting never un-files delivered copies.",
+    applies: ["GET /api/inbox/spam-samples", "DELETE /api/inbox/spam-samples/{id}"],
   },
   {
     area: "Inbox address filter",

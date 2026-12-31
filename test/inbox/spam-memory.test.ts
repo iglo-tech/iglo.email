@@ -305,6 +305,88 @@ test("off judges nothing and counts nothing; deleting a sample stops later match
   expect(await memoryHits(after.thread)).toEqual([]);
 });
 
+test("the same template from another domain passes; outbound and repair teach nothing; list and forget split get/send", async () => {
+  await setMode("enforce");
+  // The wave template replayed from a different domain matches nothing: the domain is half
+  // of every match.
+  const alien = await deliver("other@alien.example", longSubject, waveBody);
+  expect(await folderOf(alien.thread)).toBe("inbox");
+  expect(await memoryHits(alien.thread)).toEqual([]);
+
+  // An outbound copy is never sampled, whatever it carries.
+  await deliver("sender@outboundonly.example", "A brand new outbound template", "Only we sent.", {
+    direction: "outbound",
+  });
+  expect((await samples()).filter((sample) => sample.domain === "outboundonly.example")).toEqual(
+    [],
+  );
+
+  // A repair re-ingests the reported bytes in place and records nothing new.
+  f.clock.advance(1000);
+  const raw = mail({
+    id: "repair-template@example.net",
+    from: "S <fixer@repair.example>",
+    subject: "Repair template subject here",
+    text: "Repair me gently.",
+  });
+  const reported = await f.deliver("main", team.uuid, raw, { verdicts: verified });
+  await move(reported.thread, "spam");
+  const before = (await samples()).filter((sample) => sample.domain === "repair.example");
+  expect(before).toHaveLength(1);
+  await f.deliver("main", team.uuid, raw, { verdicts: verified, repair: reported.message });
+  const repaired = (await samples()).filter((sample) => sample.domain === "repair.example");
+  expect(repaired).toEqual(before);
+
+  // The list is a read (inbox:get) and forgetting a sender decision (inbox:send), on the
+  // project's own mount with API credentials.
+  const permReported = await deliver(
+    "perm@perm.example",
+    "Permission template subject",
+    "Body for permissions.",
+  );
+  await move(permReported.thread, "spam");
+  const sample = (await samples()).find((one) => one.domain === "perm.example");
+  expect(sample).toBeDefined();
+
+  const reader = await f.apiUser("main", ["inbox:get"]);
+  const listed = await f.project<Array<SpamSample>>(
+    "main",
+    "GET",
+    "/api/inbox/spam-samples",
+    undefined,
+    reader,
+  );
+  expect(listed.status, listed.text).toBe(200);
+  expect(listed.data.map((one) => one.id)).toContain(sample?.id ?? -1);
+  const refusedDelete = await f.project(
+    "main",
+    "DELETE",
+    `/api/inbox/spam-samples/${sample?.id}`,
+    undefined,
+    reader,
+  );
+  expect(refusedDelete.status).toBe(403);
+
+  const senderOnly = await f.apiUser("main", ["inbox:send"]);
+  const refusedList = await f.project(
+    "main",
+    "GET",
+    "/api/inbox/spam-samples",
+    undefined,
+    senderOnly,
+  );
+  expect(refusedList.status).toBe(403);
+  const removed = await f.project(
+    "main",
+    "DELETE",
+    `/api/inbox/spam-samples/${sample?.id}`,
+    undefined,
+    senderOnly,
+  );
+  expect(removed.status, removed.text).toBe(204);
+  expect((await samples()).find((one) => one.id === sample?.id)).toBeUndefined();
+});
+
 test("project migration 0049 reruns cleanly on a rewound database and keeps the samples", () => {
   const dir = mkdtempSync(join(tmpdir(), "spam-memory-migration-"));
   const db = openDatabase(dir);

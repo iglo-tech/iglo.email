@@ -2301,6 +2301,31 @@ const inbox: Array<Operation> = [
     errors: [400, 404],
     data: ref("InboxSenderTrust"),
   },
+  {
+    route: "GET /api/inbox/spam-samples",
+    id: "getInboxSpamSamples",
+    tag: "Inbox",
+    summary:
+      "Fingerprint samples a manual Report spam left, newest first, at most 500: sender, normalized subject, body hash, match count.",
+    description:
+      "Shared mode: owner mount only (404 on project mounts); matching stays instance-wide. Legacy mode: the project's own samples.",
+    native: true,
+    permissions: ["inbox:get"],
+    data: array(ref("InboxSpamSample")),
+  },
+  {
+    route: "DELETE /api/inbox/spam-samples/{id}",
+    id: "deleteInboxSpamSample",
+    tag: "Inbox",
+    summary:
+      "Forget one spam sample; later mail stops matching it, delivered copies stay filed. 404 when gone.",
+    description:
+      "Shared mode: owner mount only (404 on project mounts), with the current revision query. Legacy mode: the project's own samples.",
+    native: true,
+    permissions: ["inbox:send"],
+    errors: [404],
+    empty: true,
+  },
 ];
 
 export const operations: Array<Operation> = [
@@ -2422,6 +2447,11 @@ export function sharedOperations(): Array<Operation> {
     }
     const write = !op.route.startsWith("GET ");
     if (write && op.route.includes("/mailboxes")) {
+      continue;
+    }
+    // Spam samples are managed on the owner mount only in shared mode (#403 review), so no
+    // project operation exists here for either route; legacy mode documents both.
+    if (op.route.includes("/spam-samples")) {
       continue;
     }
     const query: Array<Parameter> = [];

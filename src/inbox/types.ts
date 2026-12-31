@@ -546,8 +546,9 @@ export interface SenderBlockRetroactiveResult {
 // the message had no text). `hits` and `last_hit_at` count later deliveries the
 // `spam-memory` rule matched. GET /spam-samples answers SpamSample[] (newest first, at most
 // 500); DELETE /spam-samples/:id (204) removes one. In shared mode the table is the instance
-// database's, so a sample is one instance-wide memory every mount sees; in legacy mode it is
-// the project's own database, so a project's samples are its own.
+// database's and matching is instance-wide, but listing and forgetting are the owner mount's
+// alone (#403 review, like sender-blocks) — no project mount serves them there. In legacy
+// mode the table is the project's own database and its mounts list and forget its samples.
 
 export interface SpamSample {
   readonly id: number;

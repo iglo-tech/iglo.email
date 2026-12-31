@@ -1,5 +1,6 @@
 import { scopedImportRoutes } from "@/inbox/instance-import-api";
 import { scopedMailboxRoutes } from "@/inbox/scoped-mailboxes";
+import { ownerSpamSampleRoutes } from "@/inbox/owner-spam-samples";
 import { scopedDraftRoutes } from "@/inbox/scoped-drafts";
 import { createLoop } from "@/loops/loop";
 import { PURGE_INTERVAL_MS } from "@/loops/purge";
@@ -373,13 +374,18 @@ export async function createInstanceInbox(options: InstanceOptions) {
     deliver: routing.deliver,
     assertWritable,
   });
-  const ownerRoutes = scopedMailboxRoutes({
-    db,
-    store,
-    renderer,
-    assertWritable,
-    addressesChanged: () => options.addressesChanged(),
-  });
+  const ownerRoutes = [
+    ...scopedMailboxRoutes({
+      db,
+      store,
+      renderer,
+      assertWritable,
+      addressesChanged: () => options.addressesChanged(),
+    }),
+    // Listing and forgetting spam samples is owner-only in shared mode (#403 review), like
+    // sender-blocks; delivery matching stays instance-wide.
+    ...ownerSpamSampleRoutes({ store, assertWritable, canChange: () => !held() }),
+  ];
   const drafts: Parameters<typeof scopedDraftRoutes>[0] = {
     db,
     store,
