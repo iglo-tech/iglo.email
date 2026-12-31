@@ -7,6 +7,14 @@
     {
       "matchPackageNames": ["@types/bun", "bun-types"],
       "minimumReleaseAge": "0 days"
+    },
+    {
+      "matchPackageNames": [
+        "@igloczek/astro-bun-adapter",
+        "astro-electron",
+        "@iglo.tech/iglo.base"
+      ],
+      "minimumReleaseAge": "0 days"
     }
   ]
 }

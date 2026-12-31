@@ -1,7 +1,14 @@
 [install]
 minimumReleaseAge = 604800 # 7 days
-# Keep @types/bun and its exact bun-types dependency in sync with the pinned Bun runtime.
-minimumReleaseAgeExcludes = ["@types/bun", "bun-types"]
+# Exempt: @types/bun and its exact bun-types dependency, which track the pinned Bun runtime, and the
+# packages the owner publishes. Keep this list equal to the one in renovate.json.
+minimumReleaseAgeExcludes = [
+  "@types/bun",
+  "bun-types",
+  "@igloczek/astro-bun-adapter",
+  "astro-electron",
+  "@iglo.tech/iglo.base",
+]
 
 [test]
 # Test files live under test/ only. Scanning no other directory also keeps `bun test <filter>` from
