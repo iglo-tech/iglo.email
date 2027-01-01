@@ -93,6 +93,7 @@ test.each([
   ["openai.com Billing", "openai.com"],
   ["security@bank.info.pl", "security@bank.info.pl"],
   ["PayPal™", "PayPal"],
+  ["X.com Security", "X.com"],
   ["P\u0430yPal", "P\u0430yPal"],
 ])("the name %j is read as it looks", (name, claims) => {
   expect(report("x@evil.info.pl", pass, name)).toMatchObject({ level: "suspicious", claims });
@@ -102,6 +103,9 @@ test("names of products, people and the sender's own sites claim nothing", () =>
   for (const name of [
     "Node.js Weekly",
     "Dr. Smith",
+    "J.de Vries",
+    "\u00B5Torrent",
+    "\u0394x",
     "Prof.Dr. Nowak",
     "Shop.com",
     "www.shop.com",
@@ -138,6 +142,16 @@ test.each([
   `From: billing@openai.example, "${"a".repeat(5000)}" <x@evil.test>\r\n${long}`,
   "From: Shop",
   "X-None: 1",
+  "From: OpenAI <billing@openai.example>\r\nX\r\nFrom: x@evil.test",
+  "From: OpenAI <billing@openai.example>\r\n<!--\r\nFrom: x@evil.test\r\nX-A: -->",
+  "X-A: 1\rFrom: x@evil.test\r\nFrom: OpenAI <billing@openai.example>",
+  "From: OpenAI <billing@openai.example>\r\r\nFrom: x@evil.test",
+  "From: OpenAI <billing@openai.example>\r\nX-A: 1\n\nX-B: 1\r\nFrom: x@evil.test",
+  "From: OpenAI <billing@openai.example>\r\nFrom\0: x@evil.test",
+  "From: OpenAI <billing@openai.example>\r\nFrom\v: x@evil.test",
+  "From: OpenAI (<x@evil.test>) <billing@openai.example>",
+  `From: "${"a".repeat(600)} <x@evil.test>, " <billing@openai.example>`,
+  String.raw`From: \"a<x@evil.test>,"<billing@openai.example>`,
 ])("%.60j is not read as one sender", async (from) => {
   expect((await parsed(from)).unclearSender).toBeTrue();
 });
@@ -157,8 +171,24 @@ test.each([
   "From: jane@acme.example (Jane, of Acme)",
   "From: Zażółć <jane@żółw.example>",
   "From: Jane <Jane.Doe+News@Mail-1.ACME.example>",
+  "From: Jane\r\n <jane@acme.example>\r\nX-From: a@b.example\r\nbroken line",
 ])("%j is read as one sender", async (from) => {
   expect((await parsed(from)).unclearSender).toBeFalse();
+});
+
+test("a From in the body of an ordinary message changes nothing", async () => {
+  for (const end of ["\r\n", "\n"]) {
+    const lines = [
+      "From: Jane <jane@acme.example>",
+      "Subject: Fwd",
+      "",
+      "From: x@evil.test",
+      "",
+      "",
+    ];
+    const { unclearSender } = await parseMime(new TextEncoder().encode(lines.join(end)));
+    expect(unclearSender).toBeFalse();
+  }
 });
 
 test("an odd From field is read in time", async () => {
@@ -178,6 +208,8 @@ test("words hidden behind entities, odd dots and national endings still name a s
     "pay&shy;pal.com",
     "paypal.com.",
     "paypal&period;com",
+    "paypal&ZeroWidthSpace;.com",
+    "paypal&NoBreak;.com",
     "https:&sol;&sol;paypal.com",
     "paypal.com<style>x{}</style>",
     "paypal\u3002com",
