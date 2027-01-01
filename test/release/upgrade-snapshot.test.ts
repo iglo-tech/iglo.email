@@ -181,13 +181,14 @@ test("only the allowed message fields are new, with exactly their values", () =>
   }
 });
 
+const message = (fields: { sender_check?: string; sender?: Record<string, string> }) => ({
+  "/api/inbox/threads/t": {
+    data: { messages: [{ has_virus: false, attachments: [], ...fields }] },
+  },
+});
+
 test("the sender report says what the field it replaced said", () => {
   const allowed = { superAdmin: [], settings: {}, message: {} };
-  const message = (fields: object) => ({
-    "/api/inbox/threads/t": {
-      data: { messages: [{ has_virus: false, attachments: [], ...fields }] },
-    },
-  });
   const sender = { level: "unconfirmed", spf: "pass", dkim: "fail", dmarc: "none" };
   const failed = { level: "forged", spf: "fail", dkim: "none", dmarc: "fail" };
   sameSnapshot(message({ sender_check: "verified" }), message({ sender }), allowed, "main");

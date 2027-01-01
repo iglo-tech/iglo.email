@@ -41,7 +41,7 @@ function hasInboxData(db: Database) {
 
 export function instanceInventory(path: string) {
   return inspect(path, (db, version) => {
-    if (![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].includes(version)) {
+    if (![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].includes(version)) {
       throw new Error("Unsupported instance schema");
     }
     if (
