@@ -922,6 +922,43 @@ export async function runOpenApiContract(target: {
         expect,
       });
     }
+    // Sender actions and the retroactive sweep (#400, #403, #404, #405).
+    await op("POST /api/inbox/import/eml", {
+      ...eml,
+      raw: "From: PayPal Support <billing@lookalike.example.test>\r\nSubject: Account notice\r\n\r\nPay now",
+    });
+    const sweep = (await op("POST /api/inbox/retro-sweep/preview", { body: {} })).body.data;
+    check(
+      sweep.hits.length === 1 && sweep.hits[0].rule_ids.includes("brand-impersonation"),
+      "inbox-sweep-hit",
+    );
+    check(sweep.skipped_rules.length > 0, "inbox-sweep-skipped-rules");
+    const applied = await op("POST /api/inbox/retro-sweep/apply", {
+      body: { threads: [sweep.hits[0].thread_uuid], rules: ["brand-impersonation"] },
+    });
+    check(applied.body.data.moved === 1, "inbox-sweep-applied");
+    const person = { mailbox: box, address: "sender@example.test" };
+    const trusted = await op("POST /api/inbox/contacts/trust", {
+      body: { ...person, name: "Sender", trusted: true },
+    });
+    check(trusted.body.data.tier === "trusted", "inbox-sender-trusted");
+    await op("POST /api/inbox/contacts/trust", { body: { ...person, trusted: false } });
+    await op("GET /api/inbox/contacts/trust", {
+      query: `?mailbox=${box}&address=${person.address}`,
+    });
+    const reported = { kind: "address", value: person.address, mailbox: box };
+    const counted = await op("POST /api/inbox/threads/report-spam-sender", {
+      body: { ...reported, preview: true },
+    });
+    check(counted.body.data.threads === 1, "inbox-report-sender-count");
+    const moved = await op("POST /api/inbox/threads/report-spam-sender", { body: reported });
+    check(moved.body.data.moved === 1, "inbox-report-sender-moved");
+    const samples = (await op("GET /api/inbox/spam-samples")).body.data;
+    check(samples.length > 0, "inbox-spam-samples");
+    await op("DELETE /api/inbox/spam-samples/{id}", {
+      params: { id: samples[0].id },
+      expect: 204,
+    });
     await op("PATCH /api/inbox/threads", {
       body: { uuids: [sent.thread_uuid], read: true, starred: false, folder: "trash" },
     });
