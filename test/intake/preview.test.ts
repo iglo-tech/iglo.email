@@ -182,3 +182,36 @@ test("a held restore reads nothing from S3", async () => {
   }
   expect(f.s3.calls.length).toBe(before);
 });
+
+test("previews that wait for S3 keep no delivered mail from opening", async () => {
+  await f.set("enabled", true);
+  f.s3.put("known");
+  expect(await f.notify("known", [team])).toBe(200);
+  await f.wait(() => !f.s3.has("known"));
+  f.s3.put("read1", html);
+  f.s3.put("read2", plain);
+  expect(await f.notify("read1", [unknown])).toBe(200);
+  expect(await f.notify("read2", [unknown])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 2);
+  const main = f.project();
+  const uuid = main.thread(main.unread(1).threads[0]!.uuid)!.messages[0]!.uuid;
+  main.db.close();
+
+  const ids = (await f.list()).map((item) => item.id);
+  const asked = f.s3.calls.length;
+  for (const id of ["read1", "read2"]) {
+    f.s3.errors.set(`GET inbound/${id}`, "stall");
+  }
+  const previews = ids.map((id) => f.call("GET", `${unrouted}/${id}`));
+  await f.wait(() => f.s3.calls.length === asked + 2);
+  const opened = await f.call("GET", `/api/instance/inbox/projects/main/messages/${uuid}/document`);
+  expect(opened.status).toBe(200);
+  expect(await opened.text()).not.toContain("Too many messages");
+  for (const id of ["read1", "read2"]) {
+    f.s3.release(`GET inbound/${id}`);
+  }
+  for (const answer of await Promise.all(previews)) {
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get("cache-control")).toBe("no-store");
+  }
+});

@@ -250,7 +250,7 @@ function UnroutedRow({
       </div>
       {isOpen && (
         <div className="mt-4">
-          {preview.isError && (
+          {preview.isError && !preview.isFetching && (
             <p className="text-sm text-kumo-subtle">
               {errorText(preview.error)}{" "}
               <button
@@ -258,7 +258,7 @@ function UnroutedRow({
                 className="font-medium text-kumo-link hover:underline"
                 onClick={() => void preview.refetch()}
               >
-                Try again
+                Load again
               </button>
             </p>
           )}
@@ -289,7 +289,7 @@ function UnroutedRow({
               </Button>
             </Notice>
           )}
-          {preview.isPending && <Loading label="Loading" />}
+          {!data && preview.isFetching && <Loading label="Loading" />}
           {data && (
             <div className="mt-4">
               <EmailFrame
