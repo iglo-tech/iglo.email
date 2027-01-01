@@ -8,6 +8,7 @@ import { asciiAddress, asciiDomain } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
 const MAX_BODY = 1024 * 1024;
+const MAX_NAME = 512;
 
 export function plain(value: string) {
   return value.replaceAll(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim();
@@ -85,7 +86,7 @@ export function senderIdentity(value: string) {
   return { address: domain ? `${address.slice(0, at + 1)}${domain}` : address, domain };
 }
 export function cleanAddress({ name, address }: Address): Address {
-  return { name: plain(name).slice(0, 512), address: normalize(address).slice(0, 512) };
+  return { name: plain(name).slice(0, MAX_NAME), address: normalize(address).slice(0, 512) };
 }
 function addresses(list: Array<MimeAddress> = []) {
   return list
@@ -187,26 +188,53 @@ export interface ParsedMail {
   truncated: boolean;
 }
 /**
- * Whether the one From field reads as one address, the one shown. SES judged a domain it read from
- * the same field, perhaps otherwise: unless nothing can be read two ways, nobody knows which.
+ * The From fields of a message as any reader could find them: a lone CR may end a line, a line that
+ * is no field may be skipped, and the header lasts until every reader agrees that it ended.
  */
-function namesOneSender(headers: ReadonlyArray<{ key: string; value: string }>, shown: string) {
-  const fields = headers.filter(({ key }) => key.trim().toLowerCase() === "from");
-  // Quoted names, comments and encoded words say nothing; what is left must be a name and <address>.
-  const value = (fields[0]?.value ?? "").replaceAll(
+function fromFields(raw: Uint8Array): Array<string> {
+  const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  const strict = bytes.indexOf("\r\n\r\n");
+  const ends = [bytes.indexOf("\n\n"), bytes.indexOf("\n\r\n")].filter((end) => end >= 0);
+  let end = ends.length ? Math.min(...ends) : bytes.length;
+  const line = bytes.indexOf("\r\n");
+  if (line >= 0 && line < end) {
+    end = strict < 0 ? bytes.length : strict;
+  }
+  if (end > 1024 * 1024) {
+    return [];
+  }
+  return new TextDecoder()
+    .decode(bytes.subarray(0, end))
+    .replaceAll(/(?:\r\n|\r|\n)[ \t]/g, " ")
+    .split(/\r\n|\r|\n/)
+    .flatMap((field) => /^from[^!-~]*:(.*)$/isu.exec(field)?.[1] ?? []);
+}
+/**
+ * Whether the message can only be read as sent by `shown`. SES judged a domain it read from the same
+ * header, perhaps otherwise: unless nothing can be read two ways, nobody knows which.
+ */
+function namesOneSender(raw: Uint8Array, shown: Address, name: string) {
+  const fields = fromFields(raw);
+  let hides = name.length > MAX_NAME;
+  // The reader sees what a quoted name or an encoded word says, but not a comment.
+  const value = (fields[0] ?? "").replaceAll(
     /"(?:[^"\\]|\\.)*"|\((?:[^()\\]|\\.)*\)|=\?[^\s?"(),:;<>]+\?[bq]\?[^\s?"(),:;<>]*\?=/gi,
-    " x ",
+    (part) => {
+      hides ||= part.startsWith("(") && part.includes("@");
+      return " x ";
+    },
   );
-  const match = /^(?:([^<>"()]*)<\s*([^\s<>]+)\s*>|\s*([^\s<>]+))(?:\s+x)*\s*$/.exec(value);
+  const match = /^(?:([^<>"()\\]*)<\s*([^\s<>]+)\s*>|\s*([^\s<>]+))(?:\s+x)*\s*$/.exec(value);
   const address = match?.[2] ?? match?.[3] ?? "";
-  const name = match?.[1] ?? "";
+  const words = match?.[1] ?? "";
   return (
     fields.length === 1 &&
+    !hides &&
     /^[^\p{Cc}\s"(),:;<>@[\]\\]+@(?:[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?(?:\.(?!$)|$)){2,}$/u.test(
       address,
     ) &&
-    !(name.includes("@") && /[,:;]/.test(name)) &&
-    asciiAddress(normalize(address)) === asciiAddress(shown)
+    !(words.includes("@") && /[,:;]/.test(words)) &&
+    asciiAddress(normalize(address)) === asciiAddress(shown.address)
   );
 }
 function ids(header = "") {
@@ -461,7 +489,7 @@ async function parse(
     const result: ParsedMail = {
       identity,
       from,
-      unclearSender: !namesOneSender(mail.headers, from.address),
+      unclearSender: !namesOneSender(raw, from, mail.from?.name ?? ""),
       to: addresses(mail.to),
       cc: addresses(mail.cc),
       bcc: addresses(mail.bcc),

@@ -19,6 +19,11 @@ const readable = (text: string) =>
     .normalize("NFKC")
     .replaceAll(/\p{Default_Ignorable_Code_Point}/gu, "")
     .replaceAll("。", ".");
+/** Cyrillic and Greek letters that pass for Latin ones, unlike the "Δ" or "µ" of an honest name. */
+const LOOKALIKES = /[авеёікмнорсѕтухјһԁӏԛԝАВЕІКМНОРСЅТУХЈαιοκνρτυχΑΒΕΖΗΙΚΜΝΟΡΤΥΧ]/u;
+/** Named references for characters that take no room, which `decodeReferences` leaves. */
+const INVISIBLE =
+  /&(?:ZeroWidthSpace|NegativeVeryThinSpace|NegativeThinSpace|NegativeMediumSpace|NegativeThickSpace|NoBreak|ApplyFunction|af|InvisibleTimes|it|InvisibleComma|ic);/g;
 /** Endings people read as a web address, without those that are as likely a file or a word. */
 const WEB_ENDING =
   /\.(?:com|net|org|info|biz|io|ai|app|dev|gov|edu|mil|eu|co|me|tv|shop|store|online|site|xyz|cloud|bank|ae|ar|at|au|be|bg|br|by|ca|ch|cl|cn|cz|de|dk|ee|es|fi|fr|gr|hk|hr|hu|ie|il|in|is|it|jp|kr|lt|lu|lv|mx|nl|no|nz|pl|pt|ro|ru|se|sg|si|sk|tr|tw|ua|uk|us|za)$/i;
@@ -32,8 +37,8 @@ function addressInName(name: string, domain: string): string | null {
   for (const [found] of name.matchAll(
     /(?:[\p{L}\p{N}._%+-]{1,64}@)?[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu,
   )) {
-    // "J.de Vries" is a person: a site has two letters before its ending.
-    const isSite = WEB_ENDING.test(found) && /[^.]{2}\.[^.]+$/.test(found);
+    // "J.de Vries" is a person.
+    const isSite = WEB_ENDING.test(found) && !/^[^.]\.de$/i.test(found);
     if ((found.includes("@") || isSite) && !sameSite(hostOf(found), domain)) {
       return found;
     }
@@ -60,7 +65,7 @@ export function senderReport(
   const claims =
     addressInName(from.name, domain) ??
     impersonatedBrand(from, "", brands)?.name ??
-    (mixesScripts(from.name) ? from.name : undefined);
+    (mixesScripts(from.name) && LOOKALIKES.test(from.name) ? from.name : undefined);
   const isRefused =
     typeof verdicts.policy === "string" && /^(?:quarantine|reject)$/i.test(verdicts.policy);
   const isUnclear = verdicts.unclear_sender === true;
@@ -102,7 +107,11 @@ function shownHost(words: string): string | null {
       readable(
         // Browsers read these names, which `decodeReferences` leaves.
         decodeReferences(
-          words.replaceAll("&period;", ".").replaceAll("&sol;", "/").replaceAll("&colon;", ":"),
+          words
+            .replaceAll(INVISIBLE, "")
+            .replaceAll("&period;", ".")
+            .replaceAll("&sol;", "/")
+            .replaceAll("&colon;", ":"),
         ),
       ),
     );
