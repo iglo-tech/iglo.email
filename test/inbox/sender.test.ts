@@ -113,10 +113,10 @@ test.each([
   ["App1e", "Apple"],
   ["Gi\u0442Hub", "Gi\u0442Hub"],
   ["Git\u13BBub", "Git\u13BBub"],
-  ["Mi\u03F2rosoft", "Mi\u03C2rosoft"],
+  ["Mi\u03F2rosoft", "Microsoft"],
   ["\u03F9isco", "\u03A3isco"],
-  ["Pa\u04AFPal", "Pa\u04AFPal"],
-  ["Mic\u0433osoft", "Mic\u0433osoft"],
+  ["Pa\u04AFPal", "PayPal"],
+  ["Mic\u0433osoft", "Microsoft"],
 ])("the name %j is read as it looks", (name, claims) => {
   expect(report("x@evil.info.pl", pass, name)).toMatchObject({ level: "suspicious", claims });
 });
