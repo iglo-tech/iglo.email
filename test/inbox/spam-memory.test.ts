@@ -319,6 +319,9 @@ test("off judges nothing and counts nothing; deleting a sample stops later match
   expect((await samples()).find((one) => one.id === sample?.id)).toBeUndefined();
   const missing = await f.app("main", "DELETE", `/spam-samples/${sample?.id}`);
   expect(missing.status).toBe(404);
+  for (const id of ["x", "0", "1e3", "99999999999999999999"]) {
+    expect((await f.app("main", "DELETE", `/spam-samples/${id}`)).status, id).toBe(400);
+  }
 
   // The copy already filed stays filed; the next replay arrives normally.
   expect(await folderOf(enforced.thread)).toBe("spam");

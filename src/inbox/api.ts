@@ -504,17 +504,13 @@ export function attachmentId(call: Pick<Call, "params">) {
   }
   return id;
 }
-/** A spam sample's row id (#403): digits only, else there is no such sample. */
+/** A spam sample's row id (#403). */
 export function sampleId(call: { readonly params?: Readonly<Record<string, string | undefined>> }) {
-  const raw = call.params?.id ?? "";
-  if (!/^\d+$/.test(raw)) {
-    throw new HttpError(404);
+  const id = call.params?.id ?? "";
+  if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+    throw invalid("spam sample id");
   }
-  const id = Number(raw);
-  if (!Number.isSafeInteger(id)) {
-    throw new HttpError(404);
-  }
-  return id;
+  return Number(id);
 }
 export function found<T>(value: T | null): T {
   if (value === null) {
