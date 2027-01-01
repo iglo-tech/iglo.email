@@ -156,7 +156,7 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ROOT_URL=https://news.example.com \
   -e IGLO_EMAIL_ADMIN_USER=admin \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
-  ghcr.io/iglo-tech/iglo.email:2.12.0
+  ghcr.io/iglo-tech/iglo.email:2.13.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
@@ -2156,7 +2156,7 @@ choice (in the dialog, or `POST /api/instance/inbox/sender-blocks` with
 `"retroactive": "spam" | "trash" | "delete"`) to finish the rest. A mute has no retroactive
 choice: it only archives future mail.
 
-**Report spam from this sender…** and **Report spam from this domain…** in the same menu
+**Report all mail from this sender…** and **Report all mail from** *domain***…** in the same menu
 do the move without the rule: the dialog counts the conversations first (in the inbox or
 archive, in this view's mailbox when the list is filtered to one), and confirming moves them
 all to Spam, your replies included — other people's mail in a shared conversation stays, as with
@@ -2171,9 +2171,8 @@ marks the conversation's sender as trusted in this mailbox only, and the menu sh
 the mark is on. Trust is also earned on its own: someone you have sent mail to (your answers in
 their threads included), or whose conversation you starred, is trusted in that mailbox from
 then on — un-starring does not revoke it. Turning the always-allow mark off removes only the
-mark you set by hand; a sender you have sent mail to stays trusted. Trust never changes where
-mail is filed today; it is the record later spam rules will ask whether a sender is known, in
-place of the bare contact list. It does not affect suggestions in the compose address box,
+mark you set by hand; a sender you have sent mail to stays trusted. Trust files no mail by
+itself: the antispam rules that judge only unknown senders let a trusted one pass. It does not affect suggestions in the compose address box,
 which keeps offering everyone seen or trusted, as before.
 
 A **muted** sender is the softer sibling, on the same list with a **Mute** badge: its mail is
