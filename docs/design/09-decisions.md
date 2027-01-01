@@ -3200,3 +3200,12 @@ See the [B193b measurements and mutations](../perf/B193b-wait-for-connection.md)
 - **One implementation:** the tools call the same handlers as the app, with their revision checks. The reply rules moved from the web app to `src/inbox/reply.ts`, which both use.
 - **Rejected:** API users on the instance (a second identity system for one consumer), project API tokens with an instance-wide grant (breaks D142's isolation), and OAuth (no client here needs it).
 - **Accepted:** restoring a backup brings back the tokens it had, also ones revoked since (operations says to check the list). A token reads all mail. An agent can be misled by text in a message; the notices reduce that, and the missing send and delete limit the damage to drafts, read state and archiving.
+
+## D222. Inbox rules never hide another person's mail (lead, 2027-01-01)
+
+- **Mixed conversations:** moving or deleting a sender's existing mail (a block with retroaction, **Report spam from this sender**) first took whole conversations. A conversation can hold somebody else's mail, and one action against a spammer who answered in it would hide or delete that too. Shared mode has a folder per message, so only the sender's messages are acted on. Legacy mode has one folder per conversation, so such a conversation is left alone and reported as skipped.
+- **Partly blocked mail:** a message is finished as blocked only when every recipient was covered. A recipient no mailbox takes still goes to Unrouted.
+- **Counting:** volume windows and sample hits are written with the stored copy, not when it is judged. A retry or a duplicate must not bring a sender closer to a limit.
+- **Undo:** **Not spam** forgets the samples its report taught. Otherwise the same newsletter would be caught again tomorrow by a report its reader had taken back.
+- **Seeing hits:** the owner sees every rule's hits and sets its mode on the instance Settings page. Rules start in shadow, and a mode that can be judged only through the API would stay there.
+- **OpenAPI size limit:** 448 KiB, raised from 384 KiB (D167's reasoning is unchanged: a guard against runaway growth, not a client budget).

@@ -370,6 +370,9 @@ async function fillRules(inbox: Inbox, slug: string, box: Mailbox) {
     { mailbox: box.uuid, address: `friend@${slug}.example.net`, trusted: true },
     200,
   );
+  await from(`seller@${slug}.example.net`, "Reported");
+  const reported = await arrives(slug, "Reported");
+  await call("PATCH", at(slug, "/threads"), { uuids: [reported.uuid], folder: "spam" });
   await client.update((current) => ({
     ...current,
     "inbox.filter.rules": { "bulk-archive": "enforce" },

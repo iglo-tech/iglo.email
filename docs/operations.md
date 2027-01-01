@@ -1852,8 +1852,11 @@ enable sending through the legacy Inbox.
 #### Antispam rule modes
 
 Inbound mail is judged by a small rule engine plus the SES verdicts above. Each rule is switched
-per rule by the instance setting `inbox.filter.rules`, a JSON object from rule id to `off`,
-`shadow` or `enforce`, set with the instance-session request
+per rule under **Settings > Inbox > Antispam rules** on the instance page, which also shows what
+each rule caught: the number of messages, how many of them are still in the inbox or archive, and
+the newest hits with a link to each conversation. Behind it is the instance setting
+`inbox.filter.rules`, a JSON object from rule id to `off`,
+`shadow` or `enforce`, which can also be set with the instance-session request
 `PUT /api/instance/settings/inbox.filter.rules` (for example `{"some-rule": "enforce"}`); a
 malformed rule id or unknown mode is refused (a well-formed id may be written before its rule
 lands). A rule the setting does not name runs in `shadow`: a hit is
@@ -2029,7 +2032,7 @@ A ninth rule remembers what you reported as spam, switched the same way and like
   the list is your evidence. **Settings > Inbox > Reported spam samples** lists the shared
   memory with each sample's match count and last match; **Forget** removes a sample, after
   which later mail stops matching it (copies already filed stay in Spam — forgetting never
-  un-files anything, and "Not spam" on a conversation does not forget its sample either). A
+  un-files anything). **Not spam** on a reported conversation forgets its samples by itself. A
   sample that keeps matching mail you want read is a false template: forget it, or mark the
   sender trusted in the mailbox. In the legacy (per-project) Inbox there is no settings list:
   the same list and forgetting are the inbox API's `GET`/`DELETE …/spam-samples`, on the
@@ -2104,20 +2107,20 @@ and plenty of legitimate senders still publish DMARC `none` or none at all. So:
 
 1. **Observe at least a week of live mail in shadow first** — a full weekly cycle, newsletters
    and weekday senders included — before enforcing either auth rule. In shadow nothing moves
-   and no push is held; the only trace is each caught message's `filter_hits` in the API,
-   naming the rule, its mode and its reason.
+   and no push is held; the trace is the hit under **Settings > Inbox > Antispam rules** and a
+   note on the message itself, naming the rule and its reason (`filter_hits` in the API).
 2. **Review every hit before trusting the rule.** Open the caught messages and check who
    actually sent them. The false hits to expect are legitimate first-time senders and
    forwarded or list mail whose SPF/DKIM broke in transit. For a recurring legitimate sender,
-   **Always allow this sender** in that mailbox (the shield button in the conversation) makes
+   **Always allow this sender** in that mailbox (the **Sender** menu in the conversation) makes
    them trusted there, and later mail from them passes in every mode; replies in existing
    conversations already pass. A rule that keeps catching mail you want to read stays in
    shadow (or goes `off`) — that is a finding about the senders, not a reason to tune the rule
    blind.
-3. **Enforce per rule, one at a time.** Reviewing one rule's hits says nothing about the
+3. **Enforce per rule, one at a time**, in the **Antispam rules** list. Reviewing one rule's hits says nothing about the
    other's. Enforce the first when its week of hits reads clean, watch the next stretch of
    live mail (Spam folder and any "where did this go?" reports), then do the same for the
-   second. Message bodies like `{"dmarc-fail-unknown": "enforce"}` or
+   second. From a script, message bodies like `{"dmarc-fail-unknown": "enforce"}` or
    `{"spf-dkim-both-fail": "enforce"}` sent to
    `PUT /api/instance/settings/inbox.filter.rules` switch that rule on from the next delivered
    message, with no restart. The body replaces the whole map, so include every other rule you
@@ -2127,8 +2130,8 @@ and plenty of legitimate senders still publish DMARC `none` or none at all. So:
 
 #### Blocked senders
 
-A blocked sender never reaches a mailbox. In the mail app, **Block sender…** next to
-**Report spam** in a conversation blocks the newest sender by address or by domain, everywhere
+A blocked sender never reaches a mailbox. In the mail app, **Block sender…** in the
+conversation's **Sender** menu blocks the newest sender by address or by domain, everywhere
 on the instance by default, or for that project or mailbox only; a domain block matches that
 exact domain only, never a subdomain. **Settings > Inbox > Blocked senders** lists the blocks
 with how many messages each has dropped; **Unblock** removes one. Unblocking lets later mail
@@ -2142,9 +2145,10 @@ No Lambda bounce before S3 is set up either — the blocked sender is accepted b
 **Block sender…** also chooses what happens to the sender's existing conversations in the
 inbox or archive, in the chosen scope: move them to Spam (preselected), move to Trash,
 delete them forever, or leave them in place. The result shows how many conversations moved,
-were deleted, or were skipped. A conversation moves whole — your replies and other people's
-messages in it go with it — and one moved to Spam can come back alone with **Not spam**, as
-today. Existing mail is matched on its stored `From` header (the envelope sender is not kept
+were deleted, or were skipped. A conversation moves with your replies in it, and one moved to
+Spam can come back alone with **Not spam**. Where somebody else wrote in the same conversation,
+their mail stays: a shared Inbox moves or deletes only the blocked sender's messages, and a
+legacy project Inbox leaves such a conversation in place and counts it as skipped. Existing mail is matched on its stored `From` header (the envelope sender is not kept
 with stored mail), so a sender caught only by envelope at intake may have no existing
 conversation moved. Deleting forever leaves a conversation with a draft in it in place and
 reports it as skipped; delete the draft and post the same block again with the retroactive
@@ -2152,18 +2156,18 @@ choice (in the dialog, or `POST /api/instance/inbox/sender-blocks` with
 `"retroactive": "spam" | "trash" | "delete"`) to finish the rest. A mute has no retroactive
 choice: it only archives future mail.
 
-**Report spam from this sender…** and **Report spam from this domain…** next to **Report spam**
+**Report spam from this sender…** and **Report spam from this domain…** in the same menu
 do the move without the rule: the dialog counts the conversations first (in the inbox or
 archive, in this view's mailbox when the list is filtered to one), and confirming moves them
-all to Spam — a mixed conversation whole, your replies included, and one conversation can
-still come back alone with **Not spam**. The domain variant matches that exact domain only,
+all to Spam, your replies included — other people's mail in a shared conversation stays, as with
+a block — and one conversation can still come back alone with **Not spam**. The domain variant matches that exact domain only,
 never a subdomain. Nothing is blocked or muted: later mail from the sender still arrives, and
 conversations already in Spam or Trash are left alone. In a shared Inbox the action stays in
 the view it was started from — a project's view moves only that project's copies, the
 owner-wide view every copy it can see.
 
-**Always allow this sender** (the shield button next to **Mute sender** and **Block sender…**)
-marks the conversation's sender as trusted in this mailbox only, and the button shows whether
+**Always allow this sender** (in the same menu)
+marks the conversation's sender as trusted in this mailbox only, and the menu shows whether
 the mark is on. Trust is also earned on its own: someone you have sent mail to (your answers in
 their threads included), or whose conversation you starred, is trusted in that mailbox from
 then on — un-starring does not revoke it. Turning the always-allow mark off removes only the
@@ -2177,8 +2181,8 @@ delivered as usual but filed in the archive with no push — searchable, kept in
 retention, and threaded among the muted replies themselves — even when SES calls it spam. A
 muted reply to a conversation that is still in the inbox does not join that conversation: the
 original stays in the inbox untouched and the reply starts the archive thread. The one verdict a mute does
-not beat is a virus `FAIL`: that still files spam with downloads refused. **Mute sender** sits
-next to **Block sender…** in a conversation (same address/domain and scope choices), and
+not beat is a virus `FAIL`: that still files spam with downloads refused. **Mute sender…** is
+in the same menu (same address/domain and scope choices), and
 **Unmute** on the settings list removes a mute; later mail then reaches the inbox with its push
 again, while mail already archived stays there. When a block and a mute both match the same copy
 the block wins and the copy is dropped. The settings list counts each rule's hits by its action

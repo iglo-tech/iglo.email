@@ -25,6 +25,10 @@ const MESSAGES = "/api/inbox/messages/{uuid}/";
 const RAW = "/api/inbox/messages/{uuid}/raw";
 const ATTACHMENT = "/api/inbox/attachments/{uuid}";
 const DRAFT = "/api/inbox/drafts/{uuid}";
+const MAILBOXES = "/api/inbox/mailboxes";
+const CONTACTS = "/api/inbox/contacts";
+/** Asked for one contact of one mailbox. */
+const TRUST = "/api/inbox/contacts/trust";
 /** Read as bytes: their checksum is compared. */
 const FILES = new Set([RAW, ATTACHMENT]);
 const NOBODY = "00000000-0000-4000-8000-000000000000";
@@ -126,7 +130,8 @@ export async function readPaths(get: Get): Promise<Array<[string, Array<Paramete
 }
 
 /** Threads name the messages, files and drafts of the paths after them. */
-const deep = (path: string) => (path === THREAD ? 1 : path.includes("{") || path in ROWS ? 2 : 0);
+const deep = (path: string) =>
+  path === THREAD ? 1 : path.includes("{") || path in ROWS || path === TRUST ? 2 : 0;
 
 const digest = async (response: Response) =>
   parse(
@@ -252,6 +257,14 @@ export async function snapshot(
       ids.set(path, await threads(parameters));
       continue;
     }
+    if (path === TRUST) {
+      for (const mailbox of ids.get(MAILBOXES) ?? []) {
+        for (const address of ids.get(CONTACTS) ?? []) {
+          await read(`${path}?${new URLSearchParams({ mailbox, address })}`);
+        }
+      }
+      continue;
+    }
     if (path.startsWith(INBOX) && path.includes("{")) {
       const found = inInbox(path);
       ok(found.length, `${path}: nothing stored to read it with`);
@@ -268,7 +281,10 @@ export async function snapshot(
       if (path.startsWith(INBOX)) {
         equal(rows.length > 0, known.inbox !== null, `${path}: whether it has rows`);
       }
-      ids.set(path, idsIn(rows, path.startsWith(INBOX) ? "uuid" : "id"));
+      ids.set(
+        path,
+        idsIn(rows, path === CONTACTS ? "address" : path.startsWith(INBOX) ? "uuid" : "id"),
+      );
       continue;
     }
     const found =
