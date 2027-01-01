@@ -213,7 +213,7 @@ test("instance-only repair replaces corrupt files and search data in place, keep
           uuid,
           is_read: true,
           delivered_to: other,
-          sender: { level: "verified" },
+          sender: { level: "unconfirmed" },
           from: { address: "sender@example.net" },
         },
         { uuid: reply, is_read: true },

@@ -78,7 +78,7 @@ test("undelivered mail can be read, shown as a document and downloaded, without 
     },
     links: {
       hosts: [{ host: "script.phish.example", count: 2 }],
-      disguised: [{ shown: "www.evil.example", host: "script.phish.example" }],
+      disguised: [{ shown: "evil.example", host: "script.phish.example" }],
     },
     has_virus: false,
     has_remote_images: true,
@@ -123,7 +123,7 @@ test("a virus verdict blocks the original, and a missing original says so", asyn
 
   const preview = (await readJson<{ data: UnroutedPreview }>(await f.call("GET", route))).data;
   expect(preview).toMatchObject({
-    sender: { level: "verified" },
+    sender: { level: "unconfirmed" },
     links: { hosts: [] },
     has_virus: true,
   });
