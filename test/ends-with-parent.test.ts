@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { endsWithParent } from "@/test/ends-with-parent";
 import { untilState } from "@/test/wait";
@@ -8,8 +8,11 @@ const helper = JSON.stringify(resolve(import.meta.dir, "ends-with-parent.ts"));
 
 /** Whether `pid` still runs. One that has ended and waits to be collected does not. */
 function runs(pid: number) {
-  const status = `/proc/${pid}/status`;
-  return existsSync(status) && !/^State:\s*[ZX]/m.test(readFileSync(status, "utf-8"));
+  try {
+    return !/^State:\s*[ZX]/m.test(readFileSync(`/proc/${pid}/status`, "utf-8"));
+  } catch {
+    return false; // It can end at any moment, also between opening the file and reading it.
+  }
 }
 
 // Mutation: the commands without `endsWithParent`, and all three children stay.
