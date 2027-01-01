@@ -12,15 +12,16 @@ import { asciiDomain } from "@/validation/settings";
 const hostOf = (address: string) =>
   asciiDomain(address.slice(address.lastIndexOf("@") + 1)).toLowerCase();
 
+const INVISIBLE_CHARACTERS = /\p{Default_Ignorable_Code_Point}/gu;
 /** Text as it reads: styled letters as plain ones, and nothing that takes no room on the screen. */
 const readable = (text: string) =>
   text
     .replaceAll(/[™℠®©]/g, "")
     .normalize("NFKC")
-    .replaceAll(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .replaceAll(INVISIBLE_CHARACTERS, "")
     .replaceAll("。", ".");
-/** Cyrillic and Greek letters that pass for Latin ones, unlike the "Δ" or "µ" of an honest name. */
-const LOOKALIKES = /[авеёікмнорсѕтухјһԁӏԛԝАВЕІКМНОРСЅТУХЈαιοκνρτυχΑΒΕΖΗΙΚΜΝΟΡΤΥΧ]/u;
+/** Greek letters nobody takes for Latin ones, as in "Δx" or "IFNγ". */
+const PLAINLY_GREEK = /[βγδθλμξπσφψωΓΔΘΛΞΠΣΦΨΩ]/gu;
 /** Named references for characters that take no room, which `decodeReferences` leaves. */
 const INVISIBLE =
   /&(?:ZeroWidthSpace|NegativeVeryThinSpace|NegativeThinSpace|NegativeMediumSpace|NegativeThickSpace|NoBreak|ApplyFunction|af|InvisibleTimes|it|InvisibleComma|ic);/g;
@@ -37,8 +38,8 @@ function addressInName(name: string, domain: string): string | null {
   for (const [found] of name.matchAll(
     /(?:[\p{L}\p{N}._%+-]{1,64}@)?[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu,
   )) {
-    // "J.de Vries" is a person.
-    const isSite = WEB_ENDING.test(found) && !/^[^.]\.de$/i.test(found);
+    // "J.de Vries" is a person and "S.A.de C.V." a company.
+    const isSite = WEB_ENDING.test(found) && !/^(?:[^.]\.)+de$/i.test(found);
     if ((found.includes("@") || isSite) && !sameSite(hostOf(found), domain)) {
       return found;
     }
@@ -62,10 +63,14 @@ export function senderReport(
   const spf = outcome(verdicts.spf);
   const dkim = outcome(verdicts.dkim);
   const dmarc = outcome(verdicts.dmarc);
+  // As sent: NFKC makes a plain sigma of the "\u03F9" that looks like a C.
+  const isDisguised = mixesScripts(
+    message.from.name.replaceAll(INVISIBLE_CHARACTERS, "").replaceAll(PLAINLY_GREEK, ""),
+  );
   const claims =
     addressInName(from.name, domain) ??
     impersonatedBrand(from, "", brands)?.name ??
-    (mixesScripts(from.name) && LOOKALIKES.test(from.name) ? from.name : undefined);
+    (isDisguised ? from.name : undefined);
   const isRefused =
     typeof verdicts.policy === "string" && /^(?:quarantine|reject)$/i.test(verdicts.policy);
   const isUnclear = verdicts.unclear_sender === true;

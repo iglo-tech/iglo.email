@@ -207,7 +207,7 @@ function fromFields(raw: Uint8Array): Array<string> {
     .decode(bytes.subarray(0, end))
     .replaceAll(/(?:\r\n|\r|\n)[ \t]/g, " ")
     .split(/\r\n|\r|\n/)
-    .flatMap((field) => /^from[^!-~]*:(.*)$/isu.exec(field)?.[1] ?? []);
+    .flatMap((field) => /^[^!-~]*from[^!-~]*:(.*)$/isu.exec(field)?.[1] ?? []);
 }
 /**
  * Whether the message can only be read as sent by `shown`. SES judged a domain it read from the same

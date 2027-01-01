@@ -95,6 +95,11 @@ test.each([
   ["PayPal™", "PayPal"],
   ["X.com Security", "X.com"],
   ["P\u0430yPal", "P\u0430yPal"],
+  ["PayPa\u04C0", "PayPa\u04C0"],
+  ["Mi\u03F2rosoft", "Mi\u03C2rosoft"],
+  ["\u03F9isco", "\u03A3isco"],
+  ["Pa\u04AFPal", "Pa\u04AFPal"],
+  ["Mic\u0433osoft", "Mic\u0433osoft"],
 ])("the name %j is read as it looks", (name, claims) => {
   expect(report("x@evil.info.pl", pass, name)).toMatchObject({ level: "suspicious", claims });
 });
@@ -104,6 +109,9 @@ test("names of products, people and the sender's own sites claim nothing", () =>
     "Node.js Weekly",
     "Dr. Smith",
     "J.de Vries",
+    "A.J.de Vries",
+    "Grupo Modelo S.A.de C.V.",
+    "IFN\u03B3",
     "\u00B5Torrent",
     "\u0394x",
     "Prof.Dr. Nowak",
@@ -149,6 +157,8 @@ test.each([
   "From: OpenAI <billing@openai.example>\r\nX-A: 1\n\nX-B: 1\r\nFrom: x@evil.test",
   "From: OpenAI <billing@openai.example>\r\nFrom\0: x@evil.test",
   "From: OpenAI <billing@openai.example>\r\nFrom\v: x@evil.test",
+  "From: OpenAI <billing@openai.example>\r\n\vFrom: x@evil.test",
+  "From: OpenAI <billing@openai.example>\r\n\u00A0From: x@evil.test",
   "From: OpenAI (<x@evil.test>) <billing@openai.example>",
   `From: "${"a".repeat(600)} <x@evil.test>, " <billing@openai.example>`,
   String.raw`From: \"a<x@evil.test>,"<billing@openai.example>`,
