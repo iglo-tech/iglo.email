@@ -1032,6 +1032,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
       ...intakeOptions,
       projectDeleted: (slug) => !registered.list().some((record) => record.slug === slug),
       parser: resources.inboxParser,
+      renderSlots: resources.inboxRender,
     });
     push = createPush({ ...shared, counts: intake.counts, transport: config.pushTransport });
   }
@@ -1428,6 +1429,7 @@ export async function createInstanceMail(
     limit,
     attention,
     parser: options.budgets.inboxParser,
+    renderSlots: options.budgets.inboxRender,
     mailboxStore: "instance",
     routing: inbox.routing,
     held: inbox.held,

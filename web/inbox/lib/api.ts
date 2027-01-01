@@ -32,6 +32,7 @@ import type {
   ThreadsDelete,
   ThreadsPatch,
   UnroutedMessage,
+  UnroutedPreview,
   UnroutedRetry,
   WaitingMessage,
 } from "@/inbox/types";
@@ -456,6 +457,11 @@ export const api = {
     request<UnroutedRetry>("POST", `/api/instance/inbox/unrouted/${id}`),
   discardUnrouted: (id: number) =>
     request<undefined>("DELETE", `/api/instance/inbox/unrouted/${id}`),
+  unroutedPreview: (id: number, signal?: AbortSignal) =>
+    get<UnroutedPreview>(`/api/instance/inbox/unrouted/${id}`, signal),
+  unroutedDocumentUrl: (id: number, images: boolean) =>
+    `/api/instance/inbox/unrouted/${id}/document${images ? "?images=1" : ""}`,
+  unroutedRawUrl: (id: number) => `/api/instance/inbox/unrouted/${id}/raw`,
 
   waiting: () => get<Array<WaitingMessage>>("/api/instance/inbox/waiting"),
   dismissWaiting: (id: number) => request<undefined>("DELETE", `/api/instance/inbox/waiting/${id}`),
@@ -507,8 +513,7 @@ export const api = {
   documentUrl: (slug: string, message: string, images: boolean) =>
     endpoint(slug, `/messages/${message}/document${images ? "?images=1" : ""}`),
   rawUrl: (slug: string, message: string) => endpoint(slug, `/messages/${message}/raw`),
-  raw: async (slug: string, message: string, signal?: AbortSignal) =>
-    send(endpoint(slug, `/messages/${message}/raw`), signal ? { signal } : {}, TIMEOUT_MS),
+  raw: async (url: string, signal?: AbortSignal) => send(url, signal ? { signal } : {}, TIMEOUT_MS),
   attachmentUrl: (slug: string, attachment: string) => endpoint(slug, `/attachments/${attachment}`),
   quote: (slug: string, message: string) =>
     get<Quote>(endpoint(slug, `/messages/${message}/quote`)),

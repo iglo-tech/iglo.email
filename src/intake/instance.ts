@@ -1,7 +1,13 @@
 import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
 import type { SnsClient } from "@/bounces/ses";
-import type { ParserSlot } from "@/inbox/deliver";
+import { download } from "@/inbox/api";
+import type { ParserSlot, Verdicts } from "@/inbox/deliver";
+import { embeddedParts } from "@/inbox/mime";
+import { parseInChild } from "@/inbox/parser";
+import { busy, createRenderer, RENDER_WAIT_MS } from "@/inbox/renderer";
+import { remote } from "@/inbox/store";
+import type { UnroutedPreview } from "@/inbox/types";
 import type { IntakeRouting } from "@/intake/loop";
 import type { Middleware } from "@/server/context";
 import { Router } from "@/server/router";
@@ -12,8 +18,26 @@ import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
 import { intakeLoops } from "@/intake/loop";
 import { checkConnection, ListingSlot, storage } from "@/intake/s3";
-import { createRefusalLog, notification } from "@/intake/ses";
-import { intakeStore } from "@/intake/store";
+import { UnsafeObjectError } from "@/intake/adapter";
+import { createRefusalLog, notification, objectId, sweepHeaders } from "@/intake/ses";
+import { intakeStore, storedVerdicts } from "@/intake/store";
+import { createByteGate } from "@/tx/gate";
+import type { ByteGate } from "@/tx/gate";
+
+/** Originals of undelivered mail read from S3 at once. */
+const ORIGINALS = 2;
+
+/**
+ * As the sender check of a delivered message, except that a failed DMARC counts alone: SPF and DKIM
+ * also pass for a domain of the sender's own, whatever address the mail shows.
+ */
+function senderCheck(verdicts: Verdicts): UnroutedPreview["sender_check"] {
+  if (verdicts.dmarc === "FAIL") {
+    return "unverified";
+  }
+  const checks = [verdicts.spf, verdicts.dkim, verdicts.dmarc];
+  return checks.includes("PASS") ? "verified" : checks.some(Boolean) ? "unverified" : "unchecked";
+}
 
 const messageId = (value: string) => {
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -30,6 +54,7 @@ export function createIntake(
     sns: SnsClient;
     endpoint: string | undefined;
     parser: ParserSlot;
+    renderSlots: ByteGate;
     attention: (line: string) => void;
     limit: Middleware;
   },
@@ -66,6 +91,61 @@ export function createIntake(
     active,
     attention,
   });
+  const renderer = createRenderer({ clock: app.clock, slots: options.renderSlots });
+  /** The original of a waiting row from the bucket and prefix now saved, or why it cannot be read. */
+  async function readOriginal(id: bigint) {
+    const config = current();
+    const row = store.original(id);
+    if (!row) {
+      throw new HttpError(404);
+    }
+    if (
+      row.bucket !== String(config["inbox.s3_bucket"]) ||
+      objectId(row.object_key, String(config["inbox.s3_prefix"])) !== row.ses_id
+    ) {
+      throw new HttpError(
+        409,
+        "This message's original is not in the S3 bucket and prefix now saved. Check the inbox settings.",
+      );
+    }
+    const raw = await Promise.try(() => client().read(row.object_key)).catch((error: unknown) => {
+      throw new HttpError(
+        error instanceof UnsafeObjectError ? 409 : 502,
+        error instanceof Error ? error.message : "Could not reach S3. Check the connection.",
+      );
+    });
+    current();
+    if (!raw) {
+      throw new HttpError(409, "The original message is no longer in Amazon S3.");
+    }
+    if (!store.original(id)) {
+      throw new HttpError(409, "This message is no longer waiting.");
+    }
+    // A swept original has its verdicts in the headers SES put first, as intake reads them.
+    const verdicts = row.source === "sweep" ? sweepHeaders(raw).verdicts : storedVerdicts(row);
+    return { raw, verdicts };
+  }
+  // Apart from the renderer's places: a slow S3 or a busy parser never keeps delivered mail from
+  // opening. Few, because each can hold an original of 40 MiB and its parsed copy.
+  const originals = createByteGate({
+    clock: app.clock,
+    maxBytes: ORIGINALS,
+    maxHolders: ORIGINALS,
+    waitMs: RENDER_WAIT_MS,
+    maxWaiters: 20,
+  });
+  async function withOriginal<T>(work: () => Promise<T>) {
+    const place = await originals.acquire(1);
+    if (!place) {
+      throw busy();
+    }
+    return work().finally(() => place.release());
+  }
+  async function previewMail(id: bigint) {
+    const { raw, verdicts } = await readOriginal(id);
+    const mail = await parser.run(false, () => parseInChild(raw, app.clock));
+    return { mail, verdicts, embedded: embeddedParts(mail, verdicts.virus) };
+  }
   router.route(
     "POST",
     "/webhooks/service/ses/inbound",
@@ -106,6 +186,61 @@ export function createIntake(
       throw new HttpError(409, "The message is no longer waiting or is being processed.");
     }
     return new Response(null, { status: 204 });
+  });
+  router.route("GET", path + "/:id", async ({ request, params }) => {
+    auth.authorize(request);
+    const id = BigInt(messageId(params.id ?? ""));
+    const { mail, verdicts, embedded } = await withOriginal(() => previewMail(id));
+    const response = ok({
+      sender_check: senderCheck(verdicts),
+      has_virus: verdicts.virus === "FAIL",
+      has_remote_images: remote(mail.html),
+      attachments: mail.attachments
+        .filter((part) => !embedded.has(part))
+        .map((part) => ({
+          filename: part.filename,
+          content_type: part.content_type,
+          size: part.bytes.length,
+        })),
+    } satisfies UnroutedPreview);
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
+  router.route("GET", path + "/:id/document", async ({ request, params, url }) => {
+    auth.authorize(request);
+    const id = BigInt(messageId(params.id ?? ""));
+    return withOriginal(async () => {
+      const { mail, embedded } = await previewMail(id);
+      return renderer.document(
+        async () => ({
+          html: mail.html,
+          text: mail.text,
+          inline: new Map(
+            [...embedded].map((part) => [
+              part.content_id,
+              `data:${part.content_type};base64,${part.bytes.toBase64()}`,
+            ]),
+          ),
+        }),
+        () => mail.text,
+        url.searchParams.get("images") === "1",
+      );
+    });
+  });
+  router.route("GET", path + "/:id/raw", async ({ request, params }) => {
+    auth.authorize(request);
+    const id = BigInt(messageId(params.id ?? ""));
+    const { raw, verdicts } = await withOriginal(() => readOriginal(id));
+    if (verdicts.virus === "FAIL") {
+      throw new HttpError(403);
+    }
+    const response = download(new Blob([raw]).stream(), {
+      filename: "message.eml",
+      content_type: "message/rfc822",
+      size: raw.length,
+    });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
   });
   const kept = "/api/instance/inbox/kept";
   router.route("GET", kept + "/progress", ({ request }) => {
