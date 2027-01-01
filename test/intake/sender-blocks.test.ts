@@ -404,6 +404,7 @@ test("a delivery retried for another copy counts one hit for the blocked one", a
     releaseRestoreHold(store.db, must(holdRecord(store.db), "hold"), f.clock.now().toISOString());
     store.db.close();
   });
+  await f.settled();
   f.clock.advance(5 * minute);
   await f.wait(() => copies("alpha").length === 1);
   expect(await hits()).toBe(1);

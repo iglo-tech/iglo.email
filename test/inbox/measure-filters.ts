@@ -1,7 +1,7 @@
 // bun test/inbox/measure-filters.ts [messages]
 // What the antispam stack (#397-#413) costs on a large shared mailbox: the upgrade, a delivery, and
 // the actions over stored mail. It imports nothing newer than the Inbox itself, so the same file runs
-// on an earlier revision, which reports what it has.
+// on an earlier revision, which reports what it has. Linux only, as the parser child is.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,6 +81,14 @@ try {
     const start = performance.now();
     await deliver(raw, { mailbox: "box", verdicts: { spf: "PASS", dkim: "PASS" } });
     samples.push(performance.now() - start);
+  }
+  const unread = db
+    .query<{ n: bigint }, []>(
+      "SELECT count(*) n FROM inbox_messages WHERE status_detail='Unable to parse message'",
+    )
+    .get();
+  if (Number(unread?.n)) {
+    throw new Error("The parser child does not run here: measure deliveries on Linux");
   }
   samples.sort((a, b) => a - b);
   console.log(
