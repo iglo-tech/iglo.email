@@ -909,6 +909,7 @@ export async function runOpenApiContract(target: {
     ] as const) {
       await op(`GET /api/inbox/messages/{uuid}/${part}`, { params: { uuid: sent.uuid }, query });
     }
+    await op("GET /api/inbox/messages/{uuid}/links", { params: { uuid: sent.uuid } });
     await op("GET /api/inbox/contacts", { query: "?q=ana&limit=5" });
     const unused = (await op("POST /api/inbox/drafts", { body: { ...fields, uuid: null } })).body
       .data;
