@@ -420,7 +420,46 @@ function component() {
       return this.retroRules.filter((rule) => rule.checked && !rule.excluded).map((rule) => rule.id);
     },
     retroSender(hit) {
-      return hit.sender.name ? `${hit.sender.name} <${hit.sender.address}>` : hit.sender.address;
+      return this.retroSenderOf(hit.sender);
+    },
+    retroSenderOf(person) {
+      return person.name ? `${person.name} <${person.address}>` : person.address;
+    },
+    // #401: each rule's mode, and what it has matched so far. A rule the setting does not name watches.
+    filterMode(id) {
+      return this.form['inbox.filter.rules']?.[id] ?? 'shadow';
+    },
+    setFilterMode(id, mode) {
+      markEdited();
+      this.form['inbox.filter.rules'] = { ...this.form['inbox.filter.rules'], [id]: mode };
+    },
+    filterActs(id) {
+      return id === 'bulk-archive' ? 'Move to archive, no push' : 'Move to spam';
+    },
+    filterHits: [],
+    filterCounts: [],
+    filterHitRule: '',
+    filterHitNext: null,
+    filterHitStatus: '',
+    filterCount(id) {
+      const count = this.filterCounts.find((one) => one.rule === id);
+      if (!count) return 'No matches yet.';
+      const total = count.shadow + count.enforce;
+      return `${total} ${total === 1 ? 'match' : 'matches'}, ${count.kept} of them in the inbox or archive now. Last ${count.last_at.slice(0, 10)}.`;
+    },
+    async loadFilterHits(older = false) {
+      const query = new URLSearchParams();
+      if (this.filterHitRule) query.set('rule', this.filterHitRule);
+      if (older && this.filterHitNext) query.set('before', this.filterHitNext);
+      try {
+        const page = await inboxInstanceRequest(`/filter-hits?${query}`);
+        this.filterCounts = page?.rules ?? [];
+        this.filterHits = older ? [...this.filterHits, ...(page?.hits ?? [])] : page?.hits ?? [];
+        this.filterHitNext = page?.next ?? null;
+        this.filterHitStatus = !page ? 'The shared Inbox is not active here.' : this.filterHits.length ? '' : 'No matches.';
+      } catch (err) {
+        this.filterHitStatus = err.message;
+      }
     },
     retroShowPreview(result) {
       this.retroHits = (result?.hits ?? []).map((hit) => ({ ...hit, selected: true }));
@@ -557,6 +596,7 @@ function component() {
       if (this.inboxEnabled) this.showRepair(this.repairRevision);
       void this.loadBlockedSenders();
       void this.loadSpamSamples();
+      void this.loadFilterHits();
     },
 
     async init() {

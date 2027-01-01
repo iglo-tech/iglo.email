@@ -200,6 +200,33 @@ export interface FilterHit {
   readonly at: string;
 }
 
+/** One recorded hit with the message it is on: the owner's list for judging a rule (#401). */
+export interface FilterHitEntry extends FilterHit {
+  readonly id: number;
+  readonly message_uuid: string;
+  readonly thread_uuid: string;
+  readonly folder: Folder;
+  readonly from: Address;
+  readonly subject: string;
+}
+
+/** How one rule has done: its hits by mode, and the hits whose mail is now in inbox or archive. */
+export interface FilterRuleCount {
+  readonly rule: string;
+  readonly shadow: number;
+  readonly enforce: number;
+  readonly kept: number;
+  readonly last_at: string;
+}
+
+/** GET /api/instance/inbox/filter-hits?rule=&before= : the newest hits first, a page at a time. */
+export interface FilterHitPage {
+  readonly rules: ReadonlyArray<FilterRuleCount>;
+  readonly hits: ReadonlyArray<FilterHitEntry>;
+  /** Pass as `before` for the next page; null on the last one. */
+  readonly next: number | null;
+}
+
 export interface Attachment {
   readonly uuid: string;
   readonly filename: string;

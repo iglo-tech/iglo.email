@@ -192,7 +192,6 @@ export function createDelivery(
       );
       meta = {
         ...meta,
-        ...(decision.hits.length ? { filter: decision } : {}),
         stored: () => {
           if (limits) {
             recordVolume(store.db, meta.mailbox, mail.from.address, at, counted);
@@ -202,6 +201,9 @@ export function createDelivery(
           }
         },
       };
+      if (decision.hits.length) {
+        meta.filter = decision;
+      }
     }
     const identity = mail.identity ?? hash;
     const files: Array<StoredFile> = [];

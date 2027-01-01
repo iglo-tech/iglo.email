@@ -19,7 +19,7 @@ import {
 } from "@phosphor-icons/react";
 import { useState } from "react";
 import { formatAddress } from "@/inbox/reply";
-import type { Address, Attachment, Message } from "@/inbox/types";
+import type { Address, Attachment, FilterHit, Message } from "@/inbox/types";
 import { AttachmentList } from "@/web/inbox/components/Attachments";
 import { EmailFrame } from "@/web/inbox/components/EmailFrame";
 import { Notice } from "@/web/inbox/components/Notice";
@@ -216,6 +216,28 @@ function SendState({
   );
 }
 
+/** What the antispam rules found, and whether that moved the message. */
+function FilterNote({ hits }: { readonly hits: ReadonlyArray<FilterHit> }) {
+  const isMoved = hits.some((hit) => hit.mode === "enforce");
+  return (
+    <details className="mt-3 text-xs text-kumo-subtle">
+      <summary className="cursor-pointer max-md:py-3">
+        {isMoved
+          ? "An antispam rule filed this message"
+          : `${hits.length === 1 ? "An antispam rule" : `${hits.length} antispam rules`} matched, only noted`}
+      </summary>
+      <ul className="mt-1 list-disc space-y-1 pl-5 break-words">
+        {hits.map((hit) => (
+          <li key={hit.rule}>
+            <span className="font-medium text-kumo-default">{hit.rule}</span>
+            {hit.mode === "shadow" ? " (watching)" : ""}: {hit.reason}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function ThreadMessage({
   slug,
   message,
@@ -391,6 +413,7 @@ export function ThreadMessage({
           description="Someone may be pretending to be this sender. Be careful with links, files and requests for money."
         />
       )}
+      {message.filter_hits.length > 0 && <FilterNote hits={message.filter_hits} />}
       {message.has_remote_images && !hasImages && (
         <Notice>
           <ImageIcon size={18} className="mt-0.5 shrink-0 text-kumo-subtle" aria-hidden />

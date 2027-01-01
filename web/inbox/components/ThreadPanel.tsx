@@ -3,19 +3,14 @@
 //     https://opensource.org/licenses/Apache-2.0
 // From cloudflare/agentic-inbox at 48039bb. Modified for iglo.email.
 
-import { Button, cn, Dialog, Loader, useKumoToastManager } from "@cloudflare/kumo";
-import { useQueryClient } from "@tanstack/react-query";
+import { Button, cn, Loader } from "@cloudflare/kumo";
 import {
   ArchiveIcon,
   ArrowBendDoubleUpLeftIcon,
   ArrowBendUpLeftIcon,
   ArrowBendUpRightIcon,
   ArrowLeftIcon,
-  BellSlashIcon,
   EnvelopeSimpleIcon,
-  GlobeIcon,
-  ProhibitIcon,
-  ShieldCheckIcon,
   StarIcon,
   TrashIcon,
   TrayIcon,
@@ -28,20 +23,14 @@ import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { part } from "@/web/inbox/lib/part";
 import { IconButton } from "@/web/inbox/components/IconButton";
+import { SenderActions } from "@/web/inbox/components/SenderActions";
 import { problemOf, ThreadMessage } from "@/web/inbox/components/ThreadMessage";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
-import { api, errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
+import { errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
 import { plural } from "@/web/inbox/lib/format";
 import type { ItemRef } from "@/web/inbox/lib/navigation";
 import { usePlace } from "@/web/inbox/lib/navigation";
-import {
-  invalidateProject,
-  keys,
-  ownAddresses,
-  useMailboxes,
-  useSenderTrust,
-  useThread,
-} from "@/web/inbox/lib/queries";
+import { ownAddresses, useMailboxes, useThread } from "@/web/inbox/lib/queries";
 import { useCompose } from "@/web/inbox/state/compose";
 import { useThreadActions } from "@/web/inbox/state/thread-actions";
 import { useTriage } from "@/web/inbox/state/triage";
@@ -75,168 +64,9 @@ function Toolbar({
   readonly senderName?: string;
   readonly sourceUuid?: string;
 }) {
-  const { closeThread, selection } = usePlace();
+  const { closeThread } = usePlace();
   const triage = useTriage();
   const [isAsking, setAsking] = useState(false);
-  const [isBlocking, setBlocking] = useState(false);
-  const [ruleAction, setRuleAction] = useState<"block" | "mute">("block");
-  const [blockKind, setBlockKind] = useState<"address" | "domain">("address");
-  const [blockScope, setBlockScope] = useState<"instance" | "project" | "mailbox">("instance");
-  const [blockError, setBlockError] = useState("");
-  const [blockBusy, setBlockBusy] = useState(false);
-  const toasts = useKumoToastManager();
-  const client = useQueryClient();
-  // Retroaction (#398) is offered only for a block, Spam preselected as the issue's default;
-  // a mute always leaves existing conversations alone.
-  const [blockRetroactive, setBlockRetroactive] = useState<"spam" | "trash" | "delete" | "none">(
-    "spam",
-  );
-  const submitBlock = async () => {
-    if (!sender) {
-      return;
-    }
-    setBlockBusy(true);
-    setBlockError("");
-    try {
-      const input = {
-        kind: blockKind,
-        action: ruleAction,
-        value:
-          blockKind === "domain" ? (sender.slice(sender.lastIndexOf("@") + 1) ?? sender) : sender,
-        scope_kind: blockScope,
-        scope_id:
-          blockScope === "project"
-            ? row.project
-            : blockScope === "mailbox"
-              ? row.mailbox_uuid
-              : undefined,
-        source_message: sourceUuid,
-      };
-      if (ruleAction === "block" && blockRetroactive !== "none") {
-        Object.assign(input, { retroactive: blockRetroactive });
-      }
-      const created = await api.createSenderBlock(input);
-      const result = created.retroactive_result;
-      if (result) {
-        const acted =
-          blockRetroactive === "delete"
-            ? `${plural(result.deleted, "conversation")} deleted forever`
-            : `${plural(result.moved, "conversation")} moved to ${blockRetroactive === "spam" ? "Spam" : "Trash"}`;
-        toasts.add({
-          title: "Sender blocked",
-          description: result.skipped
-            ? `${acted}. ${plural(result.skipped, "conversation")} left in place${blockRetroactive === "delete" ? " because it has a draft" : ""}.`
-            : acted,
-        });
-        void Promise.all([
-          invalidateProject(client, row.project),
-          client.invalidateQueries({ queryKey: keys.summary }),
-        ]);
-      }
-      setBlocking(false);
-    } catch (error) {
-      setBlockError(errorText(error));
-    } finally {
-      setBlockBusy(false);
-    }
-  };
-  // "Report spam from this sender" (#404): one dialog for the address and domain variants,
-  // counting what would move in this view (its mailbox filter, when it has one) before confirming.
-  const [spamKind, setSpamKind] = useState<"address" | "domain" | null>(null);
-  const [spamCount, setSpamCount] = useState<number | null>(null);
-  const [spamError, setSpamError] = useState("");
-  const [spamBusy, setSpamBusy] = useState(false);
-  const senderDomain = sender?.slice(sender.lastIndexOf("@") + 1) ?? "";
-  const spamInput = spamKind
-    ? {
-        kind: spamKind,
-        value: spamKind === "domain" ? senderDomain : (sender ?? ""),
-        mailbox: selection?.mailbox,
-      }
-    : null;
-  const openSpam = (kind: "address" | "domain") => {
-    setSpamCount(null);
-    setSpamError("");
-    setSpamKind(kind);
-  };
-  useEffect(() => {
-    if (!spamKind || !spamInput) {
-      return;
-    }
-    let cancelled = false;
-    void api
-      .spamFromSenderPreview(row.project, spamInput)
-      .then((preview) => {
-        if (!cancelled) {
-          setSpamCount(preview.threads);
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setSpamError(errorText(error));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [spamKind, row.project, selection?.mailbox, sender, senderDomain]);
-  const submitSpam = async () => {
-    if (!spamInput) {
-      return;
-    }
-    setSpamBusy(true);
-    setSpamError("");
-    try {
-      const result = await api.reportSpamFromSender(row.project, spamInput);
-      toasts.add({
-        title: "Reported as spam",
-        description: `${plural(result.moved, "conversation")} from ${spamKind === "domain" ? `${senderDomain} domain` : sender} moved to Spam${
-          result.skipped ? `. ${plural(result.skipped, "conversation")} left in place` : ""
-        }.`,
-      });
-      void Promise.all([
-        invalidateProject(client, row.project),
-        client.invalidateQueries({ queryKey: keys.summary }),
-      ]);
-      setSpamKind(null);
-    } catch (error) {
-      setSpamError(errorText(error));
-    } finally {
-      setSpamBusy(false);
-    }
-  };
-  // "Always allow this sender" (#400): the toggle follows the manual mark — a sender trusted
-  // from history alone still reads as not marked, and removing the mark leaves them trusted.
-  const trust = useSenderTrust(row.project, row.mailbox_uuid, sender);
-  const [trustBusy, setTrustBusy] = useState(false);
-  const toggleTrust = async () => {
-    if (!sender || trustBusy) {
-      return;
-    }
-    setTrustBusy(true);
-    try {
-      const result = await api.setSenderTrust(row.project, {
-        mailbox: row.mailbox_uuid,
-        address: sender,
-        name: senderName ?? "",
-        trusted: !trust.data?.manual,
-      });
-      void client.invalidateQueries({
-        queryKey: keys.senderTrust(row.project, row.mailbox_uuid, sender),
-      });
-      toasts.add({
-        title: result.manual ? "Always allow this sender" : "Always-allow removed",
-        description:
-          result.manual || !result.derived
-            ? undefined
-            : `${sender} stays trusted: you have sent them mail before.`,
-      });
-    } catch (error) {
-      toasts.add({ title: "Couldn't change sender trust", description: errorText(error) });
-    } finally {
-      setTrustBusy(false);
-    }
-  };
   const { folder } = row;
   const isOut = folder === "spam" || folder === "trash";
   return (
@@ -270,55 +100,6 @@ function Toolbar({
           onClick={() => triage.move([row], "spam")}
         />
       )}
-      {sender && (
-        <>
-          {!isOut && (
-            <>
-              <IconButton
-                label="Report spam from this sender…"
-                icon={WarningOctagonIcon}
-                onClick={() => openSpam("address")}
-              />
-              <IconButton
-                label="Report spam from this domain…"
-                icon={GlobeIcon}
-                onClick={() => openSpam("domain")}
-              />
-            </>
-          )}
-          <IconButton
-            label={
-              trust.data?.manual
-                ? "Stop always allowing this sender"
-                : trust.data?.tier === "trusted"
-                  ? "Always allow this sender (already trusted from history)"
-                  : "Always allow this sender"
-            }
-            icon={ShieldCheckIcon}
-            weight={trust.data?.manual || trust.data?.tier === "trusted" ? "fill" : "regular"}
-            disabled={trustBusy}
-            onClick={() => void toggleTrust()}
-          />
-          <IconButton
-            label="Mute sender"
-            icon={BellSlashIcon}
-            onClick={() => {
-              setRuleAction("mute");
-              setBlockError("");
-              setBlocking(true);
-            }}
-          />
-          <IconButton
-            label="Block sender…"
-            icon={ProhibitIcon}
-            onClick={() => {
-              setRuleAction("block");
-              setBlockError("");
-              setBlocking(true);
-            }}
-          />
-        </>
-      )}
       {isOut ? (
         <IconButton label="Delete forever" icon={TrashIcon} onClick={() => setAsking(true)} />
       ) : (
@@ -343,165 +124,9 @@ function Toolbar({
         iconClassName={row.is_starred ? "text-kumo-warning" : ""}
         onClick={() => triage.star([row], !row.is_starred)}
       />
-      <Dialog.Root
-        role="alertdialog"
-        open={isBlocking}
-        onOpenChange={(open) => {
-          if (!open && !blockBusy) {
-            setBlocking(false);
-          }
-        }}
-      >
-        <Dialog size="sm" className="p-6">
-          <Dialog.Title className="mb-2 text-base font-semibold">
-            {ruleAction === "mute" ? "Mute sender?" : "Block sender?"}
-          </Dialog.Title>
-          <Dialog.Description
-            className="mb-6 text-sm text-kumo-subtle"
-            render={
-              <div>
-                {ruleAction === "mute"
-                  ? `New mail from ${sender ?? ""} will be filed in the archive in this scope, with no push. This conversation stays put.`
-                  : `New mail from ${sender ?? ""} will be dropped before it reaches any mailbox in this scope. ${
-                      blockRetroactive === "spam"
-                        ? "Existing conversations from this sender in the inbox or archive will move to Spam in this scope; one can come back with Not spam."
-                        : blockRetroactive === "trash"
-                          ? "Existing conversations from this sender in the inbox or archive will move to Trash in this scope."
-                          : blockRetroactive === "delete"
-                            ? "Existing conversations from this sender in the inbox or archive will be deleted forever in this scope. One with a draft is left in place."
-                            : "Existing conversations stay where they are."
-                    }`}
-              </div>
-            }
-          />
-          <label className="mb-3 block text-sm">
-            {ruleAction === "mute" ? "Mute by" : "Block by"}
-            <select
-              className="mt-1 w-full rounded border border-kumo-line bg-kumo-base px-2 py-1 text-kumo-default"
-              value={blockKind}
-              onChange={(event) =>
-                setBlockKind(event.target.value === "domain" ? "domain" : "address")
-              }
-            >
-              <option value="address">{`Address (${sender ?? ""})`}</option>
-              <option value="domain">
-                {`Domain (${sender?.slice(sender.lastIndexOf("@") + 1) ?? ""} only, no subdomains)`}
-              </option>
-            </select>
-          </label>
-          <label className="mb-4 block text-sm">
-            Scope
-            <select
-              className="mt-1 w-full rounded border border-kumo-line bg-kumo-base px-2 py-1 text-kumo-default"
-              value={blockScope}
-              onChange={(event) =>
-                setBlockScope(
-                  event.target.value === "project"
-                    ? "project"
-                    : event.target.value === "mailbox"
-                      ? "mailbox"
-                      : "instance",
-                )
-              }
-            >
-              <option value="instance">Everywhere on this instance</option>
-              <option value="project">This project only</option>
-              <option value="mailbox">This mailbox only</option>
-            </select>
-          </label>
-          {ruleAction === "block" && (
-            <label className="mb-4 block text-sm">
-              Existing conversations
-              <select
-                className="mt-1 w-full rounded border border-kumo-line bg-kumo-base px-2 py-1 text-kumo-default"
-                value={blockRetroactive}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setBlockRetroactive(
-                    value === "trash" || value === "delete" || value === "none" ? value : "spam",
-                  );
-                }}
-              >
-                <option value="spam">Move to Spam</option>
-                <option value="trash">Move to Trash</option>
-                <option value="delete">Delete forever</option>
-                <option value="none">Leave in place</option>
-              </select>
-            </label>
-          )}
-          {blockError && (
-            <p role="alert" className="mb-4 text-sm text-kumo-danger">
-              {blockError}
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" disabled={blockBusy} onClick={() => setBlocking(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant={ruleAction === "mute" ? "primary" : "destructive"}
-              loading={blockBusy}
-              onClick={() => void submitBlock()}
-            >
-              {ruleAction === "mute" ? "Mute sender" : "Block sender"}
-            </Button>
-          </div>
-        </Dialog>
-      </Dialog.Root>
-      <Dialog.Root
-        role="alertdialog"
-        open={spamKind !== null}
-        onOpenChange={(open) => {
-          if (!open && !spamBusy) {
-            setSpamKind(null);
-          }
-        }}
-      >
-        <Dialog size="sm" className="p-6">
-          <Dialog.Title className="mb-2 text-base font-semibold">
-            {spamKind === "domain"
-              ? `Report spam from ${senderDomain}?`
-              : `Report spam from ${sender ?? ""}?`}
-          </Dialog.Title>
-          <Dialog.Description
-            className="mb-6 text-sm text-kumo-subtle"
-            render={
-              <div>
-                {spamKind === "domain"
-                  ? `Every conversation from an address at ${senderDomain} (that exact domain only, no subdomains) in the inbox or archive${selection?.mailbox ? " of this mailbox" : ""} will move to Spam. A conversation moves whole, and one can come back alone with Not spam.`
-                  : `Every conversation from ${sender ?? ""} in the inbox or archive${selection?.mailbox ? " of this mailbox" : ""} will move to Spam. A conversation moves whole, and one can come back alone with Not spam.`}
-                <span className="mt-3 block" aria-live="polite">
-                  {spamError
-                    ? ""
-                    : spamCount === null
-                      ? "Counting conversations…"
-                      : spamCount === 0
-                        ? "No conversations to move."
-                        : `${plural(spamCount, "conversation")} will move to Spam.`}
-                </span>
-              </div>
-            }
-          />
-          {spamError && (
-            <p role="alert" className="mb-4 text-sm text-kumo-danger">
-              {spamError}
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" disabled={spamBusy} onClick={() => setSpamKind(null)}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              loading={spamBusy}
-              disabled={spamCount === null || spamCount === 0}
-              onClick={() => void submitSpam()}
-            >
-              Report spam
-            </Button>
-          </div>
-        </Dialog>
-      </Dialog.Root>
+      {sender && (
+        <SenderActions row={row} sender={sender} senderName={senderName} sourceUuid={sourceUuid} />
+      )}
       <ConfirmDialog
         isOpen={isAsking}
         title="Delete this conversation forever?"

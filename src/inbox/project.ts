@@ -1,5 +1,6 @@
 import { scopedImportRoutes } from "@/inbox/instance-import-api";
 import { scopedMailboxRoutes } from "@/inbox/scoped-mailboxes";
+import { ownerFilterHitRoutes } from "@/inbox/owner-filter-hits";
 import { ownerSpamSampleRoutes } from "@/inbox/owner-spam-samples";
 import { scopedDraftRoutes } from "@/inbox/scoped-drafts";
 import { createLoop } from "@/loops/loop";
@@ -387,6 +388,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
     // Listing and forgetting spam samples is owner-only in shared mode (#403 review), like
     // sender-blocks; delivery matching stays instance-wide.
     ...ownerSpamSampleRoutes({ store, assertWritable, canChange: () => !held() }),
+    ...ownerFilterHitRoutes(db),
   ];
   const drafts: Parameters<typeof scopedDraftRoutes>[0] = {
     db,

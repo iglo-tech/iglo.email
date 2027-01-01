@@ -1251,16 +1251,111 @@ function Inbox() {
       </fieldset>
       <fieldset
         class="card"
+        data-keywords="inbox antispam rules filter off shadow watch enforce hits volume limit spam modes"
+      >
+        <legend>Antispam rules</legend>
+        <p class="text-light">
+          Every rule starts by watching: it notes what it would have done and moves nothing. Look
+          through its matches for a week or more, and only then let it act. Mail from people you
+          have written to, starred or always allow is never judged, and neither are answers in an
+          existing conversation.
+        </p>
+        <template x-for="rule in retroRules" x-bind:key="rule.id">
+          <div class="repeat-block">
+            <label data-field="">
+              <span x-text="rule.label"></span>
+              <select
+                x-bind:name="'inbox.filter.rules.' + rule.id"
+                x-bind:value="filterMode(rule.id)"
+                x-on:change="setFilterMode(rule.id, $event.target.value)"
+              >
+                <option value="off">Off</option>
+                <option value="shadow">Watch only</option>
+                <option value="enforce" x-text="filterActs(rule.id)"></option>
+              </select>
+            </label>
+            <p class="text-light" x-text="filterCount(rule.id)"></p>
+          </div>
+        </template>
+        <NumberField
+          model="form['inbox.filter.volume_address_24h']"
+          name="inbox.filter.volume_address_24h"
+          label="Messages from one address in 24 hours"
+          min="0"
+          step="1"
+          hint="The address volume rule matches from the next message on. Set 0 to turn it off."
+        />
+        <NumberField
+          model="form['inbox.filter.volume_domain_24h']"
+          name="inbox.filter.volume_domain_24h"
+          label="Messages from one domain in 24 hours"
+          min="0"
+          step="1"
+          hint="The domain volume rule matches from the next message on. Set 0 to turn it off."
+        />
+        <label>
+          Matches of
+          <select x-model="filterHitRule" x-on:change="loadFilterHits()">
+            <option value="">every rule</option>
+            <template x-for="rule in retroRules" x-bind:key="rule.id">
+              <option x-bind:value="rule.id" x-text="rule.label"></option>
+            </template>
+          </select>
+        </label>
+        <p role="status" x-text="filterHitStatus"></p>
+        <template x-if="filterHits.length">
+          <div class="table-wrap" style="overflow-x: auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Sender</th>
+                  <th>Subject</th>
+                  <th>Rule</th>
+                  <th>Now in</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="hit in filterHits" x-bind:key="hit.id">
+                  <tr>
+                    <td x-text="hit.at.slice(0, 10)"></td>
+                    <td x-text="retroSenderOf(hit.from)"></td>
+                    <td>
+                      <a
+                        x-bind:href="'/_/inbox/_/t/' + hit.thread_uuid"
+                        target="_blank"
+                        x-text="hit.subject || '(no subject)'"
+                      ></a>
+                    </td>
+                    <td>
+                      <span x-text="hit.rule"></span>{" "}
+                      <span class="text-light" x-text="hit.reason"></span>
+                    </td>
+                    <td x-text="hit.folder"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <p x-show="filterHitNext">
+          <button type="button" {...{ "x-on:click.prevent": "loadFilterHits(true)" }}>
+            Show older
+          </button>
+        </p>
+      </fieldset>
+      <fieldset
+        class="card"
         data-keywords="inbox antispam filter brand impersonation spoof brand domains watched brands"
       >
         <legend>Brand impersonation</legend>
         <p class="text-light">
           The brand-impersonation antispam rule watches these brands: mail whose sender display name
           or subject names a brand, from a domain that is not one of the domains the brand itself
-          sends from (or a subdomain of one), without a DMARC pass, asks for spam. The rule runs in
-          shadow until its mode in <code>inbox.filter.rules</code> is set to enforce. A domain
-          covers its subdomains; list only domains the brand itself sends from, never a mailbox
-          provider anyone can sign up for. An empty list watches no brand.
+          sends from (or a subdomain of one), without a DMARC pass, asks for spam. Its mode is set
+          under Antispam rules. A domain covers its subdomains; list only domains the brand itself
+          sends from, never a mailbox provider anyone can sign up for. An empty list watches no
+          brand.
         </p>
         <template x-for="(item, n) in form['inbox.filter.brands']" x-bind:key="n">
           <div class="repeat-block brand-field">

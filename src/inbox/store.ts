@@ -658,6 +658,10 @@ last_at=max(last_at,excluded.last_at)`)
     return this.all<FileRow>("SELECT * FROM inbox_attachments WHERE message_id=? ORDER BY id", id);
   }
   private hits(id: bigint): Array<FilterHit> {
+    // The offline cutover opens project databases from before the rules (#401).
+    if (!this.one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='inbox_filter_hits'")) {
+      return [];
+    }
     return this.all<{
       rule: string;
       mode: FilterHit["mode"];
