@@ -360,6 +360,17 @@ async function sharedFixture() {
       return done();
     });
 
+  /** No message is claimed, whose last S3 call a step of the clock would cut. */
+  const settled = () =>
+    wait(() => {
+      const handle = openDatabase(dataDir, INSTANCE_DATABASE);
+      try {
+        return !handle.query("SELECT 1 FROM inbox_intake WHERE lease_until IS NOT NULL").get();
+      } finally {
+        handle.close();
+      }
+    });
+
   const ownerStats = async (query = "") => {
     const response = await live.call("GET", "/api/instance/deliverability/dmarc" + query);
     const text = await response.text();
@@ -426,6 +437,7 @@ async function sharedFixture() {
     live,
     notify,
     wait,
+    settled,
     ownerStats,
     projectStats,
     summary,
@@ -626,6 +638,8 @@ test("shared instance inbox keeps swept and mixed envelopes owner-only and deliv
     await f.wait(() => !f.s3.has("mix-two-boxes"));
 
     // 3. Swept (uncertain) report -> owner-only even though To names mapped alpha.test.
+    // The object is gone before the delete has answered: a step of the clock then would cut it.
+    await f.settled();
     f.clock.advance(90 * minute);
     f.s3.put(
       "swept-report",

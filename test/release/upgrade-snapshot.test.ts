@@ -2,7 +2,12 @@
 // compares two whole releases (upgrade-check.test.ts) and shows only that it passes.
 import { expect, test } from "bun:test";
 import { uuidOf, whole } from "@/test/release/upgrade-check";
-import { readPaths, sameSnapshot, snapshot } from "@/test/release/upgrade-snapshot";
+import {
+  readPaths,
+  sameInstanceSettings,
+  sameSnapshot,
+  snapshot,
+} from "@/test/release/upgrade-snapshot";
 import type { Known } from "@/test/release/upgrade-snapshot";
 
 const known: Known = {
@@ -174,6 +179,46 @@ test("only the allowed message fields are new, with exactly their values", () =>
   ]) {
     expect(() => compare(wrong)).toThrow("main: /api/inbox/threads/t");
   }
+});
+
+test("the sender report says what the field it replaced said", () => {
+  const allowed = { superAdmin: [], settings: {}, message: {} };
+  const message = (fields: object) => ({
+    "/api/inbox/threads/t": {
+      data: { messages: [{ has_virus: false, attachments: [], ...fields }] },
+    },
+  });
+  const sender = { level: "unconfirmed", spf: "pass", dkim: "fail", dmarc: "none" };
+  const failed = { level: "forged", spf: "fail", dkim: "none", dmarc: "fail" };
+  sameSnapshot(message({ sender_check: "verified" }), message({ sender }), allowed, "main");
+  sameSnapshot(
+    message({ sender_check: "unverified" }),
+    message({ sender: failed }),
+    allowed,
+    "main",
+  );
+  sameSnapshot(message({ sender }), message({ sender }), allowed, "main");
+  for (const [before, after] of [
+    [{ sender_check: "unchecked" }, { sender }],
+    [{ sender_check: "verified" }, { sender: failed }],
+    [{ sender_check: "verified" }, {}],
+    [{ sender }, { sender: failed }],
+  ] as const) {
+    expect(() => sameSnapshot(message(before), message(after), allowed, "main")).toThrow("main:");
+  }
+});
+
+test("a setting may be migrated only from the value named", () => {
+  const allowed = {
+    superAdmin: [],
+    settings: {},
+    message: {},
+    migrated: { a: { from: 1, to: 2 } },
+  };
+  sameInstanceSettings({ a: 1, b: 1 }, { a: 2, b: 1 }, allowed);
+  sameInstanceSettings({ a: 3 }, { a: 3 }, allowed);
+  expect(() => sameInstanceSettings({ a: 1 }, { a: 1 }, allowed)).toThrow("instance settings");
+  expect(() => sameInstanceSettings({ a: 3 }, { a: 2 }, allowed)).toThrow("instance settings");
 });
 
 test("two mails of a kind differ only in what must differ", async () => {
