@@ -168,7 +168,7 @@ test("instance migration 0015 backfills the same way", () => {
   seed(db);
   runMigrations(db, dir, clock, instanceMigrations);
   expect(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version).toBe(
-    17n,
+    BigInt(instanceMigrations.length),
   );
   expect(
     db

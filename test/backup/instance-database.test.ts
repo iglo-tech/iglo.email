@@ -209,7 +209,7 @@ test("a current bare instance.db verifies with the instance wording and no uploa
 test("a bare instance.db ahead of this executable is refused as ahead", async () => {
   base = temporaryDirectory();
   const bare = instanceAt(join(base, "data"), 18);
-  setVersion(bare, 18);
+  setVersion(bare, 19);
 
   const verified = await runBackup(executable, ["--verify", bare]);
   expect(verified.exitCode, verified.stdout).toBe(1);
