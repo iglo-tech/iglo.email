@@ -888,7 +888,7 @@ Migration 0047/0015 rebuilds `inbox_contacts` with the flags at 0 — every exis
 becomes `seen`, names and times preserved — then backfills derived trust from stored outbound
 history: recipients (To, Cc, Bcc) of `sent` or `bounced` outbound messages, creating the
 contact row where none exists, and the senders of conversations starred before the upgrade. It is
-one grouped pass over the sent mail (50,000 messages in about 1.5 s,
+one grouped pass over the sent mail (50,000 messages in about 1.6 s,
 [measurements](../perf/inbox-filters.md)). Its boundaries are deliberate. Drafts, `sending`, `unknown` and
 `failed` sends never went out, so they earn nothing. A recipient the mail server refused on
 that message (`refused_json`) earns nothing from it either, exactly as `settle()` treats it
