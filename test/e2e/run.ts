@@ -66,6 +66,8 @@ const parts: Record<string, number> = {
   "inbox-slow.e2e.js": 2,
   "inbox-app.e2e.js": 2,
   "inbox-real.e2e.js": 2,
+  "inbox-read.e2e.js": 2,
+  "inbox-write.e2e.js": 2,
 };
 
 interface Outcome {
