@@ -8,11 +8,13 @@ import { join } from "node:path";
 import { openAgentInbox } from "@/inbox/agent";
 import type { AgentOperation } from "@/inbox/agent";
 import { AgentTokens } from "@/inbox/agent-tokens";
+import type { Room } from "@/inbox/body";
 import { openInstanceDatabase } from "@/projects/instance";
 import type { RequestContext } from "@/server/context";
 import { HttpError } from "@/server/response";
 import { asBody } from "@/test/read-body";
 import { TestClock } from "@/test/server/fixture";
+import { createByteGate } from "@/tx/gate";
 
 const OPEN = [
   "GET /mailboxes",
@@ -56,8 +58,12 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function open(check: () => void) {
-  type Options = Parameters<typeof openAgentInbox>[0];
+type Options = Parameters<typeof openAgentInbox>[0];
+function open(
+  check: () => void,
+  given: Partial<Pick<Options, "renderer" | "attachments">> = {},
+  hold: (room: Room) => void = () => {},
+) {
   const inbox = openAgentInbox({
     routes: [...OPEN, ...CLOSED].map((operation) => {
       const [method = "", path = ""] = operation.split(" ");
@@ -74,6 +80,8 @@ function open(check: () => void) {
       body: () => ({ text_body: "words", html_body: "<p>words</p>" }),
     }),
     renderer: { readable: () => Promise.resolve("words") },
+    attachments: gate(Number.MAX_SAFE_INTEGER),
+    ...given,
     grant: (live) => {
       live();
       return asBody<ReturnType<Options["grant"]>>({
@@ -83,7 +91,17 @@ function open(check: () => void) {
       });
     },
   });
-  return inbox(asBody<RequestContext>({ request: new Request("http://instance.test/") }), check);
+  const context = asBody<RequestContext>({ request: new Request("http://instance.test/") });
+  return inbox(context, check, hold);
+}
+
+const gate = (maxBytes: number) =>
+  createByteGate({ clock: new TestClock(), maxBytes, maxHolders: 8, waitMs: 1000 });
+function laptop() {
+  const { token, uuid: id } = tokens.create("Laptop");
+  const headers = { Authorization: `Bearer ${token}` };
+  const check = tokens.authorize(new Request("http://instance.test/", { headers }));
+  return { check, revoke: () => tokens.revoke(id) };
 }
 
 const refusal = (work: Promise<unknown>) =>
@@ -112,12 +130,60 @@ test("mail cannot be moved to a folder that empties itself", async () => {
 });
 
 test("a token revoked while its request runs stops the next operation", async () => {
-  const { token, uuid: id } = tokens.create("Laptop");
-  const headers = { Authorization: `Bearer ${token}` };
-  const inbox = open(tokens.authorize(new Request("http://instance.test/", { headers })));
+  const { check, revoke } = laptop();
+  const inbox = open(check);
   await inbox.read("GET /mailboxes");
-  tokens.revoke(id);
+  revoke();
   expect(await refusal(inbox.read("GET /mailboxes"))).toBe(401);
   expect(await refusal(inbox.text(uuid))).toBe(401);
   expect(ran).toEqual(["GET /mailboxes"]);
+});
+
+test("a token revoked while a message waits for the renderer gives no words", async () => {
+  const { check, revoke } = laptop();
+  const turn = Promise.withResolvers<void>();
+  let loaded = false;
+  const inbox = open(check, {
+    renderer: {
+      async readable(load) {
+        await turn.promise;
+        const html = load();
+        loaded = true;
+        return html;
+      },
+    },
+  });
+  const reading = refusal(inbox.text(uuid));
+  revoke();
+  turn.resolve();
+  expect(await reading).toBe(401);
+  expect(loaded).toBe(false);
+});
+
+test("an attachment waits for room, which its answer keeps, and its token is checked after", async () => {
+  const { check, revoke } = laptop();
+  const attachments = gate(1000);
+  const rooms: Array<Room> = [];
+  const inbox = open(check, { attachments }, (room) => void rooms.push(room));
+  await inbox.file(uuid, 150);
+  expect(attachments.stats()).toEqual({ bytes: 750, holders: 1, waiting: 0 });
+  const second = inbox.file(uuid, 100);
+  expect(attachments.stats().waiting).toBe(1);
+  expect(ran).toEqual(["GET /attachments/:uuid"]);
+  rooms[0]!.release();
+  await second;
+  expect(ran).toHaveLength(2);
+
+  const late = refusal(inbox.file(uuid, 150));
+  expect(attachments.stats().waiting).toBe(1);
+  revoke();
+  rooms.forEach((room) => room.release());
+  expect(await late).toBe(401);
+  expect(ran).toHaveLength(2);
+});
+
+test("an attachment with no room in time is refused before it is read", async () => {
+  const inbox = open(() => {}, { attachments: gate(1000) });
+  expect(await refusal(inbox.file(uuid, 201))).toBe(429);
+  expect(ran).toEqual([]);
 });

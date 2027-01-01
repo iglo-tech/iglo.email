@@ -374,7 +374,7 @@ const TOOLS: ReadonlyArray<Tool> = [
           `The file has ${file.size} bytes and at most ${MCP_MAX_ANSWER_BYTES} are returned. The person can open it in the app.`,
         );
       }
-      const bytes = await inbox.file(uuid);
+      const bytes = await inbox.file(uuid, file.size);
       const { content_type: type } = file;
       if (/^text\/|^application\/(?:json|xml|[\w.-]+\+(?:json|xml))$/.test(type)) {
         return mail({ attachment: file, text: new TextDecoder().decode(bytes) });

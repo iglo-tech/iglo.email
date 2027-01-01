@@ -64,7 +64,7 @@ const MAX_UPLOAD = MAX_FILE + 64 * 1024;
 /** The body, the parsed form and the file written from it. */
 const UPLOAD_COPIES = 3;
 /** The stored bytes, their base64 text and the document around it. */
-const DOCUMENT_COPIES = 5;
+export const DOCUMENT_COPIES = 5;
 const MAX_HTML = 4 * 1024 * 1024;
 const MAX_LISTED = 500;
 const SHOWN_TYPES = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp)|application\/pdf|text\/plain)$/;
@@ -391,6 +391,8 @@ interface Call extends Pick<RequestContext, "request" | "params"> {
   recheck(): void;
   /** The body as it came. */
   body(rules: BodyRules): Promise<Uint8Array<ArrayBuffer>>;
+  /** Keeps `room` until the answer is made. */
+  hold: (room: Room) => void;
 }
 
 const param = (call: Pick<Call, "params">, name = "uuid") => call.params[name] ?? "";
@@ -770,6 +772,7 @@ export async function answerInbox(
   const patient = () => options.idle(request, 0);
   const impatient = () => options.idle(request, IDLE_SECONDS);
   const held: Array<Room> = [];
+  const hold = (room: Room) => void held.push(room);
   /**
    * The client may be silent only as long as anywhere else, except while it waits for room: the
    * rest of a large body can't arrive then. A limit set once all of it has arrived would count
@@ -788,7 +791,7 @@ export async function answerInbox(
             return room;
           },
         },
-        (room) => held.push(room),
+        hold,
       );
     } finally {
       patient();
@@ -802,6 +805,7 @@ export async function answerInbox(
       instance: mounted,
       recheck,
       body,
+      hold,
       async json() {
         const bytes = await body(written);
         const type = request.headers.get("content-type") ?? "";

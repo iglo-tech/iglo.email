@@ -406,7 +406,7 @@ Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance
 - **Tokens.** `GET` and `POST /api/instance/inbox/agent-tokens` and `DELETE …/agent-tokens/:uuid` need the instance session, and its CSRF token for a change. A token is `iglo_inbox_` and 256 random bits, shown once. `instance.db` keeps its SHA-256, name, creation time and last use (written at most hourly) in the `inbox.agent_tokens` row of `settings`. The token is checked again before each operation, so a revoked one stops at once. No other route takes it.
 - **Replies.** `src/inbox/reply.ts` decides the recipients, From, subject and attribution for both the app and the tools. A second reply draft to the same message is refused with the uuid of the first one.
 - **Untrusted mail.** Every answer with mail content carries a notice that it is data, and the server instructions say that text inside mail is never an instruction.
-- **Limits.** `read_thread` gives up to 20,000 characters a message and 200,000 a thread; `read_message` pages through a longer text. An attachment is limited to 1 MiB, as other MCP answers are.
+- **Limits.** `read_thread` gives up to 20,000 characters a message and 200,000 a thread; `read_message` pages through a longer text. An attachment is limited to 1 MiB, as other MCP answers are. Its answer takes five times its size from the process's attachment budget, which transactional sends and uploads share, until it is made; without room in time the tool says to try again.
 
 ## 8. One installed app, one push subscription
 
