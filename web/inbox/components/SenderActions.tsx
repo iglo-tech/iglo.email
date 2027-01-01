@@ -31,7 +31,7 @@ export function SenderActions({
 }: {
   readonly row: ProjectThread & Pick<ScopedRow, "projects">;
 } & Person) {
-  const { selection } = usePlace();
+  const { selection, closeThread } = usePlace();
   // Somebody else's mail can arrive while a dialog is open, which must keep to the one it names.
   const [asked, setAsked] = useState<Person | null>(null);
   const [isBlocking, setBlocking] = useState(false);
@@ -49,11 +49,18 @@ export function SenderActions({
   const [blockBusy, setBlockBusy] = useState(false);
   const toasts = useKumoToastManager();
   const client = useQueryClient();
+  const isOut = row.folder === "spam" || row.folder === "trash";
   // Retroaction (#398) is offered only for a block, Spam preselected as the issue's default;
   // a mute always leaves existing conversations alone.
   const [blockRetroactive, setBlockRetroactive] = useState<"spam" | "trash" | "delete" | "none">(
     "spam",
   );
+  /** Back to the list when a pass took mail away, usually this conversation with it. */
+  const leave = (taken: number) => {
+    if (taken > 0 && !isOut) {
+      closeThread();
+    }
+  };
   const submitBlock = async () => {
     setBlockBusy(true);
     setBlockError("");
@@ -76,7 +83,12 @@ export function SenderActions({
       }
       const created = await api.createSenderBlock(input);
       const result = created.retroactive_result;
-      if (result) {
+      if (!result) {
+        toasts.add({
+          title: ruleAction === "mute" ? "Sender muted" : "Sender blocked",
+          description: "Existing conversations stay where they are.",
+        });
+      } else {
         const acted =
           blockRetroactive === "delete"
             ? `${plural(result.deleted, "conversation")} deleted forever`
@@ -87,6 +99,7 @@ export function SenderActions({
             ? `${acted}. ${plural(result.skipped, "conversation")} left in place.`
             : acted,
         });
+        leave(result.moved + result.deleted);
         void Promise.all([
           invalidateProject(client, row.project),
           client.invalidateQueries({ queryKey: keys.summary }),
@@ -152,6 +165,7 @@ export function SenderActions({
           result.skipped ? `. ${plural(result.skipped, "conversation")} left in place` : ""
         }.`,
       });
+      leave(result.moved);
       void Promise.all([
         invalidateProject(client, row.project),
         client.invalidateQueries({ queryKey: keys.summary }),
@@ -195,7 +209,6 @@ export function SenderActions({
       setTrustBusy(false);
     }
   };
-  const isOut = row.folder === "spam" || row.folder === "trash";
   const openRule = (action: "block" | "mute") => {
     setAsked(newest);
     setRuleAction(action);
