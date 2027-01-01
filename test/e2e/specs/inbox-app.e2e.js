@@ -161,9 +161,10 @@ for (const [what, sender, badge, title, text] of [
       },
     ]);
     let lookups = 0;
+    let fails = true;
     await page.route("**/unrouted/31/links", (route) => {
       lookups++;
-      return lookups === 1
+      return fails
         ? route.fulfill({ status: 503, json: { message: "Try again." } })
         : route.fulfill({
             json: {
@@ -205,6 +206,7 @@ for (const [what, sender, badge, title, text] of [
       await how.click();
     }
     await expect(item).toContainText("Its links couldn't be checked.");
+    fails = false;
     await item.getByRole("button", { name: "Check again" }).click();
     await expect(item).toContainText("A link shows paypal.com, but leads to evil.example.");
     await expect(item).not.toContainText("None leads to");
