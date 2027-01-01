@@ -405,8 +405,8 @@ function component() {
       { id: 'dmarc-fail-unknown', label: 'DMARC failed, sender not trusted', checked: true, excluded: false, reason: '' },
       { id: 'spf-dkim-both-fail', label: 'SPF and DKIM both failed', checked: true, excluded: false, reason: '' },
       { id: 'brand-impersonation', label: 'Brand impersonation', checked: true, excluded: false, reason: '' },
-      { id: 'homoglyph-subject', label: 'Lookalike characters in the subject (stored subject)', checked: true, excluded: false, reason: '' },
-      { id: 'dangerous-attachment', label: 'Dangerous attachments (by extension)', checked: true, excluded: false, reason: '' },
+      { id: 'homoglyph-subject', label: 'Lookalike characters in the subject', checked: true, excluded: false, reason: 'the stored subject, without invisible characters' },
+      { id: 'dangerous-attachment', label: 'Dangerous attachments', checked: true, excluded: false, reason: 'by file extension only' },
       { id: 'spam-memory', label: 'Reported-spam memory', checked: true, excluded: false, reason: '' },
       { id: 'volume-address', label: 'Volume per sender address', checked: false, excluded: true, reason: 'judges the current 24-hour rate, not history' },
       { id: 'volume-domain', label: 'Volume per sender domain', checked: false, excluded: true, reason: 'judges the current 24-hour rate, not history' },
@@ -416,6 +416,9 @@ function component() {
     retroBusy: false,
     retroStatus: '',
     retroPreviewRules: [],
+    retroNote(rule) {
+      return `— ${rule.excluded ? 'unavailable on stored mail: ' : ''}${rule.reason}`;
+    },
     retroSelectedRules() {
       return this.retroRules.filter((rule) => rule.checked && !rule.excluded).map((rule) => rule.id);
     },

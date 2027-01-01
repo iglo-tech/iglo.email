@@ -1257,7 +1257,7 @@ function Inbox() {
         <p class="text-light">
           Every rule starts by watching: it notes what it would have done and moves nothing. Look
           through its matches for a week or more, and only then let it act. Mail from people you
-          have written to, starred or always allow is never judged, and neither are answers in an
+          have written to, starred or always allowed is never judged, and neither are answers in an
           existing conversation.
         </p>
         <template x-for="rule in retroRules" x-bind:key="rule.id">
@@ -1561,11 +1561,7 @@ function Inbox() {
               x-bind:disabled="rule.excluded || retroBusy"
             />{" "}
             <span x-text="rule.label"></span>{" "}
-            <span
-              class="text-light"
-              x-show="rule.excluded"
-              x-text="'— unavailable on stored mail: ' + rule.reason"
-            ></span>
+            <span class="text-light" x-show="rule.reason" x-text="retroNote(rule)"></span>
           </label>
         </template>
         <p>
