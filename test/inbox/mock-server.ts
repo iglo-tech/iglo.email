@@ -1276,9 +1276,8 @@ export function startMockServer(port = 0) {
           return { hosts: [{ host: "pay.elsewhere.example", count: 2 }], disguised: [] };
         }
         if (id) {
-          waitingUnrouted(id);
           return {
-            sender: reportOf("unverified", waitingUnrouted(id).from),
+            sender: waitingUnrouted(id).sender,
             has_virus: false,
             has_remote_images: false,
             attachments: [
