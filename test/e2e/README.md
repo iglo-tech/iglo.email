@@ -17,7 +17,7 @@ package `bubblewrap`, no root and no changed settings). Chromium drops waiting r
 and in there none does. Without `bwrap`, or where the host refuses it, the run stops and says so.
 `E2E_HOST_NETWORK=1` runs on the host's network on purpose; the release gate ignores it.
 
-The release gate runs it on two stacks before any tag (`bun run release:gate`, its `e2e` step; D96, D204); no workflow runs it. If Playwright cannot find its browser, `node_modules/.bin/playwright
+The release gate runs it on ten stacks before any tag (`bun run release:gate`, its `e2e` step; D96, D204); no workflow runs it. If Playwright cannot find its browser, `node_modules/.bin/playwright
 install chromium` fetches the revision it pins. Failures leave a screenshot and trace in
 `dist/e2e-results/<spec file>`; the trace has DOM snapshots, network and console but no screencast
 frames, which cost a quarter of the CPU of a run. The run ends with the slowest spec files, and
@@ -28,9 +28,10 @@ file. `E2E_WORKERS` must be a whole number, 1 or more; anything else stops the r
 Each stack takes about 1.1 GiB and one to one and a half cores while it works (the Playwright
 process, two servers and a Chromium). The default is 2 because the 6-core, 16 GiB VM is shared with
 other agents: 2 stacks keep the run at about 3 cores and 2.2 GiB. On an idle host `E2E_WORKERS=3` or
-`E2E_WORKERS=4` is faster (see `docs/perf/e2e-speed.md`); more than 4 does not help, since the
-longest files then bound the time. A spec that is too long to balance is split along its describe
-blocks (`subscribers*.e2e.js`, with the shared steps in `subscribers-helpers.js`).
+more is faster (see `docs/perf/e2e-speed.md`); the release gate uses 10. A spec that is too long to
+balance is split along its describe blocks (`subscribers*.e2e.js`, with the shared steps in
+`subscribers-helpers.js`). The long `inbox-*` files need no split: every test in them starts a server
+of its own, so `run.ts` cuts them into Playwright shards (`parts`) that run on different stacks.
 
 One file: `bun run e2e test/e2e/specs/login.e2e.js`. Arguments go to Playwright and run on one
 stack, in order.

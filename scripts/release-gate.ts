@@ -6,7 +6,7 @@
 // Each test runs once, and the work runs side by side so that the whole gate takes about ten
 // minutes (D223): the test suite, the browser specs, the release build with its images and upgrade,
 // and the contracts, which are independent of each other and share a few workers. Work that runs at
-// the same time never shares an export. A failure stops only the steps that build on it, so one run
+// the same time never shares an export. A failure ends its lane, or nothing else among the contracts, so one run
 // names everything that is wrong.
 //
 //   bun run release:gate                   run every step on HEAD
@@ -55,7 +55,7 @@ type Lane = keyof typeof lanes;
 const laneNames = ["check", "e2e", "release", "contracts"] as const;
 
 /** Browser stacks of the e2e step, each with a server and a Chromium of its own. */
-const E2E_STACKS = 6;
+const E2E_STACKS = 10;
 
 /** A gate step. `shell` runs in an export with bash; `task` is a TypeScript step. */
 export type GateStep = {
@@ -975,6 +975,8 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
   );
   if (!keep || !exportsReady) {
     progress.steps = {};
+    // Before the exports change: what passed in the old ones says nothing about the new ones.
+    save();
     const failures = await Promise.all(
       exportsOf(gate).map(async (directory) => {
         const log = join(gate, "logs", `00-setup-${basename(directory)}.log`);
@@ -1028,6 +1030,7 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
     appendFileSync(loadLog, `${new Date().toISOString()} ${loadavg().join(" ")}\n`);
   }, 5000);
   console.log(`Release gate for v${version}: commit ${commit}, tree ${tree}, directory ${gate}`);
+  const begin = performance.now();
   await Promise.all(
     laneNames.flatMap((lane) => {
       const queue = selected.filter((step) => step.lane === lane);
@@ -1044,6 +1047,7 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
   );
   clearInterval(sampler);
   console.log(`\n${table(steps, progress)}\n`);
+  console.log(`Wall time ${((performance.now() - begin) / 60_000).toFixed(1)} min`);
   if (options.only) {
     console.log("--only runs write no record.");
     return selected.every((step) => progress.steps[step.name]?.result === "pass") ? 0 : 1;
