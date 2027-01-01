@@ -106,9 +106,9 @@ test("an inbox is read down to its files, and one without a mailbox is empty", a
     ].sort(),
   );
   const other = await crawl(paths, { ...filled, "/api/inbox/attachments/m-file": "byte" }, inbox);
-  expect(() => sameSnapshot(read, other, { superAdmin: [], settings: {} }, "main")).toThrow(
-    "main: /api/inbox/attachments/m-file",
-  );
+  expect(() =>
+    sameSnapshot(read, other, { superAdmin: [], settings: {}, message: {} }, "main"),
+  ).toThrow("main: /api/inbox/attachments/m-file");
   const { "/api/inbox/attachments/m-file": _, ...lost } = filled;
   expect(await failure(crawl(paths, lost, inbox))).toContain("404 !== 200");
   const more = { ...filled, ...views("Letter", [{ uuid: "t" }], "cursor") };
@@ -136,7 +136,7 @@ test("an inbox is read down to its files, and one without a mailbox is empty", a
 });
 
 test("the built-in role gains exactly the allowed permissions, once each", () => {
-  const allowed = { superAdmin: ["inbox:get", "inbox:send"], settings: {} };
+  const allowed = { superAdmin: ["inbox:get", "inbox:send"], settings: {}, message: {} };
   const compare = (after: ReturnType<typeof roles>, before = roles("lists:get")) =>
     sameSnapshot(before, after, allowed, "main");
   compare(roles("inbox:get", "inbox:send", "lists:get"));
@@ -150,6 +150,29 @@ test("the built-in role gains exactly the allowed permissions, once each", () =>
     roles("inbox:get", "inbox:send"),
   ]) {
     expect(() => compare(wrong)).toThrow("main: /api/roles/users");
+  }
+});
+
+const thread = (fields: Record<string, Array<string> | boolean | null>) => ({
+  "/api/inbox/threads/t": {
+    data: { messages: [{ uuid: "m", has_virus: false, attachments: [], ...fields }] },
+  },
+});
+
+test("only the allowed message fields are new, with exactly their values", () => {
+  const allowed = { superAdmin: [], settings: {}, message: { filter_hits: [], flagged: false } };
+  const compare = (after: Parameters<typeof thread>[0], before = {}) =>
+    sameSnapshot(thread(before), thread(after), allowed, "main");
+  compare({ filter_hits: [], flagged: false });
+  compare({ filter_hits: [], flagged: true }, { filter_hits: [], flagged: true });
+  for (const wrong of [
+    {},
+    { filter_hits: [] },
+    { filter_hits: ["hit"], flagged: false },
+    { filter_hits: [], flagged: true },
+    { filter_hits: [], flagged: false, other: null },
+  ]) {
+    expect(() => compare(wrong)).toThrow("main: /api/inbox/threads/t");
   }
 });
 
