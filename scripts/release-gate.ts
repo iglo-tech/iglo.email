@@ -55,7 +55,7 @@ type Lane = keyof typeof lanes;
 const laneNames = ["check", "e2e", "release", "contracts"] as const;
 
 /** Browser stacks of the e2e step, each with a server and a Chromium of its own. */
-const E2E_STACKS = 6;
+const E2E_STACKS = 10;
 
 /** A gate step. `shell` runs in an export with bash; `task` is a TypeScript step. */
 export type GateStep = {

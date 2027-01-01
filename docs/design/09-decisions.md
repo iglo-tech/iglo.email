@@ -3210,3 +3210,14 @@ See the [B193b measurements and mutations](../perf/B193b-wait-for-connection.md)
 - **Trust:** starring trusts the senders of the starred messages, never one whose mail is in spam: the friend's conversation a spammer wrote in must not vouch for the spammer.
 - **Seeing hits:** the owner sees every rule's hits and sets its mode on the instance Settings page. Rules start in shadow, and a mode that can be judged only through the API would stay there.
 - **OpenAPI size limit:** 448 KiB, raised from 384 KiB (D167's reasoning is unchanged: a guard against runaway growth, not a client budget).
+
+## D223. The release gate runs every test once, side by side (owner, 2027-01-02)
+
+- **Request:** the owner, on a gate that took two hours: it makes no sense, it must take at most ten minutes, with the tests run in parallel.
+- **Where the time went:** 78 of about 115 minutes were ten runs of the same `bun run check`, two at a time. The browser specs took 18 minutes on two stacks. `contract:projects` ran the tests of `test/projects` an eleventh time, one after another. Everything else waited in one line.
+- **Decision:** each test runs once. Four lanes run side by side, each in exports of its own: the suite; the browser specs on ten stacks; the release build, arm64, images and upgrade, which build on each other; and the contracts, which three workers take from a queue. `contract:projects` is no longer a step, and `contract:sends` no longer runs `test/sends`: the suite has both. The suite's temporary files are on `/dev/shm`, as in `scripts/verify`; the other lanes keep real disks under their databases.
+- **Long spec files:** the Inbox specs start a server for every test, so `test/e2e/run.ts` cuts them into Playwright shards. `inbox-certain` alone took eight minutes.
+- **One build:** the contract, crash and browser scripts run `bun run build:fresh`, which builds only when an input changed. Each used to compile the same executable again, about 30 times in a gate.
+- **Failures:** a failure stops only the steps that build on it, and `--resume` runs again what has not passed. Before, each run ended at its first failure and the next one could be found only hours later.
+- **Given up:** ten repetitions found rare intermittent failures. Running everything at once puts more load on each test than a pair of runs did, the suite also runs on every PR, and a failure is still classified and never rerun silently.
+- **Amends** D96 (two stacks), D185 (ten runs, `TMPDIR` on disk), D204 (steps in order, `--from`) and D219.

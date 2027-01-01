@@ -96,7 +96,7 @@ test("the upgrade step names the repository to gh, so it needs no checkout or GH
   expect(stdout).toContain("upgrade … FAIL");
 
   const calls = await readFile(gh.calls, "utf-8");
-  expect(calls).toContain(`cwd: ${join(gate, "exp-c")}`);
+  expect(calls).toContain(`cwd: ${join(gate, "exp-release")}`);
   expect(calls).toContain("git: no");
   expect(calls).toContain("GH_REPO: \n");
   const args = calls.split("\n")[0]?.split(" ").slice(1) ?? [];

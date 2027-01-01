@@ -1,4 +1,4 @@
-// The release gate's upgrade check (docs/briefs/B100.md step 10): the previous release fills a data
+// The release gate's upgrade check (docs/briefs/B100.md, `upgrade`): the previous release fills a data
 // directory with three projects, two of them with an inbox, and stops in the middle of a campaign
 // and of each sequence. The new executable takes the directory over, and also the backup the
 // previous release wrote of it. The gate uses the latest published release as its starting point.

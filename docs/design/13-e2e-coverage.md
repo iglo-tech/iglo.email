@@ -190,7 +190,7 @@ Seven tasks, each about 8–15 tests, release-critical first. Each can run as it
 ## 5. Release gate (done in B71, [D96](09-decisions.md#d96-the-release-waits-for-the-browser-suite-no-retries-lead-2026-11-12))
 
 - **Current runtime.** `docs/perf/e2e-speed.md`: 17.0 min serially for 334 tests (2026-11-05, loaded host); 9.8–10.1 min at the default two stacks under load of 9–16; 5.6 min at three stacks on a lighter host. The default is two stacks because each stack takes about 1.1 GiB and one to one and a half cores.
-- **Where it runs.** Since D204 on this host only: the `e2e` step of `bun run release:gate` runs `E2E_WORKERS=2 bun run e2e` after `playwright install chromium` for the version in `bun.lock`, and `release:publish` refuses without the gate's record, so no tag, draft or image exists without a passing suite. The hosted `e2e` job in `release.yml` was removed with the workflow (v2.2.2 failed there on a race that passed locally). Failures leave `dist/e2e-results/` in the gate's export.
+- **Where it runs.** Since D204 on this host only: the `e2e` step of `bun run release:gate` runs `E2E_WORKERS=10 bun run e2e` (D223) after `playwright install chromium` for the version in `bun.lock`, and `release:publish` refuses without the gate's record, so no tag, draft or image exists without a passing suite. The hosted `e2e` job in `release.yml` was removed with the workflow (v2.2.2 failed there on a race that passed locally). Failures leave `dist/e2e-results/` in the gate's export.
 - **Decided (lead, D96, not owner items).** No retries: `retries: 0` stays. A tag gate, not a merge gate: merges are checked locally, and there is no CI (D204). The restore-hold instance (E3) runs every time.
 
 ## 6. Not covered by design
