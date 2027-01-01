@@ -77,6 +77,8 @@ async function samples() {
   expect(answer.status, answer.text).toBe(200);
   return answer.data;
 }
+const samplesAt = async (domain: string) =>
+  (await samples()).filter((sample) => sample.domain === domain);
 const folderOf = async (thread: string) => (await f.thread("main", thread)).folder;
 const hitsOf = async (thread: string) =>
   (await f.thread("main", thread)).messages.flatMap((message) => message.filter_hits);
@@ -122,8 +124,7 @@ test("a duplicate delivery counts no second hit, and Not spam forgets what the r
   await setMode("shadow");
   const first = await deliver("boss@undo.example", "Quarterly numbers for the board", "See below.");
   await move(first.thread, "spam");
-  const undo = async () => (await samples()).filter((sample) => sample.domain === "undo.example");
-  expect(await undo()).toHaveLength(1);
+  expect(await samplesAt("undo.example")).toHaveLength(1);
 
   const replay = mail({
     id: "undo-replay@example.net",
@@ -132,15 +133,15 @@ test("a duplicate delivery counts no second hit, and Not spam forgets what the r
     text: "See below.",
   });
   await f.deliver("main", team.uuid, replay, { verdicts: verified });
-  expect((await undo())[0]).toMatchObject({ hits: 1 });
+  expect((await samplesAt("undo.example"))[0]).toMatchObject({ hits: 1 });
   const again = await f.deliver("main", team.uuid, replay + "\r\n", { verdicts: verified });
   expect(again.duplicate).toBe(true);
-  expect((await undo())[0]).toMatchObject({ hits: 1 });
+  expect((await samplesAt("undo.example"))[0]).toMatchObject({ hits: 1 });
 
   await move(first.thread, "trash");
-  expect(await undo()).toHaveLength(1);
+  expect(await samplesAt("undo.example")).toHaveLength(1);
   await move(first.thread, "inbox");
-  expect(await undo()).toEqual([]);
+  expect(await samplesAt("undo.example")).toEqual([]);
 });
 
 test("shadow records the hit and counts it on the sample, moving nothing", async () => {

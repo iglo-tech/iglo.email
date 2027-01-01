@@ -17,9 +17,9 @@ const S3_HOST = "s3.eu-west-1.amazonaws.com";
 export const BUCKET = "example-mail";
 export const PREFIX = "received-mail/";
 export const INBOX_TOPIC = "arn:aws:sns:eu-west-1:123456789012:received";
-/** The bucket answers only what these keys signed. */
 /** The MAIL FROM of every announced message. */
 export const ENVELOPE_SENDER = "ana@example.net";
+/** The bucket answers only what these keys signed. */
 export const INBOX_SETTINGS = {
   "inbox.enabled": true,
   "inbox.ses_topic_arns": [INBOX_TOPIC],

@@ -410,7 +410,9 @@ test("the same message delivered again, or one that could not be stored, counts 
       throw new Error("the disk is full");
     },
   });
-  await expect(failing).rejects.toThrow("the disk is full");
+  expect(await failing.catch((error: unknown) => error)).toMatchObject({
+    message: "the disk is full",
+  });
   const fifth = await send("retried@sender.example", ana, "Hello");
   expect(store.message(fifth.message)).toMatchObject({ filter_hits: [] });
   const sixth = await send("sixth@sender.example", ana, "Hello");
