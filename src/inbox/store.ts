@@ -581,7 +581,7 @@ last_at=max(last_at,excluded.last_at)`)
   }
   /** The tier of one sender in one mailbox (#400): the lookup the antispam rules read. */
   senderTier(mailbox: string, address: string): SenderTier {
-    return senderTier(this.db, mailbox, address);
+    return this.hasTrustFlags() ? senderTier(this.db, mailbox, address) : "unknown";
   }
   /**
    * The reported-spam sample this parsed copy replays (#403). The lookup is against this store's

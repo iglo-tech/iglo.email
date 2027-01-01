@@ -372,6 +372,14 @@ test("rejects live, partial, missing, WAL and incompatible inputs without change
 for (const version of Array.from({ length: instanceMigrations.length - 7 }, (_, i) => i + 8)) {
   test("legacy project mail remains visible on unmarked instance schema " + version, async () => {
     const { out } = await fixture(version);
+    if (version >= 13) {
+      // Sender rules belong to the instance in either mode, so they say nothing about a cutover.
+      const instance = new Database(join(out, "instance.db"));
+      instance.run(
+        "INSERT INTO inbox_sender_blocks(scope_kind,kind,value,created_at) VALUES('instance','domain','blocked.example','2026')",
+      );
+      instance.close();
+    }
     const report = run(out);
     expect(report.code).toBe(0);
     expect(JSON.parse(report.stdout)).toMatchObject({

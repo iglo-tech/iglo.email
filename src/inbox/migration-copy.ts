@@ -49,6 +49,14 @@ const tables = [
   "filter_hits",
 ] as const;
 type Table = (typeof tables)[number];
+/** What project schemas from 43 up to the current one may still lack: a table, or two columns. */
+const isLater = (source: Database, table: Table) =>
+  table === "filter_hits" && !source.query("PRAGMA table_info(inbox_filter_hits)").get();
+const trustFlags = new Set(["trusted_manual", "trusted_derived"]);
+const lacksTrust = (source: Database) =>
+  !source
+    .query("SELECT 1 FROM pragma_table_info('inbox_contacts') WHERE name='trusted_derived'")
+    .get();
 type Pass = Table | "merges" | "links" | "evidence" | "summaries";
 const references: ReadonlyMap<string, Table> = new Map<string, Table>([
   ["mailbox_id", "mailboxes"],
@@ -270,7 +278,10 @@ function transfer(p: Project, table: Table) {
     .query<{ name: string }, []>(`PRAGMA main.table_info(${name})`)
     .all()
     .map((c) => c.name)
-    .filter((c) => c !== "replay_id");
+    .filter(
+      (c) =>
+        c !== "replay_id" && !(table === "contacts" && trustFlags.has(c) && !columns.includes(c)),
+    );
   check(
     columns.length &&
       columns.every((c) => /^[a-z_]+[0-9]*$/.test(c)) &&
@@ -517,6 +528,19 @@ function verifyInstance(db: Database, original: string) {
   }
 }
 
+/** What migration 0047 (#400) gives the contacts of a project that went through it. */
+function earnTrust(db: Database) {
+  db.run(`UPDATE inbox_contacts SET trusted_derived=1 WHERE (mailbox_id,address) IN (
+    SELECT m.mailbox_id,lower(trim(j.value->>'address')) FROM inbox_messages m,
+    json_each(json_array(json(m.to_json),json(m.cc_json),json(m.bcc_json))) a,json_each(a.value) j
+    WHERE m.direction='outbound' AND m.status IN ('sent','bounced')
+    AND NOT EXISTS(SELECT 1 FROM json_each(json(m.refused_json)) r
+      WHERE lower(trim(r.value->>'address'))=lower(trim(j.value->>'address')))
+    UNION SELECT m.mailbox_id,lower(trim(m.from_address)) FROM inbox_messages m
+    JOIN inbox_message_state s ON s.message_id=m.id
+    WHERE m.direction='inbound' AND s.is_starred=1 AND s.folder<>'spam' AND s.spam_trash=0)`);
+}
+
 function run(input: Input, classify: Classify, verify: boolean) {
   const { original, staged, plan, progress } = input;
   const slugs = plan.projects.map((p) => p.slug).sort();
@@ -569,7 +593,8 @@ function run(input: Input, classify: Classify, verify: boolean) {
     let sends = 0n,
       revision = 0n,
       version = 0n,
-      defaults = 0n;
+      defaults = 0n,
+      untrusted = false;
     for (const slug of slugs) {
       directory(join(original, PROJECTS));
       const root = projectDirectory(original, slug);
@@ -597,7 +622,9 @@ function run(input: Input, classify: Classify, verify: boolean) {
         revision += integer(state.draft_revision);
         version += integer(state.version);
         defaults += value(source, "SELECT count(*) AS n FROM inbox_mailboxes WHERE is_default=1");
-        for (const table of tables) {
+        untrusted ||= lacksTrust(source);
+        const present = tables.filter((table) => !isLater(source, table));
+        for (const table of present) {
           transfer(p, table);
           counts.set(
             table,
@@ -605,7 +632,7 @@ function run(input: Input, classify: Classify, verify: boolean) {
           );
         }
         finishProject(p);
-        for (const table of tables) {
+        for (const table of present) {
           if (table !== "removed_attachments") {
             const last = value(source, `SELECT coalesce(max(rowid),0) AS n FROM inbox_${table}`);
             offsets.set(table, (offsets.get(table) ?? 0n) + last);
@@ -622,6 +649,9 @@ function run(input: Input, classify: Classify, verify: boolean) {
           "UPDATE inbox_state SET sends_mail=?,draft_revision=?,version=? WHERE id=1",
           Object.values(state),
         );
+        if (untrusted) {
+          earnTrust(db);
+        }
         db.run("INSERT INTO inbox_messages_fts(inbox_messages_fts) VALUES('integrity-check')");
         db.run("UPDATE progress.copy_state SET complete=1");
       });
