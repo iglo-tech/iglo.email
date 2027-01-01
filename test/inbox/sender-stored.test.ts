@@ -42,13 +42,17 @@ test("a second sender keeps a passed DMARC from confirming the first, also after
   const deliver = createDelivery(store);
   const two = raw("From: billing@openai.example, x@evil.test");
   const { message } = await deliver(two, { mailbox, verdicts });
-  const expected = { level: "unverified", dmarc: "pass", several_senders: true };
+  const expected = { level: "unverified", dmarc: "pass", unclear_sender: true };
   for (const sender of senders(message)) {
     expect(sender).toMatchObject(expected);
   }
   await deliver(two, { mailbox, verdicts, repair: message });
   for (const sender of senders(message)) {
     expect(sender).toMatchObject(expected);
+  }
+  await deliver(two, { mailbox, verdicts: { spf: "PASS", dkim: "PASS" }, repair: message });
+  for (const sender of senders(message)) {
+    expect(sender).toMatchObject({ ...expected, dmarc: "none" });
   }
 });
 

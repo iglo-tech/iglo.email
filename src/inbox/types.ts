@@ -185,7 +185,7 @@ export interface Message {
  * - `suspicious`: the name shows a brand or an address that the real address does not belong to.
  * - `unverified`: a check failed, or none gave a result that counts.
  * - `unconfirmed`: nothing failed, but DMARC gave no result, so the address is not proven.
- * - `verified`: DMARC passed and one sender is named: the mail is from `domain`. That says nothing about its intentions.
+ * - `verified`: DMARC passed and the From field is exactly one address: the mail is from `domain`. That says nothing about its intentions.
  * - `unchecked`: no checks came with it, as for imported mail.
  */
 export interface SenderReport {
@@ -197,8 +197,8 @@ export interface SenderReport {
   readonly dmarc: SenderCheckResult;
   /** The brand or the address the name shows although the message is from elsewhere. */
   readonly claims: string | null;
-  /** It names addresses of more than one site as its sender; `domain` is the first one's. */
-  readonly several_senders: boolean;
+  /** Its From field can't be read as exactly one address, so DMARC may have judged another. */
+  readonly unclear_sender: boolean;
   /** Where answers go, when that is another site. */
   readonly reply_to: string | null;
 }

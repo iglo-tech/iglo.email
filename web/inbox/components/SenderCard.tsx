@@ -17,7 +17,7 @@ interface Verdict {
 
 const CAREFUL = "Be careful with links, files and requests for money.";
 
-function verdictOf({ level, domain, claims, several_senders: several }: SenderReport): Verdict {
+function verdictOf({ level, domain, claims, unclear_sender: isUnclear }: SenderReport): Verdict {
   const sender = domain || "the address shown";
   switch (level) {
     case "forged": {
@@ -37,11 +37,12 @@ function verdictOf({ level, domain, claims, several_senders: several }: SenderRe
     case "unverified": {
       return {
         tone: "alert",
-        title: several
-          ? "It names more than one sender, so we can't tell who sent it"
-          : domain
-            ? `We couldn't verify that this came from ${domain}`
-            : "It doesn't show a sender's address, so we can't tell who sent it",
+        title:
+          isUnclear && domain
+            ? "Its sender line can't be read as one address, so we can't tell who sent it"
+            : domain
+              ? `We couldn't verify that this came from ${domain}`
+              : "It doesn't show a sender's address, so we can't tell who sent it",
         text: `Someone may be pretending to be this sender. ${CAREFUL}`,
       };
     }

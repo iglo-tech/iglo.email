@@ -4,6 +4,7 @@
 import { defaultFilterBrands, impersonatedBrand } from "@/inbox/brands";
 import type { FilterBrand } from "@/inbox/brands";
 import type { Address, MessageLinks, SenderReport } from "@/inbox/types";
+import { mixesScripts } from "@/inbox/homoglyphs";
 import { sameSite } from "@/inbox/site";
 import { decodeReferences } from "@/messaging/plain";
 import { asciiDomain } from "@/validation/settings";
@@ -14,6 +15,7 @@ const hostOf = (address: string) =>
 /** Text as it reads: styled letters as plain ones, and nothing that takes no room on the screen. */
 const readable = (text: string) =>
   text
+    .replaceAll(/[™℠®©]/g, "")
     .normalize("NFKC")
     .replaceAll(/\p{Default_Ignorable_Code_Point}/gu, "")
     .replaceAll("。", ".");
@@ -30,7 +32,9 @@ function addressInName(name: string, domain: string): string | null {
   for (const [found] of name.matchAll(
     /(?:[\p{L}\p{N}._%+-]{1,64}@)?[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu,
   )) {
-    if ((found.includes("@") || WEB_ENDING.test(found)) && !sameSite(hostOf(found), domain)) {
+    // "J.de Vries" is a person: a site has two letters before its ending.
+    const isSite = WEB_ENDING.test(found) && /[^.]{2}\.[^.]+$/.test(found);
+    if ((found.includes("@") || isSite) && !sameSite(hostOf(found), domain)) {
       return found;
     }
   }
@@ -44,7 +48,7 @@ export function senderReport(
     readonly dkim?: unknown;
     readonly dmarc?: unknown;
     readonly policy?: unknown;
-    readonly several_senders?: unknown;
+    readonly unclear_sender?: unknown;
   },
   brands: ReadonlyArray<FilterBrand> = defaultFilterBrands,
 ): SenderReport {
@@ -53,12 +57,15 @@ export function senderReport(
   const spf = outcome(verdicts.spf);
   const dkim = outcome(verdicts.dkim);
   const dmarc = outcome(verdicts.dmarc);
-  const claims = addressInName(from.name, domain) ?? impersonatedBrand(from, "", brands)?.name;
+  const claims =
+    addressInName(from.name, domain) ??
+    impersonatedBrand(from, "", brands)?.name ??
+    (mixesScripts(from.name) ? from.name : undefined);
   const isRefused =
     typeof verdicts.policy === "string" && /^(?:quarantine|reject)$/i.test(verdicts.policy);
-  const several = verdicts.several_senders === true;
+  const isUnclear = verdicts.unclear_sender === true;
   // DMARC judges one domain. Without exactly one shown, nobody can tell that it was this one.
-  const isClear = !!domain && !several;
+  const isClear = !!domain && !isUnclear;
   const hasFailed = [spf, dkim, dmarc].includes("fail");
   let level: SenderReport["level"];
   if (dmarc === "fail" && (isRefused || (spf === "fail" && dkim !== "pass"))) {
@@ -83,7 +90,7 @@ export function senderReport(
     dkim,
     dmarc,
     claims: claims ?? null,
-    several_senders: several,
+    unclear_sender: isUnclear,
     reply_to: answer?.address ?? null,
   };
 }
@@ -92,7 +99,12 @@ export function senderReport(
 function shownHost(words: string): string | null {
   const match =
     /^\s*(https?:\/\/|www\.)?((?:[\p{L}\p{N}-]{1,63}\.){1,8}[\p{L}][\p{L}\p{N}-]{1,62})\.?(?:[:/?#]\S*)?\s*$/iu.exec(
-      readable(decodeReferences(words)),
+      readable(
+        // Browsers read these names, which `decodeReferences` leaves.
+        decodeReferences(
+          words.replaceAll("&period;", ".").replaceAll("&sol;", "/").replaceAll("&colon;", ":"),
+        ),
+      ),
     );
   const host = match?.[2]?.toLowerCase();
   return host && (match?.[1] || WEB_ENDING.test(host)) ? asciiDomain(host) : null;
@@ -102,7 +114,16 @@ function shownHost(words: string): string | null {
 export function linksOf(markup: string): MessageLinks {
   const found: Array<{ host: string; words: string }> = [];
   let open: (typeof found)[number] | undefined;
+  let isStyle = false;
   new HTMLRewriter()
+    .on("style", {
+      element(element) {
+        isStyle = true;
+        element.onEndTag(() => {
+          isStyle = false;
+        });
+      },
+    })
     .on("a", {
       element(element) {
         const href = element.getAttribute("href") ?? "";
@@ -113,7 +134,7 @@ export function linksOf(markup: string): MessageLinks {
         }
       },
       text(chunk) {
-        if (open && open.words.length < 2048) {
+        if (open && !isStyle && open.words.length < 2048) {
           open.words += chunk.text;
         }
       },

@@ -13,7 +13,7 @@ replit.app lovable.app`.split(/\s+/),
 );
 
 function site(host: string): string {
-  const labels = host.split(".");
+  const labels = host.replace(/\.$/, "").split(".");
   const isGrouped = labels.at(-1)?.length === 2 && COUNTRY_GROUPS.test(labels.at(-2) ?? "");
   return labels.slice(isGrouped || SHARED.has(labels.slice(-2).join(".")) ? -3 : -2).join(".");
 }

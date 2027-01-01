@@ -13,6 +13,8 @@ const report = (
     { from: { name, address: from }, reply_to: replyTo.map((address) => ({ name: "", address })) },
     verdicts,
   );
+const parsed = (head: string) =>
+  parseMime(new TextEncoder().encode(`${head}\r\nSubject: Hi\r\n\r\nHi\r\n`));
 const pass = { spf: "PASS", dkim: "PASS", dmarc: "PASS" };
 
 test.each([
@@ -56,6 +58,7 @@ test("a name that shows somebody else is called out even when the address is pro
 test("answers that go to another site are named, those to the same site are not", () => {
   expect(report("a@shop.co.uk", pass, "", ["b@other.co.uk"]).reply_to).toBe("b@other.co.uk");
   expect(report("a@mail.shop.co.uk", pass, "", ["b@shop.co.uk"]).reply_to).toBeNull();
+  expect(report("a@shop.com.", pass, "", ["b@other.com."]).reply_to).toBe("b@other.com.");
   expect(report("", {}).domain).toBe("");
 });
 
@@ -89,6 +92,8 @@ test.each([
   ["service\uFF20paypa1.com", "service@paypa1.com"],
   ["openai.com Billing", "openai.com"],
   ["security@bank.info.pl", "security@bank.info.pl"],
+  ["PayPal™", "PayPal"],
+  ["P\u0430yPal", "P\u0430yPal"],
 ])("the name %j is read as it looks", (name, claims) => {
   expect(report("x@evil.info.pl", pass, name)).toMatchObject({ level: "suspicious", claims });
 });
@@ -110,22 +115,58 @@ test("names of products, people and the sender's own sites claim nothing", () =>
 test("nothing is confirmed without exactly one sender", () => {
   expect(report("", pass).level).toBe("unverified");
   expect(report("", { spf: "PASS", dmarc: "GRAY" }).level).toBe("unverified");
-  expect(report("a@shop.example", { ...pass, several_senders: true })).toMatchObject({
+  expect(report("a@shop.example", { ...pass, unclear_sender: true })).toMatchObject({
     level: "unverified",
-    several_senders: true,
+    unclear_sender: true,
   });
 });
 
+const long = `X-Long: ${"a".repeat(300 * 1024)}`;
 test.each([
-  ["From: billing@openai.example, x@evil.test", true],
-  ["From: billing@openai.example\r\nFrom: x@evil.test", true],
-  ["From: Shop <a@shop.example>, a@mail.shop.example", false],
-  ['From: "a@shop.example" <a@shop.example>', false],
-  ["From: a@shop.example <a@shop.example>", false],
-  ["From: Shop", false],
-] as const)("%j names several senders: %p", async (from, several) => {
-  const mail = await parseMime(new TextEncoder().encode(`${from}\r\nSubject: Hi\r\n\r\nHi\r\n`));
-  expect(mail.severalSenders).toBe(several);
+  "From: billing@openai.example, x@evil.test",
+  "From: billing@openai.example\r\nFrom: x@evil.test",
+  "From: billing@openai.example\r\nFrom : x@evil.test",
+  "From: billing@openai.example., x@evil.test",
+  'From: billing@"openai.example", x@evil.test',
+  "From: <billing@openai..example>, x@evil.test",
+  "From: billing@openai.example.",
+  "From: x@evil.test, OpenAI <billing@openai.example>",
+  "From: Team: x@evil.test, billing@openai.example;",
+  'From: (" ) x@evil.test, (") <billing@openai.example>',
+  "From: <billing@openai.example> <x@evil.test>",
+  `From: billing@openai.example\r\n${long}\r\nFrom: x@evil.test`,
+  `From: billing@openai.example, "${"a".repeat(5000)}" <x@evil.test>\r\n${long}`,
+  "From: Shop",
+  "X-None: 1",
+])("%.60j is not read as one sender", async (from) => {
+  expect((await parsed(from)).unclearSender).toBeTrue();
+});
+
+test.each([
+  "From: jane@acme.example",
+  "From: <jane@acme.example>",
+  "From: Jane Doe <jane@acme.example>",
+  "From: Doe, Jane <jane@acme.example>",
+  String.raw`From: "Doe, Jane \"JD\"" <jane@acme.example>`,
+  'From: "jane@acme.example" <jane@acme.example>',
+  "From: jane@acme.example <jane@acme.example>",
+  "From: Jane @ Acme <jane@acme.example>",
+  "From: jane@acme <jane@acme.example>",
+  "From: =?utf-8?Q?Jane_@_Acme?= <jane@acme.example>",
+  "From: =?utf-8?Q?team@acme.example?=\r\n =?utf-8?B?xbzDs8WCdw==?= <jane@acme.example>",
+  "From: jane@acme.example (Jane, of Acme)",
+  "From: Zażółć <jane@żółw.example>",
+  "From: Jane <Jane.Doe+News@Mail-1.ACME.example>",
+])("%j is read as one sender", async (from) => {
+  expect((await parsed(from)).unclearSender).toBeFalse();
+});
+
+test("an odd From field is read in time", async () => {
+  for (const run of ['"', "(", "=?a?q?", "a.", "<", "x ", "a@a."]) {
+    const started = performance.now();
+    await parsed(`From: ${run.repeat(50_000 / run.length)}`);
+    expect(performance.now() - started, run).toBeLessThan(5000);
+  }
 });
 
 const shown = (words: string) =>
@@ -136,6 +177,9 @@ test("words hidden behind entities, odd dots and national endings still name a s
     "&nbsp;paypal.com&nbsp;",
     "pay&shy;pal.com",
     "paypal.com.",
+    "paypal&period;com",
+    "https:&sol;&sol;paypal.com",
+    "paypal.com<style>x{}</style>",
     "paypal\u3002com",
   ]) {
     expect(shown(words), words).toEqual(["paypal.com"]);

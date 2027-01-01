@@ -65,6 +65,7 @@ import instanceFilterHits from "@/migrations/instance/0012_filter_hits.sql" with
 import instanceContactTrust from "@/migrations/instance/0015_contact_trust.sql" with { type: "text" };
 import instanceFilterVolume from "@/migrations/instance/0016_filter_volume.sql" with { type: "text" };
 import instanceSpamSamples from "@/migrations/instance/0017_spam_samples.sql" with { type: "text" };
+import brandDomains from "@/migrations/instance/0018_brand_domains.sql" with { type: "text" };
 import senderBlocks from "@/migrations/instance/0013_sender_blocks.sql" with { type: "text" };
 import senderMutes from "@/migrations/instance/0014_sender_mutes.sql" with { type: "text" };
 import intake from "@/migrations/instance/0007_inbox.sql" with { type: "text" };
@@ -153,6 +154,7 @@ export const instanceMigrations: ReadonlyArray<Migration> = [
   { version: 15, sql: instanceContactTrust },
   { version: 16, sql: instanceFilterVolume },
   { version: 17, sql: instanceSpamSamples },
+  { version: 18, sql: brandDomains },
 ];
 
 /** Where a pre-migration snapshot goes and what its file is called. */

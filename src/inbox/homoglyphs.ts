@@ -25,7 +25,7 @@ const formatCharacters = /[\u200B\u200C\u2060-\u2064\uFEFF\p{Bidi_Control}\p{Cc}
 const lookalikeForms =
   /[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u{1D400}-\u{1D433}\u{1D434}-\u{1D467}\u{1D468}-\u{1D49B}\u{1D49C}-\u{1D4CF}\u{1D4D0}-\u{1D503}\u{1D504}-\u{1D537}\u{1D538}-\u{1D56B}\u{1D56C}-\u{1D59F}\u{1D5A0}-\u{1D5D3}\u{1D5D4}-\u{1D607}\u{1D608}-\u{1D63B}\u{1D63C}-\u{1D66F}\u{1D670}-\u{1D6A3}\u{1D7CE}-\u{1D7FF}]/u;
 
-function mixesScripts(subject: string): boolean {
+export function mixesScripts(subject: string): boolean {
   // A word is a letter with the letters and combining marks that follow it: marks ride on their
   // letter, so an invisible combining grapheme joiner, a variation selector or a decomposed
   // accent cannot split one word into two single-script pieces.

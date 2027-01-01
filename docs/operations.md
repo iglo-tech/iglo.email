@@ -2605,7 +2605,7 @@ the three checks, where an answer would go and where the links really lead.
   instance's Inbox settings. Add a domain there when a real one is missing.
 - **We couldn't verify that this came from …**: a check failed or none confirmed the sender. Do not trust links or
   payment requests in it.
-- **It names more than one sender** or **It doesn't show a sender's address**: treat it like the one above.
+- **Its sender line can't be read as one address** or **It doesn't show a sender's address**: treat it like the one above.
 - **We can't confirm that this comes from …**: nothing failed, but nothing proved the address either.
 - **Confirmed: this comes from …**: the address is real. A swindler can own a domain too, so read which one it is.
 

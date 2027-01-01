@@ -1028,8 +1028,8 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         if (priorLive) {
           Object.assign(keptAuth, { live: true });
         }
-        if (verdicts(row.auth_json).several_senders === true) {
-          Object.assign(keptAuth, { several_senders: true });
+        if (verdicts(row.auth_json).unclear_sender === true) {
+          Object.assign(keptAuth, { unclear_sender: true });
         }
         this.db.run(
           "UPDATE inbox_messages SET raw_file=?,raw_file_sha256=?,raw_size=?,auth_json=?,updated_at=? WHERE id=?",
@@ -1049,8 +1049,8 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       if (priorLive) {
         Object.assign(storedAuth, { live: true });
       }
-      if (auth.dmarc && mail.severalSenders) {
-        Object.assign(storedAuth, { several_senders: true });
+      if (Object.keys(auth).length && mail.unclearSender) {
+        Object.assign(storedAuth, { unclear_sender: true });
       }
       this.db.run(
         `UPDATE inbox_messages SET status_detail=?,rfc_message_id=?,in_reply_to=?,references_json=?,
@@ -1214,8 +1214,8 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       }
       if (meta.verdicts !== undefined && !meta.imported) {
         Object.assign(storedAuth, { live: true });
-        if (mail.severalSenders) {
-          Object.assign(storedAuth, { several_senders: true });
+        if (mail.unclearSender) {
+          Object.assign(storedAuth, { unclear_sender: true });
         }
       }
       const sourceKey = rejected ? "verdict:" + hash : hash;

@@ -197,7 +197,7 @@ export function createIntake(
     const response = ok({
       sender: senderReport(
         { from: mail.from, reply_to: mail.replyTo },
-        { ...verdicts, several_senders: mail.severalSenders },
+        { ...verdicts, unclear_sender: mail.unclearSender },
         brands(),
       ),
       has_virus: verdicts.virus === "FAIL",

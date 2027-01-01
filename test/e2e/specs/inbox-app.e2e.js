@@ -113,7 +113,7 @@ const report = {
   dkim: "pass",
   dmarc: "pass",
   claims: null,
-  several_senders: false,
+  unclear_sender: false,
   reply_to: null,
 };
 for (const [what, sender, badge, title, text] of [
@@ -126,9 +126,9 @@ for (const [what, sender, badge, title, text] of [
   ],
   [
     "several senders",
-    { level: "unverified", several_senders: true },
+    { level: "unverified", unclear_sender: true },
     "Not verified",
-    "It names more than one sender",
+    "Its sender line can't be read as one address",
     "Be careful with links",
   ],
   [

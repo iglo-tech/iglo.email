@@ -2172,7 +2172,7 @@ const inbox: Array<Operation> = [
     summary: "The hosts a message's links lead to, and the links whose words name another site.",
     native: true,
     permissions: ["inbox:get"],
-    errors: [404],
+    errors: [404, 503],
     data: ref("InboxMessageLinks"),
   },
   {

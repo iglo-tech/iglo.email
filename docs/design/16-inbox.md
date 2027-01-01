@@ -220,14 +220,14 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 | --- | --- | --- |
 | `forged` | DMARC failed, and the domain asks to quarantine or reject such mail, or SPF failed too with no DKIM pass | red: "This is probably fake" |
 | `suspicious` | the name shows a watched brand (`inbox.filter.brands`), or an address or web address of another site, also when every check passed | warning with the borrowed name |
-| `verified` | DMARC passed, and the message names exactly one sender | green line with the domain |
+| `verified` | DMARC passed, and the `From` field is exactly one address | green line with the domain |
 | `unchecked` | no check results, as for imports | neutral line |
-| `unconfirmed` | SPF or DKIM passed, none of the three failed, DMARC has no result, and one sender is named | neutral line |
+| `unconfirmed` | SPF or DKIM passed, none of the three failed, DMARC has no result, and the `From` field is exactly one address | neutral line |
 | `unverified` | anything else | "We couldn't verify that this came from <domain>" |
 
 SPF or DKIM alone never confirms a sender: both also pass for a domain of the sender's own, whatever address the mail shows. This is apart from the rules of section 4.4, which decide where mail goes and keep their own, laxer `senderCheck`. "How we know" lists the three results, a `Reply-To` at another site, the hosts the links lead to, and links whose words name another site than they open. It is open under a warning. Links are read from the cleaned markup in the renderer's child process, for a delivered message only once that list is open (`GET /messages/:uuid/links`). Findings in links never change the level. They come from the markup the document shows, or from its text when the markup cannot be cleaned. A lookup that fails answers `503` and can be repeated.
 
-DMARC judges one domain, so a `From` with addresses of several sites is never `verified` (`several_senders`, kept beside the verdicts in `auth_json`; mail stored before v2.14.0 doesn't have it). Names and link words are compared as they look: invisible characters are dropped and styled letters folded. Two hosts are the same site when their registered parts match, by a short list of national groups and shared hosting domains (`src/inbox/site.ts`), not the full public suffix list. A plain forward can look `forged` too, and the card says so.
+DMARC judges one domain. Unless a message has one `From` field that can only be read as the address shown, nobody knows that it was this one, so it is never `verified` (`unclear_sender`, kept beside the verdicts in `auth_json`; mail stored before v2.14.0 doesn't have it). Names and link words are compared as they look: invisible characters are dropped and styled letters folded. Two hosts are the same site when their registered parts match, by a short list of national groups and shared hosting domains (`src/inbox/site.ts`), not the full public suffix list. A plain forward can look `forged` too, and the card says so.
 
 Undelivered mail carries `sender` in its list too, from the stored checks; swept mail has none there until it is read.
 - "Report spam" moves the thread and, alone among the ways mail reaches spam, it teaches: the moved inbound messages leave spam samples the `spam-memory` rule matches later mail against (#403, below). "Not spam" takes that back: it withdraws the report behind the samples with exactly the fingerprints of the messages it restores.

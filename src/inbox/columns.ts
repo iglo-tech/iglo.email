@@ -19,7 +19,7 @@ function object(value: unknown): value is {
   virus?: unknown;
   dangerous_attachment?: unknown;
   live?: unknown;
-  several_senders?: unknown;
+  unclear_sender?: unknown;
   spf?: unknown;
   dkim?: unknown;
   dmarc?: unknown;
