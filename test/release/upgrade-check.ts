@@ -76,6 +76,7 @@ import { totp } from "@/test/e2e/totp";
 import { endsWithParent } from "@/test/ends-with-parent";
 import { isLoopbackOnly, loopbackOnly } from "@/test/loopback-only";
 import { asBody } from "@/test/read-body";
+import { defaults } from "@/settings/defaults";
 import { readyOnPortZero, stopChild } from "@/test/serve-port";
 import { instanceClient } from "@/test/settings/instance-client";
 import type { InstanceClient } from "@/test/settings/instance-client";
@@ -148,7 +149,17 @@ const USERS = ["owner", "reader", "mailer", "scoped"] as const;
 type User = (typeof USERS)[number] | "disabled";
 
 /** Everything a release may change in an existing install. Extend it with the release that does. */
-const ALLOWED: Allowed = { superAdmin: [], settings: { "inbox.owner_senders": [] } };
+const ALLOWED: Allowed = {
+  superAdmin: [],
+  settings: {
+    "inbox.owner_senders": [],
+    "inbox.filter.rules": {},
+    "inbox.filter.brands": defaults["inbox.filter.brands"],
+    "inbox.filter.volume_address_24h": defaults["inbox.filter.volume_address_24h"],
+    "inbox.filter.volume_domain_24h": defaults["inbox.filter.volume_domain_24h"],
+  },
+  message: { filter_hits: [], has_dangerous_attachment: false },
+};
 
 /** Other than the defaults, so that a lost or reset value shows. None of them calls out. */
 const INSTANCE_SETTINGS = {

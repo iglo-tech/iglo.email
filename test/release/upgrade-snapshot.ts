@@ -305,6 +305,8 @@ export interface Allowed {
   readonly superAdmin: ReadonlyArray<string>;
   /** New instance settings with the values they must have. */
   readonly settings: Readonly<Record<string, Json>>;
+  /** New fields of an Inbox message with the values they must have on mail received earlier. */
+  readonly message: Readonly<Record<string, Json>>;
 }
 
 /** `value` with `change` made to the built-in role's permissions, wherever the role appears. */
@@ -326,12 +328,26 @@ function superAdmin(value: Json, change: (permissions: Array<Json>) => Array<Jso
   );
 }
 
+/** `value` with the `added` fields on every Inbox message that lacks them. */
+function messageFields(value: Json, added: Allowed["message"]): Json {
+  if (Array.isArray(value)) {
+    return value.map((item) => messageFields(item, added));
+  }
+  if (!isObject(value)) {
+    return value;
+  }
+  const fields = Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, messageFields(item, added)]),
+  );
+  return "has_virus" in value && "attachments" in value ? { ...added, ...fields } : fields;
+}
+
 export function sameSnapshot(before: Snapshot, after: Snapshot, allowed: Allowed, label: string) {
   deepStrictEqual(Object.keys(after).sort(), Object.keys(before).sort(), `${label}: what exists`);
   for (const [path, old] of Object.entries(before)) {
     deepStrictEqual(
       superAdmin(after[path] ?? null, (has) => has),
-      superAdmin(old, (had) => [
+      superAdmin(messageFields(old, allowed.message), (had) => [
         ...had,
         ...allowed.superAdmin.filter((permission) => !had.includes(permission)),
       ]),
