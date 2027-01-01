@@ -20,10 +20,9 @@
 // the rule is not off) and the hit is counted with the stored copy: `hits` and `last_hit_at`
 // are how false learning shows itself before anyone enforces the rule.
 import type { Database } from "bun:sqlite";
-import { normalize } from "@/inbox/mime";
+import { senderIdentity } from "@/inbox/mime";
 import { normalizedSubject } from "@/inbox/threading";
 import type { SpamSample, SpamSampleMatch } from "@/inbox/types";
-import { asciiAddress } from "@/validation/settings";
 
 /** Characters of normalized body text the fingerprint hashes (#403): the template's opening. */
 export const spamTextCap = 8192;
@@ -59,9 +58,7 @@ export interface SpamFingerprint {
 
 /** The sender's domain as samples keep it (ASCII form), or empty when the address has none. */
 export function senderDomain(address: string): string {
-  const folded = asciiAddress(normalize(address));
-  const at = folded.lastIndexOf("@");
-  return at > 0 ? folded.slice(at + 1) : "";
+  return senderIdentity(address).domain;
 }
 
 /**
@@ -75,8 +72,7 @@ export function spamFingerprint(
   subject: string,
   text: string,
 ): SpamFingerprint | null {
-  const folded = asciiAddress(normalize(address));
-  const domain = senderDomain(address);
+  const { address: folded, domain } = senderIdentity(address);
   return domain
     ? { address: folded, domain, subject: normalizedSubject(subject), bodyHash: spamTextHash(text) }
     : null;
@@ -131,6 +127,7 @@ export function recordSpamSamples(
   db: Database,
   rows: ReadonlyArray<SampledMessage>,
   at: string,
+  reporter = "",
 ): void {
   if (!hasSamples(db)) {
     return;
@@ -138,6 +135,10 @@ export function recordSpamSamples(
   const insert = db.query(
     `INSERT INTO inbox_spam_samples(address,domain,subject,body_hash,created_at) VALUES(?,?,?,?,?)
 ON CONFLICT(address,subject,body_hash) DO NOTHING`,
+  );
+  const report = db.query(
+    `INSERT OR IGNORE INTO inbox_spam_sample_reports(sample_id,reporter)
+SELECT id,? FROM inbox_spam_samples WHERE address=? AND subject=? AND body_hash=?`,
   );
   for (const row of rows) {
     const fingerprint = spamFingerprint(row.address, row.subject, row.text);
@@ -149,6 +150,7 @@ ON CONFLICT(address,subject,body_hash) DO NOTHING`,
         fingerprint.bodyHash,
         at,
       );
+      report.run(reporter, fingerprint.address, fingerprint.subject, fingerprint.bodyHash);
     }
   }
 }
@@ -167,18 +169,30 @@ export function spamSampleDomains(db: Database): ReadonlySet<string> {
 
 /**
  * Forgets the exact fingerprints of messages a person moves back out of spam ("Not spam", or
- * undoing a report): what the report taught goes with it. Runs inside the caller's transaction.
+ * undoing a report): what the report taught goes with it. A `reporter` takes back only its own
+ * report, and the sample stays while another project or the owner still stands by it; the owner
+ * (null) takes back all of them. Runs inside the caller's transaction.
  */
-export function forgetSpamSamples(db: Database, rows: ReadonlyArray<SampledMessage>): void {
+export function forgetSpamSamples(
+  db: Database,
+  rows: ReadonlyArray<SampledMessage>,
+  reporter: string | null,
+): void {
   if (!hasSamples(db)) {
     return;
   }
+  const withdraw = db.query(
+    `DELETE FROM inbox_spam_sample_reports WHERE (?1 IS NULL OR reporter=?1) AND sample_id=(
+SELECT id FROM inbox_spam_samples WHERE address=?2 AND subject=?3 AND body_hash=?4)`,
+  );
   const remove = db.query(
-    "DELETE FROM inbox_spam_samples WHERE address=? AND subject=? AND body_hash=?",
+    `DELETE FROM inbox_spam_samples WHERE address=? AND subject=? AND body_hash=?
+AND NOT EXISTS(SELECT 1 FROM inbox_spam_sample_reports WHERE sample_id=inbox_spam_samples.id)`,
   );
   for (const row of rows) {
     const fingerprint = spamFingerprint(row.address, row.subject, row.text);
     if (fingerprint) {
+      withdraw.run(reporter, fingerprint.address, fingerprint.subject, fingerprint.bodyHash);
       remove.run(fingerprint.address, fingerprint.subject, fingerprint.bodyHash);
     }
   }

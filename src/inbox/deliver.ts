@@ -57,6 +57,8 @@ export interface FilterSource {
    * copy is counted and neither volume rule fires; production wiring always supplies them.
    */
   readonly volume?: () => { readonly address: number; readonly domain: number };
+  /** Told when a rule throws. Its message is judged by the other rules and delivered. */
+  readonly attention?: (message: string) => void;
 }
 export interface Delivery {
   message: string;
@@ -189,6 +191,7 @@ export function createDelivery(
           spamSample,
         },
         at,
+        filter?.attention,
       );
       meta = {
         ...meta,

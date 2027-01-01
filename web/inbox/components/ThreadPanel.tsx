@@ -125,7 +125,13 @@ function Toolbar({
         onClick={() => triage.star([row], !row.is_starred)}
       />
       {sender && (
-        <SenderActions row={row} sender={sender} senderName={senderName} sourceUuid={sourceUuid} />
+        <SenderActions
+          key={row.project}
+          row={row}
+          sender={sender}
+          senderName={senderName}
+          sourceUuid={sourceUuid}
+        />
       )}
       <ConfirmDialog
         isOpen={isAsking}

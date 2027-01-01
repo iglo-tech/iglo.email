@@ -17,22 +17,28 @@ import { plural } from "@/web/inbox/lib/format";
 import { usePlace } from "@/web/inbox/lib/navigation";
 import { invalidateProject, keys, useSenderTrust } from "@/web/inbox/lib/queries";
 
-/** What can be decided about the person who wrote, not about this one conversation. */
-export function SenderActions({
-  row,
-  sender,
-  senderName,
-  sourceUuid,
-}: {
-  readonly row: ProjectThread & Pick<ScopedRow, "projects">;
+interface Person {
   /** The newest inbound sender's address. */
   readonly sender: string;
   readonly senderName?: string | undefined;
   readonly sourceUuid?: string | undefined;
-}) {
+}
+
+/** What can be decided about the person who wrote, not about this one conversation. */
+export function SenderActions({
+  row,
+  ...newest
+}: {
+  readonly row: ProjectThread & Pick<ScopedRow, "projects">;
+} & Person) {
   const { selection } = usePlace();
-  const senderDomain = sender.slice(sender.lastIndexOf("@") + 1);
+  // Somebody else's mail can arrive while a dialog is open, which must keep to the one it names.
+  const [asked, setAsked] = useState<Person | null>(null);
   const [isBlocking, setBlocking] = useState(false);
+  const [spamKind, setSpamKind] = useState<"address" | "domain" | null>(null);
+  const isAsking = isBlocking || spamKind !== null;
+  const { sender, senderName, sourceUuid } = (isAsking && asked) || newest;
+  const senderDomain = sender.slice(sender.lastIndexOf("@") + 1);
   const [ruleAction, setRuleAction] = useState<"block" | "mute">("block");
   const [blockKind, setBlockKind] = useState<"address" | "domain">("address");
   const [blockScope, setBlockScope] = useState<"instance" | "project" | "mailbox">("instance");
@@ -95,7 +101,6 @@ export function SenderActions({
   };
   // "Report spam from this sender" (#404): one dialog for the address and domain variants,
   // counting what would move in this view (its mailbox filter, when it has one) before confirming.
-  const [spamKind, setSpamKind] = useState<"address" | "domain" | null>(null);
   const [spamCount, setSpamCount] = useState<number | null>(null);
   const [spamError, setSpamError] = useState("");
   const [spamBusy, setSpamBusy] = useState(false);
@@ -107,6 +112,7 @@ export function SenderActions({
       }
     : null;
   const openSpam = (kind: "address" | "domain") => {
+    setAsked(newest);
     setSpamCount(null);
     setSpamError("");
     setSpamKind(kind);
@@ -191,6 +197,7 @@ export function SenderActions({
   };
   const isOut = row.folder === "spam" || row.folder === "trash";
   const openRule = (action: "block" | "mute") => {
+    setAsked(newest);
     setRuleAction(action);
     setBlockError("");
     setBlocking(true);

@@ -10,10 +10,9 @@
 // existing conversations it matches, through their own patch and delete paths.
 import type { Database } from "bun:sqlite";
 import type { Clock } from "@/clock";
-import { normalize } from "@/inbox/mime";
+import { senderIdentity } from "@/inbox/mime";
 import { normalizeLocalDomain } from "@/projects/domains";
 import { HttpError } from "@/server/response";
-import { asciiAddress, asciiDomain } from "@/validation/settings";
 import type {
   SenderBlock,
   SenderBlockAction,
@@ -65,14 +64,10 @@ function addressOf(value: unknown, field: string): string {
   if (typeof value !== "string" || value.length > 512) {
     invalid(field);
   }
-  const address = normalize(value);
-  const at = address.lastIndexOf("@");
-  if (
-    at <= 0 ||
-    at !== address.indexOf("@") ||
-    at === address.length - 1 ||
-    /[\s<>"]/.test(address)
-  ) {
+  const { address, domain } = senderIdentity(value);
+  const local = address.slice(0, address.lastIndexOf("@"));
+  // A quoted local part may hold what a bare one may not.
+  if (!local || !normalizeLocalDomain(domain) || (!local.includes('"') && /[\s<>@]/.test(local))) {
     invalid(field);
   }
   return address;
@@ -87,21 +82,6 @@ function domainOf(value: unknown, field: string): string {
     invalid(field);
   }
   return domain;
-}
-
-function candidateAddress(value: string): string | null {
-  const address = normalize(value);
-  const at = address.lastIndexOf("@");
-  if (
-    at <= 0 ||
-    at !== address.indexOf("@") ||
-    at === address.length - 1 ||
-    /[\s<>"]/.test(address) ||
-    address.length > 512
-  ) {
-    return null;
-  }
-  return address;
 }
 
 function instant(value: unknown, field: string): string {
@@ -121,17 +101,9 @@ function instant(value: unknown, field: string): string {
  * column must be quoted by the caller; the condition itself takes only bound parameters.
  */
 export function senderMatch(column: string, kind: BlockKind, value: string) {
-  if (kind === "domain") {
-    const domain = asciiDomain(value);
-    return {
-      condition: `instr(${column},'@')>0 AND substr(inbox_ascii_address(lower(${column})),-length(?)-1)='@'||?`,
-      params: [domain, domain],
-    };
-  }
-  return {
-    condition: `inbox_ascii_address(lower(${column}))=?`,
-    params: [asciiAddress(value)],
-  };
+  return kind === "domain"
+    ? { condition: `inbox_sender_domain(${column})=?`, params: [value] }
+    : { condition: `inbox_sender_address(${column})=?`, params: [value] };
 }
 
 /** One sender value normalized as a rule's is: the address, or the exact domain (never a subdomain). */
@@ -289,6 +261,10 @@ export function senderBlockStore(db: Database, clock: Clock) {
       }
       return shown(row);
     },
+    /** A deleted project's rules go with it: its slug can be given to another project. */
+    forgetProject(slug: string) {
+      db.run("DELETE FROM inbox_sender_blocks WHERE scope_kind='project' AND scope_id=?", [slug]);
+    },
     remove(id: number): boolean {
       return db.run("DELETE FROM inbox_sender_blocks WHERE id=?", [id]).changes > 0;
     },
@@ -314,11 +290,10 @@ export function senderBlockStore(db: Database, clock: Clock) {
         .map(shown);
       let muted: BlockMatch | null = null;
       for (const candidate of candidates) {
-        const address = candidateAddress(candidate.address);
-        if (!address) {
+        const { address, domain } = senderIdentity(candidate.address);
+        if (!domain) {
           continue;
         }
-        const domain = normalizeLocalDomain(address.slice(address.lastIndexOf("@") + 1)) ?? "";
         for (const block of blocks) {
           const scoped =
             block.scope_kind === "instance" ||

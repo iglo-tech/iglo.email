@@ -529,8 +529,11 @@ function verifyInstance(db: Database, original: string) {
 }
 
 /** What migration 0047 (#400) gives the contacts of a project that went through it. */
-function earnTrust(db: Database) {
-  db.run(`UPDATE inbox_contacts SET trusted_derived=1 WHERE (mailbox_id,address) IN (
+/** Derived trust for the mailboxes of one source from before the trust flags, as migration 0047 earns it. */
+function earnTrust(db: Database, origin: string) {
+  db.run(
+    `UPDATE inbox_contacts SET trusted_derived=1
+    WHERE mailbox_id IN (SELECT mailbox_id FROM inbox_mailbox_origins WHERE origin=?) AND (mailbox_id,address) IN (
     SELECT m.mailbox_id,lower(trim(j.value->>'address')) FROM inbox_messages m,
     json_each(json_array(json(m.to_json),json(m.cc_json),json(m.bcc_json))) a,json_each(a.value) j
     WHERE m.direction='outbound' AND m.status IN ('sent','bounced')
@@ -538,7 +541,9 @@ function earnTrust(db: Database) {
       WHERE lower(trim(r.value->>'address'))=lower(trim(j.value->>'address')))
     UNION SELECT m.mailbox_id,lower(trim(m.from_address)) FROM inbox_messages m
     JOIN inbox_message_state s ON s.message_id=m.id
-    WHERE m.direction='inbound' AND s.is_starred=1 AND s.folder<>'spam' AND s.spam_trash=0)`);
+    WHERE m.direction='inbound' AND s.is_starred=1 AND s.folder<>'spam' AND s.spam_trash=0)`,
+    [origin],
+  );
 }
 
 function run(input: Input, classify: Classify, verify: boolean) {
@@ -593,8 +598,8 @@ function run(input: Input, classify: Classify, verify: boolean) {
     let sends = 0n,
       revision = 0n,
       version = 0n,
-      defaults = 0n,
-      untrusted = false;
+      defaults = 0n;
+    const untrusted: Array<string> = [];
     for (const slug of slugs) {
       directory(join(original, PROJECTS));
       const root = projectDirectory(original, slug);
@@ -622,7 +627,9 @@ function run(input: Input, classify: Classify, verify: boolean) {
         revision += integer(state.draft_revision);
         version += integer(state.version);
         defaults += value(source, "SELECT count(*) AS n FROM inbox_mailboxes WHERE is_default=1");
-        untrusted ||= lacksTrust(source);
+        if (lacksTrust(source)) {
+          untrusted.push(p.origin);
+        }
         const present = tables.filter((table) => !isLater(source, table));
         for (const table of present) {
           transfer(p, table);
@@ -649,8 +656,8 @@ function run(input: Input, classify: Classify, verify: boolean) {
           "UPDATE inbox_state SET sends_mail=?,draft_revision=?,version=? WHERE id=1",
           Object.values(state),
         );
-        if (untrusted) {
-          earnTrust(db);
+        for (const origin of untrusted) {
+          earnTrust(db, origin);
         }
         db.run("INSERT INTO inbox_messages_fts(inbox_messages_fts) VALUES('integrity-check')");
         db.run("UPDATE progress.copy_state SET complete=1");

@@ -305,7 +305,8 @@ export const volumeAddressRule: FilterRule = {
     if (!judgedMessage(context) || !meter || meter.count <= meter.threshold) {
       return null;
     }
-    return `sender address sent ${meter.count} messages in 24 hours in this mailbox (limit ${meter.threshold})`;
+    // The mailbox can serve several projects, so the count itself is not told.
+    return `sender address sent more than ${meter.threshold} messages in 24 hours in this mailbox`;
   },
 };
 
@@ -323,7 +324,7 @@ export const volumeDomainRule: FilterRule = {
     if (!judgedMessage(context) || !meter || meter.count <= meter.threshold) {
       return null;
     }
-    return `sender domain sent ${meter.count} messages in 24 hours in this mailbox (limit ${meter.threshold})`;
+    return `sender domain sent more than ${meter.threshold} messages in 24 hours in this mailbox`;
   },
 };
 
@@ -427,6 +428,7 @@ export function evaluateFilter(
   readModes: () => Readonly<Record<string, FilterMode>>,
   context: FilterContext,
   at: string,
+  attention?: (message: string) => void,
 ): FilterDecision {
   if (!rules.length) {
     return passDecision;
@@ -438,7 +440,13 @@ export function evaluateFilter(
     if (mode === "off") {
       continue;
     }
-    const reason = rule.match(context);
+    let reason: string | null = null;
+    try {
+      reason = rule.match(context);
+    } catch (error) {
+      // A broken rule must not hold up the mail it can't judge.
+      attention?.(`Antispam rule ${rule.id} failed and was skipped: ${String(error)}`);
+    }
     if (reason === null) {
       continue;
     }

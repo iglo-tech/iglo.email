@@ -223,7 +223,7 @@ function FilterNote({ hits }: { readonly hits: ReadonlyArray<FilterHit> }) {
     <details className="mt-3 text-xs text-kumo-subtle">
       <summary className="cursor-pointer max-md:py-3">
         {isMoved
-          ? "An antispam rule filed this message"
+          ? "An antispam rule caught this message"
           : `${hits.length === 1 ? "An antispam rule" : `${hits.length} antispam rules`} matched, only noted`}
       </summary>
       <ul className="mt-1 list-disc space-y-1 pl-5 break-words">

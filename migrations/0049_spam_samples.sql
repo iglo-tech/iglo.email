@@ -16,3 +16,10 @@ CREATE TABLE IF NOT EXISTS inbox_spam_samples (
  UNIQUE(address,subject,body_hash)
 );
 CREATE INDEX IF NOT EXISTS inbox_spam_samples_domain ON inbox_spam_samples(domain,subject,body_hash);
+-- Who stands by a sample: a project's id, or '' for the owner and for a project's own database.
+-- "Not spam" in one project must not lift what another one reported.
+CREATE TABLE IF NOT EXISTS inbox_spam_sample_reports (
+ sample_id INTEGER NOT NULL REFERENCES inbox_spam_samples(id) ON DELETE CASCADE,
+ reporter TEXT NOT NULL,
+ PRIMARY KEY(sample_id,reporter)
+) WITHOUT ROWID;

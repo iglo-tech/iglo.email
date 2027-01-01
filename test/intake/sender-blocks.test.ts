@@ -6,6 +6,7 @@ import { openDatabase } from "@/db/connection";
 import { writeTransaction } from "@/db/transaction";
 import { createPushStore } from "@/push/store";
 import { InboxStore } from "@/inbox/store";
+import { blockInput, senderBlockStore, senderMatch } from "@/intake/blocks";
 import type { SenderBlock, SenderBlockCreated } from "@/inbox/types";
 import { must } from "@/invariant";
 import { openInstanceDatabase } from "@/projects/instance";
@@ -27,7 +28,12 @@ import {
 } from "@/test/intake/fixture";
 import { request } from "@/test/projects/fixture";
 import { device } from "@/test/push/fixture";
-import { createProject, openLifecycle, PRIMARY } from "@/test/projects/lifecycle-fixture";
+import {
+  createProject,
+  deleteProject,
+  openLifecycle,
+  PRIMARY,
+} from "@/test/projects/lifecycle-fixture";
 import { asBody, readJson } from "@/test/read-body";
 import { HttpError } from "@/server/response";
 import { TestClock } from "@/test/server/fixture";
@@ -380,7 +386,93 @@ test("a project block leaves a recipient without a mailbox in Undelivered mail; 
   f.s3.put("whole", raw("whole"));
   expect(await f.notify("whole", [team, unknown])).toBe(200);
   await f.wait(() => !f.s3.has("whole"));
+  // Nobody here has a mailbox for it, and it is dropped and counted all the same.
+  const before = await hits();
+  f.s3.put("nobody", raw("nobody"));
+  expect(await f.notify("nobody", [unknown])).toBe(200);
+  await f.wait(() => !f.s3.has("nobody"));
+  expect(await hits()).toBe(before + 1);
   expect(await f.list()).toHaveLength(1);
+});
+
+test("a late notice still delivers to a recipient the block didn't cover and the sweep couldn't see", async () => {
+  await f.set("s3_keep_days", 30);
+  await create({
+    kind: "address",
+    value: "sender@example.net",
+    scope_kind: "project",
+    scope_id: "main",
+  });
+  f.s3.put("bcc", raw("bcc"), 80);
+  f.clock.advance(6 * minute);
+  await f.wait(async () => (await hits()) === 1);
+  await f.settled();
+  expect(f.s3.has("bcc")).toBe(true);
+
+  expect(await f.notify("bcc", [team, other])).toBe(200);
+  await f.wait(() => copies("alpha").length === 1);
+  await f.settled();
+  expect(copies("main")).toHaveLength(0);
+  expect(await hits()).toBe(1);
+
+  // Without that notice the original goes when the keep period ends, with nothing to repair.
+  f.s3.put("alone", raw("alone"), 80);
+  f.clock.advance(6 * minute);
+  await f.wait(async () => (await hits()) === 2);
+  await f.settled();
+  expect((await f.call("POST", "/api/instance/inbox/kept/reingest")).status).toBe(202);
+  await f.settled();
+  expect(copies("main")).toHaveLength(0);
+});
+
+test("a rule matches its sender however the address is spelled", () => {
+  const db = f.instanceDb();
+  try {
+    const store = senderBlockStore(db, f.clock);
+    const everyone = { projects: new Set<string>(), mailbox: "" };
+    const match = (address: string) =>
+      store.match([{ source: "from", address }], everyone)?.block.value ?? null;
+    const rules = [
+      ["address", "u@münchen.test", "u@xn--mnchen-3ya.test"],
+      ["address", "u@xn--bcher-kva.test", "U@bücher.test"],
+      ["address", "bob@quoted.test", '"bob"@quoted.test'],
+      ["address", '"a b"@space.test', '"A B"@space.test.'],
+      ["domain", "evil.test", '"a@b c"@evil.test'],
+      ["domain", "evil.test", "a@b@evil.test"],
+      ["domain", "evil.test", "x@evil.test."],
+    ] as const;
+    for (const [kind, value, sender] of rules) {
+      const input = blockInput({ kind, value });
+      store.create(input);
+      expect(match(sender), sender).toBe(input.value);
+      // The pass over stored mail agrees with intake.
+      const inbox = new InboxStore(db, tmpdir(), f.clock);
+      const { condition, params } = senderMatch("?", input.kind, input.value);
+      expect(
+        inbox.db.query<{ n: bigint }, Array<string>>(`SELECT ${condition} n`).get(sender, ...params)
+          ?.n,
+        sender,
+      ).toBe(1n);
+    }
+    expect(match("x@sub.evil.test")).toBeNull();
+    for (const value of ["a b@evil.test", "a@b@evil.test", "@evil.test", "x@", "<x@evil.test>"]) {
+      expect(() => blockInput({ kind: "address", value }), value).toThrow("Invalid value");
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("a deleted project takes its rules with it", async () => {
+  await create({
+    kind: "address",
+    value: "sender@example.net",
+    scope_kind: "project",
+    scope_id: "alpha",
+  });
+  const kept = await create({ kind: "domain", value: "spam.example" });
+  expect((await deleteProject(f.live, "alpha")).status).toBe(200);
+  expect((await blocks()).map(({ id }) => id)).toEqual([kept.id]);
 });
 
 test("a delivery retried for another copy counts one hit for the blocked one", async () => {

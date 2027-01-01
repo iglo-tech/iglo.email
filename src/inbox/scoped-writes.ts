@@ -133,17 +133,16 @@ export class ScopedInboxWrites {
           [input.starred, ids],
         );
         if (input.starred) {
-          // Starring trusts the visible senders of these conversations from then on (#400),
-          // as the legacy patch does; un-starring revokes nothing.
-          const { sql, params } = visibleMessages(db, this.scope);
+          // Starring trusts the senders of the starred messages from then on (#400), but nobody
+          // whose mail is in spam; un-starring revokes nothing.
           const senders = db
-            .query<{ mailbox_id: bigint; address: string; name: string }, Array<SQLQueryBindings>>(
-              `WITH visible AS NOT MATERIALIZED (${sql})
-SELECT DISTINCT m.mailbox_id,m.from_address address,m.from_name name FROM visible m
-WHERE m.direction='inbound' AND m.thread_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
-AND trim(m.from_address)<>''`,
+            .query<{ mailbox_id: bigint; address: string; name: string }, [string]>(
+              `SELECT DISTINCT m.mailbox_id,m.from_address address,m.from_name name FROM inbox_messages m
+JOIN inbox_message_state s ON s.message_id=m.id
+WHERE m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) AND m.direction='inbound'
+AND s.folder<>'spam' AND s.spam_trash=0 AND trim(m.from_address)<>''`,
             )
-            .all(...params, JSON.stringify([...threads].map(String)));
+            .all(ids);
           for (const sender of senders) {
             this.store.trust(sender.mailbox_id, now, [sender]);
           }
@@ -155,9 +154,18 @@ AND trim(m.from_address)<>''`,
         // non-spam folder, in this transaction. Messages already in spam or spam-trashed are
         // not a manual report and teach nothing. Moving one back out forgets exactly what it teaches.
         if (input.folder === "spam") {
-          recordSpamSamples(db, this.sampled(ids, false), now);
+          recordSpamSamples(
+            db,
+            this.sampled(ids, false),
+            now,
+            this.scope.kind === "project" ? this.scope.id : "",
+          );
         } else if (!discarded(input.folder)) {
-          forgetSpamSamples(db, this.sampled(ids, true));
+          forgetSpamSamples(
+            db,
+            this.sampled(ids, true),
+            this.scope.kind === "project" ? this.scope.id : null,
+          );
         }
         db.run(
           `UPDATE inbox_message_state SET folder=?,trashed_at=?,spam_trash=(?='trash' AND (folder='spam' OR spam_trash=1))
@@ -270,8 +278,7 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
   }
 
   /**
-   * The messages a sender pass (#398, #404) acts on in this scope, with the threads that hold a
-   * draft anywhere in them. A conversation only the sender wrote in (our replies aside) goes
+   * The messages a sender pass (#398, #404) acts on in this scope. A conversation only the sender wrote in (our replies aside) goes
    * whole; where somebody else wrote too, only the sender's own messages do. The one enumeration the retroactive
    * block and "Report spam from this sender" count and move from.
    */
@@ -312,18 +319,7 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
           ...match.params,
         );
       const mixed = new Set(found.filter((row) => row.other).map((row) => row.thread_id));
-      const rows = found.filter((row) => row.theirs || !mixed.has(row.thread_id));
-      const ids = [...new Set(rows.map((row) => row.thread_id))];
-      const drafts = new Set(
-        db
-          .query<{ thread_id: bigint }, [string]>(
-            `SELECT DISTINCT thread_id FROM inbox_messages WHERE status='draft'
-             AND thread_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))`,
-          )
-          .all(JSON.stringify(ids.map(String)))
-          .map((row) => row.thread_id),
-      );
-      return { rows, drafts };
+      return found.filter((row) => row.theirs || !mixed.has(row.thread_id));
     };
     return db.inTransaction ? run() : db.transaction(run)();
   }
@@ -331,7 +327,7 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
   /** How many conversations "Report spam from this sender" (#404) would move, before it runs. */
   countSpamFromSender(kind: SenderBlockKind, value: string, mailbox: string | undefined): number {
     this.check();
-    const { rows } = this.senderThreads(kind, value, mailbox);
+    const rows = this.senderThreads(kind, value, mailbox);
     return new Set(rows.map((row) => row.thread_uuid)).size;
   }
 
@@ -383,12 +379,11 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
     })();
   }
 
-  /** The lookups a stored-message judgement reads in this scope (#405): tier scope-checked (#400). */
+  /** The lookups a stored-message judgement reads (#405). Its rows are already visible in this scope. */
   private retroLookups(brands: ReadonlyArray<FilterBrand> | undefined) {
-    const reads = new ScopedInboxReads(this.store.db, this.scope);
     const threading = new Threading(this.store.db);
     return {
-      tier: (mailbox: string, address: string) => reads.senderTier(mailbox, address),
+      tier: (mailbox: string, address: string) => this.store.senderTier(mailbox, address),
       replyInThread: (mailbox: bigint, ids: ReadonlyArray<string>) =>
         threading.replyInThread(mailbox, ids),
       brands,
@@ -503,34 +498,14 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
   ): Promise<SenderBlockRetroactiveResult> {
     this.check();
     const { db } = this.store;
-    const { rows, drafts } = this.senderThreads(kind, value, mailbox);
-    let skipped = 0;
-    const threads = new Map<
-      string,
-      { thread_id: bigint; messages: Array<string>; sending: boolean }
-    >();
-    for (const row of rows) {
-      const thread = threads.get(row.thread_uuid) ?? {
-        thread_id: row.thread_id,
-        messages: [],
-        sending: false,
-      };
+    const threads = new Map<string, { thread_id: bigint; messages: Array<string> }>();
+    for (const row of this.senderThreads(kind, value, mailbox)) {
+      const thread = threads.get(row.thread_uuid) ?? { thread_id: row.thread_id, messages: [] };
       thread.messages.push(row.uuid);
-      thread.sending ||= row.status === "sending";
       threads.set(row.thread_uuid, thread);
     }
-    const candidates = [...threads].flatMap(([uuid, thread]) => {
-      if (
-        target === "delete" &&
-        (drafts.has(thread.thread_id) ||
-          thread.sending ||
-          thread.messages.some((message) => this.store.isSending(message)))
-      ) {
-        skipped++;
-        return [];
-      }
-      return [{ uuid, messages: thread.messages }];
-    });
+    const candidates = [...threads].map(([uuid, thread]) => ({ uuid, ...thread }));
+    let skipped = 0;
     const folder = target === "delete" ? "trash" : target;
     const move = (batch: Array<{ uuid: string; messages: Array<string> }>) => {
       const guard = () => ({ revision: new ScopedInboxReads(db, this.scope).revision() });
@@ -567,7 +542,12 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
     let moved = 0;
     let deleted = 0;
     for (let at = 0; at < candidates.length; at += 200) {
-      const batch = candidates.slice(at, at + 200);
+      const found = candidates.slice(at, at + 200);
+      // Files are deleted between batches, and a draft can be started meanwhile: what a batch may
+      // delete is decided here, with no wait before its transactions.
+      const kept = target === "delete" ? this.unfinished(found) : new Set();
+      const batch = found.filter((one) => !kept.has(one.thread_id));
+      skipped += kept.size;
       const result = move(batch);
       if (target !== "delete") {
         moved += result.changed;
@@ -576,33 +556,33 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
       if (!result.parked.length) {
         continue;
       }
-      const guard = () => ({ revision: new ScopedInboxReads(db, this.scope).revision() });
-      try {
-        deleted += (
-          await this.deleteThreads(
-            result.parked.map((one) => one.uuid),
-            guard(),
-            {},
-            result.parked.flatMap((one) => one.messages),
-          )
-        ).changed;
-      } catch (error) {
-        if (!threadRefused(error)) {
-          throw error;
-        }
-        for (const one of result.parked) {
-          try {
-            deleted += (await this.deleteThreads([one.uuid], guard(), {}, one.messages)).changed;
-          } catch (error_) {
-            if (!threadRefused(error_)) {
-              throw error_;
-            }
-            skipped++;
-          }
-        }
-      }
+      deleted += (
+        await this.deleteThreads(
+          result.parked.map((one) => one.uuid),
+          { revision: new ScopedInboxReads(db, this.scope).revision() },
+          {},
+          result.parked.flatMap((one) => one.messages),
+        )
+      ).changed;
     }
     return { moved, deleted, skipped };
+  }
+
+  /** The conversations among these with a draft anywhere in them, or a message of these being sent. */
+  private unfinished(threads: ReadonlyArray<{ thread_id: bigint; messages: Array<string> }>) {
+    return new Set(
+      this.store.db
+        .query<{ thread_id: bigint; uuid: string; status: string }, [string]>(
+          `SELECT thread_id,uuid,status FROM inbox_messages WHERE direction='outbound'
+           AND thread_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))`,
+        )
+        .all(JSON.stringify(threads.map((one) => String(one.thread_id))))
+        .filter(
+          (row) =>
+            row.status === "draft" || row.status === "sending" || this.store.isSending(row.uuid),
+        )
+        .map((row) => row.thread_id),
+    );
   }
 
   private busy(row: Target) {

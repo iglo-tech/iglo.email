@@ -61,7 +61,6 @@ const send = (
 const at = () => clock.now().toISOString();
 const hit = (
   rule: "volume-address" | "volume-domain",
-  count: number,
   limit: number,
   mode: "shadow" | "enforce" = "enforce",
 ): FilterHit => ({
@@ -70,8 +69,8 @@ const hit = (
   action: "spam",
   reason:
     rule === "volume-address"
-      ? `sender address sent ${count} messages in 24 hours in this mailbox (limit ${limit})`
-      : `sender domain sent ${count} messages in 24 hours in this mailbox (limit ${limit})`,
+      ? `sender address sent more than ${limit} messages in 24 hours in this mailbox`
+      : `sender domain sent more than ${limit} messages in 24 hours in this mailbox`,
   at: at(),
 });
 
@@ -110,13 +109,13 @@ test("the first five counted messages from one address pass; the sixth and seven
   expect(sixth.push).toBeNull();
   expect(store.thread(sixth.thread)?.folder).toBe("spam");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
   // The domain window (limit 20) has not fired: the address counter is independent.
   const seventh = await send("first-6@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(seventh.thread)?.folder).toBe("spam");
   expect(store.message(seventh.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 7, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -129,7 +128,7 @@ test("in shadow the sixth counted message only records a hit: folder and push ar
   expect(sixth.push).not.toBeNull();
   expect(store.thread(sixth.thread)?.folder).toBe("inbox");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5, "shadow")],
+    filter_hits: [hit("volume-address", 5, "shadow")],
   });
 });
 
@@ -162,7 +161,7 @@ test("a fresh instance defaults to limits 5 and 20 in shadow, read at delivery t
     expect(shadowed.push).not.toBeNull();
     expect(store.thread(shadowed.thread)?.folder).toBe("inbox");
     expect(store.message(shadowed.message)).toMatchObject({
-      filter_hits: [hit("volume-address", 6, 5, "shadow")],
+      filter_hits: [hit("volume-address", 5, "shadow")],
     });
 
     // Enforcing takes effect at the next delivery, with no restart and no lost count.
@@ -174,7 +173,7 @@ test("a fresh instance defaults to limits 5 and 20 in shadow, read at delivery t
     expect(enforced.push).toBeNull();
     expect(store.thread(enforced.thread)?.folder).toBe("spam");
     expect(store.message(enforced.message)).toMatchObject({
-      filter_hits: [hit("volume-address", 7, 5)],
+      filter_hits: [hit("volume-address", 5)],
     });
   } finally {
     settings.close();
@@ -198,7 +197,7 @@ test("the domain window counts every address at the domain: twenty pass, the twe
   expect(overflow.push).toBeNull();
   expect(store.thread(overflow.thread)?.folder).toBe("spam");
   expect(store.message(overflow.message)).toMatchObject({
-    filter_hits: [hit("volume-domain", 21, 20)],
+    filter_hits: [hit("volume-domain", 20)],
   });
 });
 
@@ -210,7 +209,7 @@ test("the window resets once its 24 hours have run out, from the next counted me
   const inside = await send("reset-inside@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(inside.thread)?.folder).toBe("spam");
   expect(store.message(inside.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 
   // Exactly 24 hours after the window's first counted message it has expired.
@@ -227,7 +226,7 @@ test("the window resets once its 24 hours have run out, from the next counted me
   const sixth = await send("reset-sixth@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(sixth.thread)?.folder).toBe("spam");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -250,7 +249,7 @@ test("a trusted sender's volume never counts and never fires, in this mailbox", 
   const sixth = await send("untrusted-5@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(sixth.thread)?.folder).toBe("spam");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -281,7 +280,7 @@ test("trusted mail spends neither window: the domain budget stays untouched too"
   );
   expect(store.thread(overflow.thread)?.folder).toBe("spam");
   expect(store.message(overflow.message)).toMatchObject({
-    filter_hits: [hit("volume-domain", 11, 10)],
+    filter_hits: [hit("volume-domain", 10)],
   });
 });
 
@@ -297,7 +296,7 @@ test("the domain window is one window across Unicode and punycode spellings of t
   expect(fourth.push).toBeNull();
   expect(store.thread(fourth.thread)?.folder).toBe("spam");
   expect(store.message(fourth.message)).toMatchObject({
-    filter_hits: [hit("volume-domain", 4, 3)],
+    filter_hits: [hit("volume-domain", 3)],
   });
 });
 
@@ -372,7 +371,7 @@ test("replies by references spend no budget; the subject fallback counts like ne
   const sixth = await send("window-sixth@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(sixth.thread)?.folder).toBe("spam");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -393,7 +392,7 @@ test("mail the SES verdicts already file spam spends no budget and records no hi
   const sixth = await send("clean-5@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(sixth.thread)?.folder).toBe("spam");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -417,7 +416,7 @@ test("the same message delivered again, or one that could not be stored, counts 
   expect(store.message(fifth.message)).toMatchObject({ filter_hits: [] });
   const sixth = await send("sixth@sender.example", ana, "Hello");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -450,7 +449,7 @@ test("a zero limit disables its rule; off counts nothing and re-enabling starts 
   const sixth = await send("switched-on-5@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(sixth.thread)?.folder).toBe("spam");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -478,7 +477,7 @@ test("volume is per mailbox: filling one mailbox's window leaves another's untou
   const theirsSixth = await send("theirs-5@sender.example", `Ana <${ana}>`, "Hello", {}, "", other);
   expect(store.thread(theirsSixth.thread)?.folder).toBe("spam");
   expect(store.message(theirsSixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -498,7 +497,7 @@ test("imports are never judged and never counted", async () => {
   const sixth = await send("live-5@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(sixth.thread)?.folder).toBe("spam");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -543,7 +542,7 @@ test("migration 0048 reruns cleanly on a rewound database and keeps the counters
   const sixth = await send("rerun-5@sender.example", `Ana <${ana}>`, "Hello");
   expect(store.thread(sixth.thread)?.folder).toBe("spam");
   expect(store.message(sixth.message)).toMatchObject({
-    filter_hits: [hit("volume-address", 6, 5)],
+    filter_hits: [hit("volume-address", 5)],
   });
 });
 
@@ -570,7 +569,7 @@ test("the shared instance schema counts the same way and serves the hit", async 
     expect(sixth.push).toBeNull();
     const owner = new ScopedInboxReads(sharedDb, { kind: "owner" });
     const seen = must(owner.message(sixth.message), "scoped message");
-    expect(seen.filter_hits).toEqual([hit("volume-address", 6, 5)]);
+    expect(seen.filter_hits).toEqual([hit("volume-address", 5)]);
   } finally {
     shared.stop();
     sharedDb.close();

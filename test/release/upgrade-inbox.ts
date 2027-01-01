@@ -370,7 +370,17 @@ async function fillRules(inbox: Inbox, slug: string, box: Mailbox) {
     { mailbox: box.uuid, address: `friend@${slug}.example.net`, trusted: true },
     200,
   );
-  await from(`seller@${slug}.example.net`, "Reported");
+  await inbox.receive(
+    `${slug}-reported`,
+    [desk(slug)],
+    mail({
+      id: `${slug}-reported@example.net`,
+      from: `Seller <seller@${slug}.example.net>`,
+      to: desk(slug),
+      subject: "Reported",
+      text: text("Reported"),
+    }),
+  );
   const reported = await arrives(slug, "Reported");
   await call("PATCH", at(slug, "/threads"), { uuids: [reported.uuid], folder: "spam" });
   await client.update((current) => ({

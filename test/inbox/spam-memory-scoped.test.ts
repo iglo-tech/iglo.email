@@ -292,6 +292,43 @@ test("a replay filed by another project's report files in spam; only the owner c
   expect(owner.message(after.message)?.filter_hits).toEqual([]);
 });
 
+const patch = (
+  scope: ConstructorParameters<typeof ScopedInboxWrites>[1],
+  reads: ScopedInboxReads,
+  thread: string,
+  folder: "spam" | "inbox",
+) =>
+  new ScopedInboxWrites(
+    store,
+    scope,
+    () => {},
+    () => true,
+  ).patch(
+    { uuids: [thread], folder },
+    { revision: reads.revision(), version: reads.version() },
+    { view: folder === "spam" ? "inbox" : "spam" },
+  );
+
+test("Not spam in one project leaves another project's report; the owner's takes it back", async () => {
+  const [first, second] = domainSnapshot(db).projects;
+  const inAlpha = { kind: "project", id: must(first, "alpha").id } as const;
+  const inBeta = { kind: "project", id: must(second, "beta").id } as const;
+  const text = "The very same newsletter.";
+  const seed = await receive("news@wave.example", longSubject, text, { imported: true });
+  patch(inAlpha, alpha, seed.thread, "spam");
+  const copy = await receive("news@wave.example", longSubject, text, { recipient: betaAddress });
+  expect(beta.threads({ view: "spam" }).threads.map(({ uuid }) => uuid)).toContain(copy.thread);
+
+  patch(inBeta, beta, copy.thread, "inbox");
+  expect(owner.spamSamples()).toHaveLength(1);
+  // Both stand by it now, and one taking it back is not enough.
+  patch(inBeta, beta, copy.thread, "spam");
+  patch(inAlpha, alpha, seed.thread, "inbox");
+  expect(owner.spamSamples()).toHaveLength(1);
+  patch({ kind: "owner" }, owner, copy.thread, "inbox");
+  expect(owner.spamSamples()).toEqual([]);
+});
+
 test("instance migration 0017 reruns cleanly on a rewound database and keeps the samples", async () => {
   const seed = await receive("spammer@wave.example", "Some long template subject", "Body.", {
     imported: true,

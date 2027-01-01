@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "@/db/connection";
 import { runMigrations, instanceMigrations, productionMigrations } from "@/db/migrations";
+import { dangerousAttachmentReason } from "@/inbox/dangerous-attachments";
 import { createDelivery } from "@/inbox/deliver";
 import type { DeliveryMeta } from "@/inbox/deliver";
 import { filterModesOf } from "@/inbox/filter";
@@ -393,6 +394,25 @@ test("the HTML scan stops at the first mebibyte: a link past it passes", async (
   expect(store.thread(delivery.thread)?.folder).toBe("inbox");
   expect(store.message(delivery.message)?.filter_hits).toEqual([]);
   await downloads(delivery.message);
+});
+
+test("an HTML attachment that is nearly all spaces is scanned in one pass", () => {
+  for (const filler of [" ", "\n", "href ", "href=", "href = '"]) {
+    const html = `<a href=${filler.repeat(Math.floor((1024 * 1024) / filler.length))}x`;
+    expect(
+      dangerousAttachmentReason([
+        { filename: "a.html", content_type: "text/html", bytes: Buffer.from(html) },
+      ]),
+    ).toBeNull();
+  }
+  for (const link of ["href=https://x.test", "SRC = ' http://x.test", 'href\n=\n"https://x.test']) {
+    expect(
+      dangerousAttachmentReason([
+        { filename: "a.html", content_type: "text/html", bytes: Buffer.from(`<a ${link}`) },
+      ]),
+      link,
+    ).not.toBeNull();
+  }
 });
 
 test("an archive is never opened: a zip carrying an executable inside passes", async () => {

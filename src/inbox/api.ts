@@ -272,9 +272,14 @@ export function reportSpamFromSender(fields: Fields): ReportSpamFromSender {
   }
   return input;
 }
+/** A sender address as contacts keep it, refused when a sender rule would refuse it too. */
+function trustAddress(value: unknown): string {
+  senderValue("address", value);
+  return normalize(String(value));
+}
 /**
- * POST /contacts/trust (#400) as sent: the mailbox uuid the mark belongs to, the sender address
- * normalized as a block rule's value is (`senderValue`), whether the manual always-allow mark
+ * POST /contacts/trust (#400) as sent: the mailbox uuid the mark belongs to, the sender address,
+ * whether the manual always-allow mark
  * is set, and the sender's display name when the caller knows one.
  */
 export function senderTrustInput(fields: Fields): SenderTrustInput {
@@ -285,7 +290,7 @@ export function senderTrustInput(fields: Fields): SenderTrustInput {
   const name = optional(fields, "name", () => text(fields, "name", 512));
   const input: Writable<SenderTrustInput> = {
     mailbox,
-    address: senderValue("address", fields.get("address")),
+    address: trustAddress(fields.get("address")),
     trusted: flag(fields, "trusted"),
   };
   if (name !== undefined) {
@@ -332,7 +337,7 @@ export function senderTrustQuery(query: URLSearchParams) {
   if (!mailbox || !UUID.test(mailbox)) {
     throw invalid("mailbox");
   }
-  return { mailbox, address: senderValue("address", query.get("address")) };
+  return { mailbox, address: trustAddress(query.get("address")) };
 }
 
 export function limitOf(query: URLSearchParams) {

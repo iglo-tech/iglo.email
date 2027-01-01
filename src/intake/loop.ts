@@ -81,6 +81,11 @@ function routingKeys(address: string) {
   );
 }
 
+/** Every copy this message could have had was dropped by a sender block, and nobody else waits. */
+function blockedWhole(route: ReturnType<typeof routing>) {
+  return !!route.hash && !route.copies.length && !route.envelope.length && !route.remaining.length;
+}
+
 function wantedCopy(row: Row, route: ReturnType<typeof routing>) {
   const signed = row.source === "sns" ? new Set(route.envelope) : null;
   return (copy: (typeof route.copies)[number]) =>
@@ -383,6 +388,9 @@ export function intakeLoops(
     };
     check();
     const route = routing(row);
+    if (repair && blockedWhole(route)) {
+      return true;
+    }
     const digest = Bun.SHA256.hash(raw, "hex");
     if (
       (repair && (!route.hash || !route.copies.length)) ||
@@ -436,7 +444,7 @@ export function intakeLoops(
     const copied = new Set(route.copies.map((copy) => copy.mailbox));
     const undelivered = [...groups].filter(([mailbox]) => !repair || !copied.has(mailbox));
     const muted = new Set<string>();
-    if (undelivered.length && store.blocks.active()) {
+    if ((undelivered.length || (!repair && remaining.length)) && store.blocks.active()) {
       const from = (await readHeaders(raw).catch(() => null))?.from.address ?? "";
       check();
       const candidates = [
@@ -444,7 +452,14 @@ export function intakeLoops(
         { source: "from" as const, address: from },
       ];
       const dropped = new Set<string>();
-      let everywhere = false;
+      // Asked for no project and no mailbox, only a block for the whole instance answers.
+      const general = repair
+        ? null
+        : store.blocks.match(candidates, { projects: new Set(), mailbox: "" });
+      const everywhere = general?.block.action === "block";
+      if (general && everywhere && !groups.size) {
+        store.blocks.recordHit(general, row.ses_id, "");
+      }
       for (const [mailbox, group] of undelivered) {
         const targetProjects = new Set<string>();
         if (instance) {
@@ -471,7 +486,6 @@ export function intakeLoops(
           muted.add(mailbox);
           continue;
         }
-        everywhere ||= hit.block.scope_kind === "instance";
         groups.delete(mailbox);
         // The blocked addresses stay in `planned`: a surviving copy's beforeCommit still
         // verifies the whole signed envelope is unchanged.
@@ -483,7 +497,7 @@ export function intakeLoops(
       }
       // A narrower block says nothing about the recipients it does not cover: one without a mailbox,
       // or whose ownership needs review, still waits in Undelivered mail.
-      if (everywhere && !repair) {
+      if (everywhere) {
         for (const address of remaining.filter(
           (a) => ![...groups.values()].some((g) => g.addresses.has(a)),
         )) {
@@ -497,10 +511,13 @@ export function intakeLoops(
       route.envelope = fullEnvelope.filter((address) => !dropped.has(address));
       if (!groups.size && !route.copies.length && !remaining.length) {
         check();
-        if (!store.blocked(row)) {
-          return false;
+        if (row.source === "sweep" && !everywhere) {
+          // The sweep knows only the visible recipients. The original stays for the keep period, so
+          // a late signed notice can still name one this block doesn't cover.
+          route.hash = digest;
+          return store.record(row, route, null, false, keepDays() > 0, verdicts);
         }
-        return true;
+        return store.blocked(row) > 0;
       }
     }
     if (repair && (remaining.length || route.scanPending)) {
@@ -775,6 +792,9 @@ export function intakeLoops(
       return false;
     }
     const route = routing(row);
+    if (blockedWhole(route)) {
+      return false;
+    }
     if (!route.hash || !route.copies.length) {
       throw new Error("Incomplete delivery record");
     }

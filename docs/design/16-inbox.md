@@ -213,7 +213,7 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 - **Spam:** `spamVerdict` `FAIL`, or `dmarcVerdict` `FAIL` where the domain's published policy is `quarantine` or `reject`, puts the thread in `spam`: no push, not counted as unread, purged after 30 days. A spam message never joins an existing thread.
 - **Virus** `FAIL`: spam as above, and its attachments cannot be downloaded (`403`); the raw source neither. An enforced dangerous-attachment hit (#407, below) refuses downloads the same way, under its own flag.
 - **Everything else** goes to the inbox. When SPF, DKIM and DMARC all fail to confirm the sender, the message shows "We couldn't verify that this came from <domain>".
-- "Report spam" moves the thread and, alone among the ways mail reaches spam, it teaches: the moved inbound messages leave spam samples the `spam-memory` rule matches later mail against (#403, below). "Not spam" takes that back: it forgets the samples with exactly the fingerprints of the messages it restores.
+- "Report spam" moves the thread and, alone among the ways mail reaches spam, it teaches: the moved inbound messages leave spam samples the `spam-memory` rule matches later mail against (#403, below). "Not spam" takes that back: it withdraws the report behind the samples with exactly the fingerprints of the messages it restores.
 
 #### Rule engine and shadow mode (#401)
 
@@ -236,7 +236,8 @@ the first word over the engine — a verdict-spam message stays spam whatever th
 any shadow hit kept as metadata. A sender mute (#402, decided in intake before delivery) is the
 one exception above both: it files archive without push ahead of a verdict-spam or an enforced
 filter action, except when the virus verdict is FAIL, which still files spam. Every hit is
-recorded in registry order, shadow and enforce alike, so the
+recorded in registry order, shadow and enforce alike (a rule that throws is logged, skipped and holds
+up nothing), so the
 stored format (`rule`, `mode`, `action`, `reason`, `at`) is the stable input shadow reports
 read back. The retro-sweep of existing conversations (#405, below) does not read these hits:
 it re-evaluates stored messages with the same rules, whose context it rebuilds from the
@@ -633,8 +634,10 @@ decision like "Report spam" and **Always allow this sender**, while `inbox:manag
 for deleting mail, imports and mailbox administration. Deleting a sample stops later matches
 against it and never un-files copies already delivered. Moving reported messages from spam back
 to the inbox or the archive ("Not spam") forgets the samples with exactly their fingerprints, in
-the same transaction: a report taken back must not keep catching the sender's next message. A
-move from spam to trash keeps them.
+the same transaction: a report taken back must not keep catching the sender's next message.
+`inbox_spam_sample_reports` names who stands by a sample, the owner or a project. A project takes
+back only its own report and the sample goes with the last one, so no project can lift another's
+teaching; the owner's "Not spam" takes back all of them. A move from spam to trash keeps them.
 
 In shared mode the memory is one instance-wide table and **delivery matching against it is
 instance-wide by deliberate design** — a template reported in any project files spam in every
@@ -728,7 +731,10 @@ copy is delivered with the delivery marked muted, so its mailbox store files it 
 inbox-folder thread: threading skips inbox threads in both the reference matches and the `Re:`
 subject fallback (they are not merged in either), so muting from an existing conversation leaves
 that conversation in the inbox with its folder and unread count untouched, while muted replies
-thread among themselves in a separate archive thread. Matching tries the signed
+thread among themselves in a separate archive thread. A sender is one value to the rules, the
+volume windows and the spam samples however the address is spelled (`senderIdentity` in
+`src/inbox/mime.ts`): the domain is ASCII without a trailing dot and follows the last `@`, and
+quotes the local part does not need are dropped. Matching tries the signed
 notice's envelope MAIL FROM (`envelope_from`, #397) first, then the normalized header `From`; a
 sweep row has an empty envelope and matches on `From` only, so the same header under a different
 envelope is matched only when one of the two actually equals the rule value. Evaluation is per
@@ -737,7 +743,9 @@ projects or scopes are delivered normally; when every copy is blocked the intake
 through the existing finished path, which deletes the S3 original at once whatever
 `inbox.s3_keep_days` says. The row is finished that way only when every recipient was covered: a
 recipient no mailbox takes still goes to Unrouted, unless the block holds for the whole instance
-and so for that recipient as well. Already delivered copies are never rechecked by intake (a
+and so for that recipient as well (also when no recipient has a mailbox). A swept message names only
+its visible recipients, so a narrower block keeps its original for `inbox.s3_keep_days` like
+delivered mail, and a late signed notice can still deliver to one the sweep could not see. Already delivered copies are never rechecked by intake (a
 block's retroactive pass over existing conversations, #398 below, is the one exception, and only
 when the create asks for it). A repair from S3 restores such a copy as it was, and checks the
 blocks only for a mailbox that never had one, so repairing cannot bring back what a block dropped.
@@ -760,7 +768,8 @@ exact on the real 13 → 14 upgrade; on the artificial rerun after upgrade tests
 escalation: mail that would only have been muted is dropped) and a mute coexisting with a block
 for one sender and scope is dropped by the wider unique key. No production upgrade runs 0014
 twice. Re-posting an
-expired rule reactivates it with the new expiry (or none). Rules belong to the instance in
+expired rule reactivates it with the new expiry (or none). Deleting a project deletes its rules, as
+its slug can be given to another one. Rules belong to the instance in
 either Inbox mode, so the offline cutover keeps them and does not take them for a sign that the
 instance was already migrated. The
 owner manages rules at `GET|POST /api/instance/inbox/sender-blocks` (the list pages by 100 with a

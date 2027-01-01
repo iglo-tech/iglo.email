@@ -12,6 +12,7 @@ import {
   embeddedParts,
   plain,
   normalize,
+  senderIdentity,
   untag,
   messageId,
   snippet,
@@ -244,6 +245,13 @@ export class InboxStore {
     this.files = new InboxFiles(dir);
     this.threading = new Threading(db);
     db.function("inbox_ascii_address", { deterministic: true, directOnly: true }, asciiAddress);
+    for (const part of ["address", "domain"] as const) {
+      db.function(
+        `inbox_sender_${part}`,
+        { deterministic: true, directOnly: true },
+        (value: string) => senderIdentity(value)[part],
+      );
+    }
   }
   private one<T>(sql: string, ...args: Array<SQLQueryBindings>) {
     return this.db.query<T, Array<SQLQueryBindings>>(sql).get(...args);
@@ -1334,7 +1342,7 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
             if (input.folder === "spam") {
               recordSpamSamples(this.db, sampled, now);
             } else {
-              forgetSpamSamples(this.db, sampled);
+              forgetSpamSamples(this.db, sampled, null);
             }
           }
           if ((row.folder === "spam" || row.spam_trash) && !discarded(input.folder)) {
@@ -1349,7 +1357,7 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
         }
         if (input.starred !== undefined) {
           this.db.run("UPDATE inbox_threads SET is_starred=? WHERE id=?", [input.starred, row.id]);
-          if (input.starred) {
+          if (input.starred && row.folder !== "spam" && !row.spam_trash) {
             // Starring a conversation trusts its senders from then on (#400); removing the
             // star trusts nobody new and revokes nothing already earned.
             for (const sender of this.all<Address>(
@@ -1432,7 +1440,12 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
    * given. `mixed` marks one where somebody else wrote too: a legacy conversation has one folder,
    * so it cannot move without taking their mail along.
    */
-  private senderConversations(kind: SenderBlockKind, value: string, mailbox: string | undefined) {
+  private senderConversations(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+    only?: ReadonlyArray<string>,
+  ) {
     const match = senderMatch("m.from_address", kind, value);
     const inbound = "m.thread_id=t.id AND m.direction='inbound' AND m.status!='draft'";
     return this.all<{ id: bigint; uuid: string; has_draft: bigint; mixed: bigint }>(
@@ -1442,11 +1455,13 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
        WHERE t.merged_into IS NULL AND t.folder IN ('inbox','archive')
        AND (? IS NULL OR t.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?))
        AND EXISTS(SELECT 1 FROM inbox_messages m WHERE ${inbound} AND ${match.condition})
+       ${only ? "AND t.uuid IN (SELECT value FROM json_each(?))" : ""}
        ORDER BY t.id`,
       ...match.params,
       mailbox ?? null,
       mailbox ?? "",
       ...match.params,
+      ...(only ? [JSON.stringify(only)] : []),
     );
   }
 
@@ -1487,15 +1502,8 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
     mailbox: string | undefined,
     target: SenderBlockRetroactive,
   ): Promise<SenderBlockRetroactiveResult> {
-    const rows = this.senderConversations(kind, value, mailbox);
+    const uuids = this.senderConversations(kind, value, mailbox).map((row) => row.uuid);
     let skipped = 0;
-    const uuids = rows.flatMap((row) => {
-      if (row.mixed || (target === "delete" && (row.has_draft || this.busy("thread_id", row.id)))) {
-        skipped++;
-        return [];
-      }
-      return [row.uuid];
-    });
     const folder = target === "delete" ? "trash" : target;
     const move = (batch: Array<string>) => {
       try {
@@ -1523,31 +1531,22 @@ WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
     let moved = 0;
     let deleted = 0;
     for (let at = 0; at < uuids.length; at += 200) {
-      const batch = uuids.slice(at, at + 200);
+      // Files are deleted between batches, and mail or a draft can arrive meanwhile. What a batch may
+      // take is decided here, with no wait before its transactions.
+      const found = uuids.slice(at, at + 200);
+      const batch = this.senderConversations(kind, value, mailbox, found)
+        .filter(
+          (row) =>
+            !row.mixed &&
+            (target !== "delete" || (!row.has_draft && !this.busy("thread_id", row.id))),
+        )
+        .map((row) => row.uuid);
+      skipped += found.length - batch.length;
       const result = move(batch);
-      if (target !== "delete") {
+      if (target === "delete") {
+        deleted += result.parked.length ? (await this.deleteThreads(result.parked)).changed : 0;
+      } else {
         moved += result.changed;
-        continue;
-      }
-      if (!result.parked.length) {
-        continue;
-      }
-      try {
-        deleted += (await this.deleteThreads(result.parked)).changed;
-      } catch (error) {
-        if (!threadRefused(error)) {
-          throw error;
-        }
-        for (const uuid of result.parked) {
-          try {
-            deleted += (await this.deleteThreads([uuid])).changed;
-          } catch (error_) {
-            if (!threadRefused(error_)) {
-              throw error_;
-            }
-            skipped++;
-          }
-        }
       }
     }
     return { moved, deleted, skipped };

@@ -66,6 +66,7 @@ async function createProjectInbox(
   await store.prepare();
   const purge = createInboxPurge(store, app.logger);
   const deliver = createDelivery(store, undefined, options.parser, {
+    attention: (message) => app.logger.error(message),
     modes: () => filterModesOf(options.settings.read()["inbox.filter.rules"]),
     brands: () => filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
     volume: () => ({
@@ -260,6 +261,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
     }
   };
   const receiveMail = createDelivery(store, undefined, budgets.inboxParser, {
+    attention: (message) => app.logger.error(message),
     modes: () => filterModesOf(settings.read()["inbox.filter.rules"]),
     brands: () => filterBrandsOf(settings.read()["inbox.filter.brands"]),
     volume: () => ({

@@ -253,6 +253,12 @@ export const differences: Array<Difference> = [
     applies: ["GET /api/inbox/spam-samples", "DELETE /api/inbox/spam-samples/{id}"],
   },
   {
+    area: "Antispam hits (#401)",
+    summary:
+      "The instance owner alone reads what the antispam rules caught, at GET /api/instance/inbox/filter-hits, with the instance session. Project mounts answer 404, and the route is not in this document.",
+    applies: [],
+  },
+  {
     area: "Inbox address filter",
     summary:
       "With a mailbox, identity filters conversations by delivery address or sender. An @domain matches every address at that exact domain in the mailbox.",

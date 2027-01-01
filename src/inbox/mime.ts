@@ -4,7 +4,7 @@ import type { Address as MimeAddress } from "postal-mime";
 import { recipientTokens, visibleTokens } from "@/inbox/recipient-scan";
 import type { Address } from "@/inbox/types";
 import type { Reports } from "@/deliverability/dmarc";
-import { asciiAddress } from "@/validation/settings";
+import { asciiAddress, asciiDomain } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
 const MAX_BODY = 1024 * 1024;
@@ -63,6 +63,17 @@ export function routingAddress(value: string) {
     return asciiAddress((atom ? bare.toLowerCase() : local) + "@" + normalize(quoted[2]));
   }
   return asciiAddress(normalize(value));
+}
+/**
+ * Who a sender is to the sender rules, the volume windows and the spam samples: one value however
+ * the address is spelled. Quotes the local part doesn't need are dropped, the domain is in ASCII
+ * form without trailing dots, and it follows the last `@` even in a malformed address.
+ */
+export function senderIdentity(value: string) {
+  const address = routingAddress(value).toLowerCase();
+  const at = address.lastIndexOf("@");
+  const domain = at < 0 ? "" : asciiDomain(address.slice(at + 1).replace(/[. ]+$/, ""));
+  return { address: domain ? `${address.slice(0, at + 1)}${domain}` : address, domain };
 }
 export function cleanAddress({ name, address }: Address): Address {
   return { name: plain(name).slice(0, 512), address: normalize(address).slice(0, 512) };

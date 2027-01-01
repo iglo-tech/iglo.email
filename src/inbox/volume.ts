@@ -4,8 +4,7 @@
 // the count (this message included) with the instance thresholds. This module owns the table; a
 // counter row is the only state either volume rule reads.
 import type { Database } from "bun:sqlite";
-import { normalize } from "@/inbox/mime";
-import { asciiDomain } from "@/validation/settings";
+import { senderIdentity } from "@/inbox/mime";
 
 /** The fresh-instance limits: counted messages per sender address, and per sender domain. */
 export const defaultVolumeAddress = 5;
@@ -48,9 +47,7 @@ interface Window {
  * identities are matched: the same domain spelled as Unicode IDN or as punycode shares one window.
  */
 function windows(db: Database, mailbox: string, fromAddress: string, kinds: VolumeKinds) {
-  const address = normalize(fromAddress);
-  const at = address.lastIndexOf("@");
-  const domain = at > 0 ? asciiDomain(address.slice(at + 1)) : null;
+  const { address, domain } = senderIdentity(fromAddress);
   const box = db
     .query<{ id: bigint }, [string]>("SELECT id FROM inbox_mailboxes WHERE uuid=?")
     .get(mailbox);

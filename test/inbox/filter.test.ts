@@ -376,6 +376,26 @@ test("the first enforced hit decides, and every hit is kept in registry order", 
   expect(decision.hits.map((hit) => hit.rule)).toEqual(["test-prize", "test-bulk"]);
 });
 
+test("a rule that throws is reported and skipped; the mail is judged by the others and arrives", async () => {
+  const broken: FilterRule = {
+    id: "test-broken",
+    action: "spam",
+    match() {
+      throw new Error("no such thing");
+    },
+  };
+  const told: Array<string> = [];
+  const guarded = createDelivery(store, undefined, undefined, {
+    rules: [broken, prize],
+    modes: () => ({ "test-broken": "enforce" }),
+    attention: (message) => told.push(message),
+  });
+  const { message, push } = await guarded(raw("broken", "Prize inside"), { mailbox });
+  expect(push).not.toBeNull();
+  expect(store.message(message)?.filter_hits.map(({ rule }) => rule)).toEqual(["test-prize"]);
+  expect(told).toEqual([expect.stringContaining("test-broken")]);
+});
+
 test("the settings value names each rule once with a known mode", () => {
   expect(validateFilterRules(null)).toEqual({});
   expect(validateFilterRules(undefined)).toEqual({});

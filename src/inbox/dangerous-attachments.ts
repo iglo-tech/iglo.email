@@ -22,7 +22,8 @@ const htmlExtensions = new Set(["html", "htm", "svg"]);
 /** How much of an HTML or SVG attachment is scanned for links: the first mebibyte, in bytes. */
 export const HTML_SCAN_BYTES = 1024 * 1024;
 
-const externalLink = /\b(?:href|src)\s*=\s*(?:"|')?\s*https?:\/\//iu;
+// Each run of spaces has one way to match, or a mebibyte of them would hold the server.
+const externalLink = /\b(?:href|src)\s*=\s*(?:["']\s*)?https?:\/\//iu;
 
 /**
  * The final extension of a filename, lowercased, or null when it has none. Trailing dots and
