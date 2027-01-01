@@ -62,6 +62,7 @@ async function createProjectInbox(
     app.bootstrap.dataDir,
     app.clock,
     (address) => instance?.heldElsewhere(address, false) ?? false,
+    () => filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
   );
   await store.prepare();
   const purge = createInboxPurge(store, app.logger);
@@ -238,7 +239,8 @@ export async function createInstanceInbox(options: InstanceOptions) {
   }
   const store = new InboxStore(db, app.bootstrap.dataDir, clock);
   const owner = { kind: "owner" } as const;
-  const reads = new ScopedInboxReads(db, owner);
+  const brands = () => filterBrandsOf(settings.read()["inbox.filter.brands"]);
+  const reads = new ScopedInboxReads(db, owner, brands);
   const held = () =>
     !verified() ||
     sendingHeld(db) ||
@@ -263,7 +265,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
   const receiveMail = createDelivery(store, undefined, budgets.inboxParser, {
     attention: (message) => app.logger.error(message),
     modes: () => filterModesOf(settings.read()["inbox.filter.rules"]),
-    brands: () => filterBrandsOf(settings.read()["inbox.filter.brands"]),
+    brands,
     volume: () => ({
       address: volumeLimit(
         settings.read()["inbox.filter.volume_address_24h"],
@@ -317,7 +319,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
       }
     };
     revalidate();
-    const scoped = new ScopedInboxReads(db, scope);
+    const scoped = new ScopedInboxReads(db, scope, brands);
     return { scope, reads: scoped, revision: scoped.revision(), revalidate };
   };
   function authorizeOwner(request: Request) {

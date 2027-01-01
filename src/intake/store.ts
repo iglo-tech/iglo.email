@@ -1,3 +1,5 @@
+import { senderReport } from "@/inbox/sender";
+import type { FilterBrand } from "@/inbox/brands";
 import type { RoutedInbox } from "@/inbox/project";
 import type { Verdicts } from "@/inbox/deliver";
 import type { App } from "@/app";
@@ -694,7 +696,11 @@ export function intakeStore(
           .get(id) ?? null
       );
     },
-    list(before: number, review: Review): Array<UnroutedMessage> {
+    list(
+      before: number,
+      review: Review,
+      brands?: ReadonlyArray<FilterBrand>,
+    ): Array<UnroutedMessage> {
       return db
         .query<Row, [number, number]>(`SELECT * FROM inbox_intake WHERE state='unrouted' AND
         (?=0 OR (received_at,id)<(SELECT received_at,id FROM inbox_intake WHERE id=?))
@@ -703,9 +709,11 @@ export function intakeStore(
         .map((row) => {
           const route = routing(row);
           const { remaining, copies } = route;
+          const from = { name: row.from_name, address: row.from_address };
           const item = {
             id: Number(row.id),
-            from: { name: row.from_name, address: row.from_address },
+            from,
+            sender: senderReport({ from, reply_to: [] }, storedVerdicts(row), brands),
             subject: row.subject,
             recipients: remaining,
             received_at: row.received_at,

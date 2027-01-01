@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { download, found, inlineImages, limitOf, senderTrustQuery, threadQuery } from "@/inbox/api";
 import { localAddress } from "@/inbox/native-sender";
 import { readEvidence } from "@/inbox/evidence";
+import { messageLinks } from "@/inbox/renderer";
 import type { Renderer } from "@/inbox/renderer";
 import { visibleMessage } from "@/inbox/scope";
 import type { InboxScope } from "@/inbox/scope";
@@ -124,7 +125,7 @@ export function scopedReadRoutes({
 }: {
   db: Database;
   store: InboxStore;
-  renderer: Pick<Renderer, "document" | "quote">;
+  renderer: Pick<Renderer, "document" | "links" | "quote">;
   attachments: ByteGate;
 }) {
   function describe(message: NonNullable<ReturnType<ScopedInboxReads["message"]>>) {
@@ -244,6 +245,20 @@ export function scopedReadRoutes({
           }),
         });
       },
+      authorize,
+    ),
+    get(
+      "/messages/:uuid/links",
+      async (_call, uuid, check) =>
+        ok(
+          messageLinks(
+            await renderer.links(() => {
+              check();
+              const { html_body: html, text_body: text } = store.body(uuid);
+              return { html, text };
+            }),
+          ),
+        ),
       authorize,
     ),
     get(

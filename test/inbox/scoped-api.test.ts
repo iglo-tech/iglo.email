@@ -295,6 +295,7 @@ test("both project mounts project the same visible rows, aliases, counts and con
         path + "/raw",
         path + "/document",
         path + "/quote",
+        path + "/links",
         "/attachments/" + (await file(copy.message)),
       ]) {
         const denied = await get(base, url, { range: "bytes=0-1", "if-none-match": "*" });
@@ -320,6 +321,7 @@ test("original bytes, inline images and draft links stay within scope", async ()
   expect(await (await get(mounted, path + "/document")).text()).toContain(
     "data:image/png;base64,iVBORw0KGgo=",
   );
+  expect(await data(project, path + "/links")).toEqual({ hosts: [], disguised: [] });
   expect(await data(project, path + "/quote")).toMatchObject({
     html: expect.stringContaining("visible body"),
   });

@@ -18,6 +18,7 @@ import type {
   Mailbox,
   MailboxInput,
   Message,
+  MessageLinks,
   PushKey,
   PushSubscriptionInput,
   PushSubscriptionRecord,
@@ -545,6 +546,8 @@ export const api = {
   attachmentUrl: (slug: string, attachment: string) => endpoint(slug, `/attachments/${attachment}`),
   quote: (slug: string, message: string) =>
     get<Quote>(endpoint(slug, `/messages/${message}/quote`)),
+  links: (slug: string, message: string, signal?: AbortSignal) =>
+    get<MessageLinks>(endpoint(slug, `/messages/${message}/links`), signal),
   resend: (slug: string, message: string) =>
     request<Draft>("POST", endpoint(slug, `/messages/${message}/resend`)),
 

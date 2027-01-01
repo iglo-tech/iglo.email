@@ -109,8 +109,10 @@ test("mail without a mailbox leads to adding its address", async ({ page }) => {
 test("undelivered mail can be read before deciding about it", async ({ page }) => {
   await openInbox(page, "/_/settings/unrouted");
   const item = page.getByRole("listitem").filter({ hasText: "Oak samples" });
+  await expect(item).toContainText("Not verified");
   await item.getByRole("button", { name: "Read message" }).click();
   await expect(item).toContainText("We couldn't verify that this came from halefurniture.example");
+  await expect(item).toContainText("Its links lead to pay.elsewhere.example (2)");
   await expect(item).toContainText("Attachments: oak-samples.pdf");
   await item.getByRole("button", { name: "Show original" }).click();
   const original = page.getByRole("dialog", { name: "Original message" });

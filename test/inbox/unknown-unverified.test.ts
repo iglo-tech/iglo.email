@@ -86,7 +86,7 @@ test("a fresh instance runs the rule in shadow and moves nothing", async () => {
     expect(store.thread(shadowed.thread)?.folder).toBe("inbox");
     expect(store.unread(0).unread).toBe(1);
     expect(store.message(shadowed.message)).toMatchObject({
-      sender_check: "unverified",
+      sender: { level: "forged" },
       filter_hits: [
         {
           rule: "unknown-unverified",
@@ -209,7 +209,7 @@ test("any PASS verifies the sender, trusted tier or not", async () => {
   expect(delivery.push).not.toBeNull();
   expect(store.thread(delivery.thread)?.folder).toBe("inbox");
   expect(store.message(delivery.message)).toMatchObject({
-    sender_check: "verified",
+    sender: { level: "verified" },
     filter_hits: [],
   });
 });
@@ -221,7 +221,7 @@ test("unchecked on the live SES path is spam for an unknown sender in enforce", 
   expect(bare.push).toBeNull();
   expect(store.thread(bare.thread)?.folder).toBe("spam");
   expect(store.message(bare.message)).toMatchObject({
-    sender_check: "unchecked",
+    sender: { level: "unchecked" },
     filter_hits: [
       {
         rule: "unknown-unverified",
@@ -260,7 +260,7 @@ test("a delivery with no verdicts supplied is not unchecked-live", async () => {
   expect(delivery.push).not.toBeNull();
   expect(store.thread(delivery.thread)?.folder).toBe("inbox");
   expect(store.message(delivery.message)).toMatchObject({
-    sender_check: "unchecked",
+    sender: { level: "unchecked" },
     filter_hits: [],
   });
 });
@@ -355,7 +355,7 @@ test("SES verdict spam keeps the first word; the rule's hit is metadata only", a
   expect(spammed.push).toBeNull();
   expect(store.thread(spammed.thread)?.folder).toBe("spam");
   expect(store.message(spammed.message)).toMatchObject({
-    sender_check: "unverified",
+    sender: { level: "forged" },
     filter_hits: [{ rule: "unknown-unverified", mode: "enforce", action: "spam" }],
   });
 

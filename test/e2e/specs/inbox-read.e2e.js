@@ -968,10 +968,20 @@ test("only a uuid opens a draft from the address", async ({ page }) => {
 
 test("a sender that failed every check is called out", async ({ page }) => {
   await openInbox(page, "/acme/t/acme-unverified");
-  await expect(page.getByText("We couldn't verify that this came from")).toBeVisible();
+  await expect(
+    page.getByText("This is probably fake: it doesn't come from acme.example"),
+  ).toBeVisible();
+  const evidence = conversation(page).getByRole("article").first();
+  await expect(evidence).toContainText("Sending server (SPF): failed");
+  await expect(evidence).toContainText("Its links lead to storage-upgrade.example.net");
+  await expect(evidence).toContainText("None leads to acme.example");
   await page.goto("/_/inbox/acme/t/acme-redesign");
   await expect(conversation(page).getByRole("article").first()).toBeVisible();
-  await expect(page.getByText("We couldn't verify")).toHaveCount(0);
+  await expect(page.getByText("probably fake")).toHaveCount(0);
+  await expect(page.getByText("Confirmed: this comes from").first()).toBeVisible();
+  await expect(page.getByText("Sending server (SPF)")).toHaveCount(0);
+  await page.getByRole("button", { name: "How we know" }).first().click();
+  await expect(page.getByText("Sending server (SPF): passed")).toBeVisible();
 });
 
 test("the original message can be read and downloaded", async ({ page }) => {

@@ -2,10 +2,12 @@ import type { App } from "@/app";
 import { writeTransaction } from "@/db/transaction";
 import type { SnsClient } from "@/bounces/ses";
 import { download } from "@/inbox/api";
-import type { ParserSlot, Verdicts } from "@/inbox/deliver";
+import type { ParserSlot } from "@/inbox/deliver";
 import { embeddedParts } from "@/inbox/mime";
 import { parseInChild } from "@/inbox/parser";
 import { busy, createRenderer, RENDER_WAIT_MS } from "@/inbox/renderer";
+import { filterBrandsOf } from "@/inbox/brands";
+import { senderReport } from "@/inbox/sender";
 import { remote } from "@/inbox/store";
 import type { UnroutedPreview } from "@/inbox/types";
 import type { IntakeRouting } from "@/intake/loop";
@@ -36,18 +38,6 @@ const blockId = (value: string) => {
 
 /** Originals of undelivered mail read from S3 at once. */
 const ORIGINALS = 2;
-
-/**
- * As the sender check of a delivered message, except that a failed DMARC counts alone: SPF and DKIM
- * also pass for a domain of the sender's own, whatever address the mail shows.
- */
-function senderCheck(verdicts: Verdicts): UnroutedPreview["sender_check"] {
-  if (verdicts.dmarc === "FAIL") {
-    return "unverified";
-  }
-  const checks = [verdicts.spf, verdicts.dkim, verdicts.dmarc];
-  return checks.includes("PASS") ? "verified" : checks.some(Boolean) ? "unverified" : "unchecked";
-}
 
 const messageId = (value: string) => {
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -90,6 +80,7 @@ export function createIntake(
     }
     return settings.read();
   };
+  const brands = () => filterBrandsOf(settings.read()["inbox.filter.brands"]);
   const slot = new ListingSlot();
   const client = () => storage(slot, settings.read(), endpoint, app.clock, stop.signal);
   const loops = intakeLoops({
@@ -182,7 +173,9 @@ export function createIntake(
   router.route("GET", path, ({ request, url }) => {
     auth.authorize(request);
     const before = url.searchParams.get("before");
-    return ok(store.list(before === null ? 0 : messageId(before), loops.outstandingReview));
+    return ok(
+      store.list(before === null ? 0 : messageId(before), loops.outstandingReview, brands()),
+    );
   });
   router.route("POST", path + "/:id", async ({ request, params }) => {
     auth.authorize(request);
@@ -200,9 +193,13 @@ export function createIntake(
   router.route("GET", path + "/:id", async ({ request, params }) => {
     auth.authorize(request);
     const id = BigInt(messageId(params.id ?? ""));
-    const { mail, verdicts, embedded } = await withOriginal(() => previewMail(id));
+    const { mail, verdicts, embedded, links } = await withOriginal(async () => {
+      const read = await previewMail(id);
+      return { ...read, links: await renderer.links(() => read.mail) };
+    });
     const response = ok({
-      sender_check: senderCheck(verdicts),
+      sender: senderReport({ from: mail.from, reply_to: mail.replyTo }, verdicts, brands()),
+      links,
       has_virus: verdicts.virus === "FAIL",
       has_remote_images: remote(mail.html),
       attachments: mail.attachments

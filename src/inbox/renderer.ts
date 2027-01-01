@@ -9,9 +9,12 @@ import {
   fallbackBody,
   rowsForText,
   sanitizeFragment,
+  textDocument,
   textFragment,
 } from "@/inbox/render";
 import type { DocumentInput } from "@/inbox/render";
+import { linksOf } from "@/inbox/sender";
+import type { MessageLinks } from "@/inbox/types";
 import { textOfClean } from "@/inbox/mime";
 import { plainText } from "@/messaging/plain";
 import { createMessageBudget } from "@/templates/renderer";
@@ -35,6 +38,7 @@ const MAX_MEMORY_KIB = 256 * 1024;
 const MAX_OUTPUT = 32 * 1024 * 1024;
 
 type Job =
+  | { kind: "links"; html: string; text: string }
   | { kind: "document"; input: DocumentInput }
   | { kind: "fragment"; html: string; written: boolean }
   /** `received`: markup nobody has cleaned yet, as it came in a message. */
@@ -44,6 +48,11 @@ function output(job: Job) {
   switch (job.kind) {
     case "document": {
       return documentBody(job.input);
+    }
+    case "links": {
+      return JSON.stringify(
+        linksOf(job.html.trim() ? sanitizeFragment(job.html, false) : textDocument(job.text)),
+      );
     }
     case "fragment": {
       return sanitizeFragment(job.html, job.written);
@@ -138,6 +147,14 @@ export type TextGate = ReturnType<typeof createTextGate>;
 export const busy = () =>
   new HttpError(429, "Too many messages are being saved or opened. Try again.");
 
+/** The links for an answer, or why there are none. */
+export function messageLinks(links: MessageLinks | null): MessageLinks {
+  if (!links) {
+    throw new HttpError(503, "This message's links could not be checked. Try again.");
+  }
+  return links;
+}
+
 export function createRenderer(options: {
   clock: Clock;
   slots: ByteGate;
@@ -184,6 +201,12 @@ export function createRenderer(options: {
     async quote(load: () => { html: string; text: string }) {
       const clean = await words(() => ({ kind: "fragment", html: load().html, written: false }));
       return clean && clean !== "busy" ? clean : textFragment(load().text);
+    },
+    /** Where a message's links lead; null when that cannot be told in time. */
+    async links(load: () => { html: string; text: string }): Promise<MessageLinks | null> {
+      const found = await words(() => ({ kind: "links", ...load() }));
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- our own child's answer
+      return found && found !== "busy" ? (JSON.parse(found) as MessageLinks) : null;
     },
     /** Markup written here, which is refused rather than kept uncleaned. */
     async written(html: string) {

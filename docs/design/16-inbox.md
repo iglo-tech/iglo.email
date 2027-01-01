@@ -212,7 +212,20 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 
 - **Spam:** `spamVerdict` `FAIL`, or `dmarcVerdict` `FAIL` where the domain's published policy is `quarantine` or `reject`, puts the thread in `spam`: no push, not counted as unread, purged after 30 days. A spam message never joins an existing thread.
 - **Virus** `FAIL`: spam as above, and its attachments cannot be downloaded (`403`); the raw source neither. An enforced dangerous-attachment hit (#407, below) refuses downloads the same way, under its own flag.
-- **Everything else** goes to the inbox. When SPF, DKIM and DMARC all fail to confirm the sender, the message shows "We couldn't verify that this came from <domain>".
+- **Everything else** goes to the inbox. What the reader is told about the sender is described under [Who sent it](#who-sent-it).
+
+<a id="who-sent-it"></a>**Who sent it.** Every received message, and undelivered mail when it is read, says outright what is known about its sender (`src/inbox/sender.ts`). `sender.level` is the first that applies:
+
+| Level | When | Shown as |
+| --- | --- | --- |
+| `forged` | DMARC failed, and the domain asks to quarantine or reject such mail, or SPF failed too with no DKIM pass | red: "This is probably fake" |
+| `suspicious` | the name shows a watched brand (`inbox.filter.brands`) or an address of another site, also when every check passed | warning with the borrowed name |
+| `verified` | DMARC passed | green line with the domain |
+| `unchecked` | no check results, as for imports | neutral line |
+| `unconfirmed` | SPF or DKIM passed and the domain has no DMARC result | neutral line |
+| `unverified` | anything else | "We couldn't verify that this came from <domain>" |
+
+SPF or DKIM alone never confirms a sender: both also pass for a domain of the sender's own, whatever address the mail shows. This is apart from the rules of section 4.4, which decide where mail goes and keep their own, laxer `senderCheck`. "How we know" lists the three results, a `Reply-To` at another site, the hosts the links lead to, and links whose words name another site than they open. It is open under a warning. Links are read from the cleaned markup in the renderer's child process, for a delivered message only once that list is open (`GET /messages/:uuid/links`). Findings in links never change the level. Undelivered mail carries `sender` in its list too, from the stored checks; swept mail has none there until it is read.
 - "Report spam" moves the thread and, alone among the ways mail reaches spam, it teaches: the moved inbound messages leave spam samples the `spam-memory` rule matches later mail against (#403, below). "Not spam" takes that back: it withdraws the report behind the samples with exactly the fingerprints of the messages it restores.
 
 #### Rule engine and shadow mode (#401)
@@ -264,8 +277,8 @@ of shadow captures in Settings arrives with a later change.
 `unknown-unverified` (action `spam`) is the first registered rule. It fires only when all three
 hold for the copy being delivered:
 
-1. **The verdicts do not verify the sender**, read from the delivery's verdicts as the message's
-   `sender_check` is: any PASS among SPF, DKIM and DMARC verifies and passes; no PASS with at
+1. **The verdicts do not verify the sender**, read from the delivery's verdicts by
+   `senderCheck` in `src/inbox/filter.ts`: any PASS among SPF, DKIM and DMARC verifies and passes; no PASS with at
    least one of the three present is `unverified`; none present is `unchecked`, which counts only
    on the live SES path — a delivery intake handed over with its verdicts supplied. Imports carry
    no verdicts and are never judged (the delivery hook above), so an imported `unchecked` can
@@ -1067,6 +1080,7 @@ The instance hands the request to that project's handler; the handler only ever 
 | `DELETE /threads` | `{ uuids }`: forever, only from trash or spam |
 | `GET /messages/:uuid/document?images=1` | the HTML document for the frame (section 9) |
 | `GET /messages/:uuid/quote` | sanitized HTML for the composer |
+| `GET /messages/:uuid/links` | `{hosts: [{host, count}], disguised: [{shown, host}]}`: where the links lead |
 | `GET /messages/:uuid/raw`, `GET /attachments/:uuid` | downloads, streamed |
 | `POST /drafts`, `GET/PUT/DELETE /drafts/:uuid` | `{ uuid?, mailbox, from, to, cc, bcc, subject, html, reply_to_message?, forward_message?, revision }`; a stale `revision` is `409`. The client may pick the `uuid`: a repeated `POST` returns the draft already made. `DELETE` takes the body of `send`, `{ revision, attachments }`: `409`, and nothing deleted, when either differs |
 | `PUT/DELETE /drafts/:uuid/attachments/:uuid` | multipart field `file`, one file per request, under an id the client chooses. A forward copies the original's attachments |

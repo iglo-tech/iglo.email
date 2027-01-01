@@ -156,11 +156,8 @@ export interface Message {
   readonly message_at: string;
   /** Whether "Show images" would load anything. */
   readonly has_remote_images: boolean;
-  /**
-   * `unverified`: SPF, DKIM and DMARC all failed to confirm the sender. `unchecked`: no verdicts, as
-   * for imported mail. The app warns only about `unverified`.
-   */
-  readonly sender_check: "verified" | "unverified" | "unchecked";
+  /** Who sent it, as far as that can be told. */
+  readonly sender: SenderReport;
   /** SES found a virus: attachments and the raw source answer 403. */
   readonly has_virus: boolean;
   /**
@@ -180,6 +177,37 @@ export interface Message {
    * or lost the answer can tell whether it was their version. Null for a draft and received mail.
    */
   readonly sent_revision: number | null;
+}
+
+/**
+ * What the checks tell about the address a message shows as its sender.
+ * - `forged`: DMARC failed, and the domain asks to refuse such mail or the server may not send for it.
+ * - `suspicious`: the name shows a brand or an address that the real address does not belong to.
+ * - `unverified`: a check failed, or none gave a result that counts.
+ * - `unconfirmed`: nothing failed, but the domain has no DMARC, so the address is not proven.
+ * - `verified`: DMARC passed: the mail is from `domain`. That says nothing about its intentions.
+ * - `unchecked`: no checks came with it, as for imported mail.
+ */
+export interface SenderReport {
+  readonly level: "forged" | "suspicious" | "unverified" | "unconfirmed" | "verified" | "unchecked";
+  /** The domain of the address shown, in ASCII; empty without one. */
+  readonly domain: string;
+  readonly spf: SenderCheckResult;
+  readonly dkim: SenderCheckResult;
+  readonly dmarc: SenderCheckResult;
+  /** The brand or the address the name shows although the message is from elsewhere. */
+  readonly claims: string | null;
+  /** Where answers go, when that is another site. */
+  readonly reply_to: string | null;
+}
+export type SenderCheckResult = "pass" | "fail" | "none";
+
+/** GET /messages/:uuid/links: where the links of a message really lead. */
+export interface MessageLinks {
+  /** Every host, the most linked first. */
+  readonly hosts: ReadonlyArray<{ readonly host: string; readonly count: number }>;
+  /** Links whose words name one site while they lead to another. */
+  readonly disguised: ReadonlyArray<{ readonly shown: string; readonly host: string }>;
 }
 
 export interface RefusedRecipient {
@@ -551,6 +579,8 @@ export const ADDRESS_MOVED =
   "Address ownership may have changed since this message arrived. Check the recipients before retrying.";
 
 export interface UnroutedMessage {
+  /** From the checks alone: the original is not read for the list. `unchecked` for swept mail. */
+  readonly sender: SenderReport;
   readonly id: number;
   readonly from: Address;
   readonly subject: string;
@@ -695,8 +725,9 @@ export interface UnroutedAttachment {
 
 /** What reading an undelivered message warns about, and what it carries. Attachments are named, not served. */
 export interface UnroutedPreview {
-  /** `unverified`: DMARC failed, or nothing confirmed the sender. `unchecked`: no verdicts. */
-  readonly sender_check: "verified" | "unverified" | "unchecked";
+  readonly sender: SenderReport;
+  /** Null when the links could not be read in time. */
+  readonly links: MessageLinks | null;
   /** SES found a virus: the raw source answers 403, as for a delivered message. */
   readonly has_virus: boolean;
   /** Whether "Show images" would load anything. */

@@ -98,6 +98,7 @@ export const EXCLUDED_OPERATIONS = {
   getInboxThread: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   getInboxMessageDocument:
     "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
+  getInboxMessageLinks: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   getInboxMessageQuote: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   getInboxMessageRaw: "Private correspondence; the shared Inbox has its own MCP endpoint (D221).",
   resendInboxMessage:

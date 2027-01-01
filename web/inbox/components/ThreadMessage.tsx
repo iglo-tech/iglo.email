@@ -22,12 +22,13 @@ import { formatAddress } from "@/inbox/reply";
 import type { Address, Attachment, FilterHit, Message } from "@/inbox/types";
 import { AttachmentList } from "@/web/inbox/components/Attachments";
 import { EmailFrame } from "@/web/inbox/components/EmailFrame";
+import { MessageSender } from "@/web/inbox/components/SenderCard";
 import { Notice } from "@/web/inbox/components/Notice";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { PictureDialog, SourceDialog } from "@/web/inbox/components/MessageDialogs";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
 import { api } from "@/web/inbox/lib/api";
-import { displayName, domainOf, fullDate, messageDate } from "@/web/inbox/lib/format";
+import { displayName, fullDate, messageDate } from "@/web/inbox/lib/format";
 import type { ReplyMode } from "@/web/inbox/state/compose";
 
 interface ThreadMessageProps {
@@ -404,15 +405,7 @@ export function ThreadMessage({
           description="Its files can't be opened. Don't follow its links, and delete it."
         />
       )}
-      {message.sender_check === "unverified" && (
-        <Banner
-          className="mt-3"
-          variant="alert"
-          icon={<ShieldWarningIcon size={18} weight="fill" aria-hidden />}
-          title={`We couldn't verify that this came from ${domainOf(message.from.address)}`}
-          description="Someone may be pretending to be this sender. Be careful with links, files and requests for money."
-        />
-      )}
+      {!isMe && <MessageSender slug={slug} message={message} />}
       {message.filter_hits.length > 0 && <FilterNote hits={message.filter_hits} />}
       {message.has_remote_images && !hasImages && (
         <Notice>

@@ -103,9 +103,9 @@ export interface FilterDecision {
 export const passDecision: FilterDecision = { action: "pass", rule: null, reason: "", hits: [] };
 
 /**
- * The sender check the verdicts give, as the message shows it: any PASS verifies, else any
- * present check leaves the sender unverified, else unchecked. Shared by the rules here and the
- * message descriptions in the store and the scoped reads, which show the same `sender_check`.
+ * The sender check the rules here judge by: any PASS verifies, else any present check leaves the
+ * sender unverified, else unchecked. What the reader is told is stricter: `senderReport` in
+ * src/inbox/sender.ts.
  */
 export function senderCheck(verdicts: {
   readonly spf?: unknown;

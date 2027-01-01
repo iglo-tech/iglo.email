@@ -403,7 +403,7 @@ function linked(line: string) {
   }
   return parts.join("") + escapeHtml(line.slice(last));
 }
-function textDocument(text: string) {
+export function textDocument(text: string) {
   const lines = text.replaceAll(/\r\n?/g, "\n").trimEnd().split("\n");
   let quote = lines.length;
   while (quote > 0 && /^\s*(?:>|$)/.test(must(lines[quote - 1], "line"))) {
