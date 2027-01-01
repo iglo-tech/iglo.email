@@ -67,7 +67,9 @@ export function routingAddress(value: string) {
 /** Without the dots and spaces at its end, in linear time: a pattern backtracks on hostile runs. */
 export function withoutTrailingDots(value: string) {
   let end = value.length;
-  while (end > 0 && (value[end - 1] === "." || value[end - 1] === " ")) end--;
+  while (end > 0 && (value[end - 1] === "." || value[end - 1] === " ")) {
+    end--;
+  }
   return value.slice(0, end);
 }
 
