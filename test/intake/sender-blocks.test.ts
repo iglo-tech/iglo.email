@@ -114,6 +114,18 @@ function foldersOf(slug: string) {
   }
 }
 
+/** The original leaves S3 just before its row closes, so a test waits for the row. */
+function stateOf(id: string) {
+  const instance = f.instanceDb();
+  try {
+    return instance
+      .query<{ state: string }, [string]>("SELECT state FROM inbox_intake WHERE ses_id=?")
+      .get(id)?.state;
+  } finally {
+    instance.close();
+  }
+}
+
 function pushCount() {
   const instance = f.instanceDb();
   try {
@@ -319,16 +331,7 @@ test("a project block drops only that project's copy of a split delivery", async
   // Past the 30-day keep the kept original is cleaned up and the row closes.
   f.clock.advance(31 * day);
   await f.wait(() => !f.s3.has("split"));
-  const instance = f.instanceDb();
-  try {
-    expect(
-      instance
-        .query<{ state: string }, [string]>("SELECT state FROM inbox_intake WHERE ses_id=?")
-        .get("split")?.state,
-    ).toBe("done");
-  } finally {
-    instance.close();
-  }
+  await f.wait(() => stateOf("split") === "done");
 });
 
 test("a mailbox block drops only that mailbox's copy", async () => {
@@ -352,18 +355,7 @@ test("a mailbox block drops only that mailbox's copy", async () => {
   await f.wait(async () => (await hits()) === 1);
   await f.wait(() => !f.s3.has("split"));
   expect(copies("main")).toHaveLength(0);
-  const instance = f.instanceDb();
-  try {
-    expect(
-      instance
-        .query<{ state: string; attempts: bigint }, [string]>(
-          "SELECT state,attempts FROM inbox_intake WHERE ses_id=?",
-        )
-        .get("split"),
-    ).toMatchObject({ state: "done" });
-  } finally {
-    instance.close();
-  }
+  await f.wait(() => stateOf("split") === "done");
 });
 
 test("a project block leaves a recipient without a mailbox in Undelivered mail; an instance block does not", async () => {
@@ -1255,7 +1247,7 @@ test("shared inbox: instance, project and mailbox blocks drop per copy on SNS an
     await f.wait(() => f.blockHits() === 3);
     expect(await f.unread("beta")).toBe(1);
     expect(await f.unread("alpha")).toBe(0);
-    expect(f.intakeState("s2")).toBe("done");
+    await f.wait(() => f.intakeState("s2") === "done");
     expect((await f.live.call("DELETE", blocksPath + "/" + projectBlock.id)).status).toBe(204);
 
     // Mailbox scope: only beta's mailbox drops now.
@@ -1283,7 +1275,7 @@ test("shared inbox: instance, project and mailbox blocks drop per copy on SNS an
     await f.wait(() => f.blockHits() === 5);
     await f.wait(() => !f.s3.has("s4"));
     expect(await f.unread("alpha")).toBe(1);
-    expect(f.intakeState("s4")).toBe("done");
+    await f.wait(() => f.intakeState("s4") === "done");
     expect((await f.sharedBlocks()).at(-1)).toMatchObject({ kind: "domain", hits: 1 });
   } finally {
     await f.close();
