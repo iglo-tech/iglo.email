@@ -1,11 +1,17 @@
 // The local release gate (D204): every test a release needs, run on this host against exports of
-// one commit, in the order docs/briefs/B100.md gives. GitHub CI runs no tests. When every step has
-// passed for a commit's tree, the gate writes a record that .githooks/pre-push requires before it
-// lets a `v*` tag for that tree leave this checkout.
+// one commit (docs/briefs/B100.md). GitHub CI runs no tests. When every step has passed for a
+// commit's tree, the gate writes a record that .githooks/pre-push requires before it lets a `v*`
+// tag for that tree leave this checkout.
+//
+// Each test runs once, and the work runs side by side so that the whole gate takes about ten
+// minutes (D223): the test suite, the browser specs, the release build with its images and upgrade,
+// and the contracts, which are independent of each other and share a few workers. Work that runs at
+// the same time never shares an export. A failure stops only the steps that build on it, so one run
+// names everything that is wrong.
 //
 //   bun run release:gate                   run every step on HEAD
 //   bun run release:gate --dry-run         list the steps and their commands
-//   bun run release:gate --from <step>     resume a run from <step>
+//   bun run release:gate --resume          run the steps that have not passed in an earlier run
 //   bun run release:gate --only <a,b>      run only these steps (never writes a record)
 //
 // Options: --commit <rev> (default HEAD), --dir <gate directory> (default
@@ -27,7 +33,7 @@ import {
 } from "node:fs";
 import { chmod, mkdir, readFile, readlink, rm, stat } from "node:fs/promises";
 import { cpus, homedir, hostname, loadavg, release } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, join, normalize, resolve } from "node:path";
 import type { GateRecord } from "@/../scripts/release-record";
 import {
   git,
@@ -40,21 +46,34 @@ import {
   writeRecord,
 } from "@/../scripts/release-record";
 
+/**
+ * What runs side by side, each with its number of workers. A worker has an export of its own and
+ * takes the lane's next step when it is free, so a lane with one worker runs its steps in order.
+ */
+const lanes = { check: 1, e2e: 1, release: 1, contracts: 3 };
+type Lane = keyof typeof lanes;
+const laneNames = ["check", "e2e", "release", "contracts"] as const;
+
+/** Browser stacks of the e2e step, each with a server and a Chromium of its own. */
+const E2E_STACKS = 6;
+
 /** A gate step. `shell` runs in an export with bash; `task` is a TypeScript step. */
 export type GateStep = {
   name: string;
+  lane: Lane;
   /** What the step stands for: the former workflow step or the B100 step. */
   title: string;
   /** The package.json scripts the step runs, for the coverage test. */
   scripts: Array<string>;
 } & (
-  | { kind: "shell"; command: string; export: "a" | "b" | "c" }
-  | { kind: "pair"; commands: [string, string]; logs: [string, string] }
+  | { kind: "shell"; command: string }
   | { kind: "task"; describe: string; task: (context: StepContext) => Promise<void> }
 );
 
 type StepContext = {
   gate: string;
+  /** The export the step runs in. */
+  directory: string;
   version: string;
   commit: string;
   previous: string;
@@ -87,15 +106,13 @@ export function scriptsIn(command: string): Array<string> {
   return [...command.matchAll(/bun run ([\w:.-]+)/g)].map((match) => match[1] ?? "");
 }
 
-function shell(name: string, title: string, command: string, at: "a" | "b" | "c" = "c"): GateStep {
-  return { name, title, kind: "shell", command, export: at, scripts: scriptsIn(command) };
+function shell(lane: Lane, name: string, title: string, command: string): GateStep {
+  return { name, lane, title, kind: "shell", command, scripts: scriptsIn(command) };
 }
 
-const checkLabel = (index: number) => `check-${String(index).padStart(2, "0")}`;
-
-/** The check chain of `bun run check`, with junit on its test step (B100 step 2). */
-function checkRun(gate: string, number: number): string {
-  const junit = join(gate, "junit", `check-${String(number).padStart(2, "0")}.xml`);
+/** The check chain of `bun run check`, with junit on its test step. */
+function checkRun(gate: string): string {
+  const junit = join(gate, "junit", "check.xml");
   return [
     run("format:check"),
     run("lint"),
@@ -105,7 +122,7 @@ function checkRun(gate: string, number: number): string {
   ].join(" && ");
 }
 
-/** The former ci.yml `check` job, after its `bun run check` (step 2's runs stand for it). */
+/** The former ci.yml `check` job, after its `bun run check` (the check step stands for it). */
 const checkJob = [
   "ui:verify",
   "templates:compiled",
@@ -173,7 +190,8 @@ export function gateSteps(plan: Plan): Array<GateStep> {
   const steps: Array<GateStep> = [
     {
       name: "host",
-      title: "B100 step 1: the host",
+      lane: "release",
+      title: "the host",
       kind: "task",
       describe: "uname, nproc, df, bun and docker versions, the commit",
       scripts: [],
@@ -182,22 +200,13 @@ export function gateSteps(plan: Plan): Array<GateStep> {
         await sh(`echo commit ${commit}`);
       },
     },
+    shell("check", "check", "bun run check, with junit", checkRun(gate)),
   ];
-  for (let pair = 0; pair < 5; pair += 1) {
-    const [first, second] = [pair * 2 + 1, pair * 2 + 2];
-    steps.push({
-      name: `${checkLabel(first)}-${String(second).padStart(2, "0")}`,
-      title: `B100 step 2: bun run check runs ${first} and ${second} of 10, with junit, side by side`,
-      kind: "pair",
-      commands: [checkRun(gate, first), checkRun(gate, second)],
-      logs: [checkLabel(first), checkLabel(second)],
-      scripts: scriptsIn(checkRun(gate, first)),
-    });
-  }
   steps.push(
     {
       name: "arm64",
-      title: "B100 step 3: the arm64 build under QEMU (D148)",
+      lane: "release",
+      title: "the arm64 build under QEMU (D148)",
       kind: "task",
       describe:
         "compile with the Linux arm64 AOT compiler; in oven/bun (linux/arm64) under QEMU: uname -m, --version, /health",
@@ -205,6 +214,7 @@ export function gateSteps(plan: Plan): Array<GateStep> {
       task: arm64,
     },
     shell(
+      "contracts",
       "ci-bwrap",
       "ci.yml check: probe bubblewrap",
       "bwrap --unshare-user --ro-bind / / --proc /proc --dev /dev /usr/bin/true",
@@ -213,6 +223,7 @@ export function gateSteps(plan: Plan): Array<GateStep> {
   checkJob.forEach((script, index) => {
     steps.push(
       shell(
+        "contracts",
         `ci-${String(index + 1).padStart(2, "0")}-${script.replaceAll(":", "-")}`,
         "ci.yml check",
         run(script),
@@ -227,43 +238,53 @@ export function gateSteps(plan: Plan): Array<GateStep> {
         ? "reference-url"
         : script.replaceAll(":", "-");
     steps.push(
-      shell(`ref-${String(index + 1).padStart(2, "0")}-${tail}`, "ci.yml reference-linux", command),
+      shell(
+        "contracts",
+        `ref-${String(index + 1).padStart(2, "0")}-${tail}`,
+        "ci.yml reference-linux",
+        command,
+      ),
     );
   });
   steps.push(
-    shell("contract-projects", "B100 step 6: in no workflow", run("contract:projects")),
-    shell("scheduler-crash", "B100 step 6: in no workflow", run("scheduler:crash")),
+    shell("contracts", "scheduler-crash", "in no workflow", run("scheduler:crash")),
     shell(
+      "release",
       "release-tag",
       "release.yml: refuse a version with build metadata",
       `case "v${version}" in *+*) echo "v${version} has build metadata" >&2; exit 1;; esac`,
     ),
-    shell("release-build", "release.yml build", run("build")),
-    shell("release-verify", "release.yml build (former step)", run("release:verify")),
+    shell("release", "release-build", "release.yml build", run("build")),
+    shell("release", "release-verify", "release.yml build (former step)", run("release:verify")),
     shell(
+      "release",
       "release-production",
       "release.yml build (former step)",
       "bun test/contract/cli.ts owned production",
     ),
-    shell("release-package", "release.yml build", run("release:package")),
+    shell("release", "release-package", "release.yml build", run("release:package")),
     shell(
+      "release",
       "release-version",
       "release.yml build (former step)",
       `test "$(./dist/iglo.email --version)" = "${version}"`,
     ),
     shell(
+      "release",
       "release-sums",
       "release.yml build: the packaged files",
       "cd dist/release && sha256sum --check --strict SHA256SUMS && ./iglo.email-linux-x64 --version",
     ),
     shell(
+      "e2e",
       "playwright-install",
       "release.yml e2e (former job): Chromium for the locked @playwright/test",
       `grep -o '"@playwright/test@[^"]*"' bun.lock | head -1 && node_modules/.bin/playwright install chromium`,
     ),
-    shell("e2e", "release.yml e2e (former job), D96", `E2E_WORKERS=2 ${run("e2e")}`),
+    shell("e2e", "e2e", "every browser spec, D96", `E2E_WORKERS=${E2E_STACKS} ${run("e2e")}`),
     {
       name: "image-smoke",
+      lane: "release",
       title: "Docker image smoke, amd64 and arm64",
       kind: "task",
       describe:
@@ -273,7 +294,8 @@ export function gateSteps(plan: Plan): Array<GateStep> {
     },
     {
       name: "upgrade",
-      title: "B100 step 10: upgrade from the previous release",
+      lane: "release",
+      title: "upgrade from the previous release",
       kind: "task",
       describe: `download ${plan.previous || "<previous>"} (checksum, --version); three filled projects and their backup; the new executable takes both over (test/release/upgrade-check.ts)`,
       scripts: [],
@@ -293,7 +315,7 @@ const containerPrefix = "iglo-gate-";
 /** The GitHub repository of the releases. The exports have no .git, so gh is told it. */
 const repository = "iglo-tech/iglo.email";
 
-async function arm64({ gate, version, log, sh }: StepContext): Promise<void> {
+async function arm64({ gate, directory: checkout, version, log, sh }: StepContext): Promise<void> {
   const directory = join(gate, "arm64");
   await rm(directory, { recursive: true, force: true });
   await mkdir(join(directory, "data"), { recursive: true });
@@ -301,9 +323,7 @@ async function arm64({ gate, version, log, sh }: StepContext): Promise<void> {
   await sh(run("assets:build"));
   await sh(`bun scripts/aot.ts arm64 && cp dist/iglo.email-arm64 ${executable}`);
   expect("file", await sh(`file ${executable}`), "ARM aarch64");
-  const packageJson: unknown = JSON.parse(
-    await readFile(join(gate, "exp-c", "package.json"), "utf-8"),
-  );
+  const packageJson: unknown = JSON.parse(await readFile(join(checkout, "package.json"), "utf-8"));
   const image = `oven/bun:${text(packageJson, "packageManager").replace(/^bun@/, "")}`;
   await sh(`docker pull --quiet --platform linux/arm64 ${image}`);
   expect(
@@ -368,16 +388,9 @@ async function arm64({ gate, version, log, sh }: StepContext): Promise<void> {
 
 async function imageSmoke(context: StepContext): Promise<void> {
   const { gate, sh } = context;
-  const cwd = join(gate, "exp-c");
-  await sh("cd dist/release && sha256sum --check --strict SHA256SUMS", cwd);
-  await sh(
-    "install -D -m 0755 dist/release/iglo.email-linux-x64 dist/docker/amd64/iglo.email",
-    cwd,
-  );
-  await sh(
-    `install -D -m 0755 ${join(gate, "arm64", "iglo.email")} dist/docker/arm64/iglo.email`,
-    cwd,
-  );
+  await sh("cd dist/release && sha256sum --check --strict SHA256SUMS");
+  await sh("install -D -m 0755 dist/release/iglo.email-linux-x64 dist/docker/amd64/iglo.email");
+  await sh(`install -D -m 0755 ${join(gate, "arm64", "iglo.email")} dist/docker/arm64/iglo.email`);
   await smokePlatform(context, "amd64");
   await smokePlatform(context, "arm64");
 }
@@ -443,7 +456,7 @@ async function smokePlatform(
   expect("images left", (await sh(`docker images -q ${tag}`)).trim(), "", true);
 }
 
-async function upgrade({ gate, previous, log, sh }: StepContext): Promise<void> {
+async function upgrade({ gate, directory, previous, log, sh }: StepContext): Promise<void> {
   if (!previous) {
     throw new Error("No previous release tag: pass --previous <tag>");
   }
@@ -461,12 +474,8 @@ async function upgrade({ gate, previous, log, sh }: StepContext): Promise<void> 
     previous.replace(/^v/, ""),
     true,
   );
-  const current = join(gate, "exp-c", "dist", "release", "iglo.email-linux-x64");
-  // In the export, which has the packages the check needs; this checkout may have none.
-  await sh(
-    `bun test/release/upgrade-check.ts ${old} ${current} ${join(gate, "tmp", "upgrade")}`,
-    join(gate, "exp-c"),
-  );
+  const current = join(directory, "dist", "release", "iglo.email-linux-x64");
+  await sh(`bun test/release/upgrade-check.ts ${old} ${current} ${join(gate, "tmp", "upgrade")}`);
 }
 
 /** The port in a `listening on port N` line (D144) on `stream`, within `ms`. */
@@ -702,18 +711,21 @@ async function assertExportMatches(directory: string, tree: string): Promise<voi
   }
 }
 
-const exportsOf = (gate: string) => ["a", "b", "c"].map((name) => join(gate, `exp-${name}`));
+/** The exports of a lane, one for each of its workers. */
+const laneExports = (gate: string, lane: Lane) =>
+  Array.from({ length: lanes[lane] }, (_, index) =>
+    join(gate, `exp-${lane}${lanes[lane] > 1 ? `-${index + 1}` : ""}`),
+  );
 
-async function prepareExports(gate: string, commit: string, log: (line: string) => void) {
-  for (const directory of exportsOf(gate)) {
-    await rm(directory, { recursive: true, force: true });
-    await mkdir(directory, { recursive: true });
-    const archive = Bun.spawn(["git", "archive", commit], { stdout: "pipe" });
-    const extract = Bun.spawn(["tar", "-x", "-C", directory], { stdin: archive.stdout });
-    if ((await archive.exited) !== 0 || (await extract.exited) !== 0) {
-      throw new Error(`Export of ${commit} into ${directory} failed`);
-    }
-    log(`exported ${commit} to ${directory}`);
+export const exportsOf = (gate: string) => laneNames.flatMap((lane) => laneExports(gate, lane));
+
+async function prepareExport(directory: string, commit: string) {
+  await rm(directory, { recursive: true, force: true });
+  await mkdir(directory, { recursive: true });
+  const archive = Bun.spawn(["git", "archive", commit], { stdout: "pipe" });
+  const extract = Bun.spawn(["tar", "-x", "-C", directory], { stdin: archive.stdout });
+  if ((await archive.exited) !== 0 || (await extract.exited) !== 0) {
+    throw new Error(`Export of ${commit} into ${directory} failed`);
   }
 }
 
@@ -757,7 +769,7 @@ async function runLogged(
 
 type Options = {
   dryRun: boolean;
-  from?: string;
+  resume: boolean;
   only?: Array<string>;
   commit: string;
   dir?: string;
@@ -765,7 +777,7 @@ type Options = {
 };
 
 function parse(args: Array<string>): Options {
-  const options: Options = { dryRun: false, commit: "HEAD" };
+  const options: Options = { dryRun: false, resume: false, commit: "HEAD" };
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
     const value = () => {
@@ -778,8 +790,8 @@ function parse(args: Array<string>): Options {
     };
     if (flag === "--dry-run") {
       options.dryRun = true;
-    } else if (flag === "--from") {
-      options.from = value();
+    } else if (flag === "--resume") {
+      options.resume = true;
     } else if (flag === "--only") {
       options.only = value().split(",").filter(Boolean);
     } else if (flag === "--commit") {
@@ -792,8 +804,8 @@ function parse(args: Array<string>): Options {
       throw new Error(`Unknown option ${flag}`);
     }
   }
-  if (options.from && options.only) {
-    throw new Error("--from and --only cannot be combined");
+  if (options.resume && options.only) {
+    throw new Error("--resume and --only cannot be combined");
   }
   return options;
 }
@@ -865,7 +877,12 @@ export type GateRunner = {
     env: Record<string, string>,
     commit: string,
   ) => Promise<{ code: number; output: string }>;
-  step: (step: GateStep, plan: Plan, gate: string, env: Record<string, string>) => Promise<boolean>;
+  step: (
+    step: GateStep,
+    plan: Plan,
+    directory: string,
+    env: Record<string, string>,
+  ) => Promise<boolean>;
 };
 
 const realRunner: GateRunner = { command: runLogged, step: runStep };
@@ -899,9 +916,9 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
   const saved = existsSync(progressPath)
     ? parseProgress(readFileSync(progressPath, "utf-8"))
     : undefined;
-  const resuming = Boolean(options.from || options.only);
-  if (options.from && (!saved || saved.tree !== tree)) {
-    throw new Error(`--from needs an earlier run of tree ${tree} in ${gate}`);
+  const resuming = options.resume || options.only !== undefined;
+  if (options.resume && saved?.tree !== tree) {
+    throw new Error(`--resume needs an earlier run of tree ${tree} in ${gate}`);
   }
   const keep = resuming && saved?.tree === tree ? saved : undefined;
   const plan: Plan = {
@@ -911,9 +928,9 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
     previous: keep?.previous ?? options.previous ?? previousTag(commit, version),
   };
   const steps = gateSteps(plan);
-  const names = steps.map((step) => step.name);
-  for (const name of [options.from, ...(options.only ?? [])]) {
-    if (name !== undefined && !names.includes(name)) {
+  const names = new Set(steps.map((step) => step.name));
+  for (const name of options.only ?? []) {
+    if (!names.has(name)) {
       throw new Error(`Unknown step ${name}; bun run release:gate --dry-run lists them`);
     }
   }
@@ -925,13 +942,8 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
       `Setup per export: bun install --frozen-lockfile; ${setupScripts.map((script) => run(script)).join("; ")}`,
     );
     for (const step of steps) {
-      const what =
-        step.kind === "shell"
-          ? `[exp-${step.export}] ${step.command}`
-          : step.kind === "pair"
-            ? `[exp-a] ${step.commands[0]}\n${" ".repeat(22)}[exp-b] ${step.commands[1]}`
-            : step.describe;
-      console.log(`${step.name.padEnd(20)}  ${what}`);
+      const what = step.kind === "shell" ? step.command : step.describe;
+      console.log(`${step.name.padEnd(36)}  [${step.lane}] ${what}`);
     }
     return 0;
   }
@@ -954,12 +966,8 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
     }
   }
   env.TMPDIR = join(gate, "tmp");
-  // D185: the gate's tests keep TMPDIR on disk; `bun run test` would otherwise move it to /dev/shm (D205).
-  env.IGLO_TEST_TMPDIR = "system";
   // The browser specs run in a network namespace of their own here, whoever starts the gate.
   env.E2E_HOST_NETWORK = "0";
-  const setupLog = join(gate, "logs", "00-setup.log");
-  const note = (line: string) => appendFileSync(setupLog, `${line}\n`);
   const save = () => writeFileSync(progressPath, `${JSON.stringify(progress, null, 2)}\n`);
 
   const exportsReady = exportsOf(gate).every((directory) =>
@@ -967,82 +975,89 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
   );
   if (!keep || !exportsReady) {
     progress.steps = {};
-    await prepareExports(gate, commit, note);
-    for (const directory of exportsOf(gate)) {
-      for (const command of [
-        "bun install --frozen-lockfile",
-        ...setupScripts.map((script) => run(script)),
-      ]) {
-        const { code } = await runner.command(command, directory, setupLog, env, commit);
-        if (code !== 0) {
-          console.error(`Setup failed in ${directory}: ${command} (see ${setupLog})`);
-          return 1;
+    const failures = await Promise.all(
+      exportsOf(gate).map(async (directory) => {
+        const log = join(gate, "logs", `00-setup-${basename(directory)}.log`);
+        await prepareExport(directory, commit);
+        for (const command of [
+          "bun install --frozen-lockfile",
+          ...setupScripts.map((script) => run(script)),
+        ]) {
+          const { code } = await runner.command(command, directory, log, env, commit);
+          if (code !== 0) {
+            return [`Setup failed in ${directory}: ${command} (see ${log})`];
+          }
         }
-      }
+        return [];
+      }),
+    );
+    if (failures.flat().length > 0) {
+      console.error(failures.flat().join("\n"));
+      return 1;
     }
   }
   save();
 
-  const selected = options.only
-    ? steps.filter((step) => options.only?.includes(step.name))
-    : steps.slice(options.from ? names.indexOf(options.from) : 0);
-  if (options.from) {
-    const missing = steps
-      .slice(0, names.indexOf(options.from))
-      .filter((step) => progress.steps[step.name]?.result !== "pass")
-      .map((step) => step.name);
-    if (missing.length > 0) {
-      throw new Error(
-        `--from ${options.from}: earlier steps have not passed: ${missing.join(", ")}`,
-      );
-    }
-  }
+  const only = new Set(options.only);
+  const selected = steps.filter((step) =>
+    options.only ? only.has(step.name) : progress.steps[step.name]?.result !== "pass",
+  );
 
-  console.log(`Release gate for v${version}: commit ${commit}, tree ${tree}, directory ${gate}`);
-  for (const step of selected) {
-    for (const directory of exportsOf(gate)) {
-      await assertExportMatches(directory, tree);
-    }
+  const attempt = async (step: GateStep, directory: string): Promise<boolean> => {
     const started = performance.now();
-    const logName =
-      step.kind === "pair"
-        ? step.logs.map((log) => `logs/${log}.log`).join(" ")
-        : `logs/${step.name}.log`;
-    process.stdout.write(`${step.name} … `);
+    const logName = `logs/${step.name}.log`;
     let passed = false;
     try {
-      passed = await runner.step(step, plan, gate, env);
+      await assertExportMatches(directory, tree);
+      passed = await runner.step(step, plan, directory, env);
     } catch (error) {
       appendFileSync(
-        join(gate, "logs", `${step.name}.log`),
+        join(gate, logName),
         `error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\nexit 1\n`,
       );
     }
     const seconds = Math.round((performance.now() - started) / 1000);
     progress.steps[step.name] = { result: passed ? "pass" : "fail", seconds, log: logName };
     save();
-    console.log(`${passed ? "pass" : "FAIL"} (${seconds} s, ${logName})`);
-    if (!passed) {
-      console.log(`\n${table(steps, progress)}\n`);
-      console.error(
-        `Step ${step.name} failed; after classifying it, resume with --from ${step.name}`,
-      );
-      return 1;
-    }
-  }
+    console.log(`${step.name} … ${passed ? "pass" : "FAIL"} (${seconds} s, ${logName})`);
+    return passed;
+  };
+
+  const loadLog = join(gate, "logs", "load.log");
+  const sampler = setInterval(() => {
+    appendFileSync(loadLog, `${new Date().toISOString()} ${loadavg().join(" ")}\n`);
+  }, 5000);
+  console.log(`Release gate for v${version}: commit ${commit}, tree ${tree}, directory ${gate}`);
+  await Promise.all(
+    laneNames.flatMap((lane) => {
+      const queue = selected.filter((step) => step.lane === lane);
+      // With one worker each step builds on the one before it, so a failure ends the lane.
+      const ordered = lanes[lane] === 1;
+      return laneExports(gate, lane).map(async (directory) => {
+        for (let step = queue.shift(); step; step = queue.shift()) {
+          if (!(await attempt(step, directory)) && ordered) {
+            return;
+          }
+        }
+      });
+    }),
+  );
+  clearInterval(sampler);
   console.log(`\n${table(steps, progress)}\n`);
   if (options.only) {
     console.log("--only runs write no record.");
-    return 0;
+    return selected.every((step) => progress.steps[step.name]?.result === "pass") ? 0 : 1;
+  }
+  const failed = steps.filter((step) => progress.steps[step.name]?.result !== "pass");
+  if (failed.length > 0) {
+    console.error(
+      `Not every step passed: ${failed.map((step) => step.name).join(", ")}. After classifying each failure, --resume runs these again`,
+    );
+    return 1;
   }
   // The record is for the tree every step ran on, so check the exports once more.
   for (const directory of exportsOf(gate)) {
     await assertExportMatches(directory, tree);
-  }
-  const failed = steps.filter((step) => progress.steps[step.name]?.result !== "pass");
-  if (failed.length > 0) {
-    console.error(`Not every step passed: ${failed.map((step) => step.name).join(", ")}`);
-    return 1;
   }
   // The gate's own files may have changed while it ran; the record is only for the commit's steps.
   assertGateIsCommits(commit);
@@ -1076,48 +1091,22 @@ async function main(args: Array<string>, runner: GateRunner): Promise<number> {
 async function runStep(
   step: GateStep,
   plan: Plan,
-  gate: string,
+  directory: string,
   env: Record<string, string>,
 ): Promise<boolean> {
-  const logPath = (name: string) => join(gate, "logs", `${name}.log`);
+  const log = join(plan.gate, "logs", `${step.name}.log`);
   if (step.kind === "shell") {
-    const directory = join(gate, `exp-${step.export}`);
-    return (
-      (await runLogged(step.command, directory, logPath(step.name), env, plan.commit)).code === 0
-    );
+    return (await runLogged(step.command, directory, log, env, plan.commit)).code === 0;
   }
-  if (step.kind === "pair") {
-    // The load sampler records the host's load every 5 s while the pair runs (B100 step 2).
-    const load = logPath(`${step.name}-load`);
-    const sampler = setInterval(() => {
-      appendFileSync(load, `${new Date().toISOString()} ${readFileSync("/proc/loadavg", "utf-8")}`);
-    }, 5000);
-    try {
-      const results = await Promise.all(
-        step.commands.map((command, index) =>
-          runLogged(
-            command,
-            join(gate, index === 0 ? "exp-a" : "exp-b"),
-            logPath(step.logs[index] ?? step.name),
-            env,
-            plan.commit,
-          ),
-        ),
-      );
-      return results.every((result) => result.code === 0);
-    } finally {
-      clearInterval(sampler);
-    }
-  }
-  const log = logPath(step.name);
-  appendFileSync(log, header(step.describe, join(gate, "exp-c"), plan.commit));
+  appendFileSync(log, header(step.describe, directory, plan.commit));
   const context: StepContext = {
-    gate,
+    gate: plan.gate,
+    directory,
     version: plan.version,
     commit: plan.commit,
     previous: plan.previous,
     log: (line) => appendFileSync(log, `${line}\n`),
-    sh: async (command, cwd = join(gate, "exp-c")) => {
+    sh: async (command, cwd = directory) => {
       const { code, output } = await runLogged(command, cwd, log, env, plan.commit);
       if (code !== 0) {
         throw new Error(`${command} exited ${code}`);

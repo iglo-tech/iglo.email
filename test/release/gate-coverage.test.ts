@@ -20,10 +20,12 @@ const browserPass =
 
 /** Scripts the gate does not run, each with the reason. */
 const excluded: Record<string, string> = {
-  check: "the gate runs its chain step by step, with junit on its test step (check-NN)",
+  check: "the gate runs its chain step by step, with junit on its test step",
   format: "writes files; the gate runs format:check",
   "hooks:install": "configures this checkout's git hooks",
   postinstall: "runs assets:build after bun install, which the gate runs in every export",
+  "contract:projects":
+    "its tests are test/projects, which the gate's check step runs with the rest",
   "server:reference": "an alias of contract:reference, which ref-03 runs",
   "release:gate": "the gate itself",
   "release:publish": "the release, which needs the gate's record (D204)",
