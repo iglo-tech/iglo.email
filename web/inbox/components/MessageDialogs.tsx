@@ -7,15 +7,15 @@ import { Button, Dialog, Loader } from "@cloudflare/kumo";
 import { DownloadSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import type { Attachment, Message } from "@/inbox/types";
+import type { Attachment } from "@/inbox/types";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { api, errorText } from "@/web/inbox/lib/api";
 
 /** Enough for every header and a normal text; the download has all of it. */
 const SHOWN_BYTES = 256 * 1024;
 
-async function sourceText(slug: string, message: string, signal: AbortSignal): Promise<string> {
-  const reader = (await api.raw(slug, message, signal)).body?.getReader();
+async function sourceText(url: string, signal: AbortSignal): Promise<string> {
+  const reader = (await api.raw(url, signal)).body?.getReader();
   const decoder = new TextDecoder();
   let text = "";
   let part = await reader?.read();
@@ -73,24 +73,23 @@ function WideDialog({
 }
 
 export function SourceDialog({
-  slug,
-  message,
+  url,
   onClose,
 }: {
-  readonly slug: string;
-  readonly message: Message;
+  /** Where the original is downloaded from. */
+  readonly url: string;
   readonly onClose: () => void;
 }) {
   const source = useQuery({
-    queryKey: ["source", slug, message.uuid],
-    queryFn: ({ signal }) => sourceText(slug, message.uuid, signal),
+    queryKey: ["source", url],
+    queryFn: ({ signal }) => sourceText(url, signal),
     staleTime: Infinity,
     gcTime: 0,
   });
   return (
     <WideDialog
       title="Original message"
-      download={<DownloadLink href={api.rawUrl(slug, message.uuid)} name="message.eml" />}
+      download={<DownloadLink href={url} name="message.eml" />}
       onClose={onClose}
     >
       {source.isPending ? (

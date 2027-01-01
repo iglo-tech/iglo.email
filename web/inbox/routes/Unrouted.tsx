@@ -1,4 +1,5 @@
-import { Button, useKumoToastManager } from "@cloudflare/kumo";
+import { Banner, Button, useKumoToastManager } from "@cloudflare/kumo";
+import { ShieldWarningIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -6,9 +7,12 @@ import { formatAddress } from "@/inbox/reply";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import type { UnroutedMessage, WaitingMessage } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
+import { EmailFrame } from "@/web/inbox/components/EmailFrame";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
+import { SourceDialog } from "@/web/inbox/components/MessageDialogs";
+import { Notice } from "@/web/inbox/components/Notice";
 import { api, errorText } from "@/web/inbox/lib/api";
-import { messageDate } from "@/web/inbox/lib/format";
+import { domainOf, messageDate } from "@/web/inbox/lib/format";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { keys, useSummary } from "@/web/inbox/lib/queries";
 
@@ -169,6 +173,169 @@ function waitingText(reason: string): string {
 const hasMoved = (message: UnroutedMessage | WaitingMessage) =>
   message.reason?.includes(ADDRESS_MOVED) ?? false;
 
+function UnroutedRow({
+  message,
+  busy,
+  retry,
+  onDelete,
+}: {
+  readonly message: UnroutedMessage;
+  readonly busy: number | null;
+  readonly retry: (id: number) => void;
+  readonly onDelete: (message: UnroutedMessage) => void;
+}) {
+  const [isOpen, setOpen] = useState(false);
+  const [isSourceOpen, setSourceOpen] = useState(false);
+  const [showImages, setShowImages] = useState(false);
+  const preview = useQuery({
+    queryKey: keys.unroutedPreview(message.id),
+    queryFn: ({ signal }) => api.unroutedPreview(message.id, signal),
+    enabled: isOpen,
+    staleTime: Infinity,
+  });
+  const data = preview.data;
+  return (
+    <li className="px-4 py-3 text-sm">
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="min-w-0 truncate font-medium">{message.subject || "(no subject)"}</p>
+        <time className="shrink-0 text-xs text-kumo-subtle">
+          {messageDate(message.received_at)}
+        </time>
+      </div>
+      <p className="break-words text-kumo-subtle">From {formatAddress(message.from)}</p>
+      <p className="break-words text-kumo-subtle">
+        To <span className="text-kumo-default">{message.recipients.join(", ")}</span>
+      </p>
+      {message.reason && <p className="mt-1 break-words">{message.reason}</p>}
+      {hasMoved(message) && (
+        <p className="mt-1 text-kumo-subtle">
+          It waits until you choose "Try again". Before that, make sure that the right mailbox takes
+          the address, or add the address if none does.
+        </p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="max-md:h-11"
+          aria-expanded={isOpen}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {isOpen ? "Hide message" : "Read message"}
+        </Button>
+        <Button
+          size="sm"
+          className="max-md:h-11"
+          loading={busy === message.id}
+          onClick={() => retry(message.id)}
+        >
+          Try again
+        </Button>
+        {!hasMoved(message) && (
+          <Link
+            to={`${settingsPath("mailboxes")}?${new URLSearchParams({ edit: "", address: message.recipients[0] ?? "" })}`}
+            className="inline-flex h-7 items-center rounded-md px-2 font-medium text-kumo-link no-underline hover:underline max-md:h-11"
+          >
+            Add this address
+          </Link>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto max-md:h-11"
+          onClick={() => onDelete(message)}
+        >
+          Delete
+        </Button>
+      </div>
+      {isOpen && (
+        <div className="mt-4">
+          {preview.isError && !preview.isFetching && (
+            <p className="text-sm text-kumo-subtle">
+              {errorText(preview.error)}{" "}
+              <button
+                type="button"
+                className="font-medium text-kumo-link hover:underline"
+                onClick={() => void preview.refetch()}
+              >
+                Load again
+              </button>
+            </p>
+          )}
+          {data?.has_virus && (
+            <Banner
+              variant="error"
+              icon={<ShieldWarningIcon size={18} weight="fill" aria-hidden />}
+              title="This message contains a virus"
+              description="Its files can't be opened. Don't follow its links, and delete it."
+            />
+          )}
+          {data?.sender_check === "unverified" && (
+            <Banner
+              className="mt-3"
+              variant="alert"
+              icon={<WarningCircleIcon size={18} weight="fill" aria-hidden />}
+              title={`We couldn't verify that this came from ${domainOf(message.from.address)}`}
+              description="Someone may be pretending to be this sender. Be careful with links, files and requests for money."
+            />
+          )}
+          {data?.has_remote_images && !showImages && (
+            <Notice>
+              <span className="min-w-0 flex-1 self-center">
+                Images are hidden, so the sender can't see that you opened this.
+              </span>
+              <Button size="sm" className="max-md:h-11" onClick={() => setShowImages(true)}>
+                Show images
+              </Button>
+            </Notice>
+          )}
+          {!data && preview.isFetching && <Loading label="Loading" />}
+          {data && (
+            <div className="mt-4">
+              <EmailFrame
+                key={String(showImages)}
+                url={api.unroutedDocumentUrl(message.id, showImages)}
+                title={`Message from ${formatAddress(message.from)}`}
+                whenBlank={
+                  !(data.has_remote_images && !showImages) &&
+                  !data.has_virus && (
+                    <Notice>
+                      <span className="min-w-0 flex-1 self-center">
+                        This message can't be shown here. Its text may be in the original.
+                      </span>
+                    </Notice>
+                  )
+                }
+              />
+            </div>
+          )}
+          {data && data.attachments.length > 0 && (
+            <p className="mt-3 break-words text-kumo-subtle">
+              Attachments: {data.attachments.map((file) => file.filename).join(", ")}
+            </p>
+          )}
+          {data && !data.has_virus && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="mt-3 max-md:h-11"
+              onClick={() => setSourceOpen(true)}
+            >
+              Show original
+            </Button>
+          )}
+          {isSourceOpen && (
+            <SourceDialog
+              url={api.unroutedRawUrl(message.id)}
+              onClose={() => setSourceOpen(false)}
+            />
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
 export function UnroutedSettings() {
   const client = useQueryClient();
   const toasts = useKumoToastManager();
@@ -206,7 +373,8 @@ export function UnroutedSettings() {
       <h2 className="mb-1 text-base font-semibold">Mail without a mailbox</h2>
       <p className="mb-5 text-sm text-kumo-subtle">
         This mail reached the server, but isn't in a mailbox for the address below. Add a new
-        address and its mail is delivered by itself. Where a reason is given, read it first.
+        address and its mail is delivered by itself. Where a reason is given, read it first. Choose
+        "Read message" to see a message before deciding about it.
       </p>
       {unrouted.isPending ? (
         <Loading label="Loading" />
@@ -219,51 +387,13 @@ export function UnroutedSettings() {
       ) : (
         <ul className="divide-y divide-kumo-line rounded-lg border border-kumo-line">
           {unrouted.data.map((message) => (
-            <li key={message.id} className="px-4 py-3 text-sm">
-              <div className="flex items-baseline justify-between gap-3">
-                <p className="min-w-0 truncate font-medium">{message.subject || "(no subject)"}</p>
-                <time className="shrink-0 text-xs text-kumo-subtle">
-                  {messageDate(message.received_at)}
-                </time>
-              </div>
-              <p className="break-words text-kumo-subtle">From {formatAddress(message.from)}</p>
-              <p className="break-words text-kumo-subtle">
-                To <span className="text-kumo-default">{message.recipients.join(", ")}</span>
-              </p>
-              {message.reason && <p className="mt-1 break-words">{message.reason}</p>}
-              {hasMoved(message) && (
-                <p className="mt-1 text-kumo-subtle">
-                  It waits until you choose "Try again". Before that, make sure that the right
-                  mailbox takes the address, or add the address if none does.
-                </p>
-              )}
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  className="max-md:h-11"
-                  loading={busy === message.id}
-                  onClick={() => retry(message.id)}
-                >
-                  Try again
-                </Button>
-                {!hasMoved(message) && (
-                  <Link
-                    to={`${settingsPath("mailboxes")}?${new URLSearchParams({ edit: "", address: message.recipients[0] ?? "" })}`}
-                    className="inline-flex h-7 items-center rounded-md px-2 font-medium text-kumo-link no-underline hover:underline max-md:h-11"
-                  >
-                    Add this address
-                  </Link>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="ml-auto max-md:h-11"
-                  onClick={() => setDoomed(message)}
-                >
-                  Delete
-                </Button>
-              </div>
-            </li>
+            <UnroutedRow
+              key={message.id}
+              message={message}
+              busy={busy}
+              retry={retry}
+              onDelete={setDoomed}
+            />
           ))}
         </ul>
       )}

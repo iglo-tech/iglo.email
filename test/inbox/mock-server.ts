@@ -1233,8 +1233,33 @@ export function startMockServer(port = 0) {
     switch (`${request.method} ${area}/${resource}`) {
       case "GET inbox/summary":
         return summary();
-      case "GET inbox/unrouted":
+      case "GET inbox/unrouted": {
+        if (action === "document") {
+          const message = waitingUnrouted(id);
+          const script = `const send=()=>parent.postMessage({type:"iglo-inbox-height",height:Math.ceil(document.documentElement.getBoundingClientRect().height),blank:false},"*");new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send);send()`;
+          return new Response(
+            `<!doctype html><html><head><meta charset="utf-8"><script>${script}</script></head><body><p>Undelivered body for ${escapeHtml(message.subject)}</p></body></html>`,
+            { headers: { "Content-Type": "text/html; charset=utf-8" } },
+          );
+        }
+        if (action === "raw") {
+          const message = waitingUnrouted(id);
+          const source = `From: ${message.from.name} <${message.from.address}>\r\nTo: ${message.recipients.join(", ")}\r\nSubject: ${message.subject}\r\n\r\nUndelivered body`;
+          return file("message.eml", "message/rfc822", new TextEncoder().encode(source));
+        }
+        if (id) {
+          waitingUnrouted(id);
+          return {
+            sender_check: "unverified",
+            has_virus: false,
+            has_remote_images: false,
+            attachments: [
+              { filename: "oak-samples.pdf", content_type: "application/pdf", size: 2048 },
+            ],
+          };
+        }
         return unrouted;
+      }
       case "POST inbox/unrouted": {
         const message = waitingUnrouted(id);
         const rest = withoutTaken(message);

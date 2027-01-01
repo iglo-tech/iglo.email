@@ -155,6 +155,28 @@ function ids(header = "") {
   }
   return values;
 }
+const MAX_EMBEDDED = 10 * 1024 * 1024;
+
+/** The pictures the message shows in its own text; every other part is listed as an attachment. */
+export function embeddedParts(mail: ParsedMail, virus: string | undefined) {
+  const used = new Set([...mail.html.matchAll(/cid:([^"'<>\s)]+)/gi)].map((match) => match[1]));
+  let budget = MAX_EMBEDDED;
+  const embedded = new Set<ParsedMail["attachments"][number]>();
+  for (const part of mail.attachments) {
+    if (
+      virus !== "FAIL" &&
+      part.content_id &&
+      /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(part.content_type) &&
+      part.bytes.length <= budget &&
+      used.has(part.content_id)
+    ) {
+      budget -= part.bytes.length;
+      embedded.add(part);
+    }
+  }
+  return embedded;
+}
+
 export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
   const prefix = new TextDecoder().decode(raw.subarray(0, 32 * 1024));
   const fields = (prefix.split(/\r?\n\r?\n/, 1)[0] ?? "")
