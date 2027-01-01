@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { parseMime } from "@/inbox/mime";
+import { shownMarkup } from "@/inbox/render";
 import { linksOf, senderReport } from "@/inbox/sender";
 
 const report = (
@@ -24,7 +26,8 @@ test.each([
   ],
   ["checks of another domain only", { spf: "PASS", dkim: "PASS", dmarc: "FAIL" }, "unverified"],
   ["checks without a result", { spf: "GRAY", dkim: "GRAY", dmarc: "GRAY" }, "unverified"],
-  ["a domain without DMARC", { spf: "PASS", dkim: "FAIL", dmarc: "GRAY" }, "unconfirmed"],
+  ["a domain without DMARC", { spf: "PASS", dkim: "GRAY", dmarc: "GRAY" }, "unconfirmed"],
+  ["a failed check without DMARC", { spf: "PASS", dkim: "FAIL", dmarc: "GRAY" }, "unverified"],
   ["DMARC alone", { dmarc: "PASS" }, "verified"],
   ["no checks", {}, "unchecked"],
 ] as const)("%s", (_, verdicts, level) => {
@@ -77,5 +80,77 @@ test("links are counted by host, and words that name another site are disguised"
   expect(links.disguised).toEqual([
     { shown: "bank.example", host: "a.example" },
     { shown: "paypal.com", host: "xn--pypal-4ve.com" },
+  ]);
+});
+
+test.each([
+  ["Pay\u200BPal", "PayPal"],
+  ["service@\u200Bbank.com", "service@bank.com"],
+  ["service\uFF20paypa1.com", "service@paypa1.com"],
+  ["openai.com Billing", "openai.com"],
+  ["security@bank.info.pl", "security@bank.info.pl"],
+])("the name %j is read as it looks", (name, claims) => {
+  expect(report("x@evil.info.pl", pass, name)).toMatchObject({ level: "suspicious", claims });
+});
+
+test("names of products, people and the sender's own sites claim nothing", () => {
+  for (const name of [
+    "Node.js Weekly",
+    "Dr. Smith",
+    "Prof.Dr. Nowak",
+    "Shop.com",
+    "www.shop.com",
+  ]) {
+    expect(report("news@mail.shop.com", pass, name).level).toBe("verified");
+  }
+  expect(report("service@paypal.de", pass, "PayPal").level).toBe("verified");
+  expect(report("no-reply@teams.mail.microsoft", pass, "Microsoft Teams").level).toBe("verified");
+});
+
+test("nothing is confirmed without exactly one sender", () => {
+  expect(report("", pass).level).toBe("unverified");
+  expect(report("", { spf: "PASS", dmarc: "GRAY" }).level).toBe("unverified");
+  expect(report("a@shop.example", { ...pass, several_senders: true })).toMatchObject({
+    level: "unverified",
+    several_senders: true,
+  });
+});
+
+test.each([
+  ["From: billing@openai.example, x@evil.test", true],
+  ["From: billing@openai.example\r\nFrom: x@evil.test", true],
+  ["From: Shop <a@shop.example>, a@mail.shop.example", false],
+  ['From: "a@shop.example" <a@shop.example>', false],
+  ["From: a@shop.example <a@shop.example>", false],
+  ["From: Shop", false],
+] as const)("%j names several senders: %p", async (from, several) => {
+  const mail = await parseMime(new TextEncoder().encode(`${from}\r\nSubject: Hi\r\n\r\nHi\r\n`));
+  expect(mail.severalSenders).toBe(several);
+});
+
+const shown = (words: string) =>
+  linksOf(`<a href="https://evil.example">${words}</a>`).disguised.map((link) => link.shown);
+test("words hidden behind entities, odd dots and national endings still name a site", () => {
+  for (const words of [
+    "paypal&#46;com",
+    "&nbsp;paypal.com&nbsp;",
+    "pay&shy;pal.com",
+    "paypal.com.",
+    "paypal\u3002com",
+  ]) {
+    expect(shown(words), words).toEqual(["paypal.com"]);
+  }
+  expect(shown("mojbank.cz")).toEqual(["mojbank.cz"]);
+  expect(shown("allegro.fr")).toEqual(["allegro.fr"]);
+  expect(shown("readme.md")).toEqual([]);
+  expect(linksOf('<a href="https://evil.github.io">bank.github.io</a>').disguised).toEqual([
+    { shown: "bank.github.io", host: "evil.github.io" },
+  ]);
+});
+
+test("markup that cannot be cleaned has the links of the text shown instead", () => {
+  const broken = '<a href="https://evil.example">x</a><svg><![CDATA[';
+  expect(linksOf(shownMarkup(broken, "see https://evil.example/now")).hosts).toEqual([
+    { host: "evil.example", count: 1 },
   ]);
 });

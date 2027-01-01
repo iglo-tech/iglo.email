@@ -263,11 +263,14 @@ test("the brands in the settings judge waiting and delivered mail, whose links c
   expect(await readJson(preview)).toMatchObject({ data: { sender: expected } });
 
   const main = f.project();
-  const uuid = main.thread(main.unread(1).threads[0]!.uuid)!.messages[0]!.uuid;
+  const thread = main.unread(1).threads[0]!.uuid;
+  const uuid = main.thread(thread)!.messages[0]!.uuid;
   main.db.close();
-  const route = `/api/instance/inbox/projects/main/messages/${uuid}`;
-  expect(await readJson(await f.call("GET", route))).toMatchObject({ data: { sender: expected } });
-  expect(await readJson(await f.call("GET", `${route}/links`))).toMatchObject({
+  const inbox = "/api/instance/inbox/projects/main";
+  expect(await readJson(await f.call("GET", `${inbox}/threads/${thread}`))).toMatchObject({
+    data: { messages: [{ sender: expected }] },
+  });
+  expect(await readJson(await f.call("GET", `${inbox}/messages/${uuid}/links`))).toMatchObject({
     data: {
       hosts: [{ host: "evil.example", count: 1 }],
       disguised: [{ shown: "fjord.com", host: "evil.example" }],
