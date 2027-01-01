@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
-import type { ImportJob } from "@/inbox/types";
+import type { FilterHit, ImportJob } from "@/inbox/types";
 import { validate } from "@/test/openapi/schema";
 import type { Document, Schema } from "@/test/openapi/schema";
 import type { Credentials } from "@/test/contract/types";
@@ -2184,6 +2184,26 @@ export async function runOpenApiContract(target: {
         checked,
       ).length === 0,
       "sending-capacity-shape",
+    );
+    // An antispam hit (#401) needs mail delivered through SES, which this run has none of; the
+    // shape test/inbox/filter.test.ts reads from a delivered message is checked alone.
+    const filterHit: FilterHit = {
+      rule: "unknown-unverified",
+      mode: "shadow",
+      action: "spam",
+      reason: "unverified sender is not trusted in this mailbox",
+      at: "2026-01-02T03:04:05.000Z",
+    };
+    check(
+      validate(
+        document,
+        { $ref: "#/components/schemas/InboxFilterHit" },
+        filterHit,
+        "$",
+        0,
+        checked,
+      ).length === 0,
+      "inbox-filter-hit-shape",
     );
     // Nothing documented went unexercised.
     for (const name of Object.keys(document.components.schemas)) {
