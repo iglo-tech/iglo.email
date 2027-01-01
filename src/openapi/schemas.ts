@@ -1426,13 +1426,14 @@ export const schemas = {
     level: {
       ...choice("forged", "suspicious", "unverified", "unconfirmed", "verified", "unchecked"),
       description:
-        "forged: DMARC failed, and the domain asks to refuse such mail or the server may not send for it. suspicious: the name shows a brand or an address the sender does not belong to. unverified: a check failed or none counts. unconfirmed: nothing failed, but without DMARC the address is not proven. verified: DMARC passed. unchecked: no checks, as for imported mail.",
+        "forged: DMARC failed, and the domain asks to refuse such mail or the server may not send for it. suspicious: the name shows a brand or an address the sender does not belong to. unverified: a check failed or none counts. unconfirmed: nothing failed, but without a DMARC result the address is not proven. verified: DMARC passed and one sender is named. unchecked: no checks, as for imported mail.",
     },
     domain: string,
     spf: choice("pass", "fail", "none"),
     dkim: choice("pass", "fail", "none"),
     dmarc: choice("pass", "fail", "none"),
     claims: nullable(string),
+    several_senders: boolean,
     reply_to: nullable(string),
   }),
   InboxMessageLinks: object({

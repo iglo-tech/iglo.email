@@ -4,30 +4,33 @@
 import { defaultFilterBrands, impersonatedBrand } from "@/inbox/brands";
 import type { FilterBrand } from "@/inbox/brands";
 import type { Address, MessageLinks, SenderReport } from "@/inbox/types";
+import { sameSite } from "@/inbox/site";
+import { decodeReferences } from "@/messaging/plain";
 import { asciiDomain } from "@/validation/settings";
 
 const hostOf = (address: string) =>
   asciiDomain(address.slice(address.lastIndexOf("@") + 1)).toLowerCase();
 
-/** The part of a host its owner registered, near enough to compare two hosts without a list. */
-function site(host: string): string {
-  const labels = host.split(".");
-  const isCountry = (labels.at(-1)?.length ?? 0) === 2;
-  const isShared = isCountry && /^(?:co|com|net|org|gov|edu|ac)$/.test(labels.at(-2) ?? "");
-  return labels.slice(isShared ? -3 : -2).join(".");
-}
-export const sameSite = (a: string, b: string) => site(a) === site(b);
+/** Text as it reads: styled letters as plain ones, and nothing that takes no room on the screen. */
+const readable = (text: string) =>
+  text
+    .normalize("NFKC")
+    .replaceAll(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .replaceAll("。", ".");
+/** Endings people read as a web address, without those that are as likely a file or a word. */
+const WEB_ENDING =
+  /\.(?:com|net|org|info|biz|io|ai|app|dev|gov|edu|mil|eu|co|me|tv|shop|store|online|site|xyz|cloud|bank|ae|ar|at|au|be|bg|br|by|ca|ch|cl|cn|cz|de|dk|ee|es|fi|fr|gr|hk|hr|hu|ie|il|in|is|it|jp|kr|lt|lu|lv|mx|nl|no|nz|pl|pt|ro|ru|se|sg|si|sk|tr|tw|ua|uk|us|za)$/i;
 
 function outcome(value: unknown): SenderReport["dmarc"] {
   return value === "PASS" ? "pass" : value === "FAIL" || value === "SOFTFAIL" ? "fail" : "none";
 }
 
-/** An address of another site in the name, which many apps show instead of the real address. */
+/** An address or a domain of another site in the name, which many apps show instead of the real one. */
 function addressInName(name: string, domain: string): string | null {
   for (const [found] of name.matchAll(
-    /[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu,
+    /(?:[\p{L}\p{N}._%+-]{1,64}@)?[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,8}/gu,
   )) {
-    if (!sameSite(hostOf(found), domain)) {
+    if ((found.includes("@") || WEB_ENDING.test(found)) && !sameSite(hostOf(found), domain)) {
       return found;
     }
   }
@@ -41,10 +44,11 @@ export function senderReport(
     readonly dkim?: unknown;
     readonly dmarc?: unknown;
     readonly policy?: unknown;
+    readonly several_senders?: unknown;
   },
   brands: ReadonlyArray<FilterBrand> = defaultFilterBrands,
 ): SenderReport {
-  const { from } = message;
+  const from = { ...message.from, name: readable(message.from.name) };
   const domain = from.address.includes("@") ? hostOf(from.address) : "";
   const spf = outcome(verdicts.spf);
   const dkim = outcome(verdicts.dkim);
@@ -52,17 +56,22 @@ export function senderReport(
   const claims = addressInName(from.name, domain) ?? impersonatedBrand(from, "", brands)?.name;
   const isRefused =
     typeof verdicts.policy === "string" && /^(?:quarantine|reject)$/i.test(verdicts.policy);
+  const several = verdicts.several_senders === true;
+  // DMARC judges one domain. Without exactly one shown, nobody can tell that it was this one.
+  const isClear = !!domain && !several;
+  const hasFailed = [spf, dkim, dmarc].includes("fail");
   let level: SenderReport["level"];
   if (dmarc === "fail" && (isRefused || (spf === "fail" && dkim !== "pass"))) {
     level = "forged";
   } else if (claims) {
     level = "suspicious";
-  } else if (dmarc === "pass") {
+  } else if (dmarc === "pass" && isClear) {
     level = "verified";
   } else if (![verdicts.spf, verdicts.dkim, verdicts.dmarc].some(Boolean)) {
     level = "unchecked";
   } else {
-    level = dmarc === "none" && (spf === "pass" || dkim === "pass") ? "unconfirmed" : "unverified";
+    const hasPassed = spf === "pass" || dkim === "pass";
+    level = dmarc === "none" && hasPassed && !hasFailed && isClear ? "unconfirmed" : "unverified";
   }
   const answer = message.reply_to.find(
     ({ address }) => address.includes("@") && !sameSite(hostOf(address), domain),
@@ -74,6 +83,7 @@ export function senderReport(
     dkim,
     dmarc,
     claims: claims ?? null,
+    several_senders: several,
     reply_to: answer?.address ?? null,
   };
 }
@@ -81,17 +91,15 @@ export function senderReport(
 /** The host a link's words name, when they read as a web address and not as a file or a product. */
 function shownHost(words: string): string | null {
   const match =
-    /^\s*(https?:\/\/|www\.)?((?:[\p{L}\p{N}-]{1,63}\.){1,8}[\p{L}][\p{L}\p{N}-]{1,62})(?:[:/?#]\S*)?\s*$/iu.exec(
-      words,
+    /^\s*(https?:\/\/|www\.)?((?:[\p{L}\p{N}-]{1,63}\.){1,8}[\p{L}][\p{L}\p{N}-]{1,62})\.?(?:[:/?#]\S*)?\s*$/iu.exec(
+      readable(decodeReferences(words)),
     );
   const host = match?.[2]?.toLowerCase();
-  const isAddress =
-    !!match?.[1] || /\.(?:com|net|org|info|io|ai|app|dev|gov|edu|eu|pl|de|uk)$/.test(host ?? "");
-  return host && isAddress ? asciiDomain(host) : null;
+  return host && (match?.[1] || WEB_ENDING.test(host)) ? asciiDomain(host) : null;
 }
 
-/** Where cleaned markup links to: each host with its count, and the links whose words name another site. */
-export function linksOf(clean: string): MessageLinks {
+/** Where a shown document links to: each host with its count, and the links whose words name another site. */
+export function linksOf(markup: string): MessageLinks {
   const found: Array<{ host: string; words: string }> = [];
   let open: (typeof found)[number] | undefined;
   new HTMLRewriter()
@@ -110,7 +118,7 @@ export function linksOf(clean: string): MessageLinks {
         }
       },
     })
-    .transform(clean);
+    .transform(markup);
   const hosts = new Map<string, number>();
   const disguised = new Map<string, MessageLinks["disguised"][number]>();
   for (const { host, words } of found) {

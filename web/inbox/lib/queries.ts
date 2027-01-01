@@ -39,6 +39,7 @@ export const keys = {
   thread: (slug: string, uuid: string, list?: ListRef) => ["thread", slug, uuid, filters(list)],
   unrouted: ["unrouted"],
   unroutedPreview: (id: number) => ["unrouted-preview", id],
+  unroutedLinks: (id: number) => ["unrouted-links", id],
   links: (slug: string, message: string) => ["message-links", slug, message],
   waiting: ["waiting"],
   thisDevice: ["push-this-device"],

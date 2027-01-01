@@ -5,7 +5,7 @@ import { download } from "@/inbox/api";
 import type { ParserSlot } from "@/inbox/deliver";
 import { embeddedParts } from "@/inbox/mime";
 import { parseInChild } from "@/inbox/parser";
-import { busy, createRenderer, RENDER_WAIT_MS } from "@/inbox/renderer";
+import { busy, createRenderer, messageLinks, RENDER_WAIT_MS } from "@/inbox/renderer";
 import { filterBrandsOf } from "@/inbox/brands";
 import { senderReport } from "@/inbox/sender";
 import { remote } from "@/inbox/store";
@@ -193,13 +193,13 @@ export function createIntake(
   router.route("GET", path + "/:id", async ({ request, params }) => {
     auth.authorize(request);
     const id = BigInt(messageId(params.id ?? ""));
-    const { mail, verdicts, embedded, links } = await withOriginal(async () => {
-      const read = await previewMail(id);
-      return { ...read, links: await renderer.links(() => read.mail) };
-    });
+    const { mail, verdicts, embedded } = await withOriginal(() => previewMail(id));
     const response = ok({
-      sender: senderReport({ from: mail.from, reply_to: mail.replyTo }, verdicts, brands()),
-      links,
+      sender: senderReport(
+        { from: mail.from, reply_to: mail.replyTo },
+        { ...verdicts, several_senders: mail.severalSenders },
+        brands(),
+      ),
       has_virus: verdicts.virus === "FAIL",
       has_remote_images: remote(mail.html),
       attachments: mail.attachments
@@ -233,6 +233,17 @@ export function createIntake(
         url.searchParams.get("images") === "1",
       );
     });
+  });
+  router.route("GET", path + "/:id/links", async ({ request, params }) => {
+    auth.authorize(request);
+    const id = BigInt(messageId(params.id ?? ""));
+    const links = await withOriginal(async () => {
+      const { html, text } = (await previewMail(id)).mail;
+      return renderer.links(() => ({ html, text }));
+    });
+    const response = ok(messageLinks(links));
+    response.headers.set("Cache-Control", "no-store");
+    return response;
   });
   router.route("GET", path + "/:id/raw", async ({ request, params }) => {
     auth.authorize(request);

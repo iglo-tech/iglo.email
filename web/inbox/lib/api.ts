@@ -470,6 +470,8 @@ export const api = {
     request<undefined>("DELETE", `/api/instance/inbox/unrouted/${id}`),
   unroutedPreview: (id: number, signal?: AbortSignal) =>
     get<UnroutedPreview>(`/api/instance/inbox/unrouted/${id}`, signal),
+  unroutedLinks: (id: number, signal?: AbortSignal) =>
+    get<MessageLinks>(`/api/instance/inbox/unrouted/${id}/links`, signal),
   unroutedDocumentUrl: (id: number, images: boolean) =>
     `/api/instance/inbox/unrouted/${id}/document${images ? "?images=1" : ""}`,
   unroutedRawUrl: (id: number) => `/api/instance/inbox/unrouted/${id}/raw`,

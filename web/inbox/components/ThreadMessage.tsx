@@ -22,13 +22,14 @@ import { formatAddress } from "@/inbox/reply";
 import type { Address, Attachment, FilterHit, Message } from "@/inbox/types";
 import { AttachmentList } from "@/web/inbox/components/Attachments";
 import { EmailFrame } from "@/web/inbox/components/EmailFrame";
-import { MessageSender } from "@/web/inbox/components/SenderCard";
+import { SenderCard } from "@/web/inbox/components/SenderCard";
 import { Notice } from "@/web/inbox/components/Notice";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { PictureDialog, SourceDialog } from "@/web/inbox/components/MessageDialogs";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
 import { api } from "@/web/inbox/lib/api";
 import { displayName, fullDate, messageDate } from "@/web/inbox/lib/format";
+import { keys } from "@/web/inbox/lib/queries";
 import type { ReplyMode } from "@/web/inbox/state/compose";
 
 interface ThreadMessageProps {
@@ -405,7 +406,13 @@ export function ThreadMessage({
           description="Its files can't be opened. Don't follow its links, and delete it."
         />
       )}
-      {!isMe && <MessageSender slug={slug} message={message} />}
+      {!isMe && (
+        <SenderCard
+          sender={message.sender}
+          queryKey={keys.links(slug, message.uuid)}
+          loadLinks={(signal) => api.links(slug, message.uuid, signal)}
+        />
+      )}
       {message.filter_hits.length > 0 && <FilterNote hits={message.filter_hits} />}
       {message.has_remote_images && !hasImages && (
         <Notice>

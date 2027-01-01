@@ -184,8 +184,8 @@ export interface Message {
  * - `forged`: DMARC failed, and the domain asks to refuse such mail or the server may not send for it.
  * - `suspicious`: the name shows a brand or an address that the real address does not belong to.
  * - `unverified`: a check failed, or none gave a result that counts.
- * - `unconfirmed`: nothing failed, but the domain has no DMARC, so the address is not proven.
- * - `verified`: DMARC passed: the mail is from `domain`. That says nothing about its intentions.
+ * - `unconfirmed`: nothing failed, but DMARC gave no result, so the address is not proven.
+ * - `verified`: DMARC passed and one sender is named: the mail is from `domain`. That says nothing about its intentions.
  * - `unchecked`: no checks came with it, as for imported mail.
  */
 export interface SenderReport {
@@ -197,6 +197,8 @@ export interface SenderReport {
   readonly dmarc: SenderCheckResult;
   /** The brand or the address the name shows although the message is from elsewhere. */
   readonly claims: string | null;
+  /** It names addresses of more than one site as its sender; `domain` is the first one's. */
+  readonly several_senders: boolean;
   /** Where answers go, when that is another site. */
   readonly reply_to: string | null;
 }
@@ -715,7 +717,7 @@ export interface SenderBlockInput {
 
 // Instance only: GET /api/instance/inbox/unrouted/:id (UnroutedPreview), so undelivered mail can be
 // read before it is routed or discarded. The document and the raw source are at
-// …/unrouted/:id/document and …/unrouted/:id/raw, as for a delivered message.
+// …/unrouted/:id/document and …/unrouted/:id/raw, its links (MessageLinks) at …/unrouted/:id/links, as for a delivered message.
 
 export interface UnroutedAttachment {
   readonly filename: string;
@@ -726,8 +728,6 @@ export interface UnroutedAttachment {
 /** What reading an undelivered message warns about, and what it carries. Attachments are named, not served. */
 export interface UnroutedPreview {
   readonly sender: SenderReport;
-  /** Null when the links could not be read in time. */
-  readonly links: MessageLinks | null;
   /** SES found a virus: the raw source answers 403, as for a delivered message. */
   readonly has_virus: boolean;
   /** Whether "Show images" would load anything. */

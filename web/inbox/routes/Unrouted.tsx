@@ -276,8 +276,8 @@ function UnroutedRow({
           {data && (
             <SenderCard
               sender={data.sender}
-              links={data.links ?? undefined}
-              linksFailed={!data.links}
+              queryKey={keys.unroutedLinks(message.id)}
+              loadLinks={(signal) => api.unroutedLinks(message.id, signal)}
             />
           )}
           {data?.has_remote_images && !showImages && (

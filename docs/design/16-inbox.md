@@ -219,13 +219,17 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 | Level | When | Shown as |
 | --- | --- | --- |
 | `forged` | DMARC failed, and the domain asks to quarantine or reject such mail, or SPF failed too with no DKIM pass | red: "This is probably fake" |
-| `suspicious` | the name shows a watched brand (`inbox.filter.brands`) or an address of another site, also when every check passed | warning with the borrowed name |
-| `verified` | DMARC passed | green line with the domain |
+| `suspicious` | the name shows a watched brand (`inbox.filter.brands`), or an address or web address of another site, also when every check passed | warning with the borrowed name |
+| `verified` | DMARC passed, and the message names exactly one sender | green line with the domain |
 | `unchecked` | no check results, as for imports | neutral line |
-| `unconfirmed` | SPF or DKIM passed and the domain has no DMARC result | neutral line |
+| `unconfirmed` | SPF or DKIM passed, none of the three failed, DMARC has no result, and one sender is named | neutral line |
 | `unverified` | anything else | "We couldn't verify that this came from <domain>" |
 
-SPF or DKIM alone never confirms a sender: both also pass for a domain of the sender's own, whatever address the mail shows. This is apart from the rules of section 4.4, which decide where mail goes and keep their own, laxer `senderCheck`. "How we know" lists the three results, a `Reply-To` at another site, the hosts the links lead to, and links whose words name another site than they open. It is open under a warning. Links are read from the cleaned markup in the renderer's child process, for a delivered message only once that list is open (`GET /messages/:uuid/links`). Findings in links never change the level. Undelivered mail carries `sender` in its list too, from the stored checks; swept mail has none there until it is read.
+SPF or DKIM alone never confirms a sender: both also pass for a domain of the sender's own, whatever address the mail shows. This is apart from the rules of section 4.4, which decide where mail goes and keep their own, laxer `senderCheck`. "How we know" lists the three results, a `Reply-To` at another site, the hosts the links lead to, and links whose words name another site than they open. It is open under a warning. Links are read from the cleaned markup in the renderer's child process, for a delivered message only once that list is open (`GET /messages/:uuid/links`). Findings in links never change the level. They come from the markup the document shows, or from its text when the markup cannot be cleaned. A lookup that fails answers `503` and can be repeated.
+
+DMARC judges one domain, so a `From` with addresses of several sites is never `verified` (`several_senders`, kept beside the verdicts in `auth_json`; mail stored before v2.14.0 doesn't have it). Names and link words are compared as they look: invisible characters are dropped and styled letters folded. Two hosts are the same site when their registered parts match, by a short list of national groups and shared hosting domains (`src/inbox/site.ts`), not the full public suffix list. A plain forward can look `forged` too, and the card says so.
+
+Undelivered mail carries `sender` in its list too, from the stored checks; swept mail has none there until it is read.
 - "Report spam" moves the thread and, alone among the ways mail reaches spam, it teaches: the moved inbound messages leave spam samples the `spam-memory` rule matches later mail against (#403, below). "Not spam" takes that back: it withdraws the report behind the samples with exactly the fingerprints of the messages it restores.
 
 #### Rule engine and shadow mode (#401)
@@ -1104,7 +1108,7 @@ What the app relies on, beyond the table (the comments in `types.ts` are the ful
 - `PATCH` and `DELETE /threads` answer `{ changed }`; deleting again what is gone is `200` with `0`.
 - `POST …/unrouted/:id` answers `{ delivered }`, and `POST …/push/subscriptions` is an upsert by `endpoint`, with `old_endpoint` when the browser replaced it. With `refresh: true` it only updates a record the server still has, and answers `404` when it knows neither endpoint.
 
-Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `GET /api/instance/inbox/unrouted/:id` (preview: the sender check, virus and remote-image flags and the attachment names of the original), `GET …/unrouted/:id/document` (the original rendered as a delivered message's document) and `GET …/unrouted/:id/raw` (the original, 403 on a virus verdict), `GET/DELETE /api/instance/inbox/waiting[/:id]` (list, dismiss), `GET/POST/DELETE /api/instance/inbox/sender-blocks[/:id]` (list with `before` cursor, create a block or mute, remove a rule; section 4.4), `GET /api/instance/inbox/kept` with `/progress`, and `POST /api/instance/inbox/kept[/:id]/reingest` (originals kept in S3 and their repair, B192i), `POST /api/instance/inbox/check`, `/api/instance/push/*`.
+Instance only: `GET /api/instance/inbox/summary`, `GET/POST/DELETE /api/instance/inbox/unrouted[/:id]` (list, retry, discard), `GET /api/instance/inbox/unrouted/:id` (preview: the sender report, virus and remote-image flags and the attachment names of the original), `GET …/unrouted/:id/links` (where its links lead), `GET …/unrouted/:id/document` (the original rendered as a delivered message's document) and `GET …/unrouted/:id/raw` (the original, 403 on a virus verdict), `GET/DELETE /api/instance/inbox/waiting[/:id]` (list, dismiss), `GET/POST/DELETE /api/instance/inbox/sender-blocks[/:id]` (list with `before` cursor, create a block or mute, remove a rule; section 4.4), `GET /api/instance/inbox/kept` with `/progress`, and `POST /api/instance/inbox/kept[/:id]/reingest` (originals kept in S3 and their repair, B192i), `POST /api/instance/inbox/check`, `/api/instance/push/*`.
 
 ### As built (B192c)
 

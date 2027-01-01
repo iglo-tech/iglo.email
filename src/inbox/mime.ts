@@ -4,6 +4,7 @@ import type { Address as MimeAddress } from "postal-mime";
 import { recipientTokens, visibleTokens } from "@/inbox/recipient-scan";
 import type { Address } from "@/inbox/types";
 import type { Reports } from "@/deliverability/dmarc";
+import { sameSite } from "@/inbox/site";
 import { asciiAddress, asciiDomain } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
@@ -149,6 +150,8 @@ export interface ParsedMail {
   dmarc?: Reports;
   identity: string | null;
   from: Address;
+  /** It names addresses of more than one site as its sender. */
+  severalSenders?: boolean;
   visibleRecipients?: Array<string>;
   to: Array<Address>;
   cc: Array<Address>;
@@ -183,6 +186,13 @@ export interface ParsedMail {
   attachments: Array<Part>;
   failed: boolean;
   truncated: boolean;
+}
+function severalSenders(headers: ReadonlyArray<{ key: string; value: string }>) {
+  const hosts = headers
+    .filter(({ key }) => key === "from")
+    .flatMap(({ value }) => [...recipientTokens(value)])
+    .map((address) => asciiDomain(address.slice(address.lastIndexOf("@") + 1)).toLowerCase());
+  return hosts.some((host) => !sameSite(host, hosts[0] ?? ""));
 }
 function ids(header = "") {
   const value = header.trim();
@@ -435,6 +445,7 @@ async function parse(
     const result: ParsedMail = {
       identity,
       from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },
+      severalSenders: severalSenders(mail.headers),
       to: addresses(mail.to),
       cc: addresses(mail.cc),
       bcc: addresses(mail.bcc),

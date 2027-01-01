@@ -2598,11 +2598,15 @@ original cannot be downloaded.
 **Who sent it.** Each received message says what is known about its sender, and **How we know** lists the evidence:
 the three checks, where an answer would go and where the links really lead.
 
-- **This is probably fake**: the address shown belongs to somebody else. Delete the message.
-- **The name shows "…", but this comes from …**: the name borrows a brand or an address. The brands are the list
-  in the instance's Inbox settings.
+- **This is probably fake**: the address shown most likely belongs to somebody else. Delete the message, unless you
+  expected it and somebody forwarded it to you: a forward can break the checks too.
+- **The name shows "…", but this comes from …**: the name borrows a brand or an address. Mailing lists and
+  some company systems do that too, so ask yourself whether you know that domain. The brands are the list in the
+  instance's Inbox settings. Add a domain there when a real one is missing.
 - **We couldn't verify that this came from …**: a check failed or none confirmed the sender. Do not trust links or
   payment requests in it.
+- **It names more than one sender** or **It doesn't show a sender's address**: treat it like the one above.
+- **We can't confirm that this comes from …**: nothing failed, but nothing proved the address either.
 - **Confirmed: this comes from …**: the address is real. A swindler can own a domain too, so read which one it is.
 
 #### Originals in S3 for the first weeks

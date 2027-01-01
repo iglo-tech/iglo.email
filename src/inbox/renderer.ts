@@ -9,7 +9,7 @@ import {
   fallbackBody,
   rowsForText,
   sanitizeFragment,
-  textDocument,
+  shownMarkup,
   textFragment,
 } from "@/inbox/render";
 import type { DocumentInput } from "@/inbox/render";
@@ -50,9 +50,7 @@ function output(job: Job) {
       return documentBody(job.input);
     }
     case "links": {
-      return JSON.stringify(
-        linksOf(job.html.trim() ? sanitizeFragment(job.html, false) : textDocument(job.text)),
-      );
+      return JSON.stringify(linksOf(shownMarkup(job.html, job.text)));
     }
     case "fragment": {
       return sanitizeFragment(job.html, job.written);

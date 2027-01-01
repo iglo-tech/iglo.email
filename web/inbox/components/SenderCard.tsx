@@ -3,10 +3,9 @@ import { CaretDownIcon, InfoIcon, ShieldCheckIcon, ShieldWarningIcon } from "@ph
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ReactNode } from "react";
-import type { Message, MessageLinks, SenderReport } from "@/inbox/types";
-import { api } from "@/web/inbox/lib/api";
+import { sameSite } from "@/inbox/site";
+import type { MessageLinks, SenderReport } from "@/inbox/types";
 import { plural } from "@/web/inbox/lib/format";
-import { keys } from "@/web/inbox/lib/queries";
 
 const SHOWN_HOSTS = 8;
 
@@ -18,27 +17,31 @@ interface Verdict {
 
 const CAREFUL = "Be careful with links, files and requests for money.";
 
-function verdictOf({ level, domain, claims }: SenderReport): Verdict {
-  const sender = domain || "this sender";
+function verdictOf({ level, domain, claims, several_senders: several }: SenderReport): Verdict {
+  const sender = domain || "the address shown";
   switch (level) {
     case "forged": {
       return {
         tone: "error",
         title: `This is probably fake: it doesn't come from ${sender}`,
-        text: "Someone else put that address on it. Don't open its links or files, and don't give it any data.",
+        text: "Most likely someone else put that address on it. Forwarded mail can look the same. Unless you expected this message, don't open its links or files, and don't give it any data.",
       };
     }
     case "suspicious": {
       return {
         tone: "alert",
         title: `The name shows "${claims}", but this comes from ${sender}`,
-        text: `Someone may be pretending to be ${claims}. ${CAREFUL}`,
+        text: `Unless you know ${sender}, treat this as someone pretending to be ${claims}. ${CAREFUL}`,
       };
     }
     case "unverified": {
       return {
         tone: "alert",
-        title: `We couldn't verify that this came from ${sender}`,
+        title: several
+          ? "It names more than one sender, so we can't tell who sent it"
+          : domain
+            ? `We couldn't verify that this came from ${domain}`
+            : "It doesn't show a sender's address, so we can't tell who sent it",
         text: `Someone may be pretending to be this sender. ${CAREFUL}`,
       };
     }
@@ -46,7 +49,7 @@ function verdictOf({ level, domain, claims }: SenderReport): Verdict {
       return {
         tone: "plain",
         title: `We can't confirm that this comes from ${sender}`,
-        text: "No check failed, but the domain doesn't publish the rule (DMARC) that would prove its address. If the message asks for money or data, ask the sender another way.",
+        text: "No check failed, but the one that would prove the address (DMARC) gave no result. If the message asks for money or data, ask the sender another way.",
       };
     }
     case "verified": {
@@ -73,8 +76,6 @@ function Links({ sender, links }: { readonly sender: string; readonly links: Mes
   if (hosts.length === 0) {
     return <li>It has no links to websites.</li>;
   }
-  const isOwn = ({ host }: (typeof hosts)[number]) =>
-    !!sender && (host === sender || host.endsWith(`.${sender}`));
   return (
     <li>
       Its links lead to{" "}
@@ -85,7 +86,7 @@ function Links({ sender, links }: { readonly sender: string; readonly links: Mes
           .join(", ")}
       </strong>
       {hosts.length > SHOWN_HOSTS && ` and ${plural(hosts.length - SHOWN_HOSTS, "other site")}`}
-      {sender && !hosts.some(isOwn) && `. None leads to ${sender}`}.
+      {sender && !hosts.some(({ host }) => sameSite(host, sender)) && `. None leads to ${sender}`}.
     </li>
   );
 }
@@ -96,19 +97,24 @@ function Links({ sender, links }: { readonly sender: string; readonly links: Mes
  */
 export function SenderCard({
   sender,
-  links,
-  linksFailed = false,
-  onOpen,
+  queryKey,
+  loadLinks,
 }: {
   readonly sender: SenderReport;
-  readonly links: MessageLinks | undefined;
-  readonly linksFailed?: boolean;
-  /** The evidence is open, so the links are wanted. */
-  readonly onOpen?: () => void;
+  readonly queryKey: ReadonlyArray<unknown>;
+  /** Read once the evidence is open. */
+  readonly loadLinks: (signal: AbortSignal) => Promise<MessageLinks>;
 }) {
   const { tone, title, text } = verdictOf(sender);
   const isWarning = tone === "error" || tone === "alert";
   const [isOpen, setOpen] = useState(isWarning);
+  const query = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => loadLinks(signal),
+    enabled: isOpen,
+    staleTime: Infinity,
+  });
+  const links = query.data;
   const disguised = links?.disguised ?? [];
   const evidence: ReactNode = (
     <ul className="mt-1 list-disc space-y-1 pl-5 break-words">
@@ -131,7 +137,22 @@ export function SenderCard({
           <strong className="font-medium">{host}</strong>.
         </li>
       ))}
-      {linksFailed && <li>Its links couldn't be checked.</li>}
+      {disguised.length > SHOWN_HOSTS && (
+        <li>{plural(disguised.length - SHOWN_HOSTS, "more link")} like that.</li>
+      )}
+      {query.isFetching && <li>Checking its links…</li>}
+      {query.isError && !query.isFetching && (
+        <li>
+          Its links couldn't be checked.{" "}
+          <button
+            type="button"
+            className="font-medium underline"
+            onClick={() => void query.refetch()}
+          >
+            Check again
+          </button>
+        </li>
+      )}
     </ul>
   );
   const details = (
@@ -140,12 +161,7 @@ export function SenderCard({
         type="button"
         aria-expanded={isOpen}
         className="inline-flex items-center gap-1 rounded font-medium hover:underline max-md:min-h-11"
-        onClick={() => {
-          setOpen(!isOpen);
-          if (!isOpen) {
-            onOpen?.();
-          }
-        }}
+        onClick={() => setOpen(!isOpen)}
       >
         How we know
         <CaretDownIcon size={12} className={isOpen ? "rotate-180" : undefined} aria-hidden />
@@ -182,37 +198,10 @@ export function SenderCard({
       />
       <div className="min-w-0 flex-1 text-kumo-subtle">
         <p className="break-words text-kumo-default">{title}</p>
-        {isOpen && <p className="mt-0.5">{text}</p>}
+        {(isOpen || tone === "plain") && <p className="mt-0.5">{text}</p>}
         {details}
       </div>
     </div>
-  );
-}
-
-/** The card of a delivered message. Its links are read once the evidence is open. */
-export function MessageSender({
-  slug,
-  message,
-}: {
-  readonly slug: string;
-  readonly message: Message;
-}) {
-  const [isOpen, setOpen] = useState(
-    ["forged", "suspicious", "unverified"].includes(message.sender.level),
-  );
-  const links = useQuery({
-    queryKey: keys.links(slug, message.uuid),
-    queryFn: ({ signal }) => api.links(slug, message.uuid, signal),
-    enabled: isOpen,
-    staleTime: Infinity,
-  });
-  return (
-    <SenderCard
-      sender={message.sender}
-      links={links.data}
-      linksFailed={links.isError}
-      onOpen={() => setOpen(true)}
-    />
   );
 }
 
@@ -220,7 +209,7 @@ export function MessageSender({
 export function SenderBadge({ sender }: { readonly sender: SenderReport }) {
   const text = {
     forged: "Probably fake",
-    suspicious: "Suspicious name",
+    suspicious: "Name doesn't match",
     unverified: "Not verified",
     unconfirmed: "",
     verified: "",

@@ -41,6 +41,7 @@ const message = (fields: Partial<Message>): Message => ({
     dkim: "pass",
     dmarc: "pass",
     claims: null,
+    several_senders: false,
     reply_to: null,
   },
   has_virus: false,

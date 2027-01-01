@@ -106,6 +106,111 @@ test("mail without a mailbox leads to adding its address", async ({ page }) => {
   await expect(item).toHaveCount(0);
 });
 
+const report = {
+  level: "verified",
+  domain: "evil.example",
+  spf: "pass",
+  dkim: "pass",
+  dmarc: "pass",
+  claims: null,
+  several_senders: false,
+  reply_to: null,
+};
+for (const [what, sender, badge, title, text] of [
+  [
+    "a borrowed name",
+    { level: "suspicious", claims: "PayPal" },
+    "Name doesn't match",
+    'The name shows "PayPal", but this comes from evil.example',
+    "Unless you know evil.example, treat this as someone pretending to be PayPal",
+  ],
+  [
+    "several senders",
+    { level: "unverified", several_senders: true },
+    "Not verified",
+    "It names more than one sender",
+    "Be careful with links",
+  ],
+  [
+    "an unproven address",
+    { level: "unconfirmed", dmarc: "none" },
+    "",
+    "We can't confirm that this comes from evil.example",
+    "(DMARC) gave no result",
+  ],
+  [
+    "mail without checks",
+    { level: "unchecked", spf: "none", dkim: "none", dmarc: "none" },
+    "",
+    "The sender wasn't checked",
+    "without check results",
+  ],
+]) {
+  test(`the sender of ${what} is described, and its links can be checked again`, async ({
+    page,
+    server,
+  }) => {
+    await server.mock("unrouted", [
+      {
+        id: 31,
+        from: { name: "Someone", address: "a@evil.example" },
+        sender: { ...report, ...sender },
+        subject: "Your account",
+        recipients: ["sales@acme.example"],
+        received_at: new Date().toISOString(),
+      },
+    ]);
+    let lookups = 0;
+    await page.route("**/unrouted/31/links", (route) => {
+      lookups++;
+      return lookups === 1
+        ? route.fulfill({ status: 503, json: { message: "Try again." } })
+        : route.fulfill({
+            json: {
+              data: {
+                hosts: [{ host: "evil.example", count: 1 }],
+                disguised: [{ shown: "paypal.com", host: "evil.example" }],
+              },
+            },
+          });
+    });
+    await page.route("**/unrouted/31/document*", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<p>Hello</p>" }),
+    );
+    await page.route("**/unrouted/31", (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            sender: { ...report, ...sender },
+            has_virus: false,
+            has_remote_images: false,
+            attachments: [],
+          },
+        },
+      }),
+    );
+    await openInbox(page, "/_/settings/unrouted");
+    const item = page.getByRole("listitem").filter({ hasText: "Your account" });
+    await expect(item).toBeVisible();
+    for (const known of ["Name doesn't match", "Not verified", "Probably fake"]) {
+      await expect(item.getByText(known, { exact: true })).toHaveCount(known === badge ? 1 : 0);
+    }
+    await item.getByRole("button", { name: "Read message" }).click();
+    await expect(item).toContainText(title);
+    await expect(item).toContainText(text);
+    const how = item.getByRole("button", { name: "How we know" });
+    await expect(how).toBeVisible();
+    if ((await how.getAttribute("aria-expanded")) === "false") {
+      expect(lookups).toBe(0);
+      await how.click();
+    }
+    await expect(item).toContainText("Its links couldn't be checked.");
+    await item.getByRole("button", { name: "Check again" }).click();
+    await expect(item).toContainText("A link shows paypal.com, but leads to evil.example.");
+    await expect(item).not.toContainText("None leads to");
+  });
+}
+
 test("undelivered mail can be read before deciding about it", async ({ page }) => {
   await openInbox(page, "/_/settings/unrouted");
   const item = page.getByRole("listitem").filter({ hasText: "Oak samples" });
@@ -319,6 +424,7 @@ test("late mail that needs a decision shows up on the open page", async ({ page,
     {
       id: 1,
       from: { name: "", address: "ida@fjord.example" },
+      sender: { level: "verified", domain: "fjord.example" },
       subject: "Moved while you looked",
       recipients: ["sales@acme.example"],
       received_at: new Date().toISOString(),

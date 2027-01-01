@@ -5,6 +5,7 @@
 //
 // POST /mock/<action> drives what a server does by itself: new mail, another window's edit, a send
 // that fails, a slow or failing API. See `controls`.
+import { shownMarkup } from "@/inbox/render";
 import { linksOf, senderReport } from "@/inbox/sender";
 import type { SenderReport } from "@/inbox/types";
 import type {
@@ -949,7 +950,7 @@ export function startMockServer(port = 0) {
           return document(message, params.get("images") === "1");
         }
         if (action === "links") {
-          return linksOf(message.html);
+          return linksOf(shownMarkup(message.html, message.text));
         }
         if (action === "quote") {
           return {
@@ -1270,11 +1271,14 @@ export function startMockServer(port = 0) {
           const source = `From: ${message.from.name} <${message.from.address}>\r\nTo: ${message.recipients.join(", ")}\r\nSubject: ${message.subject}\r\n\r\nUndelivered body`;
           return file("message.eml", "message/rfc822", new TextEncoder().encode(source));
         }
+        if (action === "links") {
+          waitingUnrouted(id);
+          return { hosts: [{ host: "pay.elsewhere.example", count: 2 }], disguised: [] };
+        }
         if (id) {
           waitingUnrouted(id);
           return {
             sender: reportOf("unverified", waitingUnrouted(id).from),
-            links: { hosts: [{ host: "pay.elsewhere.example", count: 2 }], disguised: [] },
             has_virus: false,
             has_remote_images: false,
             attachments: [
