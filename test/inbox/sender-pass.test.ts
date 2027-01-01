@@ -103,3 +103,45 @@ test("starring a conversation does not trust the sender reported out of it", asy
   const tier = (address: string) => store.senderTier(box?.uuid ?? "", address);
   expect([tier("friend@example.net"), tier(spammer)]).toEqual(["trusted", "unknown"]);
 });
+
+test("the shared Inbox keeps mail filed elsewhere while earlier mail was being deleted", async () => {
+  const store = await seed(true);
+  const discard = store.files.discard.bind(store.files);
+  let waits = 0;
+  store.files.discard = async (names) => {
+    if ((waits += 1) === 1) {
+      db.run(
+        `UPDATE inbox_message_state SET folder='spam',trashed_at='2026-01-03'
+         WHERE message_id=(SELECT id FROM inbox_messages WHERE uuid='message403')`,
+      );
+    }
+    await discard(names);
+  };
+  const writes = new ScopedInboxWrites(
+    store,
+    { kind: "owner" },
+    () => {},
+    () => true,
+  );
+  const result = await writes.retroactiveBlock("address", spammer, undefined, "delete");
+  expect(result).toEqual({ moved: 0, deleted: 401, skipped: 1 });
+  expect(left()).toEqual(["draft", "friend", "message402", "message403"]);
+});
+
+test("starring mail while filing it as spam trusts nobody", async () => {
+  const store = await seed(true);
+  const writes = new ScopedInboxWrites(
+    store,
+    { kind: "owner" },
+    () => {},
+    () => true,
+  );
+  const reads = new ScopedInboxReads(db, { kind: "owner" });
+  writes.patch(
+    { uuids: ["thread1"], starred: true, folder: "spam" },
+    { revision: reads.revision(), version: reads.version() },
+    { view: "inbox" },
+  );
+  const [box] = store.mailboxes();
+  expect(store.senderTier(box?.uuid ?? "", spammer)).toBe("unknown");
+});

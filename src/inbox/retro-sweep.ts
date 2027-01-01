@@ -194,6 +194,11 @@ export interface RetroMatch {
   readonly ruleIds: ReadonlyArray<string>;
 }
 
+/** An operator waits for a sweep: a rule that breaks ends it instead of leaving hits out unseen. */
+const failed = (message: string): never => {
+  throw new Error(message);
+};
+
 export interface RetroJudgement {
   /** The messages at least one rule fired on; the rest are not kept. */
   readonly matches: ReadonlyArray<RetroMatch>;
@@ -263,7 +268,7 @@ export function judgeRetroCandidates(
         ? sampleOf?.(row)
         : undefined,
     };
-    const { hits } = evaluateFilter(rules, () => modes, context, at);
+    const { hits } = evaluateFilter(rules, () => modes, context, at, failed);
     if (hits.length) {
       matches.push({ row, ruleIds: hits.map((hit) => hit.rule) });
     }

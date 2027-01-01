@@ -132,21 +132,6 @@ export class ScopedInboxWrites {
           "UPDATE inbox_message_state SET is_starred=? WHERE message_id IN (SELECT value FROM json_each(?))",
           [input.starred, ids],
         );
-        if (input.starred) {
-          // Starring trusts the senders of the starred messages from then on (#400), but nobody
-          // whose mail is in spam; un-starring revokes nothing.
-          const senders = db
-            .query<{ mailbox_id: bigint; address: string; name: string }, [string]>(
-              `SELECT DISTINCT m.mailbox_id,m.from_address address,m.from_name name FROM inbox_messages m
-JOIN inbox_message_state s ON s.message_id=m.id
-WHERE m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) AND m.direction='inbound'
-AND s.folder<>'spam' AND s.spam_trash=0 AND trim(m.from_address)<>''`,
-            )
-            .all(ids);
-          for (const sender of senders) {
-            this.store.trust(sender.mailbox_id, now, [sender]);
-          }
-        }
       }
       if (input.folder) {
         // A manual move to spam teaches the instance-wide memory (#403), as the legacy patch
@@ -184,6 +169,22 @@ AND s.folder<>'spam' AND s.spam_trash=0 AND trim(m.from_address)<>''`,
               threading.refresh(thread.id, now);
             }
           }
+        }
+      }
+      if (input.starred) {
+        // After the move, so that starring mail while it is filed as spam trusts nobody.
+        // Starring trusts the senders of the starred messages from then on (#400), but nobody
+        // whose mail is in spam; un-starring revokes nothing.
+        const senders = db
+          .query<{ mailbox_id: bigint; address: string; name: string }, [string]>(
+            `SELECT DISTINCT m.mailbox_id,m.from_address address,m.from_name name FROM inbox_messages m
+JOIN inbox_message_state s ON s.message_id=m.id
+WHERE m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) AND m.direction='inbound'
+AND s.folder<>'spam' AND s.spam_trash=0 AND trim(m.from_address)<>''`,
+          )
+          .all(ids);
+        for (const sender of senders) {
+          this.store.trust(sender.mailbox_id, now, [sender]);
         }
       }
       db.run("UPDATE inbox_state SET version=version+1");
@@ -282,7 +283,12 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
    * whole; where somebody else wrote too, only the sender's own messages do. The one enumeration the retroactive
    * block and "Report spam from this sender" count and move from.
    */
-  private senderThreads(kind: SenderBlockKind, value: string, mailbox: string | undefined) {
+  private senderThreads(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+    only?: ReadonlyArray<string>,
+  ) {
     const { db } = this.store;
     const run = () => {
       const { sql, params } = visibleMessages(db, this.scope);
@@ -302,7 +308,8 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
         matched AS (SELECT DISTINCT m.thread_id FROM visible m
           WHERE m.direction='inbound' AND m.status!='draft' AND m.folder IN ('inbox','archive')
           AND (? IS NULL OR m.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?))
-          AND ${match.condition})
+          AND ${match.condition}
+          ${only ? "AND m.thread_id IN (SELECT id FROM inbox_threads WHERE uuid IN (SELECT value FROM json_each(?)))" : ""})
         SELECT m.thread_id,t.uuid thread_uuid,m.uuid,m.status,
         m.direction='inbound' AND ${match.condition} theirs,
         m.direction='inbound' AND m.status!='draft' AND NOT (${match.condition}) other
@@ -315,6 +322,7 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
           mailbox ?? null,
           mailbox ?? "",
           ...match.params,
+          ...(only ? [JSON.stringify(only)] : []),
           ...match.params,
           ...match.params,
         );
@@ -498,13 +506,9 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
   ): Promise<SenderBlockRetroactiveResult> {
     this.check();
     const { db } = this.store;
-    const threads = new Map<string, { thread_id: bigint; messages: Array<string> }>();
-    for (const row of this.senderThreads(kind, value, mailbox)) {
-      const thread = threads.get(row.thread_uuid) ?? { thread_id: row.thread_id, messages: [] };
-      thread.messages.push(row.uuid);
-      threads.set(row.thread_uuid, thread);
-    }
-    const candidates = [...threads].map(([uuid, thread]) => ({ uuid, ...thread }));
+    const uuids = [
+      ...new Set(this.senderThreads(kind, value, mailbox).map((row) => row.thread_uuid)),
+    ];
     let skipped = 0;
     const folder = target === "delete" ? "trash" : target;
     const move = (batch: Array<{ uuid: string; messages: Array<string> }>) => {
@@ -541,13 +545,22 @@ AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_t
     };
     let moved = 0;
     let deleted = 0;
-    for (let at = 0; at < candidates.length; at += 200) {
-      const found = candidates.slice(at, at + 200);
-      // Files are deleted between batches, and a draft can be started meanwhile: what a batch may
-      // delete is decided here, with no wait before its transactions.
+    for (let at = 0; at < uuids.length; at += 200) {
+      // Files are deleted between batches. Meanwhile mail can arrive, be moved or get a draft, so
+      // what a batch takes is decided here, with no wait before its transactions.
+      const threads = new Map<string, { thread_id: bigint; messages: Array<string> }>();
+      for (const row of this.senderThreads(kind, value, mailbox, uuids.slice(at, at + 200))) {
+        const thread = threads.get(row.thread_uuid) ?? { thread_id: row.thread_id, messages: [] };
+        thread.messages.push(row.uuid);
+        threads.set(row.thread_uuid, thread);
+      }
+      const found = [...threads].map(([uuid, thread]) => ({ uuid, ...thread }));
       const kept = target === "delete" ? this.unfinished(found) : new Set();
       const batch = found.filter((one) => !kept.has(one.thread_id));
       skipped += kept.size;
+      if (!batch.length) {
+        continue;
+      }
       const result = move(batch);
       if (target !== "delete") {
         moved += result.changed;
