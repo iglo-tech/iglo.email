@@ -85,6 +85,8 @@ test("done clears the envelope MAIL FROM with the verdicts", async () => {
   await f.wait(async () => (await keptCount()) === 1);
   expect(intakeRow()?.envelope_from).toBe("sender@example.net");
   await f.set("s3_keep_days", 0);
+  // A minute passing during the S3 delete would end it at its 30 s limit.
+  await f.settled();
   f.clock.advance(minute);
   await f.wait(() => intakeRow()?.state === "done");
   expect(intakeRow()).toMatchObject({

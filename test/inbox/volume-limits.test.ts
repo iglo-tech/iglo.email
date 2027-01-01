@@ -397,6 +397,28 @@ test("mail the SES verdicts already file spam spends no budget and records no hi
   });
 });
 
+test("the same message delivered again, or one that could not be stored, counts once", async () => {
+  for (let i = 0; i < 4; i++) {
+    await send(`counted-${i}@sender.example`, ana, "Hello");
+  }
+  // A trailing line makes other bytes of the same message: judged again, then found a duplicate.
+  const copy = Buffer.concat([raw("counted-0@sender.example", ana, "Hello"), Buffer.from("\r\n")]);
+  const duplicate = await deliver(copy, { mailbox, verdicts: verified });
+  expect(duplicate.duplicate).toBe(true);
+  const failing = send("retried@sender.example", ana, "Hello", {
+    beforeCommit: () => {
+      throw new Error("the disk is full");
+    },
+  });
+  await expect(failing).rejects.toThrow("the disk is full");
+  const fifth = await send("retried@sender.example", ana, "Hello");
+  expect(store.message(fifth.message)).toMatchObject({ filter_hits: [] });
+  const sixth = await send("sixth@sender.example", ana, "Hello");
+  expect(store.message(sixth.message)).toMatchObject({
+    filter_hits: [hit("volume-address", 6, 5)],
+  });
+});
+
 test("a zero limit disables its rule; off counts nothing and re-enabling starts a fresh window", async () => {
   limits = { address: 0, domain: 0 };
   for (let i = 0; i < 8; i++) {

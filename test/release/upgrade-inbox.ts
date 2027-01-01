@@ -13,6 +13,7 @@ import type {
   MailboxInput,
   Message,
   PushSubscriptionRecord,
+  SenderBlock,
   Thread,
   ThreadPage,
   ThreadsPatch,
@@ -25,7 +26,7 @@ import { envelope } from "@/test/bounces/ses-fixture";
 import { mail } from "@/test/inbox/mail";
 import { device, PUBLIC_ADDRESS, vapid } from "@/test/push/fixture";
 import { asBody } from "@/test/read-body";
-import { announce, INBOX_SETTINGS, PREFIX } from "@/test/release/upgrade-outside";
+import { announce, ENVELOPE_SENDER, INBOX_SETTINGS, PREFIX } from "@/test/release/upgrade-outside";
 import type { Outside, Verdicts } from "@/test/release/upgrade-outside";
 import { otherThan, person } from "@/test/release/upgrade-states";
 import type { InstanceClient } from "@/test/settings/instance-client";
@@ -314,6 +315,80 @@ export async function startInbox(inbox: Inbox) {
   }
 }
 
+/** Sender rules of every kind and what they did, and a sender allowed by hand, in its own mailbox. */
+async function fillRules(inbox: Inbox, slug: string, box: Mailbox) {
+  const { call, client, arrives } = inbox;
+  const rules = "/api/instance/inbox/sender-blocks";
+  if ((await inbox.status("GET", rules)).status === 404) {
+    return; // The previous release has none (#399).
+  }
+  const from = (sender: string, subject: string, headers: Array<string> = []) => {
+    const id = `${slug}-${subject.toLowerCase().replaceAll(" ", "-")}`;
+    const raw = mail({
+      id: `${id}@example.net`,
+      from: `Someone <${sender}>`,
+      to: box.address,
+      subject,
+      text: text(subject),
+      headers,
+    });
+    return inbox.receive(id, [box.address], raw);
+  };
+  const hits = async () =>
+    (await call<Array<SenderBlock>>("GET", rules)).reduce((sum, { hits: count }) => sum + count, 0);
+  const counted = async (label: string, send: () => Promise<void>) => {
+    const before = await hits();
+    await send();
+    await inbox.until(label, async () => (await hits()) > before);
+  };
+  await call("POST", rules, { kind: "domain", value: `${slug}.blocked.example` }, 201);
+  await call(
+    "POST",
+    rules,
+    {
+      kind: "address",
+      value: `noisy@${slug}.example.net`,
+      action: "mute",
+      scope_kind: "project",
+      scope_id: slug,
+    },
+    201,
+  );
+  await counted("the dropped mail", () => from(`x@${slug}.blocked.example`, "Never seen"));
+  await counted("the muted mail", () => from(`noisy@${slug}.example.net`, "Muted"));
+  await arrives(slug, "Muted", "archive");
+  await call(
+    "POST",
+    rules,
+    { kind: "address", value: ENVELOPE_SENDER, scope_kind: "mailbox", scope_id: box.uuid },
+    201,
+  );
+  await counted("the mail dropped by its envelope", () => from("any@example.net", "By envelope"));
+  await call(
+    "POST",
+    at(slug, "/contacts/trust"),
+    { mailbox: box.uuid, address: `friend@${slug}.example.net`, trusted: true },
+    200,
+  );
+  await client.update((current) => ({
+    ...current,
+    "inbox.filter.rules": { "bulk-archive": "enforce" },
+  }));
+  await inbox.receive(
+    `${slug}-bulk`,
+    [desk(slug)],
+    mail({
+      id: `${slug}-bulk@example.net`,
+      from: `News <bulk@${slug}.example.net>`,
+      to: desk(slug),
+      subject: "Bulk",
+      text: text("Bulk"),
+      headers: ["List-Unsubscribe: <https://example.net/u>", "Precedence: bulk"],
+    }),
+  );
+  await arrives(slug, "Bulk", "archive");
+}
+
 export async function fillInbox(inbox: Inbox, slug: string): Promise<FilledInbox> {
   const { call, outside, arrives } = inbox;
   const main = desk(slug);
@@ -336,8 +411,9 @@ export async function fillInbox(inbox: Inbox, slug: string): Promise<FilledInbox
     catch_all_domain: `any.${slug}.example.org`,
   });
   // The first mailbox is the default one otherwise.
-  await mailbox({ address: `second@${slug}.example.org`, is_default: true });
+  const second = await mailbox({ address: `second@${slug}.example.org`, is_default: true });
   await arrives(slug, `Swept ${slug}`);
+  await fillRules(inbox, slug, second);
 
   await receive("question", "Question", withFiles(`${slug}-question`, main, "Question"));
   const question = await arrives(slug, "Question");

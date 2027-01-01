@@ -323,6 +323,8 @@ test("references into a spam thread do not exempt the reply", async () => {
     { rule: "unknown-unverified", mode: "enforce", action: "spam" },
     { rule: "dmarc-fail-unknown", mode: "shadow", action: "spam" },
     { rule: "spf-dkim-both-fail", mode: "shadow", action: "spam" },
+    // Reporting the seed taught its body, which this reply repeats.
+    { rule: "spam-memory", mode: "shadow", action: "spam" },
   ]);
 });
 

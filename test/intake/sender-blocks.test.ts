@@ -23,6 +23,7 @@ import {
   prefix,
   secret,
   team,
+  unknown,
 } from "@/test/intake/fixture";
 import { request } from "@/test/projects/fixture";
 import { device } from "@/test/push/fixture";
@@ -359,6 +360,81 @@ test("a mailbox block drops only that mailbox's copy", async () => {
   }
 });
 
+test("a project block leaves a recipient without a mailbox in Undelivered mail; an instance block does not", async () => {
+  const narrow = await create({
+    kind: "address",
+    value: "sender@example.net",
+    scope_kind: "project",
+    scope_id: "main",
+  });
+  f.s3.put("part", raw("part"));
+  expect(await f.notify("part", [team, unknown])).toBe(200);
+  await f.wait(async () => (await f.list()).length === 1);
+  expect((await f.list())[0]?.recipients).toEqual([unknown]);
+  expect(f.s3.has("part")).toBe(true);
+  expect(copies("main")).toHaveLength(0);
+  expect(await hits()).toBe(1);
+
+  expect((await f.call("DELETE", blocksPath + "/" + narrow.id)).status).toBe(204);
+  await create({ kind: "address", value: "sender@example.net" });
+  f.s3.put("whole", raw("whole"));
+  expect(await f.notify("whole", [team, unknown])).toBe(200);
+  await f.wait(() => !f.s3.has("whole"));
+  expect(await f.list()).toHaveLength(1);
+});
+
+test("a delivery retried for another copy counts one hit for the blocked one", async () => {
+  await create({
+    kind: "address",
+    value: "sender@example.net",
+    scope_kind: "project",
+    scope_id: "main",
+  });
+  await f.restart(() => {
+    const store = f.project("alpha");
+    placeRestoreHold(store.db, f.clock.now().toISOString());
+    store.db.close();
+  });
+  f.s3.put("again", raw("again"));
+  expect(await f.notify("again", [team, other])).toBe(200);
+  await f.wait(async () => (await hits()) === 1);
+  await f.settled();
+  await f.restart(() => {
+    const store = f.project("alpha");
+    releaseRestoreHold(store.db, must(holdRecord(store.db), "hold"), f.clock.now().toISOString());
+    store.db.close();
+  });
+  f.clock.advance(5 * minute);
+  await f.wait(() => copies("alpha").length === 1);
+  expect(await hits()).toBe(1);
+  expect(copies("main")).toHaveLength(0);
+});
+
+test("repairing a kept original does not bring back the copy a block dropped", async () => {
+  await create({
+    kind: "address",
+    value: "sender@example.net",
+    scope_kind: "project",
+    scope_id: "main",
+  });
+  f.s3.put("kept", raw("kept").replace("To: Team <team@example.com>", `To: ${team}, ${other}`), 80);
+  f.clock.advance(6 * minute);
+  await f.wait(() => copies("alpha").length === 1);
+  await f.settled();
+  expect(copies("main")).toHaveLength(0);
+
+  const kept = "/api/instance/inbox/kept";
+  expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
+  await f.wait(async () => {
+    const { data } = await readJson<{ data: Array<{ repair: { status: string } | null }> }>(
+      await f.call("GET", kept),
+    );
+    return data[0]?.repair?.status === "complete";
+  });
+  expect(copies("main")).toHaveLength(0);
+  expect(copies("alpha")).toHaveLength(1);
+});
+
 test("unblocking lets later mail through and an expired block no longer drops", async () => {
   const block = await create({ kind: "address", value: "sender@example.net" });
   await f.set("enabled", true);
@@ -659,7 +735,7 @@ test("the block list pages by before cursor", async () => {
 // Retroaction (#398): a block may also move existing inbox/archive conversations from the
 // sender, through the store's own patch/delete paths. Counts come back in the create answer.
 
-test("retroactive spam moves inbox and archive threads, mixed ones whole, and one comes back with Not spam", async () => {
+test("retroactive spam moves inbox and archive threads, leaves mixed ones, and one comes back with Not spam", async () => {
   await f.set("enabled", true);
   f.s3.put("a1", mail("a1", "Alpha"));
   expect(await f.notify("a1", [team])).toBe(200);
@@ -695,17 +771,18 @@ test("retroactive spam moves inbox and archive threads, mixed ones whole, and on
     value: "sender@example.net",
     retroactive: "spam",
   });
-  expect(created.retroactive_result).toEqual({ moved: 3, deleted: 0, skipped: 0 });
+  expect(created.retroactive_result).toEqual({ moved: 2, deleted: 0, skipped: 1 });
   expect(folderOf("main", alpha)).toBe("spam");
   expect(folderOf("main", beta)).toBe("spam");
-  // The mixed conversation moved whole, as a patch moves it, friend's message included.
-  expect(folderOf("main", gamma)).toBe("spam");
-  expect(folderOf("main", delta)).toBe("inbox");
-
-  // One conversation comes back alone with "Not spam", intact.
-  patchFolder("main", gamma, "inbox");
+  // A legacy conversation has one folder, so moving this one would hide the friend's mail.
   expect(folderOf("main", gamma)).toBe("inbox");
   expect(messagesOf("main", gamma)).toHaveLength(2);
+  expect(folderOf("main", delta)).toBe("inbox");
+
+  // One conversation comes back alone with "Not spam".
+  patchFolder("main", beta, "inbox");
+  expect(folderOf("main", beta)).toBe("inbox");
+  expect(folderOf("main", alpha)).toBe("spam");
 
   // And the block itself is live: the next mail from the sender is dropped.
   f.s3.put("a6", mail("a6", "Zeta"));
@@ -1309,6 +1386,51 @@ test("shared inbox: retroactive delete leaves the copy with a draft and reports 
     expect(await view("inbox")).toHaveLength(1);
     const kept = await detail(betaThread!.uuid);
     expect(kept.messages.some((message) => message.status === "draft")).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("shared inbox: in a conversation somebody else wrote in, only the blocked sender's mail is deleted", async () => {
+  const f = await sharedBlocksFixture();
+  try {
+    const send = async (id: string, from: string, subject: string, headers = "") => {
+      f.s3.put(
+        id,
+        `From: ${from}\r\nTo: ${alphaAddress}\r\nSubject: ${subject}\r\nMessage-ID: <${id}@example.net>\r\n${headers}\r\nBody of ${id}`,
+      );
+      expect(await f.notify(id, [alphaAddress], from)).toBe(200);
+      await f.wait(() => f.intakeState(id) === "done");
+    };
+    await send("m1", "friend@example.org", "Plans");
+    await send(
+      "m2",
+      "sender@example.net",
+      "Re: Plans",
+      "In-Reply-To: <m1@example.net>\r\nReferences: <m1@example.net>\r\n",
+    );
+    await send("m3", "sender@example.net", "Alone");
+    expect(f.inboxThreads()).toBe(2);
+
+    const response = await f.live.call("POST", blocksPath, {
+      kind: "address",
+      value: "sender@example.net",
+      retroactive: "delete",
+    });
+    expect(response.status, await response.clone().text()).toBe(201);
+    const created = (await readJson<{ data: SenderBlockCreated }>(response)).data;
+    expect(created.retroactive_result).toEqual({ moved: 0, deleted: 2, skipped: 0 });
+
+    const { data } = await readJson<{ data: { threads: Array<{ uuid: string }> } }>(
+      await f.live.call("GET", "/api/instance/inbox/threads?view=inbox"),
+    );
+    expect(data.threads).toHaveLength(1);
+    const left = await readJson<{ data: { messages: Array<{ from: { address: string } }> } }>(
+      await f.live.call("GET", `/api/instance/inbox/threads/${data.threads[0]!.uuid}`),
+    );
+    expect(left.data.messages.map((message) => message.from.address)).toEqual([
+      "friend@example.org",
+    ]);
   } finally {
     await f.close();
   }

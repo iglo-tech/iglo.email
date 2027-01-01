@@ -118,6 +118,31 @@ test("a manual report records a sample; automatic spam and an already-spam patch
   expect(wave[0]?.body_hash).toMatch(/^[0-9a-f]{64}$/);
 });
 
+test("a duplicate delivery counts no second hit, and Not spam forgets what the report taught", async () => {
+  await setMode("shadow");
+  const first = await deliver("boss@undo.example", "Quarterly numbers for the board", "See below.");
+  await move(first.thread, "spam");
+  const undo = async () => (await samples()).filter((sample) => sample.domain === "undo.example");
+  expect(await undo()).toHaveLength(1);
+
+  const replay = mail({
+    id: "undo-replay@example.net",
+    from: "Boss <boss@undo.example>",
+    subject: "Quarterly numbers for the board",
+    text: "See below.",
+  });
+  await f.deliver("main", team.uuid, replay, { verdicts: verified });
+  expect((await undo())[0]).toMatchObject({ hits: 1 });
+  const again = await f.deliver("main", team.uuid, replay + "\r\n", { verdicts: verified });
+  expect(again.duplicate).toBe(true);
+  expect((await undo())[0]).toMatchObject({ hits: 1 });
+
+  await move(first.thread, "trash");
+  expect(await undo()).toHaveLength(1);
+  await move(first.thread, "inbox");
+  expect(await undo()).toEqual([]);
+});
+
 test("shadow records the hit and counts it on the sample, moving nothing", async () => {
   await setMode("shadow");
   const replay = await deliver(

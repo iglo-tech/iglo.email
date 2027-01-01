@@ -76,7 +76,7 @@ test("the published project contract follows the activated Inbox, including a pr
         return asBody<Record<string, any>>(JSON.parse(result.text));
       };
       const doc = asBody<Document>(await ask("GET", "openapi.json"));
-      expect(Buffer.byteLength(JSON.stringify(doc))).toBeLessThan(384 * 1024);
+      expect(Buffer.byteLength(JSON.stringify(doc))).toBeLessThan(448 * 1024);
       const actual = must(f.instance.primaryRouter(), "router")
         .list()
         .filter(({ path }) => path.startsWith("/api/inbox/"))

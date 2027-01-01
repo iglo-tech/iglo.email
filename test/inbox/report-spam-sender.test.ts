@@ -74,7 +74,7 @@ const preview = (body: Record<string, unknown>) =>
 const act = (body: Record<string, unknown>) =>
   f.app<ReportSpamFromSenderResult>("main", "POST", "/threads/report-spam-sender", body);
 
-test("by address: inbox and archive move, a mixed conversation whole, one comes back alone", async () => {
+test("by address: inbox and archive move, a mixed conversation stays, one comes back alone", async () => {
   const archived = await deliver(team, "sender@example.net", "Archived one");
   await move(archived.thread, "archive");
   const inbox = await deliver(team, "sender@example.net", "Inbox one");
@@ -92,23 +92,23 @@ test("by address: inbox and archive move, a mixed conversation whole, one comes 
 
   const counted = await preview({ kind: "address", value: "Sender@Example.Net" });
   expect(counted.status, counted.text).toBe(200);
-  expect(counted.data).toEqual({ threads: 3 });
+  expect(counted.data).toEqual({ threads: 2 });
 
   const acted = await act({ kind: "address", value: "sender@example.net" });
   expect(acted.status, acted.text).toBe(200);
-  expect(acted.data).toEqual({ moved: 3, skipped: 0 });
+  expect(acted.data).toEqual({ moved: 2, skipped: 1 });
 
   expect(await folderOf(archived.thread)).toBe("spam");
   expect(await folderOf(inbox.thread)).toBe("spam");
-  expect(await folderOf(mixedFirst.thread)).toBe("spam");
+  expect(await folderOf(mixedFirst.thread)).toBe("inbox");
   expect(await folderOf(friend.thread)).toBe("inbox");
   // Already in spam or trash: untouched by the action.
   expect(await folderOf(alreadySpam.thread)).toBe("spam");
   expect(await folderOf(alreadyTrash.thread)).toBe("trash");
 
   // "Not spam" on one conversation brings back only that one.
-  await move(mixedFirst.thread, "inbox");
-  expect(await folderOf(mixedFirst.thread)).toBe("inbox");
+  await move(archived.thread, "inbox");
+  expect(await folderOf(archived.thread)).toBe("inbox");
   expect(await folderOf(inbox.thread)).toBe("spam");
 });
 

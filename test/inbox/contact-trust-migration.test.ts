@@ -34,7 +34,12 @@ function seed(db: ReturnType<typeof openDatabase>) {
             (1,'penpal@away.test','Pen','2026-01-01'),
             (1,'drafty@away.test','Drafty','2026-01-01'),
             (1,'failed@away.test','Failed','2026-01-01'),
-            (1,'refused@away.test','Refused','2026-01-01');`,
+            (1,'refused@away.test','Refused','2026-01-01'),
+            (1,'starred@away.test','Starred','2026-01-01');
+     INSERT INTO inbox_threads(id,uuid,mailbox_id,subject,normalized_subject,folder,is_starred,last_message_at,created_at,updated_at)
+     VALUES(2,'thread-2',1,'Star','star','inbox',1,'2026-01-01','2026-01-01','2026-01-01');
+     INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,is_read,from_address,from_name,to_json,cc_json,bcc_json,subject,snippet,text_body,html_body,dedupe_key,message_at,created_at,updated_at)
+     VALUES('m-starred',2,1,'inbound','received',1,'Starred@Away.Test','Starred','[]','[]','[]','Star','','','','m-starred','2026-01-01','2026-01-01','2026-01-01');`,
   );
   const send = db.query(
     `INSERT INTO inbox_messages(uuid,thread_id,mailbox_id,direction,status,is_read,from_address,from_name,to_json,cc_json,bcc_json,subject,snippet,text_body,html_body,dedupe_key,message_at,created_at,updated_at)
@@ -127,6 +132,8 @@ test("project migration 0047 backfills derived trust from sent history only", ()
     manual: false,
     derived: true,
   });
+  // Starring trusts the sender from now on, so a conversation starred before does too.
+  expect(store.senderTier("box-1", "starred@away.test")).toBe("trusted");
   expect(store.senderTier("box-1", "drafty@away.test")).toBe("seen");
   expect(store.senderTier("box-1", "failed@away.test")).toBe("seen");
   // Refused on the only outbound message to them: earned nothing, stays seen.
@@ -174,6 +181,7 @@ test("instance migration 0015 backfills the same way", () => {
     { address: "failed@away.test", trusted_manual: 0n, trusted_derived: 0n },
     { address: "penpal@away.test", trusted_manual: 0n, trusted_derived: 1n },
     { address: "refused@away.test", trusted_manual: 0n, trusted_derived: 0n },
+    { address: "starred@away.test", trusted_manual: 0n, trusted_derived: 1n },
     { address: "writer@away.test", trusted_manual: 0n, trusted_derived: 0n },
   ]);
   db.close();

@@ -335,6 +335,7 @@ describe("the compiled executable", () => {
       shared.run(
         "DELETE FROM settings WHERE key IN ('sources.enabled', 'sources.enabled_upgrade')",
       );
+      shared.run("ALTER TABLE inbox_intake DROP COLUMN envelope_from");
       shared.run("PRAGMA user_version = 4");
     } finally {
       shared.close();
@@ -379,6 +380,7 @@ test("an upgrade with no project naming a source keeps the module off", async ()
     const shared = openDatabase(dataDir, "instance.db");
     try {
       shared.run("DELETE FROM settings WHERE key = 'sources.enabled'");
+      shared.run("ALTER TABLE inbox_intake DROP COLUMN envelope_from");
       shared.run("PRAGMA user_version = 4");
     } finally {
       shared.close();
