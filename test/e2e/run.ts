@@ -182,6 +182,8 @@ async function playwright(
       progress: () => lines,
       idleMs: 900_000,
       cpuMs: 7_200_000,
+      // Every stack looks at all stacks' processes here.
+      sampleMs: 5000,
     }).finally(() => child.kill()),
     relay(child.stdout, label),
     relay(child.stderr, label),

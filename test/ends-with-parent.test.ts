@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { endsWithParent } from "@/test/ends-with-parent";
 import { untilState } from "@/test/wait";
@@ -8,8 +7,9 @@ const helper = JSON.stringify(resolve(import.meta.dir, "ends-with-parent.ts"));
 
 /** Whether `pid` still runs. One that has ended and waits to be collected does not. */
 function runs(pid: number) {
-  const status = `/proc/${pid}/status`;
-  return existsSync(status) && !/^State:\s*[ZX]/m.test(readFileSync(status, "utf-8"));
+  // `ps` prints nothing for a process that is gone, also when it goes at this moment.
+  const state = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString();
+  return /^[^ZX\s]/.test(state);
 }
 
 // Mutation: the commands without `endsWithParent`, and all three children stay.
