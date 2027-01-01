@@ -156,7 +156,7 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ROOT_URL=https://news.example.com \
   -e IGLO_EMAIL_ADMIN_USER=admin \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
-  ghcr.io/iglo-tech/iglo.email:2.10.0
+  ghcr.io/iglo-tech/iglo.email:2.11.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
@@ -2816,6 +2816,43 @@ inbox API answer `404` (only **Check connection** in the instance settings still
 when you turn the setting on. Do not change the bucket or the prefix while messages wait or are kept: they are fetched and deleted only with
 the settings they arrived under. After a change of the rule, SES can still store mail in the old place for 36 hours.
 
+### Connect an AI agent to the inbox
+
+An agent (Claude Code or another MCP client) can find and read mail and save drafts. It can't send or delete mail: you look at the draft
+in the Inbox and press Send. One token covers every mailbox and project. It needs the shared Inbox, so a server
+that still keeps mail per project doesn't have it.
+
+1. In the Inbox open **Settings**, then **AI agents** (`/_/inbox/_/settings/agents` on the instance host).
+2. Type a name that says where the token will be used and press **Create token**. Use one token per machine, so you can
+   revoke one without the others.
+3. Copy the token. It is shown once, and the server keeps only its hash.
+4. Connect the client over Streamable HTTP:
+
+```sh
+claude mcp add --scope user --transport http iglo-inbox https://<instance-host>/api/instance/inbox/mcp --header "Authorization: Bearer <token>"
+```
+
+**To revoke a token,** press **Revoke** next to it. It stops working at once. Changing the administrator's password
+doesn't revoke tokens. The list shows when each was last used, to the hour. A backup contains the hashes, so restoring one
+also restores the tokens it had: check the list afterwards.
+
+**What the agent sees and changes:**
+
+- It reads all mail, including mail that belongs to no project. Give a token only to a client you trust with that.
+- Reading doesn't mark mail as read. The agent can mark it read or unread, archive it and move it back to the inbox.
+- A draft it saves is an ordinary draft: it appears in Drafts and in the conversation. If a reply to the same message is
+  already being written, the agent is told to use that draft instead of starting another.
+- Attachments up to 1 MiB can be read. Larger ones are opened in the Inbox.
+- Text in mail can try to give an agent orders. The server marks it as data, but don't let an agent act elsewhere on what a message says
+  without looking.
+
+| Answer | Meaning |
+| --- | --- |
+| 401 | The token is missing, mistyped or revoked. |
+| 403 | A browser page on another site sent the request. |
+| 404 | The inbox is off, mail is still kept per project, or this isn't the instance host. |
+| 405 | The client used GET. Choose the Streamable HTTP transport, not SSE. |
+
 ### API access to the inbox
 
 The app needs no token. For a script or an agent that works on **one project**, create an API user on that
@@ -3948,6 +3985,8 @@ claude mcp add --transport http iglo https://<project-host>/api/mcp --header "Au
 ```
 
 The same connection as a project `.mcp.json` is in the [README](../README.md#if-you-are-an-ai-agent). Do not commit a file that holds a real token.
+
+This endpoint has no mail. The shared Inbox has [its own](#connect-an-ai-agent-to-the-inbox), with one token for all projects.
 
 ### Authoring loop
 

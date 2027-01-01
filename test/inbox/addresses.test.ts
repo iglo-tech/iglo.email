@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
+import { formatAddress, replyRecipients } from "@/inbox/reply";
 import type { Address, Message } from "@/inbox/types";
 import {
-  formatAddress,
   hasMoreRecipients,
   isAddress,
   parseAddresses,
   takePasted,
   takeTyped,
-  replyRecipients,
 } from "@/web/inbox/lib/addresses";
 
 const person = (address: string, name = ""): Address => ({ name, address });

@@ -5,6 +5,8 @@
 
 import type {
   Address,
+  AgentToken,
+  AgentTokenCreated,
   Draft,
   DraftCreate,
   DraftSend,
@@ -193,6 +195,7 @@ async function send(url: string, options: RequestInit, timeout: number): Promise
 }
 
 type RequestBody =
+  | { readonly name: string }
   | MappingUpdate
   | DraftCreate
   | DraftSend
@@ -589,6 +592,11 @@ export const api = {
       "/api/instance/logout",
       device ? { push_subscription: device } : undefined,
     ),
+
+  agentTokens: () => get<Array<AgentToken>>(`${root}/agent-tokens`),
+  createAgentToken: (name: string) =>
+    request<AgentTokenCreated>("POST", `${root}/agent-tokens`, { name }),
+  revokeAgentToken: (uuid: string) => request<undefined>("DELETE", `${root}/agent-tokens/${uuid}`),
 
   pushKey: () => get<PushKey>("/api/instance/push/key"),
   pushDevices: () => get<Array<PushSubscriptionRecord>>("/api/instance/push/subscriptions"),

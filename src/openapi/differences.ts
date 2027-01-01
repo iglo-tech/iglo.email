@@ -205,6 +205,12 @@ export const differences: Array<Difference> = [
     applies: ["/api/inbox/import", "POST /api/mcp"],
   },
   {
+    area: "Inbox MCP (D221)",
+    summary:
+      "The instance host has its own MCP endpoint for the shared Inbox, with bearer tokens that the instance administrator issues. It reads mail and saves drafts, and cannot send or delete mail. Its routes are not in this document.",
+    applies: [],
+  },
+  {
     area: "Inbox permissions and settings (B192a, D208)",
     summary:
       "Super Admin gains inbox:get, inbox:send and inbox:manage. Receiving settings are instance-wide and the S3 secret is masked.",

@@ -12,6 +12,7 @@ import {
 } from "@tanstack/react-query";
 import type { InfiniteData, Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { mailboxAddresses } from "@/inbox/reply";
 import type {
   Folder,
   InboxSummary,
@@ -40,6 +41,7 @@ export const keys = {
   waiting: ["waiting"],
   thisDevice: ["push-this-device"],
   devices: ["push-devices"],
+  agentTokens: ["agent-tokens"],
   imports: (slug: string) => ["imports", slug],
   contacts: (slug: string, mailbox: string, q: string) => ["contacts", slug, mailbox, q],
   senderTrust: (slug: string, mailbox: string, address: string) => [
@@ -213,12 +215,7 @@ export async function loadProjects(
 }
 
 export const ownAddresses = (mailboxes: ReadonlyArray<Mailbox>): Set<string> =>
-  new Set(
-    mailboxes.flatMap((mailbox) => [
-      ...(mailbox.address ? [mailbox.address] : []),
-      ...mailbox.aliases.map((alias) => alias.address),
-    ]),
-  );
+  new Set(mailboxes.flatMap(mailboxAddresses));
 
 export function useThreads(list: ListRef, projects: ReadonlyArray<ProjectSummary> | undefined) {
   const slugs = active()

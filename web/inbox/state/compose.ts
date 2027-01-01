@@ -5,11 +5,10 @@
 
 import { active, storagePrefix } from "@/web/inbox/lib/access";
 import type { ScopedMessage } from "@/web/inbox/lib/access";
-import { domainOf } from "@/web/inbox/lib/format";
 import { useKumoToastManager } from "@cloudflare/kumo";
 import { useQueryClient } from "@tanstack/react-query";
+import { prefixedSubject, replyRecipients, replySender } from "@/inbox/reply";
 import type { DraftFields, Mailbox, Message, Thread } from "@/inbox/types";
-import { replyRecipients } from "@/web/inbox/lib/addresses";
 import { api, errorText } from "@/web/inbox/lib/api";
 import { forwardedBlock, replyQuote, signatureBlock } from "@/web/inbox/lib/html";
 import { usePlace } from "@/web/inbox/lib/navigation";
@@ -26,41 +25,14 @@ const lastSenderKey = () => (active() ? storagePrefix("iglo-inbox-from") : "iglo
 export const rememberSender = (slug: string, address: string): void =>
   void remember(lastSenderKey(), `${slug}/${address}`);
 
-const prefixed = (subject: string, prefix: "Re" | "Fwd"): string => {
-  const known = prefix === "Re" ? /^(re|odp|aw|sv|ynt)\s*:/i : /^(fwd?|pd|wg|tr)\s*:/i;
-  return known.test(subject) ? subject : `${prefix}: ${subject}`;
-};
-
 const EMPTY_LINE = "<p></p>";
 
 function sendingAddress(message: ScopedMessage, mailbox: Mailbox): string {
-  const own = ownAddresses([mailbox]);
+  if (active()) {
+    return replySender(message, mailbox);
+  }
   const address = message.direction === "outbound" ? message.from.address : message.delivered_to;
-  if (!active()) {
-    return own.has(address) ? address : mailbox.address;
-  }
-  const served =
-    message.direction === "outbound" ? [message.from.address] : (message.served_addresses ?? []);
-  if (served.length !== 1) {
-    return "";
-  }
-  const target = served[0] ?? "";
-  if (own.has(target)) {
-    return target;
-  }
-  const untagged = target.replace(/\+[^@]*@/, "@");
-  if (own.has(untagged)) {
-    return untagged;
-  }
-  if (
-    message.direction === "outbound" ||
-    mailbox.catch_all_domain !== domainOf(target) ||
-    message.delivered_to === target
-  ) {
-    return "";
-  }
-  const same = [...own].filter((item) => domainOf(item) === domainOf(target));
-  return same.length === 1 ? (same[0] ?? "") : "";
+  return ownAddresses([mailbox]).has(address) ? address : mailbox.address;
 }
 
 export function useCompose() {
@@ -177,7 +149,7 @@ export function useCompose() {
             newDraft(slug),
             {
               ...common,
-              subject: prefixed(message.subject, "Fwd"),
+              subject: prefixedSubject(message.subject, "Fwd"),
               html: EMPTY_LINE + signature + forwardedBlock(message, quoted),
             },
             { forward: message.uuid },
@@ -187,7 +159,7 @@ export function useCompose() {
             {
               ...common,
               ...replyRecipients(message, ownAddresses([mailbox]), mode === "reply-all"),
-              subject: prefixed(message.subject, "Re"),
+              subject: prefixedSubject(message.subject, "Re"),
               html: EMPTY_LINE + signature + replyQuote(message, quoted),
             },
             { replyTo: message.uuid },

@@ -18,13 +18,14 @@ import {
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useState } from "react";
+import { formatAddress } from "@/inbox/reply";
 import type { Address, Attachment, Message } from "@/inbox/types";
 import { AttachmentList } from "@/web/inbox/components/Attachments";
 import { EmailFrame } from "@/web/inbox/components/EmailFrame";
 import { Notice } from "@/web/inbox/components/Notice";
 import { IconButton } from "@/web/inbox/components/IconButton";
 import { PictureDialog, SourceDialog } from "@/web/inbox/components/MessageDialogs";
-import { formatAddress, hasMoreRecipients } from "@/web/inbox/lib/addresses";
+import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
 import { api } from "@/web/inbox/lib/api";
 import { displayName, domainOf, fullDate, messageDate } from "@/web/inbox/lib/format";
 import type { ReplyMode } from "@/web/inbox/state/compose";
