@@ -5,7 +5,7 @@ import { download } from "@/inbox/api";
 import type { ParserSlot, Verdicts } from "@/inbox/deliver";
 import { embeddedParts } from "@/inbox/mime";
 import { parseInChild } from "@/inbox/parser";
-import { busy, createRenderer } from "@/inbox/renderer";
+import { busy, createRenderer, RENDER_WAIT_MS } from "@/inbox/renderer";
 import { remote } from "@/inbox/store";
 import type { UnroutedPreview } from "@/inbox/types";
 import type { IntakeRouting } from "@/intake/loop";
@@ -22,6 +22,7 @@ import { checkConnection, ListingSlot, storage } from "@/intake/s3";
 import { UnsafeObjectError } from "@/intake/adapter";
 import { createRefusalLog, notification, objectId, sweepHeaders } from "@/intake/ses";
 import { intakeStore, storedVerdicts } from "@/intake/store";
+import { createByteGate } from "@/tx/gate";
 import type { ByteGate } from "@/tx/gate";
 import { readBody } from "@/users/input";
 import type { SenderBlockRetroactiveResult } from "@/inbox/types";
@@ -32,6 +33,9 @@ const blockId = (value: string) => {
   }
   return Number(value);
 };
+
+/** Originals of undelivered mail read from S3 at once. */
+const ORIGINALS = 2;
 
 /**
  * As the sender check of a delivered message, except that a failed DMARC counts alone: SPF and DKIM
@@ -131,6 +135,22 @@ export function createIntake(
     const verdicts = row.source === "sweep" ? sweepHeaders(raw).verdicts : storedVerdicts(row);
     return { raw, verdicts };
   }
+  // Apart from the renderer's places: a slow S3 or a busy parser never keeps delivered mail from
+  // opening. Few, because each can hold an original of 40 MiB and its parsed copy.
+  const originals = createByteGate({
+    clock: app.clock,
+    maxBytes: ORIGINALS,
+    maxHolders: ORIGINALS,
+    waitMs: RENDER_WAIT_MS,
+    maxWaiters: 20,
+  });
+  async function withOriginal<T>(work: () => Promise<T>) {
+    const place = await originals.acquire(1);
+    if (!place) {
+      throw busy();
+    }
+    return work().finally(() => place.release());
+  }
   async function previewMail(id: bigint) {
     const { raw, verdicts } = await readOriginal(id);
     const mail = await parser.run(false, () => parseInChild(raw, app.clock));
@@ -180,13 +200,8 @@ export function createIntake(
   router.route("GET", path + "/:id", async ({ request, params }) => {
     auth.authorize(request);
     const id = BigInt(messageId(params.id ?? ""));
-    // The same few places as the documents, so that many at once hold no more originals.
-    const place = await options.renderSlots.acquire(1);
-    if (!place) {
-      throw busy();
-    }
-    const { mail, verdicts, embedded } = await previewMail(id).finally(() => place.release());
-    return ok({
+    const { mail, verdicts, embedded } = await withOriginal(() => previewMail(id));
+    const response = ok({
       sender_check: senderCheck(verdicts),
       has_virus: verdicts.virus === "FAIL",
       has_remote_images: remote(mail.html),
@@ -198,36 +213,44 @@ export function createIntake(
           size: part.bytes.length,
         })),
     } satisfies UnroutedPreview);
+    response.headers.set("Cache-Control", "no-store");
+    return response;
   });
   router.route("GET", path + "/:id/document", async ({ request, params, url }) => {
     auth.authorize(request);
     const id = BigInt(messageId(params.id ?? ""));
-    let text = "";
-    return renderer.document(
-      async () => {
-        const { mail, embedded } = await previewMail(id);
-        text = mail.text;
-        const inline = new Map<string, string>();
-        for (const part of embedded) {
-          inline.set(part.content_id, `data:${part.content_type};base64,${part.bytes.toBase64()}`);
-        }
-        return { html: mail.html, text: mail.text, inline };
-      },
-      () => text,
-      url.searchParams.get("images") === "1",
-    );
+    return withOriginal(async () => {
+      const { mail, embedded } = await previewMail(id);
+      return renderer.document(
+        async () => ({
+          html: mail.html,
+          text: mail.text,
+          inline: new Map(
+            [...embedded].map((part) => [
+              part.content_id,
+              `data:${part.content_type};base64,${part.bytes.toBase64()}`,
+            ]),
+          ),
+        }),
+        () => mail.text,
+        url.searchParams.get("images") === "1",
+      );
+    });
   });
   router.route("GET", path + "/:id/raw", async ({ request, params }) => {
     auth.authorize(request);
-    const { raw, verdicts } = await readOriginal(BigInt(messageId(params.id ?? "")));
+    const id = BigInt(messageId(params.id ?? ""));
+    const { raw, verdicts } = await withOriginal(() => readOriginal(id));
     if (verdicts.virus === "FAIL") {
       throw new HttpError(403);
     }
-    return download(new Blob([raw]).stream(), {
+    const response = download(new Blob([raw]).stream(), {
       filename: "message.eml",
       content_type: "message/rfc822",
       size: raw.length,
     });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
   });
   // Sender blocks (#399): instance session only, like unrouted and waiting. No project mount
   // serves them, so a project never sees or removes another scope's blocks.

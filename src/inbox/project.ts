@@ -472,6 +472,7 @@ export async function createInstanceInbox(options: InstanceOptions) {
         routes,
         store,
         renderer,
+        attachments: budgets.attachments,
         grant: (check) => grant(owner, check),
         active,
         limits: { texts: budgets.inboxTexts, idle: options.idle },

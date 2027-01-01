@@ -6,8 +6,8 @@
 // files, mailboxes and imports have no way in, whatever a tool asks for.
 import { AGENT_TOOLS, agentInstructions, runAgentTool } from "@/inbox/agent-tools";
 import type { AgentTokens } from "@/inbox/agent-tokens";
-import { answerInbox } from "@/inbox/api";
-import type { BodyRules } from "@/inbox/body";
+import { answerInbox, DOCUMENT_COPIES } from "@/inbox/api";
+import type { BodyRules, Room } from "@/inbox/body";
 import { busy, SMALL_TEXT } from "@/inbox/renderer";
 import type { Renderer } from "@/inbox/renderer";
 import type { InboxScope } from "@/inbox/scope";
@@ -20,6 +20,7 @@ import { answerMcp, MCP_BODY_LIMIT } from "@/mcp/protocol";
 import type { RequestContext } from "@/server/context";
 import { errorResponse, HttpError, ok } from "@/server/response";
 import type { Router } from "@/server/router";
+import type { ByteGate } from "@/tx/gate";
 import type { InstanceAuth } from "@/users/instance-auth";
 
 const OPERATIONS = [
@@ -85,7 +86,8 @@ export type AgentMessage = NonNullable<ReturnType<ScopedInboxReads["message"]>> 
 export interface AgentInbox {
   /** The answer's `data`. */
   read<O extends AgentOperation>(operation: O, input?: AgentRequest): Promise<AgentAnswers[O]>;
-  file(uuid: string): Promise<Uint8Array>;
+  /** An attachment of `size` bytes, when there is room for the answer made of it. */
+  file(uuid: string, size: number): Promise<Uint8Array>;
   /** A message's words. */
   text(uuid: string): Promise<string>;
   /** The conversation in the app. */
@@ -99,6 +101,8 @@ interface Options {
   routes: ReadonlyArray<AgentRoute>;
   store: Pick<InboxStore, "body">;
   renderer: Pick<Renderer, "readable">;
+  /** The process's budget for attachments in memory. */
+  attachments: Pick<ByteGate, "acquire">;
   /** The owner's access, for as long as `check` passes. */
   grant(check: () => void): Access;
   /** Throws while the inbox is off. */
@@ -106,11 +110,14 @@ interface Options {
   limits: Parameters<typeof answerInbox>[1];
 }
 
-/** The inbox for one token's requests: `check` is that token's, repeated before every operation. */
+/**
+ * The inbox for one token's requests: `check` is that token's, repeated before every operation, and
+ * `hold` keeps what the answer takes in memory until it is made.
+ */
 export function openAgentInbox(
-  options: Pick<Options, "routes" | "store" | "renderer" | "grant">,
-): (context: RequestContext, check: () => void) => AgentInbox {
-  const { store, renderer } = options;
+  options: Pick<Options, "routes" | "store" | "renderer" | "attachments" | "grant">,
+): (context: RequestContext, check: () => void, hold: (room: Room) => void) => AgentInbox {
+  const { store, renderer, attachments } = options;
   const handlers = new Map(
     OPERATIONS.map((operation) => [
       operation,
@@ -121,7 +128,7 @@ export function openAgentInbox(
     ]),
   );
 
-  return (context, check) => {
+  return (context, check, hold) => {
     async function run(operation: AgentOperation, { uuid, query, body = {} }: AgentRequest) {
       const fields = new Map<string, unknown>(Object.entries(body));
       if (
@@ -153,7 +160,14 @@ export function openAgentInbox(
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- our own handlers' answers
         return data as AgentAnswers[O];
       },
-      file: async (uuid) => (await run("GET /attachments/:uuid", { uuid })).bytes(),
+      async file(uuid, size) {
+        const room = await attachments.acquire(size * DOCUMENT_COPIES);
+        if (!room) {
+          throw new HttpError(429, "Too many attachments are being read. Try again.");
+        }
+        hold(room);
+        return (await run("GET /attachments/:uuid", { uuid })).bytes();
+      },
       async text(uuid) {
         const { reads } = options.grant(check);
         if (!reads.message(uuid)) {
@@ -200,7 +214,7 @@ export function mountInboxAgent(router: Router, options: Options): void {
         tools: () => AGENT_TOOLS,
         call: (name, args) => {
           check();
-          return runAgentTool(inboxFor(context, check), name, args, context.app.logger);
+          return runAgentTool(inboxFor(context, check, call.hold), name, args, context.app.logger);
         },
       }),
     );
