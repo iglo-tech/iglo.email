@@ -431,7 +431,7 @@ export function ThreadMessage({
       />
       {picture && <PictureDialog slug={slug} file={picture} onClose={() => setPicture(null)} />}
       {isSourceOpen && (
-        <SourceDialog slug={slug} message={message} onClose={() => setSourceOpen(false)} />
+        <SourceDialog url={api.rawUrl(slug, message.uuid)} onClose={() => setSourceOpen(false)} />
       )}
     </article>
   );

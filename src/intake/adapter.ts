@@ -18,7 +18,7 @@ export interface Transport {
     token?: string,
   ): Promise<{ objects: Array<{ key: string; modified: Date }>; next?: string | undefined }>;
   probe(key: string): Promise<boolean>;
-  read(key: string): Promise<Uint8Array | null>;
+  read(key: string): Promise<Uint8Array<ArrayBuffer> | null>;
   remove(key: string): Promise<void>;
 }
 

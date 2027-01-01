@@ -8,7 +8,16 @@ import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { Clock } from "@/clock";
 import { writeTransaction } from "@/db/transaction";
 import { InboxFiles } from "@/inbox/files";
-import { plain, normalize, untag, messageId, snippet, textOfClean, MAX_RAW } from "@/inbox/mime";
+import {
+  embeddedParts,
+  plain,
+  normalize,
+  untag,
+  messageId,
+  snippet,
+  textOfClean,
+  MAX_RAW,
+} from "@/inbox/mime";
 import type { ParsedMail, Part } from "@/inbox/mime";
 import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/threading";
 import { contacts, listThreads, pageSize, senderTier, senderTrust } from "@/inbox/search";
@@ -194,7 +203,7 @@ function replyReferences(source: MessageRow, parent: string) {
 function from(row: MessageRow) {
   return { name: row.from_name, address: row.from_address };
 }
-function remote(html: string) {
+export function remote(html: string) {
   return /(?:src\s*=\s*["']?|url\(\s*["']?)(?:https?:)?\/\//i.test(html);
 }
 function verdictText(value: unknown) {
@@ -939,23 +948,11 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
     };
   }
   private addParts(id: bigint, mail: ParsedMail, files: Array<StoredFile>, blocked: boolean) {
-    let budget = 10 * 1024 * 1024;
-    const inlineIds = new Set(
-      [...mail.html.matchAll(/cid:([^"'<>\s)]+)/gi)].map((match) => match[1]),
-    );
+    const embedded = embeddedParts(mail, blocked);
     for (const [i, part] of mail.attachments.entries()) {
-      const embed =
-        !blocked &&
-        part.content_id &&
-        /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(part.content_type) &&
-        part.bytes.length <= budget &&
-        inlineIds.has(part.content_id);
-      if (embed) {
-        budget -= part.bytes.length;
-      }
       this.addFile(
         id,
-        { ...part, disposition: embed ? "embedded" : part.disposition },
+        { ...part, disposition: embedded.has(part) ? "embedded" : part.disposition },
         part.bytes.length,
         must(files[i + 1], "inbox row"),
       );

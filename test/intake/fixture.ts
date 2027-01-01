@@ -48,7 +48,7 @@ export function message(id: string, headers = "") {
 export async function fakeS3(clock: Clocked["clock"]) {
   const objects = new Map<
     string,
-    { data: Uint8Array; time: string; headers: Record<string, string> }
+    { data: Uint8Array<ArrayBuffer>; time: string; headers: Record<string, string> }
   >();
   const calls: Array<string> = [];
   const ranges: Array<string> = [];
@@ -169,7 +169,7 @@ export async function fakeS3(clock: Clocked["clock"]) {
     },
     put(
       id: string,
-      body: string | Uint8Array = message(id),
+      body: string | Uint8Array<ArrayBuffer> = message(id),
       age = 0,
       headers: Record<string, string> = {},
     ) {
@@ -341,6 +341,8 @@ async function open({ clock, s3, watch, cleanup, end }: Parts, enabled: boolean)
       source?: string;
       spamVerdict?: { status: string };
       virusVerdict?: { status: string };
+      spfVerdict?: { status: string };
+      dkimVerdict?: { status: string };
       dmarcVerdict?: { status: string };
       dmarcPolicy?: "quarantine" | "none" | "reject";
       action?: {

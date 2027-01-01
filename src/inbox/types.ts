@@ -656,6 +656,27 @@ export interface SenderBlockInput {
   readonly retroactive?: SenderBlockRetroactive;
 }
 
+// Instance only: GET /api/instance/inbox/unrouted/:id (UnroutedPreview), so undelivered mail can be
+// read before it is routed or discarded. The document and the raw source are at
+// …/unrouted/:id/document and …/unrouted/:id/raw, as for a delivered message.
+
+export interface UnroutedAttachment {
+  readonly filename: string;
+  readonly content_type: string;
+  readonly size: number;
+}
+
+/** What reading an undelivered message warns about, and what it carries. Attachments are named, not served. */
+export interface UnroutedPreview {
+  /** `unverified`: DMARC failed, or nothing confirmed the sender. `unchecked`: no verdicts. */
+  readonly sender_check: "verified" | "unverified" | "unchecked";
+  /** SES found a virus: the raw source answers 403, as for a delivered message. */
+  readonly has_virus: boolean;
+  /** Whether "Show images" would load anything. */
+  readonly has_remote_images: boolean;
+  readonly attachments: ReadonlyArray<UnroutedAttachment>;
+}
+
 // Instance only: GET /api/instance/push/key, GET and POST /api/instance/push/subscriptions,
 // DELETE …/subscriptions/:uuid (204), POST …/subscriptions/:uuid/test (answers PushTest)
 

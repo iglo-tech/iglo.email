@@ -607,6 +607,9 @@ export async function heldInbox(inbox: Inbox, filled: ReadonlyArray<FilledInbox>
   const [record] = await call<Array<PushSubscriptionRecord>>("GET", DEVICES);
   const unrouted = `/api/instance/inbox/unrouted/${must(stray, "undelivered mail").id}`;
   for (const [method, path] of [
+    ["GET", unrouted],
+    ["GET", unrouted + "/document"],
+    ["GET", unrouted + "/raw"],
     ["POST", unrouted],
     ["DELETE", unrouted],
     ["DELETE", `/api/instance/inbox/waiting/${must(waits, "waiting mail").id}`],

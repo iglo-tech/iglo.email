@@ -686,6 +686,14 @@ export function intakeStore(
         ["headerless", "headerless", at(), at(), id, cutoff()],
       ).changes;
     },
+    /** The row of a message that "Mail without a mailbox" still lists, for reading its original. */
+    original(id: bigint) {
+      return (
+        db
+          .query<Row, [bigint]>("SELECT * FROM inbox_intake WHERE id=? AND state='unrouted'")
+          .get(id) ?? null
+      );
+    },
     list(before: number, review: Review): Array<UnroutedMessage> {
       return db
         .query<Row, [number, number]>(`SELECT * FROM inbox_intake WHERE state='unrouted' AND
