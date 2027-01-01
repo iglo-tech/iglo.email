@@ -1,6 +1,7 @@
 // Dangerous attachments (#407): executable and script files by their final extension, and HTML
 // or SVG attachments that carry an http(s) link in an href or src attribute. Archives are never
 // opened: a zip that contains an executable inside is an ordinary zip here.
+import { withoutTrailingDots } from "@/inbox/mime";
 import type { Part } from "@/inbox/mime";
 
 export type AttachmentPart = Pick<Part, "filename" | "content_type" | "bytes">;
@@ -31,7 +32,7 @@ const externalLink = /\b(?:href|src)\s*=\s*(?:["']\s*)?https?:\/\//iu;
  * the basename counts, so a directory named `dir.exe` does not brand the file inside it.
  */
 export function finalExtension(filename: string): string | null {
-  const base = (filename.split(/[\\/]/).pop() ?? "").replace(/[. ]+$/, "");
+  const base = withoutTrailingDots(filename.split(/[\\/]/).pop() ?? "");
   const dot = base.lastIndexOf(".");
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : null;
 }
