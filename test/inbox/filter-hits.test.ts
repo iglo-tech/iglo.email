@@ -76,6 +76,12 @@ async function hits(query = "", scope: InboxScope = { kind: "owner" }) {
   return (await readJson<{ data: FilterHitPage }>(response)).data;
 }
 
+const refused = async (query: string, scope?: InboxScope) =>
+  hits(query, scope).then(
+    () => null,
+    (error: unknown) => (error instanceof HttpError ? error.status : error),
+  );
+
 test("each rule's hits are counted by mode and by what is still in the inbox or archive", async () => {
   expect(await hits()).toEqual({ rules: [], hits: [], next: null });
 
@@ -134,11 +140,6 @@ test("the hits page backwards without a gap or a repeat", async () => {
 });
 
 test("a malformed page and a project are refused", async () => {
-  const refused = async (query: string, scope?: InboxScope) =>
-    hits(query, scope).then(
-      () => null,
-      (error: unknown) => (error instanceof HttpError ? error.status : error),
-    );
   for (const before of ["", "0", "-1", "1.5", "x", "9".repeat(16)]) {
     expect(await refused(`before=${before}`), before).toBe(400);
   }
