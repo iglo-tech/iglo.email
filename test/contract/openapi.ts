@@ -927,14 +927,24 @@ export async function runOpenApiContract(target: {
       ...eml,
       raw: "From: PayPal Support <billing@lookalike.example.test>\r\nSubject: Account notice\r\n\r\nPay now",
     });
-    const sweep = (await op("POST /api/inbox/retro-sweep/preview", { body: {} })).body.data;
-    check(
-      sweep.hits.length === 1 && sweep.hits[0].rule_ids.includes("brand-impersonation"),
-      "inbox-sweep-hit",
+    await op("POST /api/inbox/retro-sweep/preview", { body: {} });
+    const sweep = asBody<{
+      hits: Array<{ thread_uuid: string; rule_ids: Array<string> }>;
+      skipped_rules: Array<unknown>;
+    }>(
+      (
+        await op("POST /api/inbox/retro-sweep/preview", {
+          body: { rules: ["brand-impersonation", "bulk-archive"] },
+        })
+      ).body.data,
     );
+    const [hit] = sweep.hits;
+    if (!hit || sweep.hits.length > 1 || hit.rule_ids.join() !== "brand-impersonation") {
+      throw new Error("FAIL openapi-inbox-sweep-hit");
+    }
     check(sweep.skipped_rules.length > 0, "inbox-sweep-skipped-rules");
     const applied = await op("POST /api/inbox/retro-sweep/apply", {
-      body: { threads: [sweep.hits[0].thread_uuid], rules: ["brand-impersonation"] },
+      body: { threads: [hit.thread_uuid], rules: ["brand-impersonation"] },
     });
     check(applied.body.data.moved === 1, "inbox-sweep-applied");
     const person = { mailbox: box, address: "sender@example.test" };
