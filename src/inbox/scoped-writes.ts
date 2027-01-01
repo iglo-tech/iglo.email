@@ -20,14 +20,11 @@ import type {
   ThreadsPatch,
 } from "@/inbox/types";
 import type { FilterBrand } from "@/inbox/brands";
-import {
-  evaluateRetroCandidates,
-  retroHits,
-  retroSelection,
-  retroSpamLookup,
-} from "@/inbox/retro-sweep";
+import type { FilterRule } from "@/inbox/filter";
+import { judgeRetroCandidates, retroHits, retroSelection } from "@/inbox/retro-sweep";
 import type { RetroCandidate } from "@/inbox/retro-sweep";
-import { deleteSpamSample, recordSpamSamples } from "@/inbox/spam-memory";
+import { deleteSpamSample, forgetSpamSamples, recordSpamSamples } from "@/inbox/spam-memory";
+import type { SampledMessage } from "@/inbox/spam-memory";
 import { senderMatch } from "@/intake/blocks";
 import { HttpError } from "@/server/response";
 import { refuseWhileHeld } from "@/settings/hold";
@@ -156,20 +153,11 @@ AND trim(m.from_address)<>''`,
         // A manual move to spam teaches the instance-wide memory (#403), as the legacy patch
         // does: one sample per visible inbound, non-draft message this patch moves out of a
         // non-spam folder, in this transaction. Messages already in spam or spam-trashed are
-        // not a manual report and teach nothing.
+        // not a manual report and teach nothing. Moving one back out forgets exactly what it teaches.
         if (input.folder === "spam") {
-          recordSpamSamples(
-            db,
-            db
-              .query<{ address: string; subject: string; text: string }, [string]>(
-                `SELECT m.from_address address,m.subject,m.text_body text FROM inbox_messages m
-JOIN inbox_message_state s ON s.message_id=m.id
-WHERE m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
-AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_trash=0`,
-              )
-              .all(ids),
-            now,
-          );
+          recordSpamSamples(db, this.sampled(ids, false), now);
+        } else if (!discarded(input.folder)) {
+          forgetSpamSamples(db, this.sampled(ids, true));
         }
         db.run(
           `UPDATE inbox_message_state SET folder=?,trashed_at=?,spam_trash=(?='trash' AND (folder='spam' OR spam_trash=1))
@@ -202,6 +190,18 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
         version: new ScopedInboxReads(db, this.scope).version(),
       };
     });
+  }
+
+  /** The inbound, non-draft messages among `ids` that are in spam now, or are not. */
+  private sampled(ids: string, inSpam: boolean) {
+    return this.store.db
+      .query<SampledMessage, [string, boolean]>(
+        `SELECT m.from_address address,m.subject,m.text_body text FROM inbox_messages m
+JOIN inbox_message_state s ON s.message_id=m.id
+WHERE m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
+AND m.direction='inbound' AND m.status!='draft' AND (s.folder='spam' OR s.spam_trash=1)=?`,
+      )
+      .all(ids, inSpam);
   }
 
   /**
@@ -270,8 +270,9 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
   }
 
   /**
-   * The visible messages of the conversations a sender pass (#398, #404) matches in this scope,
-   * with the threads that hold a draft anywhere in them. The one enumeration the retroactive
+   * The messages a sender pass (#398, #404) acts on in this scope, with the threads that hold a
+   * draft anywhere in them. A conversation only the sender wrote in (our replies aside) goes
+   * whole; where somebody else wrote too, only the sender's own messages do. The one enumeration the retroactive
    * block and "Report spam from this sender" count and move from.
    */
   private senderThreads(kind: SenderBlockKind, value: string, mailbox: string | undefined) {
@@ -279,21 +280,39 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
     const run = () => {
       const { sql, params } = visibleMessages(db, this.scope);
       const match = senderMatch("m.from_address", kind, value);
-      const rows = db
+      const found = db
         .query<
-          { thread_id: bigint; thread_uuid: string; uuid: string; status: string },
+          {
+            thread_id: bigint;
+            thread_uuid: string;
+            uuid: string;
+            status: string;
+            theirs: bigint;
+            other: bigint;
+          },
           Array<string | null>
         >(`WITH visible AS NOT MATERIALIZED (${sql}),
         matched AS (SELECT DISTINCT m.thread_id FROM visible m
           WHERE m.direction='inbound' AND m.status!='draft' AND m.folder IN ('inbox','archive')
           AND (? IS NULL OR m.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?))
           AND ${match.condition})
-        SELECT m.thread_id,t.uuid thread_uuid,m.uuid,m.status
+        SELECT m.thread_id,t.uuid thread_uuid,m.uuid,m.status,
+        m.direction='inbound' AND ${match.condition} theirs,
+        m.direction='inbound' AND m.status!='draft' AND NOT (${match.condition}) other
         FROM visible m JOIN matched ct ON ct.thread_id=m.thread_id
         JOIN inbox_threads t ON t.id=m.thread_id
         WHERE t.merged_into IS NULL AND m.folder IN ('inbox','archive')
         ORDER BY m.thread_id,m.id`)
-        .all(...params, mailbox ?? null, mailbox ?? "", ...match.params);
+        .all(
+          ...params,
+          mailbox ?? null,
+          mailbox ?? "",
+          ...match.params,
+          ...match.params,
+          ...match.params,
+        );
+      const mixed = new Set(found.filter((row) => row.other).map((row) => row.thread_id));
+      const rows = found.filter((row) => row.theirs || !mixed.has(row.thread_id));
       const ids = [...new Set(rows.map((row) => row.thread_id))];
       const drafts = new Set(
         db
@@ -332,27 +351,24 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
   }
 
   /**
-   * The stored inbound messages a retro-sweep (#405) may judge in this scope: visible
+   * Judges the stored inbound mail a retro-sweep (#405) may look at in this scope: visible
    * inbox/archive messages of conversations with no draft anywhere in them (a draft protects
-   * its conversation from the sweep), narrowed to `only` conversations when given. The text
-   * body is selected only when the spam-memory rule was asked for, and attachment metadata
-   * only for the dangerous-attachment rule — the other rules judge verdicts, tier, references,
-   * subject and sender, all light. One snapshot transaction, like the sender passes'.
+   * its conversation from the sweep), narrowed to `only` conversations when given. One snapshot
+   * transaction, like the sender passes'.
    */
-  private retroCandidates(
-    rules: ReadonlyArray<{ readonly id: string }>,
+  private judgeStored(
+    rules: ReadonlyArray<FilterRule>,
+    brands: ReadonlyArray<FilterBrand> | undefined,
     only?: ReadonlyArray<string>,
-  ): Array<RetroCandidate> {
-    const { db } = this.store;
-    const run = () => {
+  ) {
+    const { db, clock } = this.store;
+    return db.transaction(() => {
       const { sql, params } = visibleMessages(db, this.scope);
-      const text = rules.some((rule) => rule.id === "spam-memory");
       const rows = db
         .query<RetroCandidate, Array<string>>(
           `WITH visible AS NOT MATERIALIZED (${sql})
         SELECT m.id,m.thread_id,t.uuid thread_uuid,m.uuid,m.mailbox_id,b.uuid mailbox_uuid,
-        m.from_address,m.from_name,m.subject,${text ? "m.text_body" : "'' text_body"},m.auth_json,
-        m.in_reply_to,m.references_json,m.message_at
+        m.from_address,m.from_name,m.subject,m.auth_json,m.in_reply_to,m.references_json,m.message_at
         FROM visible m JOIN inbox_threads t ON t.id=m.thread_id
         JOIN inbox_mailboxes b ON b.id=m.mailbox_id
         WHERE t.merged_into IS NULL AND m.direction='inbound' AND m.status!='draft'
@@ -361,26 +377,10 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
         ${only ? "AND t.uuid IN (SELECT value FROM json_each(?))" : ""}
         ORDER BY m.thread_id,m.message_at,m.id`,
         )
-        .all(...params, ...(only ? [JSON.stringify(only)] : []));
-      if (!rules.some((rule) => rule.id === "dangerous-attachment") || !rows.length) {
-        return rows;
-      }
-      const parts = db
-        .query<{ message_id: bigint; filename: string; content_type: string }, [string]>(
-          `SELECT message_id,filename,content_type FROM inbox_attachments
-           WHERE message_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY id`,
-        )
-        .all(JSON.stringify(rows.map((row) => String(row.id))));
-      const byMessage = new Map<string, Array<{ filename: string; content_type: string }>>();
-      for (const part of parts) {
-        const key = String(part.message_id);
-        const locked = byMessage.get(key) ?? [];
-        locked.push(part);
-        byMessage.set(key, locked);
-      }
-      return rows.map((row) => ({ ...row, attachments: byMessage.get(String(row.id)) ?? [] }));
-    };
-    return db.inTransaction ? run() : db.transaction(run)();
+        .iterate(...params, ...(only ? [JSON.stringify(only)] : []));
+      const at = clock.now().toISOString();
+      return judgeRetroCandidates(db, rows, rules, this.retroLookups(brands), at);
+    })();
   }
 
   /** The lookups a stored-message judgement reads in this scope (#405): tier scope-checked (#400). */
@@ -412,13 +412,7 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
     if (!selection.rules.length) {
       return { hits: [], skipped_rules: selection.skipped };
     }
-    const matches = evaluateRetroCandidates(
-      this.retroCandidates(selection.rules),
-      selection.rules,
-      this.retroLookups(brands),
-      retroSpamLookup(this.store.db),
-      this.store.clock.now().toISOString(),
-    );
+    const { matches } = this.judgeStored(selection.rules, brands);
     return { hits: retroHits(matches, selection.rules), skipped_rules: selection.skipped };
   }
 
@@ -441,18 +435,9 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
     const { db } = this.store;
     const selection = retroSelection(requested);
     const wanted = [...new Set(threads)];
-    const matches = evaluateRetroCandidates(
-      this.retroCandidates(selection.rules, wanted),
-      selection.rules,
-      this.retroLookups(brands),
-      retroSpamLookup(db),
-      this.store.clock.now().toISOString(),
-    );
+    const { matches } = this.judgeStored(selection.rules, brands, wanted);
     const movable = new Map<string, Array<string>>();
     for (const match of matches) {
-      if (!match.ruleIds.length) {
-        continue;
-      }
       const locked = movable.get(match.row.thread_uuid) ?? [];
       locked.push(match.row.uuid);
       movable.set(match.row.thread_uuid, locked);
@@ -503,8 +488,8 @@ AND m.direction='inbound' AND m.status!='draft' AND s.folder!='spam' AND s.spam_
    * delete paths: a matching conversation is one with a visible inbound, non-draft message
    * from the rule's sender in inbox or archive (stored mail carries no envelope MAIL FROM, so
    * the header From is what can match). The conversation's visible inbox/archive messages move
-   * together, as an explicit-messages patch from the app moves them — our replies and other
-   * senders' messages in it included — so one can still be brought back with "Not spam";
+   * together, our replies included, so one can still be brought back with "Not spam"; in a
+   * conversation somebody else wrote in too, only the sender's own messages do;
    * messages already in spam or trash stay isolated where they are. A `delete` target first
    * parks the messages in trash, then deletes them; a conversation with a draft anywhere in
    * it, or one still being sent, is left in place and counted skipped, as the purge leaves it

@@ -345,11 +345,13 @@ export function senderBlockStore(db: Database, clock: Clock) {
       }
       return muted;
     },
-    recordHit(match: BlockMatch, sesId: string) {
+    /** One row per dropped or muted copy: a retried delivery of the same copy adds none. */
+    recordHit(match: BlockMatch, sesId: string, mailbox: string) {
       const { block } = match;
       db.run(
-        `INSERT INTO inbox_sender_block_hits(block_id,kind,value,action,scope_kind,scope_id,ses_id,matched_source,matched_address,created_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO inbox_sender_block_hits(block_id,kind,value,action,scope_kind,scope_id,ses_id,mailbox,matched_source,matched_address,created_at)
+         SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
+           SELECT 1 FROM inbox_sender_block_hits WHERE ses_id=? AND mailbox=? AND block_id=?)`,
         [
           block.id,
           block.kind,
@@ -358,9 +360,13 @@ export function senderBlockStore(db: Database, clock: Clock) {
           block.scope_kind,
           block.scope_id,
           sesId,
+          mailbox,
           match.matched_source,
           match.matched_address,
           now(),
+          sesId,
+          mailbox,
+          block.id,
         ],
       );
     },

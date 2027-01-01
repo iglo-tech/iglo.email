@@ -22,8 +22,12 @@ import { evaluateFilter, filterRules, judgedMessage } from "@/inbox/filter";
 import type { FilterContext, FilterRule, FilterVerdicts } from "@/inbox/filter";
 import type { FilterBrand } from "@/inbox/brands";
 import type { ParsedMail } from "@/inbox/mime";
-import { peekSpamSample, spamFingerprint } from "@/inbox/spam-memory";
-import type { SpamFingerprint } from "@/inbox/spam-memory";
+import {
+  peekSpamSample,
+  senderDomain,
+  spamFingerprint,
+  spamSampleDomains,
+} from "@/inbox/spam-memory";
 import type {
   RetroSweepHit,
   RetroSweepSkippedRule,
@@ -105,17 +109,10 @@ export interface RetroCandidate {
   readonly from_address: string;
   readonly from_name: string;
   readonly subject: string;
-  /** The stored text body, selected only when a sweep asked for the spam-memory rule. */
-  readonly text_body: string;
   readonly auth_json: string;
   readonly in_reply_to: string;
   readonly references_json: string;
   readonly message_at: string;
-  /** Attachment metadata, loaded only when a sweep asked for the dangerous-attachment rule. */
-  readonly attachments?: ReadonlyArray<{
-    readonly filename: string;
-    readonly content_type: string;
-  }>;
 }
 
 /** The facts delivery looks up per copy (#401), read for stored mail instead: tier and references now. */
@@ -128,11 +125,33 @@ export interface RetroLookups {
   readonly brands: ReadonlyArray<FilterBrand> | undefined;
 }
 
-/** Lookups over one database's spam memory: a peek that counts nothing (#405 vs delivery's counted match). */
-export function retroSpamLookup(
-  db: Database,
-): (fingerprint: SpamFingerprint) => SpamSampleMatch | null {
-  return (fingerprint) => peekSpamSample(db, fingerprint);
+/**
+ * Matches one stored message against the spam memory, counting nothing. Its text is read and hashed
+ * only when some sample shares the sender's domain, so an ordinary mailbox pays for no body at all.
+ */
+function spamLookup(db: Database) {
+  const domains = spamSampleDomains(db);
+  return (row: RetroCandidate): SpamSampleMatch | undefined => {
+    if (!domains.has(senderDomain(row.from_address))) {
+      return undefined;
+    }
+    const text = db
+      .query<{ text_body: string }, [bigint]>("SELECT text_body FROM inbox_messages WHERE id=?")
+      .get(row.id);
+    const fingerprint = spamFingerprint(row.from_address, row.subject, text?.text_body ?? "");
+    return (fingerprint && peekSpamSample(db, fingerprint)) ?? undefined;
+  };
+}
+
+/** The attachments of one stored message as a rule reads them: metadata, no bytes. */
+function attachmentLookup(db: Database) {
+  const parts = db.query<{ filename: string; content_type: string }, [bigint]>(
+    "SELECT filename,content_type FROM inbox_attachments WHERE message_id=? ORDER BY id",
+  );
+  return (row: RetroCandidate) =>
+    parts
+      .all(row.id)
+      .map((part) => ({ ...part, content_id: "", disposition: "", bytes: emptyBytes }));
 }
 
 const emptyBytes = new Uint8Array(0);
@@ -171,8 +190,15 @@ function storedVerdicts(authJson: string): StoredVerdicts {
 
 export interface RetroMatch {
   readonly row: RetroCandidate;
-  /** The rules that fired on this message, in registry order. Empty when none did. */
+  /** The rules that fired on this message, in registry order. */
   readonly ruleIds: ReadonlyArray<string>;
+}
+
+export interface RetroJudgement {
+  /** The messages at least one rule fired on; the rest are not kept. */
+  readonly matches: ReadonlyArray<RetroMatch>;
+  /** How many judged messages each conversation holds, by its uuid. */
+  readonly judged: ReadonlyMap<string, number>;
 }
 
 /**
@@ -181,35 +207,32 @@ export interface RetroMatch {
  * from the stored from/subject, the attachments arrive as metadata with no bytes (the HTML/SVG
  * link scan stays out of v1, see the header), and `replyInThread` asks `inbox_refs` as they
  * stand now — a stored reply's references name its own surviving thread, exactly the exemption
- * delivery granted it. The spam-memory sample is peeked only for a judged copy, like delivery,
- * but never counted. Tier and reference lookups are cached per sweep: one sender in one
- * mailbox asks once, however many messages they sent.
+ * delivery granted it. The candidates are streamed and only the matches are kept, so a sweep's
+ * memory follows its hits and not the mailbox.
  */
-export function evaluateRetroCandidates(
-  rows: ReadonlyArray<RetroCandidate>,
+export function judgeRetroCandidates(
+  db: Database,
+  rows: Iterable<RetroCandidate>,
   rules: ReadonlyArray<FilterRule>,
   lookups: RetroLookups,
-  spamSample: (fingerprint: SpamFingerprint) => SpamSampleMatch | null,
   at: string,
-): Array<RetroMatch> {
+): RetroJudgement {
   const modes = Object.fromEntries(rules.map((rule) => [rule.id, "shadow" as const]));
-  const wantsSamples = rules.some((rule) => rule.id === "spam-memory");
+  const sampleOf = rules.some((rule) => rule.id === "spam-memory") ? spamLookup(db) : undefined;
+  const attachmentsOf = rules.some((rule) => rule.id === "dangerous-attachment")
+    ? attachmentLookup(db)
+    : undefined;
   const tiers = new Map<string, SenderTier>();
-  const replies = new Map<string, boolean>();
-  return rows.map((row) => {
+  const judged = new Map<string, number>();
+  const matches: Array<RetroMatch> = [];
+  for (const row of rows) {
+    judged.set(row.thread_uuid, (judged.get(row.thread_uuid) ?? 0) + 1);
     const tierKey = `${row.mailbox_uuid}\0${row.from_address}`;
     const senderTier = tiers.get(tierKey) ?? lookups.tier(row.mailbox_uuid, row.from_address);
     tiers.set(tierKey, senderTier);
-    const ids = [row.in_reply_to, ...references(row.references_json)];
-    const replyKey = `${row.mailbox_id}\0${ids.join("\0")}`;
-    const replyInThread = replies.get(replyKey) ?? lookups.replyInThread(row.mailbox_id, ids);
-    replies.set(replyKey, replyInThread);
+    const ids = references(row.references_json);
+    const replyInThread = lookups.replyInThread(row.mailbox_id, [row.in_reply_to, ...ids]);
     const { verdicts: stored, live } = storedVerdicts(row.auth_json);
-    let sample: SpamSampleMatch | undefined;
-    if (wantsSamples && judgedMessage({ verdicts: stored, senderTier, replyInThread })) {
-      const fingerprint = spamFingerprint(row.from_address, row.subject, row.text_body);
-      sample = (fingerprint && spamSample(fingerprint)) ?? undefined;
-    }
     const mail: ParsedMail = {
       identity: null,
       from: { name: row.from_name, address: row.from_address },
@@ -221,16 +244,10 @@ export function evaluateRetroCandidates(
       date: row.message_at,
       id: "",
       inReplyTo: row.in_reply_to,
-      references: references(row.references_json),
-      text: row.text_body,
+      references: ids,
+      text: "",
       html: "",
-      attachments: (row.attachments ?? []).map((part) => ({
-        filename: part.filename,
-        content_type: part.content_type,
-        content_id: "",
-        disposition: "",
-        bytes: emptyBytes,
-      })),
+      attachments: attachmentsOf?.(row) ?? [],
       failed: false,
       truncated: false,
     };
@@ -242,11 +259,16 @@ export function evaluateRetroCandidates(
       replyInThread,
       live,
       brands: lookups.brands,
-      spamSample: sample,
+      spamSample: judgedMessage({ verdicts: stored, senderTier, replyInThread })
+        ? sampleOf?.(row)
+        : undefined,
     };
-    const decision = evaluateFilter(rules, () => modes, context, at);
-    return { row, ruleIds: decision.hits.map((hit) => hit.rule) };
-  });
+    const { hits } = evaluateFilter(rules, () => modes, context, at);
+    if (hits.length) {
+      matches.push({ row, ruleIds: hits.map((hit) => hit.rule) });
+    }
+  }
+  return { matches, judged };
 }
 
 /**
@@ -261,9 +283,6 @@ export function retroHits(
 ): Array<RetroSweepHit> {
   const grouped = new Map<string, Array<RetroMatch>>();
   for (const match of matches) {
-    if (!match.ruleIds.length) {
-      continue;
-    }
     const group = grouped.get(match.row.thread_uuid) ?? [];
     group.push(match);
     grouped.set(match.row.thread_uuid, group);

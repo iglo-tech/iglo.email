@@ -8,9 +8,8 @@ import { parseImportedMessage, parseIncoming, parseInChild } from "@/inbox/parse
 import { hasReceipt, replayReceipt, saveReports } from "@/deliverability/reports";
 import { evaluateFilter, filterRules, judgedMessage, verdictSpam } from "@/inbox/filter";
 import type { FilterDecision, FilterMode, FilterRule, VolumeMeter } from "@/inbox/filter";
-import type { SpamSampleMatch } from "@/inbox/types";
 import type { FilterBrand } from "@/inbox/brands";
-import { recordVolume } from "@/inbox/volume";
+import { recordVolume, volumeCounts } from "@/inbox/volume";
 
 export interface Verdicts {
   spam?: string;
@@ -38,6 +37,8 @@ export interface DeliveryMeta {
   receivedAt?: Date;
   /** The antispam engine's decision for this delivery, judged in `createDelivery` (#401). */
   filter?: FilterDecision;
+  /** Runs in the transaction that stores a new copy, never for a duplicate. */
+  stored?: () => void;
   /**
    * A sender rule matched this copy as mute (#402, decided in intake): delivery files it in archive
    * with no push, ahead of a spam verdict or an enforced filter action — except a virus FAIL, which
@@ -154,41 +155,24 @@ export function createDelivery(
       const replyInThread = store.replyInThread(meta.mailbox, [mail.inReplyTo, ...mail.references]);
       const at = store.clock.now().toISOString();
       const modes = filter?.modes?.() ?? {};
-      // Volume (#412): a judged copy is counted before the rules compare it — guard-exempt mail
-      // (trusted, a references reply, a verdict refusal) never reaches the counters. A rule that
-      // is off, or limited to zero, counts nothing and drops that sender's open window, so
-      // switching it back on starts fresh. The count is this message included, taken from the
-      // store's clock like the hits below.
-      let volumeAddress: VolumeMeter | undefined;
-      let volumeDomain: VolumeMeter | undefined;
-      const limits = filter?.volume?.();
-      if (limits && judgedMessage({ verdicts, senderTier, replyInThread })) {
-        const counts = recordVolume(
-          store.db,
-          meta.mailbox,
-          mail.from.address,
-          at,
-          modes["volume-address"] !== "off" && limits.address > 0,
-          modes["volume-domain"] !== "off" && limits.domain > 0,
-        );
-        if (counts.address !== undefined) {
-          volumeAddress = { count: counts.address, threshold: limits.address };
-        }
-        if (counts.domain !== undefined) {
-          volumeDomain = { count: counts.domain, threshold: limits.domain };
-        }
-      }
-      // Spam memory (#403): a judged copy replays a reported template when its fingerprint
-      // matches a stored sample through the store — the hit is counted on that sample at
-      // lookup, like the volume counts above. Guard-exempt mail and a switched-off rule
-      // never look, so neither spends a hit; the rule itself re-checks the guards.
-      let spamSample: SpamSampleMatch | undefined;
-      if (
-        modes["spam-memory"] !== "off" &&
-        judgedMessage({ verdicts, senderTier, replyInThread })
-      ) {
-        spamSample = store.spamSampleMatch(mail, at) ?? undefined;
-      }
+      // The volume counts (#412, this message included) and the spam-memory lookup (#403) serve only
+      // a copy the guards judge. Both are counted in the transaction that stores the copy, so a
+      // retried or duplicate delivery spends nothing.
+      const judged = judgedMessage({ verdicts, senderTier, replyInThread });
+      const limits = judged ? filter?.volume?.() : undefined;
+      const counted = {
+        address: !!limits && modes["volume-address"] !== "off" && limits.address > 0,
+        domain: !!limits && modes["volume-domain"] !== "off" && limits.domain > 0,
+      };
+      const counts = volumeCounts(store.db, meta.mailbox, mail.from.address, at, counted);
+      const meter = (kind: "address" | "domain"): VolumeMeter | undefined => {
+        const count = counts[kind];
+        return limits && count !== undefined ? { count, threshold: limits[kind] } : undefined;
+      };
+      const spamSample =
+        judged && modes["spam-memory"] !== "off"
+          ? (store.spamSampleMatch(mail) ?? undefined)
+          : undefined;
       const decision = evaluateFilter(
         filter?.rules ?? filterRules,
         () => modes,
@@ -200,15 +184,24 @@ export function createDelivery(
           senderTier,
           replyInThread,
           brands: filter?.brands?.(),
-          volumeAddress,
-          volumeDomain,
+          volumeAddress: meter("address"),
+          volumeDomain: meter("domain"),
           spamSample,
         },
         at,
       );
-      if (decision.hits.length) {
-        meta = { ...meta, filter: decision };
-      }
+      meta = {
+        ...meta,
+        ...(decision.hits.length ? { filter: decision } : {}),
+        stored: () => {
+          if (limits) {
+            recordVolume(store.db, meta.mailbox, mail.from.address, at, counted);
+          }
+          if (spamSample) {
+            store.countSpamSample(spamSample.sample.id, at);
+          }
+        },
+      };
     }
     const identity = mail.identity ?? hash;
     const files: Array<StoredFile> = [];

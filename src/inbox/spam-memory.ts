@@ -17,10 +17,9 @@
 // in src/inbox/store.ts and src/inbox/scoped-writes.ts); a delivery — verdict spam, an enforced
 // rule, a shadow hit — never writes one. Matching happens at delivery (src/inbox/deliver.ts
 // looks the fingerprint up through the store, only for a copy the guards judge and only while
-// the rule is not off) and counts the hit on the sample it picked: `hits` and `last_hit_at`
+// the rule is not off) and the hit is counted with the stored copy: `hits` and `last_hit_at`
 // are how false learning shows itself before anyone enforces the rule.
 import type { Database } from "bun:sqlite";
-import { writeTransaction } from "@/db/transaction";
 import { normalize } from "@/inbox/mime";
 import { normalizedSubject } from "@/inbox/threading";
 import type { SpamSample, SpamSampleMatch } from "@/inbox/types";
@@ -43,12 +42,26 @@ export function spamTextHash(text: string): string {
   return normalized ? Bun.SHA256.hash(normalized, "hex") : "";
 }
 
+/** What a sample is taken from. */
+export interface SampledMessage {
+  readonly address: string;
+  readonly subject: string;
+  readonly text: string;
+}
+
 /** One message reduced to what a sample stores and a delivery matches against. */
 export interface SpamFingerprint {
   readonly address: string;
   readonly domain: string;
   readonly subject: string;
   readonly bodyHash: string;
+}
+
+/** The sender's domain as samples keep it (ASCII form), or empty when the address has none. */
+export function senderDomain(address: string): string {
+  const folded = asciiAddress(normalize(address));
+  const at = folded.lastIndexOf("@");
+  return at > 0 ? folded.slice(at + 1) : "";
 }
 
 /**
@@ -63,11 +76,7 @@ export function spamFingerprint(
   text: string,
 ): SpamFingerprint | null {
   const folded = asciiAddress(normalize(address));
-  const at = folded.lastIndexOf("@");
-  if (at <= 0) {
-    return null;
-  }
-  const domain = folded.slice(at + 1);
+  const domain = senderDomain(address);
   return domain
     ? { address: folded, domain, subject: normalizedSubject(subject), bodyHash: spamTextHash(text) }
     : null;
@@ -120,11 +129,7 @@ function describe(row: SampleRow): SpamSample {
  */
 export function recordSpamSamples(
   db: Database,
-  rows: ReadonlyArray<{
-    readonly address: string;
-    readonly subject: string;
-    readonly text: string;
-  }>,
+  rows: ReadonlyArray<SampledMessage>,
   at: string,
 ): void {
   if (!hasSamples(db)) {
@@ -148,6 +153,37 @@ ON CONFLICT(address,subject,body_hash) DO NOTHING`,
   }
 }
 
+/** Every domain some sample was taught for. */
+export function spamSampleDomains(db: Database): ReadonlySet<string> {
+  return new Set(
+    hasSamples(db)
+      ? db
+          .query<{ domain: string }, []>("SELECT DISTINCT domain FROM inbox_spam_samples")
+          .all()
+          .map((row) => row.domain)
+      : [],
+  );
+}
+
+/**
+ * Forgets the exact fingerprints of messages a person moves back out of spam ("Not spam", or
+ * undoing a report): what the report taught goes with it. Runs inside the caller's transaction.
+ */
+export function forgetSpamSamples(db: Database, rows: ReadonlyArray<SampledMessage>): void {
+  if (!hasSamples(db)) {
+    return;
+  }
+  const remove = db.query(
+    "DELETE FROM inbox_spam_samples WHERE address=? AND subject=? AND body_hash=?",
+  );
+  for (const row of rows) {
+    const fingerprint = spamFingerprint(row.address, row.subject, row.text);
+    if (fingerprint) {
+      remove.run(fingerprint.address, fingerprint.subject, fingerprint.bodyHash);
+    }
+  }
+}
+
 /** Every sample, newest first, bounded: the list the settings page and the API serve. */
 export function listSpamSamples(db: Database): Array<SpamSample> {
   if (!hasSamples(db)) {
@@ -167,17 +203,12 @@ export function deleteSpamSample(db: Database, id: number): boolean {
 }
 
 /**
- * The sample a delivery replays, if any, and the hit counted on it. The match, against the
- * stored fingerprints at the sender's domain: the same address with a matching non-empty
- * subject or a matching non-empty body hash, or — a different address at the domain — a
- * matching body hash, or a matching subject at least `spamSubjectFloor` characters long. When
- * several samples match, the exact-address one wins, then a body match, then the oldest: one
- * delivery counts one hit on one sample, the one it would be filed by. The caller decides
- * whether to look at all (guards judged, rule on), so an exempt or switched-off copy neither
- * matches nor counts — a reservation at judgement time, like the volume counters: a copy
- * storage then proves a duplicate has still spent its hit.
+ * The sample a fingerprint replays, if any, among those at the sender's domain: the same address
+ * with a matching non-empty subject or a matching non-empty body hash, or — a different address at
+ * the domain — a matching body hash, or a matching subject at least `spamSubjectFloor` characters
+ * long. When several match, the exact-address one wins, then a body match, then the oldest: one
+ * delivery counts one hit on one sample, the one it would be filed by.
  */
-/** The sample a fingerprint replays, if any: the one lookup both matching paths share. */
 function findSample(db: Database, fingerprint: SpamFingerprint): SampleRow | null {
   const { address, domain, subject, bodyHash } = fingerprint;
   const longSubject = subject.length >= spamSubjectFloor ? subject : "";
@@ -223,9 +254,8 @@ function sampleMatch(row: SampleRow, fingerprint: SpamFingerprint): SpamSampleMa
 }
 
 /**
- * The sample this fingerprint replays, without counting a hit on it (#405): the retro-sweep
- * judges stored mail against the same memory, and a preview must mutate nothing — not even a
- * sample's counters. Delivery matches through `matchSpamSample`, which counts.
+ * The sample this fingerprint replays, without counting a hit on it: a retro-sweep preview (#405)
+ * must mutate nothing, and delivery counts through `countSpamSample` once the copy is stored.
  */
 export function peekSpamSample(db: Database, fingerprint: SpamFingerprint): SpamSampleMatch | null {
   if (!hasSamples(db)) {
@@ -235,26 +265,7 @@ export function peekSpamSample(db: Database, fingerprint: SpamFingerprint): Spam
   return row ? sampleMatch(row, fingerprint) : null;
 }
 
-export function matchSpamSample(
-  db: Database,
-  fingerprint: SpamFingerprint,
-  at: string,
-): SpamSampleMatch | null {
-  if (!hasSamples(db)) {
-    return null;
-  }
-  // The common case matches nothing: a read first, and the write transaction that counts the
-  // hit only when something matched.
-  if (!findSample(db, fingerprint)) {
-    return null;
-  }
-  return writeTransaction(db, () => {
-    const row = findSample(db, fingerprint);
-    if (!row) {
-      return null;
-    }
-    db.run("UPDATE inbox_spam_samples SET hits=hits+1,last_hit_at=? WHERE id=?", [at, row.id]);
-    const match = sampleMatch(row, fingerprint);
-    return { ...match, sample: { ...match.sample, hits: Number(row.hits) + 1, last_hit_at: at } };
-  });
+/** Counts a hit on the sample a delivery matched, inside the transaction that stores the copy. */
+export function countSpamSample(db: Database, id: number, at: string): void {
+  db.run("UPDATE inbox_spam_samples SET hits=hits+1,last_hit_at=? WHERE id=?", [at, id]);
 }

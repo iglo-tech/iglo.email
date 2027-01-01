@@ -2,7 +2,7 @@
 -- mute files matching copies in archive instead. The rule identity gains the action, so a block and
 -- a mute for the same sender at the same scope coexist and intake precedence decides between them.
 -- Both tables are rebuilt (SQLite cannot change a UNIQUE constraint, and the hits journal keeps the
--- action snapshot of the rule that fired). The copy lists name the pre-0014 columns and write the
+-- action snapshot of the rule that fired, and the mailbox of the copy it dropped or muted). The copy lists name the pre-0014 columns and write the
 -- literal 'block', which is exact on the real 13 -> 14 path (no mute rows can exist yet; ids and
 -- journal linkage are preserved). It also keeps the rebuild runnable when upgrade tests rewind
 -- user_version and run it again — but on such an artificial rerun every rule is copied as block:
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS inbox_sender_block_hits_new (
  scope_kind TEXT NOT NULL,
  scope_id TEXT NOT NULL DEFAULT '',
  ses_id TEXT NOT NULL,
+ mailbox TEXT NOT NULL DEFAULT '',
  matched_source TEXT NOT NULL CHECK(matched_source IN ('envelope','from')),
  matched_address TEXT NOT NULL,
  created_at TEXT NOT NULL
