@@ -1,12 +1,12 @@
 // The upgrade step downloads the previous release with gh inside a `git archive` export, which has
 // no .git, so gh cannot tell the repository from the checkout (the 2.2.2 gate passed only with
 // GH_REPO set). The step names the repository itself. A throwaway checkout holds the gate's files,
-// three exports of its commit stand ready, and a stand-in `gh` on PATH records how it was called
+// the exports of its commit stand ready, and a stand-in `gh` on PATH records how it was called
 // and fails, so the step stops there: nothing touches the network.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { gateSources } from "@/../scripts/release-gate";
+import { exportsOf, gateSources } from "@/../scripts/release-gate";
 import { checkout } from "@/test/release/git-fixture";
 import type { Checkout } from "@/test/release/git-fixture";
 
@@ -29,13 +29,12 @@ afterEach(async () => {
   await repo.cleanup();
 });
 
-/** A gate directory whose three exports of HEAD are set up, so `--only` runs no setup. */
+/** A gate directory whose exports of HEAD are set up, so `--only` runs no setup. */
 async function readyGate(): Promise<string> {
   const gate = join(repo.root, "gate");
   const tree = (await repo.git("rev-parse", "HEAD^{tree}")).stdout.trim();
   const commit = (await repo.git("rev-parse", "HEAD")).stdout.trim();
-  for (const name of ["a", "b", "c"]) {
-    const directory = join(gate, `exp-${name}`);
+  for (const directory of exportsOf(gate)) {
     await mkdir(join(directory, "node_modules"), { recursive: true });
     const archive = Bun.spawn(["git", "archive", "HEAD"], {
       cwd: repo.work,

@@ -19,7 +19,7 @@ process.exitCode = await releaseGate(args, {
         gate,
         readFileSync(gate, "utf-8")
           .split("\n")
-          .filter((line) => !line.includes('shell("e2e"'))
+          .filter((line) => !line.includes('shell("e2e", "e2e"'))
           .join("\n"),
       );
     }
