@@ -4,7 +4,6 @@
 import { defaultFilterBrands, impersonatedBrand } from "@/inbox/brands";
 import type { FilterBrand } from "@/inbox/brands";
 import type { Address, MessageLinks, SenderReport } from "@/inbox/types";
-import { mixesScripts } from "@/inbox/homoglyphs";
 import { sameSite } from "@/inbox/site";
 import { decodeReferences } from "@/messaging/plain";
 import { asciiDomain } from "@/validation/settings";
@@ -20,8 +19,71 @@ const readable = (text: string) =>
     .normalize("NFKC")
     .replaceAll(INVISIBLE_CHARACTERS, "")
     .replaceAll("。", ".");
-/** Greek letters nobody takes for Latin ones, as in "Δx" or "IFNγ". */
-const PLAINLY_GREEK = /[βγδθλμξπσφψωΓΔΘΛΞΠΣΦΨΩ]/gu;
+/** Greek letters that read as Greek inside a Latin word, as in "Δx" or "µTorrent". */
+const PLAINLY_GREEK = /[δλμξπφψΓΔΞΠΣΦΨΩ]/gu;
+const LATIN = /\p{Script=Latin}/u;
+/** Letters of other alphabets, without the scripts whose words honestly touch a Latin one. */
+const OTHER_ALPHABET =
+  /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}])\p{L}/u;
+/** Letters and digits that pass for a Latin letter, so that a brand written with them is found. */
+const LOOKALIKES = {
+  a: "аα",
+  b: "Ьβ",
+  c: "сϲⲥ",
+  d: "ԁ",
+  e: "еεҽ",
+  g: "ɡց",
+  h: "һհ",
+  i: "іι",
+  j: "јϳ",
+  k: "кκ",
+  l: "ӏӀ1",
+  m: "м",
+  n: "пηո",
+  o: "оοσօⲟ0",
+  p: "рρⲣ",
+  q: "ԛզ",
+  r: "гⲅ",
+  s: "ѕտ",
+  t: "тτ",
+  u: "υսц",
+  v: "ѵν",
+  w: "ԝωա",
+  x: "хχ",
+  y: "уγү",
+  z: "ᴢ",
+  A: "АΑᎪꓮ",
+  B: "ВΒᏴꓐ",
+  C: "СϹᏟꓚ",
+  D: "Ꭰꓓ",
+  E: "ЕΕᎬꓰ",
+  F: "Ϝꓝ",
+  G: "ԌᏀꓖ",
+  H: "НΗᎻꓧ",
+  I: "ІΙꓲ",
+  J: "ЈᎫꓙ",
+  K: "КΚᏦꓗ",
+  L: "Ꮮꓡ",
+  M: "МΜᎷꓟ",
+  N: "Νꓠ",
+  O: "ОΟՕꓳ",
+  P: "РΡᏢꓑ",
+  Q: "Ԛ",
+  R: "ᎡᏒꓣ",
+  S: "ЅՏᏚꓢ",
+  T: "ТΤᎢꓔ",
+  U: "Սꓴ",
+  V: "ѴᏙꓦ",
+  W: "ԜᎳꓪ",
+  X: "ХΧꓫ",
+  Y: "УΥҮꓬ",
+  Z: "ΖᏃꓜ",
+};
+const LATIN_FOR = new Map(
+  Object.entries(LOOKALIKES).flatMap(([plain, others]) =>
+    Array.from(others, (other) => [other, plain] as const),
+  ),
+);
 /** Named references for characters that take no room, which `decodeReferences` leaves. */
 const INVISIBLE =
   /&(?:ZeroWidthSpace|NegativeVeryThinSpace|NegativeThinSpace|NegativeMediumSpace|NegativeThickSpace|NoBreak|ApplyFunction|af|InvisibleTimes|it|InvisibleComma|ic);/g;
@@ -32,6 +94,18 @@ const WEB_ENDING =
 function outcome(value: unknown): SenderReport["dmarc"] {
   return value === "PASS" ? "pass" : value === "FAIL" || value === "SOFTFAIL" ? "fail" : "none";
 }
+
+/** A name in Latin letters as its lookalikes read, also the capital I of "PayPaI". */
+const inLatin = (name: string) =>
+  Array.from(name, (character) => LATIN_FOR.get(character) ?? character)
+    .join("")
+    .replaceAll(/(?<=\p{Ll})I/gu, "l");
+
+/** Whether one word mixes the Latin alphabet with letters of another one. */
+const mixesAlphabets = (name: string) =>
+  (name.replaceAll(PLAINLY_GREEK, "").match(/\p{L}[\p{L}\p{M}]*/gu) ?? []).some(
+    (word) => LATIN.test(word) && OTHER_ALPHABET.test(word),
+  );
 
 /** An address or a domain of another site in the name, which many apps show instead of the real one. */
 function addressInName(name: string, domain: string): string | null {
@@ -63,13 +137,15 @@ export function senderReport(
   const spf = outcome(verdicts.spf);
   const dkim = outcome(verdicts.dkim);
   const dmarc = outcome(verdicts.dmarc);
-  // As sent: NFKC makes a plain sigma of the "\u03F9" that looks like a C.
-  const isDisguised = mixesScripts(
-    message.from.name.replaceAll(INVISIBLE_CHARACTERS, "").replaceAll(PLAINLY_GREEK, ""),
-  );
+  // Each form shows what the other hides: NFKC turns a "\u03F9" that looks like a C into a plain
+  // sigma, and only NFKC tells that a styled letter is Greek.
+  const sent = message.from.name.replaceAll(INVISIBLE_CHARACTERS, "");
+  const isDisguised = mixesAlphabets(sent) || mixesAlphabets(from.name);
   const claims =
     addressInName(from.name, domain) ??
-    impersonatedBrand(from, "", brands)?.name ??
+    [from.name, inLatin(sent), inLatin(from.name)]
+      .map((name) => impersonatedBrand({ ...from, name }, "", brands)?.name)
+      .find(Boolean) ??
     (isDisguised ? from.name : undefined);
   const isRefused =
     typeof verdicts.policy === "string" && /^(?:quarantine|reject)$/i.test(verdicts.policy);

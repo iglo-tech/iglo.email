@@ -205,6 +205,7 @@ function fromFields(raw: Uint8Array): Array<string> {
   }
   return new TextDecoder()
     .decode(bytes.subarray(0, end))
+    .replaceAll("\0", "")
     .replaceAll(/(?:\r\n|\r|\n)[ \t]/g, " ")
     .split(/\r\n|\r|\n/)
     .flatMap((field) => /^[^!-~]*from[^!-~]*:(.*)$/isu.exec(field)?.[1] ?? []);

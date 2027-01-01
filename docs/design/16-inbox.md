@@ -219,7 +219,7 @@ SES scans when the receipt rule has scanning on (the guide requires it) and repo
 | Level | When | Shown as |
 | --- | --- | --- |
 | `forged` | DMARC failed, and the domain asks to quarantine or reject such mail, or SPF failed too with no DKIM pass | red: "This is probably fake" |
-| `suspicious` | the name shows a watched brand (`inbox.filter.brands`), or an address or web address of another site, also when every check passed | warning with the borrowed name |
+| `suspicious` | the name shows a watched brand (`inbox.filter.brands`), also in lookalike letters, a word that mixes alphabets, or an address or web address of another site, also when every check passed | warning with the borrowed name |
 | `verified` | DMARC passed, and the `From` field is exactly one address | green line with the domain |
 | `unchecked` | no check results, as for imports | neutral line |
 | `unconfirmed` | SPF or DKIM passed, none of the three failed, DMARC has no result, and the `From` field is exactly one address | neutral line |
