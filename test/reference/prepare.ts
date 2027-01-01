@@ -1,24 +1,34 @@
 import { createHash } from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rename,
-  rm,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { command } from "@/test/reference/command";
 import { asBody } from "@/test/read-body";
 
 export const repository = resolve(import.meta.dir, "../..");
-export const cache = join(repository, "upstream", "reference");
 export const sourceCommit = "6fcd95f32bb633d3a62a06c383c0b3322eecc898";
-// Bun excludes hidden directories from ordinary test discovery.
-const source = join(cache, ".listmonk-source");
+
+// The verified downloads and the listmonk source checkout live in one per-user cache outside
+// the checkout, shared by every worktree. A nested Git checkout inside a worktree would make
+// worktree cleanup keep it forever, and each worktree would download ~70 MB again. Entries
+// are named by pinned commit, version and platform, and each is created under a temporary
+// name and renamed into place, so concurrent preparations share them safely.
+function cacheDirectory(): string {
+  const override = process.env.IGLO_REFERENCE_CACHE;
+  if (override) {
+    if (!isAbsolute(override)) {
+      throw new Error("IGLO_REFERENCE_CACHE must be an absolute path");
+    }
+    return override;
+  }
+  const xdg = process.env.XDG_CACHE_HOME;
+  const base = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".cache");
+  return join(base, "iglo.email", "reference");
+}
+export const cache = cacheDirectory();
+// Per-checkout run state (run directories, kept failure logs, smoke scratch). Ignored by Git.
+export const workspace = join(repository, "upstream", "reference");
+const source = join(cache, `listmonk-source-${sourceCommit}`);
 
 const platforms = {
   "linux-x64": [
@@ -82,6 +92,23 @@ async function regularFile(path: string): Promise<Uint8Array> {
   return readFile(path);
 }
 
+// Writes a complete file under a temporary name and renames it into place, so a concurrent
+// reader never sees a partial file. Callers verify the published content by checksum.
+async function publishFile(path: string, data: Uint8Array, mode: number) {
+  if (await exists(path)) {
+    return;
+  }
+  const temp = `${path}.${process.pid}-${crypto.randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, data, { flag: "wx", mode });
+    if (!(await exists(path))) {
+      await rename(temp, path);
+    }
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
 async function git(args: Array<string>, cwd: string, signal?: AbortSignal): Promise<string> {
   const result = await command(["git", "-c", "core.hooksPath=/dev/null", ...args], {
     cwd,
@@ -135,21 +162,15 @@ async function prepareSource(signal?: AbortSignal) {
       if (head !== sourceCommit) {
         throw new Error("Fetched listmonk source has the wrong commit");
       }
-      // Reserve the destination exclusively. Rename can then only replace the
-      // empty directory we just created, never an existing checkout.
-      try {
-        await mkdir(source);
-      } catch (error) {
-        if (asBody<NodeJS.ErrnoException>(error).code === "EEXIST") {
-          throw new Error(`Source cache appeared during preparation: ${source}`, { cause: error });
-        }
-        throw error;
-      }
+      // A directory rename never replaces a non-empty directory, so if another
+      // preparation finished first this fails and its checkout is verified instead.
       try {
         await rename(temp, source);
       } catch (error) {
-        await rmdir(source).catch(() => {});
-        throw error;
+        const code = asBody<NodeJS.ErrnoException>(error).code;
+        if (code !== "ENOTEMPTY" && code !== "EEXIST") {
+          throw error;
+        }
       }
     } finally {
       await rm(temp, { recursive: true, force: true });
@@ -178,13 +199,7 @@ async function prepareArchive(
     if (hash(bytes) !== expected) {
       throw new Error(`Downloaded archive checksum mismatch: ${archiveName}`);
     }
-    try {
-      await writeFile(archivePath, bytes, { flag: "wx", mode: 0o600 });
-    } catch (error) {
-      if (asBody<NodeJS.ErrnoException>(error).code !== "EEXIST") {
-        throw error;
-      }
-    }
+    await publishFile(archivePath, bytes, 0o600);
   }
   const archive = await regularFile(archivePath);
   if (hash(archive) !== expected) {
@@ -208,13 +223,7 @@ async function prepareBinary(
   }
   const executable = new Uint8Array(await entries[0]![1].arrayBuffer());
   const binaryPath = executablePath(archiveName, name);
-  try {
-    await writeFile(binaryPath, executable, { flag: "wx", mode: 0o755 });
-  } catch (error) {
-    if (asBody<NodeJS.ErrnoException>(error).code !== "EEXIST") {
-      throw error;
-    }
-  }
+  await publishFile(binaryPath, executable, 0o755);
   if (hash(await regularFile(binaryPath)) !== hash(executable)) {
     throw new Error(`Cached executable differs from verified archive: ${binaryPath}`);
   }
@@ -224,7 +233,7 @@ async function prepareBinary(
 
 export async function prepare(signal?: AbortSignal) {
   const [os, arch, listHash, mailHash] = platformFor(`${process.platform}-${process.arch}`);
-  await mkdir(cache, { recursive: true });
+  await mkdir(cache, { recursive: true, mode: 0o700 });
   await prepareSource(signal);
   const listArchive = `listmonk_7.0.0-beta.1_${os}_${arch}.tar.gz`;
   const mailArchive = mailpitArchive(os, arch);
@@ -263,7 +272,7 @@ export async function prepare(signal?: AbortSignal) {
     }
     console.log(`${binary === listmonk ? "listmonk" : "Mailpit"}: ${version}`);
   }
-  console.log(`listmonk source: ${sourceCommit}`);
+  console.log(`listmonk source: ${sourceCommit} (${source})`);
   return { listmonk, mailpit, source, zoneinfo };
 }
 
