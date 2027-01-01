@@ -45,8 +45,8 @@ function verdictOf({ level, domain, claims }: SenderReport): Verdict {
     case "unconfirmed": {
       return {
         tone: "plain",
-        title: `Nothing is wrong, but ${sender} can't be confirmed`,
-        text: "The domain doesn't publish the rule (DMARC) that would prove its address.",
+        title: `We can't confirm that this comes from ${sender}`,
+        text: "No check failed, but the domain doesn't publish the rule (DMARC) that would prove its address. If the message asks for money or data, ask the sender another way.",
       };
     }
     case "verified": {
