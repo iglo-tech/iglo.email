@@ -21,6 +21,7 @@ const browserPass =
 /** Scripts the gate does not run, each with the reason. */
 const excluded: Record<string, string> = {
   check: "the gate runs its chain step by step, with junit on its test step",
+  "assets:build": "the first half of bun run build, which the gate runs",
   "build:fresh":
     "bun run build, skipped when nothing it reads has changed; the steps that need an executable run it",
   format: "writes files; the gate runs format:check",
