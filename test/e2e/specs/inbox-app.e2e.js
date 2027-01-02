@@ -1371,6 +1371,7 @@ test.describe("in Safari on an iPhone", () => {
   test("notifications explain the Home Screen first", async ({ page }) => {
     await openInbox(page, "/_/settings/notifications");
     await expect(page.getByText("Add this app to your Home Screen")).toBeVisible();
+    await expect(page.getByText("Open iglo.email from there")).toBeVisible();
     await expect(page.getByRole("button", { name: "Turn on notifications" })).toHaveCount(0);
   });
 });
