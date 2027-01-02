@@ -17,6 +17,7 @@ import { checkedDirectory, fileSha256, generationSha256, treeSha256 } from "@/pr
 import { INSTANCE_DATABASE, PROJECTS, projectDirectory } from "@/projects/layout";
 import { createRegistry } from "@/projects/registry";
 import { instanceInventory, projectBlockers } from "@/projects/retirement-preflight";
+import { migratedSettings } from "@/settings/migrated";
 
 export interface PrimaryRetirementPlan {
   readonly action: "retire-primary-main";
@@ -164,7 +165,12 @@ export function retireStagedPrimary(options: {
     const hosts = base.hosts.filter((h) => !retired || h.project !== "main");
     if (
       JSON.stringify([current.projects, current.hosts, current.admin, current.settings]) !==
-        JSON.stringify([projects, hosts, base.admin, base.settings]) ||
+        JSON.stringify([
+          projects,
+          hosts,
+          base.admin,
+          migratedSettings(base.settings, base.version),
+        ]) ||
       current.pending ||
       current.version < base.version ||
       (source.requiresSharedInbox && !current.sharedInbox) ||

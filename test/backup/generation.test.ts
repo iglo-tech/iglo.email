@@ -213,6 +213,53 @@ test("explicit retirement and an interrupted exchange recover under the writer l
   expect(() => holdDataDirectory(original)).toThrow("Mismatched active");
 });
 
+test("the watched brands migrate in a cutover that also retires the primary project", async () => {
+  using f = await generationFixture(true, false, { instanceVersion: 17 });
+  const { options } = f;
+  const seeded = '[{"name":"PayPal","domains":["paypal.com"]}]';
+  for (const root of [options.original, options.backup]) {
+    const db = new Database(join(root, "instance.db"));
+    db.run(
+      "INSERT INTO settings(key,value) VALUES('inbox.filter.brands',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      [seeded],
+    );
+    db.run("UPDATE settings SET updated_at='2026-01-01' WHERE key='inbox.filter.brands'");
+    db.close(true);
+  }
+  const dry = migrateGeneration(options);
+  const prepared = migrateGeneration({ ...options, approval: { ...dry, prepare: true } });
+  if (!("disclosure" in prepared)) {
+    throw new Error("Missing prepared digest");
+  }
+  const stagedSha256 = must(prepared.stagedSha256, "stage");
+  const published = migrateGeneration({
+    ...options,
+    approval: {
+      ...dry,
+      disclosure: must(prepared.disclosure, "disclosure"),
+      publish: true,
+      stagedSha256,
+      retirement: {
+        action: "retire-primary-main",
+        generationSha256: dry.sourceSha256,
+        stagedSha256,
+        nonMailArchiveVerified: true,
+        externalDependenciesReviewed: true,
+      },
+    },
+  });
+  expect(published.phase).toBe("completed");
+  const db = new Database(join(options.original, "instance.db"), { readonly: true });
+  try {
+    const stored = db
+      .query<{ value: string }, []>("SELECT value FROM settings WHERE key='inbox.filter.brands'")
+      .get();
+    expect(stored?.value).toContain("paypal.de");
+  } finally {
+    db.close(true);
+  }
+});
+
 test("same-ID search index substitution during cleanup stops preparation", async () => {
   using f = await generationFixture();
   const { options } = f;

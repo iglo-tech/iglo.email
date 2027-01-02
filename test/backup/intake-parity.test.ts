@@ -91,8 +91,13 @@ test("the watched brands may differ only as their migration changes them", () =>
   const seeded =
     '[{"name":"Google","domains":["google.com"]},{"name":"PayPal","domains":["paypal.com"]}]';
   const own = '[{"name":"PayPal","domains":["paypal.com","paypal.example"]}]';
-  for (const value of [seeded, own, null]) {
-    const { original, staged } = generations(17, (instance) => {
+  for (const [value, version] of [
+    [seeded, 17],
+    [own, 17],
+    [null, 17],
+    [seeded, 18],
+  ] as const) {
+    const { original, staged } = generations(version, (instance) => {
       instance.run("DELETE FROM settings WHERE key='inbox.filter.brands'");
       if (value) {
         instance.run("INSERT INTO settings(key,value) VALUES('inbox.filter.brands',?)", [value]);
@@ -104,7 +109,7 @@ test("the watched brands may differ only as their migration changes them", () =>
       const stored = db
         .query<{ value: string }, []>("SELECT value FROM settings WHERE key='inbox.filter.brands'")
         .get()?.value;
-      expect(stored?.includes("paypal.de") ?? false).toBe(value === seeded);
+      expect(stored?.includes("paypal.de") ?? false).toBe(value === seeded && version === 17);
       db.run(
         "INSERT INTO settings(key,value) VALUES('inbox.filter.brands','[]') ON CONFLICT(key) DO UPDATE SET value='[]'",
       );
