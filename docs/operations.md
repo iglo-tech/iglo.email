@@ -156,7 +156,7 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ROOT_URL=https://news.example.com \
   -e IGLO_EMAIL_ADMIN_USER=admin \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
-  ghcr.io/iglo-tech/iglo.email:2.13.0
+  ghcr.io/iglo-tech/iglo.email:2.14.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
