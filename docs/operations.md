@@ -2513,10 +2513,14 @@ There is nothing to get from a store.
 ([Google's steps](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid)), then do
 points 4 and 5. **On a computer**, open the address in a browser and do points 4 and 5. Installing is optional.
 
-The app is called **iglo.email** on the home screen. Installed before 2.14.1, it is still called "Inbox". On
-Android, Chrome 144 and newer offer the new name in the app's menu as **Review app update**, and older ones ask
-about it by themselves ([how Chrome updates apps](https://developer.chrome.com/blog/improvements-to-web-app-updates)).
-On an iPhone or iPad, or to have it at once, remove the app and install it again, then repeat points 4 and 5.
+The app is called **iglo.email** on the home screen. An app installed before 2.14.1 is still called "Inbox":
+
+- **Android:** open the app. Within a day or so Chrome asks about the new name. Tap **OK**, not **Uninstall app**.
+  The name changes after you close the app, while the phone is charging on Wi-Fi
+  ([how Chrome updates apps](https://web.dev/articles/manifest-updates)).
+- **Computer:** Chrome 144 and newer offer it in the app's menu as **Review app update**
+  ([details](https://developer.chrome.com/blog/improvements-to-web-app-updates)).
+- **iPhone and iPad**, or to have the name at once: remove the app and install it again, then do points 4 and 5 again.
 
 You get a notification for new mail in the inbox and for a bounce of your own message, not for spam or
 imported mail. Up to 20 devices can have them on. **Sign out** in the app also stops them on that device.
