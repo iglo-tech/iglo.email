@@ -1360,10 +1360,48 @@ test("coming back after a release offers a reload and never does it by itself", 
   await expect(subject).toHaveValue("In the middle");
 });
 
+const installPopup = (page) => page.getByRole("dialog", { name: "Install iglo.email" });
+const installButton = (page) => page.getByRole("button", { name: "Install app" });
+/**
+ * Makes the browser's offer to install, which Playwright's windows never get, once the page has
+ * loaded, or when the spec calls `window.offerInstall` if it `isLater`. `asked` counts the calls of its `prompt`, each answered with `outcome`.
+ */
+const offerInstall = (page, outcome, isLater = false) =>
+  page.addInitScript(
+    ([answer, waits]) => {
+      window.asked = 0;
+      window.offerInstall = () => {
+        const offer = new Event("beforeinstallprompt", { cancelable: true });
+        offer.prompt = async () => {
+          window.asked += navigator.userActivation.isActive ? 1 : 100;
+          return { outcome: answer };
+        };
+        window.dispatchEvent(offer);
+        window.isBannerHeld = offer.defaultPrevented;
+      };
+      if (!waits) {
+        window.addEventListener("load", window.offerInstall);
+      }
+    },
+    [outcome, isLater],
+  );
+/** Lets the popup's wait pass several times over, and shows that it stayed away. */
+const staysClosed = async (page) => {
+  await page.clock.runFor(10_000);
+  await expect(installPopup(page)).toHaveCount(0);
+};
+const showStandalone = (page) =>
+  page.addInitScript(() => {
+    const ask = window.matchMedia.bind(window);
+    window.matchMedia = (query) => ask(query === "(display-mode: standalone)" ? "all" : query);
+  });
+
 test.describe("in Safari on an iPhone", () => {
   test.use({
     contextOptions: {
       viewport: PHONE,
+      hasTouch: true,
+      isMobile: true,
       userAgent:
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
     },
@@ -1374,6 +1412,159 @@ test.describe("in Safari on an iPhone", () => {
     await expect(page.getByText("Open iglo.email from there")).toBeVisible();
     await expect(page.getByRole("button", { name: "Turn on notifications" })).toHaveCount(0);
   });
+
+  test("the install popup shows the steps, and Settings shows them again", async ({ page }) => {
+    await openInbox(page);
+    const popup = installPopup(page);
+    await expect(popup.getByText("Add to Home Screen")).toBeVisible();
+    await expect(popup.getByRole("button", { name: "Install" })).toHaveCount(0);
+    await popup.getByRole("button", { name: "Not now" }).click();
+    await page.clock.install();
+    await page.reload();
+    await expect(page.getByRole("main")).toBeVisible();
+    await staysClosed(page);
+    await openInbox(page, "/_/settings/mailboxes");
+    await installButton(page).click();
+    await expect(popup.getByText("Open iglo.email from there.")).toBeVisible();
+  });
+
+  test("the app on the Home Screen offers nothing", async ({ page }) => {
+    await page.addInitScript(() => Object.assign(navigator, { standalone: true }));
+    await page.clock.install();
+    await openInbox(page);
+    await staysClosed(page);
+  });
+});
+
+test.describe("installing on a phone", () => {
+  test.use({ contextOptions: { viewport: PHONE, hasTouch: true, isMobile: true } });
+
+  test("Install opens the browser's dialog, and nothing is offered once installed", async ({
+    page,
+  }) => {
+    await offerInstall(page, "accepted");
+    await openInbox(page);
+    await installPopup(page).getByRole("button", { name: "Install" }).click();
+    await expect(installPopup(page)).toHaveCount(0);
+    expect(await page.evaluate(() => [window.asked, window.isBannerHeld])).toEqual([1, true]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("appinstalled"));
+      window.dispatchEvent(Object.assign(new Event("beforeinstallprompt"), { prompt: () => {} }));
+    });
+    await page.getByRole("link", { name: "Settings" }).click();
+    await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+    await expect(installButton(page)).toHaveCount(0);
+  });
+
+  for (const [how, refuse] of [
+    ["Not now", (popup) => popup.getByRole("button", { name: "Not now" }).click()],
+    [
+      "refusing the browser's dialog",
+      (popup) => popup.getByText("Install", { exact: true }).click(),
+    ],
+  ]) {
+    test(`${how} is remembered, and Settings still installs`, async ({ page }) => {
+      await offerInstall(page, "dismissed");
+      await openInbox(page);
+      await refuse(installPopup(page));
+      await expect(installPopup(page)).toHaveCount(0);
+      await page.clock.install();
+      await page.reload();
+      await expect(page.getByRole("main")).toBeVisible();
+      await staysClosed(page);
+      await page.getByRole("link", { name: "Settings" }).click();
+      await installButton(page).click();
+      expect(await page.evaluate(() => window.asked)).toBe(1);
+    });
+  }
+
+  test("the popup waits until nobody is writing or searching", async ({ page }) => {
+    await offerInstall(page, "accepted", true);
+    await page.clock.install();
+    await openInbox(page);
+    await page.getByRole("button", { name: "Compose" }).click();
+    await expect(composer(page)).toBeVisible();
+    await page.evaluate(() => window.offerInstall());
+    await staysClosed(page);
+    await page.goBack();
+    await expect(composer(page)).toHaveCount(0);
+    await page.getByRole("textbox", { name: "Search all mail" }).focus();
+    await staysClosed(page);
+    await page.getByRole("textbox", { name: "Search all mail" }).blur();
+    await page.clock.runFor(2000);
+    await expect(installPopup(page)).toBeVisible();
+  });
+
+  test("a stray tap leaves the popup open, and leaving the list closes it for now", async ({
+    page,
+  }) => {
+    await offerInstall(page, "accepted", true);
+    await page.clock.install();
+    await openInbox(page);
+    await row(page, "New website for Fjord Hotel").first().click();
+    await expect(conversation(page)).toBeVisible();
+    await page.goBack();
+    await expect(conversation(page)).toHaveCount(0);
+    await page.evaluate(() => window.offerInstall());
+    await page.clock.runFor(2000);
+    await expect(installPopup(page)).toBeVisible();
+    await page.touchscreen.tap(PHONE.width / 2, PHONE.height - 20);
+    await page.clock.runFor(1000);
+    await expect(installPopup(page)).toBeVisible();
+    await page.goForward();
+    await expect(conversation(page)).toBeVisible();
+    await expect(installPopup(page)).toHaveCount(0);
+    await page.goBack();
+    await page.clock.runFor(2000);
+    await expect(installPopup(page)).toBeVisible();
+  });
+
+  test("the popup waits for the notice about notifications and for ticked mail", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => localStorage.setItem("iglo-inbox-push-ended", "1"));
+    await offerInstall(page, "accepted");
+    await page.clock.install();
+    await openInbox(page);
+    await staysClosed(page);
+    await page.getByRole("checkbox").first().click();
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await staysClosed(page);
+    await page.getByRole("checkbox").first().click();
+    await page.clock.runFor(2000);
+    await expect(installPopup(page)).toBeVisible();
+  });
+
+  test("the installed app offers nothing", async ({ page }) => {
+    await offerInstall(page, "accepted");
+    await showStandalone(page);
+    await page.clock.install();
+    await openInbox(page);
+    await staysClosed(page);
+    await page.getByRole("link", { name: "Settings" }).click();
+    await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+    await expect(installButton(page)).toHaveCount(0);
+  });
+
+  test("a browser that can't install offers nothing", async ({ page }) => {
+    await page.clock.install();
+    await openInbox(page);
+    await staysClosed(page);
+    await openInbox(page, "/_/settings/mailboxes");
+    await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+    await expect(installButton(page)).toHaveCount(0);
+  });
+});
+
+test("on a computer only Settings offers to install", async ({ page }) => {
+  await offerInstall(page, "accepted");
+  await page.clock.install();
+  await openInbox(page);
+  await staysClosed(page);
+  await openInbox(page, "/_/settings/mailboxes");
+  await installButton(page).click();
+  await expect(installButton(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.asked)).toBe(1);
 });
 
 test.describe("the service worker", () => {
