@@ -33,7 +33,7 @@ function HomeScreenSteps() {
           </span>
           .
         </li>
-        <li>Open the Inbox app from there and come back to this page.</li>
+        <li>Open iglo.email from there and come back to this page.</li>
       </ol>
       <p className="mt-3 text-sm text-kumo-subtle">You need iOS 16.4 or newer.</p>
     </section>

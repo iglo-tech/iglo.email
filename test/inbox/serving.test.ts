@@ -52,6 +52,8 @@ test("operator pages and assets are served only below the proxy prefix", async (
     scope: "/_/",
     start_url: "/_/inbox",
     id: "/_/inbox/",
+    name: "iglo.email",
+    short_name: "iglo.email",
   });
 });
 
@@ -124,6 +126,7 @@ test("without a session a page leads to the sign-in, which comes back to it", as
 
 test("installation and worker updates work without a session, but private bundles require it", async () => {
   const page = await (await visit("/_/inbox", signedIn())).text();
+  expect(page).toContain('<meta name="apple-mobile-web-app-title" content="iglo.email" />');
   const files = page.match(/\/_\/inbox\/static\/[^"]+/g) ?? [];
   const icons = files.filter((path) => path.endsWith(".png"));
   const bundles = files.filter((path) => /\.(js|css)$/.test(path));
