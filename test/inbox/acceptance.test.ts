@@ -289,7 +289,7 @@ test("the compiled inbox receives, notifies, answers with a file, threads the re
     expect(inShop).toMatchObject([{ subject: "Opening hours", unread_count: 1, message_count: 1 }]);
     const { uuid } = must(inShop[0], "thread");
     const [received] = (await read(uuid)).messages;
-    expect(received).toMatchObject({ direction: "inbound", sender_check: "verified" });
+    expect(received).toMatchObject({ direction: "inbound", sender: { level: "verified" } });
     expect(await shown("shop", must(received, "message").uuid)).toContain(
       "When do you open on Sunday?",
     );

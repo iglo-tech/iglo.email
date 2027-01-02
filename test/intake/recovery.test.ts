@@ -208,9 +208,9 @@ test("sweep after an outage pages past setup, preserves a hidden envelope addres
   await f.wait(async () => (await f.list()).length === 1);
   const main = f.project();
   const checks = Object.fromEntries(
-    main.unread(5).threads.map((t) => [t.subject, main.thread(t.uuid)?.messages[0]?.sender_check]),
+    main.unread(5).threads.map((t) => [t.subject, main.thread(t.uuid)?.messages[0]?.sender.level]),
   );
-  expect(checks).toEqual({ "Private forged": "unchecked", "Private hidden": "verified" });
+  expect(checks).toEqual({ "Private forged": "unchecked", "Private hidden": "unconfirmed" });
   expect(main.threads({ view: "spam" }).threads[0]?.subject).toBe("Private spam");
   main.db.close();
   expect(

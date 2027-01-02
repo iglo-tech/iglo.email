@@ -81,7 +81,7 @@ test("a selected original and its attachment survive import, retry and deletion 
     status: "received",
     direction: "inbound",
     is_read: false,
-    sender_check: "unchecked",
+    sender: { level: "unchecked" },
     delivered_to: TEAM,
     message_at: "2024-01-10T09:00:00.000Z",
   });

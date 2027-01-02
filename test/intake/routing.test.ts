@@ -188,12 +188,12 @@ test("quoted senders, comments and ambiguous results cannot supply a passing ver
     Object.fromEntries(
       main
         .unread(10)
-        .threads.map((t) => [t.subject, main.thread(t.uuid)?.messages[0]?.sender_check]),
+        .threads.map((t) => [t.subject, main.thread(t.uuid)?.messages[0]?.sender.level]),
     ),
   ).toEqual({
-    "Private dkim": "verified",
+    "Private dkim": "unconfirmed",
     "Private ambiguous": "unverified",
-    "Private comment": "unverified",
+    "Private comment": "forged",
     "Private outside": "unchecked",
     "Private bare": "unchecked",
   });

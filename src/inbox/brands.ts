@@ -26,7 +26,10 @@ const maxBrandName = 100;
 
 /** The seed list of a fresh instance (#406): the brands seen impersonated in production. */
 export const defaultFilterBrands: ReadonlyArray<FilterBrand> = [
-  { name: "Microsoft", domains: ["microsoft.com", "microsoftonline.com"] },
+  {
+    name: "Microsoft",
+    domains: ["microsoft.com", "microsoftonline.com", "mail.microsoft", "cloud.microsoft"],
+  },
   { name: "Google", domains: ["google.com"] },
   { name: "Zoho", domains: ["zoho.com", "zoho.eu"] },
   { name: "cPanel", domains: ["cpanel.net"] },
@@ -57,7 +60,10 @@ export const defaultFilterBrands: ReadonlyArray<FilterBrand> = [
       "amazon.co.nz",
     ],
   },
-  { name: "PayPal", domains: ["paypal.com"] },
+  {
+    name: "PayPal",
+    domains: ["paypal.com", "paypal.co.uk", "paypal.de", "paypal.es", "paypal.fr", "paypal.it"],
+  },
   { name: "Apple", domains: ["apple.com"] },
 ];
 

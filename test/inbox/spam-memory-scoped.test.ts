@@ -350,7 +350,7 @@ test("instance migration 0017 reruns cleanly on a rewound database and keeps the
   db.run("PRAGMA user_version = 16");
   runMigrations(db, dir, clock, instanceMigrations);
   expect(db.query<{ user_version: bigint }, []>("PRAGMA user_version").get()?.user_version).toBe(
-    17n,
+    BigInt(instanceMigrations.length),
   );
   expect(owner.spamSamples()).toHaveLength(1);
 });

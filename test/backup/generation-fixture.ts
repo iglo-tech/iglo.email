@@ -25,7 +25,8 @@ export async function generationFixture(
   createAdminAccountStore(instance, clock).create("owner", "fixture");
   instance.run("UPDATE projects SET is_primary=1 WHERE slug='main'");
   if (retirePrimary) {
-    runMigrations(instance, original, clock, instanceMigrations);
+    const version = versions?.instanceVersion ?? instanceMigrations.length;
+    runMigrations(instance, original, clock, instanceMigrations.slice(0, version));
   }
   if (multipleDomains) {
     const db = new Database(join(projectDirectory(original, "main"), PROJECT_DATABASE));

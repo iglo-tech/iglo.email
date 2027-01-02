@@ -1,5 +1,5 @@
 import { Banner, Button, useKumoToastManager } from "@cloudflare/kumo";
-import { ShieldWarningIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { ShieldWarningIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -10,9 +10,10 @@ import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { EmailFrame } from "@/web/inbox/components/EmailFrame";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
 import { SourceDialog } from "@/web/inbox/components/MessageDialogs";
+import { SenderBadge, SenderCard } from "@/web/inbox/components/SenderCard";
 import { Notice } from "@/web/inbox/components/Notice";
 import { api, errorText } from "@/web/inbox/lib/api";
-import { domainOf, messageDate } from "@/web/inbox/lib/format";
+import { messageDate } from "@/web/inbox/lib/format";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { keys, useSummary } from "@/web/inbox/lib/queries";
 
@@ -202,7 +203,9 @@ function UnroutedRow({
           {messageDate(message.received_at)}
         </time>
       </div>
-      <p className="break-words text-kumo-subtle">From {formatAddress(message.from)}</p>
+      <p className="break-words text-kumo-subtle">
+        From {formatAddress(message.from)} <SenderBadge sender={message.sender} />
+      </p>
       <p className="break-words text-kumo-subtle">
         To <span className="text-kumo-default">{message.recipients.join(", ")}</span>
       </p>
@@ -270,13 +273,11 @@ function UnroutedRow({
               description="Its files can't be opened. Don't follow its links, and delete it."
             />
           )}
-          {data?.sender_check === "unverified" && (
-            <Banner
-              className="mt-3"
-              variant="alert"
-              icon={<WarningCircleIcon size={18} weight="fill" aria-hidden />}
-              title={`We couldn't verify that this came from ${domainOf(message.from.address)}`}
-              description="Someone may be pretending to be this sender. Be careful with links, files and requests for money."
+          {data && (
+            <SenderCard
+              sender={data.sender}
+              queryKey={keys.unroutedLinks(message.id)}
+              loadLinks={(signal) => api.unroutedLinks(message.id, signal)}
             />
           )}
           {data?.has_remote_images && !showImages && (

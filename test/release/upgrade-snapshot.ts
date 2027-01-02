@@ -3,6 +3,7 @@
 // UUIDs return 404, virus-blocked sources and attachments 403. Only 200 downloads are hashed.
 // The caller compares the held copies and, while sending, the answers that should stay the same.
 import { deepStrictEqual, equal, ok } from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { asBody } from "@/test/read-body";
 
 type Json = null | boolean | number | string | Array<Json> | { [key: string]: Json };
@@ -305,6 +306,8 @@ export interface Allowed {
   readonly superAdmin: ReadonlyArray<string>;
   /** New instance settings with the values they must have. */
   readonly settings: Readonly<Record<string, Json>>;
+  /** Instance settings a migration rewrites when they hold exactly `from`. */
+  readonly migrated?: Readonly<Record<string, { readonly from: Json; readonly to: Json }>>;
   /** New fields of an Inbox message with the values they must have on mail received earlier. */
   readonly message: Readonly<Record<string, Json>>;
 }
@@ -342,11 +345,32 @@ function messageFields(value: Json, added: Allowed["message"]): Json {
   return "has_virus" in value && "attachments" in value ? { ...added, ...fields } : fields;
 }
 
+/** `value` with the `sender` report of every Inbox message as the `sender_check` it replaced in v2.14.0. */
+function senderChecks(value: Json): Json {
+  if (Array.isArray(value)) {
+    return value.map(senderChecks);
+  }
+  if (!isObject(value)) {
+    return value;
+  }
+  const { sender, ...fields } = Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, senderChecks(item)]),
+  );
+  if (sender === undefined || !isObject(sender) || !("has_virus" in value)) {
+    return sender === undefined ? fields : { ...fields, sender };
+  }
+  const hasPassed = [sender.spf, sender.dkim, sender.dmarc].includes("pass");
+  const check = sender.level === "unchecked" ? "unchecked" : "unverified";
+  return { ...fields, sender_check: hasPassed ? "verified" : check };
+}
+
 export function sameSnapshot(before: Snapshot, after: Snapshot, allowed: Allowed, label: string) {
   deepStrictEqual(Object.keys(after).sort(), Object.keys(before).sort(), `${label}: what exists`);
   for (const [path, old] of Object.entries(before)) {
+    const now = after[path] ?? null;
+    const isOlder = JSON.stringify(old).includes('"sender_check":');
     deepStrictEqual(
-      superAdmin(after[path] ?? null, (has) => has),
+      superAdmin(isOlder ? senderChecks(now) : now, (has) => has),
       superAdmin(messageFields(old, allowed.message), (had) => [
         ...had,
         ...allowed.superAdmin.filter((permission) => !had.includes(permission)),
@@ -360,5 +384,10 @@ export function sameInstanceSettings(before: Snapshot, after: Snapshot, allowed:
   const added = Object.fromEntries(
     Object.entries(allowed.settings).filter(([key]) => !(key in before)),
   );
-  deepStrictEqual(after, { ...before, ...added }, "instance settings");
+  const migrated = Object.fromEntries(
+    Object.entries(allowed.migrated ?? {})
+      .filter(([key, { from }]) => isDeepStrictEqual(before[key], from))
+      .map(([key, { to }]) => [key, to]),
+  );
+  deepStrictEqual(after, { ...before, ...migrated, ...added }, "instance settings");
 }

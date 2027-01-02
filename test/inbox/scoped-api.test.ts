@@ -37,6 +37,7 @@ let dir: string,
 let get: (base: string, path: string, headers?: Record<string, string>) => Promise<Response>;
 let afterRender: (() => void) | undefined;
 let allowed: boolean;
+let isBusy: boolean;
 let held: boolean;
 let change: (base: string, method: string, path: string, body?: unknown) => Promise<Response>;
 let changes: number;
@@ -88,6 +89,7 @@ beforeEach(async () => {
   held = false;
   changes = 0;
   allowed = true;
+  isBusy = false;
   afterRender = undefined;
   const routes = scopedReadRoutes({
     db,
@@ -100,6 +102,7 @@ beforeEach(async () => {
         afterRender?.();
         return response;
       },
+      links: async (load) => (isBusy ? null : renderer.links(load)),
     },
   });
   const edits = scopedMailboxRoutes({
@@ -195,7 +198,9 @@ async function receive(key: string, recipients: Array<string>, reply = false, si
       "--b1",
       "Content-Type: text/html",
       "",
-      "<p>" + key + ' body</p><img src="cid:pic@example.net">',
+      "<p>" +
+        key +
+        ' body</p><a href="https://files.example/x"><img src="cid:pic@example.net"></a>',
       "--b1",
       "Content-Type: image/png",
       "Content-ID: <pic@example.net>",
@@ -295,6 +300,7 @@ test("both project mounts project the same visible rows, aliases, counts and con
         path + "/raw",
         path + "/document",
         path + "/quote",
+        path + "/links",
         "/attachments/" + (await file(copy.message)),
       ]) {
         const denied = await get(base, url, { range: "bytes=0-1", "if-none-match": "*" });
@@ -320,6 +326,12 @@ test("original bytes, inline images and draft links stay within scope", async ()
   expect(await (await get(mounted, path + "/document")).text()).toContain(
     "data:image/png;base64,iVBORw0KGgo=",
   );
+  expect(await data(project, path + "/links")).toEqual({
+    hosts: [{ host: "files.example", count: 1 }],
+    disguised: [],
+  });
+  isBusy = true;
+  expect((await get(project, path + "/links")).status).toBe(503);
   expect(await data(project, path + "/quote")).toMatchObject({
     html: expect.stringContaining("visible body"),
   });

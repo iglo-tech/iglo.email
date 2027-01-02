@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,22 +25,20 @@ afterEach(() => {
   }
 });
 
-test("a v7 instance with intake rows verifies against the migrated staged copy", () => {
+const at = "2026-01-01T00:00:00.000Z";
+
+/** An instance stopped at schema `version`, and its migrated staged copy. */
+function generations(version: number, fill: (instance: Database) => void) {
   root = mkdtempSync(join(tmpdir(), "intake-parity-"));
   const original = join(root, "original"),
     staged = join(root, "staged");
-  const at = "2026-01-01T00:00:00.000Z";
   const instance = openDatabase(original, INSTANCE_DATABASE);
-  runMigrations(instance, original, clock, instanceMigrations.slice(0, 7));
+  runMigrations(instance, original, clock, instanceMigrations.slice(0, version));
   const registry = createRegistry(instance, clock);
   registry.add({ slug: "main", name: "Main", hostname: "main.test", primary: true });
   registry.close();
   placeRestoreHold(instance, at);
-  instance.run(
-    `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,source,state,next_attempt_at,received_at,created_at,updated_at)
-     VALUES('receipt','bucket','inbound/receipt','[]','sns','kept',?,?,?,?)`,
-    [at, at, at, at],
-  );
+  fill(instance);
   instance.close();
   const project = projectDirectory(original, "main");
   const projectDb = openDatabase(project);
@@ -55,6 +54,17 @@ test("a v7 instance with intake rows verifies against the migrated staged copy",
   const migrated = openDatabase(staged, INSTANCE_DATABASE);
   runMigrations(migrated, staged, clock, instanceMigrations);
   migrated.close();
+  return { original, staged };
+}
+
+test("a v7 instance with intake rows verifies against the migrated staged copy", () => {
+  const { original, staged } = generations(7, (instance) => {
+    instance.run(
+      `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,source,state,next_attempt_at,received_at,created_at,updated_at)
+       VALUES('receipt','bucket','inbound/receipt','[]','sns','kept',?,?,?,?)`,
+      [at, at, at, at],
+    );
+  });
 
   expect(() => verifyStaged(original, staged, false, false)).not.toThrow();
 
@@ -75,4 +85,40 @@ test("a v7 instance with intake rows verifies against the migrated staged copy",
   expect(() => verifyStaged(original, staged, false, false)).toThrow(
     "Generation data mismatch in inbox_intake",
   );
+});
+
+test("the watched brands may differ only as their migration changes them", () => {
+  const seeded =
+    '[{"name":"Google","domains":["google.com"]},{"name":"PayPal","domains":["paypal.com"]}]';
+  const own = '[{"name":"PayPal","domains":["paypal.com","paypal.example"]}]';
+  for (const [value, version] of [
+    [seeded, 17],
+    [own, 17],
+    [null, 17],
+    [seeded, 18],
+  ] as const) {
+    const { original, staged } = generations(version, (instance) => {
+      instance.run("DELETE FROM settings WHERE key='inbox.filter.brands'");
+      if (value) {
+        instance.run("INSERT INTO settings(key,value) VALUES('inbox.filter.brands',?)", [value]);
+      }
+    });
+    expect(() => verifyStaged(original, staged, false, false)).not.toThrow();
+    const db = openDatabase(staged, INSTANCE_DATABASE);
+    try {
+      const stored = db
+        .query<{ value: string }, []>("SELECT value FROM settings WHERE key='inbox.filter.brands'")
+        .get()?.value;
+      expect(stored?.includes("paypal.de") ?? false).toBe(value === seeded && version === 17);
+      db.run(
+        "INSERT INTO settings(key,value) VALUES('inbox.filter.brands','[]') ON CONFLICT(key) DO UPDATE SET value='[]'",
+      );
+    } finally {
+      db.close();
+    }
+    expect(() => verifyStaged(original, staged, false, false)).toThrow(
+      "Generation data mismatch in settings",
+    );
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -674,8 +674,11 @@ export async function instanceInbox({ call }: Inbox, moving = false) {
   }
   const { held: _, ...progress } = asBody<{ held: boolean }>(answers["inbox/kept/progress"]);
   const devices = asBody<Array<PushSubscriptionRecord>>(answers["push/subscriptions"]);
+  // The report on the sender came with v2.14.0. It is worked out on each read, never stored.
+  const unrouted = asBody<Array<{ sender?: unknown }>>(answers["inbox/unrouted"]);
   return {
     ...answers,
+    "inbox/unrouted": unrouted.map(({ sender: _sender, ...row }) => row),
     "inbox/kept/progress": progress,
     "push/subscriptions": moving
       ? devices.map(({ uuid, label, created_at }) => ({ uuid, label, created_at }))

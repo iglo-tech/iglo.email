@@ -148,6 +148,10 @@ const GRANTS = {
 const USERS = ["owner", "reader", "mailer", "scoped"] as const;
 type User = (typeof USERS)[number] | "disabled";
 
+const SEEDED_DOMAINS = new Map([
+  ["PayPal", ["paypal.com"]],
+  ["Microsoft", ["microsoft.com", "microsoftonline.com"]],
+]);
 /** Everything a release may change in an existing install. Extend it with the release that does. */
 const ALLOWED: Allowed = {
   superAdmin: [],
@@ -157,6 +161,16 @@ const ALLOWED: Allowed = {
     "inbox.filter.brands": defaults["inbox.filter.brands"],
     "inbox.filter.volume_address_24h": defaults["inbox.filter.volume_address_24h"],
     "inbox.filter.volume_domain_24h": defaults["inbox.filter.volume_domain_24h"],
+  },
+  // v2.14.0 completes the domains of brands still as v2.13.0 seeded them.
+  migrated: {
+    "inbox.filter.brands": {
+      from: defaults["inbox.filter.brands"].map((brand) => ({
+        ...brand,
+        domains: SEEDED_DOMAINS.get(brand.name) ?? brand.domains,
+      })),
+      to: defaults["inbox.filter.brands"],
+    },
   },
   message: { filter_hits: [], has_dangerous_attachment: false },
 };

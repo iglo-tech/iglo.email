@@ -24,7 +24,7 @@ import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/thr
 import { contacts, listThreads, pageSize, senderTier, senderTrust } from "@/inbox/search";
 import { draftEvidence, recordEvidence, replayEvidence } from "@/inbox/evidence";
 import { spam } from "@/inbox/deliver";
-import { senderCheck } from "@/inbox/filter";
+import { senderReport } from "@/inbox/sender";
 import type { FilterRule } from "@/inbox/filter";
 import { dangerousAttachmentReason } from "@/inbox/dangerous-attachments";
 import {
@@ -241,6 +241,7 @@ export class InboxStore {
     dir: string,
     readonly clock: Clock,
     private readonly heldElsewhere?: (address: string) => boolean,
+    private readonly brands?: () => ReadonlyArray<FilterBrand>,
   ) {
     this.files = new InboxFiles(dir);
     this.threading = new Threading(db);
@@ -705,7 +706,11 @@ last_at=max(last_at,excluded.last_at)`)
       snippet: row.snippet,
       message_at: row.message_at,
       has_remote_images: !!row.has_remote_images,
-      sender_check: senderCheck(auth),
+      sender: senderReport(
+        { from: from(row), reply_to: addresses(row.reply_to_json) },
+        auth,
+        this.brands?.(),
+      ),
       has_virus: auth.virus === "FAIL",
       has_dangerous_attachment: auth.dangerous_attachment === true,
       filter_hits: this.hits(row.id),
@@ -1023,6 +1028,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         if (priorLive) {
           Object.assign(keptAuth, { live: true });
         }
+        if (verdicts(row.auth_json).unclear_sender === true) {
+          Object.assign(keptAuth, { unclear_sender: true });
+        }
         this.db.run(
           "UPDATE inbox_messages SET raw_file=?,raw_file_sha256=?,raw_size=?,auth_json=?,updated_at=? WHERE id=?",
           [original.name, original.sha256, size, JSON.stringify(keptAuth), now, row.id],
@@ -1040,6 +1048,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       }
       if (priorLive) {
         Object.assign(storedAuth, { live: true });
+      }
+      if (Object.keys(auth).length && mail.unclearSender) {
+        Object.assign(storedAuth, { unclear_sender: true });
       }
       this.db.run(
         `UPDATE inbox_messages SET status_detail=?,rfc_message_id=?,in_reply_to=?,references_json=?,
@@ -1203,6 +1214,9 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       }
       if (meta.verdicts !== undefined && !meta.imported) {
         Object.assign(storedAuth, { live: true });
+        if (mail.unclearSender) {
+          Object.assign(storedAuth, { unclear_sender: true });
+        }
       }
       const sourceKey = rejected ? "verdict:" + hash : hash;
       const identityKey = rejected ? "verdict:" + identity : identity;

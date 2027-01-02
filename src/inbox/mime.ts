@@ -8,6 +8,7 @@ import { asciiAddress, asciiDomain } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
 const MAX_BODY = 1024 * 1024;
+const MAX_NAME = 512;
 
 export function plain(value: string) {
   return value.replaceAll(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim();
@@ -85,7 +86,7 @@ export function senderIdentity(value: string) {
   return { address: domain ? `${address.slice(0, at + 1)}${domain}` : address, domain };
 }
 export function cleanAddress({ name, address }: Address): Address {
-  return { name: plain(name).slice(0, 512), address: normalize(address).slice(0, 512) };
+  return { name: plain(name).slice(0, MAX_NAME), address: normalize(address).slice(0, 512) };
 }
 function addresses(list: Array<MimeAddress> = []) {
   return list
@@ -149,6 +150,8 @@ export interface ParsedMail {
   dmarc?: Reports;
   identity: string | null;
   from: Address;
+  /** Its From field can't be read as exactly the one address shown. */
+  unclearSender?: boolean;
   visibleRecipients?: Array<string>;
   to: Array<Address>;
   cc: Array<Address>;
@@ -183,6 +186,57 @@ export interface ParsedMail {
   attachments: Array<Part>;
   failed: boolean;
   truncated: boolean;
+}
+/**
+ * The From fields of a message as any reader could find them: a lone CR may end a line, a line that
+ * is no field may be skipped, and the header lasts until every reader agrees that it ended.
+ */
+function fromFields(raw: Uint8Array): Array<string> {
+  const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  const strict = bytes.indexOf("\r\n\r\n");
+  const ends = [bytes.indexOf("\n\n"), bytes.indexOf("\n\r\n")].filter((end) => end >= 0);
+  let end = ends.length ? Math.min(...ends) : bytes.length;
+  const line = bytes.indexOf("\r\n");
+  if (line >= 0 && line < end) {
+    end = strict < 0 ? bytes.length : strict;
+  }
+  if (end > 1024 * 1024) {
+    return [];
+  }
+  return new TextDecoder()
+    .decode(bytes.subarray(0, end))
+    .replaceAll("\0", "")
+    .replaceAll(/(?:\r\n|\r|\n)[ \t]/g, " ")
+    .split(/\r\n|\r|\n/)
+    .flatMap((field) => /^[^!-~]*from[^!-~]*:(.*)$/isu.exec(field)?.[1] ?? []);
+}
+/**
+ * Whether the message can only be read as sent by `shown`. SES judged a domain it read from the same
+ * header, perhaps otherwise: unless nothing can be read two ways, nobody knows which.
+ */
+function namesOneSender(raw: Uint8Array, shown: Address, name: string) {
+  const fields = fromFields(raw);
+  let hides = name.length > MAX_NAME;
+  // The reader sees what a quoted name or an encoded word says, but not a comment.
+  const value = (fields[0] ?? "").replaceAll(
+    /"(?:[^"\\]|\\.)*"|\((?:[^()\\]|\\.)*\)|=\?[^\s?"(),:;<>]+\?[bq]\?[^\s?"(),:;<>]*\?=/gi,
+    (part) => {
+      hides ||= part.startsWith("(") && part.includes("@");
+      return " x ";
+    },
+  );
+  const match = /^(?:([^<>"()\\]*)<\s*([^\s<>]+)\s*>|\s*([^\s<>]+))(?:\s+x)*\s*$/.exec(value);
+  const address = match?.[2] ?? match?.[3] ?? "";
+  const words = match?.[1] ?? "";
+  return (
+    fields.length === 1 &&
+    !hides &&
+    /^[^\p{Cc}\s"(),:;<>@[\]\\]+@(?:[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?(?:\.(?!$)|$)){2,}$/u.test(
+      address,
+    ) &&
+    !(words.includes("@") && /[,:;]/.test(words)) &&
+    asciiAddress(normalize(address)) === asciiAddress(shown.address)
+  );
 }
 function ids(header = "") {
   const value = header.trim();
@@ -270,7 +324,7 @@ export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
     )
     .map((line) => line.slice(0, 4096));
   const mail = await parse(new TextEncoder().encode(fields.join("\r\n") + "\r\n\r\n"), true);
-  return { ...mail, failed: true };
+  return { ...mail, failed: true, unclearSender: true };
 }
 
 type ParseMode = "message" | "routing" | "import";
@@ -432,9 +486,11 @@ async function parse(
           ? new TextEncoder().encode(a.content)
           : new Uint8Array(a.content),
     }));
+    const from = addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" };
     const result: ParsedMail = {
       identity,
-      from: addresses(mail.from ? [mail.from] : [])[0] ?? { name: "", address: "" },
+      from,
+      unclearSender: !namesOneSender(raw, from, mail.from?.name ?? ""),
       to: addresses(mail.to),
       cc: addresses(mail.cc),
       bcc: addresses(mail.bcc),
@@ -487,6 +543,7 @@ async function parse(
     return {
       identity: null,
       from: { name: "", address: "" },
+      unclearSender: true,
       to: [],
       cc: [],
       bcc: [],

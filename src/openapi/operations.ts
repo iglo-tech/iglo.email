@@ -2166,6 +2166,16 @@ const inbox: Array<Operation> = [
     data: object({ html: string }),
   },
   {
+    route: "GET /api/inbox/messages/{uuid}/links",
+    id: "getInboxMessageLinks",
+    tag: "Inbox",
+    summary: "The hosts a message's links lead to, and the links whose words name another site.",
+    native: true,
+    permissions: ["inbox:get"],
+    errors: [404, 503],
+    data: ref("InboxMessageLinks"),
+  },
+  {
     route: "GET /api/inbox/messages/{uuid}/raw",
     id: "getInboxMessageRaw",
     tag: "Inbox",

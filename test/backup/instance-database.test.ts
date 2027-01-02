@@ -3,6 +3,7 @@
 // checked against the instance schema version and printed with the instance wording and no uploads
 // line. A whole backup whose instance.db lacks its projects table is refused by name. On the
 // compiled executable.
+import { defaultFilterBrands } from "@/inbox/brands";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { copyFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
@@ -97,8 +98,31 @@ function replaceDatabase(path: string, version: number): void {
   }
 }
 
-test("this executable's instance schema is version 17, which the cases below are written for", () => {
-  expect(instanceMigrations.length).toBe(17);
+test("this executable's instance schema is version 18, which the cases below are written for", () => {
+  expect(instanceMigrations.length).toBe(18);
+});
+
+test("instance migration 18 adds domains to brands still as seeded, and leaves edited ones", () => {
+  base = temporaryDirectory();
+  const data = join(base, "data");
+  instanceAt(data, 17);
+  const own = { name: "Fjord Bank", domains: ["fjord.example"] };
+  const edited = { name: "Microsoft", domains: ["microsoft.com"] };
+  const before = openDatabase(data, "instance.db");
+  before.run("INSERT INTO settings(key,value) VALUES('inbox.filter.brands',?)", [
+    JSON.stringify([own, { name: "PayPal", domains: ["paypal.com"] }, edited]),
+  ]);
+  before.close();
+  const db = openInstanceDatabase(data, createRealClock());
+  const row = db
+    .query<{ value: string }, []>("SELECT value FROM settings WHERE key='inbox.filter.brands'")
+    .get();
+  db.close();
+  expect(JSON.parse(row!.value)).toEqual([
+    own,
+    defaultFilterBrands.find(({ name }) => name === "PayPal"),
+    edited,
+  ]);
 });
 
 test("instance migration 14 turns a v13 block and its hit into block rows, then a mute coexists", () => {
@@ -116,7 +140,7 @@ test("instance migration 14 turns a v13 block and its hit into block rows, then 
   } finally {
     before.close();
   }
-  // Opening the instance database migrates 13 -> 17, through 14 (the rebuild keeps ids and journal linkage).
+  // Opening the instance database migrates 13 -> 18, through 14 (the rebuild keeps ids and journal linkage).
   openInstanceDatabase(data, createRealClock()).close();
   const db = new Database(path, { readonly: true });
   try {
@@ -149,7 +173,7 @@ test("a pre-migration instance snapshot verifies as instance.db and migrates to 
   base = temporaryDirectory();
   const data = join(base, "data");
   instanceAt(data, 3);
-  // A start of this executable migrates it from 3 to 17 and leaves the snapshot of version 3.
+  // A start of this executable migrates it from 3 to 18 and leaves the snapshot of version 3.
   openInstanceDatabase(data, createRealClock()).close();
   const folder = join(data, "backups", "pre-migration");
   const snapshots = readdirSync(folder).filter((name) => name.startsWith("instance-"));
@@ -163,7 +187,7 @@ test("a pre-migration instance snapshot verifies as instance.db and migrates to 
   expect(verified.stdout).toContain(INSTANCE_HOLD);
   expect(verified.stdout).not.toContain(PROJECT_HOLD);
   expect(verified.stdout).toContain(
-    "Integrity: ok; the server migrates this backup to version 17\n",
+    "Integrity: ok; the server migrates this backup to version 18\n",
   );
 });
 
@@ -175,7 +199,7 @@ test("a current bare instance.db verifies with the instance wording and no uploa
 
   const verified = await runBackup(executable, ["--verify", bare]);
   expect(verified.exitCode, verified.stderr).toBe(0);
-  expect(verified.stdout).toContain("Schema version: 17\n");
+  expect(verified.stdout).toContain("Schema version: 18\n");
   expect(verified.stdout).not.toContain("Uploads:");
   expect(verified.stdout).toContain(INSTANCE_HOLD);
   expect(verified.stdout).not.toContain(PROJECT_HOLD);
@@ -184,13 +208,13 @@ test("a current bare instance.db verifies with the instance wording and no uploa
 
 test("a bare instance.db ahead of this executable is refused as ahead", async () => {
   base = temporaryDirectory();
-  const bare = instanceAt(join(base, "data"), 17);
-  setVersion(bare, 18);
+  const bare = instanceAt(join(base, "data"), 18);
+  setVersion(bare, 19);
 
   const verified = await runBackup(executable, ["--verify", bare]);
   expect(verified.exitCode, verified.stdout).toBe(1);
   expect(verified.stderr).toContain(
-    "Database version 18 is ahead of this executable, which supports 17: restore it with a newer one",
+    "Database version 19 is ahead of this executable, which supports 18: restore it with a newer one",
   );
   expect(verified.stdout).not.toContain("Integrity: ok");
 });
@@ -204,7 +228,7 @@ test("a bare instance.db at version 1, before its settings table, verifies", asy
   expect(verified.stdout).toContain("Schema version: 1\n");
   expect(verified.stdout).not.toContain("Uploads:");
   expect(verified.stdout).toContain(
-    "Integrity: ok; the server migrates this backup to version 17\n",
+    "Integrity: ok; the server migrates this backup to version 18\n",
   );
 });
 

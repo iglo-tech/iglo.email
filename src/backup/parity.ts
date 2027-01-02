@@ -11,6 +11,8 @@ import { fileSha256 } from "@/projects/generation";
 import { INSTANCE_DATABASE, PROJECT_DATABASE, projectDirectory } from "@/projects/layout";
 import { registeredSlugs } from "@/projects/registry";
 import { holdRecord } from "@/settings/hold";
+import { migratedSettings } from "@/settings/migrated";
+import type { StoredSetting } from "@/settings/migrated";
 import { storedUploadPath } from "@/settings/stored";
 
 export function stopped<T>(path: string, read: (db: Database) => T) {
@@ -99,6 +101,9 @@ const schema = (db: Database) =>
 const names = (dir: string) =>
   lstatSync(dir, { throwIfNoEntry: false }) ? readdirSync(dir).sort() : [];
 
+const brands = (db: Database) =>
+  db.query<StoredSetting, []>("SELECT * FROM settings WHERE key='inbox.filter.brands'").all();
+
 type Comparison = "backup" | "project" | "instance" | "retired";
 function compare(source: Database, target: Database, mode: Comparison) {
   const before = schema(source),
@@ -135,6 +140,14 @@ function compare(source: Database, target: Database, mode: Comparison) {
       continue;
     }
     let where = name === "settings" && mode !== "project" ? " WHERE key!='restore.hold'" : "";
+    if (instance && name === "settings") {
+      // The one stored setting a migration rewrites: it must be exactly as that leaves it.
+      const expected = migratedSettings(brands(source), version(source));
+      if (JSON.stringify(brands(target)) !== JSON.stringify(expected)) {
+        throw new Error("Generation data mismatch in " + name);
+      }
+      where += " AND key!='inbox.filter.brands'";
+    }
     if (instance && name === "sqlite_sequence") {
       where = " WHERE name!='inbox_messages'";
     }

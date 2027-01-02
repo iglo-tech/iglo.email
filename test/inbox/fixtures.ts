@@ -1,6 +1,6 @@
 // The mail the mock inbox server starts with: three invented projects with everything the app has a
 // screen for. Dates count back from the server's start, so lists look the same on any day.
-import type { Address, MessageStatus } from "@/inbox/types";
+import type { SenderReport, Address, MessageStatus } from "@/inbox/types";
 
 export interface SeedMessage {
   readonly from: Address;
@@ -16,7 +16,7 @@ export interface SeedMessage {
   readonly detail?: string;
   readonly refused?: ReadonlyArray<{ address: string; reason: string }>;
   readonly unread?: boolean;
-  readonly check?: "verified" | "unverified" | "unchecked";
+  readonly check?: SenderReport["level"];
   readonly virus?: boolean;
   readonly files?: ReadonlyArray<{ name: string; type: string; size: number }>;
   readonly key?: string;
@@ -292,7 +292,7 @@ export const projects: ReadonlyArray<SeedProject> = [
             from: person("Acme Support", "support@acme.example"),
             to: [acme],
             ago: 5 * hour,
-            check: "unverified",
+            check: "forged",
             html: `<p>Dear user,</p><p>Your storage is 98% full. <a href="https://storage-upgrade.example.net">Confirm your password</a> to keep receiving mail.</p>`,
             unread: true,
           },

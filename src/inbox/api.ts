@@ -1,6 +1,6 @@
 import type { App } from "@/app";
 import { normalize } from "@/inbox/mime";
-import { busy, createRenderer, MAX_WRITTEN, SMALL_TEXT } from "@/inbox/renderer";
+import { busy, createRenderer, messageLinks, MAX_WRITTEN, SMALL_TEXT } from "@/inbox/renderer";
 import type { Renderer, TextGate } from "@/inbox/renderer";
 import type { createInboxImport } from "@/inbox/import-routes";
 import { receive } from "@/inbox/body";
@@ -761,6 +761,24 @@ export function createInboxApi(options: {
               return { html, text };
             }),
           });
+        },
+      ],
+      [
+        "GET",
+        "/messages/:uuid/links",
+        "inbox:get",
+        async (call) => {
+          const uuid = param(call);
+          store.body(uuid);
+          return ok(
+            messageLinks(
+              await renderer.links(() => {
+                call.recheck();
+                const { html_body: html, text_body: text } = store.body(uuid);
+                return { html, text };
+              }),
+            ),
+          );
         },
       ],
       [

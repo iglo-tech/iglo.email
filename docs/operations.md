@@ -156,7 +156,7 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ROOT_URL=https://news.example.com \
   -e IGLO_EMAIL_ADMIN_USER=admin \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
-  ghcr.io/iglo-tech/iglo.email:2.13.0
+  ghcr.io/iglo-tech/iglo.email:2.14.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
@@ -2592,9 +2592,22 @@ rule set is above 0. The metrics appear only after the first mail that matches a
 
 **Spam.** A message that fails SES's spam check, or fails DMARC where the sender's domain asks for
 quarantine or rejection, goes to Spam without a notification. Look there now and then: spam and trash are
-deleted after 30 days, except a conversation with an unfinished draft in it. "We couldn't verify that this came from …" means that no check confirmed the
-sender. Do not trust links or payment requests in it. In a message with a virus, the attachments and the
+deleted after 30 days, except a conversation with an unfinished draft in it. In a message with a virus, the attachments and the
 original cannot be downloaded.
+
+**Who sent it.** Each received message says what is known about its sender, and **How we know** lists the evidence:
+the three checks, where an answer would go and where the links really lead.
+
+- **This is probably fake**: the address shown most likely belongs to somebody else. Delete the message, unless you
+  expected it and somebody forwarded it to you: a forward can break the checks too.
+- **The name shows "…", but this comes from …**: the name borrows a brand or an address. Mailing lists and
+  some company systems do that too, so ask yourself whether you know that domain. The brands are the list in the
+  instance's Inbox settings. Add a domain there when a real one is missing.
+- **We couldn't verify that this came from …**: a check failed or none confirmed the sender. Do not trust links or
+  payment requests in it.
+- **Its sender line can't be read as one address** or **It doesn't show a sender's address**: treat it like the one above.
+- **We can't confirm that this comes from …**: nothing failed, but nothing proved the address either.
+- **Confirmed: this comes from …**: the address is real. A swindler can own a domain too, so read which one it is.
 
 #### Originals in S3 for the first weeks
 

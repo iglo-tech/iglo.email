@@ -1,7 +1,8 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { addresses, downloadsBlocked, filterHits, refused, verdicts } from "@/inbox/columns";
 import { evidenceRevision } from "@/inbox/evidence";
-import { senderCheck } from "@/inbox/filter";
+import { senderReport } from "@/inbox/sender";
+import type { FilterBrand } from "@/inbox/brands";
 import { visibleMessages } from "@/inbox/scope";
 import type { InboxScope } from "@/inbox/scope";
 import { badge, selection, summaries } from "@/inbox/scoped-search";
@@ -74,8 +75,12 @@ function parts(json: string): Array<Attachment> {
   });
 }
 
-function describe(m: Detail) {
+type Brands = () => ReadonlyArray<FilterBrand>;
+
+function describe(m: Detail, brands?: ReadonlyArray<FilterBrand>) {
   const auth = verdicts(m.auth_json);
+  const from = { name: m.from_name, address: m.from_address };
+  const replyTo = addresses(m.reply_to_json);
   const message: Message = {
     uuid: m.uuid,
     thread_uuid: m.thread_uuid,
@@ -85,17 +90,17 @@ function describe(m: Detail) {
     status_detail: m.status_detail,
     refused: refused(m.refused_json),
     is_read: !!m.is_read,
-    from: { name: m.from_name, address: m.from_address },
+    from,
     to: addresses(m.to_json),
     cc: addresses(m.cc_json),
     bcc: addresses(m.bcc_json),
-    reply_to: addresses(m.reply_to_json),
+    reply_to: replyTo,
     delivered_to: m.delivered_to,
     subject: m.subject,
     snippet: m.snippet,
     message_at: m.message_at,
     has_remote_images: !!m.has_remote_images,
-    sender_check: senderCheck(auth),
+    sender: senderReport({ from, reply_to: replyTo }, auth, brands),
     has_virus: auth.virus === "FAIL",
     has_dangerous_attachment: auth.dangerous_attachment === true,
     filter_hits: filterHits(m.filter_hits),
@@ -113,7 +118,14 @@ function describe(m: Detail) {
   };
 }
 
-function details(snapshot: Snapshot, query: ScopedQuery, thread?: string, message?: string) {
+function details(
+  snapshot: Snapshot,
+  query: ScopedQuery,
+  brands?: Brands,
+  thread?: string,
+  message?: string,
+) {
+  const watched = brands?.();
   const { sql, values } = selection(snapshot, query, thread, message);
   return snapshot.db
     .query<Detail, Array<SQLQueryBindings>>(`${sql}
@@ -131,13 +143,14 @@ function details(snapshot: Snapshot, query: ScopedQuery, thread?: string, messag
     FROM selected s JOIN inbox_messages m ON m.id=s.id JOIN inbox_mailboxes b ON b.id=m.mailbox_id
     ORDER BY m.message_at,m.id`)
     .all(...values, snapshot.owner)
-    .map(describe);
+    .map((row) => describe(row, watched));
 }
 
 export class ScopedInboxReads {
   constructor(
     private db: Database,
     private scope: InboxScope,
+    private brands?: Brands,
   ) {}
 
   private tokens() {
@@ -197,12 +210,12 @@ export class ScopedInboxReads {
         ...summary,
         revision: snapshot.revision,
         version: snapshot.version,
-        messages: details(snapshot, query, uuid),
+        messages: details(snapshot, query, this.brands, uuid),
       };
     });
   }
   message(uuid: string) {
-    return this.read((snapshot) => details(snapshot, {}, undefined, uuid)[0] ?? null);
+    return this.read((snapshot) => details(snapshot, {}, this.brands, undefined, uuid)[0] ?? null);
   }
   unread(limit = 20) {
     return this.read((snapshot) => {

@@ -221,8 +221,8 @@ test("verification cannot change quarantined data before publication", () => {
   expect(() => retireStagedPrimary(f)).toThrow();
 });
 
-test("instance inventory accepts schemas 11 to 17, filter hits, sender rules, contact trust, volume and spam samples included", () => {
-  for (const version of [11, 12, 13, 14, 15, 16, 17] as const) {
+test("instance inventory accepts schemas 11 to 18, filter hits, sender rules, contact trust, volume and spam samples included", () => {
+  for (const version of [11, 12, 13, 14, 15, 16, 17, 18] as const) {
     const root = mkdtempSync(join(tmpdir(), "retire-inventory-"));
     try {
       const dir = join(root, "data");

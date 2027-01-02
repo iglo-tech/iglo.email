@@ -5,6 +5,9 @@
 //
 // POST /mock/<action> drives what a server does by itself: new mail, another window's edit, a send
 // that fails, a slow or failing API. See `controls`.
+import { shownMarkup } from "@/inbox/render";
+import { linksOf, senderReport } from "@/inbox/sender";
+import type { SenderReport } from "@/inbox/types";
 import type {
   Address,
   Alias,
@@ -63,7 +66,7 @@ interface StoredMessage {
   at: string;
   text: string;
   html: string;
-  check: Message["sender_check"];
+  check: SenderReport["level"];
   virus: boolean;
   files: Array<Attachment & { data?: Uint8Array<ArrayBuffer> }>;
   resendDraft: string | null;
@@ -236,7 +239,8 @@ function load(source: SeedProject, start: number): StoredProject {
         uuid: id,
         threadUuid: uuid,
         mailboxUuid: mailbox.uuid,
-        direction: outbound && message.check !== "unverified" ? "outbound" : "inbound",
+        direction:
+          outbound && (!message.check || message.check === "verified") ? "outbound" : "inbound",
         status: message.status ?? (outbound && !message.check ? "sent" : "received"),
         detail: message.detail ?? "",
         refused: [...(message.refused ?? [])],
@@ -325,6 +329,20 @@ function draftRow(project: StoredProject, message: StoredMessage): ThreadSummary
   );
 }
 
+const CHECKS: Record<SenderReport["level"], Parameters<typeof senderReport>[1]> = {
+  forged: { spf: "FAIL", dkim: "GRAY", dmarc: "FAIL" },
+  suspicious: { spf: "PASS", dkim: "PASS", dmarc: "PASS" },
+  unverified: { spf: "FAIL", dkim: "FAIL", dmarc: "GRAY" },
+  unconfirmed: { spf: "PASS", dkim: "PASS", dmarc: "GRAY" },
+  verified: { spf: "PASS", dkim: "PASS", dmarc: "PASS" },
+  unchecked: {},
+};
+const reportOf = (
+  level: SenderReport["level"],
+  from: Address,
+  replyTo: ReadonlyArray<Address> = [],
+): SenderReport => senderReport({ from, reply_to: replyTo }, CHECKS[level]);
+
 function wire(message: StoredMessage): Message {
   return {
     uuid: message.uuid,
@@ -345,7 +363,7 @@ function wire(message: StoredMessage): Message {
     snippet: bodyText(message).replaceAll(/\s+/g, " ").slice(0, 160),
     message_at: message.at,
     has_remote_images: /(src|url)\s*[=(]\s*["']?https:/i.test(message.html),
-    sender_check: message.check,
+    sender: reportOf(message.check, message.from, message.replyToAddresses),
     has_virus: message.virus,
     has_dangerous_attachment: false,
     filter_hits: [],
@@ -722,6 +740,7 @@ export function startMockServer(port = 0) {
   let unrouted: Array<UnroutedMessage> = seedUnrouted.map((message, index) => ({
     id: index + 1,
     from: message.from,
+    sender: reportOf("unverified", message.from),
     subject: message.subject,
     recipients: message.recipients,
     received_at: new Date(start - message.ago * 60_000).toISOString(),
@@ -929,6 +948,9 @@ export function startMockServer(port = 0) {
         const message = messageOf(project, uuid);
         if (action === "document") {
           return document(message, params.get("images") === "1");
+        }
+        if (action === "links") {
+          return linksOf(shownMarkup(message.html, message.text));
         }
         if (action === "quote") {
           return {
@@ -1249,10 +1271,13 @@ export function startMockServer(port = 0) {
           const source = `From: ${message.from.name} <${message.from.address}>\r\nTo: ${message.recipients.join(", ")}\r\nSubject: ${message.subject}\r\n\r\nUndelivered body`;
           return file("message.eml", "message/rfc822", new TextEncoder().encode(source));
         }
-        if (id) {
+        if (action === "links") {
           waitingUnrouted(id);
+          return { hosts: [{ host: "pay.elsewhere.example", count: 2 }], disguised: [] };
+        }
+        if (id) {
           return {
-            sender_check: "unverified",
+            sender: waitingUnrouted(id).sender,
             has_virus: false,
             has_remote_images: false,
             attachments: [

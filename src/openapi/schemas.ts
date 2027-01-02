@@ -1410,7 +1410,7 @@ export const schemas = {
     snippet: string,
     message_at: time,
     has_remote_images: boolean,
-    sender_check: choice("verified", "unverified", "unchecked"),
+    sender: ref("InboxSenderReport"),
     has_virus: boolean,
     has_dangerous_attachment: boolean,
     filter_hits: array(ref("InboxFilterHit")),
@@ -1421,6 +1421,24 @@ export const schemas = {
       description:
         "The revision of the draft that was submitted, whatever became of the message. Null for a draft and for received mail.",
     },
+  }),
+  InboxSenderReport: object({
+    level: {
+      ...choice("forged", "suspicious", "unverified", "unconfirmed", "verified", "unchecked"),
+      description:
+        "forged: DMARC failed, and the domain asks to refuse such mail or the server may not send for it. suspicious: the name shows a brand or an address the sender does not belong to. unverified: a check failed or none counts. unconfirmed: nothing failed, but without a DMARC result the address is not proven. verified: DMARC passed and the From field is exactly one address. unchecked: no checks, as for imported mail.",
+    },
+    domain: string,
+    spf: choice("pass", "fail", "none"),
+    dkim: choice("pass", "fail", "none"),
+    dmarc: choice("pass", "fail", "none"),
+    claims: nullable(string),
+    unclear_sender: boolean,
+    reply_to: nullable(string),
+  }),
+  InboxMessageLinks: object({
+    hosts: array(object({ host: string, count: integer })),
+    disguised: array(object({ shown: string, host: string })),
   }),
   InboxAttachment: object({ uuid, filename: string, content_type: string, size: integer }),
   InboxFilterHit: object({

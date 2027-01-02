@@ -446,6 +446,15 @@ const TEXT_SCHEME = ":root{color-scheme:light dark}a{color:light-dark(#1d4ed8,#7
 const HTML_SCHEME =
   ":root{color-scheme:light}body{background:#fff;color:#1a1a1a}@media(prefers-color-scheme:dark){body{padding:16px}}";
 
+/** The body a message is shown with, and whether that is its text. */
+function shownBody(html: string, text: string, inline: (cid: string) => string | undefined) {
+  const clean = html.trim() ? sanitizeDocument(html, inline) : null;
+  return { isText: clean === null, body: clean ?? textDocument(text) };
+}
+/** The links a reader can click are in this: the same markup, or the same text, as the document's. */
+export const shownMarkup = (html: string, text: string) =>
+  shownBody(html, text, () => undefined).body;
+
 /** The message's own part of its document. It can take long, so it runs in a child process. */
 export function documentBody({ html, text, inline }: DocumentInput) {
   let left = MAX_INLINE_TEXT;
@@ -457,8 +466,8 @@ export function documentBody({ html, text, inline }: DocumentInput) {
     left -= data.length;
     return data;
   };
-  const clean = html.trim() ? sanitizeDocument(html, image) : null;
-  return clean === null ? page(TEXT_SCHEME, textDocument(text)) : page(HTML_SCHEME, clean);
+  const shown = shownBody(html, text, image);
+  return page(shown.isText ? TEXT_SCHEME : HTML_SCHEME, shown.body);
 }
 /** What a message shows when `documentBody` did not finish: its words, in one linear pass. */
 export function fallbackBody(text: string, busy: boolean) {

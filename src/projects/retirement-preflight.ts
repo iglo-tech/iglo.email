@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { productionMigrations } from "@/db/migrations";
 import { PROJECT_DATABASE, PROJECTS, projectDirectory, usesOldLayout } from "@/projects/layout";
 import { holdRecord, sendingHeld } from "@/settings/hold";
+import type { StoredSetting } from "@/settings/migrated";
 import { SLUG_PATTERN } from "@/projects/registry";
 
 function inspect<T>(path: string, read: (db: Database, version: number) => T): T {
@@ -41,7 +42,7 @@ function hasInboxData(db: Database) {
 
 export function instanceInventory(path: string) {
   return inspect(path, (db, version) => {
-    if (![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].includes(version)) {
+    if (![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].includes(version)) {
       throw new Error("Unsupported instance schema");
     }
     if (
@@ -103,7 +104,7 @@ export function instanceInventory(path: string) {
       throw new Error("Unexpected primary or host registry");
     }
     const settings = db
-      .query("SELECT * FROM settings WHERE key!='restore.hold' ORDER BY key")
+      .query<StoredSetting, []>("SELECT * FROM settings WHERE key!='restore.hold' ORDER BY key")
       .all();
     const pending =
       !!db.query("SELECT 1 FROM push_outbox WHERE project='main'").get() ||
