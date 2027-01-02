@@ -49,7 +49,7 @@ async function gate(...args: Array<string>) {
 async function dropE2e() {
   const path = join(repo.work, script);
   const source = await readFile(path, "utf-8");
-  const line = source.split("\n").findIndex((item) => item.includes('shell("e2e"'));
+  const line = source.split("\n").findIndex((item) => item.includes('shell("e2e", "e2e"'));
   expect(line).toBeGreaterThan(-1);
   await writeFile(
     path,
@@ -73,7 +73,7 @@ test("a gate with an uncommitted edit is refused, and writes no record", async (
   expect(listed.code).toBe(1);
   expect(listed.stderr).toContain(`release:gate refused: the running gate in ${repo.work}`);
   expect(listed.stderr).toContain(script);
-  expect(listed.stdout).not.toMatch(/^check-01\s/m);
+  expect(listed.stdout).not.toMatch(/^check\s/m);
 
   const gateDirectory = join(repo.root, "gate");
   const ran = await gate("--dir", gateDirectory);
@@ -98,13 +98,17 @@ test("--commit naming a commit whose gate differs from the running one is refuse
 
 /** A whole run with the injected runner (test/release/gate-driver.ts): no step really runs. */
 async function drive(editAt: string, ...args: Array<string>) {
+  return driveFailing("", editAt, ...args);
+}
+
+async function driveFailing(failing: string, editAt: string, ...args: Array<string>) {
   // Beside the copied gate, untracked: its import resolves to the fixture's gate.
   const driver = join(repo.work, "test/release/gate-driver.ts");
   await mkdir(dirname(driver), { recursive: true });
   await copyFile(join(import.meta.dir, "gate-driver.ts"), driver);
   const child = Bun.spawn(["bun", "--no-install", driver, editAt, ...args], {
     cwd: repo.work,
-    env: repo.env,
+    env: { ...repo.env, GATE_FAIL: failing },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -126,8 +130,29 @@ test("a run whose steps all pass writes the record for the commit's tree", async
   const result = await drive("-", "--dir", join(repo.root, "gate"));
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
-  expect(result.stdout).toContain(" … ran e2e\n");
+  expect(result.stdout).toContain("ran e2e\n");
   expect(records()).toEqual([`${tree}.json`]);
+});
+
+test("a failure stops what builds on it, and --resume runs only what has not passed", async () => {
+  const directory = join(repo.root, "gate");
+  const failed = await driveFailing("release-build", "-", "--dir", directory);
+  expect(failed.code).toBe(1);
+  expect(failed.stdout).toContain("release-build … FAIL");
+  expect(failed.stdout).not.toContain("ran release-package\n");
+  expect(failed.stdout).toContain("ran e2e\n");
+  expect(failed.stdout).toContain("ran scheduler-crash\n");
+  expect(records()).toEqual([]);
+
+  const resumed = await drive("-", "--resume", "--dir", directory);
+  expect(resumed.stderr).toBe("");
+  expect(resumed.code).toBe(0);
+  const ran = [...resumed.stdout.matchAll(/^ran (.+)$/gm)].map((match) => match[1]);
+  expect(ran[0]).toBe("release-build");
+  expect(ran).toContain("upgrade");
+  expect(ran).not.toContain("e2e");
+  expect(ran).not.toContain("arm64");
+  expect(records()).toHaveLength(1);
 });
 
 test("a gate edited while it runs writes no record, though every step passed", async () => {
@@ -140,7 +165,7 @@ test("a gate edited while it runs writes no record, though every step passed", a
   expect(last).toBeDefined();
   const result = await drive(last ?? "", "--dir", join(repo.root, "gate"));
   // Every step ran and passed; only the check before the record stops it.
-  expect(result.stdout).toContain(` … ran ${last}\n`);
+  expect(result.stdout).toContain(`ran ${last}\n`);
   expect(result.code).toBe(1);
   expect(result.stderr).toContain(`release:gate refused: the running gate in ${repo.work}`);
   expect(result.stderr).toContain(`differs from commit`);

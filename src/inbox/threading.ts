@@ -43,6 +43,12 @@ interface Link {
   now: string;
   folder: Folder;
   starred: boolean;
+  /**
+   * A muted copy (#402): it never joins an inbox-folder thread — inbox matches and the subject
+   * fallback are skipped (not merged), so the existing conversation stays put and muted replies
+   * thread among themselves in the archive.
+   */
+  muted?: boolean;
 }
 export class Threading {
   constructor(private db: Database) {}
@@ -102,6 +108,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING *`)
         [bigint, string, string, string, string, string]
       >(`SELECT t.* FROM inbox_threads t
 WHERE t.mailbox_id=? AND t.normalized_subject=? AND t.merged_into IS NULL AND t.folder!='spam' AND t.spam_trash=0
+${link.muted ? "AND t.folder!='inbox'" : ""}
 AND t.last_message_at BETWEEN ? AND ? AND EXISTS (
  SELECT 1 FROM inbox_messages m WHERE m.thread_id=t.id AND m.status!='draft' AND
  ${link.scoped ? "EXISTS(SELECT 1 FROM inbox_message_state s WHERE s.message_id=m.id AND s.folder!='spam' AND s.spam_trash=0) AND" : ""}
@@ -117,19 +124,45 @@ ORDER BY t.last_message_at DESC,t.id DESC LIMIT 1`)
         link.correspondent,
       );
   }
+  /**
+   * Whether these references name an existing thread of the mailbox that is neither spam nor
+   * spam-trashed (#408): the refs lookup `link` makes, minus the subject fallback, so only a
+   * reply proven by `In-Reply-To`/`References` counts.
+   */
+  replyInThread(mailbox: bigint, ids: ReadonlyArray<string>) {
+    const refs = [...new Set(ids.flatMap((id) => (id ? [ref(id)] : [])))];
+    if (!refs.length) {
+      return false;
+    }
+    return !!this.db
+      .query<{ found: bigint }, [bigint, string]>(
+        `SELECT 1 found FROM inbox_threads WHERE folder!='spam' AND spam_trash=0 AND id IN
+(SELECT thread_id FROM inbox_refs WHERE mailbox_id=? AND ref IN (SELECT value FROM json_each(?))) LIMIT 1`,
+      )
+      .get(mailbox, JSON.stringify(refs));
+  }
   link(link: Link, existing?: ThreadRow) {
     if (link.folder === "spam") {
       return this.create(link);
     }
     const refs = [...new Set(link.ids.filter(Boolean).map(ref))];
-    const matches = this.db
+    let matches = this.db
       .query<ThreadRow, [bigint, string]>(`SELECT * FROM inbox_threads WHERE id IN
 (SELECT thread_id FROM inbox_refs WHERE mailbox_id=? AND ref IN (SELECT value FROM json_each(?))) ORDER BY id`)
       .all(link.mailbox, JSON.stringify(refs));
     if (existing && !matches.some((row) => row.id === existing.id)) {
       matches.push(existing);
     }
-    if (matches.length > 1) {
+    if (link.muted) {
+      // Archive matches win and inbox threads are neither joined nor merged into the archive
+      // thread: a muted reply to an inbox conversation starts its own archive thread, and later
+      // muted replies find that thread by its own refs before the skipped inbox one.
+      matches = matches.filter((row) => row.folder !== "inbox");
+      matches.sort(
+        (a, b) =>
+          Number(a.folder !== "archive") - Number(b.folder !== "archive") || Number(a.id - b.id),
+      );
+    } else if (matches.length > 1) {
       matches.sort((a, b) => Number(a.id - b.id));
     }
     const target = matches[0] ?? this.fallback(link) ?? this.create(link);

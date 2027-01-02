@@ -27,6 +27,8 @@ import {
   bucket,
   fakeS3,
   fixture,
+  IntakeClock,
+  isSettled,
   inbound,
   prefix,
   secret,
@@ -34,6 +36,7 @@ import {
   other,
   message,
   minute,
+  sweeps,
 } from "@/test/intake/fixture";
 import { watchTest } from "@/test/watch-test";
 
@@ -153,6 +156,7 @@ test("kept reports are complete on repair and expire without a mailbox copy", as
     expect((await f.call("POST", kept + "/reingest")).status).toBe(202);
     await f.wait(async () => (await list())[0]?.repair?.status === "complete");
     expect((await list())[0]?.repair?.skipped).toBe(1);
+    await f.settled();
     f.clock.advance(1441 * minute);
     await f.wait(() => !f.s3.has("kept"));
     expect(await stats(f)).toMatchObject({ total: 1, failed: 0 });
@@ -262,7 +266,7 @@ interface DmarcResponse {
 }
 
 async function sharedFixture() {
-  const clock = new TestClock();
+  const clock = new IntakeClock();
   clock.advance(3 * 1440 * minute);
   const provisioned = new TestClock();
   const dataDir = await mkdtemp(join(tmpdir(), "dmarc-shared-"));
@@ -359,6 +363,7 @@ async function sharedFixture() {
       clock.advance(0);
       return done();
     });
+  const settled = () => wait(() => isSettled(clock, s3, dataDir));
 
   const ownerStats = async (query = "") => {
     const response = await live.call("GET", "/api/instance/deliverability/dmarc" + query);
@@ -426,6 +431,7 @@ async function sharedFixture() {
     live,
     notify,
     wait,
+    settled,
     ownerStats,
     projectStats,
     summary,
@@ -626,7 +632,12 @@ test("shared instance inbox keeps swept and mixed envelopes owner-only and deliv
     await f.wait(() => !f.s3.has("mix-two-boxes"));
 
     // 3. Swept (uncertain) report -> owner-only even though To names mapped alpha.test.
+    await f.settled();
+    const swept = sweeps(f.s3);
     f.clock.advance(90 * minute);
+    // The next sweep is due from the end of this one.
+    await f.wait(() => sweeps(f.s3) > swept);
+    await f.settled();
     f.s3.put(
       "swept-report",
       mail(gzipSync(xml("swept-shared")), "swept.xml.gz").replace(
@@ -664,6 +675,7 @@ test("shared instance inbox keeps swept and mixed envelopes owner-only and deliv
     expect(f.inboxFiles().length).toBeGreaterThan(0);
     expect(await f.ownerStats()).toMatchObject({ total: 3, failed: 0 });
 
+    await f.settled();
     // Retained report on shared Inbox skips repair and expires without creating a mailbox copy.
     expect((await f.live.call("PUT", "/api/instance/settings/inbox.s3_keep_days", 1)).status).toBe(
       200,
@@ -678,9 +690,12 @@ test("shared instance inbox keeps swept and mixed envelopes owner-only and deliv
     f.s3.put("shared-kept", mail(Buffer.from(xml("shared-kept")), "kept.xml"));
     expect(await f.notify("shared-kept", ["dmarc@alpha.test"])).toBe(200);
     await f.wait(async () => (await listKept()).length === 1);
+    // A message still claimed by the loop isn't queued for a repair.
+    await f.settled();
     expect((await f.live.call("POST", kept + "/reingest")).status).toBe(202);
     await f.wait(async () => (await listKept())[0]?.repair?.status === "complete");
     expect((await listKept())[0]?.repair?.skipped).toBe(1);
+    await f.settled();
     f.clock.advance(1441 * minute);
     await f.wait(() => !f.s3.has("shared-kept"));
     expect((await f.summary()).unread).toBe(3);

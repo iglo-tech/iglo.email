@@ -1,14 +1,17 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
-import { addresses, refused, verdicts } from "@/inbox/columns";
+import { addresses, downloadsBlocked, filterHits, refused, verdicts } from "@/inbox/columns";
 import { evidenceRevision } from "@/inbox/evidence";
+import { senderCheck } from "@/inbox/filter";
 import { visibleMessages } from "@/inbox/scope";
 import type { InboxScope } from "@/inbox/scope";
 import { badge, selection, summaries } from "@/inbox/scoped-search";
 import type { Attribution, ScopedQuery, Snapshot } from "@/inbox/scoped-search";
-import { pageSize } from "@/inbox/search";
-import type { Address, Attachment, Folder, Message } from "@/inbox/types";
+import { normalize } from "@/inbox/mime";
+import { listSpamSamples } from "@/inbox/spam-memory";
+import { pageSize, senderTrust } from "@/inbox/search";
+import type { Address, Attachment, Folder, Message, SenderTier, SenderTrust } from "@/inbox/types";
 import { must } from "@/invariant";
-import { domainRevision } from "@/projects/domains";
+import { domainRevision, resolveDomain } from "@/projects/domains";
 import { HttpError } from "@/server/response";
 
 interface Detail extends Attribution {
@@ -34,6 +37,7 @@ interface Detail extends Attribution {
   message_at: string;
   has_remote_images: bigint;
   auth_json: string;
+  filter_hits: string;
   resend_draft_uuid: string | null;
   source_uuid: string | null;
   source_kind: string | null;
@@ -72,7 +76,6 @@ function parts(json: string): Array<Attachment> {
 
 function describe(m: Detail) {
   const auth = verdicts(m.auth_json);
-  const checks = [auth.spf, auth.dkim, auth.dmarc];
   const message: Message = {
     uuid: m.uuid,
     thread_uuid: m.thread_uuid,
@@ -92,12 +95,10 @@ function describe(m: Detail) {
     snippet: m.snippet,
     message_at: m.message_at,
     has_remote_images: !!m.has_remote_images,
-    sender_check: checks.includes("PASS")
-      ? "verified"
-      : checks.some(Boolean)
-        ? "unverified"
-        : "unchecked",
+    sender_check: senderCheck(auth),
     has_virus: auth.virus === "FAIL",
+    has_dangerous_attachment: auth.dangerous_attachment === true,
+    filter_hits: filterHits(m.filter_hits),
     attachments: parts(m.parts),
     resend_draft_uuid: m.resend_draft_uuid,
     sent_revision: m.direction === "outbound" && m.status !== "draft" ? Number(m.revision) : null,
@@ -124,7 +125,9 @@ function details(snapshot: Snapshot, query: ScopedQuery, thread?: string, messag
       (SELECT uuid FROM visible WHERE id=m.source_message_id) source_uuid,
       (SELECT uuid FROM visible WHERE id=m.resend_draft_id AND status='draft') resend_draft_uuid,
       (SELECT json_group_array(json_object('uuid',uuid,'filename',filename,'content_type',content_type,'size',size) ORDER BY id)
-       FROM inbox_attachments WHERE message_id=m.id AND disposition!='embedded') parts
+       FROM inbox_attachments WHERE message_id=m.id AND disposition!='embedded') parts,
+      (SELECT json_group_array(json_object('rule',rule,'mode',mode,'action',action,'reason',reason,'at',created_at) ORDER BY id)
+       FROM inbox_filter_hits WHERE message_id=m.id) filter_hits
     FROM selected s JOIN inbox_messages m ON m.id=s.id JOIN inbox_mailboxes b ON b.id=m.mailbox_id
     ORDER BY m.message_at,m.id`)
     .all(...values, snapshot.owner)
@@ -241,6 +244,108 @@ export class ScopedInboxReads {
         })),
     );
   }
+  /**
+   * The id of the mailbox `mailbox` names when this scope may act on it (#400): every mailbox
+   * for the owner; for a project, one whose primary, an alias or its catch-all resolves to the
+   * project, or that holds mail the project can see — the same reach `mailboxes` lists.
+   */
+  mailboxInScope(mailbox: string): bigint | null {
+    return this.read(({ sql, params }) => {
+      const box = this.db
+        .query<{ id: bigint; address: string; catch_all_domain: string | null }, [string]>(
+          "SELECT id,address,catch_all_domain FROM inbox_mailboxes WHERE uuid=?",
+        )
+        .get(mailbox);
+      if (!box) {
+        return null;
+      }
+      const scope = this.scope;
+      if (scope.kind === "owner") {
+        return box.id;
+      }
+      const eligible = (value: string) =>
+        resolveDomain(this.db, value.slice(value.lastIndexOf("@") + 1))?.id === scope.id;
+      if (eligible(box.address) || (box.catch_all_domain && eligible(box.catch_all_domain))) {
+        return box.id;
+      }
+      const aliases = this.db
+        .query<{ address: string }, [bigint]>(
+          "SELECT address FROM inbox_addresses WHERE mailbox_id=? AND is_alias=1",
+        )
+        .all(box.id);
+      if (aliases.some((alias) => eligible(alias.address))) {
+        return box.id;
+      }
+      const seen = this.db
+        .query<unknown, Array<SQLQueryBindings>>(
+          `WITH visible AS NOT MATERIALIZED (${sql}) SELECT 1 FROM visible WHERE mailbox_id=? LIMIT 1`,
+        )
+        .get(...params, box.id);
+      return seen ? box.id : null;
+    });
+  }
+  /**
+   * The mailbox id a trust answer may use (#400), or null outside this scope's reach. The
+   * owner reaches every mailbox. A project reaches only addresses that appear — as sender or
+   * recipient — in a message visible to it in that mailbox: a mailbox can serve several
+   * projects, so mailbox reach alone would let one project read or mark tiers earned from
+   * mail only another project can see.
+   */
+  trustBox(mailbox: string, address: string): bigint | null {
+    const box = this.mailboxInScope(mailbox);
+    if (box === null) {
+      return null;
+    }
+    if (this.scope.kind === "owner") {
+      return box;
+    }
+    const folded = normalize(address);
+    if (!folded) {
+      return null;
+    }
+    return this.read(({ sql, params }) => {
+      const seen = this.db
+        .query<unknown, Array<SQLQueryBindings>>(
+          `WITH visible AS NOT MATERIALIZED (${sql})
+SELECT 1 FROM visible m WHERE m.mailbox_id=? AND (lower(trim(m.from_address))=?
+OR EXISTS(SELECT 1 FROM json_each(json_array(json(m.to_json),json(m.cc_json),json(m.bcc_json),json(m.reply_to_json))) a,
+json_each(a.value) j WHERE lower(trim(j.value->>'address'))=?)) LIMIT 1`,
+        )
+        .get(...params, box, folded, folded);
+      return seen ? box : null;
+    });
+  }
+  /**
+   * The sender trust tier (#400) in one mailbox, the shared answer to the legacy store's.
+   * Outside a project's visible reach it answers 404, so the answer never tells whether the
+   * address is known to the mailbox at all.
+   */
+  senderTrust(mailbox: string, address: string): SenderTrust {
+    if (this.scope.kind === "project") {
+      if (this.trustBox(mailbox, address) === null) {
+        throw new HttpError(404);
+      }
+    } else if (this.mailboxInScope(mailbox) === null) {
+      return { address: normalize(address), tier: "unknown", manual: false, derived: false };
+    }
+    return senderTrust(this.db, mailbox, address);
+  }
+  /** The tier without the 404: outside a project's reach it is simply unknown (#408/#410). */
+  senderTier(mailbox: string, address: string): SenderTier {
+    if (this.scope.kind === "project" && this.trustBox(mailbox, address) === null) {
+      return "unknown";
+    }
+    return senderTrust(this.db, mailbox, address).tier;
+  }
+  /**
+   * The instance-wide spam samples (#403): one table in shared mode, but listed only through
+   * the owner mount (src/inbox/owner-spam-samples.ts, #403 review) — a project mount serves
+   * no list route, so this answer is never exposed to one. Delivery matching against the
+   * same table stays instance-wide by design.
+   */
+  spamSamples() {
+    return listSpamSamples(this.db);
+  }
   contacts(q = "", mailbox?: string, limit?: number) {
     return this.read(({ sql, params }) =>
       this.db
@@ -281,7 +386,7 @@ export class ScopedInboxReads {
         return null;
       }
       const { auth_json, size, ...part } = row;
-      if (verdicts(auth_json).virus === "FAIL") {
+      if (downloadsBlocked(verdicts(auth_json))) {
         throw new HttpError(403);
       }
       return { ...part, size: Number(size) };

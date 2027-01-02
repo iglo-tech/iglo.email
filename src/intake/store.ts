@@ -5,6 +5,7 @@ import { writeTransaction } from "@/db/transaction";
 import { ADDRESS_MOVED } from "@/inbox/types";
 import type { Address, PushPayload, UnroutedMessage, WaitingMessage } from "@/inbox/types";
 import { encryptionHint, noHeaders } from "@/intake/adapter";
+import { senderBlockStore } from "@/intake/blocks";
 import type { Notice, UnsafeObjectError } from "@/intake/adapter";
 import { enqueuePush } from "@/push/store";
 
@@ -18,6 +19,7 @@ export interface Row {
   object_key: string;
   recipients_json: string;
   verdicts_json: string;
+  envelope_from: string;
   state: "pending" | "unrouted" | "delivered" | "kept" | "failed";
   discarded: bigint;
   created_at: string;
@@ -191,6 +193,7 @@ export function intakeStore(
   attention: (line: string) => void,
 ) {
   const at = () => clock.now().toISOString();
+  const blocks = senderBlockStore(db, clock);
   let scannedBefore: number | null = null;
   let nextReminder = 0;
   // A draining project has already left routing but can still be registered.
@@ -234,6 +237,7 @@ export function intakeStore(
     );
   }
   return {
+    blocks,
     counts,
     retiring(this: void, slug: string, history: ReturnType<RoutedInbox["routingHistory"]>) {
       const now = at();
@@ -291,8 +295,8 @@ export function intakeStore(
     insert(notice: Notice, source: Row["source"]) {
       const now = at();
       const result = db.run(
-        `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,verdicts_json,source,next_attempt_at,received_at,created_at,updated_at,state,error)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+        `INSERT INTO inbox_intake(ses_id,bucket,object_key,recipients_json,verdicts_json,envelope_from,source,next_attempt_at,received_at,created_at,updated_at,state,error)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(ses_id) DO UPDATE SET state='pending',next_attempt_at=excluded.next_attempt_at,updated_at=excluded.updated_at
         WHERE excluded.source='sweep' AND inbox_intake.state='failed' AND inbox_intake.error='Object missing'
           AND inbox_intake.bucket=excluded.bucket AND inbox_intake.object_key=excluded.object_key`,
@@ -308,6 +312,7 @@ export function intakeStore(
             copies: [],
           }),
           JSON.stringify(notice.verdicts),
+          source === "sns" ? notice.envelopeFrom : "",
           source,
           now,
           notice.received.toISOString(),
@@ -333,11 +338,12 @@ export function intakeStore(
           const finished = swept.state === "kept" || swept.state === "delivered";
           const resume = swept.state !== "failed" && (!finished || route.remaining.length > 0);
           db.run(
-            `UPDATE inbox_intake SET source='sns',recipients_json=?,verdicts_json=?,received_at=min(received_at,?),
+            `UPDATE inbox_intake SET source='sns',recipients_json=?,verdicts_json=?,envelope_from=?,received_at=min(received_at,?),
              state=?,next_attempt_at=?,lease_until=NULL WHERE id=?`,
             [
               JSON.stringify(route),
               JSON.stringify(notice.verdicts),
+              notice.envelopeFrom,
               notice.received.toISOString(),
               resume ? "pending" : swept.state,
               now,
@@ -372,7 +378,7 @@ export function intakeStore(
       return !!db
         .query(`SELECT 1 FROM inbox_intake WHERE id=? AND lease_until=? AND lease_until>?
         AND source=? AND ses_id=? AND bucket=? AND object_key=? AND received_at=?
-        AND recipients_json=? AND verdicts_json=? AND discarded=?`)
+        AND recipients_json=? AND verdicts_json=? AND envelope_from=? AND discarded=?`)
         .get(
           row.id,
           row.lease_until,
@@ -384,6 +390,7 @@ export function intakeStore(
           row.received_at,
           row.recipients_json,
           row.verdicts_json,
+          row.envelope_from,
           row.discarded,
         );
     },
@@ -592,9 +599,22 @@ export function intakeStore(
       }
       return current;
     },
+    /**
+     * Every copy of this row was dropped by a sender block (#399): discarded like an operator
+     * discard, so the finished path deletes the S3 original at once whatever the keep period,
+     * with no copy, push or filter hit. Only the lease holder may commit it.
+     */
+    blocked(row: Row) {
+      return db.run(
+        `UPDATE inbox_intake SET state='delivered',discarded=1,error='',repair='',attempts=0,
+         recipients_json='[]',verdicts_json='{}',envelope_from='',from_name='',from_address='',subject='',
+         next_attempt_at=?,updated_at=? WHERE id=? AND lease_until=?`,
+        [at(), at(), row.id, row.lease_until],
+      ).changes;
+    },
     done(row: Row) {
       db.run(
-        "UPDATE inbox_intake SET state='done',error='',repair='',recipients_json='[]',verdicts_json='{}',from_name='',from_address='',subject='',lease_until=NULL,updated_at=? WHERE id=? AND state IN ('delivered','kept')",
+        "UPDATE inbox_intake SET state='done',error='',repair='',recipients_json='[]',verdicts_json='{}',envelope_from='',from_name='',from_address='',subject='',lease_until=NULL,updated_at=? WHERE id=? AND state IN ('delivered','kept')",
         [at(), row.id],
       );
     },
@@ -661,7 +681,7 @@ export function intakeStore(
       return db.run(
         `UPDATE inbox_intake SET state=CASE WHEN error=? THEN 'delivered' ELSE 'done' END,
         discarded=1,error=CASE WHEN error=? THEN '' ELSE 'Dismissed' END,attempts=0,next_attempt_at=?,updated_at=?,
-        recipients_json='[]',verdicts_json='{}',from_name='',from_address='',subject=''
+        recipients_json='[]',verdicts_json='{}',envelope_from='',from_name='',from_address='',subject=''
         WHERE id=? AND lease_until IS NULL AND ${waiting}`,
         ["headerless", "headerless", at(), at(), id, cutoff()],
       ).changes;
@@ -897,6 +917,7 @@ export function intakeStore(
     },
     maintain(days: number) {
       const now = clock.now().getTime();
+      blocks.maintain();
       db.run("DELETE FROM inbox_intake WHERE state='done' AND error='' AND updated_at<?", [
         new Date(now - 90 * day).toISOString(),
       ]);

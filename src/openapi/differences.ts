@@ -223,6 +223,42 @@ export const differences: Array<Difference> = [
     applies: ["/api/inbox", "GET /api/bounces"],
   },
   {
+    area: "Sender blocks (#399) and mutes (#402)",
+    summary:
+      "Instance session only, like unrouted/waiting: GET, POST and DELETE /api/instance/inbox/sender-blocks manage address and domain sender rules (a block drops matching copies in intake, a mute files them in the archive without push; a block may also retroactively move or delete existing conversations). No project mount serves these routes and they stay outside this document and MCP.",
+    applies: [],
+  },
+  {
+    area: "Sender trust tiers (#400)",
+    summary:
+      "GET and POST /api/inbox/contacts/trust read and set one sender's trust tier in one mailbox: trusted when the user marked them always-allow (the manual mark the POST sets or clears, with inbox:send) or history earns it (sent mail, an answered or starred thread), seen when they only wrote to us, unknown with no contact. Clearing the manual mark never revokes history-derived trust. In shared mode a project reaches only addresses in mail visible to it in that mailbox (404 outside), since one mailbox can serve several projects. Compose autocomplete still suggests seen and trusted alike.",
+    applies: ["GET /api/inbox/contacts/trust", "POST /api/inbox/contacts/trust"],
+  },
+  {
+    area: "Report spam from this sender (#404)",
+    summary:
+      "POST /api/inbox/threads/report-spam-sender moves every inbox/archive conversation from an exact address or exact domain to spam, in the mount's scope (mailbox via the body), through the thread patch paths; preview: true only counts them. inbox:send, like PATCH /threads. No sender rule is created; the moved inbound messages leave spam samples behind (#403).",
+    applies: ["POST /api/inbox/threads/report-spam-sender"],
+  },
+  {
+    area: "Retroactive spam sweep (#405)",
+    summary:
+      "POST /api/inbox/retro-sweep/preview (inbox:get) judges stored inbox/archive mail against antispam rules and lists the hits without moving or counting anything; POST /api/inbox/retro-sweep/apply (inbox:send) re-judges the named conversations at execution time and moves only still-matching ones to spam in batches of 200 — in shared scope only the matching messages, in legacy scope whole conversations, with mixed ones counted skipped_mixed and left in place. Evaluable on stored data: unknown-unverified (via the live marker stored with the verdicts at delivery, pre-marker rows inferred from non-empty verdicts), dmarc-fail-unknown, spf-dkim-both-fail, brand-impersonation and spam-memory in full, homoglyph-subject on the stored subject, dangerous-attachment by extension only. volume-* (current-rate windows) and bulk-archive (headers never stored) are answered as skipped rules with reasons, never evaluated. The delivery mode of a rule does not gate the sweep, moved messages teach spam samples like a manual report, and Not spam reverses a move per conversation.",
+    applies: ["POST /api/inbox/retro-sweep/preview", "POST /api/inbox/retro-sweep/apply"],
+  },
+  {
+    area: "Reported spam memory (#403)",
+    summary:
+      "GET and DELETE /api/inbox/spam-samples list and forget the samples a manual Report spam left (inbox:get/inbox:send). Matching is instance-wide in shared mode; listing and forgetting there are owner-only (like sender-blocks), so project mounts answer 404; legacy projects manage their own. Forgetting never un-files delivered copies.",
+    applies: ["GET /api/inbox/spam-samples", "DELETE /api/inbox/spam-samples/{id}"],
+  },
+  {
+    area: "Antispam hits (#401)",
+    summary:
+      "The instance owner alone reads what the antispam rules caught, at GET /api/instance/inbox/filter-hits, with the instance session. Project mounts answer 404, and the route is not in this document.",
+    applies: [],
+  },
+  {
     area: "Inbox address filter",
     summary:
       "With a mailbox, identity filters conversations by delivery address or sender. An @domain matches every address at that exact domain in the mailbox.",

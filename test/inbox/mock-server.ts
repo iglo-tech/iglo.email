@@ -347,6 +347,8 @@ function wire(message: StoredMessage): Message {
     has_remote_images: /(src|url)\s*[=(]\s*["']?https:/i.test(message.html),
     sender_check: message.check,
     has_virus: message.virus,
+    has_dangerous_attachment: false,
+    filter_hits: [],
     attachments: message.files.map(({ data: _, ...file }) => file),
     resend_draft_uuid: message.resendDraft,
     sent_revision:

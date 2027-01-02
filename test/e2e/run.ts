@@ -21,49 +21,53 @@ if (!/^[1-9][0-9]*$/.test(requested)) {
 const workers = Number(requested);
 
 // Longest first, so the big files start early and the short ones fill the gaps. Seconds from a
-// run over three stacks; a file missing here runs last. Only the order depends on them, never
+// run over two stacks; a short file missing here runs last. Only the order depends on them, never
 // the outcome.
 const weights: Record<string, number> = {
-  "campaigns.e2e.js": 130,
-  "csp.e2e.js": 109,
-  "consent.e2e.js": 120,
-  "operations.e2e.js": 40,
-  "sending.e2e.js": 69,
-  "sequences.e2e.js": 107,
-  "sequences-lifecycle.e2e.js": 162,
-  "editor-containment.e2e.js": 96,
-  "bounces.e2e.js": 62,
-  "public.e2e.js": 64,
-  "analytics.e2e.js": 46,
-  "webhooks.e2e.js": 50,
-  "subscribers-filtered-bulk.e2e.js": 81,
-  "subscribers-filtered-bulk-query.e2e.js": 67,
-  "settings.e2e.js": 67,
-  "subscribers.e2e.js": 65,
-  "lists.e2e.js": 61,
-  "users.e2e.js": 58,
-  "import.e2e.js": 53,
-  "inbox-document.e2e.js": 40,
-  "campaign-editor.e2e.js": 40,
-  "campaign-safety.e2e.js": 39,
-  "maintenance.e2e.js": 28,
-  "media.e2e.js": 27,
-  "templates.e2e.js": 26,
-  "inbox-read.e2e.js": 45,
-  "inbox-write.e2e.js": 45,
-  "inbox-drafts.e2e.js": 60,
-  "inbox-certain.e2e.js": 40,
-  "inbox-quote.e2e.js": 45,
-  "inbox-app.e2e.js": 20,
-  "inbox-real.e2e.js": 30,
-  "forms.e2e.js": 23,
-  "captcha.e2e.js": 17,
-  "reset.e2e.js": 16,
-  "watch.e2e.js": 15,
-  "login.e2e.js": 14,
-  "dashboard.e2e.js": 12,
-  "hostile.e2e.js": 12,
-  "twofa.e2e.js": 12,
+  "inbox-certain.e2e.js": 493,
+  "inbox-drafts.e2e.js": 155,
+  "sequences-lifecycle.e2e.js": 142,
+  "inbox-slow.e2e.js": 129,
+  "inbox-app.e2e.js": 128,
+  "inbox-real.e2e.js": 112,
+  "consent.e2e.js": 90,
+  "sequences.e2e.js": 81,
+  "inbox-write.e2e.js": 68,
+  "editor-containment.e2e.js": 63,
+  "inbox-read.e2e.js": 58,
+  "sending.e2e.js": 48,
+  "webhooks.e2e.js": 39,
+  "campaigns.e2e.js": 38,
+  "settings.e2e.js": 36,
+  "bounces.e2e.js": 31,
+  "import.e2e.js": 31,
+  "inbox-document.e2e.js": 30,
+  "operations.e2e.js": 29,
+  "csp.e2e.js": 28,
+  "watch.e2e.js": 27,
+  "subscribers-filtered-bulk.e2e.js": 26,
+  "inbox-quote.e2e.js": 24,
+  "subscribers.e2e.js": 24,
+  "subscribers-filtered-bulk-query.e2e.js": 22,
+  "lists.e2e.js": 19,
+  "users.e2e.js": 18,
+  "campaign-safety.e2e.js": 16,
+  "taginput-session.e2e.js": 16,
+  "campaign-editor.e2e.js": 13,
+};
+
+/**
+ * Files cut into parts that run on different stacks. Only files whose tests start a server of their
+ * own (`inbox-helpers.js`) and share no state can be cut: their order and neighbours don't matter.
+ */
+const parts: Record<string, number> = {
+  "inbox-certain.e2e.js": 6,
+  "inbox-drafts.e2e.js": 2,
+  "inbox-slow.e2e.js": 2,
+  "inbox-app.e2e.js": 2,
+  "inbox-real.e2e.js": 2,
+  "inbox-read.e2e.js": 2,
+  "inbox-write.e2e.js": 2,
 };
 
 interface Outcome {
@@ -180,6 +184,8 @@ async function playwright(
       progress: () => lines,
       idleMs: 900_000,
       cpuMs: 7_200_000,
+      // Every stack looks at all stacks' processes here.
+      sampleMs: 5000,
     }).finally(() => child.kill()),
     relay(child.stdout, label),
     relay(child.stderr, label),
@@ -247,7 +253,16 @@ process.exitCode = await withStacks(extra.length > 0 ? 1 : workers, async (stack
     } else {
       const specs = (await readdir(resolve(root, "test/e2e/specs")))
         .filter((name) => name.endsWith(".e2e.js"))
-        .sort((a, b) => (weights[b] ?? 0) - (weights[a] ?? 0) || a.localeCompare(b));
+        .flatMap((spec) => {
+          const count = parts[spec] ?? 1;
+          return Array.from({ length: count }, (_, index) => ({
+            spec,
+            seconds: (weights[spec] ?? 0) / count,
+            name: count > 1 ? `${spec}-${index + 1}` : spec,
+            args: count > 1 ? ["--fully-parallel", `--shard=${index + 1}/${count}`] : [],
+          }));
+        })
+        .sort((a, b) => b.seconds - a.seconds || a.name.localeCompare(b.name));
       await Promise.all(
         stacks.map(async (stack, index) => {
           for (let spec = specs.shift(); spec; spec = specs.shift()) {
@@ -255,9 +270,9 @@ process.exitCode = await withStacks(extra.length > 0 ? 1 : workers, async (stack
               await playwright(
                 stack,
                 mails[index]!.port!,
-                [`test/e2e/specs/${spec}`],
-                spec,
-                `${index + 1}:${spec.replace(".e2e.js", "")}`,
+                [`test/e2e/specs/${spec.spec}`, ...spec.args],
+                spec.name,
+                `${index + 1}:${spec.name.replace(".e2e.js", "")}`,
               ),
             );
           }

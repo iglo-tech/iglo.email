@@ -16,11 +16,17 @@ import type {
   MailboxInput,
   MessageStatus,
   PushPayload,
+  ReportSpamFromSender,
+  RetroSweepApplyInput,
+  RetroSweepPreviewInput,
   SeenMessage,
+  SenderTrustInput,
   ThreadQuery,
   ThreadsPatch,
   View,
 } from "@/inbox/types";
+import { filterBrandsOf } from "@/inbox/brands";
+import { senderValue } from "@/intake/blocks";
 import type { Sender } from "@/messaging/dispatcher";
 import type { RequestContext } from "@/server/context";
 import { HttpError, ok } from "@/server/response";
@@ -239,6 +245,101 @@ export function threadsPatch(fields: Fields): ThreadsPatch {
   }
   return patch;
 }
+/**
+ * POST /threads/report-spam-sender (#404) as sent: the sender normalized as a block rule's value
+ * is (`senderValue`), an optional mailbox uuid narrowing the mount's scope, and `preview` asking
+ * for the count only.
+ */
+export function reportSpamFromSender(fields: Fields): ReportSpamFromSender {
+  const kind = text(fields, "kind", 16);
+  if (kind !== "address" && kind !== "domain") {
+    throw invalid("kind");
+  }
+  const mailbox = optional(fields, "mailbox", () => text(fields, "mailbox", 64));
+  if (mailbox !== undefined && !UUID.test(mailbox)) {
+    throw invalid("mailbox");
+  }
+  const preview = optional(fields, "preview", () => flag(fields, "preview"));
+  const input: Writable<ReportSpamFromSender> = {
+    kind,
+    value: senderValue(kind, fields.get("value")),
+  };
+  if (mailbox !== undefined) {
+    input.mailbox = mailbox;
+  }
+  if (preview !== undefined) {
+    input.preview = preview;
+  }
+  return input;
+}
+/** A sender address as contacts keep it, refused when a sender rule would refuse it too. */
+function trustAddress(value: unknown): string {
+  senderValue("address", value);
+  return normalize(String(value));
+}
+/**
+ * POST /contacts/trust (#400) as sent: the mailbox uuid the mark belongs to, the sender address,
+ * whether the manual always-allow mark
+ * is set, and the sender's display name when the caller knows one.
+ */
+export function senderTrustInput(fields: Fields): SenderTrustInput {
+  const mailbox = text(fields, "mailbox", 64);
+  if (!UUID.test(mailbox)) {
+    throw invalid("mailbox");
+  }
+  const name = optional(fields, "name", () => text(fields, "name", 512));
+  const input: Writable<SenderTrustInput> = {
+    mailbox,
+    address: trustAddress(fields.get("address")),
+    trusted: flag(fields, "trusted"),
+  };
+  if (name !== undefined) {
+    input.name = name;
+  }
+  return input;
+}
+
+/**
+ * The `rules` of a retro-sweep (#405) as sent: antispam rule ids to judge stored mail
+ * against. Absent (or null) selects every evaluable rule in the sweep itself; an id no
+ * rule has is refused there. At most the registered rules plus slack.
+ */
+export function retroSweepRules(fields: Fields): Array<string> | undefined {
+  return optional(fields, "rules", () =>
+    list(fields, "rules", 20).map((value) => {
+      if (typeof value !== "string" || value.length > 64) {
+        throw invalid("rules");
+      }
+      return value;
+    }),
+  );
+}
+
+/** POST /retro-sweep/preview (#405) as sent. */
+export function retroSweepPreviewInput(fields: Fields): RetroSweepPreviewInput {
+  const rules = retroSweepRules(fields);
+  return rules === undefined ? {} : { rules };
+}
+
+/** POST /retro-sweep/apply (#405) as sent: the conversations to re-judge, and the rules. */
+export function retroSweepApplyInput(fields: Fields): RetroSweepApplyInput {
+  const input: Writable<RetroSweepApplyInput> = { threads: uuids(fields, "threads", 10_000) };
+  const rules = retroSweepRules(fields);
+  if (rules !== undefined) {
+    input.rules = rules;
+  }
+  return input;
+}
+
+/** GET /contacts/trust (#400): the mailbox and address whose trust tier is asked. */
+export function senderTrustQuery(query: URLSearchParams) {
+  const mailbox = query.get("mailbox");
+  if (!mailbox || !UUID.test(mailbox)) {
+    throw invalid("mailbox");
+  }
+  return { mailbox, address: trustAddress(query.get("address")) };
+}
+
 export function limitOf(query: URLSearchParams) {
   const value = query.get("limit");
   if (value !== null && !/^\d{1,3}$/.test(value)) {
@@ -402,6 +503,14 @@ export function attachmentId(call: Pick<Call, "params">) {
     throw invalid("attachment id");
   }
   return id;
+}
+/** A spam sample's row id (#403). */
+export function sampleId(call: { readonly params?: Readonly<Record<string, string | undefined>> }) {
+  const id = call.params?.id ?? "";
+  if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+    throw invalid("spam sample id");
+  }
+  return Number(id);
 }
 export function found<T>(value: T | null): T {
   if (value === null) {
@@ -572,6 +681,49 @@ export function createInboxApi(options: {
         async (call) => ok(store.patch(threadsPatch(await call.json()))),
       ],
       [
+        "POST",
+        "/threads/report-spam-sender",
+        "inbox:send",
+        async (call) => {
+          const input = reportSpamFromSender(await call.json());
+          return input.preview
+            ? ok({ threads: store.countSpamFromSender(input.kind, input.value, input.mailbox) })
+            : ok(await store.spamFromSender(input.kind, input.value, input.mailbox));
+        },
+      ],
+      // The retro-sweep (#405): preview is a read (inbox:get) that moves nothing; apply is
+      // the move to spam, so it takes inbox:send like PATCH /threads. Both judge stored mail
+      // against the brands the instance setting watches right now.
+      [
+        "POST",
+        "/retro-sweep/preview",
+        "inbox:get",
+        async (call) => {
+          const input = retroSweepPreviewInput(await call.json());
+          return ok(
+            store.retroPreview(
+              input.rules,
+              filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
+            ),
+          );
+        },
+      ],
+      [
+        "POST",
+        "/retro-sweep/apply",
+        "inbox:send",
+        async (call) => {
+          const input = retroSweepApplyInput(await call.json());
+          return ok(
+            store.retroApply(
+              input.threads,
+              input.rules,
+              filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
+            ),
+          );
+        },
+      ],
+      [
         "DELETE",
         "/threads",
         "inbox:manage",
@@ -723,6 +875,38 @@ export function createInboxApi(options: {
               limitOf(call.query),
             ),
           ),
+      ],
+      [
+        "GET",
+        "/contacts/trust",
+        "inbox:get",
+        (call) => {
+          const { mailbox, address } = senderTrustQuery(call.query);
+          return ok(store.senderTrust(mailbox, address));
+        },
+      ],
+      // The manual always-allow mark (#400) is a thread-level sender decision like starring or
+      // "Report spam from this sender", so it takes inbox:send beside PATCH /threads;
+      // inbox:manage is for deleting mail, imports and mailbox administration.
+      [
+        "POST",
+        "/contacts/trust",
+        "inbox:send",
+        async (call) => ok(store.setSenderTrust(senderTrustInput(await call.json()))),
+      ],
+      // The spam samples a manual "Report spam" left (#403): listing is a read like the trust
+      // lookup. Forgetting one is a thread-level sender decision like the manual trust mark
+      // beside it — it un-teaches what reporting taught — so it takes inbox:send, not
+      // inbox:manage, which is reserved for deleting mail, imports and mailbox administration.
+      ["GET", "/spam-samples", "inbox:get", () => ok(store.spamSamples())],
+      [
+        "DELETE",
+        "/spam-samples/:id",
+        "inbox:send",
+        (call) => {
+          store.deleteSpamSample(sampleId(call));
+          return new Response(null, { status: 204 });
+        },
       ],
     ];
 

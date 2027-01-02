@@ -223,6 +223,18 @@ function legacyIntake(db: Database) {
   if (version.user_version >= 10n && db.query("SELECT 1 FROM dmarc_receipts LIMIT 1").get()) {
     throw new Error("Instance inbox generation present");
   }
+  if (version.user_version >= 12n && db.query("SELECT 1 FROM inbox_filter_hits LIMIT 1").get()) {
+    throw new Error("Instance inbox generation present");
+  }
+  if (version.user_version >= 15n && db.query("SELECT 1 FROM inbox_contacts LIMIT 1").get()) {
+    throw new Error("Instance inbox generation present");
+  }
+  if (version.user_version >= 16n && db.query("SELECT 1 FROM inbox_filter_volume LIMIT 1").get()) {
+    throw new Error("Instance inbox generation present");
+  }
+  if (version.user_version >= 17n && db.query("SELECT 1 FROM inbox_spam_samples LIMIT 1").get()) {
+    throw new Error("Instance inbox generation present");
+  }
   return intakeEvidence(db);
 }
 

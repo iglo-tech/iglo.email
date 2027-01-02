@@ -41,7 +41,7 @@ function hasInboxData(db: Database) {
 
 export function instanceInventory(path: string) {
   return inspect(path, (db, version) => {
-    if (![7, 8, 9, 10].includes(version)) {
+    if (![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].includes(version)) {
       throw new Error("Unsupported instance schema");
     }
     if (
@@ -63,6 +63,22 @@ export function instanceInventory(path: string) {
       db.query(
         "SELECT 1 FROM dmarc_reports r JOIN dmarc_receipts c ON c.digest=r.receipt_digest LIMIT 1",
       ).get();
+    }
+    if (version >= 12) {
+      db.query("SELECT 1 FROM inbox_filter_hits LIMIT 1").get();
+    }
+    if (version >= 13) {
+      db.query("SELECT 1 FROM inbox_sender_blocks LIMIT 1").get();
+      db.query("SELECT 1 FROM inbox_sender_block_hits LIMIT 1").get();
+    }
+    if (version >= 15) {
+      db.query("SELECT trusted_manual,trusted_derived FROM inbox_contacts LIMIT 1").get();
+    }
+    if (version >= 16) {
+      db.query("SELECT 1 FROM inbox_filter_volume LIMIT 1").get();
+    }
+    if (version >= 17) {
+      db.query("SELECT 1 FROM inbox_spam_samples LIMIT 1").get();
     }
     const admin = db.query("SELECT * FROM admin_account WHERE id=1 AND password<>''").get();
     if (!admin) {
@@ -158,6 +174,18 @@ export function projectBlockers(
       if (version >= 45) {
         db.query("SELECT 1 FROM send_waits LIMIT 1").get();
         db.query("SELECT 1 FROM campaign_wait_queue LIMIT 1").get();
+      }
+      if (version >= 46) {
+        db.query("SELECT 1 FROM inbox_filter_hits LIMIT 1").get();
+      }
+      if (version >= 47) {
+        db.query("SELECT trusted_manual,trusted_derived FROM inbox_contacts LIMIT 1").get();
+      }
+      if (version >= 48) {
+        db.query("SELECT 1 FROM inbox_filter_volume LIMIT 1").get();
+      }
+      if (version >= 49) {
+        db.query("SELECT 1 FROM inbox_spam_samples LIMIT 1").get();
       }
       if (slug === "main") {
         if (sendingHeld(db)) {

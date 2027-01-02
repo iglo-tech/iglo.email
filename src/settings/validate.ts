@@ -19,6 +19,8 @@ import { settingSides } from "@/settings/keys";
 import { sanitizeEmail } from "@/subscribers/email";
 import { normalizeLocalDomain } from "@/projects/domains";
 import { normalizeValidationSettings } from "@/validation/settings";
+import { validateFilterRules } from "@/inbox/filter";
+import { brandShape, validateFilterBrands } from "@/inbox/brands";
 import type { SettingKey } from "@/settings/keys";
 import { normalizePreferenceFields, preferenceFieldShape } from "@/public/preference-fields";
 import {
@@ -107,6 +109,10 @@ export const shapes: Record<string, unknown> = {
   "bounce.mailboxes": [mailboxShape],
   "security.oidc": { ...defaults["security.oidc"], roles: [oidcRoleShape] },
   "bounce.actions": { "*": { count: 0, action: "" } },
+  // #401: each rule id maps to its mode word; any other value is refused in normalizeInstance.
+  "inbox.filter.rules": { "*": "shadow" },
+  // #406: each watched brand with its legitimate sending domains; checked in normalizeInstance.
+  "inbox.filter.brands": [brandShape],
   "privacy.preference_fields": [preferenceFieldShape],
   "source.grant_lists": [grantRuleShape],
 };
@@ -121,6 +127,7 @@ const arrays = new Set([
   "bounce.ses_topic_arns",
   "inbox.owner_senders",
   "inbox.ses_topic_arns",
+  "inbox.filter.brands",
   "upload.extensions",
   "smtp",
   "messengers",
@@ -808,6 +815,33 @@ export function normalizeInstance(next: Settings, current: Settings, now: number
   }
   if (!between("inbox.s3_keep_days", 0, Number.MAX_SAFE_INTEGER, true)) {
     return fail("Enter a whole number of days, zero or more, to keep delivered mail in S3.");
+  }
+  // #401: the antispam engine's per-rule modes; a rule it does not name runs in shadow.
+  const filterRules = validateFilterRules(next["inbox.filter.rules"]);
+  if (!filterRules) {
+    return fail(
+      'Invalid inbox.filter.rules: name each rule once with off, shadow or enforce, such as {"ses-verdict": "shadow"}.',
+    );
+  }
+  next["inbox.filter.rules"] = filterRules;
+  // #406: the brands the impersonation rule watches; an empty list watches none.
+  const brands = validateFilterBrands(next["inbox.filter.brands"]);
+  if (!brands) {
+    return fail(
+      'Invalid inbox.filter.brands: list each brand once with a name and its domains, such as [{"name":"Example","domains":["example.com"]}].',
+    );
+  }
+  next["inbox.filter.brands"] = brands;
+  // #412: the volume rules' 24-hour limits; zero disables that rule whatever its mode.
+  if (!between("inbox.filter.volume_address_24h", 0, Number.MAX_SAFE_INTEGER, true)) {
+    return fail(
+      "Invalid inbox.filter.volume_address_24h: use a whole number of messages per 24 hours, zero or more (zero disables the volume-address rule).",
+    );
+  }
+  if (!between("inbox.filter.volume_domain_24h", 0, Number.MAX_SAFE_INTEGER, true)) {
+    return fail(
+      "Invalid inbox.filter.volume_domain_24h: use a whole number of messages per 24 hours, zero or more (zero disables the volume-domain rule).",
+    );
   }
   const senders = new Set<string>();
   for (const value of next["inbox.owner_senders"]) {

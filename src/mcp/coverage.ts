@@ -127,6 +127,8 @@ export const SHARED_INBOX_EXCLUSIONS = {
   getInboxScope: "Private mailbox counts and access state for the Inbox client.",
   getInboxUnread: "Private correspondence and unread summaries.",
   getInboxMessage: "Private correspondence and local delivery evidence.",
+  getInboxSpamSamples: "In shared mode the samples are listed on the owner mount only (#403).",
+  deleteInboxSpamSample: "In shared mode forgetting a sample is owner-only (#403).",
   inboxImportImap: "No trusted project account proof provider is configured.",
   inboxImportStatus: "Without verified project jobs, only the instance owner can inspect imports.",
 } satisfies Record<string, string>;

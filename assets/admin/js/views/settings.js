@@ -36,6 +36,34 @@ const lineKeys = [
   'validation.dns_servers',
 ];
 
+async function blocksRequest(action = '', method = 'GET') {
+  const response = await fetch(`${urls.api}/instance/inbox/sender-blocks${action}`, {
+    method,
+    headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken() },
+  });
+  if (response.status === 404) return null;
+  if (response.status === 204) return undefined;
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw Object.assign(new Error(result.message || response.statusText), { status: response.status });
+  }
+  return result.data;
+}
+
+async function inboxInstanceRequest(suffix, method = 'GET') {
+  const response = await fetch(`${urls.api}/instance/inbox${suffix}`, {
+    method,
+    headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken() },
+  });
+  if (response.status === 404) return null;
+  if (response.status === 204) return undefined;
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw Object.assign(new Error(result.message || response.statusText), { status: response.status });
+  }
+  return result.data;
+}
+
 async function repairRequest(action, method = 'GET') {
   const response = await fetch(`${urls.api}/instance/inbox/kept/${action}`, {
     method,
@@ -95,6 +123,11 @@ function component() {
     // B147 (D160): a preference field's allowed values are edited one per line.
     (d['privacy.preference_fields'] || []).forEach((f) => {
       f.strOptions = (f.options || []).join('\n');
+    });
+
+    // #406: a watched brand's domains are edited one per line.
+    (d['inbox.filter.brands'] || []).forEach((b) => {
+      b.strDomains = (b.domains || []).join('\n');
     });
 
     if ('app.notify_emails' in d) {
@@ -316,6 +349,219 @@ function component() {
         if (revision === this.repairRevision) this.repairError(err);
       }
     },
+    blockedSenders: [],
+    blockedSendersError: '',
+    async loadBlockedSenders() {
+      try {
+        const result = await blocksRequest();
+        this.blockedSenders = result ?? [];
+        this.blockedSendersError = '';
+      } catch (err) {
+        this.blockedSenders = [];
+        this.blockedSendersError = err.message;
+      }
+    },
+    async unblockSender(id) {
+      try {
+        await blocksRequest(`/${id}`, 'DELETE');
+        await this.loadBlockedSenders();
+      } catch (err) {
+        this.blockedSendersError = err.message;
+      }
+    },
+    // #403: the instance-wide spam samples a manual "Report spam" left, in shared mode.
+    spamSamples: [],
+    spamSamplesError: '',
+    async loadSpamSamples() {
+      try {
+        const result = await inboxInstanceRequest('/spam-samples');
+        this.spamSamples = result ?? [];
+        this.spamSamplesError = '';
+      } catch (err) {
+        this.spamSamples = [];
+        this.spamSamplesError = err.message;
+      }
+    },
+    async forgetSpamSample(id) {
+      try {
+        const scope = await inboxInstanceRequest('/scope');
+        await inboxInstanceRequest(`/spam-samples/${id}?revision=${scope?.revision ?? ''}`, 'DELETE');
+        await this.loadSpamSamples();
+      } catch (err) {
+        this.spamSamplesError = err.message;
+      }
+    },
+    spamSampleHits(sample) {
+      const hits = sample.hits === 1 ? '1 match' : `${sample.hits} matches`;
+      return sample.last_hit_at ? `${hits}, last ${sample.last_hit_at.slice(0, 10)}` : hits;
+    },
+    // #405: judge stored inbox/archive mail against antispam rules, preview the hits, then
+    // move only on an explicit apply. The panel drives the shared instance Inbox (owner
+    // mount, revision-guarded like every shared mutation); on a legacy-only instance the
+    // scope read answers nothing and the panel says so — a legacy project's inbox is swept
+    // through its own API instead.
+    retroRules: [
+      { id: 'unknown-unverified', label: 'Unknown or unverified senders', checked: true, excluded: false, reason: '' },
+      { id: 'dmarc-fail-unknown', label: 'DMARC failed, sender not trusted', checked: true, excluded: false, reason: '' },
+      { id: 'spf-dkim-both-fail', label: 'SPF and DKIM both failed', checked: true, excluded: false, reason: '' },
+      { id: 'brand-impersonation', label: 'Brand impersonation', checked: true, excluded: false, reason: '' },
+      { id: 'homoglyph-subject', label: 'Lookalike characters in the subject', checked: true, excluded: false, reason: 'the stored subject, without invisible characters' },
+      { id: 'dangerous-attachment', label: 'Dangerous attachments', checked: true, excluded: false, reason: 'by file extension only' },
+      { id: 'spam-memory', label: 'Reported-spam memory', checked: true, excluded: false, reason: '' },
+      { id: 'volume-address', label: 'Volume per sender address', checked: false, excluded: true, reason: 'judges the current 24-hour rate, not history' },
+      { id: 'volume-domain', label: 'Volume per sender domain', checked: false, excluded: true, reason: 'judges the current 24-hour rate, not history' },
+      { id: 'bulk-archive', label: 'Bulk mail to the archive', checked: false, excluded: true, reason: 'the List-Unsubscribe and Precedence headers are not stored' },
+    ],
+    retroHits: [],
+    retroBusy: false,
+    retroStatus: '',
+    retroPreviewRules: [],
+    retroNote(rule) {
+      return `— ${rule.excluded ? 'unavailable on stored mail: ' : ''}${rule.reason}`;
+    },
+    retroSelectedRules() {
+      return this.retroRules.filter((rule) => rule.checked && !rule.excluded).map((rule) => rule.id);
+    },
+    retroSender(hit) {
+      return this.retroSenderOf(hit.sender);
+    },
+    retroSenderOf(person) {
+      return person.name ? `${person.name} <${person.address}>` : person.address;
+    },
+    // #401: each rule's mode, and what it has matched so far. A rule the setting does not name watches.
+    filterMode(id) {
+      return this.form['inbox.filter.rules']?.[id] ?? 'shadow';
+    },
+    setFilterMode(id, mode) {
+      markEdited();
+      this.form['inbox.filter.rules'] = { ...this.form['inbox.filter.rules'], [id]: mode };
+    },
+    filterActs(id) {
+      return id === 'bulk-archive' ? 'Move to archive, no push' : 'Move to spam';
+    },
+    filterHits: [],
+    filterCounts: [],
+    filterHitRule: '',
+    filterHitNext: null,
+    filterHitStatus: '',
+    filterCount(id) {
+      const count = this.filterCounts.find((one) => one.rule === id);
+      if (!count) return 'No matches yet.';
+      const total = count.shadow + count.enforce;
+      return `${total} ${total === 1 ? 'match' : 'matches'}, ${count.kept} of them in the inbox or archive now. Last ${count.last_at.slice(0, 10)}.`;
+    },
+    async loadFilterHits(older = false) {
+      const query = new URLSearchParams();
+      if (this.filterHitRule) query.set('rule', this.filterHitRule);
+      if (older && this.filterHitNext) query.set('before', this.filterHitNext);
+      try {
+        const page = await inboxInstanceRequest(`/filter-hits?${query}`);
+        this.filterCounts = page?.rules ?? [];
+        this.filterHits = older ? [...this.filterHits, ...(page?.hits ?? [])] : page?.hits ?? [];
+        this.filterHitNext = page?.next ?? null;
+        this.filterHitStatus = !page ? 'The shared Inbox is not active here.' : this.filterHits.length ? '' : 'No matches.';
+      } catch (err) {
+        this.filterHitStatus = err.message;
+      }
+    },
+    retroShowPreview(result) {
+      this.retroHits = (result?.hits ?? []).map((hit) => ({ ...hit, selected: true }));
+      const skipped = (result?.skipped_rules ?? []).map((one) => `${one.rule}: ${one.reason}`).join('; ');
+      this.retroStatus = `${this.retroHits.length} matching conversation${this.retroHits.length === 1 ? '' : 's'}. Nothing has moved yet.${skipped ? ` Skipped rules: ${skipped}.` : ''}`;
+    },
+    async retroSweepRequest(path, body) {
+      const scope = await inboxInstanceRequest('/scope');
+      if (!scope) return null;
+      const response = await fetch(`${urls.api}/instance/inbox${path}?revision=${scope.revision ?? ''}`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken() },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw Object.assign(new Error(result.message || response.statusText), { status: response.status });
+      }
+      return result.data;
+    },
+    async previewRetroSweep() {
+      const rules = this.retroSelectedRules();
+      if (!rules.length) {
+        this.retroStatus = 'Tick at least one rule that can judge stored mail.';
+        return;
+      }
+      this.retroBusy = true;
+      this.retroStatus = 'Judging stored mail…';
+      try {
+        const result = await this.retroSweepRequest('/retro-sweep/preview', { rules });
+        if (!result) {
+          this.retroHits = [];
+          this.retroStatus = 'The shared Inbox is not active here. A legacy project inbox is swept through its own API.';
+          return;
+        }
+        this.retroPreviewRules = rules;
+        this.retroShowPreview(result);
+      } catch (err) {
+        this.retroStatus = err.message;
+      } finally {
+        this.retroBusy = false;
+      }
+    },
+    async applyRetroSweep(all) {
+      const hits = all ? this.retroHits : this.retroHits.filter((hit) => hit.selected);
+      if (!hits.length) {
+        this.retroStatus = 'Preview first, then choose the conversations to move.';
+        return;
+      }
+      this.retroBusy = true;
+      this.retroStatus = 'Re-checking every conversation, then moving the still-matching ones…';
+      try {
+        const result = await this.retroSweepRequest('/retro-sweep/apply', {
+          threads: hits.map((hit) => hit.thread_uuid),
+          rules: this.retroPreviewRules,
+        });
+        if (!result) {
+          this.retroStatus = 'The shared Inbox is not active here. A legacy project inbox is swept through its own API.';
+          return;
+        }
+        const { moved, skipped, skipped_mixed: mixed } = result;
+        const counts = `Moved ${moved} conversation${moved === 1 ? '' : 's'} to spam; ${skipped} skipped${mixed ? `, ${mixed} of them mixed conversations left whole` : ''}. “Not spam” brings a conversation back.`;
+        const again = await this.retroSweepRequest('/retro-sweep/preview', { rules: this.retroPreviewRules });
+        if (again) {
+          this.retroShowPreview(again);
+          this.retroStatus = `${counts} Preview refreshed: ${this.retroHits.length} still matching.`;
+        } else {
+          this.retroStatus = counts;
+        }
+      } catch (err) {
+        this.retroStatus = err.message;
+      } finally {
+        this.retroBusy = false;
+      }
+    },
+    blockLabel(block) {
+      return block.kind === 'domain' ? `@${block.value}` : block.value;
+    },
+    blockActionLabel(block) {
+      const unit = block.action === 'mute' ? 'muted' : 'dropped';
+      return block.hits === 1 ? `1 ${unit}` : `${block.hits} ${unit}`;
+    },
+    // #406: the brands the impersonation rule watches.
+    addFilterBrand() {
+      markEdited();
+      this.form['inbox.filter.brands'].push({ name: '', domains: [], strDomains: '' });
+    },
+
+    async removeFilterBrand(n) {
+      if (!(await u.confirm())) return;
+      markEdited();
+      this.form['inbox.filter.brands'].splice(n, 1);
+    },
+
+    blockScopeLabel(block) {
+      if (block.scope_kind === 'project') return `project ${block.scope_id}`;
+      if (block.scope_kind === 'mailbox') return 'this mailbox';
+      return 'everywhere';
+    },
     inboxRevision: 0,
     clearInboxCheck() {
       this.inboxRevision++;
@@ -351,6 +597,9 @@ function component() {
       this.stopRepairUpdates();
       this.inboxRepair = '';
       if (this.inboxEnabled) this.showRepair(this.repairRevision);
+      void this.loadBlockedSenders();
+      void this.loadSpamSamples();
+      void this.loadFilterHits();
     },
 
     async init() {
@@ -714,6 +963,12 @@ function component() {
       });
       ['privacy.domain_blocklist', 'privacy.domain_allowlist'].filter((key) => key in form).forEach((key) => {
         form[key] = form[key].map((v) => v.toLowerCase());
+      });
+
+      // #406: brand domains back to an array.
+      (form['inbox.filter.brands'] || []).forEach((b) => {
+        b.domains = lines(b.strDomains || '');
+        delete b.strDomains;
       });
 
       // B147 (D160): options back to an array; an empty bound is no bound; a bound or option a type

@@ -1284,6 +1284,86 @@ export const schemas = {
     next: { ...nullable(string), description: "The cursor for `before`; null on the last page." },
   }),
   InboxThread: object({ ...threadSummary, messages: array(ref("InboxMessage")) }),
+  InboxReportSpamFromSender: input(
+    {
+      kind: choice("address", "domain"),
+      value: string,
+      mailbox: uuid,
+      preview: boolean,
+    },
+    ["kind", "value"],
+  ),
+  InboxRetroSweepInput: input({
+    rules: {
+      ...array(string),
+      maxItems: 20,
+      description:
+        "Antispam rule ids to judge stored mail against. Absent selects every rule evaluable on stored mail; volume-* and bulk-archive are answered as skipped, never evaluated.",
+    },
+  }),
+  InboxRetroSweepApplyInput: input(
+    {
+      threads: {
+        ...array(uuid),
+        maxItems: 10_000,
+        description:
+          "Conversations to re-judge and move if they still match. Moved in batches of 200.",
+      },
+      rules: {
+        ...array(string),
+        maxItems: 20,
+        description:
+          "Antispam rule ids to judge stored mail against. Absent selects every rule evaluable on stored mail; volume-* and bulk-archive are ignored, never evaluated.",
+      },
+    },
+    ["threads"],
+  ),
+  InboxRetroSweepHit: object({
+    thread_uuid: uuid,
+    message_uuids: array(uuid),
+    sender: ref("InboxAddress"),
+    subject: string,
+    message_at: time,
+    rule_ids: array(string),
+  }),
+  InboxRetroSweepSkippedRule: object({
+    rule: string,
+    reason: string,
+  }),
+  InboxRetroSweepPreview: object({
+    hits: array(ref("InboxRetroSweepHit")),
+    skipped_rules: array(ref("InboxRetroSweepSkippedRule")),
+  }),
+  InboxRetroSweepResult: object({
+    moved: integer,
+    skipped: integer,
+    skipped_mixed: integer,
+  }),
+  InboxSenderTrust: object({
+    address: string,
+    tier: choice("trusted", "seen", "unknown"),
+    manual: boolean,
+    derived: boolean,
+  }),
+  InboxSpamSample: object({
+    id: integer,
+    address: string,
+    domain: string,
+    subject: string,
+    body_hash: string,
+    hits: integer,
+    last_hit_at: { ...nullable(string) },
+    created_at: string,
+  }),
+  InboxSenderTrustInput: input(
+    {
+      mailbox: uuid,
+      address: string,
+      trusted: boolean,
+      name: string,
+    },
+    ["mailbox", "address", "trusted"],
+  ),
   InboxThreadsPatch: input(
     {
       uuids: { ...array(string), minItems: 1, maxItems: 200 },
@@ -1332,6 +1412,8 @@ export const schemas = {
     has_remote_images: boolean,
     sender_check: choice("verified", "unverified", "unchecked"),
     has_virus: boolean,
+    has_dangerous_attachment: boolean,
+    filter_hits: array(ref("InboxFilterHit")),
     attachments: array(ref("InboxAttachment")),
     resend_draft_uuid: nullable(uuid),
     sent_revision: {
@@ -1341,6 +1423,13 @@ export const schemas = {
     },
   }),
   InboxAttachment: object({ uuid, filename: string, content_type: string, size: integer }),
+  InboxFilterHit: object({
+    rule: string,
+    mode: choice("shadow", "enforce"),
+    action: choice("spam", "archive-no-push"),
+    reason: string,
+    at: time,
+  }),
   InboxDraftInput: input(
     {
       ...draftFields,
@@ -1731,7 +1820,7 @@ function deliverabilitySchemas() {
 }
 
 export function sharedSchemas() {
-  const { InboxMailboxInput: _input, ...common } = schemas;
+  const { InboxMailboxInput: _input, InboxSpamSample: _spamSample, ...common } = schemas;
   const badge = object({ id: string, slug: string });
   const summary = {
     ...threadSummary,

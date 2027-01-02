@@ -51,11 +51,22 @@ import inbox from "@/migrations/0042_inbox.sql" with { type: "text" };
 import inboxRoles from "@/migrations/inbox_roles.sql" with { type: "text" };
 import instanceInbox from "@/migrations/instance/0009_inbox.sql" with { type: "text" };
 import instanceDmarc from "@/migrations/instance/0010_dmarc.sql" with { type: "text" };
+import intakeEnvelopeFrom from "@/migrations/instance/0011_intake_envelope_from.sql" with { type: "text" };
 import inboxAccess from "@/migrations/instance/inbox_access.sql" with { type: "text" };
 import inboxState from "@/migrations/instance/inbox_state.sql" with { type: "text" };
 import imap from "@/migrations/0043_imap.sql" with { type: "text" };
 import dmarc from "@/migrations/0044_dmarc.sql" with { type: "text" };
 import waitForConnection from "@/migrations/0045_wait_for_connection.sql" with { type: "text" };
+import filterHits from "@/migrations/0046_filter_hits.sql" with { type: "text" };
+import contactTrust from "@/migrations/0047_contact_trust.sql" with { type: "text" };
+import filterVolume from "@/migrations/0048_filter_volume.sql" with { type: "text" };
+import spamSamples from "@/migrations/0049_spam_samples.sql" with { type: "text" };
+import instanceFilterHits from "@/migrations/instance/0012_filter_hits.sql" with { type: "text" };
+import instanceContactTrust from "@/migrations/instance/0015_contact_trust.sql" with { type: "text" };
+import instanceFilterVolume from "@/migrations/instance/0016_filter_volume.sql" with { type: "text" };
+import instanceSpamSamples from "@/migrations/instance/0017_spam_samples.sql" with { type: "text" };
+import senderBlocks from "@/migrations/instance/0013_sender_blocks.sql" with { type: "text" };
+import senderMutes from "@/migrations/instance/0014_sender_mutes.sql" with { type: "text" };
 import intake from "@/migrations/instance/0007_inbox.sql" with { type: "text" };
 import domains from "@/migrations/instance/0008_domain_mappings.sql" with { type: "text" };
 import instanceRegistry from "@/migrations/instance/0001_registry.sql" with { type: "text" };
@@ -117,6 +128,10 @@ export const productionMigrations: ReadonlyArray<Migration> = [
   { version: 43, sql: imap },
   { version: 44, sql: dmarc },
   { version: 45, sql: waitForConnection },
+  { version: 46, sql: filterHits },
+  { version: 47, sql: contactTrust },
+  { version: 48, sql: filterVolume },
+  { version: 49, sql: spamSamples },
 ];
 
 /** The instance database's own manifest (D142, 14-projects section 1), applied by the same runner. */
@@ -131,6 +146,13 @@ export const instanceMigrations: ReadonlyArray<Migration> = [
   { version: 8, sql: domains },
   { version: 9, sql: [instanceInbox, inbox, imap, inboxState, inboxAccess].join("\n") },
   { version: 10, sql: instanceDmarc },
+  { version: 11, sql: intakeEnvelopeFrom },
+  { version: 12, sql: instanceFilterHits },
+  { version: 13, sql: senderBlocks },
+  { version: 14, sql: senderMutes },
+  { version: 15, sql: instanceContactTrust },
+  { version: 16, sql: instanceFilterVolume },
+  { version: 17, sql: instanceSpamSamples },
 ];
 
 /** Where a pre-migration snapshot goes and what its file is called. */

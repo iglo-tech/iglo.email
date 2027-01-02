@@ -163,6 +163,14 @@ export interface Message {
   readonly sender_check: "verified" | "unverified" | "unchecked";
   /** SES found a virus: attachments and the raw source answer 403. */
   readonly has_virus: boolean;
+  /**
+   * An enforced dangerous-attachment hit (#407) filed this message in spam and blocks its
+   * downloads: attachments and the raw source answer 403, as for a virus, under this separate
+   * flag. A shadow hit alone leaves it false and downloads normal.
+   */
+  readonly has_dangerous_attachment: boolean;
+  /** Antispam rule hits recorded at delivery, oldest first. Empty when no rule fired. */
+  readonly filter_hits: ReadonlyArray<FilterHit>;
   /** Without the inline images the document embeds. */
   readonly attachments: ReadonlyArray<Attachment>;
   /** The draft "Send again" already made from this message and that is not sent yet. */
@@ -177,6 +185,46 @@ export interface Message {
 export interface RefusedRecipient {
   readonly address: string;
   readonly reason: string;
+}
+
+/**
+ * One antispam rule hit recorded on a received message (#401). `action` is what the rule would do:
+ * `spam`, or `archive-no-push`. In `shadow` mode the hit changed nothing — the folder and push are
+ * the message's own `folder` and unread state; in `enforce` mode `action` is what delivery did.
+ */
+export interface FilterHit {
+  readonly rule: string;
+  readonly mode: "shadow" | "enforce";
+  readonly action: "spam" | "archive-no-push";
+  readonly reason: string;
+  readonly at: string;
+}
+
+/** One recorded hit with the message it is on: the owner's list for judging a rule (#401). */
+export interface FilterHitEntry extends FilterHit {
+  readonly id: number;
+  readonly message_uuid: string;
+  readonly thread_uuid: string;
+  readonly folder: Folder;
+  readonly from: Address;
+  readonly subject: string;
+}
+
+/** How one rule has done: its hits by mode, and the hits whose mail is now in inbox or archive. */
+export interface FilterRuleCount {
+  readonly rule: string;
+  readonly shadow: number;
+  readonly enforce: number;
+  readonly kept: number;
+  readonly last_at: string;
+}
+
+/** GET /api/instance/inbox/filter-hits?rule=&before= : the newest hits first, a page at a time. */
+export interface FilterHitPage {
+  readonly rules: ReadonlyArray<FilterRuleCount>;
+  readonly hits: ReadonlyArray<FilterHitEntry>;
+  /** Pass as `before` for the next page; null on the last one. */
+  readonly next: number | null;
 }
 
 export interface Attachment {
@@ -213,6 +261,90 @@ export interface ThreadsDelete {
 /** Answer of PATCH and DELETE /threads. Unknown uuids are not an error. */
 export interface ThreadsChanged {
   readonly changed: number;
+}
+
+/**
+ * POST /threads/report-spam-sender (#404): move every visible inbox/archive conversation with an
+ * inbound header From matching the sender — the exact `address`, or every address at the exact
+ * `domain` (never a subdomain) — to spam, through the same patch a thread move takes, in batches
+ * of 200. `mailbox` (a mailbox uuid) narrows the mount's scope to that mailbox. With
+ * `preview: true` nothing moves and the answer counts the matching conversations instead.
+ */
+export interface ReportSpamFromSender {
+  readonly kind: SenderBlockKind;
+  readonly value: string;
+  readonly mailbox?: string;
+  readonly preview?: boolean;
+}
+
+/** Preview answer of POST /threads/report-spam-sender: conversations the action would move. */
+export interface ReportSpamFromSenderPreview {
+  readonly threads: number;
+}
+
+/** Answer of POST /threads/report-spam-sender, in conversations. */
+export interface ReportSpamFromSenderResult {
+  /** Conversations moved to spam. */
+  readonly moved: number;
+  /** Matching conversations left in place because they changed under the action. */
+  readonly skipped: number;
+}
+
+/**
+ * POST /retro-sweep/preview and the `rules` of POST /retro-sweep/apply (#405): the antispam rule
+ * ids to judge stored inbox/archive mail against, now. Absent means every rule that can be
+ * evaluated on stored mail; the delivery mode in `inbox.filter.rules` does not gate the sweep —
+ * choosing a rule here is the operator's explicit decision for history. Rules that cannot be
+ * judged from stored data (`volume-address`, `volume-domain`, `bulk-archive`) are never
+ * evaluated: preview answers them under `skipped_rules` with the reason, apply ignores them.
+ * An unknown rule id is 400.
+ */
+export interface RetroSweepPreviewInput {
+  readonly rules?: ReadonlyArray<string>;
+}
+
+/** POST /retro-sweep/apply (#405): re-judge these conversations now and move the still-matching ones to spam. */
+export interface RetroSweepApplyInput {
+  /** Conversation uuids, at most 10,000; they are moved in batches of 200. */
+  readonly threads: ReadonlyArray<string>;
+  readonly rules?: ReadonlyArray<string>;
+}
+
+/** One conversation a retro-sweep preview would move (#405), with the messages that match. */
+export interface RetroSweepHit {
+  readonly thread_uuid: string;
+  /** The matching inbound messages, oldest first. In shared mode exactly these move. */
+  readonly message_uuids: ReadonlyArray<string>;
+  /** The sender of the oldest matching message. */
+  readonly sender: Address;
+  /** The subject of the oldest matching message. */
+  readonly subject: string;
+  /** The date of the oldest matching message. */
+  readonly message_at: string;
+  /** Every requested rule that fired on any of the matching messages, in registry order. */
+  readonly rule_ids: ReadonlyArray<string>;
+}
+
+/** A rule a retro-sweep was asked for but cannot judge on stored mail (#405), with why. */
+export interface RetroSweepSkippedRule {
+  readonly rule: string;
+  readonly reason: string;
+}
+
+/** Answer of POST /retro-sweep/preview (#405): hits newest first, and the rules it could not run. */
+export interface RetroSweepPreview {
+  readonly hits: ReadonlyArray<RetroSweepHit>;
+  readonly skipped_rules: ReadonlyArray<RetroSweepSkippedRule>;
+}
+
+/** Answer of POST /retro-sweep/apply (#405), in conversations. */
+export interface RetroSweepResult {
+  /** Conversations moved to spam (in shared mode, conversations with at least one message moved). */
+  readonly moved: number;
+  /** Requested conversations left in place: no longer matching, draft-protected, out of scope, or mixed in legacy mode. */
+  readonly skipped: number;
+  /** The mixed legacy conversations inside `skipped`: only some inbound messages matched, so nothing moved. */
+  readonly skipped_mixed: number;
 }
 
 // Messages: GET /messages/:uuid/{document,quote,raw}, GET /attachments/:uuid,
@@ -297,7 +429,33 @@ export interface Draft extends DraftFields {
   readonly updated_at: string;
 }
 
-// GET /contacts?q=&mailbox=&limit= answers Address[], most recent first
+// GET /contacts?q=&mailbox=&limit= answers Address[], most recent first: seen and trusted alike.
+//
+// Sender trust tiers (#400), per mailbox and address: `trusted` when the user marked the sender
+// always-allow (`manual`) or history earns it (`derived`: mail sent to the address, an answer in
+// a thread from them, or a starred thread from them), `seen` when they only ever wrote to us,
+// `unknown` when there is no contact row at all. GET /contacts/trust?mailbox=&address= answers a
+// SenderTrust; POST /contacts/trust sets or clears only the manual mark, so clearing it leaves a
+// sender with history trusted and one without back at `seen`.
+export type SenderTier = "trusted" | "seen" | "unknown";
+
+export interface SenderTrust {
+  readonly address: string;
+  readonly tier: SenderTier;
+  /** The user marked this sender always-allow themselves. */
+  readonly manual: boolean;
+  /** Sent mail, an answered thread or a starred thread from this sender makes it true. */
+  readonly derived: boolean;
+}
+
+export interface SenderTrustInput {
+  /** The mailbox uuid the mark belongs to. */
+  readonly mailbox: string;
+  readonly address: string;
+  readonly trusted: boolean;
+  /** The sender's display name, when the caller knows one (a thread's sender). */
+  readonly name?: string;
+}
 
 // Import: POST /import/imap (answers an ImportJob), GET /import/jobs (ImportJob[], newest 20 first),
 // GET /import/jobs/:uuid, DELETE /import/jobs/:uuid (cancels, answers the job)
@@ -418,6 +576,111 @@ export interface WaitingMessage {
 
 export interface UnroutedRetry {
   readonly delivered: boolean;
+}
+
+// Instance only: GET, POST /api/instance/inbox/sender-blocks, DELETE …/sender-blocks/:id (#399, #402, retroaction #398).
+// A block drops matching inbound copies in intake, before delivery: the message never reaches a
+// mailbox, so nothing is shown, pushed or filtered. A mute (#402) instead delivers the copy to the
+// archive folder with no push, whatever the SES spam verdict said (a virus FAIL still files spam).
+// `scope_id` is the project slug for a project rule, the mailbox uuid for a mailbox rule and empty
+// for an instance rule. A `domain` rule matches that exact domain only, never a subdomain. A block
+// and a mute for the same sender at the same scope coexist; the block wins. `hits` counts journal
+// entries still kept (90 days); the journal itself is metadata only.
+
+export type SenderBlockScope = "instance" | "project" | "mailbox";
+export type SenderBlockKind = "address" | "domain";
+/** `block` drops the copy in intake (#399); `mute` archives it without push (#402). Defaults to `block`. */
+export type SenderBlockAction = "block" | "mute";
+
+export interface SenderBlock {
+  readonly id: number;
+  readonly scope_kind: SenderBlockScope;
+  readonly scope_id: string;
+  readonly kind: SenderBlockKind;
+  /** Normalized: a lowercased address, or a lowercased domain for a domain rule. */
+  readonly value: string;
+  readonly action: SenderBlockAction;
+  /** UUID of the message the rule was created from, when known. */
+  readonly source_message: string;
+  readonly expires_at: string | null;
+  readonly created_at: string;
+  readonly hits: number;
+}
+
+/**
+ * Where a block's retroactive pass (#398) puts existing conversations from the sender: `spam`
+ * (the app's default when retroaction is chosen), `trash`, or `delete` (delete forever).
+ * Blocks only — a mute with a retroactive target is refused (400).
+ */
+export type SenderBlockRetroactive = "spam" | "trash" | "delete";
+
+/** What a retroactive pass did, in conversations. `skipped` counts matching conversations left
+ * in place (a draft protects one from `delete`; a conversation still being sent is left too). */
+export interface SenderBlockRetroactiveResult {
+  /** Conversations moved to spam or trash. Zero for `delete`, whose count is `deleted`. */
+  readonly moved: number;
+  /** Conversations deleted forever. Zero unless the target was `delete`. */
+  readonly deleted: number;
+  readonly skipped: number;
+}
+
+// Spam samples (#403): what a manual "Report spam" taught the inbox. One row per distinct
+// template — the sender address and its domain, the normalized subject (the threading
+// normalization, reply prefixes stripped) and the hash of the normalized body text (empty when
+// the message had no text). `hits` and `last_hit_at` count later deliveries the
+// `spam-memory` rule matched. GET /spam-samples answers SpamSample[] (newest first, at most
+// 500); DELETE /spam-samples/:id (204) removes one. In shared mode the table is the instance
+// database's and matching is instance-wide, but listing and forgetting are the owner mount's
+// alone (#403 review, like sender-blocks) — no project mount serves them there. In legacy
+// mode the table is the project's own database and its mounts list and forget its samples.
+
+export interface SpamSample {
+  readonly id: number;
+  /** The reported sender's normalized address, its domain in ASCII form. */
+  readonly address: string;
+  readonly domain: string;
+  /** The normalized subject: reply prefixes stripped, whitespace folded, lowercased. */
+  readonly subject: string;
+  /** SHA-256 hex of the normalized text (trimmed, whitespace folded, lowercased, capped); empty when the message had no text. */
+  readonly body_hash: string;
+  /** Later deliveries matched against this sample. */
+  readonly hits: number;
+  readonly last_hit_at: string | null;
+  readonly created_at: string;
+}
+
+/** One delivery matched a stored sample (#403): what matched, and the rule's reason for it. */
+export interface SpamSampleMatch {
+  readonly sample: SpamSample;
+  /** The sender address itself matched; otherwise only its domain did. */
+  readonly address: boolean;
+  /** The body hash matched; otherwise the subject did. */
+  readonly body: boolean;
+  readonly reason: string;
+}
+
+/** POST /api/instance/inbox/sender-blocks answers the rule plus what retroaction did, when asked. */
+export interface SenderBlockCreated extends SenderBlock {
+  readonly retroactive_result: SenderBlockRetroactiveResult | null;
+}
+
+export interface SenderBlockInput {
+  readonly kind: SenderBlockKind;
+  readonly value: string;
+  /** `block` (default) drops matching copies; `mute` archives them without push. */
+  readonly action?: SenderBlockAction;
+  /** Defaults to `instance`. */
+  readonly scope_kind?: SenderBlockScope;
+  /** Project slug or mailbox uuid; required unless the scope is `instance`. */
+  readonly scope_id?: string;
+  readonly source_message?: string;
+  readonly expires_at?: string | null;
+  /**
+   * Also apply this block to existing inbox/archive conversations from the sender (#398).
+   * Absent (or `none`, accepted by the API) leaves history untouched, as before #398.
+   * Re-posting an existing rule with a target runs the same pass again.
+   */
+  readonly retroactive?: SenderBlockRetroactive;
 }
 
 // Instance only: GET /api/instance/inbox/unrouted/:id (UnroutedPreview), so undelivered mail can be

@@ -156,7 +156,7 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ROOT_URL=https://news.example.com \
   -e IGLO_EMAIL_ADMIN_USER=admin \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
-  ghcr.io/iglo-tech/iglo.email:2.12.0
+  ghcr.io/iglo-tech/iglo.email:2.13.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
@@ -1848,6 +1848,344 @@ project's sending policy apply immediately. An entry left on the list can take
 effect again after unmapping, so remove unused entries before changing
 assignments. The setting does not grant access to mail, create a mailbox or
 enable sending through the legacy Inbox.
+
+#### Antispam rule modes
+
+Inbound mail is judged by a small rule engine plus the SES verdicts above. Each rule is switched
+per rule under **Settings > Inbox > Antispam rules** on the instance page, which also shows what
+each rule caught: the number of messages, how many of them are still in the inbox or archive, and
+the newest hits with a link to each conversation. Behind it is the instance setting
+`inbox.filter.rules`, a JSON object from rule id to `off`,
+`shadow` or `enforce`, which can also be set with the instance-session request
+`PUT /api/instance/settings/inbox.filter.rules` (for example `{"some-rule": "enforce"}`); a
+malformed rule id or unknown mode is refused (a well-formed id may be written before its rule
+lands). A rule the setting does not name runs in `shadow`: a hit is
+recorded on the message (its `filter_hits` in the API) and the mail arrives exactly as it would
+without the engine — same folder, same push. Only `enforce` moves mail. Changing a mode takes
+effect on the next delivered message, with no restart. Each rule that lands starts in shadow.
+
+The first registered rule is `unknown-unverified`. It asks for `spam` when all of these hold for
+one delivered message: SES did not verify the sender (no PASS among SPF, DKIM and DMARC — either
+some of them failed, or none was checked on live mail), the sender is not trusted in that mailbox
+(only **Always allow this sender**, or trust earned from your sent mail and starred conversations,
+counts; having written before does not), and the message is not a reply — by its `In-Reply-To` or
+`References` headers — in an existing conversation. A `Re:` subject on its own is not a reply for
+this rule. Imported mail and your own sent copies are never judged, and mail SES itself verdicts
+spam or virus still lands in Spam whatever the rule says.
+
+Watch it in shadow first: on a fresh instance the rule runs in `shadow`, so nothing moves, and
+every message it would have spammed carries a `filter_hits` entry naming the rule, its mode and
+the reason — read them on the message in the API and check the senders it catches before trusting
+the rule. When the catches look right, enforce it with
+`PUT /api/instance/settings/inbox.filter.rules` and the body `{"unknown-unverified": "enforce"}`;
+the next delivered message already follows the new mode, and `off` stops the rule judging (and
+recording) altogether. Trusted senders and replies in existing conversations keep passing in
+every mode, per mailbox.
+
+Two more rules judge authentication failures, each switched the same way and likewise in
+`shadow` when the setting does not name it — on a fresh instance both start in shadow, and on
+an instance whose setting already names other rules the new ones still start in shadow:
+
+- `dmarc-fail-unknown` asks for `spam` when DMARC failed, whatever the published policy says
+  (`none` and a missing policy included), the sender is not trusted in that mailbox, and the
+  message is no reply in an existing conversation. DMARC `quarantine`/`reject` mail keeps the
+  SES verdict path and records no hit here: the verdicts already refuse it.
+- `spf-dkim-both-fail` asks for `spam` when SPF and DKIM **both** failed, under the same trusted
+  and reply conditions. One failure alone never fires it.
+
+Mail SES itself verdicts spam or virus records no hit from either of these two (the
+`unknown-unverified` hit above still stays as metadata), imports and your own sent copies are
+never judged, and a merely seen sender — someone who has written before but earned no trust —
+is judged like an unknown one. Enforced, either rule files the message in Spam isolated, with
+no push, exactly like `unknown-unverified` enforced; a message several rules catch still
+arrives once, with one hit per rule.
+
+A fourth rule judges borrowed brand names, switched the same way and likewise in `shadow` when
+the setting does not name it:
+
+- `brand-impersonation` asks for `spam` when the sender's display name or the subject names a
+  watched brand as a whole word (so `pineapple` never matches Apple, and `apples` does not
+  either, while `cPanel/Webmail Admin` does match cPanel), the `From` domain is not one of that
+  brand's own domains or a subdomain of one, and DMARC did not pass — a DMARC pass exempts the
+  message outright, an SPF or DKIM pass alone does not. The trusted-sender and
+  reply-in-a-conversation exemptions are the same per-mailbox ones as above, mail SES verdicts
+  spam or virus records no hit from this rule, and imports and your own sent copies are never
+  judged.
+
+The brands it watches are your list, in the instance setting `inbox.filter.brands`: a JSON array
+of `{"name": "...", "domains": ["..."]}` entries, set with
+`PUT /api/instance/settings/inbox.filter.brands` or edited on the instance Settings page under
+**Inbox → Brand impersonation**. A fresh instance seeds Microsoft, Google, Zoho, cPanel,
+Interactive Brokers, Amazon, PayPal and Apple with the domains each legitimately sends from
+(`google.com`, `microsoft.com`, `zoho.com`, `cpanel.net`, `interactivebrokers.com`,
+`amazon.com` and its storefront domains, `paypal.com`, `apple.com`, among them). A listed domain
+covers its subdomains — `accounts.google.com` is Google's — so list a brand's registrable domains
+only, and never a mailbox provider anyone can sign up for (gmail.com, outlook.com, icloud.com and
+the like): everyone can send from those, so listing one would switch the watch off for every
+impostor holding an account there. An empty list (`[]`) watches no brand. Watch the rule in shadow
+before enforcing it, as with the auth rules below: the false hits to expect are legitimate third
+parties whose mail merely mentions a brand — a shop's payment receipt naming PayPal, say — from
+their own domain with no DMARC pass. For a recurring sender like that, **Always allow this
+sender** in the mailbox exempts them; otherwise keep the rule in shadow, or add the missing
+brand domain to the list when a brand legitimately sends from a domain that is not seeded.
+
+A fifth rule judges visual deception in the subject alone, switched the same way and likewise in
+`shadow` when the setting does not name it:
+
+- `homoglyph-subject` asks for `spam` when one word of the subject mixes Latin letters with Cyrillic
+  or Greek lookalikes (the production billing fake: `Nоticе: Віllіng Uрdаtе…`; combining marks
+  slipped between letters do not split the word), when the subject carries invisible characters
+  (zero-width spaces and joiners, bidi and other control characters, U+FEFF and friends — a U+200D
+  next to a letter counts, the joiner inside an emoji sequence like 👩‍💻 does not), or when
+  letters or digits are fullwidth or mathematical forms imitating ASCII. Pure-language subjects are
+  untouched: Ukrainian Cyrillic, Greek, Arabic and Hebrew pass, as do Polish diacritics and German
+  ß/umlauts, emoji subjects, and fullwidth punctuation in CJK mail. Only the subject is judged — a
+  mixed-script display name or body still passes. The trusted-sender (per mailbox) and
+  reply-in-a-conversation exemptions are the same as above, and they are the whole allowlist: there
+  is no extra setting for legitimate multilingual mail. Mail SES verdicts spam or virus records no
+  hit, and imports and your own sent copies are never judged. Watch it in shadow first like the
+  others: the false hits to expect are a first-time sender whose mail system inserts zero-width
+  characters, or fullwidth-styled marketing subjects; **Always allow this sender** in that mailbox
+  exempts a recurring one.
+
+A sixth rule judges dangerous attachments, switched the same way and likewise in `shadow` when
+the setting does not name it:
+
+- `dangerous-attachment` asks for `spam` when an attachment's final extension is one an
+  executable opens by — `.exe`, `.scr`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.hta`, `.iso`,
+  `.img`, in any letter case, and after trailing dots or spaces are trimmed, so
+  `statement.PDF.EXE` fires but `statement.exe.pdf` does not — or when the attachment is HTML
+  or SVG (by content type `text/html` or `image/svg+xml`, or by a `.html`, `.htm` or `.svg`
+  name) and carries an `http` or `https` link in an `href` or `src` attribute. Only the first
+  1 MiB of an HTML or SVG attachment is scanned for such a link. Archives are never opened: a
+  zip with an executable inside it passes, deliberately. The trusted-sender (per mailbox) and
+  reply-in-a-conversation exemptions are the same as above, mail SES verdicts spam or virus
+  records no hit (a virus keeps its own path), and imports and your own sent copies are never
+  judged.
+
+  Enforced, this rule also refuses the downloads: the message's attachments and its original
+  source answer `403`, as they do for a virus, under a separate flag the API shows as
+  `has_dangerous_attachment` on the message (beside `has_virus`). Moving the message out of
+  Spam does not lift the block. In shadow the flag is never set and downloads stay normal.
+  Watch it in shadow first like the others: the false hits to expect are a first-time sender
+  legitimately sending a script, an installer or a disk image, and ordinary HTML mail with
+  links from a sender you have not marked trusted yet; **Always allow this sender** in that
+  mailbox exempts a recurring one. A repair of the message from S3 never re-judges it — the
+  block is recalculated only from the attachments the repair replaces, as the design describes.
+
+Two more rules limit how much mail one sender sends a mailbox, each switched the same way and
+likewise in `shadow` when the setting does not name it:
+
+- `volume-address` asks for `spam` when one sender address has already sent more counted
+  messages to this mailbox than its limit within the current 24-hour window — the first messages
+  up to the limit pass, the next one and each after it fire.
+- `volume-domain` is the same count summed over every address at the sender's domain, for the
+  sender who rotates addresses inside one domain. The two windows are independent: one judged
+  message counts once in each, and either rule can fire without the other.
+
+The limits are the instance settings `inbox.filter.volume_address_24h` (default 5) and
+`inbox.filter.volume_domain_24h` (default 20), whole numbers of counted messages per 24 hours,
+set with `PUT /api/instance/settings/inbox.filter.volume_address_24h` (and likewise
+`volume_domain_24h`) or in a full instance-settings save; zero disables that rule whatever its
+mode, and negative or fractional values are refused. A window is fixed, not rolling: its 24
+hours start at the first counted message, and the count restarts at the next judged message
+after they run out. Windows are per mailbox — a sender's volume in one mailbox never fires in
+another — and a domain's window is one window however the domain is spelled (Unicode name or
+its punycode form). Expired windows are pruned opportunistically as judged mail arrives
+(oldest first, a bounded batch per delivery), so the counter table stays bounded. Only judged
+mail counts: imports are never counted, and neither are messages from a
+sender trusted in that mailbox, replies in existing conversations, or mail the SES verdicts
+already file in Spam, so a trusted transactional sender's traffic never spends the domain
+window. While a rule is `off` (or limited to zero), judged mail drops that sender's open window
+instead of counting, so switching it back on starts fresh. There is no exemption for bulk mail
+or `List-Unsubscribe`: a mailing-list sender is counted like any other, and marking it trusted
+in the mailbox (**Always allow this sender**) is the way to exempt it.
+
+Watch both rules in shadow first like the others. The false hits to expect are legitimate
+high-volume senders — alerts, notifications, receipts from an address you have not marked
+trusted yet; the first ones over the limit are exactly what shadow is for. Enforce per rule
+with `inbox.filter.rules` as usual (`{"volume-address": "enforce"}`), and tune the two limit
+settings to the senders you actually have rather than enforcing the defaults blind: a domain
+limit of 20 is wrong for a mailbox whose legitimate senders share one big provider domain, and
+the trusted mark in that mailbox is the fix for a recurring sender, not a raised limit for
+everyone.
+
+A ninth rule remembers what you reported as spam, switched the same way and likewise in
+`shadow` when the setting does not name it:
+
+- `spam-memory` asks for spam when a delivery replays a template a manual **Report spam**
+  taught it: the same sender address with the same subject or the same body, or another
+  address at the same domain with the same body — or the same subject, when the subject is at
+  least 12 characters long after normalization, so a waved "Hello" from a neighbour at the
+  domain never fires on the subject alone. What it remembers is a fingerprint, not the mail:
+  the sender address and domain, the subject with reply prefixes stripped, and a hash of the
+  body text (trimmed, whitespace folded, lowercased, capped — quoted history inside the text
+  body is part of the hash; an HTML-only message with no text part matches on subject alone).
+  Only a hand-made report teaches
+  it — mail SES or another rule files in Spam, and a patch onto mail already in Spam, leave no
+  sample — and the sender-wide report/block moves teach from the messages they move, through
+  the same patch. The usual guards apply: a sender trusted in that mailbox, a reply in an
+  existing conversation by its references, and imports and your own sent copies are exempt or
+  never judged, and mail the SES verdicts already file in Spam records no hit from it.
+
+  Watch it in shadow first: a shadow hit still moves nothing but is counted on the sample, so
+  the list is your evidence. **Settings > Inbox > Reported spam samples** lists the shared
+  memory with each sample's match count and last match; **Forget** removes a sample, after
+  which later mail stops matching it (copies already filed stay in Spam — forgetting never
+  un-files anything). **Not spam** on a reported conversation forgets its samples by itself. A
+  sample that keeps matching mail you want read is a false template: forget it, or mark the
+  sender trusted in the mailbox. In the legacy (per-project) Inbox there is no settings list:
+  the same list and forgetting are the inbox API's `GET`/`DELETE …/spam-samples`, on the
+  project's own mounts. In the shared Inbox the samples are one instance-wide memory and
+  matching against it is instance-wide — a report in any project teaches every mailbox — but
+  listing and forgetting there are the instance owner's alone, from this settings page, like
+  blocked senders: project mounts serve neither route there.
+
+A tenth rule recognises bulk mail instead of judging content, switched the same way and
+likewise in `shadow` when the setting does not name it:
+
+- `bulk-archive` asks for `archive-no-push` — the Archive folder with no push, searchable
+  mail that is **not** Spam and is not purged with it — when the message carries a
+  `List-Unsubscribe` header in any form (https, mailto, several targets), or a `Precedence`
+  of `bulk`, `junk` or `list` in any letter case. The sender must not be trusted in that
+  mailbox, the message must be no reply in an existing conversation by its references, and
+  mail the SES verdicts already file in Spam records no hit from this rule. Imports, repairs
+  and your own sent copies are never judged. `X-Mailer` alone never fires it: a familiar bulk
+  mailer (Mailchimp and the like) named only in `X-Mailer` passes like ordinary 1:1 mail; the
+  header is captured inside the parser for identity only and is not shown anywhere.
+
+In shadow nothing moves and no push is held; the trace is the message's `filter_hits`, as
+with the other rules. The false hits to expect are newsletters you do want in the inbox and
+transactional senders — receipts, alerts, notifications — from addresses that add
+`List-Unsubscribe` and are not marked trusted in that mailbox yet. **Always allow this
+sender** in the mailbox is the fix for a recurring one: trusted bulk mail passes normally,
+inbox and push, in every mode. The limitation to know before enforcing: until a sender is
+marked trusted there, an unknown transactional sender whose mail carries `List-Unsubscribe`
+files in the Archive in enforce, push held — so run the rule in shadow first and mark the
+senders you actually want in the inbox, exactly as with the volume rules above. The volume
+rules still count bulk mail ahead of this one: `bulk-archive` sits last in firing order, so
+an enforced spam rule catching the same message still decides first.
+
+**Retroactive sweep of existing mail.** The rules above judge new deliveries only. To judge
+what is already sitting in mailboxes — an imported backlog above all — use the retroactive
+sweep (**Settings > Inbox > Retroactive spam sweep** on the instance page, or the inbox API:
+`POST …/retro-sweep/preview` then `POST …/retro-sweep/apply` on the mount whose mail you
+mean; the panel drives the shared instance Inbox, and a legacy project's own inbox is swept
+through its project API):
+
+1. **Choose the rules, then Preview.** Preview judges stored inbox/archive mail and moves
+   nothing — no folders change, no spam-sample hit counts. The hits table names the sender,
+   subject, date and firing rules per conversation. Tick only the rules whose stored-mail
+   meaning you accept: `homoglyph-subject` sees the subject as stored (the invisible
+   characters were stripped when the mail arrived, so that part of the rule is mostly
+   history), and `dangerous-attachment` matches extensions only — an HTML or SVG attachment
+   with an external link does **not** sweep in this version, because the link scan reads the
+   file and the sweep does not. The two volume rules and `bulk-archive` cannot judge history
+   at all (today's rate is not the past's, and the bulk headers were never stored); the panel
+   lists them unavailable, and the API answers them as skipped rules with the reason. A rule
+   still in `shadow` — or even `off` — for live mail sweeps history when you tick it here:
+   the sweep's choice is yours, per run, and needs no settings change.
+2. **Read the hits like shadow hits.** They are the same judgement the rule would have made
+   at delivery, with today's trust tiers and references: a sender marked **Always allow this
+   sender** in that mailbox never appears — check the senders and subjects before applying,
+   exactly as with a week of shadow mode. Conversations with a draft are not previewed at
+   all.
+3. **Apply to the selected hits (or all).** Apply re-checks every conversation at that
+   moment: one whose sender was trusted since the preview, or that gained a draft, is
+   skipped rather than moved on the preview's word, and the answer's counts
+   (`moved` / `skipped` / `skipped_mixed`) say how many landed either way. In the shared
+   Inbox only the matching messages move — a legitimate reply in the same conversation stays
+   in the inbox; in a legacy project inbox the whole conversation would move, so a mixed one
+   is left in place whole (`skipped_mixed`) instead. Moved mail teaches the reported-spam
+   memory like a manual **Report spam**, and every moved conversation comes back alone with
+   **Not spam** if a hit turns out wrong — that is the undo, per conversation, any time
+   before the 30-day spam purge.
+
+**Shadow runbook — read this before enforcing either rule.** Enforcing on day one is how
+legitimate mail ends up in Spam: forwarding and mailing lists break SPF and DKIM on good mail,
+and plenty of legitimate senders still publish DMARC `none` or none at all. So:
+
+1. **Observe at least a week of live mail in shadow first** — a full weekly cycle, newsletters
+   and weekday senders included — before enforcing either auth rule. In shadow nothing moves
+   and no push is held; the trace is the hit under **Settings > Inbox > Antispam rules** and a
+   note on the message itself, naming the rule and its reason (`filter_hits` in the API).
+2. **Review every hit before trusting the rule.** Open the caught messages and check who
+   actually sent them. The false hits to expect are legitimate first-time senders and
+   forwarded or list mail whose SPF/DKIM broke in transit. For a recurring legitimate sender,
+   **Always allow this sender** in that mailbox (the **Sender** menu in the conversation) makes
+   them trusted there, and later mail from them passes in every mode; replies in existing
+   conversations already pass. A rule that keeps catching mail you want to read stays in
+   shadow (or goes `off`) — that is a finding about the senders, not a reason to tune the rule
+   blind.
+3. **Enforce per rule, one at a time**, in the **Antispam rules** list. Reviewing one rule's hits says nothing about the
+   other's. Enforce the first when its week of hits reads clean, watch the next stretch of
+   live mail (Spam folder and any "where did this go?" reports), then do the same for the
+   second. From a script, message bodies like `{"dmarc-fail-unknown": "enforce"}` or
+   `{"spf-dkim-both-fail": "enforce"}` sent to
+   `PUT /api/instance/settings/inbox.filter.rules` switch that rule on from the next delivered
+   message, with no restart. The body replaces the whole map, so include every other rule you
+   want kept non-default — for both auth rules together, name both — or they fall back to
+   shadow. `off` for a rule stops it judging and recording altogether, and returning it to
+   shadow is the same request with its mode changed back.
+
+#### Blocked senders
+
+A blocked sender never reaches a mailbox. In the mail app, **Block sender…** in the
+conversation's **Sender** menu blocks the newest sender by address or by domain, everywhere
+on the instance by default, or for that project or mailbox only; a domain block matches that
+exact domain only, never a subdomain. **Settings > Inbox > Blocked senders** lists the blocks
+with how many messages each has dropped; **Unblock** removes one. Unblocking lets later mail
+through again — dropped mail is not redelivered, and mail already in a mailbox stays there
+unless the block was created with retroaction (next paragraph).
+Matching tries the signed notice's envelope sender first, then the `From` header; mail found by
+the S3 sweep has no envelope and matches on `From` alone. A block with an expiry stops matching
+when it passes. There is no SES-side sender condition to set: this is decided here, in intake.
+No Lambda bounce before S3 is set up either — the blocked sender is accepted by SES and silently dropped here, with no DSN back ([D220](design/09-decisions.md#d220-no-ses-lambda-bounce-before-s3-413-2026-12-31)).
+
+**Block sender…** also chooses what happens to the sender's existing conversations in the
+inbox or archive, in the chosen scope: move them to Spam (preselected), move to Trash,
+delete them forever, or leave them in place. The result shows how many conversations moved,
+were deleted, or were skipped. A conversation moves with your replies in it, and one moved to
+Spam can come back alone with **Not spam**. Where somebody else wrote in the same conversation,
+their mail stays: a shared Inbox moves or deletes only the blocked sender's messages, and a
+legacy project Inbox leaves such a conversation in place and counts it as skipped. Existing mail is matched on its stored `From` header (the envelope sender is not kept
+with stored mail), so a sender caught only by envelope at intake may have no existing
+conversation moved. Deleting forever leaves a conversation with a draft in it in place and
+reports it as skipped; delete the draft and post the same block again with the retroactive
+choice (in the dialog, or `POST /api/instance/inbox/sender-blocks` with
+`"retroactive": "spam" | "trash" | "delete"`) to finish the rest. A mute has no retroactive
+choice: it only archives future mail.
+
+**Report all mail from this sender…** and **Report all mail from** *domain***…** in the same menu
+do the move without the rule: the dialog counts the conversations first (in the inbox or
+archive, in this view's mailbox when the list is filtered to one), and confirming moves them
+all to Spam, your replies included — other people's mail in a shared conversation stays, as with
+a block — and one conversation can still come back alone with **Not spam**. The domain variant matches that exact domain only,
+never a subdomain. Nothing is blocked or muted: later mail from the sender still arrives, and
+conversations already in Spam or Trash are left alone. In a shared Inbox the action stays in
+the view it was started from — a project's view moves only that project's copies, the
+owner-wide view every copy it can see.
+
+**Always allow this sender** (in the same menu)
+marks the conversation's sender as trusted in this mailbox only, and the menu shows whether
+the mark is on. Trust is also earned on its own: someone you have sent mail to (your answers in
+their threads included), or whose conversation you starred, is trusted in that mailbox from
+then on — un-starring does not revoke it. Turning the always-allow mark off removes only the
+mark you set by hand; a sender you have sent mail to stays trusted. Trust files no mail by
+itself: the antispam rules that judge only unknown senders let a trusted one pass. It does not affect suggestions in the compose address box,
+which keeps offering everyone seen or trusted, as before.
+
+A **muted** sender is the softer sibling, on the same list with a **Mute** badge: its mail is
+delivered as usual but filed in the archive with no push — searchable, kept in S3 for the usual
+retention, and threaded among the muted replies themselves — even when SES calls it spam. A
+muted reply to a conversation that is still in the inbox does not join that conversation: the
+original stays in the inbox untouched and the reply starts the archive thread. The one verdict a mute does
+not beat is a virus `FAIL`: that still files spam with downloads refused. **Mute sender…** is
+in the same menu (same address/domain and scope choices), and
+**Unmute** on the settings list removes a mute; later mail then reaches the inbox with its push
+again, while mail already archived stays there. When a block and a mute both match the same copy
+the block wins and the copy is dropped. The settings list counts each rule's hits by its action
+(dropped for blocks, muted for mutes), and the hits journal keeps the action that fired.
 
 ### 5. AWS: subscription and receipt rule
 
@@ -3698,7 +4036,7 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
 - TLS with a certificate from a certificate authority: the nginx example ran with a self-signed
   test certificate only, since issuing one needs a public domain.
 - A restore from real off-site storage.
-- Native Linux arm64. The release gate runs the arm64 executable and a locally built
+- Native Linux arm64. The release runs the arm64 executable in a locally built
   `linux/arm64` image under QEMU on an x86-64 host. The published image itself was run only on amd64.
 - The [inbox setup](#inbox-receiving-mail-and-11-email) against a live AWS account, mail host or phone. On
   2026-12-23 its steps ran on the compiled executable with stand-ins for S3, SNS, SMTP and IMAP, and the app in

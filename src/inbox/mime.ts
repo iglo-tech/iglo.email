@@ -4,13 +4,37 @@ import type { Address as MimeAddress } from "postal-mime";
 import { recipientTokens, visibleTokens } from "@/inbox/recipient-scan";
 import type { Address } from "@/inbox/types";
 import type { Reports } from "@/deliverability/dmarc";
-import { asciiAddress } from "@/validation/settings";
+import { asciiAddress, asciiDomain } from "@/validation/settings";
 
 export const MAX_RAW = 40 * 1024 * 1024;
 const MAX_BODY = 1024 * 1024;
 
 export function plain(value: string) {
   return value.replaceAll(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim();
+}
+const strippedCharacters = /[\p{Cc}\p{Bidi_Control}]/u;
+
+/**
+ * The parsed subject bounded in `plain()`'s own units (#411): trimmed first, as `plain()` trims,
+ * and cut after the 2000th character `plain()` would keep, counting UTF-16 code units as
+ * `slice(0, 2000)` does. Stripped characters inside the window ride along for the filter rules,
+ * but padding made of them — bidi controls, controls, edge whitespace — cannot push the words
+ * that reach the shown subject out of the window the rules judge.
+ */
+function boundedRawSubject(decoded: string): string {
+  const trimmed = decoded.trim();
+  let kept = 0;
+  let end = 0;
+  for (const character of trimmed) {
+    end += character.length;
+    if (!strippedCharacters.test(character)) {
+      kept += character.length;
+    }
+    if (kept >= 2000) {
+      break;
+    }
+  }
+  return trimmed.slice(0, end);
 }
 export function normalize(value: string) {
   return plain(value).toLowerCase();
@@ -39,6 +63,26 @@ export function routingAddress(value: string) {
     return asciiAddress((atom ? bare.toLowerCase() : local) + "@" + normalize(quoted[2]));
   }
   return asciiAddress(normalize(value));
+}
+/** Without the dots and spaces at its end, in linear time: a pattern backtracks on hostile runs. */
+export function withoutTrailingDots(value: string) {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "." || value[end - 1] === " ")) {
+    end--;
+  }
+  return value.slice(0, end);
+}
+
+/**
+ * Who a sender is to the sender rules, the volume windows and the spam samples: one value however
+ * the address is spelled. Quotes the local part doesn't need are dropped, the domain is in ASCII
+ * form without trailing dots, and it follows the last `@` even in a malformed address.
+ */
+export function senderIdentity(value: string) {
+  const address = routingAddress(value).toLowerCase();
+  const at = address.lastIndexOf("@");
+  const domain = at < 0 ? "" : asciiDomain(withoutTrailingDots(address.slice(at + 1)));
+  return { address: domain ? `${address.slice(0, at + 1)}${domain}` : address, domain };
 }
 export function cleanAddress({ name, address }: Address): Address {
   return { name: plain(name).slice(0, 512), address: normalize(address).slice(0, 512) };
@@ -111,6 +155,25 @@ export interface ParsedMail {
   bcc: Array<Address>;
   replyTo: Array<Address>;
   subject: string;
+  /**
+   * The subject before `plain()` strips control and bidi characters, bounded in `plain()`'s units
+   * (#411, `boundedRawSubject`): the filter rules judge this one, because the stripped controls
+   * are among the invisible characters they look for. Never stored or shown — the store keeps
+   * `plain(subject)`.
+   */
+  rawSubject?: string;
+  /**
+   * The top-level bulk headers (#409), captured for the filter alone and never stored or shown:
+   * the first non-empty `List-Unsubscribe` value cut like a message id (998), the first
+   * `Precedence` value lowercased and cut like a content type (256), and the first `X-Mailer`
+   * value cut like a display name (512), each `plain()`-stripped. PostalMime has already
+   * bounded the headers it hands over (256 KiB), so a huge header is only cut here — it widens
+   * neither the child's memory nor its output. `X-Mailer` is identity only: it never fires a
+   * rule by itself.
+   */
+  listUnsubscribe?: string;
+  precedence?: string;
+  xMailer?: string;
   date: string;
   id: string;
   inReplyTo: string;
@@ -155,16 +218,34 @@ function ids(header = "") {
   }
   return values;
 }
+/** The first non-empty top-level `key` header PostalMime handed over, `plain()`-stripped and cut. */
+function capturedHeader(
+  headers: ReadonlyArray<{ readonly key: string; readonly value: string }>,
+  key: string,
+  limit: number,
+): string {
+  for (const header of headers) {
+    if (header.key !== key) {
+      continue;
+    }
+    const value = plain(header.value).slice(0, limit);
+    if (value) {
+      return value;
+    }
+  }
+  return "";
+}
+
 const MAX_EMBEDDED = 10 * 1024 * 1024;
 
 /** The pictures the message shows in its own text; every other part is listed as an attachment. */
-export function embeddedParts(mail: ParsedMail, virus: string | undefined) {
+export function embeddedParts(mail: ParsedMail, blocked: boolean) {
   const used = new Set([...mail.html.matchAll(/cid:([^"'<>\s)]+)/gi)].map((match) => match[1]));
   let budget = MAX_EMBEDDED;
   const embedded = new Set<ParsedMail["attachments"][number]>();
   for (const part of mail.attachments) {
     if (
-      virus !== "FAIL" &&
+      !blocked &&
       part.content_id &&
       /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(part.content_type) &&
       part.bytes.length <= budget &&
@@ -183,7 +264,9 @@ export async function failedMail(raw: Uint8Array): Promise<ParsedMail> {
     .replaceAll(/\r?\n[ \t]+/g, " ")
     .split(/\r?\n/)
     .filter((line) =>
-      /^(from|subject|date|message-id|to|cc|reply-to|in-reply-to|references):/i.test(line),
+      /^(from|subject|date|message-id|to|cc|reply-to|in-reply-to|references|list-unsubscribe|precedence|x-mailer):/i.test(
+        line,
+      ),
     )
     .map((line) => line.slice(0, 4096));
   const mail = await parse(new TextEncoder().encode(fields.join("\r\n") + "\r\n\r\n"), true);
@@ -357,6 +440,10 @@ async function parse(
       bcc: addresses(mail.bcc),
       replyTo: addresses(mail.replyTo),
       subject: plain(mail.subject ?? "").slice(0, 2000),
+      rawSubject: boundedRawSubject(mail.subject ?? ""),
+      listUnsubscribe: capturedHeader(mail.headers, "list-unsubscribe", 998),
+      precedence: capturedHeader(mail.headers, "precedence", 256).toLowerCase(),
+      xMailer: capturedHeader(mail.headers, "x-mailer", 512),
       date: mail.date ?? "",
       id,
       inReplyTo: messageId(ids(mail.inReplyTo)[0]),
@@ -405,6 +492,9 @@ async function parse(
       bcc: [],
       replyTo: [],
       subject: "",
+      listUnsubscribe: "",
+      precedence: "",
+      xMailer: "",
       date: "",
       id: "",
       inReplyTo: "",

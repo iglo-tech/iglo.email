@@ -2,7 +2,7 @@ import { asciiAddress, asciiDomain } from "@/validation/settings";
 import type { RawChecks, StoredFile } from "@/inbox/files";
 import { refuseWhileHeld } from "@/settings/hold";
 import { hasReceipt } from "@/deliverability/reports";
-import { verdicts, refused, references, addresses } from "@/inbox/columns";
+import { verdicts, refused, references, addresses, downloadsBlocked } from "@/inbox/columns";
 import { must } from "@/invariant";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { Clock } from "@/clock";
@@ -12,6 +12,7 @@ import {
   embeddedParts,
   plain,
   normalize,
+  senderIdentity,
   untag,
   messageId,
   snippet,
@@ -20,10 +21,24 @@ import {
 } from "@/inbox/mime";
 import type { ParsedMail, Part } from "@/inbox/mime";
 import { Threading, MONTH, discarded, normalizedSubject, ref } from "@/inbox/threading";
-import { contacts, listThreads, pageSize } from "@/inbox/search";
+import { contacts, listThreads, pageSize, senderTier, senderTrust } from "@/inbox/search";
 import { draftEvidence, recordEvidence, replayEvidence } from "@/inbox/evidence";
 import { spam } from "@/inbox/deliver";
-import type { DeliveryMeta, Delivery } from "@/inbox/deliver";
+import { senderCheck } from "@/inbox/filter";
+import type { FilterRule } from "@/inbox/filter";
+import { dangerousAttachmentReason } from "@/inbox/dangerous-attachments";
+import {
+  deleteSpamSample,
+  listSpamSamples,
+  countSpamSample,
+  forgetSpamSamples,
+  peekSpamSample,
+  recordSpamSamples,
+  spamFingerprint,
+} from "@/inbox/spam-memory";
+import type { SampledMessage } from "@/inbox/spam-memory";
+import type { SpamSampleMatch } from "@/inbox/types";
+import type { DeliveryMeta, Delivery, Verdicts } from "@/inbox/deliver";
 import type {
   Address,
   Mailbox,
@@ -39,8 +54,21 @@ import type {
   DraftSend,
   DraftFields,
   Attachment,
+  FilterHit,
   RefusedRecipient,
+  RetroSweepPreview,
+  RetroSweepResult,
+  SenderBlockKind,
+  SenderBlockRetroactive,
+  SenderBlockRetroactiveResult,
+  SenderTier,
+  SenderTrust,
+  SenderTrustInput,
 } from "@/inbox/types";
+import type { FilterBrand } from "@/inbox/brands";
+import { judgeRetroCandidates, retroHits, retroSelection } from "@/inbox/retro-sweep";
+import type { RetroCandidate } from "@/inbox/retro-sweep";
+import { senderMatch } from "@/intake/blocks";
 import { HttpError } from "@/server/response";
 
 interface Box {
@@ -131,6 +159,10 @@ function batch(ids: ReadonlyArray<string>) {
   }
   return new Set(ids);
 }
+/** A patch or delete refused because the conversation changed under it: count it skipped, not failed. */
+function threadRefused(error: unknown) {
+  return error instanceof HttpError && (error.status === 404 || error.status === 409);
+}
 function resolveMailbox(
   value: string,
   exact: (address: string) => string | undefined,
@@ -174,6 +206,19 @@ function from(row: MessageRow) {
 export function remote(html: string) {
   return /(?:src\s*=\s*["']?|url\(\s*["']?)(?:https?:)?\/\//i.test(html);
 }
+function verdictText(value: unknown) {
+  return typeof value === "string" ? value : undefined;
+}
+function rejectedByVerdicts(auth: ReturnType<typeof verdicts>) {
+  const stored: Verdicts = {};
+  for (const key of ["spam", "virus", "dmarc", "policy"] as const) {
+    const value = verdictText(auth[key]);
+    if (value !== undefined) {
+      stored[key] = value;
+    }
+  }
+  return spam(stored);
+}
 const fields = `id,uuid,mailbox_id,thread_id,direction,status,status_detail,refused_json,from_name,from_address,to_json,cc_json,bcc_json,reply_to_json,is_read,
 subject,snippet,message_at,delivered_to,auth_json,has_remote_images,rfc_message_id,sent_message_id,ses_id,in_reply_to,references_json,raw_file,
 revision,updated_at,source_kind,source_message_id,resend_draft_id`;
@@ -184,6 +229,8 @@ export class InboxStore {
   readonly files: InboxFiles;
   private readonly threading: Threading;
   private stopped = false;
+  /** Whether this database already carries the trust flags (#400), asked once per store. */
+  private trustFlags?: boolean;
   /**
    * Messages this process is handing to the mail server, whose record must stay. A `sending` row
    * is no proof of that: a crash or a failed write leaves one behind, and it can be deleted.
@@ -198,6 +245,13 @@ export class InboxStore {
     this.files = new InboxFiles(dir);
     this.threading = new Threading(db);
     db.function("inbox_ascii_address", { deterministic: true, directOnly: true }, asciiAddress);
+    for (const part of ["address", "domain"] as const) {
+      db.function(
+        `inbox_sender_${part}`,
+        { deterministic: true, directOnly: true },
+        (value: string) => senderIdentity(value)[part],
+      );
+    }
   }
   private one<T>(sql: string, ...args: Array<SQLQueryBindings>) {
     return this.db.query<T, Array<SQLQueryBindings>>(sql).get(...args);
@@ -467,6 +521,125 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
       }
     }
   }
+  /**
+   * Whether the contacts table has the trust flags yet. A store runs on a migrated database;
+   * only fixtures built at an older schema ask, and there trust degrades to plain tracking
+   * (seen, as that schema knows it) instead of failing on columns that do not exist yet.
+   */
+  private hasTrustFlags() {
+    this.trustFlags ??=
+      this.db
+        .query("SELECT 1 FROM pragma_table_info('inbox_contacts') WHERE name='trusted_derived'")
+        .get() !== null;
+    return this.trustFlags;
+  }
+  /**
+   * Marks people trusted from history (#400): the derived flag only, never clearing a manual
+   * one. Unlike `track`, an older event still earns trust; only the name and time keep the
+   * newest values.
+   */
+  trust(box: bigint, at: string, people: ReadonlyArray<Address>) {
+    if (!this.hasTrustFlags()) {
+      this.track(box, at, people);
+      return;
+    }
+    for (const p of people) {
+      const address = normalize(p.address);
+      if (address) {
+        this.db
+          .query(`INSERT INTO inbox_contacts(mailbox_id,address,name,last_at,trusted_manual,trusted_derived)
+VALUES(?,?,?,?,0,1)
+ON CONFLICT(mailbox_id,address) DO UPDATE SET trusted_derived=1,
+name=CASE WHEN excluded.last_at>=last_at THEN coalesce(nullif(excluded.name,''),name) ELSE name END,
+last_at=max(last_at,excluded.last_at)`)
+          .run(box, address, p.name, at);
+      }
+    }
+  }
+  /**
+   * Sets or clears only the manual always-allow mark (#400). Clearing it leaves a sender with
+   * history trusted; setting it never touches the derived flag. No transaction of its own: the
+   * transactional callers wrap it.
+   */
+  manualTrustAt(box: bigint, at: string, person: Address, trusted: boolean) {
+    const address = normalize(person.address);
+    if (!address) {
+      return;
+    }
+    if (!this.hasTrustFlags()) {
+      if (trusted) {
+        this.track(box, at, [person]);
+      }
+      return;
+    }
+    if (trusted) {
+      this.db
+        .query(`INSERT INTO inbox_contacts(mailbox_id,address,name,last_at,trusted_manual,trusted_derived)
+VALUES(?,?,?,?,1,0)
+ON CONFLICT(mailbox_id,address) DO UPDATE SET trusted_manual=1,
+name=CASE WHEN excluded.last_at>=last_at THEN coalesce(nullif(excluded.name,''),name) ELSE name END,
+last_at=max(last_at,excluded.last_at)`)
+        .run(box, address, person.name, at);
+    } else {
+      this.db.run("UPDATE inbox_contacts SET trusted_manual=0 WHERE mailbox_id=? AND address=?", [
+        box,
+        address,
+      ]);
+    }
+  }
+  /** The tier of one sender in one mailbox (#400): the lookup the antispam rules read. */
+  senderTier(mailbox: string, address: string): SenderTier {
+    return this.hasTrustFlags() ? senderTier(this.db, mailbox, address) : "unknown";
+  }
+  /**
+   * The reported-spam sample this parsed copy replays (#403). The lookup is against this store's
+   * own database — the instance-wide samples in shared mode, this project's in
+   * legacy mode.
+   */
+  spamSampleMatch(mail: ParsedMail): SpamSampleMatch | null {
+    const fingerprint = spamFingerprint(mail.from.address, mail.subject, mail.text);
+    return fingerprint ? peekSpamSample(this.db, fingerprint) : null;
+  }
+  /** Counts a stored copy on the sample it replayed; the caller holds the transaction. */
+  countSpamSample(id: number, at: string) {
+    countSpamSample(this.db, id, at);
+  }
+  /** The stored spam samples (#403), newest first: this database's own memory. */
+  spamSamples() {
+    return listSpamSamples(this.db);
+  }
+  /** Forgets one spam sample (#403): later deliveries stop matching it; copies already filed stay filed. */
+  deleteSpamSample(id: number) {
+    return writeTransaction(this.db, () => {
+      if (!deleteSpamSample(this.db, id)) {
+        throw new HttpError(404);
+      }
+    });
+  }
+  /**
+   * Whether these references name an existing non-spam thread in the mailbox (#408): references
+   * only, never the subject fallback. The antispam rules read it at delivery time.
+   */
+  replyInThread(mailbox: string, ids: ReadonlyArray<string>): boolean {
+    const box = this.one<{ id: bigint }>("SELECT id FROM inbox_mailboxes WHERE uuid=?", mailbox);
+    return !!box && this.threading.replyInThread(box.id, ids);
+  }
+  senderTrust(mailbox: string, address: string): SenderTrust {
+    return senderTrust(this.db, mailbox, address);
+  }
+  /** Sets or clears the manual always-allow mark, answering the resulting trust. */
+  setSenderTrust(input: SenderTrustInput): SenderTrust {
+    return writeTransaction(this.db, () => {
+      const box = this.box(input.mailbox);
+      this.manualTrustAt(
+        box.id,
+        this.now(),
+        { name: input.name ?? "", address: input.address },
+        input.trusted,
+      );
+      return senderTrust(this.db, input.mailbox, input.address);
+    });
+  }
   contacts(q = "", mailbox?: string, limit?: number) {
     return contacts(this.db, q, mailbox, limit);
   }
@@ -492,9 +665,24 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
   private parts(id: bigint) {
     return this.all<FileRow>("SELECT * FROM inbox_attachments WHERE message_id=? ORDER BY id", id);
   }
+  private hits(id: bigint): Array<FilterHit> {
+    // The offline cutover opens project databases from before the rules (#401).
+    if (!this.one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='inbox_filter_hits'")) {
+      return [];
+    }
+    return this.all<{
+      rule: string;
+      mode: FilterHit["mode"];
+      action: FilterHit["action"];
+      reason: string;
+      created_at: string;
+    }>(
+      "SELECT rule,mode,action,reason,created_at FROM inbox_filter_hits WHERE message_id=? ORDER BY id",
+      id,
+    ).map(({ created_at, ...hit }) => ({ ...hit, at: created_at }));
+  }
   private describe(row: MessageRow): Message {
     const auth = verdicts(row.auth_json);
-    const checks = [auth.spf, auth.dkim, auth.dmarc];
     return {
       uuid: row.uuid,
       thread_uuid: this.threading.get(row.thread_id).uuid,
@@ -517,12 +705,10 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
       snippet: row.snippet,
       message_at: row.message_at,
       has_remote_images: !!row.has_remote_images,
-      sender_check: checks.includes("PASS")
-        ? "verified"
-        : checks.some(Boolean)
-          ? "unverified"
-          : "unchecked",
+      sender_check: senderCheck(auth),
       has_virus: auth.virus === "FAIL",
+      has_dangerous_attachment: auth.dangerous_attachment === true,
+      filter_hits: this.hits(row.id),
       attachments: this.parts(row.id)
         .filter((a) => a.disposition !== "embedded")
         .map(attachment),
@@ -580,7 +766,7 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
   }
   raw(uuid: string) {
     const row = required(this.row(uuid));
-    if (verdicts(row.auth_json).virus === "FAIL") {
+    if (downloadsBlocked(verdicts(row.auth_json))) {
       throw new HttpError(403);
     }
     return this.files.read(required(row.raw_file), true);
@@ -592,7 +778,7 @@ ON CONFLICT(mailbox_id,address) DO UPDATE SET name=coalesce(nullif(excluded.name
         uuid,
       ),
     );
-    if (verdicts(row.auth_json).virus === "FAIL") {
+    if (downloadsBlocked(verdicts(row.auth_json))) {
       throw new HttpError(403);
     }
     return row;
@@ -726,20 +912,36 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         meta.mailbox,
         key,
       );
-    const row = (spam(meta.verdicts ?? {}) && find("verdict:" + hash)) || find(hash);
+    const rejected = find("verdict:" + hash);
+    const row = find(hash);
+    if (spam(meta.verdicts ?? {}) || meta.filter?.action === "spam") {
+      const found = rejected ?? row;
+      if (found) {
+        return this.delivery(found, meta, true);
+      }
+    }
     if (row) {
       return this.delivery(row, meta, true);
     }
+    if (!rejected) {
+      return null;
+    }
     // A sweep lacks the signed policy that may have rejected these exact bytes.
-    const rejected = meta.swept && find("verdict:" + hash);
-    return rejected ? { ...this.delivery(rejected, meta, true), push: null } : null;
+    if (meta.swept) {
+      return { ...this.delivery(rejected, meta, true), push: null };
+    }
+    // A verdict-rejected copy keeps its own identity when the same bytes later arrive clean, but
+    // a copy an enforced filter rule sent to spam is that copy whatever the rule's mode now is:
+    // its stored verdicts are not a rejection, which is how the two are told apart (#401).
+    return rejectedByVerdicts(verdicts(rejected.auth_json))
+      ? null
+      : this.delivery(rejected, meta, true);
   }
   private remember(row: MessageRow, key: string) {
-    this.db.run("INSERT INTO inbox_replays(mailbox_id,source_key,message_id) VALUES(?,?,?)", [
-      row.mailbox_id,
-      key,
-      row.id,
-    ]);
+    this.db.run(
+      "INSERT OR IGNORE INTO inbox_replays(mailbox_id,source_key,message_id) VALUES(?,?,?)",
+      [row.mailbox_id, key, row.id],
+    );
   }
   private delivery(row: MessageRow, meta: DeliveryMeta, duplicate: boolean): Delivery {
     const thread = this.threading.get(row.thread_id);
@@ -749,20 +951,17 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       duplicate,
       push:
         !meta.imported &&
+        !meta.muted &&
         !spam(meta.verdicts ?? {}) &&
+        (!meta.filter || meta.filter.action === "pass") &&
         thread.folder === "inbox" &&
         row.direction === "inbound"
           ? { from: from(row), subject: row.subject, snippet: row.snippet }
           : null,
     };
   }
-  private addParts(
-    id: bigint,
-    mail: ParsedMail,
-    files: Array<StoredFile>,
-    virus: string | undefined,
-  ) {
-    const embedded = embeddedParts(mail, virus);
+  private addParts(id: bigint, mail: ParsedMail, files: Array<StoredFile>, blocked: boolean) {
+    const embedded = embeddedParts(mail, blocked);
     for (const [i, part] of mail.attachments.entries()) {
       this.addFile(
         id,
@@ -804,13 +1003,29 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         replayEvidence(this.db, row.uuid, meta.evidence, sourceKey.slice("sha256:".length));
       }
       const auth = meta.verdicts ?? {};
+      // Repair never re-judges (#407): no new hit and the folder stays, but the download-block
+      // flag follows the attachments being replaced. It stands only when this copy already
+      // carried an enforced dangerous-attachment block — a shadow hit, a trusted sender and a
+      // verdict refusal stay exactly as downloadable as they were.
+      const priorDangerous = verdicts(row.auth_json).dangerous_attachment === true;
+      // The copy's live marker (#405) is its provenance, like the download block above: repair
+      // replaces content from the same original, so the marker the copy was stored with stays.
+      const priorLive = verdicts(row.auth_json).live === true;
       const thread = this.threading.get(row.thread_id);
       const delivery = { message: row.uuid, thread: thread.uuid, duplicate: false, push: null };
       if (mail.failed && row.status_detail !== "Unable to parse message") {
         // A transient parser failure must not replace good bodies or attachments.
+        // The attachments stay, so the flag stays with them — and the live marker with the copy.
+        const keptAuth = { ...auth };
+        if (priorDangerous) {
+          Object.assign(keptAuth, { dangerous_attachment: true });
+        }
+        if (priorLive) {
+          Object.assign(keptAuth, { live: true });
+        }
         this.db.run(
           "UPDATE inbox_messages SET raw_file=?,raw_file_sha256=?,raw_size=?,auth_json=?,updated_at=? WHERE id=?",
-          [original.name, original.sha256, size, JSON.stringify(auth), now, row.id],
+          [original.name, original.sha256, size, JSON.stringify(keptAuth), now, row.id],
         );
         return {
           delivery,
@@ -818,6 +1033,14 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         };
       }
       const obsolete = this.filenames("id", row.id);
+      const dangerous = priorDangerous && dangerousAttachmentReason(mail.attachments) !== null;
+      const storedAuth = { ...auth };
+      if (dangerous) {
+        Object.assign(storedAuth, { dangerous_attachment: true });
+      }
+      if (priorLive) {
+        Object.assign(storedAuth, { live: true });
+      }
       this.db.run(
         `UPDATE inbox_messages SET status_detail=?,rfc_message_id=?,in_reply_to=?,references_json=?,
           from_address=?,from_name=?,to_json=?,cc_json=?,bcc_json=?,reply_to_json=?,subject=?,snippet=?,
@@ -846,13 +1069,13 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
           original.name,
           original.sha256,
           size,
-          JSON.stringify(auth),
+          JSON.stringify(storedAuth),
           now,
           row.id,
         ],
       );
       this.db.run("DELETE FROM inbox_attachments WHERE message_id=?", [row.id]);
-      this.addParts(row.id, mail, files, auth.virus);
+      this.addParts(row.id, mail, files, auth.virus === "FAIL" || dangerous);
       this.db.run(
         `UPDATE inbox_threads SET subject=?,normalized_subject=? WHERE id=?
         AND ?=(SELECT min(id) FROM inbox_messages WHERE thread_id=?)`,
@@ -943,8 +1166,44 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
       ).toISOString();
       const outbound = meta.direction === "outbound";
       const auth = meta.verdicts ?? {};
-      const folder = spam(auth) ? "spam" : (meta.folder ?? (outbound ? "archive" : "inbox"));
-      const rejected = spam(auth);
+      // Precedence (#402 over #401): a virus FAIL files spam with downloads refused, whatever else
+      // matched. Next a muted sender (#402) files archive without push, ahead of an SES spam verdict
+      // and an enforced filter action. Then SES verdicts keep the first word over the filter engine,
+      // whose enforced spam is isolated under its own identity and archive-no-push files away; a
+      // shadow decision (`pass` with hits) changes neither (#401).
+      const muted = !!meta.muted && auth.virus !== "FAIL";
+      const enforced =
+        meta.filter?.action === "spam"
+          ? "spam"
+          : meta.filter?.action === "archive-no-push"
+            ? "archive"
+            : null;
+      const folder = muted
+        ? "archive"
+        : spam(auth)
+          ? "spam"
+          : (enforced ?? meta.folder ?? (outbound ? "archive" : "inbox"));
+      const rejected = !muted && (spam(auth) || meta.filter?.action === "spam");
+      // An enforced dangerous-attachment hit (#407) blocks this copy's downloads beside the
+      // verdicts in auth_json — a separate flag from a virus FAIL, set only in enforce, so a
+      // shadow hit leaves the files downloadable. The flag follows the hit even when a mute
+      // (#402) decided the folder instead.
+      const dangerous = (meta.filter?.hits ?? []).some(
+        (hit) => hit.rule === "dangerous-attachment" && hit.mode === "enforce",
+      );
+      // The durable live marker (#405): SES verdicts were supplied for this copy on the live
+      // path — the same fact delivery judged with (`live: meta.verdicts !== undefined` at
+      // deliver.ts, never for imports). It rides in auth_json beside the verdicts it describes,
+      // so it is written atomically with them here and in repair, survives backup and the
+      // generation transfer verbatim, and needs no schema change: a copy stored before the
+      // marker existed carries no `live` key and the sweep infers it from non-empty verdicts.
+      const storedAuth = { ...auth };
+      if (dangerous) {
+        Object.assign(storedAuth, { dangerous_attachment: true });
+      }
+      if (meta.verdicts !== undefined && !meta.imported) {
+        Object.assign(storedAuth, { live: true });
+      }
       const sourceKey = rejected ? "verdict:" + hash : hash;
       const identityKey = rejected ? "verdict:" + identity : identity;
       const find = (key: string) =>
@@ -980,6 +1239,8 @@ VALUES(?,?,?,?,?,?,?,?,?) RETURNING *`,
         now: now.toISOString(),
         folder,
         starred: !!meta.starred,
+        // A muted copy files in its own archive thread, never inside an inbox conversation (#402).
+        muted,
       });
       const original = must(files[0], "inbox source");
       const row = must(
@@ -1017,7 +1278,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           size,
           used ? key + "#" + hash : key,
           identityKey,
-          JSON.stringify(auth),
+          JSON.stringify(storedAuth),
           this.deliveredTo(box, meta, mail),
           at,
           now.toISOString(),
@@ -1033,9 +1294,24 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           [folder, discarded(folder) ? now.toISOString() : null, !!meta.starred, row.id],
         );
       }
-      this.addParts(row.id, mail, files, auth.virus);
+      for (const hit of meta.filter?.hits ?? []) {
+        this.db.run(
+          "INSERT INTO inbox_filter_hits(message_id,rule,mode,action,reason,created_at) VALUES(?,?,?,?,?,?)",
+          [row.id, hit.rule, hit.mode, hit.action, hit.reason, hit.at],
+        );
+      }
+      meta.stored?.();
+      this.addParts(row.id, mail, files, auth.virus === "FAIL" || dangerous);
       if (folder !== "spam") {
         this.track(box.id, at, [mail.from, ...mail.to, ...mail.cc, ...mail.bcc, ...mail.replyTo]);
+        // An outbound copy stored here was sent to its recipients (#400); a starred inbound
+        // import was flagged in the mailbox it came from. Both earn derived trust. An inbound
+        // sender otherwise only becomes seen, above.
+        if (outbound) {
+          this.trust(box.id, at, [...mail.to, ...mail.cc, ...mail.bcc]);
+        } else if (meta.starred) {
+          this.trust(box.id, at, [mail.from]);
+        }
       }
       this.threading.refresh(thread.id, now.toISOString());
       return this.delivery(row, meta, false);
@@ -1051,6 +1327,24 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
           continue;
         }
         if (input.folder) {
+          // A manual move to spam teaches the inbox the templates it carries (#403): one
+          // sample per inbound, non-draft message in the thread, recorded in this same
+          // transaction. A thread already in spam (a verdict refusal, an enforced rule) is
+          // not a manual report, and re-patching spam onto spam records nothing. Moving it back
+          // out forgets exactly what those messages teach.
+          const inSpam = row.folder === "spam" || !!row.spam_trash;
+          if (input.folder === "spam" ? !inSpam : inSpam && !discarded(input.folder)) {
+            const sampled = this.all<SampledMessage>(
+              `SELECT from_address address,subject,text_body text FROM inbox_messages
+WHERE thread_id=? AND direction='inbound' AND status!='draft'`,
+              row.id,
+            );
+            if (input.folder === "spam") {
+              recordSpamSamples(this.db, sampled, now);
+            } else {
+              forgetSpamSamples(this.db, sampled, null);
+            }
+          }
           if ((row.folder === "spam" || row.spam_trash) && !discarded(input.folder)) {
             for (const sender of this.all<Address & { message_at: string }>(
               "SELECT from_address address,from_name name,message_at FROM inbox_messages WHERE thread_id=? AND direction='inbound'",
@@ -1063,6 +1357,16 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
         }
         if (input.starred !== undefined) {
           this.db.run("UPDATE inbox_threads SET is_starred=? WHERE id=?", [input.starred, row.id]);
+          if (input.starred && row.folder !== "spam" && !row.spam_trash) {
+            // Starring a conversation trusts its senders from then on (#400); removing the
+            // star trusts nobody new and revokes nothing already earned.
+            for (const sender of this.all<Address>(
+              "SELECT from_address address,from_name name FROM inbox_messages WHERE thread_id=? AND direction='inbound'",
+              row.id,
+            )) {
+              this.trust(row.mailbox_id, now, [sender]);
+            }
+          }
         }
         if (input.read && input.seen) {
           this.db.run(
@@ -1130,6 +1434,244 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     await this.files.discard(files);
     return { changed };
   }
+  /**
+   * The conversations a sender pass (#398, #404) matches in this store: inbox/archive threads
+   * with an inbound, non-draft message whose header From matches, narrowed to one mailbox when
+   * given. `mixed` marks one where somebody else wrote too: a legacy conversation has one folder,
+   * so it cannot move without taking their mail along.
+   */
+  private senderConversations(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+    only?: ReadonlyArray<string>,
+  ) {
+    const match = senderMatch("m.from_address", kind, value);
+    const inbound = "m.thread_id=t.id AND m.direction='inbound' AND m.status!='draft'";
+    return this.all<{ id: bigint; uuid: string; has_draft: bigint; mixed: bigint }>(
+      `SELECT t.id,t.uuid,EXISTS(SELECT 1 FROM inbox_messages d WHERE d.thread_id=t.id AND d.status='draft') has_draft,
+       EXISTS(SELECT 1 FROM inbox_messages m WHERE ${inbound} AND NOT (${match.condition})) mixed
+       FROM inbox_threads t
+       WHERE t.merged_into IS NULL AND t.folder IN ('inbox','archive')
+       AND (? IS NULL OR t.mailbox_id=(SELECT id FROM inbox_mailboxes WHERE uuid=?))
+       AND EXISTS(SELECT 1 FROM inbox_messages m WHERE ${inbound} AND ${match.condition})
+       ${only ? "AND t.uuid IN (SELECT value FROM json_each(?))" : ""}
+       ORDER BY t.id`,
+      ...match.params,
+      mailbox ?? null,
+      mailbox ?? "",
+      ...match.params,
+      ...(only ? [JSON.stringify(only)] : []),
+    );
+  }
+
+  /** How many conversations "Report spam from this sender" (#404) would move, before it runs. */
+  countSpamFromSender(kind: SenderBlockKind, value: string, mailbox: string | undefined): number {
+    return this.senderConversations(kind, value, mailbox).filter((row) => !row.mixed).length;
+  }
+
+  /**
+   * "Report spam from this sender" (#404): the retroactive pass with the spam target and no rule
+   * behind it, so mail already in spam or trash is untouched and one conversation still comes
+   * back alone with "Not spam". A conversation with a draft moves with its draft in it, as a
+   * patch moves it; the draft stays listed under Drafts.
+   */
+  async spamFromSender(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+  ): Promise<{ moved: number; skipped: number }> {
+    const { moved, skipped } = await this.retroactiveBlock(kind, value, mailbox, "spam");
+    return { moved, skipped };
+  }
+
+  /**
+   * A block's retroactive pass (#398) over this mailbox store, in patch-sized batches through
+   * the same patch and delete paths a user move takes: a matching conversation is one with an
+   * inbound, non-draft message from the rule's sender among its inbox/archive threads (stored
+   * mail carries no envelope MAIL FROM, so the header From is what can match). The whole
+   * conversation moves, our replies included, so one can still be brought back with "Not spam";
+   * one where somebody else wrote too stays where it is and is counted skipped. A `delete` target first parks the
+   * conversation in trash, then deletes it; a conversation with a draft in it, or one still
+   * being sent, is left in place and counted skipped, as the purge leaves it (#398). Mailbox
+   * scope is the caller's to pass; an unknown mailbox uuid matches nothing.
+   */
+  async retroactiveBlock(
+    kind: SenderBlockKind,
+    value: string,
+    mailbox: string | undefined,
+    target: SenderBlockRetroactive,
+  ): Promise<SenderBlockRetroactiveResult> {
+    const uuids = this.senderConversations(kind, value, mailbox).map((row) => row.uuid);
+    let skipped = 0;
+    const folder = target === "delete" ? "trash" : target;
+    const move = (batch: Array<string>) => {
+      try {
+        return { changed: this.patch({ uuids: batch, folder }).changed, parked: batch };
+      } catch (error) {
+        if (!threadRefused(error)) {
+          throw error;
+        }
+        let changed = 0;
+        const parked: Array<string> = [];
+        for (const uuid of batch) {
+          try {
+            changed += this.patch({ uuids: [uuid], folder }).changed;
+            parked.push(uuid);
+          } catch (error_) {
+            if (!threadRefused(error_)) {
+              throw error_;
+            }
+            skipped++;
+          }
+        }
+        return { changed, parked };
+      }
+    };
+    let moved = 0;
+    let deleted = 0;
+    for (let at = 0; at < uuids.length; at += 200) {
+      // Files are deleted between batches, and mail or a draft can arrive meanwhile. What a batch may
+      // take is decided here, with no wait before its transactions.
+      const found = uuids.slice(at, at + 200);
+      const batch = this.senderConversations(kind, value, mailbox, found)
+        .filter(
+          (row) =>
+            !row.mixed &&
+            (target !== "delete" || (!row.has_draft && !this.busy("thread_id", row.id))),
+        )
+        .map((row) => row.uuid);
+      skipped += found.length - batch.length;
+      const result = move(batch);
+      if (target === "delete") {
+        deleted += result.parked.length ? (await this.deleteThreads(result.parked)).changed : 0;
+      } else {
+        moved += result.changed;
+      }
+    }
+    return { moved, deleted, skipped };
+  }
+
+  /**
+   * Judges the stored inbound mail a retro-sweep (#405) may look at in this store: inbox/archive
+   * conversations with no draft in them (a draft protects its conversation from the sweep),
+   * narrowed to `only` conversations when given.
+   */
+  private judgeStored(
+    rules: ReadonlyArray<FilterRule>,
+    brands: ReadonlyArray<FilterBrand> | undefined,
+    only?: ReadonlyArray<string>,
+  ) {
+    const rows = this.db
+      .query<RetroCandidate, Array<string>>(
+        `SELECT t.id thread_id,t.uuid thread_uuid,m.id,m.uuid,m.mailbox_id,b.uuid mailbox_uuid,
+       m.from_address,m.from_name,m.subject,m.auth_json,m.in_reply_to,m.references_json,m.message_at
+       FROM inbox_threads t JOIN inbox_messages m ON m.thread_id=t.id
+       JOIN inbox_mailboxes b ON b.id=m.mailbox_id
+       WHERE t.merged_into IS NULL AND t.folder IN ('inbox','archive')
+       AND m.direction='inbound' AND m.status!='draft'
+       AND NOT EXISTS (SELECT 1 FROM inbox_messages d WHERE d.thread_id=t.id AND d.status='draft')
+       ${only ? "AND t.uuid IN (SELECT value FROM json_each(?))" : ""}
+       ORDER BY t.id,m.message_at,m.id`,
+      )
+      .iterate(...(only ? [JSON.stringify(only)] : []));
+    return judgeRetroCandidates(this.db, rows, rules, this.retroLookups(brands), this.now());
+  }
+
+  /** The lookups a stored-message judgement reads in this store (#405): tier and references now. */
+  private retroLookups(brands: ReadonlyArray<FilterBrand> | undefined) {
+    return {
+      tier: (mailbox: string, address: string) => this.senderTier(mailbox, address),
+      replyInThread: (mailbox: bigint, ids: ReadonlyArray<string>) =>
+        this.threading.replyInThread(mailbox, ids),
+      brands,
+    };
+  }
+
+  /**
+   * Preview a retro-sweep (#405): the inbox/archive conversations whose stored inbound mail
+   * the selected rules judge spam, with the matches per conversation. Nothing moves and
+   * nothing is counted — the answer is the same enumeration apply re-runs.
+   */
+  retroPreview(
+    requested: ReadonlyArray<string> | undefined,
+    brands: ReadonlyArray<FilterBrand> | undefined,
+  ): RetroSweepPreview {
+    this.checkActive();
+    // Preview refuses under a restore hold here too, as the scoped writes' check does
+    // (#405 review): a held inbox answers 503 in both modes, never a stale judgement.
+    refuseWhileHeld(this.db);
+    const selection = retroSelection(requested);
+    // Nothing evaluable was asked for: answer the skipped rules without enumerating
+    // candidates or looking up tiers and references for a judgement nobody requested.
+    if (!selection.rules.length) {
+      return { hits: [], skipped_rules: selection.skipped };
+    }
+    const { matches } = this.judgeStored(selection.rules, brands);
+    return { hits: retroHits(matches, selection.rules), skipped_rules: selection.skipped };
+  }
+
+  /**
+   * Apply a retro-sweep (#405) to the named conversations: every one is re-judged now, so a
+   * conversation that stopped matching since the preview (its sender trusted in the meantime,
+   * say) is skipped, never moved on the preview's word. Legacy folders belong to the whole
+   * conversation, so a mixed one — some inbound messages match, others do not — is skipped
+   * whole and counted `skipped_mixed` rather than taking legitimate mail with it; a movable
+   * conversation moves through the same patch a manual report takes, samples included (#403),
+   * in batches of 200, and comes back alone with "Not spam".
+   */
+  retroApply(
+    threads: ReadonlyArray<string>,
+    requested: ReadonlyArray<string> | undefined,
+    brands: ReadonlyArray<FilterBrand> | undefined,
+  ): RetroSweepResult {
+    this.checkActive();
+    refuseWhileHeld(this.db);
+    const selection = retroSelection(requested);
+    const wanted = [...new Set(threads)];
+    const { matches, judged } = this.judgeStored(selection.rules, brands, wanted);
+    const matched = new Map<string, number>();
+    for (const { row } of matches) {
+      matched.set(row.thread_uuid, (matched.get(row.thread_uuid) ?? 0) + 1);
+    }
+    let skipped = 0;
+    let skippedMixed = 0;
+    const movable: Array<string> = [];
+    for (const uuid of wanted) {
+      const count = matched.get(uuid);
+      if (!count) {
+        skipped++;
+      } else if (count < (judged.get(uuid) ?? 0)) {
+        skipped++;
+        skippedMixed++;
+      } else {
+        movable.push(uuid);
+      }
+    }
+    let moved = 0;
+    for (let at = 0; at < movable.length; at += 200) {
+      const batch = movable.slice(at, at + 200);
+      try {
+        moved += this.patch({ uuids: batch, folder: "spam" }).changed;
+      } catch (error) {
+        if (!threadRefused(error)) {
+          throw error;
+        }
+        for (const uuid of batch) {
+          try {
+            moved += this.patch({ uuids: [uuid], folder: "spam" }).changed;
+          } catch (error_) {
+            if (!threadRefused(error_)) {
+              throw error_;
+            }
+            skipped++;
+          }
+        }
+      }
+    }
+    return { moved, skipped, skipped_mixed: skippedMixed };
+  }
+
   claimExpired(now: Date, limit: number) {
     return this.all<{ id: bigint }>(
       "SELECT id FROM inbox_threads t WHERE merged_into IS NULL AND trashed_at<=? AND NOT EXISTS (SELECT 1 FROM inbox_messages WHERE thread_id=t.id AND status='draft') ORDER BY trashed_at LIMIT ?",
@@ -1258,7 +1800,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING 
     if (parts.reduce((sum, part) => sum + Number(part.size), 0) > 25 * 1024 * 1024) {
       throw new HttpError(413);
     }
-    if (parts.length && source && verdicts(source.auth_json).virus === "FAIL") {
+    if (parts.length && source && downloadsBlocked(verdicts(source.auth_json))) {
       throw new HttpError(403);
     }
     try {
@@ -1744,6 +2286,19 @@ VALUES(?,?,?,'outbound','draft',1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNI
         t = this.threading.register(t, now, row.id);
       }
       this.threading.refresh(t.id, now);
+      if (advance && (status === "sent" || status === "bounced")) {
+        // The message went out (#400): its recipients earn derived trust, except the ones the
+        // mail server refused one by one. `beginSend` already made them seen; a send that
+        // failed or is still unknown earns nothing until a later notice settles it sent.
+        const refusedTo = new Set(recipients.map((r) => normalize(r.address)));
+        this.trust(
+          row.mailbox_id,
+          now,
+          [...addresses(row.to_json), ...addresses(row.cc_json), ...addresses(row.bcc_json)].filter(
+            (person) => !refusedTo.has(normalize(person.address)),
+          ),
+        );
+      }
       const message = required(this.message(uuid));
       if (advance && status === "bounced") {
         feedback?.bounced(message);

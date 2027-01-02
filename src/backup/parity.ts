@@ -37,10 +37,17 @@ function version(db: Database) {
 
 // VACUUM and sealing change page layout, implicit rowids and the restore hold.
 // Fingerprint declared columns, including SQLite storage types and duplicate rows.
-function digest(db: Database, table: string, where: string) {
+// `columns` restricts the fingerprint to a shared column set: a migrated target may
+// carry columns the source predates (instance migration 0011 added envelope_from).
+function digest(db: Database, table: string, where: string, columns?: Array<string>) {
   const name = '"' + table.replaceAll('"', '""') + '"';
-  const columns = db.query<{ name: string }, []>("PRAGMA table_info(" + name + ")").all();
-  const fields = columns.map(({ name }, i) => {
+  const declared =
+    columns ??
+    db
+      .query<{ name: string }, []>("PRAGMA table_info(" + name + ")")
+      .all()
+      .map(({ name }) => name);
+  const fields = declared.map((name, i) => {
     const field = '"' + name.replaceAll('"', '""') + '"';
     return (
       "typeof(" +
@@ -139,15 +146,39 @@ function compare(source: Database, target: Database, mode: Comparison) {
         where = " WHERE project!='main'";
       }
     }
+    // A migrated instance target may have columns the source predates; fingerprint the
+    // source's column set on both sides so those additions do not read as data changes.
+    const declared = instance
+      ? source
+          .query<{ name: string }, []>('PRAGMA table_info("' + name.replaceAll('"', '""') + '")')
+          .all()
+          .map(({ name: column }) => column)
+      : undefined;
     if (
-      digest(source, name, where) !==
+      digest(source, name, where, declared) !==
       digest(
         target,
         name,
         mode === "retired" && ["projects", "domain_projects", "hostnames"].includes(name)
           ? ""
           : where,
+        declared,
       )
+    ) {
+      throw new Error("Generation data mismatch in " + name);
+    }
+    // The one column migration 0011 adds to a pre-existing table: a migrated intake
+    // row copied from before the migration must carry the empty default, never a value.
+    if (
+      instance &&
+      name === "inbox_intake" &&
+      declared &&
+      !declared.includes("envelope_from") &&
+      target
+        .query<{ name: string }, []>('PRAGMA table_info("inbox_intake")')
+        .all()
+        .some(({ name: column }) => column === "envelope_from") &&
+      target.query("SELECT 1 FROM inbox_intake WHERE envelope_from<>'' LIMIT 1").get()
     ) {
       throw new Error("Generation data mismatch in " + name);
     }

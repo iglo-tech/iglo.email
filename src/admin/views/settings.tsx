@@ -1251,6 +1251,138 @@ function Inbox() {
       </fieldset>
       <fieldset
         class="card"
+        data-keywords="inbox antispam rules filter off shadow watch enforce hits volume limit spam modes"
+      >
+        <legend>Antispam rules</legend>
+        <p class="text-light">
+          Every rule starts by watching: it notes what it would have done and moves nothing. Look
+          through its matches for a week or more, and only then let it act. Mail from people you
+          have written to, starred or always allowed is never judged, and neither are answers in an
+          existing conversation.
+        </p>
+        <template x-for="rule in retroRules" x-bind:key="rule.id">
+          <div class="repeat-block">
+            <label data-field="">
+              <span x-text="rule.label"></span>
+              <select
+                x-bind:name="'inbox.filter.rules.' + rule.id"
+                x-bind:value="filterMode(rule.id)"
+                x-on:change="setFilterMode(rule.id, $event.target.value)"
+              >
+                <option value="off">Off</option>
+                <option value="shadow">Watch only</option>
+                <option value="enforce" x-text="filterActs(rule.id)"></option>
+              </select>
+            </label>
+            <p class="text-light" x-text="filterCount(rule.id)"></p>
+          </div>
+        </template>
+        <NumberField
+          model="form['inbox.filter.volume_address_24h']"
+          name="inbox.filter.volume_address_24h"
+          label="Messages from one address in 24 hours"
+          min="0"
+          step="1"
+          hint="The address volume rule matches from the next message on. Set 0 to turn it off."
+        />
+        <NumberField
+          model="form['inbox.filter.volume_domain_24h']"
+          name="inbox.filter.volume_domain_24h"
+          label="Messages from one domain in 24 hours"
+          min="0"
+          step="1"
+          hint="The domain volume rule matches from the next message on. Set 0 to turn it off."
+        />
+        <label>
+          Matches of
+          <select x-model="filterHitRule" x-on:change="loadFilterHits()">
+            <option value="">every rule</option>
+            <template x-for="rule in retroRules" x-bind:key="rule.id">
+              <option x-bind:value="rule.id" x-text="rule.label"></option>
+            </template>
+          </select>
+        </label>
+        <p role="status" x-text="filterHitStatus"></p>
+        <template x-if="filterHits.length">
+          <div class="table-wrap" style="overflow-x: auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Sender</th>
+                  <th>Subject</th>
+                  <th>Rule</th>
+                  <th>Now in</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="hit in filterHits" x-bind:key="hit.id">
+                  <tr>
+                    <td x-text="hit.at.slice(0, 10)"></td>
+                    <td x-text="retroSenderOf(hit.from)"></td>
+                    <td>
+                      <a
+                        x-bind:href="'/_/inbox/_/t/' + hit.thread_uuid"
+                        target="_blank"
+                        x-text="hit.subject || '(no subject)'"
+                      ></a>
+                    </td>
+                    <td>
+                      <span x-text="hit.rule"></span>{" "}
+                      <span class="text-light" x-text="hit.reason"></span>
+                    </td>
+                    <td x-text="hit.folder"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <p x-show="filterHitNext">
+          <button type="button" {...{ "x-on:click.prevent": "loadFilterHits(true)" }}>
+            Show older
+          </button>
+        </p>
+      </fieldset>
+      <fieldset
+        class="card"
+        data-keywords="inbox antispam filter brand impersonation spoof brand domains watched brands"
+      >
+        <legend>Brand impersonation</legend>
+        <p class="text-light">
+          The brand-impersonation antispam rule watches these brands: mail whose sender display name
+          or subject names a brand, from a domain that is not one of the domains the brand itself
+          sends from (or a subdomain of one), without a DMARC pass, asks for spam. Its mode is set
+          under Antispam rules. A domain covers its subdomains; list only domains the brand itself
+          sends from, never a mailbox provider anyone can sign up for. An empty list watches no
+          brand.
+        </p>
+        <template x-for="(item, n) in form['inbox.filter.brands']" x-bind:key="n">
+          <div class="repeat-block brand-field">
+            <TextField model="item.name" label="Brand name" maxlength="100" placeholder="Example" />
+            <label data-field="">
+              Brand domains
+              <textarea rows="3" x-model="item.strDomains" placeholder="example.com"></textarea>
+              <Hint>One domain per line.</Hint>
+            </label>
+            <button
+              type="button"
+              class="outline small"
+              data-variant="danger"
+              x-on:click="removeFilterBrand(n)"
+            >
+              <Icon name="trash-2" /> Delete
+            </button>
+          </div>
+        </template>
+        <p>
+          <button type="button" class="outline small" x-on:click="addFilterBrand">
+            <Icon name="plus" /> Add brand
+          </button>
+        </p>
+      </fieldset>
+      <fieldset
+        class="card"
         data-keywords="inbox s3 bucket prefix region aws access key secret connection repair retention"
       >
         <legend>Amazon S3</legend>
@@ -1322,6 +1454,170 @@ function Inbox() {
           Check connection
         </button>
         <p role="status" x-text="inboxCheck"></p>
+      </fieldset>
+      <fieldset
+        class="card"
+        data-keywords="inbox blocked senders muted senders blocklist mute drop archive intake"
+      >
+        <legend>Blocked senders</legend>
+        <p class="text-light">
+          New mail from a blocked sender is dropped during intake, before it reaches any mailbox: no
+          thread, no copy in S3 beyond the drop itself. Mail of a muted sender is delivered instead,
+          filed in the archive with no push, and stays searchable. A domain rule matches that exact
+          domain only, never a subdomain. Unblocking or unmuting lets later mail through again;
+          dropped mail is not redelivered and mail already filed stays put.
+        </p>
+        <button type="button" {...{ "x-on:click.prevent": "loadBlockedSenders()" }}>
+          Refresh blocked senders
+        </button>
+        <template x-if="!blockedSenders.length">
+          <p class="text-light">No blocked or muted senders.</p>
+        </template>
+        <template x-for="block in blockedSenders" x-bind:key="block.id">
+          <div class="hstack">
+            <span class="badge" x-text="block.action === 'mute' ? 'Mute' : 'Block'"></span>
+            <span x-text="blockLabel(block)"></span>
+            <span class="text-light" x-text="blockScopeLabel(block)"></span>
+            <span
+              class="text-light"
+              x-text="block.expires_at ? 'until ' + block.expires_at.slice(0, 10) : ''"
+            ></span>
+            <span class="text-light" x-text="blockActionLabel(block)"></span>
+            <button
+              type="button"
+              x-text="block.action === 'mute' ? 'Unmute' : 'Unblock'"
+              {...{ "x-on:click.prevent": "unblockSender(block.id)" }}
+            >
+              Unblock
+            </button>
+          </div>
+        </template>
+        <p role="status" x-text="blockedSendersError"></p>
+      </fieldset>
+      <fieldset
+        class="card"
+        data-keywords="inbox spam samples reported spam memory templates fingerprints report spam teach"
+      >
+        <legend>Reported spam samples</legend>
+        <p class="text-light">
+          When someone reports a message as spam by hand, the inbox remembers its template: the
+          sender, the normalized subject and a hash of its body text. Later mail replaying a
+          template asks for spam under the <code>spam-memory</code> rule (in shadow until you
+          enforce it) — the same address, or another address at the same domain with the same long
+          subject or the same body. Automatic spam verdicts teach nothing. Forgetting a sample stops
+          later matches; copies already filed in spam stay there. In the shared Inbox these samples
+          are one instance-wide memory, managed from this instance page only — project mounts serve
+          no list or forget there; a project still on the legacy Inbox keeps its own, listed through
+          its inbox API instead of here.
+        </p>
+        <button type="button" {...{ "x-on:click.prevent": "loadSpamSamples()" }}>
+          Refresh reported spam samples
+        </button>
+        <template x-if="!spamSamples.length">
+          <p class="text-light">No reported spam samples.</p>
+        </template>
+        <template x-for="sample in spamSamples" x-bind:key="sample.id">
+          <div class="hstack">
+            <span x-text="sample.address"></span>
+            <span
+              class="text-light"
+              x-text="sample.subject ? '“' + sample.subject + '”' : ''"
+            ></span>
+            <span class="text-light" x-text="spamSampleHits(sample)"></span>
+            <button
+              type="button"
+              x-text="'Forget'"
+              {...{ "x-on:click.prevent": "forgetSpamSample(sample.id)" }}
+            >
+              Forget
+            </button>
+          </div>
+        </template>
+        <p role="status" x-text="spamSamplesError"></p>
+      </fieldset>
+      <fieldset
+        class="card"
+        data-keywords="inbox retroactive sweep existing mail backlog antispam rules preview apply spam history stored"
+      >
+        <legend>Retroactive spam sweep</legend>
+        <p class="text-light">
+          Judge mail already in the inbox and archive against antispam rules, see the hits first,
+          and only then file them in spam. Preview moves nothing. Apply re-checks every conversation
+          at that moment — a sender trusted since the preview, or a conversation that gained a
+          draft, is skipped. In the shared Inbox only the matching messages move and the rest of a
+          mixed conversation stays put; a legacy project’s inbox moves whole conversations and
+          leaves mixed ones in place. A move is reversible per conversation with{" "}
+          <strong>Not spam</strong>, and the moved messages teach the reported-spam memory like a
+          manual report. The volume rules judge today’s sending rate and the bulk rule’s headers
+          were never stored, so neither can judge history; both are listed as unavailable. This
+          panel drives the shared instance Inbox; a legacy project’s own inbox is swept through its
+          API (<code>POST …/retro-sweep/preview</code> and <code>…/apply</code>).
+        </p>
+        <template x-for="rule in retroRules" x-bind:key="rule.id">
+          <label data-field="">
+            <input
+              type="checkbox"
+              x-model="rule.checked"
+              x-bind:disabled="rule.excluded || retroBusy"
+            />{" "}
+            <span x-text="rule.label"></span>{" "}
+            <span class="text-light" x-show="rule.reason" x-text="retroNote(rule)"></span>
+          </label>
+        </template>
+        <p>
+          <button
+            type="button"
+            x-bind:disabled="retroBusy"
+            {...{ "x-on:click.prevent": "previewRetroSweep()" }}
+          >
+            Preview sweep
+          </button>
+        </p>
+        <p role="status" x-text="retroStatus"></p>
+        <template x-if="retroHits.length">
+          <div>
+            <table>
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>Sender</th>
+                  <th>Subject</th>
+                  <th>Date</th>
+                  <th>Rules</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="hit in retroHits" x-bind:key="hit.thread_uuid">
+                  <tr>
+                    <td>
+                      <input type="checkbox" x-model="hit.selected" x-bind:disabled="retroBusy" />
+                    </td>
+                    <td x-text="retroSender(hit)"></td>
+                    <td x-text="hit.subject"></td>
+                    <td x-text="hit.message_at.slice(0, 10)"></td>
+                    <td x-text="hit.rule_ids.join(', ')"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <p>
+              <button
+                type="button"
+                x-bind:disabled="retroBusy"
+                {...{ "x-on:click.prevent": "applyRetroSweep(false)" }}
+              >
+                Move selected to spam
+              </button>{" "}
+              <button
+                type="button"
+                x-bind:disabled="retroBusy"
+                {...{ "x-on:click.prevent": "applyRetroSweep(true)" }}
+              >
+                Move all previewed to spam
+              </button>
+            </p>
+          </div>
+        </template>
       </fieldset>
     </div>
   );

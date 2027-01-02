@@ -80,7 +80,10 @@ afterEach(() => {
   }
 });
 
-/** A fresh copy of the build's inputs with no `dist/` and no asset manifest. */
+/**
+ * A fresh copy of the build's inputs with no `dist/` and no asset manifest. Its executable is compiled
+ * without AOT, which takes most of a build's CPU time and changes nothing about when a run builds.
+ */
 function cleanCheckout(): string {
   const checkout = mkdtempSync(join(tmpdir(), "iglo-b149e-build-"));
   checkouts.push(checkout);
@@ -110,6 +113,10 @@ function cleanCheckout(): string {
   ]) {
     cpSync(join(repository, path), join(checkout, path), { recursive: true });
   }
+  const driver = join(checkout, "scripts/aot.ts");
+  const quick = readFileSync(driver, "utf-8").replace('"--aot", ', "");
+  expect(quick).not.toContain('"--aot"');
+  writeFileSync(driver, quick);
   // A checkout copied from one that has been built still has no build of its own.
   rmSync(join(checkout, "src/server/asset-manifest.ts"), { force: true });
   symlinkSync(join(repository, "node_modules"), join(checkout, "node_modules"));

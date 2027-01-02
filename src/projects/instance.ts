@@ -61,6 +61,7 @@ import {
   projectName,
   requestHostname,
 } from "@/projects/registry";
+import { senderBlockStore } from "@/intake/blocks";
 import type { NewProject, ProjectChange, ProjectRecord, Registry } from "@/projects/registry";
 import { SES_PATH, registerSesRoute } from "@/bounces/ses-route";
 import { createSnsClient } from "@/bounces/ses";
@@ -395,6 +396,11 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
             copyState,
             routingHistory: legacy.routingHistory,
             unread,
+            retroactiveBlock: (rule, target) =>
+              counted(entry, () => {
+                refuseWhileHeld(entry.project.db);
+                return legacy.retroactiveBlock(rule, target);
+              }),
             deliver: (raw, meta) =>
               counted(entry, () => {
                 refuseWhileHeld(entry.project.db);
@@ -833,6 +839,7 @@ export async function openInstance(config: InstanceConfig, clock: Clock) {
           push?.forget(slug);
         }
         domains?.assertPublication();
+        senderBlockStore(db, clock).forgetProject(slug);
         registered.remove(slug);
         identities.delete(slug);
         state.unregistered = true;
@@ -1462,7 +1469,7 @@ export async function createInstanceMail(
       }
       if (
         path === "/webhooks/service/ses/inbound" ||
-        /^\/api\/instance\/inbox\/(?:check|kept|waiting|unrouted)(?:\/|$)/.test(path)
+        /^\/api\/instance\/inbox\/(?:check|kept|sender-blocks|waiting|unrouted)(?:\/|$)/.test(path)
       ) {
         return intake.handle(request, peer);
       }

@@ -163,6 +163,8 @@ test("upgrade and rewind keep exact assignments, deletion and same-clock recreat
       ]) {
         expect(resolveDomain(db, value)).toBeNull();
       }
+      // Schema 7 has no envelope_from (migration 11 adds it; rerunning it would fail on its column).
+      db.run("ALTER TABLE inbox_intake DROP COLUMN envelope_from");
       db.run("PRAGMA user_version=7");
     } finally {
       db.close();

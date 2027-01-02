@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
-import type { ImportJob } from "@/inbox/types";
+import type { FilterHit, ImportJob } from "@/inbox/types";
 import { validate } from "@/test/openapi/schema";
 import type { Document, Schema } from "@/test/openapi/schema";
 import type { Credentials } from "@/test/contract/types";
@@ -922,6 +922,53 @@ export async function runOpenApiContract(target: {
         expect,
       });
     }
+    // Sender actions and the retroactive sweep (#400, #403, #404, #405).
+    await op("POST /api/inbox/import/eml", {
+      ...eml,
+      raw: "From: PayPal Support <billing@lookalike.example.test>\r\nSubject: Account notice\r\n\r\nPay now",
+    });
+    await op("POST /api/inbox/retro-sweep/preview", { body: {} });
+    const sweep = asBody<{
+      hits: Array<{ thread_uuid: string; rule_ids: Array<string> }>;
+      skipped_rules: Array<unknown>;
+    }>(
+      (
+        await op("POST /api/inbox/retro-sweep/preview", {
+          body: { rules: ["brand-impersonation", "bulk-archive"] },
+        })
+      ).body.data,
+    );
+    const [hit] = sweep.hits;
+    if (!hit || sweep.hits.length > 1 || hit.rule_ids.join() !== "brand-impersonation") {
+      throw new Error("FAIL openapi-inbox-sweep-hit");
+    }
+    check(sweep.skipped_rules.length > 0, "inbox-sweep-skipped-rules");
+    const applied = await op("POST /api/inbox/retro-sweep/apply", {
+      body: { threads: [hit.thread_uuid], rules: ["brand-impersonation"] },
+    });
+    check(applied.body.data.moved === 1, "inbox-sweep-applied");
+    const person = { mailbox: box, address: "sender@example.test" };
+    const trusted = await op("POST /api/inbox/contacts/trust", {
+      body: { ...person, name: "Sender", trusted: true },
+    });
+    check(trusted.body.data.tier === "trusted", "inbox-sender-trusted");
+    await op("POST /api/inbox/contacts/trust", { body: { ...person, trusted: false } });
+    await op("GET /api/inbox/contacts/trust", {
+      query: `?mailbox=${box}&address=${person.address}`,
+    });
+    const reported = { kind: "address", value: person.address, mailbox: box };
+    const counted = await op("POST /api/inbox/threads/report-spam-sender", {
+      body: { ...reported, preview: true },
+    });
+    check(counted.body.data.threads === 1, "inbox-report-sender-count");
+    const moved = await op("POST /api/inbox/threads/report-spam-sender", { body: reported });
+    check(moved.body.data.moved === 1, "inbox-report-sender-moved");
+    const samples = (await op("GET /api/inbox/spam-samples")).body.data;
+    check(samples.length > 0, "inbox-spam-samples");
+    await op("DELETE /api/inbox/spam-samples/{id}", {
+      params: { id: samples[0].id },
+      expect: 204,
+    });
     await op("PATCH /api/inbox/threads", {
       body: { uuids: [sent.thread_uuid], read: true, starred: false, folder: "trash" },
     });
@@ -2137,6 +2184,26 @@ export async function runOpenApiContract(target: {
         checked,
       ).length === 0,
       "sending-capacity-shape",
+    );
+    // An antispam hit (#401) needs mail delivered through SES, which this run has none of; the
+    // shape test/inbox/filter.test.ts reads from a delivered message is checked alone.
+    const filterHit: FilterHit = {
+      rule: "unknown-unverified",
+      mode: "shadow",
+      action: "spam",
+      reason: "unverified sender is not trusted in this mailbox",
+      at: "2026-01-02T03:04:05.000Z",
+    };
+    check(
+      validate(
+        document,
+        { $ref: "#/components/schemas/InboxFilterHit" },
+        filterHit,
+        "$",
+        0,
+        checked,
+      ).length === 0,
+      "inbox-filter-hit-shape",
     );
     // Nothing documented went unexercised.
     for (const name of Object.keys(document.components.schemas)) {

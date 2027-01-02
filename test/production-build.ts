@@ -329,7 +329,7 @@ export function ensureProductionBuild(): Promise<void> {
   return built;
 }
 
-// `bun test/production-build.ts`: the build step of `bun run test`.
+// `bun run build:fresh`, and the build step of `bun run test`.
 if (import.meta.main) {
   await build();
 }

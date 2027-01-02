@@ -23,6 +23,7 @@ import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
 import { ErrorBoundary } from "@/web/inbox/components/ErrorBoundary";
 import { part } from "@/web/inbox/lib/part";
 import { IconButton } from "@/web/inbox/components/IconButton";
+import { SenderActions } from "@/web/inbox/components/SenderActions";
 import { problemOf, ThreadMessage } from "@/web/inbox/components/ThreadMessage";
 import { hasMoreRecipients } from "@/web/inbox/lib/addresses";
 import { errorText, hasStatus, isOffline } from "@/web/inbox/lib/api";
@@ -51,7 +52,18 @@ const folderNames: Partial<Record<Folder, string>> = {
 export const newestMessage = (messages: ReadonlyArray<Message>): Message | undefined =>
   messages.findLast((message) => message.status !== "draft");
 
-function Toolbar({ row }: { readonly row: ProjectThread }) {
+function Toolbar({
+  row,
+  sender,
+  senderName,
+  sourceUuid,
+}: {
+  readonly row: ProjectThread;
+  /** The newest inbound sender's address, when the thread has one. */
+  readonly sender?: string;
+  readonly senderName?: string;
+  readonly sourceUuid?: string;
+}) {
   const { closeThread } = usePlace();
   const triage = useTriage();
   const [isAsking, setAsking] = useState(false);
@@ -112,6 +124,15 @@ function Toolbar({ row }: { readonly row: ProjectThread }) {
         iconClassName={row.is_starred ? "text-kumo-warning" : ""}
         onClick={() => triage.star([row], !row.is_starred)}
       />
+      {sender && (
+        <SenderActions
+          key={row.project}
+          row={row}
+          sender={sender}
+          senderName={senderName}
+          sourceUuid={sourceUuid}
+        />
+      )}
       <ConfirmDialog
         isOpen={isAsking}
         title="Delete this conversation forever?"
@@ -243,6 +264,7 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
   const { messages } = thread;
   const row: ProjectThread = { ...thread, project: slug };
   const newest = newestMessage(messages);
+  const newestInbound = [...messages].reverse().find((message) => message.direction === "inbound");
 
   // What was here when the conversation opened; a message that arrives later opens by itself.
   const [initial] = useState(() => ({
@@ -338,7 +360,12 @@ function ThreadView({ slug, thread }: { readonly slug: string; readonly thread: 
   return (
     <section aria-label="Conversation" className="flex h-full min-h-0 flex-col bg-kumo-base">
       <div className="safe-top shrink-0 border-b border-kumo-line px-1 pb-1 [--edge:0.25rem] md:flex md:h-13 md:items-center md:px-3 md:pt-0 md:pb-0">
-        <Toolbar row={row} />
+        <Toolbar
+          row={row}
+          sender={newestInbound?.from.address || undefined}
+          senderName={newestInbound?.from.name || undefined}
+          sourceUuid={newestInbound?.uuid}
+        />
       </div>
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="flex items-start gap-2 px-4 pt-4 pb-3 md:px-6">

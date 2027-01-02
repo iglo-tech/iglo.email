@@ -51,6 +51,8 @@ export const test = base.extend({
         label: "The test",
         idleMs,
         cpuMs,
+        // Each look reads a few files for every thread of Chromium and the servers.
+        sampleMs: 1000,
         pids,
         resting: () => (timers.get(info)?.until ?? 0) > performance.now(),
         progress: () => {

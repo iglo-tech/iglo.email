@@ -19,7 +19,7 @@ import {
 } from "@phosphor-icons/react";
 import { useState } from "react";
 import { formatAddress } from "@/inbox/reply";
-import type { Address, Attachment, Message } from "@/inbox/types";
+import type { Address, Attachment, FilterHit, Message } from "@/inbox/types";
 import { AttachmentList } from "@/web/inbox/components/Attachments";
 import { EmailFrame } from "@/web/inbox/components/EmailFrame";
 import { Notice } from "@/web/inbox/components/Notice";
@@ -216,6 +216,28 @@ function SendState({
   );
 }
 
+/** What the antispam rules found, and whether that moved the message. */
+function FilterNote({ hits }: { readonly hits: ReadonlyArray<FilterHit> }) {
+  const isMoved = hits.some((hit) => hit.mode === "enforce");
+  return (
+    <details className="mt-3 text-xs text-kumo-subtle">
+      <summary className="cursor-pointer max-md:py-3">
+        {isMoved
+          ? "An antispam rule caught this message"
+          : `${hits.length === 1 ? "An antispam rule" : `${hits.length} antispam rules`} matched, only noted`}
+      </summary>
+      <ul className="mt-1 list-disc space-y-1 pl-5 break-words">
+        {hits.map((hit) => (
+          <li key={hit.rule}>
+            <span className="font-medium text-kumo-default">{hit.rule}</span>
+            {hit.mode === "shadow" ? " (watching)" : ""}: {hit.reason}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function ThreadMessage({
   slug,
   message,
@@ -290,6 +312,7 @@ export function ThreadMessage({
   }
 
   const canReplyAll = hasMoreRecipients(message, own);
+  const blocked = message.has_virus || message.has_dangerous_attachment;
   return (
     <article
       data-message={message.uuid}
@@ -349,7 +372,7 @@ export function ThreadMessage({
               <DropdownMenu.Item icon={ArrowBendUpRightIcon} onClick={() => onAnswer("forward")}>
                 Forward
               </DropdownMenu.Item>
-              {!message.has_virus && (
+              {!blocked && (
                 <>
                   <DropdownMenu.Separator />
                   <DropdownMenu.Item icon={CodeIcon} onClick={() => setSourceOpen(true)}>
@@ -372,6 +395,15 @@ export function ThreadMessage({
           description="Its files can't be opened. Don't follow its links, and delete it."
         />
       )}
+      {message.has_dangerous_attachment && !message.has_virus && (
+        <Banner
+          className="mt-3"
+          variant="error"
+          icon={<ShieldWarningIcon size={18} weight="fill" aria-hidden />}
+          title="This message has a dangerous attachment"
+          description="Its files can't be opened. Don't follow its links, and delete it."
+        />
+      )}
       {message.sender_check === "unverified" && (
         <Banner
           className="mt-3"
@@ -381,6 +413,7 @@ export function ThreadMessage({
           description="Someone may be pretending to be this sender. Be careful with links, files and requests for money."
         />
       )}
+      {message.filter_hits.length > 0 && <FilterNote hits={message.filter_hits} />}
       {message.has_remote_images && !hasImages && (
         <Notice>
           <ImageIcon size={18} className="mt-0.5 shrink-0 text-kumo-subtle" aria-hidden />
@@ -400,7 +433,7 @@ export function ThreadMessage({
           whenBlank={
             message.snippet &&
             !(message.has_remote_images && !hasImages) &&
-            !message.has_virus && (
+            !blocked && (
               <Notice>
                 <span className="min-w-0 flex-1 self-center">
                   This message can't be shown here. Its text is in the original.
@@ -415,7 +448,7 @@ export function ThreadMessage({
       </div>
       <AttachmentList
         files={message.attachments}
-        isBlocked={message.has_virus}
+        isBlocked={blocked}
         urlOf={(file) => api.attachmentUrl(slug, file.uuid)}
         onPreview={setPicture}
       />

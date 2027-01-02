@@ -17,6 +17,8 @@ const S3_HOST = "s3.eu-west-1.amazonaws.com";
 export const BUCKET = "example-mail";
 export const PREFIX = "received-mail/";
 export const INBOX_TOPIC = "arn:aws:sns:eu-west-1:123456789012:received";
+/** The MAIL FROM of every announced message. */
+export const ENVELOPE_SENDER = "ana@example.net";
 /** The bucket answers only what these keys signed. */
 export const INBOX_SETTINGS = {
   "inbox.enabled": true,
@@ -87,7 +89,7 @@ export function announce(id: string, recipients: ReadonlyArray<string>, verdicts
       TopicArn: INBOX_TOPIC,
       Message: JSON.stringify({
         notificationType: "Received",
-        mail: { timestamp: now, messageId: id, source: "ana@example.net", destination: recipients },
+        mail: { timestamp: now, messageId: id, source: ENVELOPE_SENDER, destination: recipients },
         receipt: {
           timestamp: now,
           recipients,

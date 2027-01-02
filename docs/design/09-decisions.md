@@ -3182,6 +3182,15 @@ See the [B193b measurements and mutations](../perf/B193b-wait-for-connection.md)
 - **Watch:** `test/inbox/patience.test.ts` stays on Watch (cause still unknown). The previous one-core release condition is gone; any new failure in the gate's ten `check` runs stops the release and is investigated as before.
 - **Amends D204:** the list of gate steps no longer contains the one-core check. The rest of D204, D185's logs and disk `TMPDIR`, and D205's test run path are unchanged.
 
+## D220. No SES Lambda bounce before S3 (#413, 2026-12-31)
+
+- **Context:** an SES receipt rule has no condition on the sender, so a rule with a Bounce action alone cannot reject one blocked sender and accept the rest. A true bounce before S3 needs a Lambda action invoked `RequestResponse` (synchronously) ahead of the S3 action: SES passes the metadata without the body, and the function either returns `STOP_RULE_SET` for a silent drop before S3, or calls `SendBounce` (a DSN such as `550 5.7.1`) and then returns `STOP_RULE_SET`.
+- **Decision:** we do not build that Lambda. Sender rejection stays solely in the application, in the #399 mechanism: the instance tables `inbox_sender_blocks` / `inbox_sender_block_hits` (`src/intake/blocks.ts`) are checked in intake after routing and parsing, before `deliver()`, and a blocked copy never reaches a mailbox, a thread, a file, a push or the filter engine. The sender has already seen `250` from SES at SMTP acceptance and gets no DSN; the copy is gone, its S3 original is removed at once whatever `inbox.s3_keep_days` says, and no mailbox holds it. A mute (#402) archives instead of rejecting and is not a second rejection path.
+- **Cost of the Lambda route:** a separate function and its own store for the block list, outside the one compiled executable (D89) — a second deployment and a second place rules live, which can drift from the instance database the operator edits. The synchronous `RequestResponse` call sits on the receipt path of every message (SES allows it 30 seconds), and `SendBounce` adds IAM surface (`ses:SendBounce`) and its own operational surface.
+- **Backscatter:** a DSN goes to the envelope `MAIL FROM`, not to the author of a forged `From`. SES sends no bounce for an empty envelope sender, but a forged non-empty one is exactly the case a spammer controls, so the bounce would land on the impersonated victim. The silent drop sends nothing and cannot amplify phishing with a forged sender.
+- **Value of the DSN is low:** a spammer does not act on it, and a legitimate sender blocked by mistake has other ways to reach the operator. SES scanning is paid either way, so moving the decision before S3 saves no scan cost.
+- **Consequences:** [16-inbox](16-inbox.md#44-spam-viruses-and-spoofing) section 4.4 records that intake blocks are the only sender-rejection path, and no SES receipt-rule setup or operator procedure changes. **Reopen** only if a DSN becomes necessary for compliance or regulatory reasons, if the S3 storage held until the intake drop is proven to cost more than the Lambda would, or if an SES or MCP specification change forces pre-S3 rejection. Absent one of those, the Lambda question stays closed.
+
 ## D221. One MCP endpoint for the shared Inbox (lead, 2026-12-31)
 
 - **Request:** the owner asked for the Inbox over MCP, building on the MCP server of `cloudflare/agentic-inbox`. This brings the Phase 2 item forward.
@@ -3191,3 +3200,25 @@ See the [B193b measurements and mutations](../perf/B193b-wait-for-connection.md)
 - **One implementation:** the tools call the same handlers as the app, with their revision checks. The reply rules moved from the web app to `src/inbox/reply.ts`, which both use.
 - **Rejected:** API users on the instance (a second identity system for one consumer), project API tokens with an instance-wide grant (breaks D142's isolation), and OAuth (no client here needs it).
 - **Accepted:** restoring a backup brings back the tokens it had, also ones revoked since (operations says to check the list). A token reads all mail. An agent can be misled by text in a message; the notices reduce that, and the missing send and delete limit the damage to drafts, read state and archiving.
+
+## D222. Inbox rules never hide another person's mail (lead, 2027-01-01)
+
+- **Mixed conversations:** moving or deleting a sender's existing mail (a block with retroaction, **Report spam from this sender**) first took whole conversations. A conversation can hold somebody else's mail, and one action against a spammer who answered in it would hide or delete that too. Shared mode has a folder per message, so only the sender's messages are acted on. Legacy mode has one folder per conversation, so such a conversation is left alone and reported as skipped.
+- **Partly blocked mail:** a message is finished as blocked only when every recipient was covered. A recipient no mailbox takes still goes to Unrouted.
+- **Counting:** volume windows and sample hits are written with the stored copy, not when it is judged. A retry or a duplicate must not bring a sender closer to a limit.
+- **Undo:** **Not spam** withdraws the report and forgets the samples nobody else stands by. Otherwise the same newsletter would be caught again tomorrow by a report its reader had taken back. A project withdraws only its own report.
+- **Trust:** starring trusts the senders of the starred messages, never one whose mail is in spam: the friend's conversation a spammer wrote in must not vouch for the spammer.
+- **Seeing hits:** the owner sees every rule's hits and sets its mode on the instance Settings page. Rules start in shadow, and a mode that can be judged only through the API would stay there.
+- **OpenAPI size limit:** 448 KiB, raised from 384 KiB (D167's reasoning is unchanged: a guard against runaway growth, not a client budget).
+
+## D223. The release gate runs every test once, side by side (owner, 2027-01-02)
+
+- **Request:** the owner, on a gate that took two hours: it makes no sense, it must take at most ten minutes, with the tests run in parallel.
+- **Where the time went:** 78 of about 115 minutes were ten runs of the same `bun run check`, two at a time. The browser specs took 18 minutes on two stacks. `contract:projects` ran the tests of `test/projects` an eleventh time, one after another. Everything else waited in one line.
+- **Decision:** each test runs once. Four lanes run side by side, each in exports of its own: the suite; the browser specs on ten stacks; the release build, its image and the upgrade, which build on each other; and the contracts, which three workers take from a queue. `contract:projects` is no longer a step, and `contract:sends` no longer runs `test/sends`: the suite has both. The suite's temporary files are on `/dev/shm`, as in `scripts/verify`; the other lanes keep real disks under their databases.
+- **arm64:** compiling for arm64 under emulation took two threads for seven minutes, and `release:publish` compiled it again. Now only the publisher does, and it runs the arm64 image before it pushes the tag, so nothing is released without the check.
+- **Long spec files:** the Inbox specs start a server for every test, so `test/e2e/run.ts` cuts them into Playwright shards. `inbox-certain` alone took eight minutes.
+- **One build:** the contract, crash and browser scripts run `bun run build:fresh`, which builds only when an input changed. Each used to compile the same executable again, about 30 times in a gate. The test of the build itself compiles its throwaway checkouts without AOT.
+- **Failures:** a failure ends its lane, except among the contracts, which are independent, and `--resume` runs again what has not passed. Before, each run ended at its first failure and the next one could be found only hours later.
+- **Given up:** ten repetitions found rare intermittent failures. Running everything at once puts more load on each test than a pair of runs did, the suite also runs on every PR, and a failure is still classified and never rerun silently.
+- **Amends** D148 (arm64 is checked before the tag, not in the gate), D96 (two stacks), D185 (ten runs, `TMPDIR` on disk), D204 (steps in order, `--from`) and D219.

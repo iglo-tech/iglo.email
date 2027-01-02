@@ -1,5 +1,7 @@
 import { scopedImportRoutes } from "@/inbox/instance-import-api";
 import { scopedMailboxRoutes } from "@/inbox/scoped-mailboxes";
+import { ownerFilterHitRoutes } from "@/inbox/owner-filter-hits";
+import { ownerSpamSampleRoutes } from "@/inbox/owner-spam-samples";
 import { scopedDraftRoutes } from "@/inbox/scoped-drafts";
 import { createLoop } from "@/loops/loop";
 import { PURGE_INTERVAL_MS } from "@/loops/purge";
@@ -33,7 +35,11 @@ import {
 } from "@/inbox/store";
 import { createInboxPurge } from "@/inbox/purge";
 import type { ParserSlot } from "@/inbox/deliver";
+import type { SenderBlock, SenderBlockRetroactive } from "@/inbox/types";
 import { createDelivery } from "@/inbox/deliver";
+import { filterModesOf } from "@/inbox/filter";
+import { filterBrandsOf } from "@/inbox/brands";
+import { defaultVolumeAddress, defaultVolumeDomain, volumeLimit } from "@/inbox/volume";
 import { answerInbox, createInboxApi } from "@/inbox/api";
 import { createInstanceImport } from "@/inbox/instance-import";
 import { createInboxImport } from "@/inbox/import-routes";
@@ -59,7 +65,21 @@ async function createProjectInbox(
   );
   await store.prepare();
   const purge = createInboxPurge(store, app.logger);
-  const deliver = createDelivery(store, undefined, options.parser);
+  const deliver = createDelivery(store, undefined, options.parser, {
+    attention: (message) => app.logger.error(message),
+    modes: () => filterModesOf(options.settings.read()["inbox.filter.rules"]),
+    brands: () => filterBrandsOf(options.settings.read()["inbox.filter.brands"]),
+    volume: () => ({
+      address: volumeLimit(
+        options.settings.read()["inbox.filter.volume_address_24h"],
+        defaultVolumeAddress,
+      ),
+      domain: volumeLimit(
+        options.settings.read()["inbox.filter.volume_domain_24h"],
+        defaultVolumeDomain,
+      ),
+    }),
+  });
   const importer = createInboxImport({ ...options, store, deliver });
   const sendsMail = () => store.sendsMail();
   return {
@@ -78,6 +98,18 @@ async function createProjectInbox(
     mailboxFor: (address: string) => store.mailboxFor(address),
     hasDomain: (domain: string) => store.hasDomain(domain),
     deliver,
+    retroactiveBlock: (
+      rule: Pick<SenderBlock, "kind" | "value" | "scope_kind" | "scope_id">,
+      target: SenderBlockRetroactive,
+    ) =>
+      rule.scope_kind === "project" && rule.scope_id !== options.slug
+        ? Promise.resolve({ moved: 0, deleted: 0, skipped: 0 })
+        : store.retroactiveBlock(
+            rule.kind,
+            rule.value,
+            rule.scope_kind === "mailbox" ? rule.scope_id : undefined,
+            target,
+          ),
     unread: (limit: number) => store.unread(limit),
     sendsMail,
     handle: createInboxApi({ ...options, store, importer }),
@@ -95,7 +127,13 @@ async function createProjectInbox(
 export type ProjectInbox = Awaited<ReturnType<typeof createProjectInbox>>;
 export type RoutedInbox = Pick<
   ProjectInbox,
-  "mailboxFor" | "mailboxLookup" | "deliver" | "unread" | "copyState" | "routingHistory"
+  | "mailboxFor"
+  | "mailboxLookup"
+  | "deliver"
+  | "retroactiveBlock"
+  | "unread"
+  | "copyState"
+  | "routingHistory"
 > & {
   slug: string;
   name: string;
@@ -222,13 +260,42 @@ export async function createInstanceInbox(options: InstanceOptions) {
       throw new HttpError(503, "Inbox is held", {}, "held");
     }
   };
-  const receiveMail = createDelivery(store, undefined, budgets.inboxParser);
+  const receiveMail = createDelivery(store, undefined, budgets.inboxParser, {
+    attention: (message) => app.logger.error(message),
+    modes: () => filterModesOf(settings.read()["inbox.filter.rules"]),
+    brands: () => filterBrandsOf(settings.read()["inbox.filter.brands"]),
+    volume: () => ({
+      address: volumeLimit(
+        settings.read()["inbox.filter.volume_address_24h"],
+        defaultVolumeAddress,
+      ),
+      domain: volumeLimit(settings.read()["inbox.filter.volume_domain_24h"], defaultVolumeDomain),
+    }),
+  });
   const routing: InboxRouting = {
     mailboxLookup: () => store.mailboxLookup(),
     mailboxFor: (address) => store.mailboxFor(address),
     routingHistory: (since, digests) => store.routingHistory(since, digests),
     copyState: store.copyState.bind(store),
     unread: (limit) => reads.unread(limit),
+    // A block's retroactive pass (#398) in the rule's scope: instance is the owner's view,
+    // project is that project's visible messages, mailbox is the owner's view of one mailbox.
+    // A project slug the registry does not know matches nothing, as it does not route yet.
+    async retroactiveBlock(rule, target) {
+      let scope: InboxScope = owner;
+      let mailbox: string | undefined;
+      if (rule.scope_kind === "project") {
+        const project = domainProjects(db).find((entry) => entry.slug === rule.scope_id);
+        if (!project) {
+          return { moved: 0, deleted: 0, skipped: 0 };
+        }
+        scope = { kind: "project", id: project.id };
+      } else if (rule.scope_kind === "mailbox") {
+        mailbox = rule.scope_id;
+      }
+      const writes = new ScopedInboxWrites(store, scope, assertWritable, () => !held());
+      return writes.retroactiveBlock(rule.kind, rule.value, mailbox, target);
+    },
     async deliver(raw, meta) {
       assertWritable();
       return receiveMail(raw, {
@@ -312,13 +379,19 @@ export async function createInstanceInbox(options: InstanceOptions) {
     deliver: routing.deliver,
     assertWritable,
   });
-  const ownerRoutes = scopedMailboxRoutes({
-    db,
-    store,
-    renderer,
-    assertWritable,
-    addressesChanged: () => options.addressesChanged(),
-  });
+  const ownerRoutes = [
+    ...scopedMailboxRoutes({
+      db,
+      store,
+      renderer,
+      assertWritable,
+      addressesChanged: () => options.addressesChanged(),
+    }),
+    // Listing and forgetting spam samples is owner-only in shared mode (#403 review), like
+    // sender-blocks; delivery matching stays instance-wide.
+    ...ownerSpamSampleRoutes({ store, assertWritable, canChange: () => !held() }),
+    ...ownerFilterHitRoutes(db),
+  ];
   const drafts: Parameters<typeof scopedDraftRoutes>[0] = {
     db,
     store,
@@ -334,7 +407,12 @@ export async function createInstanceInbox(options: InstanceOptions) {
   const routes = [
     ...scopedImportRoutes(importer),
     ...scopedReadRoutes({ db, store, renderer, attachments: budgets.attachments }),
-    ...scopedWriteRoutes({ store, assertWritable, canChange: () => !held() }),
+    ...scopedWriteRoutes({
+      store,
+      assertWritable,
+      canChange: () => !held(),
+      brands: () => filterBrandsOf(settings.read()["inbox.filter.brands"]),
+    }),
     ...scopedDraftRoutes(drafts),
   ];
   const writes = new ScopedInboxWrites(store, owner, assertWritable, () => !held());

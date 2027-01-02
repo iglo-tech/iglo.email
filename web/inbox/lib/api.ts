@@ -23,6 +23,14 @@ import type {
   PushSubscriptionRecord,
   PushTest,
   Quote,
+  ReportSpamFromSender,
+  ReportSpamFromSenderPreview,
+  ReportSpamFromSenderResult,
+  SenderBlock,
+  SenderBlockCreated,
+  SenderBlockInput,
+  SenderTrust,
+  SenderTrustInput,
   SignOutInput,
   Attachment,
   Thread,
@@ -196,6 +204,8 @@ type RequestBody =
   | ImapImportInput
   | MailboxInput
   | PushSubscriptionInput
+  | ReportSpamFromSender
+  | SenderBlockInput
   | SignOutInput
   | (ThreadsDelete & { messages?: ReadonlyArray<string> | undefined })
   | (ThreadsPatch & { messages?: ReadonlyArray<string> | undefined });
@@ -463,6 +473,12 @@ export const api = {
     `/api/instance/inbox/unrouted/${id}/document${images ? "?images=1" : ""}`,
   unroutedRawUrl: (id: number) => `/api/instance/inbox/unrouted/${id}/raw`,
 
+  senderBlocks: () => get<Array<SenderBlock>>("/api/instance/inbox/sender-blocks"),
+  createSenderBlock: (input: SenderBlockInput) =>
+    request<SenderBlockCreated>("POST", "/api/instance/inbox/sender-blocks", input),
+  deleteSenderBlock: (id: number) =>
+    request<undefined>("DELETE", `/api/instance/inbox/sender-blocks/${id}`),
+
   waiting: () => get<Array<WaitingMessage>>("/api/instance/inbox/waiting"),
   dismissWaiting: (id: number) => request<undefined>("DELETE", `/api/instance/inbox/waiting/${id}`),
 
@@ -509,6 +525,18 @@ export const api = {
       uuids,
       messages,
     }),
+  /** "Report spam from this sender" (#404) preview: how many conversations would move. */
+  spamFromSenderPreview: (slug: string, input: Omit<ReportSpamFromSender, "preview">) =>
+    request<ReportSpamFromSenderPreview>("POST", endpoint(slug, "/threads/report-spam-sender"), {
+      ...input,
+      preview: true,
+    }),
+  reportSpamFromSender: (slug: string, input: Omit<ReportSpamFromSender, "preview">) =>
+    request<ReportSpamFromSenderResult>(
+      "POST",
+      endpoint(slug, "/threads/report-spam-sender"),
+      input,
+    ),
 
   documentUrl: (slug: string, message: string, images: boolean) =>
     endpoint(slug, `/messages/${message}/document${images ? "?images=1" : ""}`),
@@ -549,6 +577,12 @@ export const api = {
     }),
   contacts: (slug: string, q: string, mailbox: string, signal?: AbortSignal) =>
     get<Array<Address>>(endpoint(slug, `/contacts${query({ q, mailbox, limit: 8 })}`), signal),
+  /** The sender's trust tier in this mailbox (#400): trusted, seen or unknown, with both marks. */
+  senderTrust: (slug: string, mailbox: string, address: string, signal?: AbortSignal) =>
+    get<SenderTrust>(endpoint(slug, `/contacts/trust${query({ mailbox, address })}`), signal),
+  /** Sets or clears only the manual always-allow mark (#400); history-derived trust stays. */
+  setSenderTrust: (slug: string, input: SenderTrustInput) =>
+    request<SenderTrust>("POST", endpoint(slug, "/contacts/trust"), input),
 
   startImport: (slug: string, input: ImapImportInput) =>
     request<ImportJob>("POST", endpoint(slug, `/import/imap`), input),

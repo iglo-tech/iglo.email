@@ -2078,6 +2078,50 @@ const inbox: Array<Operation> = [
     data: object({ changed: integer }),
   },
   {
+    route: "POST /api/inbox/threads/report-spam-sender",
+    id: "reportInboxSpamFromSender",
+    tag: "Inbox",
+    summary:
+      "Move every inbox/archive conversation with an inbound From matching the address, or the exact domain, to spam. `mailbox` narrows the scope; `preview: true` only counts them (`threads`). Answers `moved` and `skipped` conversation counts.",
+    native: true,
+    permissions: ["inbox:send"],
+    body: ref("InboxReportSpamFromSender"),
+    errors: [400, 409, 413, 415, 429],
+    data: object({ moved: integer, skipped: integer, threads: integer }, [
+      "moved",
+      "skipped",
+      "threads",
+    ]),
+  },
+  {
+    route: "POST /api/inbox/retro-sweep/preview",
+    id: "previewInboxRetroSweep",
+    tag: "Inbox",
+    summary:
+      "Judge stored inbox/archive mail against antispam rules and list the conversations each rule would file in spam: thread, matching messages, sender, subject, date and firing rules. Moves and counts nothing. Rules that cannot judge stored mail (volume-*, bulk-archive) come back in skipped_rules with the reason; an unknown rule id is 400.",
+    description:
+      "Evaluable on stored mail: unknown-unverified, dmarc-fail-unknown, spf-dkim-both-fail, brand-impersonation and spam-memory in full; homoglyph-subject on the stored subject (its invisible-character signal was stripped at parse time); dangerous-attachment by extension only (the HTML/SVG link scan is not run). unknown-unverified reads the live marker stored with the verdicts at delivery time, so a copy delivered live with empty verdicts still counts as unchecked-live; copies stored before the marker infer it from non-empty stored verdicts. The delivery mode in inbox.filter.rules does not gate the sweep.",
+    native: true,
+    permissions: ["inbox:get"],
+    body: ref("InboxRetroSweepInput"),
+    errors: [400, 413, 415, 429],
+    data: ref("InboxRetroSweepPreview"),
+  },
+  {
+    route: "POST /api/inbox/retro-sweep/apply",
+    id: "applyInboxRetroSweep",
+    tag: "Inbox",
+    summary:
+      "Re-judge the named conversations now and move the still-matching ones to spam, in batches of 200: shared scope moves only the matching messages, legacy scope moves whole conversations and counts mixed ones skipped_mixed. Answers moved, skipped and skipped_mixed conversation counts; a conversation is reversible with Not spam.",
+    description:
+      "Nothing moves on a preview's word: a conversation that stopped matching (its sender trusted since), gained a draft, or left the scope is skipped. Excluded rules are ignored. The moved inbound messages leave spam samples behind (#403), like a manual report.",
+    native: true,
+    permissions: ["inbox:send"],
+    body: ref("InboxRetroSweepApplyInput"),
+    errors: [400, 413, 415, 429],
+    data: ref("InboxRetroSweepResult"),
+  },
+  {
     route: "DELETE /api/inbox/threads",
     id: "deleteInboxThreads",
     tag: "Inbox",
@@ -2258,6 +2302,58 @@ const inbox: Array<Operation> = [
     errors: [400],
     data: array(ref("InboxAddress")),
   },
+  {
+    route: "GET /api/inbox/contacts/trust",
+    id: "getInboxSenderTrust",
+    tag: "Inbox",
+    summary:
+      "The trust tier of one sender in one mailbox: `trusted` when the user marked them always-allow or history (sent mail, an answered or starred thread) earns it, `seen` when they only wrote to us, `unknown` with no contact. Answers the two marks separately.",
+    native: true,
+    permissions: ["inbox:get"],
+    query: [
+      { name: "mailbox", schema: string },
+      { name: "address", schema: string },
+    ],
+    errors: [400],
+    data: ref("InboxSenderTrust"),
+  },
+  {
+    route: "POST /api/inbox/contacts/trust",
+    id: "setInboxSenderTrust",
+    tag: "Inbox",
+    summary:
+      "Sets or clears only the manual always-allow mark for one sender in one mailbox. Clearing it leaves a sender with sent-mail history trusted. Answers the resulting trust tier.",
+    native: true,
+    permissions: ["inbox:send"],
+    body: ref("InboxSenderTrustInput"),
+    errors: [400, 404],
+    data: ref("InboxSenderTrust"),
+  },
+  {
+    route: "GET /api/inbox/spam-samples",
+    id: "getInboxSpamSamples",
+    tag: "Inbox",
+    summary:
+      "Fingerprint samples a manual Report spam left, newest first, at most 500: sender, normalized subject, body hash, match count.",
+    description:
+      "Shared mode: owner mount only (404 on project mounts); matching stays instance-wide. Legacy mode: the project's own samples.",
+    native: true,
+    permissions: ["inbox:get"],
+    data: array(ref("InboxSpamSample")),
+  },
+  {
+    route: "DELETE /api/inbox/spam-samples/{id}",
+    id: "deleteInboxSpamSample",
+    tag: "Inbox",
+    summary:
+      "Forget one spam sample; later mail stops matching it, delivered copies stay filed. 404 when gone.",
+    description:
+      "Shared mode: owner mount only (404 on project mounts), with the current revision query. Legacy mode: the project's own samples.",
+    native: true,
+    permissions: ["inbox:send"],
+    errors: [404],
+    empty: true,
+  },
 ];
 
 export const operations: Array<Operation> = [
@@ -2379,6 +2475,11 @@ export function sharedOperations(): Array<Operation> {
     }
     const write = !op.route.startsWith("GET ");
     if (write && op.route.includes("/mailboxes")) {
+      continue;
+    }
+    // Spam samples are managed on the owner mount only in shared mode (#403 review), so no
+    // project operation exists here for either route; legacy mode documents both.
+    if (op.route.includes("/spam-samples")) {
       continue;
     }
     const query: Array<Parameter> = [];

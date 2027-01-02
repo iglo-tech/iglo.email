@@ -229,6 +229,8 @@ ot-tabs:not(:defined) {
 }
 
 fieldset {
+    /* A wide table scrolls inside instead of pushing the page past a phone's edge. */
+    min-width: 0;
     &.card {
         padding-block-start: var(--space-4);
     }

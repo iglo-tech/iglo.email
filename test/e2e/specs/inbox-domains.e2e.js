@@ -145,6 +145,29 @@ for (const width of [1344, PHONE.width]) {
     },
   );
 }
+
+test("a start without leftover drafts reads the list once, however late that is known", async ({
+  page,
+  server,
+}) => {
+  await page.addInitScript(() => {
+    const query = navigator.locks.query.bind(navigator.locks);
+    const asked = new Promise((resolve) => {
+      window.answerLocks = resolve;
+    });
+    navigator.locks.query = async () => {
+      await asked;
+      return query();
+    };
+  });
+  const { requests } = await scoped(page, server);
+  await openInbox(page);
+  await expect(row(page, subject)).toBeVisible();
+  await page.evaluate(() => window.answerLocks());
+  await page.waitForLoadState("networkidle");
+  expect(requests.filter((item) => item.path.endsWith("/threads"))).toHaveLength(1);
+});
+
 test("zero projects supports an owner reply and a changed revision closes it", async ({
   page,
   server,

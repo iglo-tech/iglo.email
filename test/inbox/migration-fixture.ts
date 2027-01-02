@@ -99,6 +99,12 @@ export async function migrationFixture(
  UPDATE inbox_messages SET source_message_id=1 WHERE status='draft' AND id<>1;
  UPDATE inbox_messages SET resend_draft_id=(SELECT id FROM inbox_messages WHERE status='draft') WHERE id=1 AND status!='draft';
  UPDATE inbox_state SET sends_mail=1;`);
+    if (projectVersion >= 46) {
+      db.run(
+        `INSERT INTO inbox_filter_hits(message_id,rule,mode,action,reason,created_at)
+ SELECT id,'fixture-rule','shadow','spam','fixture hit','2026-01-01' FROM inbox_messages WHERE direction='inbound' LIMIT 1;`,
+      );
+    }
     placeRestoreHold(db, "2026-01-01T00:00:00.000Z");
     db.close();
   }

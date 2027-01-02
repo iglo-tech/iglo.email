@@ -20,10 +20,15 @@ const browserPass =
 
 /** Scripts the gate does not run, each with the reason. */
 const excluded: Record<string, string> = {
-  check: "the gate runs its chain step by step, with junit on its test step (check-NN)",
+  check: "the gate runs its chain step by step, with junit on its test step",
+  "assets:build": "the first half of bun run build, which the gate runs",
+  "build:fresh":
+    "bun run build, skipped when nothing it reads has changed; the steps that need an executable run it",
   format: "writes files; the gate runs format:check",
   "hooks:install": "configures this checkout's git hooks",
   postinstall: "runs assets:build after bun install, which the gate runs in every export",
+  "contract:projects":
+    "its tests are test/projects, which the gate's check step runs with the rest",
   "server:reference": "an alias of contract:reference, which ref-03 runs",
   "release:gate": "the gate itself",
   "release:publish": "the release, which needs the gate's record (D204)",
@@ -92,7 +97,7 @@ test("every script the gate runs exists in package.json", () => {
   expect([...gateRuns].filter((name) => !(name in scripts))).toEqual([]);
 });
 
-test("step names are unique, so --from and --only name one step", () => {
+test("step names are unique, so --only names one step", () => {
   const names = steps.map((step) => step.name);
   expect(new Set(names).size).toBe(names.length);
 });

@@ -16,6 +16,7 @@ import { inboxOn } from "@/inbox/switch";
 import { sendingHeld } from "@/settings/hold";
 import type { InstanceSettingsReader } from "@/settings/instance";
 import type { InstanceAuth } from "@/users/instance-auth";
+import { blockInput } from "@/intake/blocks";
 import { intakeLoops } from "@/intake/loop";
 import { checkConnection, ListingSlot, storage } from "@/intake/s3";
 import { UnsafeObjectError } from "@/intake/adapter";
@@ -23,6 +24,15 @@ import { createRefusalLog, notification, objectId, sweepHeaders } from "@/intake
 import { intakeStore, storedVerdicts } from "@/intake/store";
 import { createByteGate } from "@/tx/gate";
 import type { ByteGate } from "@/tx/gate";
+import { readBody } from "@/users/input";
+import type { SenderBlockRetroactiveResult } from "@/inbox/types";
+
+const blockId = (value: string) => {
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new HttpError(400, "Invalid sender block ID.");
+  }
+  return Number(value);
+};
 
 /** Originals of undelivered mail read from S3 at once. */
 const ORIGINALS = 2;
@@ -144,7 +154,7 @@ export function createIntake(
   async function previewMail(id: bigint) {
     const { raw, verdicts } = await readOriginal(id);
     const mail = await parser.run(false, () => parseInChild(raw, app.clock));
-    return { mail, verdicts, embedded: embeddedParts(mail, verdicts.virus) };
+    return { mail, verdicts, embedded: embeddedParts(mail, verdicts.virus === "FAIL") };
   }
   router.route(
     "POST",
@@ -241,6 +251,62 @@ export function createIntake(
     });
     response.headers.set("Cache-Control", "no-store");
     return response;
+  });
+  // Sender blocks (#399): instance session only, like unrouted and waiting. No project mount
+  // serves them, so a project never sees or removes another scope's blocks.
+  const senderBlocks = "/api/instance/inbox/sender-blocks";
+  router.route("GET", senderBlocks, ({ request, url }) => {
+    auth.authorize(request);
+    const before = url.searchParams.get("before");
+    return ok(store.blocks.list(before === null ? 0 : messageId(before)));
+  });
+  router.route("POST", senderBlocks, async ({ request }) => {
+    auth.authorize(request);
+    current();
+    if (request.headers.get("content-type")?.split(";", 1)[0]?.trim() !== "application/json") {
+      throw new HttpError(415);
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(await readBody(request));
+    } catch {
+      throw new HttpError(400, "Invalid sender block");
+    }
+    const input = blockInput(body);
+    const block = store.blocks.create(input);
+    // Retroaction (#398) runs after the rule is stored, so later mail is already refused while
+    // existing conversations move in batches — each through its store's own patch/delete path,
+    // in the rule's scope. A failure part-way leaves the batches already done moved; posting
+    // the same rule again runs the pass over what is left. No target leaves history untouched.
+    let retroactive: SenderBlockRetroactiveResult | null = null;
+    if (input.retroactive) {
+      let moved = 0;
+      let deleted = 0;
+      let skipped = 0;
+      const add = (result: SenderBlockRetroactiveResult) => {
+        moved += result.moved;
+        deleted += result.deleted;
+        skipped += result.skipped;
+      };
+      if (options.mailboxStore === "instance") {
+        add(await options.routing.retroactiveBlock(input, input.retroactive));
+      } else {
+        for (const project of options.projects()) {
+          add(await project.retroactiveBlock(input, input.retroactive));
+        }
+      }
+      retroactive = { moved, deleted, skipped };
+      current();
+    }
+    return ok({ ...block, retroactive_result: retroactive }, 201);
+  });
+  router.route("DELETE", senderBlocks + "/:id", ({ request, params }) => {
+    auth.authorize(request);
+    current();
+    if (!store.blocks.remove(blockId(params.id ?? ""))) {
+      throw new HttpError(409, "This sender block is no longer there.");
+    }
+    return new Response(null, { status: 204 });
   });
   const kept = "/api/instance/inbox/kept";
   router.route("GET", kept + "/progress", ({ request }) => {

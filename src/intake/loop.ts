@@ -13,7 +13,12 @@ import { objectId, sweepHeaders } from "@/intake/ses";
 import { minute, routing, storedVerdicts } from "@/intake/store";
 import type { IntakeStore, Row } from "@/intake/store";
 import { createLoop } from "@/loops/loop";
-import { domainChangedSince, domainRevision, normalizeLocalDomain } from "@/projects/domains";
+import {
+  domainChangedSince,
+  domainRevision,
+  normalizeLocalDomain,
+  resolveDomain,
+} from "@/projects/domains";
 import { HttpError } from "@/server/response";
 import type { Settings } from "@/settings/validate";
 
@@ -74,6 +79,11 @@ function routingKeys(address: string) {
   return (base === address ? [address, domain] : [address, base, domain]).map((key) =>
     Bun.SHA256.hash(key, "hex"),
   );
+}
+
+/** Every copy this message could have had was dropped by a sender block, and nobody else waits. */
+function blockedWhole(route: ReturnType<typeof routing>) {
+  return !!route.hash && !route.copies.length && !route.envelope.length && !route.remaining.length;
 }
 
 function wantedCopy(row: Row, route: ReturnType<typeof routing>) {
@@ -378,6 +388,9 @@ export function intakeLoops(
     };
     check();
     const route = routing(row);
+    if (repair && blockedWhole(route)) {
+      return true;
+    }
     const digest = Bun.SHA256.hash(raw, "hex");
     if (
       (repair && (!route.hash || !route.copies.length)) ||
@@ -406,7 +419,7 @@ export function intakeLoops(
     const required = route.remaining.filter((address) => !served.has(address));
     const review = new Set(route.review);
     const signed = row.source === "sns" && route.sweptAt === null;
-    const { groups, remaining, planned } = await groupRecipients(
+    const grouped = await groupRecipients(
       check,
       required,
       visible,
@@ -415,9 +428,98 @@ export function intakeLoops(
       required.length || visible.length ? ownershipReview(row, route, required, visible) : null,
       signed,
     );
+    const { groups, planned } = grouped;
+    let remaining = grouped.remaining;
     const uncertain = uncertainty(row, route, planned, review, approved, !!repair);
+    // The full envelope stays local for beforeCommit; blocked addresses leave the saved route
+    // below, so recovery never waits for a copy that will never exist.
+    const fullEnvelope = route.envelope;
     route.review = [...review];
     route.remaining = remaining;
+    // Sender rules (#399 blocks, #402 mutes) run here, after routing is known and before any
+    // mailbox copy: a blocked copy is dropped with a journal hit, a muted copy goes on to be
+    // delivered to archive with no push, and the other copies go on normally. A repair never
+    // rechecks a copy already delivered (retroaction is #398, not this), but a mailbox it would
+    // serve for the first time is checked, so it cannot bring back what a block dropped.
+    const copied = new Set(route.copies.map((copy) => copy.mailbox));
+    const undelivered = [...groups].filter(([mailbox]) => !repair || !copied.has(mailbox));
+    const muted = new Set<string>();
+    if ((undelivered.length || (!repair && remaining.length)) && store.blocks.active()) {
+      const from = (await readHeaders(raw).catch(() => null))?.from.address ?? "";
+      check();
+      const candidates = [
+        ...(row.envelope_from ? [{ source: "envelope" as const, address: row.envelope_from }] : []),
+        { source: "from" as const, address: from },
+      ];
+      const dropped = new Set<string>();
+      // Asked for no project and no mailbox, only a block for the whole instance answers.
+      const general = repair
+        ? null
+        : store.blocks.match(candidates, { projects: new Set(), mailbox: "" });
+      const everywhere = general?.block.action === "block";
+      if (general && everywhere && !groups.size) {
+        store.blocks.recordHit(general, row.ses_id, "");
+      }
+      for (const [mailbox, group] of undelivered) {
+        const targetProjects = new Set<string>();
+        if (instance) {
+          for (const address of group.addresses) {
+            const slug = resolveDomain(db, address.slice(address.lastIndexOf("@") + 1))?.slug;
+            if (slug) {
+              targetProjects.add(slug);
+            }
+          }
+        } else {
+          const slug = destination(projects(), group.first)?.project.slug;
+          if (slug) {
+            targetProjects.add(slug);
+          }
+        }
+        const hit = store.blocks.match(candidates, { projects: targetProjects, mailbox });
+        if (!hit) {
+          continue;
+        }
+        store.blocks.recordHit(hit, row.ses_id, mailbox);
+        if (hit.block.action === "mute") {
+          // Muted, not dropped: the copy is delivered below with `muted` set, which files it in
+          // archive without push (a virus verdict still files spam there, in the mailbox store).
+          muted.add(mailbox);
+          continue;
+        }
+        groups.delete(mailbox);
+        // The blocked addresses stay in `planned`: a surviving copy's beforeCommit still
+        // verifies the whole signed envelope is unchanged.
+        for (const address of group.addresses) {
+          review.delete(address);
+          dropped.add(address);
+        }
+        remaining = remaining.filter((address) => !group.addresses.has(address));
+      }
+      // A narrower block says nothing about the recipients it does not cover: one without a mailbox,
+      // or whose ownership needs review, still waits in Undelivered mail.
+      if (everywhere) {
+        for (const address of remaining.filter(
+          (a) => ![...groups.values()].some((g) => g.addresses.has(a)),
+        )) {
+          review.delete(address);
+          dropped.add(address);
+        }
+        remaining = remaining.filter((address) => !dropped.has(address));
+      }
+      route.remaining = remaining;
+      route.review = [...review];
+      route.envelope = fullEnvelope.filter((address) => !dropped.has(address));
+      if (!groups.size && !route.copies.length && !remaining.length) {
+        check();
+        if (row.source === "sweep" && !everywhere) {
+          // The sweep knows only the visible recipients. The original stays for the keep period, so
+          // a late signed notice can still name one this block doesn't cover.
+          route.hash = digest;
+          return store.record(row, route, null, false, keepDays() > 0, verdicts);
+        }
+        return store.blocked(row) > 0;
+      }
+    }
     if (repair && (remaining.length || route.scanPending)) {
       check();
       route.scanPending = false;
@@ -493,7 +595,7 @@ export function intakeLoops(
                 throw new Error("Intake source or lease changed");
               }
               if (group) {
-                const addresses = reason ? [...group.addresses] : route.envelope;
+                const addresses = reason ? [...group.addresses] : fullEnvelope;
                 const current = lookup(projects(), addresses.length);
                 const revision = instance && approved.size ? domainRevision(db) : 0;
                 const changed = signed
@@ -529,6 +631,10 @@ export function intakeLoops(
               }
             },
           };
+          if (muted.has(mailbox)) {
+            meta.muted = true;
+            meta.folder = "archive";
+          }
           if (instance) {
             meta.evidence = {
               state: reason ? "unknown" : "complete",
@@ -686,6 +792,9 @@ export function intakeLoops(
       return false;
     }
     const route = routing(row);
+    if (blockedWhole(route)) {
+      return false;
+    }
     if (!route.hash || !route.copies.length) {
       throw new Error("Incomplete delivery record");
     }
@@ -1035,7 +1144,15 @@ export function intakeLoops(
               const id = objectId(key, prefix);
               if (id && modified.getTime() < cutoff) {
                 store.insert(
-                  { id, key, bucket, received: modified, recipients: [], verdicts: {} },
+                  {
+                    id,
+                    key,
+                    bucket,
+                    received: modified,
+                    recipients: [],
+                    verdicts: {},
+                    envelopeFrom: "",
+                  },
                   "sweep",
                 );
               }

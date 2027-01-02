@@ -540,6 +540,19 @@ test "$(./iglo.email-linux-x64 --version)" = "$2"`,
       ],
       { cwd: source },
     );
+    // No tag for an arm64 executable or image that doesn't run (D148).
+    await must(
+      [
+        "install",
+        "-D",
+        "-m",
+        "0755",
+        "dist/release-arm64/iglo.email-linux-arm64",
+        "dist/docker/arm64/iglo.email",
+      ],
+      { cwd: source },
+    );
+    await must(["bun", "scripts/image-smoke.ts", "arm64", version, commit], { cwd: source });
     writeFileSync(stamp, `${commit}\n`);
     log(`build: packaged ${out}`);
   }

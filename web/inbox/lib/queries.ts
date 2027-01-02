@@ -45,6 +45,12 @@ export const keys = {
   agentTokens: ["agent-tokens"],
   imports: (slug: string) => ["imports", slug],
   contacts: (slug: string, mailbox: string, q: string) => ["contacts", slug, mailbox, q],
+  senderTrust: (slug: string, mailbox: string, address: string) => [
+    "sender-trust",
+    slug,
+    mailbox,
+    address,
+  ],
 } as const;
 
 const summaryOptions = {
@@ -262,6 +268,22 @@ const threadOptions = (slug: string, uuid: string, list?: ListRef) => ({
   },
   staleTime: POLL_MS,
 });
+
+/** One sender's trust tier in one mailbox (#400), for the thread toolbar's always-allow toggle. */
+export function useSenderTrust(
+  slug: string,
+  mailbox: string | undefined,
+  address: string | undefined,
+) {
+  return useQuery({
+    queryKey: keys.senderTrust(slug, mailbox ?? "", address ?? ""),
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      api.senderTrust(slug, mailbox ?? "", address ?? "", signal),
+    enabled: !!mailbox && !!address,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
 
 export function useThread(slug: string, uuid: string, list?: ListRef) {
   return useQuery({
