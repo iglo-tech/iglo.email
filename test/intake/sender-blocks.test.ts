@@ -19,12 +19,15 @@ import {
   fakeS3,
   fixture,
   inbound,
+  IntakeClock,
+  isSettled,
   minute,
   other,
   prefix,
   secret,
   team,
   unknown,
+  sweeps,
 } from "@/test/intake/fixture";
 import { request } from "@/test/projects/fixture";
 import { device } from "@/test/push/fixture";
@@ -294,6 +297,7 @@ test("a header block drops by From on the notice path and on the sweep", async (
   expect(copies("main")).toHaveLength(0);
 
   // No signed notice: the sweep has no envelope, so From alone decides.
+  await f.settled();
   f.s3.put("swept", raw("swept"), 80);
   f.clock.advance(6 * minute);
   await f.wait(async () => (await hits()) === 2);
@@ -329,6 +333,7 @@ test("a project block drops only that project's copy of a split delivery", async
   expect(copies("alpha")).toHaveLength(0);
   expect(f.s3.has("split")).toBe(true);
   // Past the 30-day keep the kept original is cleaned up and the row closes.
+  await f.settled();
   f.clock.advance(31 * day);
   await f.wait(() => !f.s3.has("split"));
   await f.wait(() => stateOf("split") === "done");
@@ -761,6 +766,7 @@ test("the journal is pruned after 90 days", async () => {
   f.s3.put("old", raw("old"));
   expect(await f.notify("old", [team])).toBe(200);
   await f.wait(async () => (await hits()) === 1);
+  await f.settled();
   f.clock.advance(91 * day);
   // A fresh start also signs in again after the jump; its first sweep prunes the journal.
   await f.restart();
@@ -1046,7 +1052,7 @@ test("a mute refuses a retroactive target and an unknown target is refused", asy
 // staged directly, mailboxes live in the instance database, projects own domains.
 
 async function sharedBlocksFixture() {
-  const clock = new TestClock();
+  const clock = new IntakeClock();
   clock.advance(3 * day);
   const provisioned = new TestClock();
   const dataDir = await mkdtemp(join(tmpdir(), "blocks-shared-"));
@@ -1142,6 +1148,7 @@ async function sharedBlocksFixture() {
       clock.advance(0);
       return done();
     });
+  const settled = () => wait(() => isSettled(clock, s3, dataDir));
   const createBlock = async (body: Record<string, unknown>) => {
     const response = await live.call("POST", blocksPath, body);
     expect(response.status, await response.clone().text()).toBe(201);
@@ -1171,6 +1178,7 @@ async function sharedBlocksFixture() {
     betaMailbox,
     notify,
     wait,
+    settled,
     createBlock,
     sharedBlocks,
     unread,
@@ -1269,7 +1277,12 @@ test("shared inbox: instance, project and mailbox blocks drop per copy on SNS an
     await f.createBlock({ kind: "domain", value: "example.net" });
     // The sweep ages by S3 time; put the object after the mappings so its receipt
     // is not before them (that would be an ownership review, not a delivery).
+    await f.settled();
+    const swept = sweeps(f.s3);
     f.clock.advance(90 * minute);
+    // The next sweep is due from the end of this one.
+    await f.wait(() => sweeps(f.s3) > swept);
+    await f.settled();
     f.s3.put("s4", sharedRaw("s4", alphaAddress), 80);
     f.clock.advance(6 * minute);
     await f.wait(() => f.blockHits() === 5);
