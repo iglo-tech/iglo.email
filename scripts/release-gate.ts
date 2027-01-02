@@ -31,7 +31,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { chmod, mkdir, readFile, readlink, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, readlink, rm, stat } from "node:fs/promises";
 import { cpus, homedir, hostname, loadavg, release } from "node:os";
 import { basename, dirname, join, normalize, resolve } from "node:path";
 import type { GateRecord } from "@/../scripts/release-record";
@@ -203,16 +203,6 @@ export function gateSteps(plan: Plan): Array<GateStep> {
     shell("check", "check", "bun run check, with junit", checkRun(gate)),
   ];
   steps.push(
-    {
-      name: "arm64",
-      lane: "release",
-      title: "the arm64 build under QEMU (D148)",
-      kind: "task",
-      describe:
-        "compile with the Linux arm64 AOT compiler; in oven/bun (linux/arm64) under QEMU: uname -m, --version, /health",
-      scripts: ["assets:build"],
-      task: arm64,
-    },
     shell(
       "contracts",
       "ci-bwrap",
@@ -282,16 +272,12 @@ export function gateSteps(plan: Plan): Array<GateStep> {
       `grep -o '"@playwright/test@[^"]*"' bun.lock | head -1 && node_modules/.bin/playwright install chromium`,
     ),
     shell("e2e", "e2e", "every browser spec, D96", `E2E_WORKERS=${E2E_STACKS} ${run("e2e")}`),
-    {
-      name: "image-smoke",
-      lane: "release",
-      title: "Docker image smoke, amd64 and arm64",
-      kind: "task",
-      describe:
-        "docker build both images, --version, GET /health, curl and Docker health transitions",
-      scripts: [],
-      task: imageSmoke,
-    },
+    shell(
+      "release",
+      "image-smoke",
+      "Docker image smoke, amd64; release:publish does arm64 (D223)",
+      `install -D -m 0755 dist/release/iglo.email-linux-x64 dist/docker/amd64/iglo.email && bun scripts/image-smoke.ts amd64 ${version} ${plan.commit}`,
+    ),
     {
       name: "upgrade",
       lane: "release",
@@ -311,150 +297,8 @@ export const setupScripts = ["pocketbase:download", "iglo-base:download"];
 // ---------------------------------------------------------------------------------------------
 // Task steps
 
-const containerPrefix = "iglo-gate-";
 /** The GitHub repository of the releases. The exports have no .git, so gh is told it. */
 const repository = "iglo-tech/iglo.email";
-
-async function arm64({ gate, directory: checkout, version, log, sh }: StepContext): Promise<void> {
-  const directory = join(gate, "arm64");
-  await rm(directory, { recursive: true, force: true });
-  await mkdir(join(directory, "data"), { recursive: true });
-  const executable = join(directory, "iglo.email");
-  await sh(run("assets:build"));
-  await sh(`bun scripts/aot.ts arm64 && cp dist/iglo.email-arm64 ${executable}`);
-  expect("file", await sh(`file ${executable}`), "ARM aarch64");
-  const packageJson: unknown = JSON.parse(await readFile(join(checkout, "package.json"), "utf-8"));
-  const image = `oven/bun:${text(packageJson, "packageManager").replace(/^bun@/, "")}`;
-  await sh(`docker pull --quiet --platform linux/arm64 ${image}`);
-  expect(
-    "image architecture",
-    await sh(`docker image inspect -f '{{.Architecture}} {{.Id}}' ${image}`),
-    "arm64 ",
-  );
-  const name = `${containerPrefix}arm64-${process.pid}`;
-  const docker = `docker run --rm --platform linux/arm64 -u "$(id -u):$(id -g)" -v ${directory}:/work -w /work`;
-  expect("uname -m", (await sh(`${docker} ${image} uname -m`)).trim(), "aarch64", true);
-  expect(
-    "--version",
-    (await sh(`${docker} ${image} /work/iglo.email --version`)).trim(),
-    version,
-    true,
-  );
-  const uid = (await sh("id -u")).trim();
-  const gid = (await sh("id -g")).trim();
-  const child = Bun.spawn(
-    [
-      "docker",
-      "run",
-      "--rm",
-      "--platform",
-      "linux/arm64",
-      "--name",
-      name,
-      "--network",
-      "host",
-      "-u",
-      `${uid}:${gid}`,
-      "-v",
-      `${directory}:/work`,
-      "-w",
-      "/work",
-      "-e",
-      "IGLO_EMAIL_DATA_DIR=/work/data",
-      image,
-      "/work/iglo.email",
-      "serve",
-      "--port",
-      "0",
-      "--root-url",
-      "http://127.0.0.1",
-    ],
-    { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-  );
-  try {
-    // Under emulation the start is slow, and the CPU time is the container's, not this child's.
-    const port = await portLine(child.stdout, 180_000);
-    log(`arm64 serve named port ${port}`);
-    const body = await healthWithin(`http://127.0.0.1:${port}/health`, 120_000);
-    expect("/health", body.trim(), '{"data":true}', true);
-    log(`arm64 /health: ${body.trim()}`);
-  } finally {
-    await sh(`docker rm -f ${name} >/dev/null 2>&1 || true`);
-    await child.exited;
-    log(await new Response(child.stderr).text());
-  }
-  expect("containers left", (await sh(`docker ps -aq --filter name=${name}`)).trim(), "", true);
-}
-
-async function imageSmoke(context: StepContext): Promise<void> {
-  const { gate, sh } = context;
-  await sh("cd dist/release && sha256sum --check --strict SHA256SUMS");
-  await sh("install -D -m 0755 dist/release/iglo.email-linux-x64 dist/docker/amd64/iglo.email");
-  await sh(`install -D -m 0755 ${join(gate, "arm64", "iglo.email")} dist/docker/arm64/iglo.email`);
-  await smokePlatform(context, "amd64");
-  await smokePlatform(context, "arm64");
-}
-
-async function smokePlatform(
-  { version, commit, log, sh }: StepContext,
-  arch: "amd64" | "arm64",
-): Promise<void> {
-  const name = `${containerPrefix}smoke-${arch}-${process.pid}`;
-  const tag = `${name}:${version}`;
-  const platform = `--platform linux/${arch}`;
-  const port = arch === "amd64" ? 9000 : 9080;
-  const listen = arch === "amd64" ? "" : `-e IGLO_EMAIL_PORT=${port}`;
-  const timeout = arch === "amd64" ? 60_000 : 180_000;
-  const waitForHealth = async (target: "healthy" | "unhealthy") => {
-    const deadline = Date.now() + timeout;
-    while (Date.now() < deadline) {
-      const state = (await sh(`docker inspect -f '{{.State.Health.Status}}' ${name}`)).trim();
-      if (state === target) {
-        return;
-      }
-      await Bun.sleep(1000);
-    }
-    await sh(`docker inspect -f '{{json .State.Health}}' ${name}`);
-    throw new Error(`${arch} container did not become ${target}`);
-  };
-  try {
-    await sh(
-      `docker build --quiet ${platform} --build-arg VERSION=${version} --build-arg REVISION=${commit} -t ${tag} .`,
-    );
-    expect(
-      "--version",
-      (await sh(`docker run --rm ${platform} ${tag} --version`)).trim(),
-      version,
-      true,
-    );
-    expect(
-      "exec-form HEALTHCHECK",
-      (await sh(`docker image inspect -f '{{index .Config.Healthcheck.Test 0}}' ${tag}`)).trim(),
-      "CMD",
-      true,
-    );
-    await sh(
-      `docker run -d ${platform} --read-only --name ${name} -p 127.0.0.1::${port} ${listen} --health-interval=1s --health-retries=1 -e IGLO_EMAIL_ROOT_URL=http://127.0.0.1 ${tag}`,
-    );
-    const address = (await sh(`docker port ${name} ${port}/tcp`)).trim().split("\n")[0] ?? "";
-    const body = await healthWithin(`http://${address}/health`, timeout);
-    expect("/health", body.trim(), '{"data":true}', true);
-    log(`${arch} /health: ${body.trim()}`);
-    const curl = `docker exec ${name} curl -qfsS --max-time 3 http://127.0.0.1:${port}`;
-    expect("curl /health", (await sh(`${curl}/health`)).trim(), body.trim(), true);
-    await sh(`status=0; ${curl}/api/health || status=$?; test "$status" = 22`);
-    await waitForHealth("healthy");
-    await sh(`docker kill -s STOP ${name}`);
-    await waitForHealth("unhealthy");
-    await sh(`docker kill -s CONT ${name}`);
-    await waitForHealth("healthy");
-  } finally {
-    await sh(`docker rm -f -v ${name} >/dev/null 2>&1 || true`);
-    await sh(`docker image rm ${tag} >/dev/null 2>&1 || true`);
-  }
-  expect("containers left", (await sh(`docker ps -aq --filter name=${name}`)).trim(), "", true);
-  expect("images left", (await sh(`docker images -q ${tag}`)).trim(), "", true);
-}
 
 async function upgrade({ gate, directory, previous, log, sh }: StepContext): Promise<void> {
   if (!previous) {
@@ -476,54 +320,6 @@ async function upgrade({ gate, directory, previous, log, sh }: StepContext): Pro
   );
   const current = join(directory, "dist", "release", "iglo.email-linux-x64");
   await sh(`bun test/release/upgrade-check.ts ${old} ${current} ${join(gate, "tmp", "upgrade")}`);
-}
-
-/** The port in a `listening on port N` line (D144) on `stream`, within `ms`. */
-async function portLine(stream: ReadableStream<Uint8Array>, ms: number): Promise<number> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  const deadline = Date.now() + ms;
-  try {
-    while (Date.now() < deadline) {
-      const timeout = new Promise<"timeout">((done) => {
-        setTimeout(() => done("timeout"), Math.max(0, deadline - Date.now()));
-      });
-      const chunk = await Promise.race([reader.read(), timeout]);
-      if (chunk === "timeout") {
-        break;
-      }
-      if (chunk.done) {
-        throw new Error(`The server exited before it named its port: ${text}`);
-      }
-      text += decoder.decode(chunk.value, { stream: true });
-      const match = /listening on port (\d+)/.exec(text);
-      if (match) {
-        return Number(match[1]);
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  throw new Error(`The server named no port within ${ms / 1000} s: ${text}`);
-}
-
-/** The first /health body at `url` within `ms`. */
-async function healthWithin(url: string, ms: number): Promise<string> {
-  const deadline = Date.now() + ms;
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
-      if (response.status === 200) {
-        return await response.text();
-      }
-    } catch {
-      // Not listening yet.
-    }
-    // This delay only paces a readiness poll.
-    await Bun.sleep(500);
-  }
-  throw new Error(`${url} did not answer within ${ms / 1000} s`);
 }
 
 function expect(name: string, actual: unknown, expected: unknown, exact = false): void {

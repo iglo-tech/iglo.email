@@ -191,7 +191,7 @@ export async function fakeS3(clock: Clocked["clock"]) {
 const S3_LIMIT_MS = 30_000;
 
 /** Counts the sleeps behind work under way: the limit of an S3 call, and a loop's pause before more. */
-class IntakeClock extends TestClock {
+export class IntakeClock extends TestClock {
   working = 0;
   hasLimitedS3 = false;
   override sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
@@ -207,6 +207,30 @@ class IntakeClock extends TestClock {
     return sleeping;
   }
 }
+
+/** Nothing is under way that a step of the clock would cut: no S3 call, and no message claimed. */
+export function isSettled(
+  clock: IntakeClock,
+  s3: Awaited<ReturnType<typeof fakeS3>>,
+  dataDir: string,
+): boolean {
+  if (s3.calls.length > 0 && !clock.hasLimitedS3) {
+    throw new Error(`S3 was called without a limit of ${S3_LIMIT_MS} ms: update S3_LIMIT_MS`);
+  }
+  if (clock.working > 0) {
+    return false;
+  }
+  const db = openDatabase(dataDir, INSTANCE_DATABASE);
+  try {
+    return !db.query("SELECT 1 FROM inbox_intake WHERE lease_until IS NOT NULL").get();
+  } finally {
+    db.close();
+  }
+}
+
+/** How often the bucket was listed. A sweep that is due has begun once this grows. */
+export const sweeps = (s3: Awaited<ReturnType<typeof fakeS3>>) =>
+  s3.calls.filter((call) => call === "list").length;
 
 /**
  * An instance that takes in mail. A test that uses it needs no time limit: from here to the end of
@@ -408,22 +432,7 @@ async function open({ clock, s3, watch, cleanup, end }: Parts, enabled: boolean)
       return done();
     });
   const instanceDb = () => openDatabase(dataDir, INSTANCE_DATABASE);
-  /** Nothing is under way that a step of the clock would cut: no S3 call, and no message claimed. */
-  const settled = () =>
-    wait(() => {
-      if (s3.calls.length > 0 && !clock.hasLimitedS3) {
-        throw new Error(`S3 was called without a limit of ${S3_LIMIT_MS} ms: update S3_LIMIT_MS`);
-      }
-      if (clock.working > 0) {
-        return false;
-      }
-      const db = instanceDb();
-      try {
-        return !db.query("SELECT 1 FROM inbox_intake WHERE lease_until IS NOT NULL").get();
-      } finally {
-        db.close();
-      }
-    });
+  const settled = () => wait(() => isSettled(clock, s3, dataDir));
   return {
     clock,
     s3,

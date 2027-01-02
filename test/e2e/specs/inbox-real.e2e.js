@@ -488,11 +488,14 @@ test("a suspended Inbox goes back through the server before displaying its scree
 }) => {
   await signIn();
   await openInbox(page);
-  await server.mock("pass", { seconds: 7 * 86_400 });
+  // A suspended page gets no answers. One that came after the expiry would lead to the login by itself.
+  await page.waitForLoadState("networkidle");
+  await page.route("**/api/**", () => {});
   await page.evaluate(() =>
     window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })),
   );
   await expect(page.locator("main")).toBeHidden();
+  await server.mock("pass", { seconds: 7 * 86_400 });
   await page.evaluate(() =>
     window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
   );

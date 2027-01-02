@@ -4049,7 +4049,7 @@ From [Open questions](design/10-open-questions.md), until the owner decides othe
 - TLS with a certificate from a certificate authority: the nginx example ran with a self-signed
   test certificate only, since issuing one needs a public domain.
 - A restore from real off-site storage.
-- Native Linux arm64. The release gate runs the arm64 executable and a locally built
+- Native Linux arm64. The release runs the arm64 executable in a locally built
   `linux/arm64` image under QEMU on an x86-64 host. The published image itself was run only on amd64.
 - The [inbox setup](#inbox-receiving-mail-and-11-email) against a live AWS account, mail host or phone. On
   2026-12-23 its steps ran on the compiled executable with stand-ins for S3, SNS, SMTP and IMAP, and the app in

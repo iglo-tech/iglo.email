@@ -66,6 +66,8 @@ const parts: Record<string, number> = {
   "inbox-slow.e2e.js": 2,
   "inbox-app.e2e.js": 2,
   "inbox-real.e2e.js": 2,
+  "inbox-read.e2e.js": 2,
+  "inbox-write.e2e.js": 2,
 };
 
 interface Outcome {
@@ -182,6 +184,8 @@ async function playwright(
       progress: () => lines,
       idleMs: 900_000,
       cpuMs: 7_200_000,
+      // Every stack looks at all stacks' processes here.
+      sampleMs: 5000,
     }).finally(() => child.kill()),
     relay(child.stdout, label),
     relay(child.stderr, label),

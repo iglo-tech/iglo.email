@@ -1739,12 +1739,16 @@ export function startDraft(
 
 /**
  * Saves what closed editors left on this device. Each copy names the revision it was based on, so one
- * the server's draft has left behind stays here, and is a question when the draft is opened.
+ * the server's draft has left behind stays here, and is a question when the draft is opened. True when
+ * there were any: a list read before that is then out of date.
  */
-export async function saveLeftovers(open: ItemRef | null): Promise<void> {
+export async function saveLeftovers(open: ItemRef | null): Promise<boolean> {
+  let hadAny = false;
   for (const { ref } of await leftovers()) {
     if (ref.uuid !== open?.uuid && !sessions.has(nameOf(ref))) {
+      hadAny = true;
       await openDraft(ref).close();
     }
   }
+  return hadAny;
 }
