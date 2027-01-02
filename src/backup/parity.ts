@@ -89,6 +89,8 @@ function digest(db: Database, table: string, where: string, columns?: Array<stri
   return hash.digest("hex");
 }
 
+const BRAND_DOMAINS = 18;
+
 const schema = (db: Database) =>
   db
     .query<{ type: string; name: string; sql: string }, []>(
@@ -98,6 +100,28 @@ const schema = (db: Database) =>
 
 const names = (dir: string) =>
   lstatSync(dir, { throwIfNoEntry: false }) ? readdirSync(dir).sort() : [];
+
+const brands = (db: Database) =>
+  db
+    .query<{ value: string }, []>("SELECT value FROM settings WHERE key='inbox.filter.brands'")
+    .get()?.value ?? null;
+
+/** The watched brands of `source` as migration 0018 leaves them, the one setting a migration rewrites. */
+function migratedBrands(source: Database) {
+  const db = new Database(":memory:");
+  try {
+    db.run("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)");
+    db.run("INSERT INTO settings VALUES('inbox.filter.brands',?)", [brands(source)]);
+    for (const { version: step, sql } of instanceMigrations) {
+      if (step === BRAND_DOMAINS) {
+        db.run(sql);
+      }
+    }
+    return brands(db);
+  } finally {
+    db.close();
+  }
+}
 
 type Comparison = "backup" | "project" | "instance" | "retired";
 function compare(source: Database, target: Database, mode: Comparison) {
@@ -135,6 +159,12 @@ function compare(source: Database, target: Database, mode: Comparison) {
       continue;
     }
     let where = name === "settings" && mode !== "project" ? " WHERE key!='restore.hold'" : "";
+    if (instance && name === "settings" && version(source) < BRAND_DOMAINS) {
+      if (migratedBrands(source) !== brands(target)) {
+        throw new Error("Generation data mismatch in " + name);
+      }
+      where += " AND key!='inbox.filter.brands'";
+    }
     if (instance && name === "sqlite_sequence") {
       where = " WHERE name!='inbox_messages'";
     }
