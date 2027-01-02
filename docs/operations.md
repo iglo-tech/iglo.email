@@ -156,7 +156,7 @@ docker run -d --name iglo-email --restart unless-stopped \
   -e IGLO_EMAIL_ROOT_URL=https://news.example.com \
   -e IGLO_EMAIL_ADMIN_USER=admin \
   -e IGLO_EMAIL_ADMIN_PASSWORD='choose-a-long-password' \
-  ghcr.io/iglo-tech/iglo.email:2.14.1
+  ghcr.io/iglo-tech/iglo.email:2.15.0
 ```
 
 Put the variables in an env file (`--env-file`) rather than on the command line, so that they stay
@@ -2512,6 +2512,10 @@ There is nothing to get from a store.
 **Android** (Chrome): open the same address, tap More, then the install entry
 ([Google's steps](https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid)), then do
 points 4 and 5. **On a computer**, open the address in a browser and do points 4 and 5. Installing is optional.
+
+On a phone or tablet the app offers this by itself: tap **Install**, or follow the steps shown on an iPhone or iPad.
+After **Not now** it doesn't ask again on that device. **Install app** at the top of **Settings** stays, also on a
+computer, wherever the browser can install.
 
 The app is called **iglo.email** on the home screen. An app installed before 2.14.1 is still called "Inbox":
 

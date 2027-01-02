@@ -4,6 +4,7 @@ import { ListIcon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { Link, Navigate, useLocation } from "react-router";
 import { IconButton } from "@/web/inbox/components/IconButton";
+import { InstallButton } from "@/web/inbox/components/InstallApp";
 import { settingsPath } from "@/web/inbox/lib/navigation";
 import { useSummary } from "@/web/inbox/lib/queries";
 import { AgentSettings } from "@/web/inbox/routes/Agents";
@@ -35,7 +36,7 @@ export function Settings() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="safe-top shrink-0 border-b border-kumo-line">
-        <div className="flex h-13 items-center gap-1 px-1 md:h-14 md:gap-4 md:pl-5">
+        <div className="flex h-13 items-center gap-1 px-1 md:h-14 md:gap-4 md:px-5">
           <IconButton
             label="Menu"
             icon={ListIcon}
@@ -43,6 +44,7 @@ export function Settings() {
             onClick={() => setSidebar(true)}
           />
           <h1 className="text-lg font-semibold">Settings</h1>
+          <InstallButton />
         </div>
         <nav aria-label="Settings" className="no-scrollbar flex gap-1 overflow-x-auto px-2 md:px-5">
           {sections.map(({ id, label }) => (

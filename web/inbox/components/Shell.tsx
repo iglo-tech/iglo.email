@@ -19,6 +19,7 @@ import { appPath, INBOX_PATH } from "@/web/inbox/lib/app-path";
 import { AppRail } from "@/web/inbox/components/AppRail";
 import { Header } from "@/web/inbox/components/Header";
 import { IconButton } from "@/web/inbox/components/IconButton";
+import { InstallPopup } from "@/web/inbox/components/InstallApp";
 import { Sidebar } from "@/web/inbox/components/Sidebar";
 import { ThreadList } from "@/web/inbox/components/ThreadList";
 import { Composer, ComposerLoading, ThreadPanel } from "@/web/inbox/components/ThreadPanel";
@@ -417,6 +418,7 @@ function LoadedShell() {
           </main>
         </div>
       </div>
+      <InstallPopup isAtRest={showMobileRail && !isSettings} />
     </div>
   );
 }

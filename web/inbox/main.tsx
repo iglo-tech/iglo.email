@@ -10,7 +10,10 @@ import { Session } from "@/web/inbox/components/Session";
 import { Shell } from "@/web/inbox/components/Shell";
 import { isWorthRepeating, onSignedOut } from "@/web/inbox/lib/api";
 import { INBOX_PATH } from "@/web/inbox/lib/app-path";
+import { watchInstall } from "@/web/inbox/state/install";
 import { useUI } from "@/web/inbox/state/ui";
+
+watchInstall();
 
 const client = new QueryClient({
   defaultOptions: {

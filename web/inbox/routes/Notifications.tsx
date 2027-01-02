@@ -1,9 +1,10 @@
 import { Banner, Button, useKumoToastManager } from "@cloudflare/kumo";
-import { BellIcon, ExportIcon, PlusSquareIcon } from "@phosphor-icons/react";
+import { BellIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { PushSubscriptionRecord } from "@/inbox/types";
 import { ConfirmDialog } from "@/web/inbox/components/ConfirmDialog";
+import { HomeScreenSteps } from "@/web/inbox/components/HomeScreenSteps";
 import { LoadError, Loading } from "@/web/inbox/components/Loading";
 import { api, errorText } from "@/web/inbox/lib/api";
 import { messageDate } from "@/web/inbox/lib/format";
@@ -11,30 +12,14 @@ import { disablePush, needsHomeScreen, supportsPush, syncPush } from "@/web/inbo
 import { keys } from "@/web/inbox/lib/queries";
 import { useEnableNotifications } from "@/web/inbox/state/notifications";
 
-function HomeScreenSteps() {
+function HomeScreenFirst() {
   return (
     <section className="rounded-lg border border-kumo-line p-4">
       <h2 className="mb-1 text-base font-semibold">Add this app to your Home Screen</h2>
       <p className="mb-3 text-sm text-kumo-subtle">
         iPhone and iPad only send notifications to apps on the Home Screen.
       </p>
-      <ol className="list-decimal space-y-2 pl-5 text-sm">
-        <li>
-          Tap{" "}
-          <span className="inline-flex items-center gap-1 font-medium">
-            <ExportIcon size={16} aria-hidden /> Share
-          </span>{" "}
-          in Safari.
-        </li>
-        <li>
-          Choose{" "}
-          <span className="inline-flex items-center gap-1 font-medium">
-            <PlusSquareIcon size={16} aria-hidden /> Add to Home Screen
-          </span>
-          .
-        </li>
-        <li>Open iglo.email from there and come back to this page.</li>
-      </ol>
+      <HomeScreenSteps after=" and come back to this page" />
       <p className="mt-3 text-sm text-kumo-subtle">You need iOS 16.4 or newer.</p>
     </section>
   );
@@ -43,7 +28,7 @@ function HomeScreenSteps() {
 function ThisDevice({ isOn }: { readonly isOn: boolean }) {
   const { enable, isBusy } = useEnableNotifications();
   if (needsHomeScreen()) {
-    return <HomeScreenSteps />;
+    return <HomeScreenFirst />;
   }
   if (!supportsPush()) {
     return (

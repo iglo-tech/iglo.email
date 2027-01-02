@@ -22,6 +22,10 @@ export const isInstalled = (): boolean =>
 /** iPhones and iPads give notifications only to an app on the Home Screen. */
 export const needsHomeScreen = (): boolean => isApple() && !isInstalled();
 
+/** A page inside another app, such as a link opened in a mail app, doesn't name Safari and can't. */
+export const canAddToHomeScreen = (): boolean =>
+  needsHomeScreen() && /Safari\//.test(navigator.userAgent);
+
 export const supportsPush = (): boolean =>
   window.isSecureContext &&
   "serviceWorker" in navigator &&
