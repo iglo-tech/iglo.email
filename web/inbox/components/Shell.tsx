@@ -148,8 +148,9 @@ function useLeftovers(): void {
   const client = useQueryClient();
   const { compose } = usePlace();
   const save = useEffectEvent(async () => {
-    await saveLeftovers(compose);
-    await client.invalidateQueries({ queryKey: ["threads"] });
+    if (await saveLeftovers(compose)) {
+      await client.invalidateQueries({ queryKey: ["threads"] });
+    }
   });
   useEffect(() => {
     const run = () => void save();
