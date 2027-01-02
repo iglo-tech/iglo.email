@@ -6,17 +6,29 @@ import { useInstall, useInstallWay } from "@/web/inbox/state/install";
 import { useUI } from "@/web/inbox/state/ui";
 
 const QUIET_MS = 1500;
-const ACTIVITY = ["pointerdown", "keydown", "focusin", "focusout"];
+const ACTIVITY = [
+  "pointerdown",
+  "touchmove",
+  "touchend",
+  "scroll",
+  "keydown",
+  "focusin",
+  "focusout",
+];
 /** What the popup must not cover: a field in use, and anything open or still to be undone. */
 const BUSY =
   "input:focus, textarea:focus, select:focus, [contenteditable]:focus, [role=dialog], [role=alertdialog], [role=menu], [role=listbox]";
 
-/** Opens the popup on a phone or tablet, once nothing has been touched there for a moment. */
+/**
+ * Opens the popup on a phone or tablet, once nothing has been touched there for a moment, and takes
+ * it away when something else needs the screen.
+ */
 function useInstallOffer(isAtRest: boolean): void {
   const way = useInstallWay();
   const isDeclined = useInstall((state) => state.isDeclined);
   const isTaken = useUI(
-    (state) => state.isSidebarOpen || state.hasPushEnded || state.signOut !== "no",
+    (state) =>
+      state.isSidebarOpen || state.hasPushEnded || state.ticked.size > 0 || state.signOut !== "no",
   );
   const isWanted = way !== null && !isDeclined && isAtRest && !isTaken;
   useEffect(() => {
@@ -34,13 +46,14 @@ function useInstallOffer(isAtRest: boolean): void {
       timer = setTimeout(open, QUIET_MS);
     };
     for (const name of ACTIVITY) {
-      document.addEventListener(name, wait);
+      document.addEventListener(name, wait, true);
     }
     return () => {
       clearTimeout(timer);
       for (const name of ACTIVITY) {
-        document.removeEventListener(name, wait);
+        document.removeEventListener(name, wait, true);
       }
+      useInstall.getState().closePopup();
     };
   }, [isWanted]);
 }
@@ -54,6 +67,8 @@ export function InstallPopup({ isAtRest }: { readonly isAtRest: boolean }) {
   return (
     <Dialog.Root
       open={isPopupOpen && way !== null}
+      // A tap meant for the list, just as the popup opens, is no answer.
+      disablePointerDismissal
       onOpenChange={(open) => {
         if (!open) {
           decline();

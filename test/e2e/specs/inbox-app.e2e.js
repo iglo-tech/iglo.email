@@ -1363,22 +1363,28 @@ test("coming back after a release offers a reload and never does it by itself", 
 const installPopup = (page) => page.getByRole("dialog", { name: "Install iglo.email" });
 const installButton = (page) => page.getByRole("button", { name: "Install app" });
 /**
- * Makes the browser's offer to install, which Playwright's windows never get, as soon as the page has
- * loaded. `asked` counts the calls of its `prompt`, each answered with `outcome`.
+ * Makes the browser's offer to install, which Playwright's windows never get, once the page has
+ * loaded, or when the spec calls `window.offerInstall` if it `isLater`. `asked` counts the calls of its `prompt`, each answered with `outcome`.
  */
-const offerInstall = (page, outcome) =>
-  page.addInitScript((answer) => {
-    window.asked = 0;
-    window.addEventListener("load", () => {
-      const offer = new Event("beforeinstallprompt", { cancelable: true });
-      offer.prompt = async () => {
-        window.asked += navigator.userActivation.isActive ? 1 : 100;
-        return { outcome: answer };
+const offerInstall = (page, outcome, isLater = false) =>
+  page.addInitScript(
+    ([answer, waits]) => {
+      window.asked = 0;
+      window.offerInstall = () => {
+        const offer = new Event("beforeinstallprompt", { cancelable: true });
+        offer.prompt = async () => {
+          window.asked += navigator.userActivation.isActive ? 1 : 100;
+          return { outcome: answer };
+        };
+        window.dispatchEvent(offer);
+        window.isBannerHeld = offer.defaultPrevented;
       };
-      window.dispatchEvent(offer);
-      window.isBannerHeld = offer.defaultPrevented;
-    });
-  }, outcome);
+      if (!waits) {
+        window.addEventListener("load", window.offerInstall);
+      }
+    },
+    [outcome, isLater],
+  );
 /** Lets the popup's wait pass several times over, and shows that it stayed away. */
 const staysClosed = async (page) => {
   await page.clock.runFor(10_000);
@@ -1473,17 +1479,58 @@ test.describe("installing on a phone", () => {
   }
 
   test("the popup waits until nobody is writing or searching", async ({ page }) => {
-    await offerInstall(page, "accepted");
+    await offerInstall(page, "accepted", true);
     await page.clock.install();
     await openInbox(page);
     await page.getByRole("button", { name: "Compose" }).click();
     await expect(composer(page)).toBeVisible();
+    await page.evaluate(() => window.offerInstall());
     await staysClosed(page);
     await page.goBack();
     await expect(composer(page)).toHaveCount(0);
     await page.getByRole("textbox", { name: "Search all mail" }).focus();
     await staysClosed(page);
     await page.getByRole("textbox", { name: "Search all mail" }).blur();
+    await page.clock.runFor(2000);
+    await expect(installPopup(page)).toBeVisible();
+  });
+
+  test("a stray tap leaves the popup open, and leaving the list closes it for now", async ({
+    page,
+  }) => {
+    await offerInstall(page, "accepted", true);
+    await page.clock.install();
+    await openInbox(page);
+    await row(page, "New website for Fjord Hotel").first().click();
+    await expect(conversation(page)).toBeVisible();
+    await page.goBack();
+    await expect(conversation(page)).toHaveCount(0);
+    await page.evaluate(() => window.offerInstall());
+    await page.clock.runFor(2000);
+    await expect(installPopup(page)).toBeVisible();
+    await page.touchscreen.tap(PHONE.width / 2, PHONE.height - 20);
+    await page.clock.runFor(1000);
+    await expect(installPopup(page)).toBeVisible();
+    await page.goForward();
+    await expect(conversation(page)).toBeVisible();
+    await expect(installPopup(page)).toHaveCount(0);
+    await page.goBack();
+    await page.clock.runFor(2000);
+    await expect(installPopup(page)).toBeVisible();
+  });
+
+  test("the popup waits for the notice about notifications and for ticked mail", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => localStorage.setItem("iglo-inbox-push-ended", "1"));
+    await offerInstall(page, "accepted");
+    await page.clock.install();
+    await openInbox(page);
+    await staysClosed(page);
+    await page.getByRole("checkbox").first().click();
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await staysClosed(page);
+    await page.getByRole("checkbox").first().click();
     await page.clock.runFor(2000);
     await expect(installPopup(page)).toBeVisible();
   });

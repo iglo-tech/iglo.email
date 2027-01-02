@@ -21,6 +21,7 @@ interface InstallState {
   readonly isDeclined: boolean;
   readonly isPopupOpen: boolean;
   openPopup: () => void;
+  closePopup: () => void;
   decline: () => void;
   /** Opens the browser's own dialog, so it must start from a click. */
   install: () => Promise<void>;
@@ -32,6 +33,7 @@ export const useInstall = create<InstallState>((set, get) => ({
   isDeclined: recall(DECLINED) !== null,
   isPopupOpen: false,
   openPopup: () => set({ isPopupOpen: true }),
+  closePopup: () => set({ isPopupOpen: false }),
   decline: () => {
     remember(DECLINED, "1");
     set({ isPopupOpen: false, isDeclined: true });
